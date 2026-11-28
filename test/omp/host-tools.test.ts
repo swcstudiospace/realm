@@ -325,3 +325,70 @@ void test("a late setter that rejects does not erase a newer removal record", { 
   await setHostMode(tools, "advisory", () => true);
   assert.ok(active.includes("mcp_tool"), "the advisory change restores the tool the newer change removed");
 });
+// ---- O1 (revised) + O2: cause discipline and bounded settle ----------------------
+// Only a setter timeout carries a catalogue code (TOOL_TIMEOUT); queue-full and pure
+// readback mismatches stay bare POLICY_DENIED with no causeCode.
+void test("queue-full refusals stay bare POLICY_DENIED with no cause", async () => {
+  const pi = {
+    getAllTools: (): { name: string }[] => REGISTERED.map((name) => ({ name })),
+    getActiveTools: (): string[] => [...FAIL_CLOSED_TOOLS],
+    setActiveTools: (): Promise<void> => Promise.resolve(),
+  };
+  const tools = hostToolSetOf(pi);
+  const first = setHostMode(tools, "fail-closed", () => true);
+  const second = setHostMode(tools, "fail-closed", () => true);
+  await assert.rejects(
+    setHostMode(tools, "fail-closed", () => true),
+    (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED" && error.causeCode === undefined,
+  );
+  await Promise.all([first, second]);
+});
+
+void test("a pure readback mismatch stays bare POLICY_DENIED with no cause", async () => {
+  const applied: string[][] = [];
+  const pi = {
+    getAllTools: (): { name: string }[] => REGISTERED.map((name) => ({ name })),
+    getActiveTools: (): string[] => [...REGISTERED],
+    setActiveTools: (names: string[]): Promise<void> => {
+      applied.push([...names]);
+      return Promise.resolve();
+    },
+  };
+  const tools = hostToolSetOf(pi);
+  await assert.rejects(
+    setHostMode(tools, "fail-closed", () => true),
+    (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED" && error.causeCode === undefined,
+  );
+  assert.equal(applied.length, 1, "the setter ran once, then the settle re-read and still failed closed");
+});
+
+void test("settle absorbs a host that shows the set one read late, and a persistent mismatch still fails closed", async () => {
+  let reads = 0;
+  let active: string[] = [...REGISTERED];
+  let apply = true;
+  const pi = {
+    getAllTools: (): { name: string }[] => REGISTERED.map((name) => ({ name })),
+    getActiveTools: (): string[] => {
+      reads += 1;
+      // The host applies the setter at once, but its listing lags: the plan, the pre-check,
+      // the first read-back and the first mismatch check still show the old set.
+      return reads <= 4 ? [...REGISTERED] : [...active];
+    },
+    setActiveTools: (names: string[]): Promise<void> => {
+      if (apply) {
+        active = [...names];
+      }
+      return Promise.resolve();
+    },
+  };
+  const tools = hostToolSetOf(pi);
+  await setHostMode(tools, "fail-closed", () => true);
+  assert.deepEqual([...active].sort(), [...FAIL_CLOSED_TOOLS].sort(), "the settle re-read sees the applied set");
+
+  apply = false;
+  active = [...REGISTERED];
+  await assert.rejects(
+    setHostMode(tools, "fail-closed", () => true),
+    (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED" && error.causeCode === undefined,
+  );
+});

@@ -2721,3 +2721,48 @@ void test("refusal cause: a terminal refusal notifies once with the suffix; manu
   assert.equal(failedAfter.length, 2, "the second terminal notifies once more, with the suffix");
   assert.equal(failedAfter[1], failed[0]);
 });
+// ---- O1 (revised) + O2: host-tool cause discipline (SPE-40145/40148 follow-up) ----
+// Only a setter timeout carries a catalogue code (TOOL_TIMEOUT), painted as the cause of a
+// terminal POLICY_DENIED. Queue-full and pure readback mismatches stay bare: no fitting
+// catalogue cause exists, and the verdict reason stays bare in every path.
+void test("host setter timeout paints POLICY_DENIED (cause: TOOL_TIMEOUT) and stays terminal", async () => {
+  const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(90725) } });
+  fixture.pi.setActiveTools = (): Promise<void> => Promise.reject(makeRealmError("TOOL_TIMEOUT"));
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => fixture.ui.notifications.some((text) => text.includes(`/${REALM_RETRY_COMMAND}`)));
+  assert.match(lastDetail(fixture.ui) ?? "", /^POLICY_DENIED \(cause: TOOL_TIMEOUT\) · /);
+  const failed = fixture.ui.notifications.filter((text) => text.startsWith("realm link failed"));
+  assert.equal(failed.length, 1, "one terminal, one notice");
+  assert.equal(failed[0], "realm link failed (POLICY_DENIED (cause: TOOL_TIMEOUT)); run /realm-retry to try again");
+  assert.deepEqual(pendingWaits(fixture.ctx), [], "a host timeout refusal arms no re-attach wait");
+  assert.equal(fixture.attachCalls.length, 1, "POLICY_DENIED never auto-retries, even with a cause");
+  assert.equal(await retryCommandOf(fixture.pi).handler(), "realm retry refused: POLICY_DENIED (cause: TOOL_TIMEOUT)");
+  assert.equal(fixture.attachCalls.length, 2, "the retry attaches once");
+});
+
+void test("guard host timeout paints the cause and still refuses bare POLICY_DENIED", async () => {
+  const fixture = makeFixture({ mode: "fail-closed" });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitForSettledDetails(fixture);
+  fixture.daemon.mode = "advisory";
+  fixture.pi.setActiveTools = (): Promise<void> => Promise.reject(makeRealmError("TOOL_TIMEOUT"));
+  assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT);
+  assert.match(lastDetail(fixture.ui) ?? "", /POLICY_DENIED \(cause: TOOL_TIMEOUT\)/);
+});
+
+void test("guard queue-full and pure mismatch paints stay bare with no cause", async () => {
+  for (const failure of ["queue-full", "mismatch"] as const) {
+    const fixture = makeFixture({ mode: "fail-closed" });
+    startHandlerOf(fixture.pi)(fixture.ctx);
+    await waitForSettledDetails(fixture);
+    fixture.daemon.mode = "advisory";
+    if (failure === "queue-full") {
+      fixture.tools.inFlight = 2;
+    } else {
+      fixture.pi.ignoreRemoval = true;
+    }
+    assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT, failure);
+    assert.match(lastDetail(fixture.ui) ?? "", /^POLICY_DENIED · /, `${failure}: the paint stays bare`);
+    assert.equal(await retryCommandOf(fixture.pi).handler(), "realm retry refused: POLICY_DENIED", `${failure}: the retry reply stays bare`);
+  }
+});

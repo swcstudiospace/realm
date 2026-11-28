@@ -2,7 +2,7 @@
 // This module does not import plugin.ts. It reads Omp through the structural HostToolsApi, which OmpExtensionApi satisfies.
 
 import { makeRealmError } from "../core/errors.js";
-import { withTimeout } from "../core/timeout.js";
+import { sleep, withTimeout } from "../core/timeout.js";
 import type { PolicyMode } from "../contract/validate.js";
 import type { DaemonStatus } from "../daemon/client.js";
 import { planHostTools, sameToolNames } from "./tools.js";
@@ -34,6 +34,10 @@ const MAX_HOST_CHANGES = 2;
 // The longest one host tool setter may take. A setter that has not settled by then fails its change with TOOL_TIMEOUT, so the
 // queue moves on and no later change is refused behind it.
 export const HOST_TOOL_SET_BUDGET_MS = 5_000;
+
+// The single bounded settle before a readback mismatch fails closed: one re-read after the known
+// setter settles, capped so a hung setter cannot hold the host's tool call past this plus its budget.
+const HOST_TOOL_SETTLE_MS = 250;
 
 // A fresh host tool set for one registration: nothing is removed yet and no change is in flight.
 export function hostToolSetOf(pi: HostToolsApi): HostToolSet {
@@ -102,6 +106,25 @@ async function applyHostMode(tools: HostToolSet, mode: PolicyMode, isCurrent: ()
     }
   }
   if (!sameToolNames(pi.getActiveTools(), plan.wanted)) {
+    if (setter !== undefined) {
+      // One bounded settle: the setter already settled within budget, but the host may need a
+      // turn to show it. Await it (or the cap for a setter still in flight), read back once more,
+      // and re-check once. A persistent mismatch still fails closed below.
+      await Promise.race([
+        setter.then(
+          () => undefined,
+          () => undefined,
+        ),
+        sleep(HOST_TOOL_SETTLE_MS).then(() => undefined),
+      ]);
+      readBack();
+      if (sameToolNames(pi.getActiveTools(), plan.wanted)) {
+        return;
+      }
+    }
+    // Bare POLICY_DENIED: no fitting catalogue cause exists for a queue-full refusal or a pure
+    // readback mismatch, so forcing one would mislabel. Only a setter timeout carries a
+    // catalogue code (TOOL_TIMEOUT, thrown above), which the plugin carries as the cause.
     throw makeRealmError("POLICY_DENIED");
   }
 }
