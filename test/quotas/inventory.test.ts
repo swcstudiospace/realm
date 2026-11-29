@@ -4,6 +4,8 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { collectStateInventory, listCheckpointRecords } from "../../src/quotas/inventory.js";
 
 function layout(t: TestContext): string {

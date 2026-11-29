@@ -54,6 +54,7 @@ import { hostPluginsCheck } from "./host-checks.js";
 import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
 
+export type { ConnectSocket } from "../runtime/podman-probe.js";
 export type CheckId =
   | "policy-file"
   | "state-dir"

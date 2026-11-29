@@ -2,6 +2,8 @@
 // per-stack byte breakdowns. All filesystem access goes through FsSeams so hermetic tests
 // inject fakes or build temp dirs; every async boundary is bounded by the caller (the
 // checkpoint gate uses bounded(), the doctor and daemon use withTimeout()).
+import { readdir, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { checkpointSessionDirOf } from "../session/paths.js";
 import type { CheckpointDescriptor } from "./quotas.js";
 
