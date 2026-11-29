@@ -225,7 +225,8 @@ function isPidAlive(pid: number): boolean {
 
 async function waitForPidGone(pid: number): Promise<boolean> {
   const outcome = await pollUntil(
-    async () => (isPidAlive(pid) ? { done: false, detail: `pid ${String(pid)} still alive` } : { done: true }),
+    () =>
+      Promise.resolve(isPidAlive(pid) ? { done: false, detail: `pid ${String(pid)} still alive` } : { done: true }),
     { timeoutMs: DAEMON_GONE_TIMEOUT_MS, intervalMs: 1_000 },
   );
   return outcome.ok;
@@ -723,10 +724,16 @@ function dispatchSleep(mcp: McpSession): { readonly sleeped: Promise<unknown>; r
   // executor form carries the explanation instead of the helper.
   const settledEarly = new Promise<boolean>((markSettled) => {
     void sleeped.then(
-      () => markSettled(true),
-      () => markSettled(true),
+      () => {
+        markSettled(true);
+      },
+      () => {
+        markSettled(true);
+      },
     );
-    setTimeout(() => markSettled(false), EXEC_SETTLE_WAIT_MS);
+    setTimeout(() => {
+      markSettled(false);
+    }, EXEC_SETTLE_WAIT_MS);
   });
   return { sleeped, settledEarly };
 }
