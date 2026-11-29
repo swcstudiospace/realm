@@ -360,6 +360,6 @@ void test("the driver roots add no check id: a config adds only driver-socket an
   const { workspace, stateDir, policyPath } = layout(t);
   const results = await runChecks({ policyPath, stateDir, env: DOCTOR_ENV, runtimeConfig: rootConfig(stateDir, workspace) });
   const ids = results.map((result) => result.id);
-  assert.deepEqual(ids, [...REGISTERED_IDS.slice(0, -3), "driver-socket", "gateway", "host-plugins", "capability-tokens", "omp-plugin", "disk-quotas"]);
+  assert.deepEqual(ids, [...REGISTERED_IDS.slice(0, -4), "driver-socket", "gateway", "host-plugins", "capability-tokens", "omp-plugin", "disk-quotas"]);
   assert.equal(new Set(ids).size, ids.length, "no check id appears twice");
 });
