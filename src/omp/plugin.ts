@@ -443,11 +443,22 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
         try {
           const status = await client.status();
           const mode = modeOf(status);
-          const hostCode = await setHostMode(session.tools, mode, () => isCurrent() && !spent).then(
-            () => null,
-            () => "POLICY_DENIED" as const,
-          );
-          return { client, refusal, status, hostCode };
+          let hostCode: "POLICY_DENIED" | null = null;
+          let hostCauseCode: ErrorCode | undefined = undefined;
+          try {
+            await setHostMode(session.tools, mode, () => isCurrent() && !spent);
+          } catch (error: unknown) {
+            // The host set stays POLICY_DENIED (terminal, never auto-retried): only the cause
+            // is carried, and only when the failure already holds a catalogue code distinct
+            // from POLICY_DENIED itself (a setter timeout throws TOOL_TIMEOUT). Queue-full
+            // and pure readback mismatches stay bare: no fitting catalogue cause exists.
+            hostCode = "POLICY_DENIED";
+            hostCauseCode =
+              error instanceof RealmError
+                ? (error.causeCode ?? (error.code !== "POLICY_DENIED" ? error.code : undefined))
+                : undefined;
+          }
+          return { client, refusal, status, hostCode, hostCauseCode };
         } catch (error: unknown) {
           client.close();
           throw error;
@@ -459,6 +470,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       readonly status: DaemonStatus;
       readonly refusal: RealmError | null;
       readonly hostCode: "POLICY_DENIED" | null;
+      readonly hostCauseCode: ErrorCode | undefined;
     } | null = null;
     let code = "OPENSHELL_START_FAILED";
     let causeCode: ErrorCode | undefined = undefined;
@@ -498,7 +510,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
         paintRefusalWithCause(session, attached.refusal.code, attached.refusal.causeCode, true);
       }
     } else {
-      paintRefusal(session, attached.hostCode);
+      paintRefusalWithCause(session, attached.hostCode, attached.hostCauseCode);
     }
     // The toggle line paints once per session alongside the first daemon paint, inside this same
     // error path: a widget failure surfaces as exactly one notice (noticeFailure), never a kill.
@@ -508,7 +520,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       ctx.ui.notify(attached.status.notice);
     }
     if (attached.hostCode !== null) {
-      return { outcome: "failed", code: attached.hostCode, causeCode: undefined };
+      return { outcome: "failed", code: attached.hostCode, causeCode: attached.hostCauseCode };
     }
     if (attached.refusal !== null) {
       return { outcome: "failed", code: attached.refusal.code, causeCode: attached.refusal.causeCode };
@@ -901,9 +913,15 @@ export async function guardHostToolCall(
   }
   try {
     await setHostMode(tools, modeOf(status), isCurrent);
-  } catch {
+  } catch (error: unknown) {
+    // Verdict reason stays bare POLICY_DENIED (fails closed, terminal): only the paint carries
+    // the cause, and only when the failure already holds a distinct catalogue code.
+    const causeCode =
+      error instanceof RealmError
+        ? (error.causeCode ?? (error.code !== "POLICY_DENIED" ? error.code : undefined))
+        : undefined;
     if (!moved()) {
-      paintRefusal(session, "POLICY_DENIED");
+      paintRefusalWithCause(session, "POLICY_DENIED", causeCode);
     }
     return { block: true, reason: "POLICY_DENIED" };
   }
