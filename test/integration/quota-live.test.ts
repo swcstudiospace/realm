@@ -113,10 +113,13 @@ void test(
     const activeLimits = activeUsage["limits"] as Record<string, unknown>;
     assert.equal(activeLimits["maxCheckpointsPerSession"], 10, "the daemon resolves the measured defaults");
 
-    // A create under the active session refuses and evicts nothing.
+    // A create under the active session refuses and evicts nothing. The live session holds
+    // the workspace binding, so the refusal is LOCK_CONFLICT (REALM_NOT_ACTIVE would misreport
+    // a live session as absent).
     const whileActive = await runCli(["checkpoint", "create", "--workspace", fx.workspace, "--id", "nope"], deps);
     assert.equal(whileActive.exitCode, 1);
-    assert.match(whileActive.stdout, /REALM_NOT_ACTIVE/);
+    assert.match(whileActive.stdout, /LOCK_CONFLICT/);
+    assert.equal(existsSync(join(sessionCheckpoints, "nope")), false, "the refused create evicts nothing");
 
     // Down stops the daemon; the checkpoint path below pins the project in memory and proves
     // the sandbox stopped through the absent socket plus the faked Podman.
