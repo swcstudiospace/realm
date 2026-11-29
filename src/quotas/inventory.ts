@@ -1,0 +1,219 @@
+// State-dir inventory (Phase 62). Walks the state directory into per-project usage and
+// per-stack byte breakdowns. All filesystem access goes through FsSeams so hermetic tests
+// inject fakes or build temp dirs; every async boundary is bounded by the caller (the
+// checkpoint gate uses bounded(), the doctor and daemon use withTimeout()).
+import { readdir, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
+import { checkpointSessionDirOf } from "../session/paths.js";
+import type { CheckpointDescriptor } from "./quotas.js";
+
+export interface DirEntry {
+  readonly name: string;
+  readonly isDirectory: boolean;
+}
+
+export interface FileStat {
+  readonly bytes: number;
+  readonly mtimeMs: number;
+}
+
+export interface FsSeams {
+  readonly readdir: (dir: string) => Promise<readonly DirEntry[]>;
+  readonly stat: (path: string) => Promise<FileStat | undefined>;
+  readonly removeDir: (path: string) => Promise<void>;
+}
+
+async function readDir(dir: string): Promise<readonly DirEntry[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  return entries.map((entry) => ({ name: entry.name, isDirectory: entry.isDirectory() }));
+}
+
+async function statPath(path: string): Promise<FileStat | undefined> {
+  try {
+    const info = await stat(path);
+    return { bytes: info.size, mtimeMs: info.mtimeMs };
+  } catch {
+    return undefined;
+  }
+}
+
+async function removePath(path: string): Promise<void> {
+  await rm(path, { recursive: true, force: true });
+}
+
+// The production seams over node:fs. A missing path stats as undefined, so absent
+// stack directories read as zero bytes instead of failing the inventory.
+export const nodeFsSeams: FsSeams = {
+  readdir: readDir,
+  stat: statPath,
+  removeDir: removePath,
+};
+
+// One committed checkpoint with its completeness: complete means manifest.json is present.
+// Partials belong to recovery, never to eviction.
+export interface CheckpointRecord extends CheckpointDescriptor {
+  readonly complete: boolean;
+}
+
+// Recursive logical bytes under a directory. A missing directory reads as zero, so absent
+// stacks never fail the inventory.
+export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams): Promise<number> {
+  let total = 0;
+  let entries: readonly DirEntry[];
+  try {
+    entries = await seams.readdir(dir);
+  } catch {
+    return 0;
+  }
+  for (const entry of entries) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory) {
+      total += await duBytes(path, seams);
+    } else {
+      total += (await seams.stat(path))?.bytes ?? 0;
+    }
+  }
+  return total;
+}
+
+// The committed checkpoints of one session, oldest mtime first. A session without a
+// checkpoint directory reports none. Sizes are logical file bytes, not disk blocks.
+export async function listCheckpointRecords(
+  stateDir: string,
+  sessionId: string,
+  seams: FsSeams = nodeFsSeams,
+): Promise<readonly CheckpointRecord[]> {
+  const sessionDir = checkpointSessionDirOf(stateDir, sessionId);
+  let entries: readonly DirEntry[];
+  try {
+    entries = await seams.readdir(sessionDir);
+  } catch {
+    return [];
+  }
+  const records: CheckpointRecord[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory) {
+      continue;
+    }
+    const dir = join(sessionDir, entry.name);
+    const [bytes, manifest] = await Promise.all([
+      duBytes(dir, seams),
+      seams.stat(join(dir, "manifest.json")),
+    ]);
+    const dirStat = await seams.stat(dir);
+    records.push({
+      id: entry.name,
+      bytes,
+      mtimeMs: manifest?.mtimeMs ?? dirStat?.mtimeMs ?? 0,
+      complete: manifest !== undefined,
+    });
+  }
+  return records.sort((a, b) => a.mtimeMs - b.mtimeMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+export interface SessionInventory {
+  readonly sessionId: string;
+  readonly bound: boolean;
+  readonly recordBytes: number;
+  readonly checkpoints: readonly CheckpointRecord[];
+  readonly checkpointBytes: number;
+}
+
+// The per-stack byte breakdown of one state directory. Stacks absent on disk read as zero.
+export interface StateInventory {
+  readonly stateDir: string;
+  readonly sessions: readonly SessionInventory[];
+  readonly stacks: Readonly<Record<string, number>>;
+  readonly totalBytes: number;
+}
+
+const STACK_DIRS = [
+  "sessions",
+  "checkpoints",
+  "bindings",
+  "workspaces",
+  "workspace-pins",
+  "audit",
+  "gateway",
+  "sandboxes",
+  "secrets",
+  "bin",
+  "capability",
+  "hosts",
+  "run",
+  "runtime",
+] as const;
+
+// The whole state inventory: per-project sessions (record + checkpoints + bound flag from
+// the workspace registry) and per-stack bytes. Session ids union the sessions/*.json
+// records with directory names directly under checkpoints/ so checkpoints of down
+// (record-deleted) sessions still surface per-project usage. Never throws for absent
+// directories; a missing sessions, checkpoints, or workspaces directory reads as empty.
+export async function collectStateInventory(
+  stateDir: string,
+  seams: FsSeams = nodeFsSeams,
+): Promise<StateInventory> {
+  const sessionsDir = join(stateDir, "sessions");
+  const checkpointsDir = join(stateDir, "checkpoints");
+  const workspacesDir = join(stateDir, "workspaces");
+  let sessionFiles: readonly DirEntry[];
+  try {
+    sessionFiles = await seams.readdir(sessionsDir);
+  } catch {
+    sessionFiles = [];
+  }
+  let checkpointDirs: readonly DirEntry[];
+  try {
+    checkpointDirs = await seams.readdir(checkpointsDir);
+  } catch {
+    checkpointDirs = [];
+  }
+  const recordIds = new Set<string>();
+  for (const file of sessionFiles) {
+    if (file.isDirectory || !file.name.endsWith(".json")) {
+      continue;
+    }
+    recordIds.add(file.name.slice(0, -".json".length));
+  }
+  const sessionIds = new Set<string>(recordIds);
+  for (const entry of checkpointDirs) {
+    sessionIds.add(entry.name);
+  }
+  const sessions: SessionInventory[] = [];
+  for (const sessionId of sessionIds) {
+    const checkpoints = await listCheckpointRecords(stateDir, sessionId, seams);
+    const checkpointBytes = await duBytes(checkpointSessionDirOf(stateDir, sessionId), seams);
+    if (recordIds.has(sessionId)) {
+      const [record, binding] = await Promise.all([
+        seams.stat(join(sessionsDir, `${sessionId}.json`)),
+        seams.stat(join(workspacesDir, `${sessionId}.json`)),
+      ]);
+      sessions.push({
+        sessionId,
+        bound: binding !== undefined,
+        recordBytes: record?.bytes ?? 0,
+        checkpoints,
+        checkpointBytes,
+      });
+    } else {
+      sessions.push({
+        sessionId,
+        bound: false,
+        recordBytes: 0,
+        checkpoints,
+        checkpointBytes,
+      });
+    }
+  }
+  sessions.sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
+  const stacks: Record<string, number> = {};
+  for (const stack of STACK_DIRS) {
+    stacks[stack] = await duBytes(join(stateDir, stack), seams);
+  }
+  return {
+    stateDir,
+    sessions,
+    stacks,
+    totalBytes: await duBytes(stateDir, seams),
+  };
+}

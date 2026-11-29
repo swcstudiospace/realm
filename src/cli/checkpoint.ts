@@ -49,6 +49,12 @@ import {
   type CheckpointScope,
   type SandboxRunning,
 } from "../session/checkpoint.js";
+import { duBytes, listCheckpointRecords, nodeFsSeams } from "../quotas/inventory.js";
+import {
+  checkQuotaFit,
+  resolveQuotaLimits,
+  type QuotaLimits,
+} from "../quotas/quotas.js";
 import { controlSocketPath, isSessionId, type EnvironmentLike } from "../session/paths.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import type { CliResult } from "./main.js";
@@ -216,7 +222,7 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
           deps.listContainersByLabel ?? ((key, value) => listThroughPodman(deps.env, key, value)),
       }
     : undefined;
-  return runAgainstDaemon(client, args, entry, stateRoot, podman);
+  return runAgainstDaemon(client, args, entry, stateRoot, podman, resolveQuotaLimits(config));
 }
 
 // The Podman calls of the daemonless proof. They exist only for an entry pinned in memory.
@@ -260,6 +266,7 @@ async function runAgainstDaemon(
   entry: WorkspaceEntry,
   stateRoot: string,
   podman: PodmanProof | undefined,
+  quota: QuotaLimits,
 ): Promise<CliResult> {
   // A property, not a let: the closure below sets it, and a narrowed local would read as constant at the catch.
   const state = { proofFailed: false };
@@ -286,7 +293,7 @@ async function runAgainstDaemon(
   try {
     // Pre-flight: the proof must finish before the library writes anything, so an unproven sandbox refuses here.
     await sandboxRunning(entry.sessionId);
-    return await runLibrary(args, { entry, stateRoot, sandboxRunning });
+    return await runLibrary(args, { entry, stateRoot, sandboxRunning }, quota);
   } catch (error) {
     // The library maps a throwing predicate to REALM_NOT_ACTIVE. Here the proof is the thing that could not finish,
     // so the refusal is the not-active code whatever the library reported.
@@ -296,16 +303,85 @@ async function runAgainstDaemon(
   }
 }
 
-// Runs the library operation for the scope and formats its result. A refusal is thrown for the caller to map.
-async function runLibrary(args: CheckpointArgs, scope: CheckpointScope): Promise<CliResult> {
-  const result: CheckpointResult =
-    args.command === "create"
-      ? await snapshotWorkspace({ ...scope, checkpointId: args.checkpointId })
-      : await restoreWorkspace({ ...scope, checkpointId: args.checkpointId });
-  return {
-    exitCode: 0,
-    stdout: `${JSON.stringify({ command: args.command, checkpointId: args.checkpointId, entries: result.manifest.entries.length })}\n`,
-    // One stderr line per cleanup warning. The commit held, so the exit code stays 0.
-    stderr: result.warnings.map((warning) => `warning: ${warning}\n`).join(""),
+// The bound on one quota-advice inventory read, in milliseconds. Advice is best-effort: it must
+// never hold the refusal open.
+const QUOTA_ADVICE_TIMEOUT_MS = 10_000;
+
+// Refuse-plus-advise for a quota refusal: the catalogue code on stdout with its reason, plus the
+// breached cap and its remedy on stderr. Only a create that is still over cap after hold-protected
+// eviction gets advice; any other POLICY_DENIED keeps the plain refusal, and a failed inventory
+// read does too.
+async function quotaRefusal(
+  stateRoot: string,
+  sessionId: string,
+  quota: QuotaLimits,
+): Promise<CliResult | undefined> {
+  const code = "POLICY_DENIED" as const;
+  const plain: CliResult = {
+    exitCode: 1,
+    stdout: `${code}\n`,
+    stderr: `${ERROR_CATALOGUE[code].reason}\n`,
   };
+  let records: readonly { readonly bytes: number; readonly complete: boolean }[];
+  let stateBytes: number;
+  try {
+    [records, stateBytes] = await withTimeout(
+      Promise.all([listCheckpointRecords(stateRoot, sessionId), duBytes(stateRoot, nodeFsSeams)]),
+      QUOTA_ADVICE_TIMEOUT_MS,
+      code,
+    );
+  } catch {
+    return plain;
+  }
+  const committed = records.filter((record) => record.complete);
+  const breach = checkQuotaFit({
+    sessionId,
+    checkpointCount: committed.length + 1,
+    checkpointBytes: committed.reduce((sum, record) => sum + record.bytes, 0),
+    stateBytes,
+    limits: quota,
+  });
+  if (breach === undefined) {
+    return undefined;
+  }
+  return { ...plain, stderr: `${plain.stderr}${breach.advice}\n` };
+}
+
+// Runs the library operation for the scope and formats its result. A refusal is thrown for the caller to map,
+// except a quota refusal on create, which carries its advice.
+async function runLibrary(
+  args: CheckpointArgs,
+  scope: CheckpointScope,
+  quota: QuotaLimits,
+): Promise<CliResult> {
+  if (args.command === "restore") {
+    const result: CheckpointResult = await restoreWorkspace({ ...scope, checkpointId: args.checkpointId });
+    return {
+      exitCode: 0,
+      stdout: `${JSON.stringify({ command: args.command, checkpointId: args.checkpointId, entries: result.manifest.entries.length })}\n`,
+      // One stderr line per cleanup warning. The commit held, so the exit code stays 0.
+      stderr: result.warnings.map((warning) => `warning: ${warning}\n`).join(""),
+    };
+  }
+  try {
+    const result: CheckpointResult = await snapshotWorkspace({
+      ...scope,
+      checkpointId: args.checkpointId,
+      quota,
+    });
+    return {
+      exitCode: 0,
+      stdout: `${JSON.stringify({ command: args.command, checkpointId: args.checkpointId, entries: result.manifest.entries.length })}\n`,
+      // One stderr line per cleanup warning. The commit held, so the exit code stays 0.
+      stderr: result.warnings.map((warning) => `warning: ${warning}\n`).join(""),
+    };
+  } catch (error) {
+    if (error instanceof RealmError && error.code === "POLICY_DENIED") {
+      const advised = await quotaRefusal(scope.stateRoot, scope.entry.sessionId, quota);
+      if (advised !== undefined) {
+        return advised;
+      }
+    }
+    throw error;
+  }
 }

@@ -408,11 +408,14 @@ void test("E4: the commands that use the control socket without a token still wo
   assert.ok(Array.isArray(checks), "the daemon's doctor reply is the list of checks");
   const last: unknown = checks[checks.length - 1];
   const secondLast: unknown = checks[checks.length - 2];
+  const thirdLast: unknown = checks[checks.length - 3];
   assert.ok(typeof last === "object" && last !== null && "id" in last && "status" in last);
   assert.ok(typeof secondLast === "object" && secondLast !== null && "id" in secondLast && "status" in secondLast);
-  assert.equal(last.id, "omp-plugin", "omp-plugin is the last item");
-  assert.equal(secondLast.id, "capability-tokens", "capability-tokens stays directly before omp-plugin");
-  assert.equal(secondLast.status, "pass", "a daemon with its keyring passes the capability-tokens item");
+  assert.ok(typeof thirdLast === "object" && thirdLast !== null && "id" in thirdLast && "status" in thirdLast);
+  assert.equal(last.id, "disk-quotas");
+  assert.equal(secondLast.id, "omp-plugin");
+  assert.equal(thirdLast.id, "capability-tokens", "capability-tokens stays directly before omp-plugin");
+  assert.equal(thirdLast.status, "pass", "a daemon with its keyring passes the capability-tokens item");
 
   // The status call that realm checkpoint and the liveness probe make: a client built without a host, no token.
   const probe = connectDaemon(world.fixture.socketPath, world.fixture.selectionFor(project));
@@ -548,10 +551,13 @@ void test("E9: with no policy file at all the daemon enforces: its keyring exist
   assert.ok(Array.isArray(checks));
   const last: unknown = checks[checks.length - 1];
   const secondLast: unknown = checks[checks.length - 2];
+  const thirdLast: unknown = checks[checks.length - 3];
   assert.ok(typeof last === "object" && last !== null && "id" in last && "status" in last);
   assert.ok(typeof secondLast === "object" && secondLast !== null && "id" in secondLast && "status" in secondLast);
-  assert.equal(last.id, "omp-plugin");
-  assert.equal(secondLast.id, "capability-tokens");
-  assert.equal(secondLast.status, "pass");
+  assert.ok(typeof thirdLast === "object" && thirdLast !== null && "id" in thirdLast && "status" in thirdLast);
+  assert.equal(last.id, "disk-quotas");
+  assert.equal(secondLast.id, "omp-plugin");
+  assert.equal(thirdLast.id, "capability-tokens");
+  assert.equal(thirdLast.status, "pass");
   assert.equal(attachLinesOf(auditLinesOf(world, project)).length, 0, "no attach was needed to create the keyring");
 });

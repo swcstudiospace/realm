@@ -37,6 +37,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "host-plugins",
   "capability-tokens",
   "omp-plugin",
+  "disk-quotas",
 ];
 
 interface Layout {

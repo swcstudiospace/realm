@@ -1128,5 +1128,46 @@
       "name": "paintAdvisory",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     }
+    ,
+    {
+      "file": "src/quotas/quotas.ts",
+      "name": "DEFAULT_MAX_CHECKPOINTS_PER_SESSION",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/quotas/quotas.ts",
+      "name": "DEFAULT_MAX_CHECKPOINT_BYTES_PER_SESSION",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/quotas/quotas.ts",
+      "name": "DEFAULT_MAX_STATE_BYTES",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/quotas/quotas.ts",
+      "name": "QuotaBreach",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/quotas/quotas.ts",
+      "name": "HeldCheckpoint",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/quotas/quotas.ts",
+      "name": "EvictionPlan",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/quotas/quotas.ts",
+      "name": "ExhaustionProjection",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/quotas/inventory.ts",
+      "name": "SessionInventory",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    }
   ]
 }

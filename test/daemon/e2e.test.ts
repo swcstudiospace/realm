@@ -280,7 +280,7 @@ void test("doctor through the CLI against the fake-backed daemon lists every ite
 
   const report = JSON.parse(result.stdout) as CheckResult[];
   assert.ok(Array.isArray(report));
-  // Six pre-existing items, Phase 6's two, Phase 9.7's two, and the three runtime checks when the daemon has a config.
+  // Six pre-existing items, Phase 6's two, Phase 9.7's two, the three runtime checks when the daemon has a config, and disk-quotas last.
   const ids = report.map((item) => item.id);
   const expectedIds: readonly CheckId[] = [
     "policy-file",
@@ -299,6 +299,7 @@ void test("doctor through the CLI against the fake-backed daemon lists every ite
     "host-plugins",
     "capability-tokens",
     "omp-plugin",
+    "disk-quotas",
   ];
   for (const expected of expectedIds) {
     assert.ok(ids.includes(expected), `doctor report must list ${expected}`);
@@ -315,9 +316,9 @@ void test("doctor through the CLI against the fake-backed daemon lists every ite
     ids.indexOf("host-binaries") > ids.indexOf("agentos") && ids.indexOf("kernel-hardening") > ids.indexOf("host-binaries"),
     "host-binaries and kernel-hardening must be appended after agentos, in that order",
   );
-  assert.equal(ids.at(-1), "omp-plugin", "omp-plugin is the last item of the daemon report");
-  assert.equal(ids.at(-2), "capability-tokens", "capability-tokens stays directly before it");
-  assert.equal(ids.at(-3), "host-plugins", "host-plugins stays directly before capability-tokens");
+  assert.equal(ids.at(-1), "disk-quotas", "disk-quotas is the last item of the daemon report");
+  assert.equal(ids.at(-2), "omp-plugin", "omp-plugin stays directly before disk-quotas");
+  assert.equal(ids.at(-3), "capability-tokens", "capability-tokens stays directly before omp-plugin");
 
   for (const item of report) {
     assert.ok(typeof item.id === "string");

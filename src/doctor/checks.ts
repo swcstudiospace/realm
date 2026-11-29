@@ -8,7 +8,8 @@
 // Phase 6 appends control-channel and agentos to REGISTERED deliberately (CLI-03; P6-D6,
 // P6-D14); the list is a costly change under D-44. Phase 9.7 appends host-binaries and
 // kernel-hardening after agentos for the same reason. Phase 21 appends host-plugins, Phase 32 appends
-// capability-tokens after it, and Phase 55 appends omp-plugin after capability-tokens.
+// capability-tokens after it, Phase 55 appends omp-plugin after capability-tokens, and Phase 62
+// appends disk-quotas after omp-plugin.
 //
 // Details and fixes name paths, rules, and schema pointers. They never carry a value read
 // from the policy file (the privacy rule in src/contract/validate.ts).
@@ -50,9 +51,10 @@ import {
   type HostBinaryPins,
 } from "./checks-host.js";
 import { hostPluginsCheck } from "./host-checks.js";
+import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
-export type { ConnectSocket } from "../runtime/podman-probe.js";
 
+export type { ConnectSocket } from "../runtime/podman-probe.js";
 export type CheckId =
   | "policy-file"
   | "state-dir"
@@ -69,7 +71,8 @@ export type CheckId =
   | "gateway"
   | "host-plugins"
   | "capability-tokens"
-  | "omp-plugin";
+  | "omp-plugin"
+  | "disk-quotas";
 export type CheckStatus = "pass" | "warn" | "fail";
 
 export interface CheckResult {
@@ -210,7 +213,12 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.runtimeConfig === undefined ? {} : { runtimeConfig: options.runtimeConfig }),
   });
   const ompPlugin = await ompPluginCheck(options);
-  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin];
+  const diskQuotas = await quotaCheck({
+    stateDir: options.stateDir,
+    ...(options.runtimeConfig === undefined ? {} : { runtimeConfig: options.runtimeConfig }),
+    ...(options.probeTimeoutMs === undefined ? {} : { timeoutMs: options.probeTimeoutMs }),
+  });
+  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.

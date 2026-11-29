@@ -61,6 +61,9 @@ import { errnoOf, verifyDescriptor } from "../fs/canonicalize.js";
 import { isInsideRoot, type PinnedRoot, verifyPinnedAt } from "../fs/root.js";
 import { acquireSessionLock, releaseSessionLock } from "./checkpoint-lock.js";
 import { checkpointDirOf, checkpointSessionDirOf, checkpointsDirOf } from "./paths.js";
+import { duBytes, listCheckpointRecords, nodeFsSeams } from "../quotas/inventory.js";
+import type { QuotaLimits } from "../quotas/quotas.js";
+import { enforceSnapshotQuota } from "../quotas/snapshot-gate.js";
 import { verifyWorkspaceEntry, type WorkspaceEntry } from "./workspace-registry.js";
 
 // Each copy, scan and move runs under this bound. A workspace tree can be large, so a copy of it on a loaded disk can
@@ -116,6 +119,8 @@ export interface CheckpointScope {
 
 export type SnapshotRequest = CheckpointScope & {
   readonly checkpointId: string;
+  // Quota caps for the create (Phase 62). Absent, the create runs as before with no quota gate.
+  readonly quota?: QuotaLimits;
 };
 
 export type RestoreRequest = CheckpointScope & {
@@ -204,7 +209,9 @@ async function takeSnapshot(request: SnapshotRequest): Promise<CheckpointResult>
   await ensureSessionDir(stateRoot, workspace.sessionId);
   const lockPath = acquireSessionLock(checkpointSessionDirOf(stateRoot, workspace.sessionId));
   const steps: Steps = { pending: undefined, stuck: false };
-  return settleUnderLock(lockPath, steps, () => snapshotLocked(stateRoot, workspace, checkpointDir, steps));
+  return settleUnderLock(lockPath, steps, () =>
+    snapshotLocked(stateRoot, workspace, checkpointDir, steps, request.quota),
+  );
 }
 
 async function snapshotLocked(
@@ -212,6 +219,7 @@ async function snapshotLocked(
   workspace: Workspace,
   checkpointDir: string,
   steps: Steps,
+  quota: QuotaLimits | undefined,
 ): Promise<CheckpointResult> {
   const { pinned, sessionId, workspaceRoot, sandboxRunning } = workspace;
   await requireSandboxStopped(sandboxRunning, sessionId);
@@ -221,6 +229,15 @@ async function snapshotLocked(
   await reserveCheckpointDir(checkpointDir);
   try {
     const before = await bounded(steps, scanTree(pinned.realPath, pinned));
+    if (quota !== undefined) {
+      const newBytes = before.entries.reduce((sum, entry) => sum + entry.size, 0);
+      await enforceSnapshotQuota(sessionId, newBytes, quota, {
+        listRecords: () => bounded(steps, listCheckpointRecords(stateRoot, sessionId)),
+        readStateBytes: () => bounded(steps, duBytes(stateRoot, nodeFsSeams)),
+        probeActive: () => bounded(steps, Promise.resolve(sandboxRunning(sessionId))),
+        evict: (id: string) => bounded(steps, removeDir(join(checkpointSessionDirOf(stateRoot, sessionId), id))),
+      });
+    }
     const treeDir = join(checkpointDir, TREE_DIR);
     await makePrivateDir(treeDir);
     await bounded(steps, copyTree(pinned.realPath, treeDir));

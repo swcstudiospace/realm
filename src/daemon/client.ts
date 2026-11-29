@@ -33,6 +33,7 @@ import type { StatusValue, ToolOutcome } from "../tools/dispatch.js";
 import type { PolicyMode } from "../contract/validate.js";
 import type { HostId } from "../host/types.js";
 import { isSessionId, sessionIdOfWorkspace } from "../session/paths.js";
+import type { SessionQuotaUsage } from "../quotas/quotas.js";
 
 // The status value plus the policy mode the daemon reports (src/contract/validate.ts PolicyMode).
 // notice is present only when the daemon's startup reap destroyed a previous sandbox; it is user-facing text.
@@ -44,6 +45,9 @@ export interface DaemonStatus extends StatusValue {
   readonly boundRoot?: string;
   // The session id of the pinned root (contract C4). Every status and up reply carries it.
   readonly sessionId: string;
+  // The per-project quota line (Phase 62). Present on status replies whose inventory read finished
+  // inside the bound; older daemons omit it.
+  readonly usage?: SessionQuotaUsage;
 }
 
 export interface DaemonClient {

@@ -258,3 +258,44 @@ void test("ONB-03: describeRuntimeConfigProblems names the overlap for explicit 
   assert.deepEqual(describeRuntimeConfigProblems("not an object"), ["config.json is not a JSON object"]);
   assert.deepEqual(describeRuntimeConfigProblems(null), ["config.json is not a JSON object"]);
 });
+
+void test("Phase 62: quota keys are optional and load when positive integers", () => {
+  const config = loadRuntimeConfig({
+    ...validInput(),
+    maxCheckpointsPerSession: 5,
+    maxCheckpointBytesPerSession: 1024,
+    maxStateBytes: 2048,
+  });
+  assert.equal(config.maxCheckpointsPerSession, 5);
+  assert.equal(config.maxCheckpointBytesPerSession, 1024);
+  assert.equal(config.maxStateBytes, 2048);
+});
+
+void test("Phase 62: absent quota keys stay absent so the measured defaults apply", () => {
+  const config = loadRuntimeConfig(validInput());
+  assert.equal("maxCheckpointsPerSession" in config, false);
+  assert.equal("maxCheckpointBytesPerSession" in config, false);
+  assert.equal("maxStateBytes" in config, false);
+});
+
+void test("Phase 62: non-positive-integer quota keys are rejected with SCHEMA_INVALID", () => {
+  for (const key of ["maxCheckpointsPerSession", "maxCheckpointBytesPerSession", "maxStateBytes"]) {
+    for (const value of [0, -1, 1.5, Number.NaN, "10", null, true]) {
+      assert.equal(rejectionCode({ ...validInput(), [key]: value }), "SCHEMA_INVALID", `${key}=${String(value)}`);
+    }
+  }
+});
+
+void test("Phase 62: describeRuntimeConfigProblems names bad quota keys without echoing values", () => {
+  const problems = describeRuntimeConfigProblems({
+    ...validInput(),
+    maxCheckpointsPerSession: 0,
+    maxCheckpointBytesPerSession: "huge",
+    maxStateBytes: -5,
+  });
+  assert.deepEqual(problems, [
+    "maxCheckpointsPerSession is not a positive integer",
+    "maxCheckpointBytesPerSession is not a positive integer",
+    "maxStateBytes is not a positive integer",
+  ]);
+});
