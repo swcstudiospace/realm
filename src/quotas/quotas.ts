@@ -1,0 +1,240 @@
+// Disk and state quotas (Phase 62). Measured defaults, refuse-plus-advise fit decisions,
+// hold-protected eviction selection, and projected-exhaustion estimates. Pure: no filesystem,
+// no clock, no environment. The inventory walker (inventory.ts) supplies the inputs; the
+// checkpoint library, the CLI, the daemon status path and the doctor check consume the outputs.
+
+export interface QuotaLimits {
+  readonly maxCheckpointsPerSession: number;
+  readonly maxCheckpointBytesPerSession: number;
+  readonly maxStateBytes: number;
+}
+
+// The operator's quota keys in config.json (src/runtime/config.ts). Every key is optional;
+// resolveQuotaLimits fills the measured default for an absent one.
+export interface QuotaInput {
+  readonly maxCheckpointsPerSession?: number;
+  readonly maxCheckpointBytesPerSession?: number;
+  readonly maxStateBytes?: number;
+}
+
+// Measured 2026-11-29 on the VPS live realms (realm, realmdev, realmlive):
+// state totals ~39.4 MB, dominated by bin/ (a 37.5 MB supervisor install, not growth);
+// mutable state per stack 42-227 KB with zero checkpoints anywhere; project workspaces
+// 56.8 MB (realm) and 1.08 GB (realmdev), so one checkpoint of the largest live project
+// costs ~1.1 GB. The per-session byte cap sits ~7x above that largest measured single
+// checkpoint, the count cap keeps a generous restore history, and the state cap sits
+// ~400x above the largest measured state total: normal use never trips them, only
+// runaway growth refuses.
+export const DEFAULT_MAX_CHECKPOINTS_PER_SESSION = 10;
+export const DEFAULT_MAX_CHECKPOINT_BYTES_PER_SESSION = 8 * 1024 * 1024 * 1024;
+export const DEFAULT_MAX_STATE_BYTES = 16 * 1024 * 1024 * 1024;
+
+export function resolveQuotaLimits(input: QuotaInput): QuotaLimits {
+  return {
+    maxCheckpointsPerSession: input.maxCheckpointsPerSession ?? DEFAULT_MAX_CHECKPOINTS_PER_SESSION,
+    maxCheckpointBytesPerSession:
+      input.maxCheckpointBytesPerSession ?? DEFAULT_MAX_CHECKPOINT_BYTES_PER_SESSION,
+    maxStateBytes: input.maxStateBytes ?? DEFAULT_MAX_STATE_BYTES,
+  };
+}
+
+// One committed checkpoint as the inventory reports it. mtimeMs orders oldest-first;
+// incomplete partials never appear here (recovery owns those, never eviction).
+export interface CheckpointDescriptor {
+  readonly id: string;
+  readonly bytes: number;
+  readonly mtimeMs: number;
+}
+
+export type QuotaScope = "checkpoints-per-session" | "checkpoint-bytes-per-session" | "state-bytes";
+
+// A cap that does not fit, with the operator-facing remedy. Numbers are sizes and counts,
+// never secrets or paths, so the advice is safe for stderr and doctor output.
+export interface QuotaBreach {
+  readonly scope: QuotaScope;
+  readonly limit: number;
+  readonly used: number;
+  readonly advice: string;
+}
+
+export interface QuotaFitInput {
+  readonly sessionId: string;
+  // Committed checkpoints after the pending create (count includes the one being created).
+  readonly checkpointCount: number;
+  // Bytes of the session's checkpoint directory plus the estimated new checkpoint, when known.
+  readonly checkpointBytes: number;
+  readonly stateBytes: number;
+  readonly limits: QuotaLimits;
+}
+
+// Refuse-plus-advise: undefined when everything fits, otherwise the first breached cap with
+// the remedy. The count cap is checked first because it is the cheapest to fix (eviction),
+// then the per-session bytes, then the whole-state bytes.
+export function checkQuotaFit(input: QuotaFitInput): QuotaBreach | undefined {
+  if (input.checkpointCount > input.limits.maxCheckpointsPerSession) {
+    return {
+      scope: "checkpoints-per-session",
+      limit: input.limits.maxCheckpointsPerSession,
+      used: input.checkpointCount,
+      advice:
+        `session ${input.sessionId} holds ${input.checkpointCount} checkpoints against ` +
+        `maxCheckpointsPerSession ${input.limits.maxCheckpointsPerSession}: ` +
+        `remove the oldest checkpoint directories of this session or raise ` +
+        `maxCheckpointsPerSession in config.json`,
+    };
+  }
+  if (input.checkpointBytes > input.limits.maxCheckpointBytesPerSession) {
+    return {
+      scope: "checkpoint-bytes-per-session",
+      limit: input.limits.maxCheckpointBytesPerSession,
+      used: input.checkpointBytes,
+      advice:
+        `session ${input.sessionId} checkpoints use ${formatBytes(input.checkpointBytes)} against ` +
+        `maxCheckpointBytesPerSession ${formatBytes(input.limits.maxCheckpointBytesPerSession)}: ` +
+        `remove the oldest checkpoint directories of this session or raise ` +
+        `maxCheckpointBytesPerSession in config.json`,
+    };
+  }
+  if (input.stateBytes > input.limits.maxStateBytes) {
+    return {
+      scope: "state-bytes",
+      limit: input.limits.maxStateBytes,
+      used: input.stateBytes,
+      advice:
+        `state uses ${formatBytes(input.stateBytes)} against maxStateBytes ` +
+        `${formatBytes(input.limits.maxStateBytes)}: ` +
+        `remove old checkpoints or raise maxStateBytes in config.json`,
+    };
+  }
+  return undefined;
+}
+
+export type EvictionHold = "active-session" | "only-checkpoint" | "most-recent" | "partial";
+
+export interface HeldCheckpoint {
+  readonly checkpoint: CheckpointDescriptor;
+  readonly hold: EvictionHold;
+}
+
+export interface EvictionPlan {
+  // Oldest-first: evict from the front until the caps fit.
+  readonly evict: readonly CheckpointDescriptor[];
+  // Every checkpoint the holds protect, each with its reason, so a test can prove each hold.
+  readonly held: readonly HeldCheckpoint[];
+}
+
+// Hold-protected eviction selection over the session's committed checkpoints:
+//   - active-session: while the session's sandbox is active nothing is evictable;
+//   - only-checkpoint: the last remaining checkpoint is never evicted;
+//   - most-recent: the newest checkpoint is never evicted;
+//   - partial: incomplete entries are never evictable (recovery owns them).
+// The input mixes committed and partial entries; only committed ones with complete: true
+// are candidates. Everything else is reported held.
+export function selectEvictionCandidates(
+  checkpoints: readonly (CheckpointDescriptor & { readonly complete: boolean })[],
+  isActiveSession: boolean,
+): EvictionPlan {
+  if (isActiveSession) {
+    return {
+      evict: [],
+      held: checkpoints.map((checkpoint) => ({ checkpoint, hold: "active-session" as const })),
+    };
+  }
+  const committed = checkpoints.filter((checkpoint) => checkpoint.complete);
+  const partials: readonly HeldCheckpoint[] = checkpoints
+    .filter((checkpoint) => !checkpoint.complete)
+    .map((checkpoint) => ({ checkpoint, hold: "partial" as const }));
+  if (committed.length <= 1) {
+    return {
+      evict: [],
+      held: [
+        ...committed.map((checkpoint) => ({ checkpoint, hold: "only-checkpoint" as const })),
+        ...partials,
+      ],
+    };
+  }
+  const oldestFirst = [...committed].sort(
+    (a, b) => a.mtimeMs - b.mtimeMs || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+  const newest = oldestFirst[oldestFirst.length - 1];
+  if (newest === undefined) {
+    return { evict: [], held: [...partials] };
+  }
+  return {
+    evict: oldestFirst.filter((checkpoint) => checkpoint.id !== newest.id),
+    held: [{ checkpoint: newest, hold: "most-recent" as const }, ...partials],
+  };
+}
+
+export type ExhaustionProjection =
+  | { readonly kind: "within-quota" }
+  | { readonly kind: "insufficient-history" }
+  | {
+      readonly kind: "projected";
+      readonly daysUntilExhaustion: number;
+      readonly dailyGrowthBytes: number;
+    };
+
+// Projected exhaustion of the per-session byte cap from checkpoint history: the growth rate
+// is total committed bytes over the oldest-to-newest span, and the projection divides the
+// remaining headroom by that rate. Fewer than two distinct timestamps, no growth, or no
+// headroom pressure reports honestly instead of inventing a date.
+export function projectCheckpointExhaustion(
+  checkpoints: readonly CheckpointDescriptor[],
+  bytesCap: number,
+  nowMs: number,
+): ExhaustionProjection {
+  const total = checkpoints.reduce((sum, checkpoint) => sum + checkpoint.bytes, 0);
+  const remaining = bytesCap - total;
+  if (checkpoints.length < 2 || total <= 0) {
+    return { kind: "insufficient-history" };
+  }
+  const oldest = Math.min(...checkpoints.map((checkpoint) => checkpoint.mtimeMs));
+  const newest = Math.max(...checkpoints.map((checkpoint) => checkpoint.mtimeMs));
+  const end = Math.max(nowMs, newest);
+  const spanDays = (end - oldest) / 86_400_000;
+  if (!(spanDays > 0)) {
+    return { kind: "insufficient-history" };
+  }
+  const dailyGrowthBytes = total / spanDays;
+  if (!(dailyGrowthBytes > 0)) {
+    return { kind: "within-quota" };
+  }
+  if (remaining <= 0) {
+    return { kind: "projected", daysUntilExhaustion: 0, dailyGrowthBytes };
+  }
+  return {
+    kind: "projected",
+    daysUntilExhaustion: Math.floor(remaining / dailyGrowthBytes),
+    dailyGrowthBytes,
+  };
+}
+
+// The per-project quota line of the status reply and the doctor report (Phase 62). JSON-safe:
+// counts, bytes, the resolved caps, and the projected exhaustion. Counts are committed
+// checkpoints; bytes are the session checkpoint directory on disk.
+export interface SessionQuotaUsage {
+  readonly sessionId: string;
+  readonly checkpoints: number;
+  readonly checkpointBytes: number;
+  readonly limits: QuotaLimits;
+  readonly projection: ExhaustionProjection;
+}
+
+// Fixed-unit byte rendering for advice and reports. One decimal, no path, no secret.
+export function formatBytes(bytes: number): string {
+  if (!(bytes > 0)) {
+    return "0 B";
+  }
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = units[0];
+  for (const next of units.slice(1)) {
+    if (value < 1024) {
+      break;
+    }
+    value /= 1024;
+    unit = next;
+  }
+  return `${value.toFixed(1)} ${unit ?? "B"}`;
+}

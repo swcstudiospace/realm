@@ -76,6 +76,7 @@ import {
   removeSocketFile,
   requireSelection,
   runtimeInputAt,
+  sessionQuotaUsage,
   statusResult,
   supervisorsOver,
   workspaceRootOf,
@@ -598,7 +599,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       case "status": {
         const resolved = resolveTarget(requireSelection(selection));
         const snapshot = resolved.entry === null ? unboundSnapshot(clock) : resolved.entry.handle.controller.snapshot();
-        return { id, result: selectedResult(snapshot, resolved.pinned, resolved.sessionId) };
+        const base = selectedResult(snapshot, resolved.pinned, resolved.sessionId);
+        // Per-project quota usage (Phase 62). Best-effort: an unreadable inventory omits the
+        // line and never fails the status.
+        const usage = await sessionQuotaUsage(stateDir, config, resolved.sessionId, Date.now());
+        return { id, result: usage === undefined ? base : { ...base, usage } };
       }
       case "up": {
         const realPath = bindRoot(workspaceRootOf(params)).realPath;

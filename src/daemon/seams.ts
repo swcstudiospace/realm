@@ -9,13 +9,20 @@ import { makeRealmError, RealmError } from "../core/errors.js";
 import type { ExecutionService } from "../core/ports.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { displayStatus, type DisplayStatus } from "../core/status.js";
-import { dialWithin, sleep } from "../core/timeout.js";
+import { dialWithin, sleep, withTimeout } from "../core/timeout.js";
+import { duBytes, listCheckpointRecords } from "../quotas/inventory.js";
+import {
+  projectCheckpointExhaustion,
+  resolveQuotaLimits,
+  type QuotaInput,
+  type SessionQuotaUsage,
+} from "../quotas/quotas.js";
 import { AgentOsSupervisor, type AgentOsDriver } from "../runtime/agentos.js";
 import type { RuntimeConfig } from "../runtime/config.js";
 import { LibpodClient } from "../runtime/libpod-client.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
 import { SessionExecution, type SessionContainers, type SupervisorFor } from "../runtime/session-execution.js";
-import type { EnvironmentLike } from "../session/paths.js";
+import { checkpointSessionDirOf, type EnvironmentLike } from "../session/paths.js";
 import type { ControlId, ControlReply, ControlSelection } from "./channel.js";
 import { codeOf } from "./sessions.js";
 
@@ -73,6 +80,9 @@ interface StatusReport {
 export interface StatusResult extends StatusReport {
   readonly boundRoot: string;
   readonly sessionId: string;
+  // The per-project quota line (Phase 62). Present only when the inventory read finished inside
+  // the bound; an unreadable or overlong walk omits it and never fails the status.
+  readonly usage?: SessionQuotaUsage;
 }
 
 export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: string | undefined): StatusReport {
@@ -82,6 +92,46 @@ export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: 
     mode,
     ...(notice === undefined ? {} : { notice }),
   };
+}
+
+// The bound on one status usage read, in milliseconds. Usage is informational: it must never
+// hold the status reply open.
+const STATUS_USAGE_TIMEOUT_MS = 5_000;
+
+// Best-effort per-session quota usage for the status reply (Phase 62). Never throws and never
+// fails the status: an unreadable inventory or an overlong walk omits the usage. nowMs is a
+// parameter so tests stay hermetic.
+export async function sessionQuotaUsage(
+  stateDir: string,
+  quotas: QuotaInput,
+  sessionId: string,
+  nowMs: number,
+): Promise<SessionQuotaUsage | undefined> {
+  try {
+    const [records, checkpointBytes] = await withTimeout(
+      Promise.all([
+        listCheckpointRecords(stateDir, sessionId),
+        duBytes(checkpointSessionDirOf(stateDir, sessionId)),
+      ]),
+      STATUS_USAGE_TIMEOUT_MS,
+      "TOOL_TIMEOUT",
+    );
+    const committed = records.filter((record) => record.complete);
+    const limits = resolveQuotaLimits(quotas);
+    return {
+      sessionId,
+      checkpoints: committed.length,
+      checkpointBytes,
+      limits,
+      projection: projectCheckpointExhaustion(
+        committed,
+        limits.maxCheckpointBytesPerSession,
+        nowMs,
+      ),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 // The selection a selected method must carry. parseControlSelection guarantees it for every such method.

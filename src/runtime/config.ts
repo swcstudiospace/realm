@@ -16,6 +16,11 @@ export interface RuntimeConfig {
   readonly secretRoot?: string;
   // Optional. Absent means <stateDir>/sandboxes (runtimeRootsOf). A relative value is SCHEMA_INVALID.
   readonly sandboxStateRoot?: string;
+  // Quota caps (Phase 62). All optional; an absent key means the measured default in
+  // src/quotas/quotas.ts. A present key must be a positive integer, else SCHEMA_INVALID.
+  readonly maxCheckpointsPerSession?: number;
+  readonly maxCheckpointBytesPerSession?: number;
+  readonly maxStateBytes?: number;
 }
 
 export interface RuntimeRoots {
@@ -33,6 +38,9 @@ const ACCEPTED_KEYS: Readonly<Record<string, true>> = {
   workspaceRoot: true,
   secretRoot: true,
   sandboxStateRoot: true,
+  maxCheckpointsPerSession: true,
+  maxCheckpointBytesPerSession: true,
+  maxStateBytes: true,
 };
 
 // D-80: host networking and driver escape. The closed key set refuses these too; naming them here
@@ -72,6 +80,9 @@ export function loadRuntimeConfig(input: unknown): RuntimeConfig {
   const workspaceRoot = requireAbsolutePath(record["workspaceRoot"]);
   const secretRoot = record["secretRoot"] === undefined ? undefined : requireAbsolutePath(record["secretRoot"]);
   const sandboxStateRoot = record["sandboxStateRoot"] === undefined ? undefined : requireAbsolutePath(record["sandboxStateRoot"]);
+  const maxCheckpointsPerSession = requireOptionalQuota(record["maxCheckpointsPerSession"]);
+  const maxCheckpointBytesPerSession = requireOptionalQuota(record["maxCheckpointBytesPerSession"]);
+  const maxStateBytes = requireOptionalQuota(record["maxStateBytes"]);
   if (overlapProblems(secretRoot, sandboxStateRoot, workspaceRoot).length > 0) {
     reject();
   }
@@ -81,6 +92,9 @@ export function loadRuntimeConfig(input: unknown): RuntimeConfig {
     workspaceRoot,
     ...(secretRoot === undefined ? {} : { secretRoot }),
     ...(sandboxStateRoot === undefined ? {} : { sandboxStateRoot }),
+    ...(maxCheckpointsPerSession === undefined ? {} : { maxCheckpointsPerSession }),
+    ...(maxCheckpointBytesPerSession === undefined ? {} : { maxCheckpointBytesPerSession }),
+    ...(maxStateBytes === undefined ? {} : { maxStateBytes }),
   });
 }
 
@@ -121,6 +135,15 @@ export function describeRuntimeConfigProblems(input: unknown): readonly string[]
   }
   if (record["sandboxStateRoot"] !== undefined && !isAbsolutePathValue(record["sandboxStateRoot"])) {
     problems.push("sandboxStateRoot is not an absolute path");
+  }
+  if (record["maxCheckpointsPerSession"] !== undefined && !isQuotaValue(record["maxCheckpointsPerSession"])) {
+    problems.push("maxCheckpointsPerSession is not a positive integer");
+  }
+  if (record["maxCheckpointBytesPerSession"] !== undefined && !isQuotaValue(record["maxCheckpointBytesPerSession"])) {
+    problems.push("maxCheckpointBytesPerSession is not a positive integer");
+  }
+  if (record["maxStateBytes"] !== undefined && !isQuotaValue(record["maxStateBytes"])) {
+    problems.push("maxStateBytes is not a positive integer");
   }
   const secretRoot = record["secretRoot"];
   const sandboxStateRoot = record["sandboxStateRoot"];
@@ -182,6 +205,20 @@ function requireAbsolutePath(value: unknown): string {
   return value;
 }
 
+// Phase 62: a quota cap is a positive integer. Anything else is SCHEMA_INVALID.
+function isQuotaValue(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
+function requireOptionalQuota(value: unknown): number | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!isQuotaValue(value)) {
+    reject();
+  }
+  return value;
+}
 // Lexical only, no filesystem access: true when the two paths are equal or one lies inside the
 // other. A prefix sibling such as /srv/realm/secrets-old against /srv/realm/secrets is not overlap.
 function rootsOverlap(a: string, b: string): boolean {
