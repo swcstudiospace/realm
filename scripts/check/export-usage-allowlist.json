@@ -918,9 +918,84 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/session/paths.ts",
-      "name": "sandboxNameOfSession",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+      "file": "src/session/graph-events.ts",
+      "name": "GraphEventInput",
+      "reason": "D-1306 test-only seam: the graph-events tests type appended inputs against it"
+    },
+    {
+      "file": "src/session/graph-events.ts",
+      "name": "appendEvent",
+      "reason": "D-1306 test-only seam: the graph-events tests append events through it"
+    },
+    {
+      "file": "src/session/graph-events.ts",
+      "name": "readLoopContext",
+      "reason": "D-1306 test-only seam: the graph-events tests read loop context through it"
+    },
+    {
+      "file": "src/session/worktree-claim.ts",
+      "name": "claimsDirOf",
+      "reason": "D-1306 test-only seam: the worktree-claim tests stage dead-owner locks through it"
+    },
+    {
+      "file": "src/session/worktree-claim.ts",
+      "name": "claimLockPathOf",
+      "reason": "D-1306 test-only seam: the worktree-claim tests inspect lock files through it"
+    },
+    {
+      "file": "src/session/worktree-claim.ts",
+      "name": "tryAcquireWorktreeClaim",
+      "reason": "D-1306 test-only seam: the worktree-claim tests drive single-shot acquisition through it"
+    },
+    {
+      "file": "src/session/worktree-claim.ts",
+      "name": "acquireWorktreeClaim",
+      "reason": "D-1306 test-only seam: the worktree-claim tests drive the bounded wait through it"
+    },
+    {
+      "file": "src/session/worktree-claim.ts",
+      "name": "releaseWorktreeClaim",
+      "reason": "D-1306 test-only seam: the worktree-claim tests release claims through it"
+    },
+    {
+      "file": "src/session/worktree-registry.ts",
+      "name": "WorktreeEntry",
+      "reason": "D-1306 test-only seam: the worktree-registry tests type stored entries against it"
+    },
+    {
+      "file": "src/session/worktree-registry.ts",
+      "name": "worktreeRegistryDirOf",
+      "reason": "D-1306 test-only seam: the worktree-registry tests inspect the registry dir through it"
+    },
+    {
+      "file": "src/session/worktree-registry.ts",
+      "name": "worktreeEntryOf",
+      "reason": "D-1306 test-only seam: the worktree-registry tests build expected entries through it"
+    },
+    {
+      "file": "src/session/worktree-registry.ts",
+      "name": "registerWorktreeEntry",
+      "reason": "D-1306 test-only seam: the worktree-registry tests register entries through it"
+    },
+    {
+      "file": "src/session/worktree-registry.ts",
+      "name": "readWorktreeEntry",
+      "reason": "D-1306 test-only seam: the worktree-registry tests read stored entries through it"
+    },
+    {
+      "file": "src/session/worktree-registry.ts",
+      "name": "removeWorktreeEntry",
+      "reason": "D-1306 test-only seam: the worktree-registry tests remove entries through it"
+    },
+    {
+      "file": "src/session/worktree-registry.ts",
+      "name": "listWorktreeEntryIds",
+      "reason": "D-1306 test-only seam: the worktree-registry tests list entry ids through it"
+    },
+    {
+      "file": "src/session/worktree-registry.ts",
+      "name": "verifyWorktreeEntry",
+      "reason": "D-1306 test-only seam: the worktree-registry tests verify entries through it"
     },
     {
       "file": "src/session/proc-identity.ts",
