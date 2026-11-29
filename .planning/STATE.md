@@ -2,19 +2,19 @@
 gsd_state_version: "1.0"
 milestone: v10.0
 milestone_name: Prove containment, bound footprint, template gates
-status: In Progress
-stopped_at: null
+status: Complete
+stopped_at: Milestone v10.0 complete with accepted limitations (audit .planning/v10.0-MILESTONE-AUDIT.md)
 last_updated: "2026-11-29T00:00:00.000Z"
 last_activity: 2026-11-29
-last_activity_desc: Wave B executed (61 live receipts + #278 open human-review; 63 two green drills + sabotage hermetic, #281 merged; 65 verdict BLOCKED recorded, #279 merged; 66 N=1024 + nightly, #280 open human-review); audit done; R1 receipt recorded; R8 A10-SECURED conditional
-state_head: 650f123
+last_activity_desc: v10.0 shipped (60/61/62/63/64/66 merged with live receipts; 65 code merged, sibling adoption BLOCKED carried); #278/#280 human-reviewed and merged; audit accepted limitations recorded
+state_head: 056f56d
 progress:
   total_phases: 7
-  completed_phases: 6
+  completed_phases: 7
   total_plans: 0
   completed_plans: 0
-  percent: 86
-current_phase: 65
+  percent: 100
+current_phase: 67
 ---
 
 # Project State
