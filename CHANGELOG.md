@@ -4,6 +4,15 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-11-29
+
+### Added
+- feat(stage-63): residue-proof drill cleanup with gateway delete and Ready gate (4b859611)
+- feat(stage-63): reboot-drill automation with as-realm live legs (05819c68)
+
+### Fixed
+- fix(tests): block-bodied arrows in drill settle helper (4c6ea519)
+
 ## [0.10.2] - 2026-11-29
 
 ### Documentation
