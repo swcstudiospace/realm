@@ -54,6 +54,7 @@ void test("sessions inventory per-project checkpoints, bound flags and stack byt
   mkdirSync(join(c2, "tree"), { recursive: true });
   writeFileSync(join(c2, "manifest.json"), JSON.stringify({ schema: 1, entries: [] }));
   writeBytes(join(c2, "tree", "file.txt"), 300);
+  mkdirSync(join(stateDir, "bin"), { recursive: true });
   writeBytes(join(stateDir, "bin", "tool"), 50);
 
   const inventory = await collectStateInventory(stateDir);
