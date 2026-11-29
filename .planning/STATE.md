@@ -6,15 +6,15 @@ status: In Progress
 stopped_at: null
 last_updated: "2026-11-29T00:00:00.000Z"
 last_activity: 2026-11-29
-last_activity_desc: Wave A merged (#273 Phase 60, #274 Stage 62, #275 Stage 64, #276 Stages 65/66 code; 0.10.x releases cutting); live receipts recorded for 62/64; Wave B dispatched (61+63+65/66-live, shared live lock serial)
-state_head: afeafff
+last_activity_desc: Wave B executed (61 live receipts + #278 open human-review; 63 two green drills + sabotage hermetic, #281 merged; 65 verdict BLOCKED recorded, #279 merged; 66 N=1024 + nightly, #280 open human-review); audit done; R1 receipt recorded; R8 A10-SECURED conditional
+state_head: 650f123
 progress:
   total_phases: 7
-  completed_phases: 3
+  completed_phases: 6
   total_plans: 0
   completed_plans: 0
-  percent: 43
-current_phase: 61
+  percent: 86
+current_phase: 65
 ---
 
 # Project State

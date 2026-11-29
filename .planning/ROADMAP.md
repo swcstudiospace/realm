@@ -1273,7 +1273,7 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. Cold and warm definitions with preconditions (zero `realm-<session>` containers for cold, `status=active` for warm) are recorded with n>=20 median/p95.
   2. The doctor SLO row warns without failing; the CI perf check fails only on hermetic-timing regression.
-**Plans**: TBD
+**Plans**: #278 (open, human review: release/**); live receipts recorded
 
 ### Phase 62: Disk and state inventory, quotas, eviction, visibility
 
@@ -1283,16 +1283,16 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. A live inventory with per-stack breakdowns is recorded; quotas refuse-plus-advise past the cap and never corrupt.
   2. Status/doctor surfaces show per-project usage against quota with projected-exhaustion visibility.
-**Plans**: TBD
+**Plans**: #274 (merged)
 
 ### Phase 63: Automated recovery drills, with sabotage detection
 
-**Goal:** Crash recovery is drilled on a schedule (daemon kill mid-exec, host reboot simulation, clean re-up of every bound project): the process tree dies by watchdog, workspace state matches the last checkpoint, and a sabotage variant (corrupted checkpoint) is detected and quarantined, never silently repaired.
+**Goal:** Crash recovery is drilled on a schedule (daemon kill mid-exec, host reboot simulation, clean re-up of every bound project): the process tree dies by watchdog, workspace state matches the last checkpoint, and a sabotage variant (corrupted checkpoint) is detected — refused with SCHEMA_INVALID, workspace left intact — never silently repaired. Quarantine routing is a recorded open product decision (decision B), not implemented here.
 **Depends on:** Phase 60
 **Requirements**: none new
 **Success Criteria** (what must be TRUE):
   1. Drills run on the release line with versioned receipts per run; two consecutive scheduled runs are on record with detection proven.
-**Plans**: TBD
+**Plans**: #281 (merged)
 
 ### Phase 64: Correlation id end to end
 
@@ -1301,7 +1301,7 @@ Plans:
 **Requirements**: none new
 **Success Criteria** (what must be TRUE):
   1. One live run shows a caller id flowing host → daemon → audit with denial records joined on it.
-**Plans**: TBD
+**Plans**: #275 (merged)
 
 ### Phase 65: Verification template export, with sibling review
 
@@ -1310,7 +1310,7 @@ Plans:
 **Requirements**: none new
 **Success Criteria** (what must be TRUE):
   1. The merged template is referenced from the README and at least one sibling adoption confirms the template applied to a real gate.
-**Plans**: TBD
+**Plans**: #276 (code, merged) + #279 (BLOCKED verdict, merged); sibling adoption BLOCKED, carried
 
 ### Phase 66: Multi-worktree reconciliation stress harness
 
@@ -1319,4 +1319,4 @@ Plans:
 **Requirements**: none new
 **Success Criteria** (what must be TRUE):
   1. The harness runs in nightly CI with seeded determinism, and its SUMMARY states the largest N verified with receipts.
-**Plans**: TBD
+**Plans**: #276 (code, merged) + #280 (live, open human review: .github/**)
