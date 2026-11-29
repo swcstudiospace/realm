@@ -4,6 +4,14 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.9.17] - 2026-11-29
+
+### Added
+- feat(session): multi-worktree graph-state substrate (registry, claim, events) (00d87e1b)
+
+### Documentation
+- docs(integration): worktree graph-state substrate note (048e0b98)
+
 ## [0.9.16] - 2026-11-29
 
 ### Fixed
