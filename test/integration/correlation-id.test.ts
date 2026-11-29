@@ -62,6 +62,7 @@ interface LiveDaemon {
   readonly policyDir: string;
   readonly lines: string[];
   readonly logger: Logger;
+  readonly failNextExec: () => void;
 }
 
 async function startLiveDaemon(): Promise<LiveDaemon> {
