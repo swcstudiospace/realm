@@ -3,6 +3,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { quotaCheck } from "../../src/doctor/quota-check.js";
 import { loadRuntimeConfig } from "../../src/runtime/config.js";
 import type { StateInventory } from "../../src/quotas/inventory.js";
@@ -125,14 +127,15 @@ void test("disk-quotas warns when the inventory cannot be read", async () => {
 });
 
 void test("disk-quotas honors configured keys over the defaults", async () => {
+  const stateDir = join(tmpdir(), "realm-quota-state");
   const base = {
     image: `ghcr.io/example/realm-agent@sha256:${"a".repeat(64)}`,
-    stateDir: "state",
+    stateDir,
     workspaceRoot: "/srv/workspace",
     maxCheckpointsPerSession: 1,
   };
   const failing = await quotaCheck({
-    stateDir: "state",
+    stateDir,
     runtimeConfig: loadRuntimeConfig(base),
     nowMs: NOW,
     inventory: () =>
