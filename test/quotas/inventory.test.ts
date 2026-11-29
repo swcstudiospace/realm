@@ -109,3 +109,23 @@ void test("a sessions path that is a file instead of a directory inventories as 
   assert.deepEqual(inventory.sessions, []);
   assert.equal(inventory.totalBytes > 0, true);
 });
+void test("a checkpoint dir with no session record surfaces bound=false with checkpoints counted", async (t) => {
+  const base = layout(t);
+  const stateDir = join(base, "state");
+  mkdirSync(join(stateDir, "sessions"), { recursive: true });
+  const orphan = join(stateDir, "checkpoints", "ghost", "c1");
+  mkdirSync(join(orphan, "tree"), { recursive: true });
+  writeFileSync(join(orphan, "manifest.json"), JSON.stringify({ schema: 1, entries: [] }));
+  writeBytes(join(orphan, "tree", "file.txt"), 64);
+
+  const inventory = await collectStateInventory(stateDir);
+  assert.deepEqual(
+    inventory.sessions.map((session) => session.sessionId),
+    ["ghost"],
+  );
+  const session = requireSession(inventory.sessions, 0);
+  assert.equal(session.bound, false);
+  assert.equal(session.recordBytes, 0);
+  assert.equal(session.checkpoints.length, 1);
+  assert.ok(session.checkpointBytes >= 64, "checkpoint bytes cover the orphan tree");
+});

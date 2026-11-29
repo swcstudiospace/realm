@@ -145,13 +145,16 @@ const STACK_DIRS = [
 ] as const;
 
 // The whole state inventory: per-project sessions (record + checkpoints + bound flag from
-// the workspace registry) and per-stack bytes. Never throws for absent directories; a
-// missing sessions or workspaces directory reads as empty.
+// the workspace registry) and per-stack bytes. Session ids union the sessions/*.json
+// records with directory names directly under checkpoints/ so checkpoints of down
+// (record-deleted) sessions still surface per-project usage. Never throws for absent
+// directories; a missing sessions, checkpoints, or workspaces directory reads as empty.
 export async function collectStateInventory(
   stateDir: string,
   seams: FsSeams = nodeFsSeams,
 ): Promise<StateInventory> {
   const sessionsDir = join(stateDir, "sessions");
+  const checkpointsDir = join(stateDir, "checkpoints");
   const workspacesDir = join(stateDir, "workspaces");
   let sessionFiles: readonly DirEntry[];
   try {
@@ -159,24 +162,48 @@ export async function collectStateInventory(
   } catch {
     sessionFiles = [];
   }
-  const sessions: SessionInventory[] = [];
+  let checkpointDirs: readonly DirEntry[];
+  try {
+    checkpointDirs = await seams.readdir(checkpointsDir);
+  } catch {
+    checkpointDirs = [];
+  }
+  const recordIds = new Set<string>();
   for (const file of sessionFiles) {
     if (file.isDirectory || !file.name.endsWith(".json")) {
       continue;
     }
-    const sessionId = file.name.slice(0, -".json".length);
-    const [record, checkpoints, binding] = await Promise.all([
-      seams.stat(join(sessionsDir, file.name)),
-      listCheckpointRecords(stateDir, sessionId, seams),
-      seams.stat(join(workspacesDir, `${sessionId}.json`)),
-    ]);
-    sessions.push({
-      sessionId,
-      bound: binding !== undefined,
-      recordBytes: record?.bytes ?? 0,
-      checkpoints,
-      checkpointBytes: await duBytes(checkpointSessionDirOf(stateDir, sessionId), seams),
-    });
+    recordIds.add(file.name.slice(0, -".json".length));
+  }
+  const sessionIds = new Set<string>(recordIds);
+  for (const entry of checkpointDirs) {
+    sessionIds.add(entry.name);
+  }
+  const sessions: SessionInventory[] = [];
+  for (const sessionId of sessionIds) {
+    const checkpoints = await listCheckpointRecords(stateDir, sessionId, seams);
+    const checkpointBytes = await duBytes(checkpointSessionDirOf(stateDir, sessionId), seams);
+    if (recordIds.has(sessionId)) {
+      const [record, binding] = await Promise.all([
+        seams.stat(join(sessionsDir, `${sessionId}.json`)),
+        seams.stat(join(workspacesDir, `${sessionId}.json`)),
+      ]);
+      sessions.push({
+        sessionId,
+        bound: binding !== undefined,
+        recordBytes: record?.bytes ?? 0,
+        checkpoints,
+        checkpointBytes,
+      });
+    } else {
+      sessions.push({
+        sessionId,
+        bound: false,
+        recordBytes: 0,
+        checkpoints,
+        checkpointBytes,
+      });
+    }
   }
   sessions.sort((a, b) => (a.sessionId < b.sessionId ? -1 : a.sessionId > b.sessionId ? 1 : 0));
   const stacks: Record<string, number> = {};
