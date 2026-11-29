@@ -1,19 +1,19 @@
 ---
 gsd_state_version: "1.0"
-milestone: v9.0
-milestone_name: Doctor health and concurrent binding
-status: Complete
-stopped_at: Milestone v9.0 complete with accepted limitations (audit .planning/v9.0-MILESTONE-AUDIT.md)
-last_updated: "2026-11-28T00:00:00.000Z"
-last_activity: 2026-11-28
-last_activity_desc: v9.0 audited complete (55/59 passed; 56-58 gaps_found carried with 2026-11-27 live evidence); ultrathink n1-n7 executed
-state_head: 56cce3f
+milestone: v10.0
+milestone_name: Prove containment, bound footprint, template gates
+status: In Progress
+stopped_at: null
+last_updated: "2026-11-29T00:00:00.000Z"
+last_activity: 2026-11-29
+last_activity_desc: n1-n7 planning complete (Linear closed, waves defined); PR #273 green-pending-merge; Wave A/B ready; PAUSED for owner merge + src-phase Greptile policy
+state_head: 65e446d
 progress:
-  total_phases: 5
-  completed_phases: 5
-  total_plans: 5
-  completed_plans: 5
-  percent: 100
+  total_phases: 7
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 current_phase: 60
 ---
 
@@ -24,7 +24,7 @@ current_phase: 60
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** Every file mutation by an agent either lands inside the realm under policy or fails closed, and the user can always see whether the realm is active or disconnected.
-**Current focus:** Milestone v9.0, Doctor health and concurrent binding (phases 55 to 59, release line 0.9.x). New work: Omp plugin health check in `realm doctor` plus runbook (HEALTH), F-51-1 cause and fix (STOP-05, STOP-06), and concurrent binding implementation on the frozen Phase 53 design (CBIND-03, gated on owner ratification). Retests for the requirements v8.0 carried: HTIER-01 attribution (Phase 57) and KIMV-02 recorder fix plus rerun (Phase 58). Scope and owner decisions of 2026-11-20: `.planning/MILESTONE-CONTEXT.md`; the v8.0 close-out is `.planning/v8.0-MILESTONE-AUDIT.md`.
+**Current focus:** Milestone v10.0, containment program (phases 60 to 66, release line 0.10.x). New work: containment proof or narrowed claim with live receipts (Phase 60), cold-attach latency SLO (61), disk/state quotas (62), recovery drills (63), correlation ID (64), verification template export (65), multi-worktree stress (66). Scope and owner decisions of 2026-11-29: `.planning/MILESTONE-CONTEXT.md`.
 
 ## Current Position
 

@@ -13,6 +13,7 @@ Milestone v6.0, Responsiveness, exec kill proof, host ids and evidence debt, tri
 Milestone v7.0, Carried findings closure, closes the findings v6.0 carried, on release line 0.7.x. It gives the Omp cold-attach responsiveness a measurement that can yield a valid verdict on a shared host (a scoped-contention gate in place of the host load average, a deterministic in-process stall probe, alternating order, a frozen baseline validity bound) and resolves OMPR-01, OMPR-06 and OI-11 from its outcome (Phase 45), reproduces and fixes the failure of `realm up` right after a rapid stop, F-41-1 (Phase 46), root-causes the legacy kimi-cli production-tier failure and its environment forwarding, GAP-43-01 (Phase 47), and closes the Grok Build attribution, GAP-40-01, with production tiers for Muse Code, Prime Agent and Grok Build (Phase 48). It has four phases, 45 to 48, which are independent in code and queue for the shared live window.
 Milestone v8.0, Shared sandboxes and durable recovery, retests the eight requirements v7.0 carried and sketches the shared-sandbox steps, on release line 0.8.x. It recalibrates the Omp measurement after the bracket-arithmetic fix so a bound can be frozen (Phase 49), fixes the Grok harness defect GAP-48-03 and reruns the live Grok attach and production tier (Phase 50), reruns the stop-then-up windows for F-41-1 to the iteration bar (Phase 51), establishes or narrows the legacy kimi GAP-43-03 cause (Phase 52), and, as owner-approved (HITL) scope, freezes designs for concurrent sandbox binding (Phase 53) and durable workspace snapshots (Phase 54). It has six phases, 49 to 54; the four retest phases are independent in code and queue for the shared live window, and the two design phases produce frozen designs only.
 Milestone v9.0, Doctor health and concurrent binding, adds the Omp plugin health check to `realm doctor` with its runbook (Phase 55), establishes and bounds the F-51-1 dirty-stop cause (Phase 56), retests the two host-evidence items v8.0 carried (HTIER-01 attribution, Phase 57; KIMV-02 recorder fix and rerun, Phase 58), and implements concurrent binding on the frozen Phase 53 design once the owner ratifies it (Phase 59), on release line 0.9.x. It has five phases, 55 to 59; Phases 56, 57 and 58 queue for the shared live window, Phase 55 is hermetic-first, and Phase 59 is gated on the Phase 53 ratification.
+Milestone v10.0, Prove containment, bound footprint, template gates, proves the fail-closed guarantee with a Podman-gated escape suite and dated live receipts, or narrows the README claim to match them (Phase 60), measures Omp cold-attach latency with a budget SLO and a regression check (Phase 61), bounds disk and state with inventory, quotas, eviction and visibility (Phase 62), automates recovery drills with sabotage detection (Phase 63), traces the correlation id end to end (Phase 64), exports the verification template with sibling review (Phase 65), and stress-harnesses multi-worktree reconciliation (Phase 66), on release line 0.10.x. It has seven phases, 60 to 66; Phase 60 is hermetic-first with Podman-gated proofs, and Phases 61 and 63 queue for the shared live window.
 
 Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 requirements (HOST-01..03, OMP-LIVE-01..04, UI-01), mapped to phases 8 to 10. The production isolation build adds 31 PRD requirements, mapped to phases 9.1 to 9.6. v3.0 adds 52 requirements (HARN, QR, CRASH, ONB, DEF, OMPX, OBS, MULTI, RES, REL) mapped to phases 12 to 20.
 
@@ -26,7 +27,8 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - 🗄 **v6.0 Responsiveness, exec kill proof, host ids and evidence debt** — Phases 38 to 44 (shipped 2026-11-19, release line 0.6.x; archived in `milestones/v6.0-ROADMAP.md`)
 - ✅ **v7.0 Carried findings closure** — Phases 45 to 48 (shipped 2026-11-19, release line 0.7.x; audit `.planning/v7.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - ✅ **v8.0 Shared sandboxes and durable recovery** — Phases 49 to 54 (shipped 2026-11-19, release line 0.8.x; audit `.planning/v8.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
-- 🚧 **v9.0 Doctor health and concurrent binding** — Phases 55 to 59 (in progress, release line 0.9.x; Omp plugin health check, F-51-1 cause, HTIER-01 and KIMV-02 retests, concurrent binding implementation)
+- ✅ **v9.0 Doctor health and concurrent binding** — Phases 55 to 59 (shipped 2026-11-28, release line 0.9.x; audit `.planning/v9.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
+- 🚧 **v10.0 Prove containment, bound footprint, template gates** — Phases 60 to 66 (in progress, release line 0.10.x; containment proof, footprint bounds, gate template)
 
 ## Phases
 
@@ -1250,4 +1252,71 @@ Plans:
   1. CBIND-01..02 close on the recorded HITL owner ratification of `53-DESIGN.md` (§5 gate); no code lands before it, and the ratification is cited by date in the phase record.
   2. The implementation follows §4 exactly: new `src/session/workspace-binding.ts` modeled on `checkpoint-lock.ts`, `bindingsDirOf`/`bindingLockPathOf` in `src/session/paths.ts`, acquire before create and release on destroy in `src/lifecycle/controller.ts`, `src/fs/locks.ts` untouched, no new catalogue code, no contract change, no shims.
   3. Hermetic tests prove the binding semantics (alias contention, stale takeover capped at 3, live-owner refusal `LOCK_CONFLICT`, expired wait `TOOL_TIMEOUT`, nested roots `POLICY_DENIED`, grant-then-swap refused) red-first where new behaviour is added, and the single-daemon precondition (D-87) still holds.
+**Plans**: TBD
+
+### Phase 60: Containment proof or narrowed claim, with live receipts
+
+**Goal:** The fail-closed containment guarantee is proven by a Podman-gated escape suite that enumerates every brief attempt (outside write via symlink and absolute path, inside write via every transport, outside read, spike-transport replay) in ACTIVE and INACTIVE states with honest outcome recording, or the README guarantee is narrowed to exactly what the receipts show. Threat-model transport rows (§7) name each crossing with its policy-should and guard-today evidence.
+**Depends on:** Milestone v9.0 shipped
+**Requirements**: none new (reuses existing policy, dispatcher, daemon-gate and guard surfaces)
+**Success Criteria** (what must be TRUE):
+  1. The escape suite (`test/integration/containment-escape.test.ts`) enumerates every brief attempt in both states, records each outcome as `blocked-by-policy`, `blocked-by-transport-absence` or `ALLOWED`, and asserts no file lands outside the bound root; the README guarantee paragraph matches the receipts word for word.
+  2. An adversarial review refutes each coverage claim once; survivors carry file:line evidence, and genuine gaps (guard-level bash proof, Realm-wire `..` case) are closed in the same phase while live-only gaps (real exec containment) are carried with a named reason.
+  3. Dated live receipts (Realm version, Podman version, image digest) back the claim; a failed live step is recorded as failed, never relabelled.
+**Plans**: delivered in the v10 bootstrap + Phase 60 pull request (green CI, Greptile skipped per standing owner order)
+
+### Phase 61: Cold-attach latency measured, with SLO and regression check
+
+**Goal:** Omp cold-attach latency is measured on a quiet host (cold = daemon down, no sandbox; warm = active session; n>=20, median + p95, never a blended number), a budget SLO the owner accepts is encoded as an informative doctor row (warn-only), and a CI step enforces the hermetic timings while live wall-clock numbers stay as recorded evidence.
+**Depends on:** Phase 60
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. Cold and warm definitions with preconditions (zero `realm-<session>` containers for cold, `status=active` for warm) are recorded with n>=20 median/p95.
+  2. The doctor SLO row warns without failing; the CI perf check fails only on hermetic-timing regression.
+**Plans**: TBD
+
+### Phase 62: Disk and state inventory, quotas, eviction, visibility
+
+**Goal:** What Realm retains per project (sandbox fs bytes, snapshot count/bytes, checkpoint retention, state-dir contents) is inventoried on live realms, quotas with measured defaults cap growth without evicting the only checkpoint of an active session, and per-project usage is visible in status/doctor.
+**Depends on:** Phase 60
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. A live inventory with per-stack breakdowns is recorded; quotas refuse-plus-advise past the cap and never corrupt.
+  2. Status/doctor surfaces show per-project usage against quota with projected-exhaustion visibility.
+**Plans**: TBD
+
+### Phase 63: Automated recovery drills, with sabotage detection
+
+**Goal:** Crash recovery is drilled on a schedule (daemon kill mid-exec, host reboot simulation, clean re-up of every bound project): the process tree dies by watchdog, workspace state matches the last checkpoint, and a sabotage variant (corrupted checkpoint) is detected and quarantined, never silently repaired.
+**Depends on:** Phase 60
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. Drills run on the release line with versioned receipts per run; two consecutive scheduled runs are on record with detection proven.
+**Plans**: TBD
+
+### Phase 64: Correlation id end to end
+
+**Goal:** Sandbox actions trace to the authorising Graph node: the MCP surface accepts a caller correlation id (validated, else minted), every dispatcher exec records it in the audit line, denial records carry it, and id-less sessions are never inventively labelled.
+**Depends on:** Phase 60
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. One live run shows a caller id flowing host → daemon → audit with denial records joined on it.
+**Plans**: TBD
+
+### Phase 65: Verification template export, with sibling review
+
+**Goal:** The stack's best gates (coverage floors, mutation workflow, rollback, breaking-change guard) are extracted into a documented template, reviewed against a sibling program's real adoption notes, and the template's worked failure examples (floor failure, mutation survivor, breaking change caught) are fixed in the template before merge.
+**Depends on:** Phase 60
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. The merged template is referenced from the README and at least one sibling adoption confirms the template applied to a real gate.
+**Plans**: TBD
+
+### Phase 66: Multi-worktree reconciliation stress harness
+
+**Goal:** Concurrent phase transitions across N worktrees of one fixture project in one sandbox reconcile against the FSM record: no transition runs twice, refused transitions leave a refusal record (never a silent drop), and scaling numbers (latency vs N) show where behaviour degrades.
+**Depends on:** Phase 60
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. The harness runs in nightly CI with seeded determinism, and its SUMMARY states the largest N verified with receipts.
 **Plans**: TBD

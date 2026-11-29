@@ -148,3 +148,75 @@ No new threat-model text is invented beyond the containers already in the bluepr
 |---|---|
 |---|---|
 | Repudiation | Sub-issues closed without the gate evidence they cite. **M:** the close order is gate-then-close over 2 named trees (merged main for the 7 r3/release plans, ultrathink stack `a519184 + 0d5032f` for the 9 W3 checks) with STATE `29bc314a` / ROADMAP `4b26403c` verified read-only at 0 edits; each closed sub-issue carries 1 commit ref. Owner: A08/A01. Test: AC-92..AC-96 |
+
+## 7. Phase 1 transport addendum (MCP / ACP / shell-out / dispatcher exec)
+
+**Status:** proposed deltas, A10 co-sign pending (see §3 head). No risk is marked accepted by A03. These rows give dedicated coverage to transports previously folded into the generic X4 ToolDispatcher→AuditLog grid. No existing row above is altered.
+
+### X11 — Host → RealmDaemon via `realm mcp` (MCP stdio surface)
+
+Policy should: every MCP tool call crosses the same dispatcher pipeline (schema → state → lock → admission → execution → result), verified against a capability token before dispatch, and refused until the boot driver has adopted a verified client.
+
+Guard today: the surface holds no tool logic — each tool request becomes the ToolCall map unchanged and only `call` is invoked (`src/mcp/server.ts:11-13`, `src/mcp/server.ts:35-36`); validation still runs inside the pipeline (`src/mcp/server.ts:272-275`). MCP exposes right after boot step 1 while steps 2–5 run behind it: handshake and `tools/list` answer at once, every tool call is refused `REALM_NOT_ACTIVE` (retryable) until the driver adopts a verified client (`src/cli/stdio-host.ts:9-12`, `src/cli/stdio-host.ts:356`). A refused `up` is kept with the refusal (`src/cli/stdio-host.ts:162` retention `"always"` for mcp; `src/host/attach.ts:9-12`). Boot text goes to diagnostics; stdout holds protocol frames only (`src/cli/stdio-host.ts:15-16`).
+
+| STRIDE | Threat + mitigation |
+|---|---|
+| Spoofing | Unlabelled client admitted as a privileged host. **M:** an unlabelled session attaches as no host, never the placeholder id (`src/cli/stdio-host.ts:174`); the daemon capability gate verifies the token on every `tool` request before the dispatcher runs (policy-reference §`capabilityTokens`, "Enforced by"). Owner: capability/daemon. Test: capability-token suite. |
+| Tampering | Framed payload smuggling a second message. **M:** stdin splits on newlines; an embedded-newline payload arrives as fragments that fail parsing and are rejected (`src/mcp/server.ts:6-9`); unknown tool names answer `INVALID_PARAMS` before dispatch (`src/mcp/server.ts:264-268`). Owner: mcp. Test: MCP framing/descriptor cases. |
+| Repudiation | MCP call executed without audit. **M:** dispatcher writes admission + result lines for `exec`/`status`/`retry` itself and file tools write their own (`src/tools/dispatch.ts:16-17`, `src/tools/dispatch.ts:300-325`); MCP adds no bypass (`src/mcp/server.ts:11-13`). Owner: audit. Test: audit-pair identity. |
+| Information disclosure | Diagnostics or audit leaking paths/tokens over the MCP channel. **M:** diagnostics go to stderr, never stdout (`src/mcp/server.ts:9-10`); MCP tool annotations are hints no code reads — enforcement is the dispatcher pipeline, never the annotation (`src/mcp/server.ts:110-115`). Owner: mcp/audit. Test: redaction suite. |
+| Denial of service | Hung boot wedging the MCP connection open. **M:** pre-adoption calls fail fast with retryable `REALM_NOT_ACTIVE` instead of queueing (`src/cli/stdio-host.ts:9-12`); the server stops when stdin closes (`src/cli/stdio-host.ts:9-10`); teardown sends no `down` so the sandbox outlives the pipe (`src/cli/stdio-host.ts:18-20`). Owner: cli-host. Test: stdio-host cases. |
+| Elevation of privilege | Token-less or under-scoped caller reaching the dispatcher. **M:** missing/expired/malformed/forged/mismatched token, or one lacking the call's capability, is refused `POLICY_DENIED` before dispatch (policy-reference §`capabilityTokens`); a token never widens other policy keys (token with `exec.shell` under `shellEnabled: false` still gets `SHELL_NOT_ALLOWED`). Owner: capability/policy. Test: capability gate cases. |
+
+**OPEN (X11-O1):** Streamable HTTP binding has no coverage — the HTTP transport page was explicitly not read (`docs/integration/mcp.md:18`). If `realm mcp` ever serves HTTP, every row above must be re-proved for that binding. No evidence either way exists in-repo.
+
+### X12 — Host → RealmDaemon via `realm acp` (ACP agent surface)
+
+Policy should: same dispatcher pipeline as MCP, but stricter exposure — nothing reads stdin until boot settles `ready` in state `active`, and a refused `up` is never kept.
+
+Guard today: ACP exposes after step 5 — its agent starts only after settle, so the first protocol reply is the readiness signal, and a non-ready boot exits 1 before any frame with the catalogue code on stderr and nothing on stdout (`src/cli/stdio-host.ts:13-16`; `docs/integration/acp.md:72`). Retention is `"never"`: a refused `up` closes the client and rethrows (`src/cli/stdio-host.ts:162`; `src/host/attach.ts:12`). Only `REALM_TOOL_METHOD` reaches the dispatcher, with the embedded ToolCall map crossing unchanged and schema validation first inside the pipeline (`src/acp/agent.ts:184-186`).
+
+| STRIDE | Threat + mitigation |
+|---|---|
+| Spoofing | Stale-link replay after boot failure posing as ready. **M:** `--reattach` applies to link loss after a successful boot only, never to a refused `up` (`docs/integration/acp.md:72`); version negotiation selects only v1 at-or-below request (`src/acp/agent.ts:156-175`). Owner: acp/cli-host. Test: ACP boot cases. |
+| Tampering | Batched or id-less frame executing a side effect without an answerable request. **M:** batches rejected (`src/acp/agent.ts:131-137`); a `_realm/tool` notification is never executed (`src/acp/agent.ts:177-183`); unknown methods rejected before dispatch (`src/acp/agent.ts:209-213`). Owner: acp. Test: ACP framing cases. |
+| Repudiation | Refusal a host cannot attribute. **M:** catalogue code travels in the reply `data` and message (`src/acp/agent.ts:95-102`, `src/acp/agent.ts:194-200`); refused outcomes preserve `causeCode` across the daemon-client boundary (`docs/integration/acp.md:78`). Owner: acp. Test: ACP equality checks (67 checks, 0 failed — `docs/integration/acp.md:76`). |
+| Information disclosure | Same as X11 (shared dispatcher/audit path; stdout holds protocol frames only, `src/cli/stdio-host.ts:15-16`). **M:** per X11 disclosure row. Owner: acp/audit. Test: redaction suite. |
+| Denial of service | Pre-ready stdin wedging the agent. **M:** nothing reads stdin before settle; a non-ready boot exits 1 before any frame (`src/cli/stdio-host.ts:13-14`). Owner: cli-host. Test: stdio-host cases. |
+| Elevation of privilege | Same token gate as X11 (daemon `tool` case gates before dispatch; `docs/integration/omp.md:128` `tool` refuses `POLICY_DENIED` before runtime I/O). **M:** per X11 elevation row. Owner: capability/policy. Test: capability gate cases. |
+
+**OPEN (X12-O1):** no evidence in-repo that an ACP `cancel`/`close` mid-call ends the in-sandbox exec tree the way the Phase 39 watchdog does for timed-out `exec` (`docs/integration/omp.md:144`). Marked open; the watchdog's detach-escape gap (fully detached processes survive) is already recorded against `exec` generally.
+
+### X13 — Shell-out file access (exec shell form, `/bin/sh -c`)
+
+Policy should: the shell form runs only when the policy explicitly opts in; the argv form always passes this gate; the check decides only and never spawns.
+
+Guard today: `checkExecPolicy` accepts argv, throws `SHELL_NOT_ALLOWED` for `shell`/`script` unless `policy.shellEnabled` is true, and runs only on input that already passed `validate("tools", …)` (`src/core/policy.ts:179-187`). The dispatcher calls it at the top of `#exec`, before any state check, admission line, or runner invocation (`src/tools/dispatch.ts:238-240`; stage order `src/tools/dispatch.ts:4-9`). The shell form then runs as `["/bin/sh", "-c", script]` (`src/tools/dispatch.ts:240`). Default is disabled (`docs/policy-reference.md:200-204`).
+
+| STRIDE | Threat + mitigation |
+|---|---|
+| Spoofing | Shell-form call smuggled past validation as argv. **M:** form is decided from validated params after `validate("tools", …)`; exactly-one-form is enforced by the frozen schema's if/then/else and re-checked by the dispatcher (`src/mcp/server.ts:49-50`; `src/tools/dispatch.ts:238-240`). Owner: contract/dispatcher. Test: schema + `SHELL_NOT_ALLOWED` cases. |
+| Tampering | Malformed workload admitted then audited as legitimate. **M:** `buildExecArgv` refuses a malformed workload before admission (`src/tools/dispatch.ts:241-242`). Owner: dispatcher. Test: exec argv cases. |
+| Repudiation | Shell invocation unaudited or mis-summarized. **M:** `#audited("exec", summarizeExec(params), …)` brackets the run with admission + result lines; the summary comes from caller params so the watchdog prefix never appears in audit (`src/tools/dispatch.ts:233-237`, `src/tools/dispatch.ts:251`). Owner: audit. Test: audit-pair identity. |
+| Information disclosure | Script text (paths, secrets) in audit/log output. **M:** redaction sentinel + 0 PII fields per X4 disclosure row; **OPEN (X13-O1):** no in-repo evidence pinning whether `summarizeExec` redacts script bodies vs records them verbatim — marked open, verify against `src/audit/log.ts` before claiming. Owner: audit. Test: redaction suite (must add a shell-script case). |
+| Denial of service | Shell workload outliving the caller's wait. **M:** dispatcher bounds the call with `TOOL_CALL_TIMEOUT_MS` (30 s constant, not a policy key) while the in-sandbox watchdog ends the tree ~3 s after the reply (`src/tools/dispatch.ts:251-262`; policy-reference §What is not a policy key). Owner: runtime. Test: Phase 39 live run. |
+| Elevation of privilege | Shell form under a shell-denying policy, or via a token that carries `exec.shell`. **M:** `SHELL_NOT_ALLOWED` precedes the state check in both modes; a token never widens policy — `exec.shell` token under `shellEnabled: false` still refused (policy-reference §`capabilityTokens`). Owner: policy/capability. Test: shell-gate cases. |
+
+### X14 — Dispatcher `exec` (sandbox execution; unfolded from generic X4)
+
+Policy should: `exec` runs only while `active`, in **both** modes (stricter than `write`, which advisory allows with warning); `connecting` waits at most `toolQueueMs`, every other non-`active` state refuses at once with a state-specific code.
+
+Guard today: `#exec` enforces active-only in both modes (`src/tools/dispatch.ts:233`, `src/tools/dispatch.ts:243-250`); only `connecting` waits via `waitLeavingConnecting` (`src/tools/dispatch.ts:359-375`); refusal codes are `REALM_UNBOUND` / `REALM_STOPPING` / `REALM_NOT_ACTIVE` (`src/tools/dispatch.ts:347-357`). The run goes through `runSandboxExec` under the in-sandbox watchdog plus `withTimeout(…, TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT")` (`src/tools/dispatch.ts:251-262`). Prior X4 text attributing path/credential refusals (`PATH_ESCAPE`/`CREDENTIAL_PATH_DENIED`) to the audit-write crossing is dispatcher file-tool behavior, not audit behavior — the lock/canonicalize/credential stages run in the workspace handlers (`src/tools/dispatch.ts:10-12`).
+
+| STRIDE | Threat + mitigation |
+|---|---|
+| Spoofing | Exec against another session's sandbox. **M:** dispatcher is composed per admitted project with its own session id, pinned root, and lock table (`src/daemon/sessions.ts:38`); session/container mismatch is refused at serve (`docs/integration/omp.md:119-128` C1/C2/C4). Owner: daemon/session. Test: MULTI-03 cases. |
+| Tampering | Exec result forged or delivered to the wrong caller. **M:** per-call correlation id minted in `call` and shared by both audit lines (`src/tools/dispatch.ts:151-179`); capability principal (`host`/`kid`) rides every line when a token authorized the call (`src/tools/dispatch.ts:100-108`). Owner: dispatcher/audit. Test: OMPX-05. |
+| Repudiation | Exec without admission/outcome pair. **M:** `#audited` writes admission before execution and result after; an unwritable admission line throws `AUDIT_WRITE_FAILED` and nothing executes (`src/tools/dispatch.ts:300-325`). Owner: audit. Test: write-failure cases. |
+| Information disclosure | Exec output capture exfiltrating sandbox-external data. **M:** per-stream capture cap `OPENSHELL_OUTPUT_LIMIT_BYTES` 262144 (`src/runtime/openshell.ts` per policy-reference); output limits are code constants, not overridable policy. Owner: runtime. Test: exec output cases. |
+| Denial of service | Runner hang pinning the caller past every bound. **M:** runner margin (`EXEC_RUNNER_MARGIN_MS` 2000, `src/tools/dispatch.ts:64`) lets the runner kill its child before the outer 30 s bound settles; retry from non-`error` is refused before admission (`src/tools/dispatch.ts:275-294`). Owner: runtime/dispatcher. Test: timeout cases. |
+| Elevation of privilege | Exec while not `active` (stale/error session) escaping the state gate. **M:** active-only in both modes — advisory grants no exec allowance (`src/tools/dispatch.ts:233`); `docs/policy-reference.md:66-69`. Owner: policy/dispatcher. Test: non-active exec refusal cases. |
+
+**OPEN (X14-O1):** the watchdog does not reach a process that detaches itself completely (clears environment, closes output pipes) — recorded in `docs/integration/omp.md:144`, restated here so this row does not over-claim containment. Needs A10 acceptance, same class as §3 Q1.
+
+Corrections to existing rows: none — no scout evidence disproving an existing cell was received by this lane, so every row above (§1–§6) stands unaltered.
