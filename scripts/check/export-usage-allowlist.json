@@ -1111,8 +1111,7 @@
       "file": "src/omp/advisory-render.ts",
       "name": "renderStateFailure",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    }
-    ,
+    },
     {
       "file": "src/omp/status-render.ts",
       "name": "PaintedBucket",
@@ -1127,8 +1126,7 @@
       "file": "src/omp/advisory-render.ts",
       "name": "paintAdvisory",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    }
-    ,
+    },
     {
       "file": "src/quotas/quotas.ts",
       "name": "DEFAULT_MAX_CHECKPOINTS_PER_SESSION",
@@ -1167,6 +1165,21 @@
     {
       "file": "src/quotas/inventory.ts",
       "name": "SessionInventory",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/doctor/latency-slo-check.ts",
+      "name": "DEFAULT_LATENCY_BUDGET_MS",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/doctor/latency-slo-check.ts",
+      "name": "LatencyBaseline",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/doctor/latency-slo-check.ts",
+      "name": "summarizeLatencies",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     }
   ]

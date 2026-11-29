@@ -51,6 +51,7 @@ import {
   type HostBinaryPins,
 } from "./checks-host.js";
 import { hostPluginsCheck } from "./host-checks.js";
+import { latencySloCheck } from "./latency-slo-check.js";
 import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
 
@@ -72,7 +73,8 @@ export type CheckId =
   | "host-plugins"
   | "capability-tokens"
   | "omp-plugin"
-  | "disk-quotas";
+  | "disk-quotas"
+  | "attach-latency-slo";
 export type CheckStatus = "pass" | "warn" | "fail";
 
 export interface CheckResult {
@@ -218,7 +220,8 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.runtimeConfig === undefined ? {} : { runtimeConfig: options.runtimeConfig }),
     ...(options.probeTimeoutMs === undefined ? {} : { timeoutMs: options.probeTimeoutMs }),
   });
-  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas];
+  const attachLatencySlo = await latencySloCheck({ stateDir: options.stateDir });
+  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.
