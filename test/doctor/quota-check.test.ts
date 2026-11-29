@@ -61,7 +61,7 @@ void test("disk-quotas fails past the count cap with the remedy", async () => {
           [
             session(
               "pa",
-              Array.from({ length: 11 }, (_, index) => ({ id: `c${index}`, bytes: 10, mtimeMs: index * 1000 })),
+              Array.from({ length: 11 }, (_, index) => ({ id: `c${String(index)}`, bytes: 10, mtimeMs: index * 1000 })),
             ),
           ],
           1000,

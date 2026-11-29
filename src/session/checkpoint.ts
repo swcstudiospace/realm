@@ -62,11 +62,8 @@ import { isInsideRoot, type PinnedRoot, verifyPinnedAt } from "../fs/root.js";
 import { acquireSessionLock, releaseSessionLock } from "./checkpoint-lock.js";
 import { checkpointDirOf, checkpointSessionDirOf, checkpointsDirOf } from "./paths.js";
 import { duBytes, listCheckpointRecords, nodeFsSeams } from "../quotas/inventory.js";
-import {
-  checkQuotaFit,
-  selectEvictionCandidates,
-  type QuotaLimits,
-} from "../quotas/quotas.js";
+import type { QuotaLimits } from "../quotas/quotas.js";
+import { enforceSnapshotQuota } from "../quotas/snapshot-gate.js";
 import { verifyWorkspaceEntry, type WorkspaceEntry } from "./workspace-registry.js";
 
 // Each copy, scan and move runs under this bound. A workspace tree can be large, so a copy of it on a loaded disk can
@@ -217,60 +214,6 @@ async function takeSnapshot(request: SnapshotRequest): Promise<CheckpointResult>
   );
 }
 
-// The quota gate of a snapshot create (Phase 62). Runs after the workspace scan, so the new
-// checkpoint's size is estimated from the scan instead of guessed, and the count and byte caps
-// see the post-create totals. Past a cap the gate evicts oldest-first under the holds of
-// selectEvictionCandidates (never under an active sandbox, never the only or the newest
-// checkpoint, never a partial), and refuses with POLICY_DENIED when nothing evictable fits.
-// A sandbox predicate that throws reads as active: an unproven sandbox never loses a checkpoint.
-async function enforceSnapshotQuota(
-  stateRoot: string,
-  sessionId: string,
-  newBytes: number,
-  quota: QuotaLimits,
-  sandboxRunning: SandboxRunning,
-  steps: Steps,
-): Promise<void> {
-  const records = await bounded(steps, listCheckpointRecords(stateRoot, sessionId));
-  const committed = records.filter((record) => record.complete);
-  const committedBytes = committed.reduce((sum, record) => sum + record.bytes, 0);
-  const stateBytes = await bounded(steps, duBytes(stateRoot, nodeFsSeams));
-  const breached = (evictedCount: number, evictedBytes: number): boolean =>
-    checkQuotaFit({
-      sessionId,
-      checkpointCount: committed.length + 1 - evictedCount,
-      checkpointBytes: committedBytes + newBytes - evictedBytes,
-      stateBytes,
-      limits: quota,
-    }) !== undefined;
-  if (!breached(0, 0)) {
-    return;
-  }
-  let active = true;
-  try {
-    active = await bounded(steps, Promise.resolve(sandboxRunning(sessionId)));
-  } catch {
-    active = true;
-  }
-  const plan = selectEvictionCandidates(records, active);
-  let evictedCount = 0;
-  let evictedBytes = 0;
-  for (const candidate of plan.evict) {
-    if (!breached(evictedCount, evictedBytes)) {
-      break;
-    }
-    await bounded(
-      steps,
-      removeDir(join(checkpointSessionDirOf(stateRoot, sessionId), candidate.id)),
-    );
-    evictedCount += 1;
-    evictedBytes += candidate.bytes;
-  }
-  if (breached(evictedCount, evictedBytes)) {
-    throw makeRealmError("POLICY_DENIED");
-  }
-}
-
 async function snapshotLocked(
   stateRoot: string,
   workspace: Workspace,
@@ -288,7 +231,12 @@ async function snapshotLocked(
     const before = await bounded(steps, scanTree(pinned.realPath, pinned));
     if (quota !== undefined) {
       const newBytes = before.entries.reduce((sum, entry) => sum + entry.size, 0);
-      await enforceSnapshotQuota(stateRoot, sessionId, newBytes, quota, sandboxRunning, steps);
+      await enforceSnapshotQuota(sessionId, newBytes, quota, {
+        listRecords: () => bounded(steps, listCheckpointRecords(stateRoot, sessionId)),
+        readStateBytes: () => bounded(steps, duBytes(stateRoot, nodeFsSeams)),
+        probeActive: () => bounded(steps, Promise.resolve(sandboxRunning(sessionId))),
+        evict: (id: string) => bounded(steps, removeDir(join(checkpointSessionDirOf(stateRoot, sessionId), id))),
+      });
     }
     const treeDir = join(checkpointDir, TREE_DIR);
     await makePrivateDir(treeDir);

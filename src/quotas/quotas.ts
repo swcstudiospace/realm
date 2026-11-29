@@ -77,8 +77,8 @@ export function checkQuotaFit(input: QuotaFitInput): QuotaBreach | undefined {
       limit: input.limits.maxCheckpointsPerSession,
       used: input.checkpointCount,
       advice:
-        `session ${input.sessionId} holds ${input.checkpointCount} checkpoints against ` +
-        `maxCheckpointsPerSession ${input.limits.maxCheckpointsPerSession}: ` +
+        `session ${input.sessionId} holds ${String(input.checkpointCount)} checkpoints against ` +
+        `maxCheckpointsPerSession ${String(input.limits.maxCheckpointsPerSession)}: ` +
         `remove the oldest checkpoint directories of this session or raise ` +
         `maxCheckpointsPerSession in config.json`,
     };
@@ -212,9 +212,10 @@ export function projectCheckpointExhaustion(
 
 // The per-project quota line of the status reply and the doctor report (Phase 62). JSON-safe:
 // counts, bytes, the resolved caps, and the projected exhaustion. Counts are committed
-// checkpoints; bytes are the session checkpoint directory on disk.
+// checkpoints; bytes are the session checkpoint directory on disk. The session identity
+// rides on the outer status reply, so the line itself carries no session id: two sessions
+// with the same checkpoint state report the same line on every surface.
 export interface SessionQuotaUsage {
-  readonly sessionId: string;
   readonly checkpoints: number;
   readonly checkpointBytes: number;
   readonly limits: QuotaLimits;

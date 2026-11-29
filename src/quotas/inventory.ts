@@ -153,7 +153,7 @@ export async function collectStateInventory(
 ): Promise<StateInventory> {
   const sessionsDir = join(stateDir, "sessions");
   const workspacesDir = join(stateDir, "workspaces");
-  let sessionFiles: readonly DirEntry[] = [];
+  let sessionFiles: readonly DirEntry[];
   try {
     sessionFiles = await seams.readdir(sessionsDir);
   } catch {

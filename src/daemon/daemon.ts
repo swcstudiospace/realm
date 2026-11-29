@@ -335,6 +335,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     boundRoot: pinned.realPath,
     sessionId,
   });
+  // The per-project quota line of a status, up or down reply (Phase 62). Every method
+  // reports it the same way for the same session state: best-effort, an unreadable
+  // inventory omits the line and never fails the reply, on every surface alike.
+  const withUsage = async (base: StatusResult, sessionId: string): Promise<StatusResult> => {
+    const usage = await sessionQuotaUsage(stateDir, config, sessionId, Date.now());
+    return usage === undefined ? base : { ...base, usage };
+  };
   // Adopted sessions not yet hydrated: a request for one is refused at once with REALM_NOT_ACTIVE (retryable).
   const pendingHydration = new Set<string>();
   const resolveTarget = (selection: ControlSelection): ResolvedSelection => {
@@ -480,7 +487,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     if (!wasLive && snapshot.state !== "error") {
       options.onAuditHead?.(sessionId);
     }
-    return selectedResult(snapshot, pinned, sessionId);
+    return withUsage(selectedResult(snapshot, pinned, sessionId), sessionId);
   };
 
   // The release of a session, run under the lock of its id. A down of an id with no entry replies the unbound snapshot and
@@ -518,7 +525,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       downRequested = true;
       stopAfterReply = true;
     }
-    return selectedResult(unboundSnapshot(clock), pinned, sessionId);
+    return withUsage(selectedResult(unboundSnapshot(clock), pinned, sessionId), sessionId);
   };
 
   const endSocket = (socket: Socket, reply: ControlReply): void => {
@@ -600,10 +607,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const resolved = resolveTarget(requireSelection(selection));
         const snapshot = resolved.entry === null ? unboundSnapshot(clock) : resolved.entry.handle.controller.snapshot();
         const base = selectedResult(snapshot, resolved.pinned, resolved.sessionId);
-        // Per-project quota usage (Phase 62). Best-effort: an unreadable inventory omits the
-        // line and never fails the status.
-        const usage = await sessionQuotaUsage(stateDir, config, resolved.sessionId, Date.now());
-        return { id, result: usage === undefined ? base : { ...base, usage } };
+        return { id, result: await withUsage(base, resolved.sessionId) };
       }
       case "up": {
         const realPath = bindRoot(workspaceRootOf(params)).realPath;

@@ -119,7 +119,6 @@ export async function sessionQuotaUsage(
     const committed = records.filter((record) => record.complete);
     const limits = resolveQuotaLimits(quotas);
     return {
-      sessionId,
       checkpoints: committed.length,
       checkpointBytes,
       limits,

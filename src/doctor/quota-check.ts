@@ -71,9 +71,9 @@ export async function quotaCheck(options: QuotaCheckOptions): Promise<CheckResul
       nowMs,
     );
     const projected =
-      projection.kind === "projected" ? `, ~${projection.daysUntilExhaustion} days at current growth` : "";
+      projection.kind === "projected" ? `, ~${String(projection.daysUntilExhaustion)} days at current growth` : "";
     lines.push(
-      `${session.sessionId}: ${committed.length} checkpoints, ` +
+      `${session.sessionId}: ${String(committed.length)} checkpoints, ` +
         `${formatBytes(used)} of ${formatBytes(limits.maxCheckpointBytesPerSession)} ` +
         `(${percent(used, limits.maxCheckpointBytesPerSession)}%)${projected}`,
     );

@@ -187,7 +187,7 @@ void test(
     fx.daemons.push(second);
     const idle = await runCli(["status", "--workspace", fx.workspace], deps);
     assert.equal(idle.exitCode, 0, `status: ${idle.stderr}`);
-    assert.equal(statusUsage(idle.stdout)["checkpoints"], only?.checkpoints.length);
+    assert.equal(statusUsage(idle.stdout)["checkpoints"], only.checkpoints.length);
     const upAgain = second.connectFor(fx.workspace);
     await upAgain.up();
     const activeAgain = await runCli(["status", "--workspace", fx.workspace], deps);

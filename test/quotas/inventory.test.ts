@@ -6,7 +6,17 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectStateInventory, listCheckpointRecords } from "../../src/quotas/inventory.js";
+import { collectStateInventory, listCheckpointRecords, type SessionInventory } from "../../src/quotas/inventory.js";
+
+// Indexed access can be absent per the types, so the missing-session case throws
+// here instead of reading through an optional chain: the test still fails loudly.
+function requireSession(sessions: readonly SessionInventory[], index: number): SessionInventory {
+  const session = sessions[index];
+  if (session === undefined) {
+    throw new Error(`expected an inventoried session at index ${String(index)}`);
+  }
+  return session;
+}
 
 function layout(t: TestContext): string {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-inventory-")));
@@ -52,14 +62,14 @@ void test("sessions inventory per-project checkpoints, bound flags and stack byt
     inventory.sessions.map((session) => session.sessionId),
     ["pa", "pb"],
   );
-  const pa = inventory.sessions[0];
-  assert.equal(pa?.bound, true);
-  assert.equal(pa?.checkpoints.length, 2);
-  assert.ok((pa?.checkpointBytes ?? 0) >= 400, "checkpoint bytes cover both trees");
-  const pb = inventory.sessions[1];
-  assert.equal(pb?.bound, false);
-  assert.deepEqual(pb?.checkpoints, []);
-  assert.equal(pb?.checkpointBytes, 0);
+  const pa = requireSession(inventory.sessions, 0);
+  assert.equal(pa.bound, true);
+  assert.equal(pa.checkpoints.length, 2);
+  assert.ok(pa.checkpointBytes >= 400, "checkpoint bytes cover both trees");
+  const pb = requireSession(inventory.sessions, 1);
+  assert.equal(pb.bound, false);
+  assert.deepEqual(pb.checkpoints, []);
+  assert.equal(pb.checkpointBytes, 0);
   assert.ok((inventory.stacks["checkpoints"] ?? 0) >= 400);
   assert.equal(inventory.stacks["sessions"], inventory.sessions.reduce((sum, session) => sum + session.recordBytes, 0));
   assert.ok(inventory.totalBytes >= (inventory.stacks["checkpoints"] ?? 0) + 50);
@@ -78,7 +88,7 @@ void test("listCheckpointRecords marks manifest-less dirs partial and sorts olde
 
   const records = await listCheckpointRecords(stateDir, "ps");
   assert.deepEqual(
-    records.map((record) => `${record.id}:${record.complete}`),
+    records.map((record) => `${record.id}:${String(record.complete)}`),
     ["c1:true", "partial:false"],
   );
   assert.ok(records.every((record) => record.bytes > 0));

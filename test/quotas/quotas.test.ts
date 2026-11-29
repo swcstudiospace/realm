@@ -13,7 +13,38 @@ import {
   resolveQuotaLimits,
   selectEvictionCandidates,
   type CheckpointDescriptor,
+  type EvictionPlan,
+  type ExhaustionProjection,
+  type HeldCheckpoint,
+  type QuotaBreach,
 } from "../../src/quotas/quotas.js";
+
+// The flagged `?.`/`??` chains encode real behavior (a missing breach must fail the
+// test, not throw a TypeError), so they restructure into throwing helpers: the test
+// still fails when the expectation is unmet, and the field reads stay direct.
+function requireBreach(breach: QuotaBreach | undefined): QuotaBreach {
+  if (breach === undefined) {
+    throw new Error("expected checkQuotaFit to refuse past the cap");
+  }
+  return breach;
+}
+
+function heldAt(plan: EvictionPlan, index: number): HeldCheckpoint {
+  const held = plan.held[index];
+  if (held === undefined) {
+    throw new Error(`expected a held checkpoint at index ${String(index)}`);
+  }
+  return held;
+}
+
+function requireProjected(
+  projection: ExhaustionProjection,
+): Extract<ExhaustionProjection, { readonly kind: "projected" }> {
+  if (projection.kind !== "projected") {
+    throw new Error(`expected projected exhaustion, got ${projection.kind}`);
+  }
+  return projection;
+}
 
 const GIB = 1024 * 1024 * 1024;
 
@@ -51,42 +82,48 @@ void test("checkQuotaFit passes inside every cap", () => {
 });
 
 void test("checkQuotaFit refuses past the count cap with the key and the remedy", () => {
-  const breach = checkQuotaFit({
-    sessionId: "p1",
-    checkpointCount: 11,
-    checkpointBytes: 100,
-    stateBytes: 200,
-    limits: resolveQuotaLimits({}),
-  });
-  assert.equal(breach?.scope, "checkpoints-per-session");
-  assert.equal(breach?.limit, 10);
-  assert.equal(breach?.used, 11);
-  assert.match(breach?.advice ?? "", /maxCheckpointsPerSession/);
-  assert.match(breach?.advice ?? "", /config\.json/);
+  const breach = requireBreach(
+    checkQuotaFit({
+      sessionId: "p1",
+      checkpointCount: 11,
+      checkpointBytes: 100,
+      stateBytes: 200,
+      limits: resolveQuotaLimits({}),
+    }),
+  );
+  assert.equal(breach.scope, "checkpoints-per-session");
+  assert.equal(breach.limit, 10);
+  assert.equal(breach.used, 11);
+  assert.match(breach.advice, /maxCheckpointsPerSession/);
+  assert.match(breach.advice, /config\.json/);
 });
 
 void test("checkQuotaFit refuses past the byte cap with the key and the remedy", () => {
-  const breach = checkQuotaFit({
-    sessionId: "p1",
-    checkpointCount: 1,
-    checkpointBytes: 8 * GIB + 1,
-    stateBytes: 200,
-    limits: resolveQuotaLimits({}),
-  });
-  assert.equal(breach?.scope, "checkpoint-bytes-per-session");
-  assert.match(breach?.advice ?? "", /maxCheckpointBytesPerSession/);
+  const breach = requireBreach(
+    checkQuotaFit({
+      sessionId: "p1",
+      checkpointCount: 1,
+      checkpointBytes: 8 * GIB + 1,
+      stateBytes: 200,
+      limits: resolveQuotaLimits({}),
+    }),
+  );
+  assert.equal(breach.scope, "checkpoint-bytes-per-session");
+  assert.match(breach.advice, /maxCheckpointBytesPerSession/);
 });
 
 void test("checkQuotaFit refuses past the state cap with the key and the remedy", () => {
-  const breach = checkQuotaFit({
-    sessionId: "p1",
-    checkpointCount: 1,
-    checkpointBytes: 100,
-    stateBytes: 16 * GIB + 1,
-    limits: resolveQuotaLimits({}),
-  });
-  assert.equal(breach?.scope, "state-bytes");
-  assert.match(breach?.advice ?? "", /maxStateBytes/);
+  const breach = requireBreach(
+    checkQuotaFit({
+      sessionId: "p1",
+      checkpointCount: 1,
+      checkpointBytes: 100,
+      stateBytes: 16 * GIB + 1,
+      limits: resolveQuotaLimits({}),
+    }),
+  );
+  assert.equal(breach.scope, "state-bytes");
+  assert.match(breach.advice, /maxStateBytes/);
 });
 
 void test("selectEvictionCandidates holds everything under an active session", () => {
@@ -109,7 +146,7 @@ void test("selectEvictionCandidates never evicts the only checkpoint", () => {
   const plan = selectEvictionCandidates([only], false);
   assert.deepEqual(plan.evict, []);
   assert.equal(plan.held.length, 1);
-  assert.equal(plan.held[0]?.hold, "only-checkpoint");
+  assert.equal(heldAt(plan, 0).hold, "only-checkpoint");
 });
 
 void test("selectEvictionCandidates never evicts the most recent and evicts oldest-first", () => {
@@ -126,8 +163,8 @@ void test("selectEvictionCandidates never evicts the most recent and evicts olde
     ["c1", "c2"],
   );
   assert.equal(plan.held.length, 1);
-  assert.equal(plan.held[0]?.checkpoint.id, "c3");
-  assert.equal(plan.held[0]?.hold, "most-recent");
+  assert.equal(heldAt(plan, 0).checkpoint.id, "c3");
+  assert.equal(heldAt(plan, 0).hold, "most-recent");
 });
 
 void test("selectEvictionCandidates never evicts a partial", () => {
@@ -158,29 +195,19 @@ void test("projectCheckpointExhaustion reports insufficient history under two ch
 
 void test("projectCheckpointExhaustion projects days from the oldest-to-newest growth rate", () => {
   const day = 86_400_000;
-  const projection = projectCheckpointExhaustion(
-    [descriptor("c1", 100, 0), descriptor("c2", 100, day)],
-    1000,
-    day,
+  const projection = requireProjected(
+    projectCheckpointExhaustion([descriptor("c1", 100, 0), descriptor("c2", 100, day)], 1000, day),
   );
-  assert.equal(projection.kind, "projected");
-  if (projection.kind === "projected") {
-    assert.equal(projection.daysUntilExhaustion, 4);
-    assert.equal(projection.dailyGrowthBytes, 200);
-  }
+  assert.equal(projection.daysUntilExhaustion, 4);
+  assert.equal(projection.dailyGrowthBytes, 200);
 });
 
 void test("projectCheckpointExhaustion reports zero days once the cap is reached", () => {
   const day = 86_400_000;
-  const projection = projectCheckpointExhaustion(
-    [descriptor("c1", 600, 0), descriptor("c2", 600, day)],
-    1000,
-    day,
+  const projection = requireProjected(
+    projectCheckpointExhaustion([descriptor("c1", 600, 0), descriptor("c2", 600, day)], 1000, day),
   );
-  assert.equal(projection.kind, "projected");
-  if (projection.kind === "projected") {
-    assert.equal(projection.daysUntilExhaustion, 0);
-  }
+  assert.equal(projection.daysUntilExhaustion, 0);
 });
 
 void test("projectCheckpointExhaustion reports insufficient history with no time span", () => {
