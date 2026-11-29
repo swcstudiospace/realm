@@ -38,6 +38,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "capability-tokens",
   "omp-plugin",
   "disk-quotas",
+  "attach-latency-slo",
 ];
 
 interface Layout {

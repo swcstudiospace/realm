@@ -190,7 +190,7 @@ function scratch(t: TestContext): string {
   return dir;
 }
 
-void test("HOST-08: runChecks ends with host-plugins, capability-tokens, omp-plugin then disk-quotas, and host-plugins ignores HOME entirely: a HOME holding a .claude directory gives the same pass", async (t) => {
+void test("HOST-08: runChecks ends with host-plugins, capability-tokens, omp-plugin, disk-quotas then attach-latency-slo, and host-plugins ignores HOME entirely: a HOME holding a .claude directory gives the same pass", async (t) => {
   const dir = scratch(t);
   const stateDir = join(dir, "state");
   mkdirSync(stateDir, { mode: 0o700 });
@@ -206,9 +206,9 @@ void test("HOST-08: runChecks ends with host-plugins, capability-tokens, omp-plu
   };
   const plain = await runChecks({ ...options, env: { PATH: emptyPath, HOME: join(dir, "no-such-home") } });
   const withHome = await runChecks({ ...options, env: { PATH: emptyPath, HOME: homeWithClaude } });
-  const last = plain.at(-4);
+  const last = plain.at(-5);
   assert.deepEqual(last, { id: "host-plugins", status: "pass", detail: "no host plugin installed", fix: null });
-  assert.deepEqual(withHome.at(-4), last);
+  assert.deepEqual(withHome.at(-5), last);
   assert.equal(plain.filter((item) => item.id === "host-plugins").length, 1);
 });
 
