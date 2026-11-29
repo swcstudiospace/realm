@@ -148,7 +148,7 @@ export function runReconcileStress(options: ReconcileStressOptions): {
   const rng = mulberry32(options.seed);
   const current = new Map<string, GraphState>();
   for (let w = 0; w < options.worktrees; w += 1) {
-    current.set(`w-${w}`, "queued");
+    current.set(`w-${String(w)}`, "queued");
   }
   const attempts: AttemptRecord[] = [];
   const refusals: RefusalRecord[] = [];
