@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.10.2] - 2026-11-29
+
+### Documentation
+- docs(template): record sibling-adoption BLOCKED verdict (74c5ba68)
+
 ## [0.10.1] - 2026-11-29
 
 ### Added
