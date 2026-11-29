@@ -143,13 +143,15 @@ void test(
     assert.equal(existsSync(join(sessionCheckpoints, "c2")), true, "c2, the most recent, is kept");
     assert.equal(existsSync(join(sessionCheckpoints, "c3")), true, "c3 is created");
 
-    // Doctor names per-project usage against quota with projected exhaustion.
+    // Doctor names per-project usage against quota with projected exhaustion. At 2 of a
+    // cap of 2 the item warns (near-cap rule), which is the honest steady-state signal:
+    // the next create evicts the oldest.
     const doctor = await runCli(["doctor", "--workspace", fx.workspace], deps);
     assert.equal(doctor.exitCode, 0, `doctor: ${doctor.stderr}`);
     const items = JSON.parse(doctor.stdout) as readonly Record<string, unknown>[];
     const quotas = items.find((item) => item["id"] === "disk-quotas");
     assert.ok(quotas !== undefined, "doctor carries the disk-quotas item");
-    assert.equal(quotas["status"], "pass");
+    assert.equal(quotas["status"], "warn");
     assert.match(String(quotas["detail"]), /2 checkpoints/);
     assert.doesNotMatch(String(quotas["detail"]), /\//, "doctor detail names no path");
 
