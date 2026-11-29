@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.9.16] - 2026-11-29
+
+### Fixed
+- fix(omp): truthful tool-sync refusal with bounded settle (8e898d26)
+
 ## [0.9.15] - 2026-11-28
 
 ### Fixed
