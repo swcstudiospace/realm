@@ -25,7 +25,10 @@
 // foreign live workload. A foreign line aborts the covered run before any
 // signal (the holder is never touched) and the invocation runs synthetic
 // instead: a scratch project below the workspace root that is brought down
-// and removed, recorded as a deviation in its receipt.
+// and removed, recorded as a deviation in its receipt. The synthetic
+// cleanup is residue-proof: after down it deletes any gateway-level
+// remainder by name with bounded retries (down leaves provisioning
+// records), and only then asserts zero residue.
 //
 // Gate. The whole file skips, naming the first missing prerequisite, unless
 // the production gate opens (REALM_LIVE_PRODUCTION=1, Podman 5.x, the image,
@@ -69,6 +72,7 @@ import {
   listSandboxContainers,
   listSandboxesNamed,
   onPath,
+  openshellCli,
   parseDaemonPids,
   pollUntil,
   probePodman,
@@ -150,10 +154,18 @@ const INVOCATION_TIMEOUT_MS = 600_000;
 // (observed 2026-11-29: the startup adoption answered OPENSHELL_START_FAILED
 // seconds after the units reported active, and the retry answered
 // AGENTOS_STOP_FAILED, while a later up on the settled stack recovered the
-// same session id active). Every attempt still expects the same session id
-// back, and exhaustion fails with every attempt's outcome.
-const REUP_ATTEMPTS = 3;
+// same session id active). Attempts after the first wait out the delete
+// path's own settle window (observed 2026-11-29: the restarted gateway
+// refused sandbox deletes for ~12 s before the same delete succeeded, so
+// three immediate retries all landed inside the window). Every attempt still
+// expects the same session id back, and exhaustion fails with every
+// attempt's outcome.
+const REUP_ATTEMPTS = 4;
 const REUP_POLL_TIMEOUT_MS = 60_000;
+// The wait before re-up attempts after the first: the delete path has no
+// event the drill can await, so fake timers cannot drive it. Executor form:
+// the repo pins ES2023, which has no Promise.withResolvers.
+const REUP_RETRY_WAIT_MS = 15_000;
 // The reboot sim is over when the restarted stack answers again: the
 // gateway lists sandboxes. Only reachability is judged here; the re-up
 // below judges the session.
@@ -166,6 +178,18 @@ const WORKLOAD_WINDOW_MS = 15 * 60_000;
 // before the kill, so any exec/write completion in the checked span is
 // foreign. The drill's own sleep is still in flight at the check.
 const WORKLOAD_TOOLS: readonly string[] = Object.freeze(["exec", "write"]);
+// The sandbox is Ready when the gateway lists it and Podman holds a
+// container for it. The kill must land on a running sandbox, not a
+// provisioning record (observed 2026-11-29: a synthetic sandbox stalled in
+// Provisioning while the drill ran on).
+const SANDBOX_READY_TIMEOUT_MS = 90_000;
+// Project down never removes gateway-level provisioning records, so the
+// synthetic cleanup deletes any remainder by name, bounded, before the
+// residue check judges (observed 2026-11-29: down left the stalled
+// provisioning record behind and residue failed the run).
+const GATEWAY_DELETE_TIMEOUT_MS = 30_000;
+const GATEWAY_DELETE_ATTEMPTS = 3;
+const GATEWAY_DELETE_RETRY_WAIT_MS = 5_000;
 
 // ---- Small helpers ----------------------------------------------------------------------------------------------------
 
@@ -373,6 +397,55 @@ async function waitForDrillResidue(liveInputs: LiveInputs, sandbox: string): Pro
     { timeoutMs: RESIDUE_TIMEOUT_MS, intervalMs: 2_000 },
   );
   assert.ok(outcome.ok, `residue after the drill cleanup: ${outcome.detail}`);
+}
+
+// The kill must land on a running sandbox: the gateway lists the sandbox
+// and Podman holds at least one container for it. Bounded; a timeout fails
+// with the reason, which the invocation receipt records as its error, so a
+// provisioning stall never takes a blind kill.
+async function awaitSandboxReady(liveInputs: LiveInputs, sandbox: string): Promise<void> {
+  const outcome = await pollUntil(
+    async () => {
+      const sandboxes = await listSandboxesNamed(liveInputs, sandbox);
+      if (!sandboxes.ok) {
+        return { done: false, detail: sandboxes.detail };
+      }
+      if (sandboxes.items.length === 0) {
+        return { done: false, detail: `the gateway does not list ${sandbox} yet` };
+      }
+      const containers = await listSandboxContainers(liveInputs, sandbox);
+      if (!containers.ok) {
+        return { done: false, detail: containers.detail };
+      }
+      return containers.items.length > 0
+        ? { done: true }
+        : { done: false, detail: `${sandbox} is listed but holds no container yet (still provisioning)` };
+    },
+    { timeoutMs: SANDBOX_READY_TIMEOUT_MS, intervalMs: 2_000 },
+  );
+  assert.ok(outcome.ok, `the sandbox never became Ready: ${outcome.detail}`);
+}
+
+// Project down never removes gateway-level provisioning records, so the
+// synthetic cleanup deletes any remainder by name with bounded retries
+// (provisioning records included) before the residue check judges. A
+// delete exit is never judged here: the gateway listing decides, and the
+// residue wait below reports what is still there.
+async function deleteGatewayRemainder(liveInputs: LiveInputs, sandbox: string): Promise<void> {
+  for (let attempt = 1; attempt <= GATEWAY_DELETE_ATTEMPTS; attempt += 1) {
+    const sandboxes = await listSandboxesNamed(liveInputs, sandbox);
+    if (sandboxes.ok && sandboxes.items.length === 0) {
+      return;
+    }
+    await openshellCli(liveInputs, ["sandbox", "delete", sandbox], tmpdir(), GATEWAY_DELETE_TIMEOUT_MS);
+    if (attempt < GATEWAY_DELETE_ATTEMPTS) {
+      // Genuine platform delay: the gateway tears the sandbox down
+      // asynchronously with no event the test can await, so fake timers
+      // cannot drive it. Executor form: the repo pins ES2023, which has no
+      // Promise.withResolvers.
+      await new Promise((resolve) => setTimeout(resolve, GATEWAY_DELETE_RETRY_WAIT_MS));
+    }
+  }
 }
 
 // The p300b92003e77 confirmation: the runner record in the live state root,
@@ -602,6 +675,12 @@ async function reupUntilActive(
 ): Promise<void> {
   const attempts: string[] = [];
   for (let attempt = 1; attempt <= REUP_ATTEMPTS; attempt += 1) {
+    if (attempt > 1) {
+      // Genuine platform delay: the restarted gateway refuses sandbox
+      // deletes for seconds after it starts serving, with no event the
+      // drill can await.
+      await new Promise((resolve) => setTimeout(resolve, REUP_RETRY_WAIT_MS));
+    }
     const reup = await realmCli(liveInputs, scenario, ["up", "--workspace", project], UP_TIMEOUT_MS);
     if (reup.exitCode !== 0) {
       attempts.push(`attempt ${String(attempt)}: realm up ${describeResult(reup)}`);
@@ -708,6 +787,9 @@ async function runCovered(setup: InvocationSetup, receipt: MutableReceipt): Prom
     assert.equal(sandbox, COVERED_SANDBOX, "the covered session must keep its sandbox");
     receipt.sandbox = sandbox;
 
+    // The kill lands on a running sandbox, never a provisioning record.
+    await awaitSandboxReady(liveInputs, sandbox);
+
     mcp = startMcpSession(liveInputs, scenario, { workspace: project });
     await initializeMcp(mcp);
     await waitUntilServed(mcp);
@@ -763,7 +845,9 @@ async function runCovered(setup: InvocationSetup, receipt: MutableReceipt): Prom
 
 
 // The synthetic run: the same kill/reboot/re-up cycle on a scratch project
-// that is brought down and removed, leaving no residue.
+// that is brought down and removed, leaving no residue. The cleanup deletes
+// any gateway-level remainder by name (down leaves provisioning records),
+// then the residue check judges.
 async function runSynthetic(setup: InvocationSetup, receipt: MutableReceipt): Promise<void> {
   const liveInputs = inputs();
   const { project, scenario } = setup;
@@ -779,6 +863,9 @@ async function runSynthetic(setup: InvocationSetup, receipt: MutableReceipt): Pr
     assert.notEqual(active.sessionId, COVERED_SESSION, "the synthetic run must not touch the covered session");
     receipt.sessionId = active.sessionId;
     receipt.sandbox = sandboxNameOfSession(active.sessionId);
+
+    // The kill lands on a running sandbox, never a provisioning record.
+    await awaitSandboxReady(liveInputs, receipt.sandbox);
 
     mcp = startMcpSession(liveInputs, scenario, { workspace: project });
     await initializeMcp(mcp);
@@ -797,10 +884,12 @@ async function runSynthetic(setup: InvocationSetup, receipt: MutableReceipt): Pr
       receipt.units = units;
     });
 
-    const reup = await realmCli(liveInputs, scenario, ["up", "--workspace", project], UP_TIMEOUT_MS);
-    assert.equal(reup.exitCode, 0, `realm up after reboot: ${describeResult(reup)}`);
-    const reactive = await pollProjectActive(liveInputs, scenario, project);
-    assert.equal(reactive.sessionId, active.sessionId, "the re-up must recover the synthetic session id");
+    // Re-up recovers the same session id, with bounded retries across the
+    // post-restart settle window: the first attempt may land while adopted
+    // sessions are still stopping (observed 2026-11-29: AGENTOS_STOP_FAILED
+    // on the first post-reboot up, while the covered path's retry on the
+    // settled stack recovered). The covered run shares the helper.
+    await reupUntilActive(liveInputs, scenario, project, active.sessionId);
     receipt.reupActive = true;
 
     await proveActive(liveInputs, scenario, project, `drill-63-synth-i${String(receipt.invocation)}-prove`, receipt);
@@ -811,6 +900,12 @@ async function runSynthetic(setup: InvocationSetup, receipt: MutableReceipt): Pr
       // Best effort: the session may already be gone with its holder.
     }
     await realmCliWithWorkspace(liveInputs, scenario, ["down"], project, DOWN_TIMEOUT_MS);
+    if (receipt.sandbox !== "") {
+      // Down never removes gateway-level provisioning records: delete any
+      // remainder by name, with bounded retries, before judging residue.
+      // Down semantics are unchanged; this is drill cleanup only.
+      await deleteGatewayRemainder(liveInputs, receipt.sandbox);
+    }
     rmSync(project, { recursive: true, force: true });
     restoreSharedPolicy(scenario);
     removeSharedStateCreatedBy(scenario);

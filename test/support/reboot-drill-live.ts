@@ -4,14 +4,19 @@
 // the drill observed. No live surface here; the live file owns the units.
 //
 // Drill (per invocation): realm up on the pre-existing p300b92003e77 project,
-// an MCP exec of `sleep` through `realm mcp` (startMcpSession,
-// initializeMcp, waitUntilServed, callTool), a pre-kill workload check on the
-// daemon request log, SIGKILL of the session's holder daemon mid-exec,
-// reboot sim (stop then start of the realm-root-* system units as root; the
-// start runs in a finally, so the restart is guaranteed), re-up expecting
-// the same session id, and a proving MCP exec. The drill never runs
-// `realm down` on the covered project and never removes it: the session
-// stays active at the end.
+// a bounded wait for the sandbox to read Ready (gateway lists it and Podman
+// holds a container for it, so the kill lands on a running sandbox and a
+// provisioning stall fails with its reason instead), an MCP exec of `sleep`
+// through `realm mcp` (startMcpSession, initializeMcp, waitUntilServed,
+// callTool), a pre-kill workload check on the daemon request log, SIGKILL of
+// the session's holder daemon mid-exec, reboot sim (stop then start of the
+// realm-root-* system units as root; the start runs in a finally, so the
+// restart is guaranteed), re-up expecting the same session id, and a proving
+// MCP exec. The drill never runs `realm down` on the covered project and
+// never removes it: the session stays active at the end. A synthetic
+// invocation is residue-proof: after down the cleanup deletes any
+// gateway-level remainder by name with bounded retries (down leaves
+// provisioning records) and only then asserts zero residue.
 //
 // Workload guardrail (orchestrator, 2026-11-29): immediately pre-kill, the
 // drill scans the request-log lines appended since the invocation began and
