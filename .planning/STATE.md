@@ -6,15 +6,15 @@ status: In Progress
 stopped_at: null
 last_updated: "2026-11-29T00:00:00.000Z"
 last_activity: 2026-11-29
-last_activity_desc: n1-n7 planning complete (Linear closed, waves defined); PR #273 green-pending-merge; Wave A/B ready; PAUSED for owner merge + src-phase Greptile policy
-state_head: 65e446d
+last_activity_desc: Wave A merged (#273 Phase 60, #274 Stage 62, #275 Stage 64, #276 Stages 65/66 code; 0.10.x releases cutting); live receipts recorded for 62/64; Wave B dispatched (61+63+65/66-live, shared live lock serial)
+state_head: afeafff
 progress:
   total_phases: 7
-  completed_phases: 0
+  completed_phases: 3
   total_plans: 0
   completed_plans: 0
-  percent: 0
-current_phase: 60
+  percent: 43
+current_phase: 61
 ---
 
 # Project State
