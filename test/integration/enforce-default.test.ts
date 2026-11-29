@@ -548,10 +548,13 @@ void test("E9: with no policy file at all the daemon enforces: its keyring exist
   assert.ok(Array.isArray(checks));
   const last: unknown = checks[checks.length - 1];
   const secondLast: unknown = checks[checks.length - 2];
+  const thirdLast: unknown = checks[checks.length - 3];
   assert.ok(typeof last === "object" && last !== null && "id" in last && "status" in last);
   assert.ok(typeof secondLast === "object" && secondLast !== null && "id" in secondLast && "status" in secondLast);
-  assert.equal(last.id, "omp-plugin");
-  assert.equal(secondLast.id, "capability-tokens");
-  assert.equal(secondLast.status, "pass");
+  assert.ok(typeof thirdLast === "object" && thirdLast !== null && "id" in thirdLast && "status" in thirdLast);
+  assert.equal(last.id, "disk-quotas");
+  assert.equal(secondLast.id, "omp-plugin");
+  assert.equal(thirdLast.id, "capability-tokens");
+  assert.equal(thirdLast.status, "pass");
   assert.equal(attachLinesOf(auditLinesOf(world, project)).length, 0, "no attach was needed to create the keyring");
 });
