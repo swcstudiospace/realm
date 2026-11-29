@@ -1,63 +1,69 @@
-# Milestone v9.0 context: Doctor health and concurrent binding
+# Milestone v10.0 context: containment program
 
-The v8.0 context is archived at `.planning/milestones/v8.0-MILESTONE-CONTEXT.md`; the v7.0 context at `.planning/milestones/v7.0-MILESTONE-CONTEXT.md`; the v6.0 context at `.planning/milestones/v6.0-MILESTONE-CONTEXT.md`; the v5.0 context at `.planning/milestones/v5.0-MILESTONE-CONTEXT.md`; the v3.0 context (owner decisions D1 to D6 of 2026-10-29) at `.planning/milestones/v3.0-MILESTONE-CONTEXT.md`. This file holds v9.0 only.
+The v9.0 context is archived at `.planning/milestones/v9.0-MILESTONE-CONTEXT.md`; earlier contexts at `.planning/milestones/v{8,7,6,5,3}.0-MILESTONE-CONTEXT.md`. This file holds v10.0 only.
 
-Scope source: the owner's decisions of 2026-11-20 (below); the v8.0 audit (`.planning/v8.0-MILESTONE-AUDIT.md`: the carried items — STOP-01 to STOP-04 with F-41-1 and new F-51-1; KIMV-02 with GAP-43-03 narrowed; HTIER-01 with GAP-40-01 and GAP-48-01; CBIND-01..02 design-frozen pending HITL ratification — and the "v9.0 candidates" list); the phase records of Phases 49 to 54 under `.planning/phases/` (notably `51-VERIFICATION.md`, `52-VERIFICATION.md`, `53-DESIGN.md`, `50-VERIFICATION.md`); the gap rows in `docs/integration/host-plugin-gaps.md`; `docs/integration/omp.md`; `docs/integration/omp-lifecycle-runbook.md`; `docs/integration/runtime-decision.md` (the F-41-1 INFERENCE paragraph). Planners and executors read those files; they do not work from memory.
+Scope source: the containment program brief of 2026-11-29 (PROJECT: agent-realm — prove containment, bound the footprint, template the gates; repo on the 0.9.x line at brief time, TypeScript, Omp plugin + standalone CLI/daemon, MCP and ACP surfaces) plus the owner answers recorded in the milestone kickoff (below). Planners and executors read those sources; they do not work from memory.
+
+Trackers (assumption, per standing mapping): Linear team Spectrum Web Co; Notion Agent Task Graph collection `be3418f0`.
 
 ## Goal
 
-Operators can see Omp plugin health from `realm doctor` with a runbook for the failing cases (HEALTH). The F-51-1 dirty-stop cause is established from a captured failed-step code and fixed or bounded (STOP-05, STOP-06). The two host-evidence items v8.0 carried get a final retest with corrected instruments: the Grok Build both-files audit line (HTIER-01) and the legacy kimi deciding rerun after the wire recorder is fixed to log before forwarding (KIMV-02). Concurrent binding is implemented on the frozen Phase 53 design (CBIND-03), gated on the owner ratifying `53-DESIGN.md` (CBIND-01..02).
+Prove containment with live receipts (or narrow the claim to match the evidence), bound the persistent footprint with quotas and drills, and export the repo's verification gates as a template for the stack. Every security claim ends the milestone either proven by a versioned Podman-gated live receipt or narrowed on the record — no third outcome.
 
 ## Release line
 
-The release line is 0.9.x. `release/milestone.json` is `{"milestone":"v9.0","minor":9}`; the start of the milestone carries the owner's approval of that exact one-line change (HITL 2026-11-20), as PR 216 did for v7.0. A phase that changes a documented contract incompatibly uses `!` in its commit subjects so the release notes list it (Phase 55, adding a doctor check, and Phase 59, adding the binding lock, are additive; the doctor check list is an enumerating surface whose tests update in the same pull request).
+The release line is 0.10.x. `release/milestone.json` is `{"milestone":"v9.0","minor":10}`; the minor bump alone authorizes the start of the milestone (one-number diff). `package.json`/`CHANGELOG.md` version fields belong to the release job. A phase that changes a documented contract incompatibly uses `!` in its commit subjects so the release notes list it.
 
-## Owner decisions (2026-11-20, HITL)
+## Owner decisions (2026-11-29, milestone kickoff HITL)
 
-- **D-v9-1, start milestone v9.0** "Doctor health and concurrent binding", five items, all ticked by the owner: phases 55 to 59, numbering continues from Phase 54, release line 0.9.x.
-- **D-v9-2, Omp plugin health check (Phase 55):** add a `realm doctor` check that reports the Omp plugin install and health state with its fix text, and document the failing cases and their remedy in the Omp lifecycle runbook (HEALTH-01, HEALTH-02).
-- **D-v9-3, F-51-1 cause (Phase 56):** capture the failed-step cause code, establish the dirty variant-c stop cause in `runtime-decision.md`, and fix or bound it with a 20-iteration clean run (STOP-05, STOP-06).
-- **D-v9-4, HTIER-01 attribution retest (Phase 57):** retest the Grok Build both-files audit line live, or keep GAP-40-01 accepted-residual with the missing host feature named (HTIER-01).
-- **D-v9-5, KIMV-02 recorder fix and rerun (Phase 58):** fix the wire recorder to log before forwarding, then run the deciding live rerun; GAP-43-03 is established or stays narrowed on the new evidence (KIMV-02).
-- **D-v9-6, concurrent binding implementation (Phase 59; gated):** implement the binding lock from the frozen `53-DESIGN.md` §4 surfaces only after the owner ratifies the design; CBIND-01..02 close on ratification, CBIND-03 on the implementation (CBIND-01..03).
-- **D-v9-7, supported versions:** the latest release line is supported: currently 0.8.x, and 0.9.x from its first release, 0.9.0. `SECURITY.md`, the Safety bullet of `AGENTS.md` and the README status bullet say so.
+- **D-v10-1, start milestone v10.0** "containment program", seven phases, numbering continues at Phase 60, release line 0.10.x.
+- **D-v10-2, fail-closed kept:** no phase weakens fail-closed defaults or makes advisory easier to select (brief §4). Out-of-workspace `up`/`status` refusal stays correct behavior; `realm doctor` stays informative (exits 0, names problems, is not a gate).
+- **D-v10-3, Greptile skip authorized:** standing owner order — PRs merge on green CI with the Greptile gate skipped; the skip is recorded in each PR body.
+- **D-v10-4, drills live:** recovery drills run live on the current release line, never mocked; a sabotage variant must prove detection.
+- **D-v10-5, root provision:** provisioning the host stack (rootless engine, service account, units, image) is authorized host work outside this repo (TD-02 stays outside the repo).
+- **D-v10-6, trackers existing:** Linear team Spectrum Web Co + the Notion Agent Task Graph collection; no new projects or collections.
+- **D-v10-7, live-evidence rule:** a containment, latency or recovery claim is done only when a Podman-gated live run produces a versioned receipt in the style of the existing integration receipts (2026-10-31 Realm 0.3.26 on rootless Podman 5.7.1; 2026-11-13 quickstart). Unit tests support a claim; they never substitute for the live receipt. A phase that cannot run live reports "unverified live", never success.
+- **D-v10-8, honesty:** no gate lowered (coverage floors, mutation, breaking-change guard all stay); secrets by env var name / path only, never content.
 
-## Scope: five phases (numbering continues at 55)
+## Scope: seven phases (numbering continues at 60)
 
-| Phase | Name | Requirements | Carries | Notes |
-|-------|------|--------------|---------|-------|
-| 55 | Omp plugin health check | HEALTH-01..02 | — | doctor check plus runbook section |
-| 56 | F-51-1 cause | STOP-05..06 | F-51-1 (Phase 51) | capture cause code, then fix or bound |
-| 57 | HTIER-01 attribution retest | HTIER-01 | GAP-40-01, GAP-48-01 | live both-files audit line |
-| 58 | KIMV-02 recorder fix and rerun | KIMV-02 | GAP-43-03 | log-before-forward, then deciding rerun |
-| 59 | Concurrent binding implementation (gated on Phase 53 ratification) | CBIND-01..03 | — | frozen surfaces only, no new codes |
+| Phase | Name | Brief section | Done when (from the brief) |
+|-------|------|---------------|----------------------------|
+| 60 | Containment proof | §Phase 1 | Receipts published; README guarantee paragraph matches them word for word; any unfixed escape is a named residual risk with a Linear issue. Includes the deliberately-misconfigured-policy fixture proving the suite catches a failure. |
+| 61 | Cold-attach latency | §Phase 2 | Carried finding closed in the milestone audit with numbers (median + p95, n ≥ 20 cold and warm); SLO in `realm doctor` as a named check; CI/nightly perf regression check armed. |
+| 62 | Disk quotas | §Phase 3 | Quotas live on the VPS real realms with measured defaults; a status screenshot/transcript in the PR shows per-project usage; hold rules (never evict the only checkpoint of an unfinished FSM loop, never under an active/bound session, never the most recent snapshot) proven per hold. |
+| 63 | Recovery drills | §Phase 4 | Two consecutive scheduled drills pass on the current line; sabotage-run detection on record (routes to quarantine, never silent repair); host-reboot shape covered (all Realm units down, clean re-up of every bound project); failed drill files a Linear issue via the Ultrathink path. |
+| 64 | Correlation ID | §Phase 5 | One real sandboxed task's actions greppable by correlation id end to end, transcript in the PR (accept id at up/bind via CLI flag + env + MCP/ACP parameter, stamp exec/watchdog/token/denial records + status; id-less sessions keep working and are marked id-less). Format consumed from claude-ultrathink Phase 4. |
+| 65 | Verification template | §Phase 6 | Template merged, linked from the README contributing section, at least one sibling adoption referenced; validated against one sibling's real adoption notes; fixture-repo check (red on coverage drop, green at baseline). |
+| 66 | Multi-worktree stress | §Phase 7 | Harness in nightly CI with receipts; SUMMARY states the largest N verified (start N=4, then 8); invariants hold (no double-apply, completed stages a never-re-executed prefix, checksum equality, refusals recorded not dropped); seeded double-apply fault caught. |
 
 ## Ordering and dependencies
 
-- The five phases are independent in code except Phase 59, which depends on the owner ratification of `53-DESIGN.md` before any code (D-v9-6). Each depends on Phase 54 only as the last phase of v8.0. Phases 56, 57 and 58 each need a live window on the production stack; the shared live lock serialises them, and the startup reap is account-wide, so only one live run is active at a time. Phase 55 needs no live window for its hermetic core (doctor checks run on injected fakes) and may run its live proof inside a Phase 56 to 58 window or its own.
-- Phases 57 and 58 both edit the host registry rows, the support matrix and `docs/integration/host-plugin-gaps.md`; their documentation edits land in order 57 then 58 (or are rebased), so the generated matrix block does not conflict.
-- Phase 55 touches `src/doctor/` (the check list is an enumerating surface: `checks.ts`, its enumerating tests and the doctor docs update together) and `docs/integration/omp-lifecycle-runbook.md`; Phase 56 touches the daemon stop and start path (`src/runtime/session-execution.ts`, `src/daemon/`, `src/lifecycle/`); Phase 59 touches the `53-DESIGN.md` §4 surfaces (`src/session/workspace-binding.ts` new, `src/session/paths.ts`, `src/lifecycle/controller.ts`, `src/daemon/sessions.ts`); Phase 58 touches the wire recorder (`test/support/host-live*.ts`) and no `src` file unless the rerun indicts `realm mcp`. No two live phases touch the same `src` file.
-- Each phase ships through the ship flow (pull request, Greptile 5 of 5, squash merge, release on the `0.9.x` line). A phase may ship as several pull requests.
+- Phase 60 first: its transport threat-model rows (1.1) and escape suite (1.2) are the evidence base the README guarantee rewrite (1.3) and every later claim build on. Phases 61–66 are independent in code but share the live stack; the shared live lock serialises live runs, and only one live run is active at a time.
+- Phase 64 consumes the correlation-id format from claude-ultrathink Phase 4; if that contract has not landed, Phase 63 compares against the `.planning/STATE.md` the loop maintains and records the dependency (brief §Phase 4).
+- Phase 65 is reviewed against claude-ultrathink Phase 7 adoption notes if available; what the first adopter found unclear is fixed in the template.
+- Each phase ships through the ship flow (pull request, green CI, Greptile skipped per D-v10-3, squash merge).
 
 ## Constraints for every phase
 
-- The rules of `AGENTS.md` apply: strict TypeScript, `RealmError` with catalogue codes, a timeout on every async boundary, no silent catch, no suppression comments, `process.env` read only at the three entry edges, no new dependency without the justification, licence check and maintenance check that `CONTRIBUTING.md` requires, no host-local absolute paths in committed files.
-- Tests assert observable behaviour. No source-text tests. A change to a frozen contract updates its enumerating tests in the same pull request. The error catalogue stays at 29 codes unless a phase records a reason and the owner approves an addition by name (Phase 59 adds none, per `53-DESIGN.md` §3).
-- `LICENSE`, `NOTICE` and `docs/specs/realm-spec.xml` are not modified. Version fields and `CHANGELOG.md` belong to the release job. Files under `.github/workflows/**`, `release/**` and `scripts/release/**` change only with human review (the `release/milestone.json` bump itself is this start pull request).
-- Clean cutover: migrate every caller and remove the obsolete code in the same pull request. No compatibility shims (Phase 59: the binding lock is new code alongside no replacement; the in-process `LockTable` is untouched).
-- Fail closed is kept: no change makes a mutation run before the session is ready, and a stop or start fix never weakens teardown bounds or the no-orphan guarantee. The Phase 55 doctor check is read-only: it reports health, it does not install, remove or repair the plugin except through the existing `doctor --fix` rules.
-- Every claim in a document carries an evidence label and is checked against the code or a run. Live evidence is kept outside the repository and cited by date. A failed live step is recorded as failed, never relabelled as a pass, and GAP-43-03, GAP-40-01 and F-51-1 are never closed by inference alone.
+- The rules of `AGENTS.md` apply: strict TypeScript, `RealmError` with catalogue codes, a timeout on every async boundary, no silent catch, no suppression comments, `process.env` read only at the three entry edges, no new dependency without the justification/licence/maintenance check, no host-local absolute paths in committed files.
+- Tests assert observable behaviour. No source-text tests. Coverage floors, the mutation workflow and the breaking-change guard stay intact (D-v10-8).
+- `LICENSE`, `NOTICE` and `docs/specs/realm-spec.xml` are not modified. Version fields and `CHANGELOG.md` belong to the release job. Files under `.github/workflows/**`, `release/**` and `scripts/release/**` change only with human review.
+- Clean cutover: migrate every caller and remove the obsolete code in the same pull request. No compatibility shims.
+- Fail-closed is kept (D-v10-2). Live evidence is kept outside the repository and cited by date. A failed live step is recorded as failed, never relabelled as a pass.
+- Destructive actions via HITL only.
 
 ## Limits
 
-- Live phases depend on this host: rootless Podman 5.7.1, the OpenShell gateway, and the installed host CLIs (Muse Code, Prime Agent, Grok Build and Omp were on the PATH of the planning account on 2026-11-19; the legacy kimi-cli 1.51.0 and Kimi Code need a scratch install outside the repository, as in Phase 43, and the Phase 58 rerun needs the `realmlive` account and the shared live lock). An item that cannot run is carried with a named reason, not claimed.
-- The Phase 55 doctor check reads the Omp plugin state through the same seams the existing doctor checks use (injected probes, no process environment); what Omp exposes about its own install is the planner's to record (HEALTH-01), and the check reports `warn` or `fail` with its fix rather than guessing.
-- Capability tokens still give no defence against a same-uid reader (Phases 30, 32 and 35 records); the Grok re-run does not change that, and the host label stays a self-declared attribution, not an identity.
-
-## Open owner questions
-
-One blocking gate: the HITL ratification of `53-DESIGN.md` (D-53-H1…H6), which gates Phase 59 (D-v9-6) and closes CBIND-01..02. Defaults taken: if the Phase 57 retest still cannot produce the live audit line, GAP-40-01 stays accepted-residual with the missing host feature named; if the Phase 58 rerun shows the response the log-after-forward recorder missed, the recorder is the cause and GAP-43-03 closes on that evidence, otherwise the client's close-after-response race is recorded as the narrowed cause.
+- Live phases depend on this host: rootless Podman 5.7.1, the OpenShell gateway, and the provisioned realm/realmdev stacks. An item that cannot run is reported "unverified live" with a named reason, not claimed.
+- Held worktrees (`e57` WIP, `p35b` in-use, under the operator worktree root) are not touched in this program; neither is any other repo's state.
+- Non-Linux platforms and non-Podman runtimes stay unverified; installing/upgrading Podman/OpenShell on the host is outside this repo (TD-02).
+- Ultrathink FSM internals are consumed, never edited, by Realm phases.
 
 ## Out of scope
 
-The ship-flow `--enforce` confirmation of DEBT-03 (owner-side configuration; carried), FS-02 closure (accepted limitation), UI-01 status (the owner's call; Phase 55 supplies evidence only), TD-06, the TD-10 repository settings, a model-driven tool call through a host (GAP-31-02, unless a scripted provider seam makes it a by-product of a production tier), SNAP implementation (design only in v8.0, Phase 54), F-41-1 and STOP-01 to STOP-04 (never reproduced; only F-51-1 is taken into v9.0), and any change to the product spec.
+Weakening fail-closed defaults; touching held worktrees or other repos; Ultrathink FSM internals; anything the brief §4 excludes.
+
+## Open owner questions
+
+None blocking the start. SLO values, quota defaults, drill cadence and the correlation-id format are decided in-phase (GSD discuss) from measured baselines, per the brief.
