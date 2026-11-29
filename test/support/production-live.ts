@@ -31,6 +31,13 @@ export const LIVE_PRODUCTION_VARIABLE = "REALM_LIVE_PRODUCTION";
 export const LIVE_IMAGE_VARIABLE = "REALM_LIVE_IMAGE";
 export const LIVE_DRIVER_CONFIG_VARIABLE = "REALM_LIVE_DRIVER_CONFIG";
 export const LIVE_DRIVER_SOCKET_VARIABLE = "REALM_DRIVER_SOCKET";
+// The account live commands run as when the suite itself runs as another
+// user (a root-run reboot drill): every realm, openshell and podman client
+// spawn is prefixed with `runuser -u <name> --`. Absent, every command runs
+// as the current user, which is how the production suite runs (under the
+// realm account). The environment passes through runuser unchanged, so the
+// scenario's XDG_CONFIG_HOME and REALM_DRIVER_SOCKET still apply.
+export const LIVE_RUN_AS_USER_VARIABLE = "REALM_LIVE_RUN_AS_USER";
 
 // The host facts the gate decides from. Each is injected, so the hermetic file can cover every branch.
 export interface ProductionGateInputs {
@@ -449,6 +456,8 @@ export interface LiveInputs {
   readonly driverSocketPath?: string;
   // The driver's own state directory. A live scenario's daemon uses it, so the driver can read the workspace registry it writes.
   readonly driverStateDir?: string;
+  // The account live commands run as (REALM_LIVE_RUN_AS_USER). Absent: the current user.
+  readonly runAsUser?: string;
 }
 
 // Reads the live inputs after the gate has passed. A missing value throws naming the variable, never its content.
@@ -462,6 +471,7 @@ export function readLiveInputs(env: EnvironmentLike, cliPath: string): LiveInput
   };
   const configPath = required(LIVE_DRIVER_CONFIG_VARIABLE);
   const driverSocket = env[LIVE_DRIVER_SOCKET_VARIABLE];
+  const runAsUser = env[LIVE_RUN_AS_USER_VARIABLE];
   const runtime = loadRuntimeConfig(JSON.parse(readFileSync(configPath, "utf8")));
   const roots = runtimeRootsOf(runtime);
   return {
@@ -473,6 +483,7 @@ export function readLiveInputs(env: EnvironmentLike, cliPath: string): LiveInput
     hostEnvironment: selectOpenShellEnvironment(env),
     driverStateDir: runtime.stateDir,
     ...(driverSocket === undefined ? {} : { driverSocketPath: driverSocket }),
+    ...(runAsUser === undefined || runAsUser === "" ? {} : { runAsUser }),
   };
 }
 
@@ -629,9 +640,33 @@ export function removeSharedStateCreatedBy(scenario: ScenarioEnvironment): void 
   }
 }
 
-// Runs the built realm CLI through node, with the scenario's own environment.
+// The binary that runs a live command as another account (a root-run drill
+// running every live leg as realm). Resolved through PATH like the openshell
+// and podman binaries, so the operator's PATH must include it.
+export const RUNUSER_BINARY = "runuser";
+
+// Runs file with argv (no shell), as the run-as account when the operator
+// named one (REALM_LIVE_RUN_AS_USER) and as the current user otherwise.
+// runuser preserves the given environment, so the scenario's XDG_CONFIG_HOME
+// and REALM_DRIVER_SOCKET still apply to the renamed user.
+export function liveRun(
+  inputs: LiveInputs,
+  file: string,
+  args: readonly string[],
+  options: { readonly env: Readonly<Record<string, string>>; readonly timeoutMs: number; readonly cwd: string },
+): Promise<CommandResult> {
+  if (inputs.runAsUser === undefined) {
+    return runCommand(file, args, options);
+  }
+  return runCommand(RUNUSER_BINARY, ["-u", inputs.runAsUser, "--", file, ...args], options);
+}
+
+// Runs the built realm CLI through node, with the scenario's own environment. The working directory is the system
+// temporary directory, never the scenario root: the CLI takes every path it needs in absolute form (config through
+// XDG_CONFIG_HOME, the workspace through --workspace), and a daemon the command spawns inherits this directory, so it
+// must outlive the scenario root, which the run removes while a covered-run daemon may still serve.
 export function realmCli(inputs: LiveInputs, scenario: ScenarioEnvironment, args: readonly string[], timeoutMs: number): Promise<CommandResult> {
-  return runCommand(process.execPath, [inputs.cliPath, ...args], { env: scenario.cliEnvironment, timeoutMs, cwd: scenario.root });
+  return liveRun(inputs, process.execPath, [inputs.cliPath, ...args], { env: scenario.cliEnvironment, timeoutMs, cwd: tmpdir() });
 }
 
 // Runs `realm status` or `realm down` for the project at workspace (an absolute path), so the command never depends on the
@@ -657,12 +692,12 @@ export const PROBE_TIMEOUT_MS = 60_000;
 // the realm's own argv. The workload is an argv array; no probe interpolates a string into a shell.
 export function sandboxExec(inputs: LiveInputs, sessionId: string, workload: readonly string[], timeoutMs: number = PROBE_TIMEOUT_MS): Promise<CommandResult> {
   const argv = buildExecArgv(sessionId, workload);
-  return runCommand(OPENSHELL_BINARY, argv.slice(1), { env: inputs.hostEnvironment, timeoutMs, cwd: tmpdir() });
+  return liveRun(inputs, OPENSHELL_BINARY, argv.slice(1), { env: inputs.hostEnvironment, timeoutMs, cwd: tmpdir() });
 }
 
 // Runs the openshell CLI with the host environment (upload, download, list).
 export function openshellCli(inputs: LiveInputs, args: readonly string[], cwd: string, timeoutMs: number = PROBE_TIMEOUT_MS): Promise<CommandResult> {
-  return runCommand(OPENSHELL_BINARY, args, { env: inputs.hostEnvironment, timeoutMs, cwd });
+  return liveRun(inputs, OPENSHELL_BINARY, args, { env: inputs.hostEnvironment, timeoutMs, cwd });
 }
 
 // A fixed node script that opens one TCP connection and prints "ok" or "error <code>". Arguments: host, port, family.
@@ -723,7 +758,7 @@ function lines(text: string): string[] {
 // Every container id the realm account's rootless Podman holds, stopped ones included. Only ids are read, never a command line
 // or an environment.
 export async function listContainers(inputs: LiveInputs): Promise<Listing> {
-  const result = await runCommand("podman", ["ps", "-a", "--format", "{{.ID}}"], { env: inputs.hostEnvironment, timeoutMs: 30_000, cwd: tmpdir() });
+  const result = await liveRun(inputs, "podman", ["ps", "-a", "--format", "{{.ID}}"], { env: inputs.hostEnvironment, timeoutMs: 30_000, cwd: tmpdir() });
   if (result.exitCode !== 0) {
     return { ok: false, detail: `podman ps failed (${describeResult(result)})` };
   }
@@ -967,7 +1002,7 @@ export function listeningSocketsOf(pid: number): ListeningSockets {
 // The container ids that carry the sandbox-name label of sandboxName, stopped ones included.
 export async function listSandboxContainers(inputs: LiveInputs, sandboxName: string): Promise<Listing> {
   const label = `label=${OPENSHELL_SANDBOX_NAME_LABEL_KEY}=${sandboxName}`;
-  const result = await runCommand("podman", ["ps", "-a", "--filter", label, "--format", "{{.ID}}"], { env: inputs.hostEnvironment, timeoutMs: 30_000, cwd: tmpdir() });
+  const result = await liveRun(inputs, "podman", ["ps", "-a", "--filter", label, "--format", "{{.ID}}"], { env: inputs.hostEnvironment, timeoutMs: 30_000, cwd: tmpdir() });
   if (result.exitCode !== 0) {
     return { ok: false, detail: `podman ps failed (${describeResult(result)})` };
   }
@@ -1127,11 +1162,23 @@ export function mcpArgvOf(inputs: LiveInputs): readonly string[] {
 // pipes (default host LIVE_MCP_HOST, default workspace the pinned root; see McpSessionOptions). Nothing is written until the first
 // request. The child's pid is exposed so a probe can be aimed at it.
 export function startMcpSession(inputs: LiveInputs, scenario: ScenarioEnvironment, options: McpSessionOptions = {}): McpSession {
-  const child = spawn(process.execPath, mcpSessionArgv(inputs, options), {
-    env: { ...scenario.cliEnvironment },
-    cwd: scenario.root,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  // As the run-as account when the operator named one, so the session's
+  // daemon never starts as the suite's own user against foreign state. The
+  // working directory is the system temporary directory, never the scenario
+  // root: the session takes its workspace in absolute form, and a daemon the
+  // boot spawns inherits this directory, which must outlive the scenario.
+  const argv = mcpSessionArgv(inputs, options);
+  const child = inputs.runAsUser === undefined
+    ? spawn(process.execPath, argv, {
+        env: { ...scenario.cliEnvironment },
+        cwd: tmpdir(),
+        stdio: ["pipe", "pipe", "pipe"],
+      })
+    : spawn(RUNUSER_BINARY, ["-u", inputs.runAsUser, "--", process.execPath, ...argv], {
+        env: { ...scenario.cliEnvironment },
+        cwd: tmpdir(),
+        stdio: ["pipe", "pipe", "pipe"],
+      });
   const received: string[] = [];
   const waiters = new Set<() => void>();
   let partial = "";
@@ -1395,7 +1442,7 @@ export function auditLinesWithCorrelation(auditFile: string, correlationId: stri
 
 // One podman call with the account's environment. The exit code is the answer; a call that does not exit is a failed result.
 export function podmanCli(inputs: LiveInputs, args: readonly string[]): Promise<CommandResult> {
-  return runCommand("podman", [...args], { env: inputs.hostEnvironment, timeoutMs: 60_000, cwd: tmpdir() });
+  return liveRun(inputs, "podman", [...args], { env: inputs.hostEnvironment, timeoutMs: 60_000, cwd: tmpdir() });
 }
 
 // Creates a container that is never started, named name and carrying labels, on the scenario's own image, so a test can plant a
