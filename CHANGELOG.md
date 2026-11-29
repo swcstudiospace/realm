@@ -4,6 +4,15 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-11-29
+
+### Documentation
+- docs(security): add Phase 1 transport addendum to threat model (215ae568)
+- docs(roadmap): record v9.0 shipped, add v10.0 phases 60-66 (59afb3cb)
+
+### Maintenance
+- test(containment): add Podman-gated escape suite (Phase 60) (823afea3)
+
 ## [0.9.17] - 2026-11-29
 
 ### Added
