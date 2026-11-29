@@ -1,0 +1,56 @@
+name: Nightly stress
+
+# Phase 66 (Wave B): nightly run of the hermetic reconcile-stress suites.
+# Both suites use a tmpdir-only driver: no container is started and no shared
+# state is touched. The live file is Podman-gated (REALM_LIVE_RECONCILE=1 plus
+# `podman --version`); without Podman it skips naming the missing prerequisite.
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Every job runs on GitHub-hosted runners (ubuntu-24.04), matching ci.yml.
+jobs:
+  reconcile-stress:
+    name: Reconcile stress
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.x
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          npm ci
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          npm run build
+
+      - name: Hermetic reconcile-stress pins
+        run: |
+          set -euo pipefail
+          node --test "dist/test/session/reconcile-stress.test.js"
+
+      - name: Live reconcile-stress run (Podman-gated, hermetic driver)
+        env:
+          REALM_LIVE_RECONCILE: "1"
+        run: |
+          set -euo pipefail
+          node --test "dist/test/integration/reconcile-stress-live.test.js"

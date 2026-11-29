@@ -25,7 +25,7 @@ import {
   scalingTable,
 } from "../support/reconcile-stress.js";
 
-const LIVE_N = 16;
+const LIVE_N = 1024;
 const LIVE_TRANSITIONS = 20;
 const LIVE_SEED = 20260601;
 
