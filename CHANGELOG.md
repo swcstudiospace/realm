@@ -4,6 +4,32 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-11-29
+
+### Added
+- feat(mcp): accept caller correlation id and join it across audit lines (40bb2487)
+- feat(stages-65-66): verification template docs and reconcile stress harness code (b372c690)
+- feat(quotas): disk/state inventory, quotas with measured defaults, hold-protected eviction, usage visibility (37e29795)
+
+### Fixed
+- fix(tests): stringify worktree index in reconcile stress harness (96ac70eb)
+- fix(tests): declare failNextExec on LiveDaemon test harness (879266d0)
+- fix(quotas): live doctor warns at full count cap (75ae3709)
+- fix(tests): declare graphId in live reconcile stress test (f3b7fe9a)
+- fix(quotas): discover projects from checkpoint dirs (38d6d021)
+- fix(quotas): live create under active session refuses LOCK_CONFLICT (ab566b02)
+- fix(doctor): e2e daemon report pins the disk-quotas tail (797c2e97)
+- fix(doctor): absolute stateDir in quota config test (90e447af)
+- fix(doctor): E4 pins the disk-quotas tail (7dc04f30)
+- fix(doctor): E9 pins the disk-quotas tail (f99a8eed)
+- fix(doctor): align order tests with disk-quotas appended last (3a42b5e5)
+- fix(quotas): create bin dir before writing fixture tool (df8d75cb)
+- fix(quotas): deterministic status usage on every surface, gate moved to src/quotas, lint clean (8e9b8dbc)
+- fix(doctor,quotas): restore missing node imports and ConnectSocket re-export (c6716ec7)
+
+### Maintenance
+- chore(gates): allowlist quota test seams (a918052c)
+
 ## [0.10.0] - 2026-11-29
 
 ### Documentation
