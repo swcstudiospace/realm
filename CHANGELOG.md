@@ -4,6 +4,15 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.10.5] - 2026-11-29
+
+### Added
+- feat(stage-66): nightly reconcile-stress CI and largest verified N=1024 (7e9fc7ba)
+- feat(stage-61): cold/warm attach-latency harness with informative SLO row and hermetic CI gate (e48cba4d)
+
+### Maintenance
+- chore: Wave B R10 milestone v9.0 -> v10.0 in release/milestone.json (human review: release/** path) (1f56495e)
+
 ## [0.10.4] - 2026-11-29
 
 ### Changed
