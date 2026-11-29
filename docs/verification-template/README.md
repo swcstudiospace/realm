@@ -37,3 +37,14 @@ Phase 65 SC-1 also requires one sibling adoption confirming the template
 applies to a real gate. That sign-off is explicitly out of scope for the code
 halves: it belongs to Wave B (live runs), together with any template fixes the
 sibling review demands.
+
+### Wave B verdict (2026-11-29): BLOCKED, no adoption recorded
+
+An adoption search found no sibling program that has applied this template to a
+real gate as of 2026-11-29. Agent-substrate references the "Realm template
+method" only as an open planning question (N5-AMBUGUITIES.md A9), not an
+applied gate; its planned `docs/coverage-floors.md` does not exist.
+Claude-ultrathink hits are unrelated, and no Phase 7 adoption notes for this
+template exist. Per the honesty rule this is recorded as BLOCKED, not claimed:
+Phase 65 SC-1 stays open until a real adoption lands and any fixes it demands
+are merged here.
