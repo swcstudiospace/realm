@@ -149,8 +149,11 @@ export class ToolDispatcher {
   }
 
   // The only entry point for tool calls (D-88). A refusal is returned, never thrown. Only a defect
-  // that is not a RealmError escapes. An absent correlation id is minted here so both audit lines of
-  // the call share one (D-1703). The tool result shape is unchanged.
+  // that is not a RealmError escapes. The correlation id is the call's join key: a caller edge
+  // (MCP) may supply it, validated here, and an absent one is minted here, so both audit lines of
+  // the call share one (D-1703, Phase 64). Every exec audit line carries it, and a denial recorded
+  // after admission (the result line of a failed execution) carries it too. The tool result shape
+  // is unchanged.
   async call(
     raw: unknown,
     context?: { readonly correlationId?: string; readonly upId?: string; readonly principal?: CallPrincipal },
