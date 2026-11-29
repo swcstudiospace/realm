@@ -39,6 +39,7 @@ void test(
     t.after(() => {
       rmSync(stateDir, { recursive: true, force: true });
     });
+    const graphId = "live";
     const { attempts, refusals, summary } = runReconcileStress({
       stateDir,
       graphId,
