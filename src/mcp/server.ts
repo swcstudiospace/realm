@@ -16,6 +16,7 @@ import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import type { ToolCall, ToolName } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
+import { isCorrelationId, newCorrelationId } from "../observe/ids.js";
 import type { ToolDispatcher } from "../tools/dispatch.js";
 import {
   discoverResult,
@@ -270,9 +271,11 @@ async function callTool(ctx: Context, era: McpEra, params: unknown): Promise<Met
     return INVALID_PARAMS;
   }
   // The ToolCall map crosses unchanged; validation runs inside the pipeline (P5-D11).
+  // The caller's join key travels beside it as dispatcher context, never inside it, so the
+  // frozen ToolCall schema never sees it.
   const call = { [params["name"]]: args } as ToolCall;
   try {
-    return { result: toolCallResult(era, await ctx.dispatcher.call(call)) };
+    return { result: toolCallResult(era, await ctx.dispatcher.call(call, { correlationId: callerCorrelationId(params) })) };
   } catch (error: unknown) {
     if (error instanceof RealmError) {
       return { result: toolErrorResult(era, error) };
@@ -280,6 +283,17 @@ async function callTool(ctx: Context, era: McpEra, params: unknown): Promise<Met
     ctx.diagnostics.write("mcp: tool call failed reason=internal\n");
     return { error: { code: -32603, message: "Internal error" } };
   }
+}
+
+// The caller's join key for the audit lines of this call (Phase 64). It travels in the
+// request `_meta`, outside the frozen ToolCall map: a valid id is passed through as the
+// call's correlation id, anything else (absent or malformed) mints a fresh one here via
+// observe/ids. The call is never refused for it, an id-less session keeps working, and no
+// placeholder upId, host or kid is invented for it. ACP framing is unchanged (X12).
+function callerCorrelationId(params: Record<string, unknown>): string {
+  const meta = params["_meta"];
+  const supplied = isRecord(meta) ? meta["correlationId"] : undefined;
+  return isCorrelationId(supplied) ? supplied : newCorrelationId();
 }
 
 async function dispatchMethod(ctx: Context, method: string, params: unknown): Promise<MethodReply> {
