@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-11-30
+
+### Changed
+- No user-facing changes recorded.
+
 ## [0.10.6] - 2026-11-30
 
 ### Changed
