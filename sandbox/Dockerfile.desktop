@@ -115,7 +115,7 @@ RUN set -eu; \
 # time, so a rebuild at this timestamp resolves the same set.
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
-    apt-get update; \
+    apt-get -o Acquire::Retries=10 update; \
     mkdir -p /tmp/debs; \
     cd /tmp/debs; \
     apt-get download \
@@ -171,11 +171,14 @@ RUN set -eu; \
 # version still equals its pin. The manifest is generated from the verified
 # files (LC_ALL=C filename sort, sha256sum format) and must match its build
 # argument; the label repeats that digest.
+# Snapshot CDN 5xx errors are transient per-file failures, not drift: retry the
+# fetch up to 10 times (same pinned set every attempt, so retries are
+# idempotent and cannot admit unpinned content).
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
-    apt-get update; \
+    apt-get -o Acquire::Retries=10 update; \
     dpkg -i /tmp/debs/*.deb || true; \
-    apt-get install -y --no-install-recommends -f; \
+    apt-get -o Acquire::Retries=10 install -y --no-install-recommends -f; \
     rm -rf /var/lib/apt/lists/*;
     for spec in \
         "xrdp 0.9.24-4" \
