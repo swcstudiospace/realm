@@ -38,6 +38,14 @@ function fail(message) {
   throw new Error(`expected-digests-desktop: ${message}`);
 }
 
+function short(value) {
+  return value === null ? "none" : value.slice(0, 12);
+}
+
+export function formatDesktopFinding(finding) {
+  return `${finding.name}: ${finding.kind} (expected ${short(finding.expected)}, actual ${short(finding.actual)})`;
+}
+
 function requireDigest(value, field) {
   if (typeof value !== "string" || !SHA256_PATTERN.test(value)) {
     fail(`${field} must be a 64-character lowercase hex sha256`);
