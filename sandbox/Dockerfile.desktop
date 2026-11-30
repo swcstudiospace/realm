@@ -205,9 +205,9 @@ RUN set -eu; \
                             installed=1; \
                         fi; \
                     else echo "desktop: install attempt $attempt plans removals, retrying" >&2; cat /tmp/apt-dryrun.log >&2; fi; \
+                else echo "desktop: install attempt $attempt dry-run failed, retrying" >&2; cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; cat /tmp/apt-dryrun.log >&2; fi; \
                 fi; \
             fi; \
-        fi; \
         if [ -z "$installed" ]; then echo "desktop: install attempt $attempt not complete, retrying" >&2; sleep 15; fi; \
     done; \
     if [ -z "$installed" ]; then echo "desktop: install failed after retries; last log:" >&2; cat /tmp/apt-install.log >&2; exit 1; fi; \
