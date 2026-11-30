@@ -104,7 +104,7 @@ RUN set -eu; \
     apt-get update; \
     apt-get install -y --no-install-recommends ca-certificates; \
     rm -rf /var/lib/apt/lists/*; \
-    rm -f /etc/apt/sources.list.d/ubuntu.sources;
+    rm -f /etc/apt/sources.list.d/ubuntu.sources; \
     printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s/\nSuites: noble\nComponents: main universe\n' "${APT_SNAPSHOT}" \
         > /etc/apt/sources.list.d/snapshot.sources; \
     chmod 0644 /etc/apt/sources.list.d/snapshot.sources
