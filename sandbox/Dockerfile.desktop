@@ -1,0 +1,182 @@
+# sandbox/Dockerfile.desktop: builds the Phase 70 RDP desktop proof image.
+#
+# Build context: the repository root. The image is Ubuntu 24.04 LTS (noble) plus
+# xrdp and Xorg from a timestamped snapshot.ubuntu.com apt source, so one
+# timestamp resolves every package deterministically; the direct .debs carry
+# exact pkg=version pins and their recorded sha256 (see
+# sandbox/expected-digests-desktop.json). No floating tags anywhere.
+#
+# Build-time network use: only the snapshot archive below. No stage copies
+# compiled output, secrets or other host files: the Dockerfile COPYs nothing
+# from the context (the manifest is generated from the verified .debs inside
+# the build). The .dockerignore re-admit of this file only keeps `-f` usable
+# with the repository-root context; it changes no layer of the runtime image.
+#
+# Stages:
+#   desktop   single stage. Writes the snapshot apt source, downloads the six
+#             pinned .debs, fails unless every .deb sha256 matches its build
+#             argument, installs them, fails unless every installed version
+#             equals its pin, writes the desktop-packages manifest from the
+#             verified .debs, and fails unless the manifest matches its build
+#             argument. Creates the unprivileged desktop user (uid 1100) with
+#             home /home/desktop. Exposes 3389 for the Phase 71 transport only;
+#             the NON-ADMISSION statement below applies until then.
+#
+# NON-ADMISSION (binding for Phases 70-74): this desktop image is a build and
+# render proof only. It is REFUSED by the sandbox create path, by the session
+# verifyInspect hardening check, and by `realm doctor` until a later phase
+# admits it. No create, verifyInspect or doctor change in this phase admits,
+# allowlists or special-cases it; admission is Phase 71+ work.
+#
+# Build arguments (all required, fail-closed):
+#   UBUNTU_BASE_INDEX_SHA256   sha256 of the ubuntu:24.04 image index. The FROM
+#                              line pins it; the gate re-checks the label.
+#   APT_SNAPSHOT               snapshot timestamp, exactly YYYYMMDDTHHMMSSZ.
+#                              It names the single frozen apt source, so a
+#                              rebuild resolves the same package set.
+#   DEB_XRDP_SHA256, DEB_XORGXRDP_SHA256, DEB_XORG_SHA256,
+#   DEB_XSERVER_XORG_CORE_SHA256, DEB_X11_XSERVER_UTILS_SHA256,
+#   DEB_DBUS_X11_SHA256         sha256 of each downloaded .deb. Each must match
+#                              the file apt fetched before it is installed.
+#   PACKAGES_MANIFEST_SHA256   sha256 of the manifest generated from the
+#                              verified .debs (LC_ALL=C sort, `sha256sum`
+#                              two-space format). The label repeats it, and
+#                              scripts/check/verify-desktop-digests.mjs
+#                              compares that label with
+#                              sandbox/expected-digests-desktop.json.
+#
+# sandbox/expected-digests-desktop.json records the digests of the last
+# verified build, and scripts/check/verify-desktop-digests.mjs compares a built
+# image's labels and manifest with it. This file never touches
+# sandbox/expected-digests.json or the runtime image scripts.
+#
+# VOLUME DECLARATION (Phase 75 enforces; NOT enforced here):
+#   name:            realm-desktop-<id>      (one volume per session id)
+#   labels:          io.realm.managed=true, io.realm.session=<id>
+#   destination:     /home/desktop           (read-write session home)
+#   orphan cleanup:  reconcile + delete-on-destroy + startup reap of
+#                    unreferenced realm-desktop-*
+#   quota approach:  du-based 5GiB default cap (approach for Phase 75,
+#                    NOT enforced here)
+# No VOLUME instruction below creates or mounts anything: the daemon volume
+# wiring lands with the Phase 75 enforcement. This block is the declaration
+# that Phase 75 implements and proves.
+
+ARG UBUNTU_BASE=docker.io/library/ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+# Ubuntu 24.04 LTS (noble) index digest, resolved 2026-11-30 with the Docker
+# Hub registry API for tag 24.04. Its linux/amd64 child is
+# sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a.
+# Both digests are recorded in sandbox/expected-digests-desktop.json.
+FROM ${UBUNTU_BASE} AS desktop
+ARG UBUNTU_BASE_INDEX_SHA256
+ARG APT_SNAPSHOT
+ARG DEB_XRDP_SHA256
+ARG DEB_XORGXRDP_SHA256
+ARG DEB_XORG_SHA256
+ARG DEB_XSERVER_XORG_CORE_SHA256
+ARG DEB_X11_XSERVER_UTILS_SHA256
+ARG DEB_DBUS_X11_SHA256
+ARG PACKAGES_MANIFEST_SHA256
+# Provenance labels. The io.realm.desktop labels repeat build arguments that
+# the gates below verify against the real files, so a label never names a
+# digest the image does not hold. sandbox/expected-digests-desktop.json
+# records the same values for the desktop verify script.
+LABEL org.opencontainers.image.title="realm-desktop-proof" \
+      org.opencontainers.image.source="https://github.com/swcstudiospace/realm" \
+      io.realm.desktop.base.index.sha256="${UBUNTU_BASE_INDEX_SHA256}" \
+      io.realm.desktop.apt.snapshot="${APT_SNAPSHOT}" \
+      io.realm.desktop.packages.manifest.sha256="${PACKAGES_MANIFEST_SHA256}" \
+      io.realm.desktop.admission="refused-until-phase-71"
+# Snapshot gate: the timestamp must be exactly one frozen snapshot id, so the
+# apt source below can only name an immutable package set. The floating noble
+# sources that ship in the base image are removed first.
+RUN set -eu; \
+    if ! printf '%s' "${APT_SNAPSHOT}" | grep -Eq '^[0-9]{8}T[0-9]{6}Z$'; then \
+        echo "desktop: APT_SNAPSHOT must be exactly YYYYMMDDTHHMMSSZ" >&2; \
+        exit 1; \
+    fi; \
+    rm -f /etc/apt/sources.list.d/ubuntu.sources; \
+    printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s/\nSuites: noble\nComponents: main universe\n' "${APT_SNAPSHOT}" \
+        > /etc/apt/sources.list.d/snapshot.sources; \
+    chmod 0644 /etc/apt/sources.list.d/snapshot.sources
+# Pinned download. Each direct package carries its exact version from the
+# snapshot's noble Packages files (main and universe, verified 2026-11-30).
+# Transitive dependencies resolve inside the same frozen snapshot, so a
+# rebuild at this timestamp resolves the same set.
+RUN set -eu; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    mkdir -p /tmp/debs; \
+    apt-get install -y --no-install-recommends --download-only -o Dir::Cache::Archives=/tmp/debs \
+        xrdp=0.9.24-4 \
+        xorgxrdp=1:0.9.19-1 \
+        xorg=1:7.7+23ubuntu3 \
+        xserver-xorg-core=2:21.1.12-1ubuntu1 \
+        x11-xserver-utils=7.7+10build2 \
+        dbus-x11=1.14.10-4ubuntu4; \
+    rm -rf /var/lib/apt/lists/*
+# Fail closed: every downloaded .deb must be present and must match the sha256
+# its build argument records. The check runs before any install, so a
+# tampered mirror or a drifted snapshot cannot reach dpkg.
+RUN set -eu; \
+    for spec in \
+        "xrdp_0.9.24-4_amd64.deb:${DEB_XRDP_SHA256}" \
+        "xorgxrdp_0.9.19-1_amd64.deb:${DEB_XORGXRDP_SHA256}" \
+        "xorg_7.7+23ubuntu3_amd64.deb:${DEB_XORG_SHA256}" \
+        "xserver-xorg-core_21.1.12-1ubuntu1_amd64.deb:${DEB_XSERVER_XORG_CORE_SHA256}" \
+        "x11-xserver-utils_7.7+10build2_amd64.deb:${DEB_X11_XSERVER_UTILS_SHA256}" \
+        "dbus-x11_1.14.10-4ubuntu4_amd64.deb:${DEB_DBUS_X11_SHA256}"; do \
+        file="${spec%%:*}"; value="${spec#*:}"; \
+        if ! printf '%s' "$value" | grep -Eq '^[0-9a-f]{64}$'; then \
+            echo "desktop: missing or malformed sha256 build arg for $file" >&2; \
+            exit 1; \
+        fi; \
+        if [ ! -f "/tmp/debs/$file" ]; then \
+            echo "desktop: expected .deb not downloaded: $file" >&2; \
+            exit 1; \
+        fi; \
+        printf '%s  %s\n' "$value" "/tmp/debs/$file" | sha256sum -c -; \
+    done
+# Install from the verified .debs only, then fail unless every installed
+# version still equals its pin. The manifest is generated from the verified
+# files (LC_ALL=C filename sort, sha256sum format) and must match its build
+# argument; the label repeats that digest.
+RUN set -eu; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    dpkg -i /tmp/debs/*.deb; \
+    apt-get install -y --no-install-recommends -f -o Debug::NoLocking=1 || true; \
+    for spec in \
+        "xrdp 0.9.24-4" \
+        "xorgxrdp 1:0.9.19-1" \
+        "xorg 1:7.7+23ubuntu3" \
+        "xserver-xorg-core 2:21.1.12-1ubuntu1" \
+        "x11-xserver-utils 7.7+10build2" \
+        "dbus-x11 1.14.10-4ubuntu4"; do \
+        name="${spec%% *}"; want="${spec#* }"; \
+        actual="$(dpkg-query -W -f='${Version}' "$name")"; \
+        if [ "$actual" != "$want" ]; then \
+            echo "desktop: $name version $actual does not match pin $want" >&2; \
+            exit 1; \
+        fi; \
+    done; \
+    if ! printf '%s' "${PACKAGES_MANIFEST_SHA256}" | grep -Eq '^[0-9a-f]{64}$'; then \
+        echo "desktop: PACKAGES_MANIFEST_SHA256 build arg is required and must be a sha256 hex digest" >&2; \
+        exit 1; \
+    fi; \
+    install -d -o root -g root -m 0755 /usr/local/lib/realm; \
+    (cd /tmp/debs && sha256sum *.deb | LC_ALL=C sort -k2,2) > /usr/local/lib/realm/desktop-packages.txt; \
+    chmod 0444 /usr/local/lib/realm/desktop-packages.txt; \
+    printf '%s  %s\n' "${PACKAGES_MANIFEST_SHA256}" /usr/local/lib/realm/desktop-packages.txt | sha256sum -c -; \
+    rm -rf /tmp/debs
+# Desktop user. The session home /home/desktop is the Phase 75 volume
+# destination; the image only owns the directory, it mounts nothing.
+RUN set -eu; \
+    groupadd --gid 1100 desktop; \
+    useradd --uid 1100 --gid 1100 --home-dir /home/desktop --create-home \
+            --shell /bin/bash desktop; \
+    chmod 0755 /home/desktop
+# RDP port for the Phase 71 transport. Listening is configured there; this
+# EXPOSE declares the port only and admits nothing (see NON-ADMISSION above).
+EXPOSE 3389
+USER desktop
+WORKDIR /home/desktop
