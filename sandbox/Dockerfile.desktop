@@ -134,7 +134,7 @@ RUN set -eu; \
 # with matching sha256, so an unexpected encoding can only fail the build.
 RUN set -eu; \
     cd /tmp/debs; \
-    for have in *_%3a*.deb; do \
+    for have in *%3a*.deb; do \
         if [ ! -f "$have" ]; then \
             continue; \
         fi; \
