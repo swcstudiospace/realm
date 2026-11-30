@@ -89,7 +89,10 @@ LABEL org.opencontainers.image.title="realm-desktop-proof" \
       io.realm.desktop.admission="refused-until-phase-71"
 # Snapshot gate: the timestamp must be exactly one frozen snapshot id, so the
 # apt source below can only name an immutable package set. The floating noble
-# sources that ship in the base image are removed first.
+# sources that ship in the base image are removed first. The frozen updates
+# and security suites ride along because the base image already carries
+# -updates versions of base libraries: without them the resolver would have
+# to downgrade to satisfy exact release dependencies.
 # Transport trust: the Ubuntu base ships no CA store while snapshot.ubuntu.com
 # is HTTPS-only, so ca-certificates is installed here from the default archive
 # as a transport enabler and purged after the last apt use below. It is NOT a
@@ -105,7 +108,7 @@ RUN set -eu; \
     apt-get install -y --no-install-recommends ca-certificates; \
     rm -rf /var/lib/apt/lists/*; \
     rm -f /etc/apt/sources.list.d/ubuntu.sources; \
-    printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s/\nSuites: noble\nComponents: main universe\n' "${APT_SNAPSHOT}" \
+    printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s/\nSuites: noble noble-updates noble-security\nComponents: main universe\n' "${APT_SNAPSHOT}" \
         > /etc/apt/sources.list.d/snapshot.sources; \
     chmod 0644 /etc/apt/sources.list.d/snapshot.sources
 # Pinned download. Each direct package is fetched at its exact recorded version
