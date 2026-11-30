@@ -126,6 +126,26 @@ RUN set -eu; \
         x11-xserver-utils=7.7+10build2 \
         dbus-x11=1.14.10-4ubuntu4; \
     rm -rf /var/lib/apt/lists/*
+# Epoch-encoded download names need normalizing before the gates below:
+# apt-get download URL-encodes epoch colons (xorgxrdp_1%3a0.9.19-1 instead of
+# Debian's epoch-stripped xorgxrdp_0.9.19-1). Normalize exactly the two known
+# names, failing closed on either side being unexpected.
+RUN set -eu; \
+    cd /tmp/debs; \
+    for pair in \
+        "xorgxrdp_1%3a0.9.19-1_amd64.deb:xorgxrdp_0.9.19-1_amd64.deb" \
+        "xserver-xorg-core_2%3a21.1.12-1ubuntu1_amd64.deb:xserver-xorg-core_21.1.12-1ubuntu1_amd64.deb"; do \
+        have="${pair%%:*}"; want="${pair#*:}"; \
+        if [ ! -f "$have" ]; then \
+            echo "desktop: expected apt-encoded download missing: $have" >&2; \
+            exit 1; \
+        fi; \
+        if [ -e "$want" ]; then \
+            echo "desktop: refusing to overwrite $want" >&2; \
+            exit 1; \
+        fi; \
+        mv "$have" "$want"; \
+    done
 # Fail closed: every downloaded .deb must be present and must match the sha256
 # its build argument records. The check runs before any install, so a
 # tampered mirror or a drifted snapshot cannot reach dpkg.
