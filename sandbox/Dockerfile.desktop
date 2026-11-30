@@ -196,27 +196,35 @@ RUN set -eu; \
 # would force downgrades). Where a frozen updates version would break a
 # release exact (=) dependency, the release version is named explicitly:
 # dbus-x11 1.14.10-4ubuntu4 needs its three dbus companions at the same
-# version. Each attempt dry-runs first and only proceeds when the plan
-# removes nothing. Each attempt clears the package lists first so a
-# poisoned partial list cannot persist across retries.
+# version. The package lists are fetched once (retried until complete; the
+# frozen snapshot cannot change under us, so retries reuse the same lists).
+# Each install attempt dry-runs first and only proceeds when the plan
+# removes nothing.
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
-    attempt=0; installed=""; \
-    while [ "$attempt" -lt 8 ] && [ -z "$installed" ]; do \
+    rm -rf /var/lib/apt/lists/*; \
+    attempt=0; updated=""; \
+    while [ "$attempt" -lt 8 ] && [ -z "$updated" ]; do \
         attempt=$((attempt + 1)); \
-        rm -rf /var/lib/apt/lists/*; \
         if apt-get -o Acquire::Retries=10 update > /tmp/apt-install.log 2>&1; then \
             if ! grep -Eq '^(Err|E):|Failed to fetch|Some index files failed' /tmp/apt-install.log; then \
-                if apt-get -o Acquire::Retries=10 install -y --no-install-recommends -s /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 > /tmp/apt-dryrun.log 2>&1; then \
-                    cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; \
-                    if grep -Eq ', 0 to remove[, ]' /tmp/apt-dryrun.log; then \
-                        if apt-get -o Acquire::Retries=10 install -y --no-install-recommends /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 >> /tmp/apt-install.log 2>&1; then \
-                            installed=1; \
-                        fi; \
-                    else echo "desktop: install attempt $attempt plans removals, retrying" >&2; cat /tmp/apt-dryrun.log >&2; fi; \
-                else echo "desktop: install attempt $attempt dry-run failed, retrying" >&2; cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; cat /tmp/apt-dryrun.log >&2; fi; \
-                fi; \
+                updated=1; \
             fi; \
+        fi; \
+        if [ -z "$updated" ]; then echo "desktop: apt update attempt $attempt incomplete, retrying" >&2; sleep 15; fi; \
+    done; \
+    if [ -z "$updated" ]; then echo "desktop: apt update failed after retries; last log:" >&2; cat /tmp/apt-install.log >&2; exit 1; fi; \
+    attempt=0; installed=""; \
+    while [ "$attempt" -lt 5 ] && [ -z "$installed" ]; do \
+        attempt=$((attempt + 1)); \
+        if apt-get -o Acquire::Retries=10 install -y --no-install-recommends -s /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 > /tmp/apt-dryrun.log 2>&1; then \
+            cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; \
+            if grep -Eq ', 0 to remove[, ]' /tmp/apt-dryrun.log; then \
+                if apt-get -o Acquire::Retries=10 install -y --no-install-recommends /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 >> /tmp/apt-install.log 2>&1; then \
+                    installed=1; \
+                fi; \
+            else echo "desktop: install attempt $attempt plans removals, retrying" >&2; cat /tmp/apt-dryrun.log >&2; fi; \
+        else echo "desktop: install attempt $attempt dry-run failed, retrying" >&2; cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; cat /tmp/apt-dryrun.log >&2; fi; \
         if [ -z "$installed" ]; then echo "desktop: install attempt $attempt not complete, retrying" >&2; sleep 15; fi; \
     done; \
     if [ -z "$installed" ]; then echo "desktop: install failed after retries; last log:" >&2; cat /tmp/apt-install.log >&2; exit 1; fi; \
