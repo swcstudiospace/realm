@@ -115,7 +115,17 @@ RUN set -eu; \
 # time, so a rebuild at this timestamp resolves the same set.
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
-    apt-get -o Acquire::Retries=10 update; \
+    attempt=0; updated=""; \
+    while [ "$attempt" -lt 8 ] && [ -z "$updated" ]; do \
+        attempt=$((attempt + 1)); \
+        if apt-get -o Acquire::Retries=10 update > /tmp/apt-update.log 2>&1; then \
+            if ! grep -Eq '^(Err|E):|Failed to fetch|Some index files failed' /tmp/apt-update.log; then \
+                updated=1; \
+            fi; \
+        fi; \
+        if [ -z "$updated" ]; then echo "desktop: apt update attempt $attempt incomplete, retrying" >&2; sleep 15; fi; \
+    done; \
+    if [ -z "$updated" ]; then echo "desktop: apt update failed after retries; last log:" >&2; cat /tmp/apt-update.log >&2; exit 1; fi; \
     mkdir -p /tmp/debs; \
     cd /tmp/debs; \
     apt-get -o Acquire::Retries=10 download \
@@ -173,10 +183,21 @@ RUN set -eu; \
 # argument; the label repeats that digest.
 # Snapshot CDN 5xx errors are transient per-file failures, not drift: retry the
 # fetch up to 10 times (same pinned set every attempt, so retries are
-# idempotent and cannot admit unpinned content).
+# idempotent and cannot admit unpinned content). Updates loop until the index
+# set is complete — a partial index previously caused silent package loss.
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
-    apt-get -o Acquire::Retries=10 update; \
+    attempt=0; updated=""; \
+    while [ "$attempt" -lt 8 ] && [ -z "$updated" ]; do \
+        attempt=$((attempt + 1)); \
+        if apt-get -o Acquire::Retries=10 update > /tmp/apt-update.log 2>&1; then \
+            if ! grep -Eq '^(Err|E):|Failed to fetch|Some index files failed' /tmp/apt-update.log; then \
+                updated=1; \
+            fi; \
+        fi; \
+        if [ -z "$updated" ]; then echo "desktop: apt update attempt $attempt incomplete, retrying" >&2; sleep 15; fi; \
+    done; \
+    if [ -z "$updated" ]; then echo "desktop: apt update failed after retries" >&2; cat /tmp/apt-update.log >&2; exit 1; fi; \
     dpkg -i /tmp/debs/*.deb || true; \
     apt-get -o Acquire::Retries=10 install -y --no-install-recommends -f; \
     rm -rf /var/lib/apt/lists/*; \
