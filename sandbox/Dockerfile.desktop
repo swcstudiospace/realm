@@ -187,14 +187,16 @@ RUN set -eu; \
 # loudly (exit 100) instead of "fixing" an incomplete index by removing
 # them — a partial universe index previously caused silent removal of the
 # xorg chain, surfacing only as a version mismatch. Attempts loop until the
-# update is complete and the fix installs, then the holds are released.
+# update is complete and the fix installs, then the holds are released. Each
+# attempt clears the package lists first so a poisoned partial list cannot
+# persist across retries.
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
     dpkg -i /tmp/debs/*.deb || true; \
     apt-mark hold xrdp xorgxrdp xorg xserver-xorg-core x11-xserver-utils dbus-x11 > /dev/null; \
-    attempt=0; installed=""; \
     while [ "$attempt" -lt 8 ] && [ -z "$installed" ]; do \
         attempt=$((attempt + 1)); \
+        rm -rf /var/lib/apt/lists/*; \
         if apt-get -o Acquire::Retries=10 update > /tmp/apt-install.log 2>&1; then \
             if ! grep -Eq '^(Err|E):|Failed to fetch|Some index files failed' /tmp/apt-install.log; then \
                 if apt-get -o Acquire::Retries=10 install -y --no-install-recommends -f >> /tmp/apt-install.log 2>&1; then \
