@@ -194,6 +194,7 @@ RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
     dpkg -i /tmp/debs/*.deb || true; \
     apt-mark hold xrdp xorgxrdp xorg xserver-xorg-core x11-xserver-utils dbus-x11 > /dev/null; \
+    attempt=0; installed=""; \
     while [ "$attempt" -lt 8 ] && [ -z "$installed" ]; do \
         attempt=$((attempt + 1)); \
         rm -rf /var/lib/apt/lists/*; \
