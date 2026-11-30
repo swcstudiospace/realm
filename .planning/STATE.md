@@ -1,20 +1,20 @@
 ---
 gsd_state_version: "1.0"
-milestone: v10.0
-milestone_name: Prove containment, bound footprint, template gates
-status: Complete
-stopped_at: Milestone v10.0 complete with accepted limitations (audit .planning/v10.0-MILESTONE-AUDIT.md)
-last_updated: "2026-11-29T00:00:00.000Z"
-last_activity: 2026-11-29
-last_activity_desc: v10.0 shipped (60/61/62/63/64/66 merged with live receipts; 65 code merged, sibling adoption BLOCKED carried); #278/#280 human-reviewed and merged; audit accepted limitations recorded
-state_head: 056f56d
+milestone: v11.0
+milestone_name: Linux desktop in the sandbox
+status: In Progress
+stopped_at: null
+last_updated: "2026-11-30T00:00:00.000Z"
+last_activity: 2026-11-30
+last_activity_desc: Milestone v11.0 opened (RDP Linux desktop in the sandbox, phases 70-76); trackers opened
+state_head: 6242ac4
 progress:
   total_phases: 7
-  completed_phases: 7
+  completed_phases: 0
   total_plans: 0
   completed_plans: 0
-  percent: 100
-current_phase: 67
+  percent: 0
+current_phase: 70
 ---
 
 # Project State
@@ -24,7 +24,7 @@ current_phase: 67
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** Every file mutation by an agent either lands inside the realm under policy or fails closed, and the user can always see whether the realm is active or disconnected.
-**Current focus:** Milestone v10.0, containment program (phases 60 to 66, release line 0.10.x). New work: containment proof or narrowed claim with live receipts (Phase 60), cold-attach latency SLO (61), disk/state quotas (62), recovery drills (63), correlation ID (64), verification template export (65), multi-worktree stress (66). Scope and owner decisions of 2026-11-29: `.planning/MILESTONE-CONTEXT.md`.
+**Current focus:** Milestone v11.0, Linux desktop in the sandbox (phases 70 to 76, release line 0.11.x). New work: RDP desktop image proof with headless-screenshot receipt (Phase 70), display transport with live attach (71), capability-gated input path (72), Autonogrammer MCP interface contract (73, consumer out of scope), human viewer with named credential flow (74), hardening with audit redaction (75), docs + verification export (76). Scope and owner decisions of 2026-11-30: `.planning/MILESTONE-CONTEXT.md`.
 
 ## Current Position
 

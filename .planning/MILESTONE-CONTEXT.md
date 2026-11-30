@@ -1,57 +1,62 @@
-# Milestone v10.0 context: containment program
+# Milestone v11.0 context: Linux desktop in the sandbox
 
-The v9.0 context is archived at `.planning/milestones/v9.0-MILESTONE-CONTEXT.md`; earlier contexts at `.planning/milestones/v{8,7,6,5,3}.0-MILESTONE-CONTEXT.md`. This file holds v10.0 only.
+The v10.0 context is archived at `.planning/milestones/v10.0-MILESTONE-CONTEXT.md`; earlier contexts at `.planning/milestones/v{9,8,7,6,5,3}.0-MILESTONE-CONTEXT.md`. This file holds v11.0 only.
 
-Scope source: the containment program brief of 2026-11-29 (PROJECT: agent-realm — prove containment, bound the footprint, template the gates; repo on the 0.9.x line at brief time, TypeScript, Omp plugin + standalone CLI/daemon, MCP and ACP surfaces) plus the owner answers recorded in the milestone kickoff (below). Planners and executors read those sources; they do not work from memory.
+Scope source: the owner decisions of 2026-11-30 recorded in the milestone kickoff (below). Planners and executors read those decisions; they do not work from memory.
 
 Trackers (assumption, per standing mapping): Linear team Spectrum Web Co; Notion Agent Task Graph collection `be3418f0`.
 
 ## Goal
 
-Prove containment with live receipts (or narrow the claim to match the evidence), bound the persistent footprint with quotas and drills, and export the repo's verification gates as a template for the stack. Every security claim ends the milestone either proven by a versioned Podman-gated live receipt or narrowed on the record — no third outcome.
+Ship an RDP Linux desktop inside the digest-pinned sandbox for two drivers from the start: Autonogrammer-agent programmatic control and a human browser viewer. The interface is agreed here, in this repo; the Autonogrammer consumer implementation itself is out of scope (separate program).
 
 ## Release line
 
-The release line is 0.10.x. `release/milestone.json` is `{"milestone":"v9.0","minor":10}`; the minor bump alone authorizes the start of the milestone (one-number diff). `package.json`/`CHANGELOG.md` version fields belong to the release job. A phase that changes a documented contract incompatibly uses `!` in its commit subjects so the release notes list it.
+The release line is 0.11.x. `release/milestone.json` is `{"milestone":"v10.0","minor":11}`; the minor bump alone authorizes the start of the milestone (one-number diff). `package.json`/`CHANGELOG.md` version fields belong to the release job. A phase that changes a documented contract incompatibly uses `!` in its commit subjects so the release notes list it.
 
-## Owner decisions (2026-11-29, milestone kickoff HITL)
+## Owner decisions (2026-11-30, milestone kickoff)
 
-- **D-v10-1, start milestone v10.0** "containment program", seven phases, numbering continues at Phase 60, release line 0.10.x.
-- **D-v10-2, fail-closed kept:** no phase weakens fail-closed defaults or makes advisory easier to select (brief §4). Out-of-workspace `up`/`status` refusal stays correct behavior; `realm doctor` stays informative (exits 0, names problems, is not a gate).
-- **D-v10-3, Greptile skip authorized:** standing owner order — PRs merge on green CI with the Greptile gate skipped; the skip is recorded in each PR body.
-- **D-v10-4, drills live:** recovery drills run live on the current release line, never mocked; a sabotage variant must prove detection.
-- **D-v10-5, root provision:** provisioning the host stack (rootless engine, service account, units, image) is authorized host work outside this repo (TD-02 stays outside the repo).
-- **D-v10-6, trackers existing:** Linear team Spectrum Web Co + the Notion Agent Task Graph collection; no new projects or collections.
-- **D-v10-7, live-evidence rule:** a containment, latency or recovery claim is done only when a Podman-gated live run produces a versioned receipt in the style of the existing integration receipts (2026-10-31 Realm 0.3.26 on rootless Podman 5.7.1; 2026-11-13 quickstart). Unit tests support a claim; they never substitute for the live receipt. A phase that cannot run live reports "unverified live", never success.
-- **D-v10-8, honesty:** no gate lowered (coverage floors, mutation, breaking-change guard all stay); secrets by env var name / path only, never content.
+- **D-v11-1, start milestone v11.0** "Linux desktop in the sandbox", seven phases, numbering continues at Phase 70, release line 0.11.x.
+- **D-v11-2, RDP stack:** xrdp; heaviest option, chosen.
+- **D-v11-3, drivers from the start:** both Autonogrammer-agent programmatic control AND human browser viewer from the start.
+- **D-v11-4, Autonogrammer boundary:** Autonogrammer is a separate consumer program (OUT OF SCOPE — work only in this repo, agree the interface here).
+- **D-v11-5, mechanics:** new milestone v11 (release line 0.11.x), Linear epic + phase children + Notion mirrors as v10.
+- **D-v11-6, standing orders carry over:** Greptile skip authorized, green CI, fail-closed kept, no host secrets, Linux/Podman-only.
+- **D-v11-7, distro (HITL 2026-11-30):** Ubuntu LTS as the RDP host (mature session lock/timeout, automation tooling fit); RDP transport settled in the first HITL round.
+- **D-v11-8, persistence (HITL 2026-11-30, overrides ephemeral default):** persistent workspace volumes across desktop sessions (not ephemeral); requires orphan cleanup + quota handling, proven in Phase 70/75. Clipboard/file transfer stay denied by default; no GPU/audio.
+- **D-v11-9, drive model + tracker mapping (HITL 2026-11-30):** Autonogrammer drives Realm-owned desktop sessions via the Realm session API behind existing capability gating and audit (no Omp passthrough, no queued-only mode). Delivery tracking is this v11 epic + Phase 70–76 children; the Ultrathink planning graph `ut-db33b13dd1-83768935` (nodes n1–n7 + sub-issues) is the planning workflow, a distinct tracker family linked by topic, not by parentage.
 
-## Scope: seven phases (numbering continues at 60)
+## Scope: seven phases (numbering continues at 70)
 
-| Phase | Name | Brief section | Done when (from the brief) |
-|-------|------|---------------|----------------------------|
-| 60 | Containment proof | §Phase 1 | Receipts published; README guarantee paragraph matches them word for word; any unfixed escape is a named residual risk with a Linear issue. Includes the deliberately-misconfigured-policy fixture proving the suite catches a failure. |
-| 61 | Cold-attach latency | §Phase 2 | Carried finding closed in the milestone audit with numbers (median + p95, n ≥ 20 cold and warm); SLO in `realm doctor` as a named check; CI/nightly perf regression check armed. |
-| 62 | Disk quotas | §Phase 3 | Quotas live on the VPS real realms with measured defaults; a status screenshot/transcript in the PR shows per-project usage; hold rules (never evict the only checkpoint of an unfinished FSM loop, never under an active/bound session, never the most recent snapshot) proven per hold. |
-| 63 | Recovery drills | §Phase 4 | Two consecutive scheduled drills pass on the current line; sabotage-run detection on record (routes to quarantine, never silent repair); host-reboot shape covered (all Realm units down, clean re-up of every bound project); failed drill files a Linear issue via the Ultrathink path. |
-| 64 | Correlation ID | §Phase 5 | One real sandboxed task's actions greppable by correlation id end to end, transcript in the PR (accept id at up/bind via CLI flag + env + MCP/ACP parameter, stamp exec/watchdog/token/denial records + status; id-less sessions keep working and are marked id-less). Format consumed from claude-ultrathink Phase 4. |
-| 65 | Verification template | §Phase 6 | Template merged, linked from the README contributing section, at least one sibling adoption referenced; validated against one sibling's real adoption notes; fixture-repo check (red on coverage drop, green at baseline). |
-| 66 | Multi-worktree stress | §Phase 7 | Harness in nightly CI with receipts; SUMMARY states the largest N verified (start N=4, then 8); invariants hold (no double-apply, completed stages a never-re-executed prefix, checksum equality, refusals recorded not dropped); seeded double-apply fault caught. |
+| Phase | Name | Done when |
+|-------|------|-----------|
+| 70 | RDP desktop image proof (xrdp+Xorg in sandbox image via digest workflow; headless screenshot proves pixels) | Image builds reproducibly, screenshot receipt, no product claims beyond. |
+| 71 | Display transport (RDP channel out of the sandbox through the daemon/control or a declared port; policy, tokens, timeouts) | One live attach with versioned receipt. |
+| 72 | Input path (keyboard/mouse injection as capability-gated tools) | Injected input lands in the session, refused without token. |
+| 73 | Autonogrammer interface (MCP tools: screenshot, input, app launch; contract agreed; consumer side out of scope) | Contract doc + hermetic join tests. |
+| 74 | Human viewer (browser/client access, auth) | Operator opens the desktop with a named credential flow. |
+| 75 | Hardening (threat-model desktop rows, audit redaction of screen content, no-clipboard-exfil default) | Rows merged + A10 verdict. |
+| 76 | Docs + verification export (runbook, receipts, sibling review of the template) | Merged + referenced. |
 
 ## Ordering and dependencies
 
-- Phase 60 first: its transport threat-model rows (1.1) and escape suite (1.2) are the evidence base the README guarantee rewrite (1.3) and every later claim build on. Phases 61–66 are independent in code but share the live stack; the shared live lock serialises live runs, and only one live run is active at a time.
-- Phase 64 consumes the correlation-id format from claude-ultrathink Phase 4; if that contract has not landed, Phase 63 compares against the `.planning/STATE.md` the loop maintains and records the dependency (brief §Phase 4).
-- Phase 65 is reviewed against claude-ultrathink Phase 7 adoption notes if available; what the first adopter found unclear is fixed in the template.
-- Each phase ships through the ship flow (pull request, green CI, Greptile skipped per D-v10-3, squash merge).
+- Phase 70 first: the reproducible xrdp+Xorg image plus the headless-screenshot receipt is the evidence base every later phase builds on. Phases 71–76 are independent in code but share the live stack; the shared live lock serialises live runs, and only one live run is active at a time.
+- Phase 73 agrees the Autonogrammer MCP contract (screenshot, input, app launch); the consumer side stays out of scope per D-v11-4.
+- Phase 75's threat-model rows cover the desktop attack surface introduced by Phases 70–74; its A10 verdict gates the milestone's security claim.
+- Each phase ships through the ship flow (pull request, green CI, Greptile skipped per D-v11-6, squash merge).
 
 ## Constraints for every phase
 
 - The rules of `AGENTS.md` apply: strict TypeScript, `RealmError` with catalogue codes, a timeout on every async boundary, no silent catch, no suppression comments, `process.env` read only at the three entry edges, no new dependency without the justification/licence/maintenance check, no host-local absolute paths in committed files.
-- Tests assert observable behaviour. No source-text tests. Coverage floors, the mutation workflow and the breaking-change guard stay intact (D-v10-8).
+- Digest-pinned image workflow: the desktop image builds reproducibly from pinned digests; no floating tags in the build path.
+- Fail-closed is kept (D-v11-6). No runtime network by default; the display transport is the gated exception, with policy, tokens and timeouts.
+- Unprivileged uid: the desktop session runs unprivileged; no host secrets in the image, env, or committed files (name/path only, never content).
+- Tests assert observable behaviour. No source-text tests. Coverage floors, the mutation workflow and the breaking-change guard stay intact.
 - `LICENSE`, `NOTICE` and `docs/specs/realm-spec.xml` are not modified. Version fields and `CHANGELOG.md` belong to the release job. Files under `.github/workflows/**`, `release/**` and `scripts/release/**` change only with human review.
 - Clean cutover: migrate every caller and remove the obsolete code in the same pull request. No compatibility shims.
-- Fail-closed is kept (D-v10-2). Live evidence is kept outside the repository and cited by date. A failed live step is recorded as failed, never relabelled as a pass.
+- Live evidence is kept outside the repository and cited by date. A failed live step is recorded as failed, never relabelled as a pass.
 - Destructive actions via HITL only.
+- Linux/Podman-only (D-v11-6).
 
 ## Limits
 
@@ -62,8 +67,8 @@ The release line is 0.10.x. `release/milestone.json` is `{"milestone":"v9.0","mi
 
 ## Out of scope
 
-Weakening fail-closed defaults; touching held worktrees or other repos; Ultrathink FSM internals; anything the brief §4 excludes.
+The Autonogrammer consumer implementation (separate program; this milestone agrees the interface only); weakening fail-closed defaults; touching held worktrees or other repos; Ultrathink FSM internals; anything the brief §4 excludes.
 
 ## Open owner questions
 
-None blocking the start. SLO values, quota defaults, drill cadence and the correlation-id format are decided in-phase (GSD discuss) from measured baselines, per the brief.
+None blocking the start. Screenshot dimensions/format, token lifetimes, the named credential flow for the human viewer, and the MCP tool shapes are decided in-phase (GSD discuss) from measured baselines, per the brief.
