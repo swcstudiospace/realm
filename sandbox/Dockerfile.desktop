@@ -127,19 +127,18 @@ RUN set -eu; \
         dbus-x11=1.14.10-4ubuntu4; \
     rm -rf /var/lib/apt/lists/*
 # Epoch-encoded download names need normalizing before the gates below:
-# apt-get download URL-encodes epoch colons (xorgxrdp_1%3a0.9.19-1 instead of
-# Debian's epoch-stripped xorgxrdp_0.9.19-1). Normalize exactly the two known
-# names, failing closed on either side being unexpected.
+# apt-get download URL-encodes epoch colons (%3a), while Debian file names
+# strip the epoch (xorgxrdp_1%3a0.9.19-1 vs xorgxrdp_0.9.19-1). Rename every
+# encoded name to its stripped form, refusing to overwrite; the gate in the
+# next RUN then fails closed unless exactly the six recorded file names exist
+# with matching sha256, so an unexpected encoding can only fail the build.
 RUN set -eu; \
     cd /tmp/debs; \
-    for pair in \
-        "xorgxrdp_1%3a0.9.19-1_amd64.deb:xorgxrdp_0.9.19-1_amd64.deb" \
-        "xserver-xorg-core_2%3a21.1.12-1ubuntu1_amd64.deb:xserver-xorg-core_21.1.12-1ubuntu1_amd64.deb"; do \
-        have="${pair%%:*}"; want="${pair#*:}"; \
+    for have in *_%3a*.deb; do \
         if [ ! -f "$have" ]; then \
-            echo "desktop: expected apt-encoded download missing: $have" >&2; \
-            exit 1; \
+            continue; \
         fi; \
+        want=$(printf '%s' "$have" | sed 's/_[^_]*%3a/_/'); \
         if [ -e "$want" ]; then \
             echo "desktop: refusing to overwrite $want" >&2; \
             exit 1; \
