@@ -268,7 +268,7 @@ export function gateFrame(width, height, byteSize, rgb) {
   return refusals;
 }
 
-function isUnderRepo(path) {
+export function isUnderRepo(path) {
   const absolute = resolve(path);
   return absolute === ROOT || absolute.startsWith(ROOT + sep);
 }
