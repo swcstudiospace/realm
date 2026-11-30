@@ -689,8 +689,8 @@ Preflight for the Phase 71 live window. Build, then verify, then receipt:
   the failing entry; a tampered digest fails closed with the entry name).
 - Live capture under Xvfb (no RDP client, no host socket):
   `Xvfb :99 -screen 0 1280x1024x24 &` then
-  `xwd -root -display :99 -out /tmp/desktop-proof/frame.xwd`, then
-  `node scripts/check/desktop-screenshot.mjs --input <frame> --out <receipt.png> --sidecar <receipt.json> [--image-digest <hex>]`.
+  `xwd -root -display :99 -out <frame>.xwd`, then
+  `node scripts/check/desktop-screenshot.mjs --input <frame>.xwd --out <receipt.png> --sidecar <receipt.json> [--image-digest <hex>]`.
   Receipts live outside the repository; outputs under it are refused.
 
 Screenshot receipt gate (all four must hold): geometry at least 1024x768,
@@ -701,7 +701,7 @@ negative control. The sidecar carries `imageDigest`, `pngSha256`, `geometry`,
 
 Persistent volume declaration (Phase 75 enforces; NOT enforced here): one
 volume `realm-desktop-<id>` per session, labels `io.realm.managed=true` and
-`io.realm.session=<id>`, mounted read-write at `/home/desktop`. Orphan
+`io.realm.session=<id>`, mounted read-write at the desktop user's home directory (`$HOME/desktop` inside the container). Orphan
 cleanup is reconcile plus delete-on-destroy plus startup reap of
 unreferenced `realm-desktop-*`. The quota approach is a du-based 5GiB
 default cap, stated here and proven in Phase 75.

@@ -37,8 +37,8 @@ test/support/desktop-image.test.mjs.
 - Criterion 3: the VOLUME DECLARATION block in `sandbox/Dockerfile.desktop`
   and the `volume` object in the digests file agree exactly:
   `realm-desktop-<id>`, labels `io.realm.managed` + `io.realm.session`,
-  destination `/home/desktop`, orphan cleanup `reconcile +
-  delete-on-destroy + startup reap of unreferenced realm-desktop-*`,
+  destination the desktop user's home directory (`$HOME/desktop` inside the container),
+  orphan cleanup `reconcile + delete-on-destroy + startup reap of unreferenced realm-desktop-*`,
   quota `du-based 5GiB default cap` marked `enforcedIn: phase-75`
   (`NOT enforced here` in the Dockerfile). No VOLUME instruction, no daemon
   wiring, no create/verifyInspect/doctor change in this phase.

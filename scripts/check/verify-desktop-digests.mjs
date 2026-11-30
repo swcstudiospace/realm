@@ -23,7 +23,6 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DEFAULT_EXPECTED = join(ROOT, "sandbox", "expected-digests-desktop.json");
 const PODMAN_TIMEOUT_MS = 120_000;
-const PREFIX_LENGTH = 12;
 
 // Image labels that must repeat values of the desktop digests file (label name, field).
 export const LABEL_CHECKS = [
@@ -235,7 +234,7 @@ function requireLocalDesktopImage(ref, run) {
 function removeDesktopContainer(container, run) {
   try {
     run(["rm", "-f", container], { stdio: "pipe" });
-  } catch (error) {
+  } catch {
     console.error(`verify:desktop-digests: could not remove helper container (${container})`);
   }
 }
