@@ -651,3 +651,57 @@ The closeout file `test/integration/live-closeout.test.ts` has the same gate and
 Earlier S17-b observation (2026-10-30, superseded by the run above): with only the compute-driver unit stopped, `openshell status --output json` exited 0 and reported connected. That observation did not include a realm exec or `realm status`.
 
 **Not in the suite.** The host packet capture on ports 53 and 853 (see the sandbox resolver section above) needs root and `tcpdump`, so it is recorded in this document and is not run by the suite. The suite exercises the tool contract through MCP only; the ACP surface was run live on the same stack on 2026-10-29 by a separate client (67 checks, 0 failed; `docs/integration/acp.md`). The Anda engine is not in scope. The Omp checks are not in the suite; they were run by hand (`docs/integration/omp.md`), and OMP-05 (the write and edit guard when disconnected) needs a model call and stays unproven live. The supervisor binary has no recorded source, and its digest pin is optional (`docs/integration/host-binaries.md`). This record is from a 0.3.x build; the item or field it names no longer exists.
+
+## Desktop image proof and preflight (phase 70)
+
+Recorded 2026-11-30. The RDP desktop proof image is separate from the
+runtime image: `sandbox/Dockerfile.desktop` plus
+`sandbox/expected-digests-desktop.json` (schema 1). The runtime digests file
+and the runtime build/verify scripts are untouched by this phase.
+
+- Base: Ubuntu 24.04 LTS (noble), index digest
+  `sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b`
+  (Docker Hub tag `24.04`, resolved 2026-11-30; linux/amd64 child
+  `sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a).
+- Apt source: timestamped `https://snapshot.ubuntu.com/ubuntu/20261129T000000Z/`
+  (`noble main universe`), so one timestamp resolves every package
+  deterministically. Floating noble sources are removed in the build.
+- Pinned direct packages (exact `pkg=version`, `.deb` sha256 recorded):
+  xrdp 0.9.24-4, xorgxrdp 1:0.9.19-1, xorg 1:7.7+23ubuntu3,
+  xserver-xorg-core 2:21.1.12-1ubuntu1, x11-xserver-utils 7.7+10build2,
+  dbus-x11 1.14.10-4ubuntu4. Only the six named `.debs` are downloaded
+  (`apt-get download`); transitive dependencies resolve inside the same
+  frozen snapshot at install time.
+- Gates mirror `sandbox/Dockerfile` conventions (fail-closed): snapshot
+  timestamp shape, per-`.deb` sha256 before install, installed-version
+  equality after install, generated manifest sha256, and labels that repeat
+  only verified values.
+- NON-ADMISSION: the desktop image is refused by the sandbox create path, by
+  the session verifyInspect hardening check, and by `realm doctor` until
+  Phase 71 admits it. No create, verifyInspect or doctor change in this phase
+  admits it.
+
+Preflight for the Phase 71 live window. Build, then verify, then receipt:
+
+- `node scripts/image/build-desktop-image.mjs --tag <ref>` (rebuild with the
+  same ref must be bit-comparable: same snapshot and pins, same manifest).
+- `node scripts/check/verify-desktop-digests.mjs --image <ref>` (exit 1 names
+  the failing entry; a tampered digest fails closed with the entry name).
+- Live capture under Xvfb (no RDP client, no host socket):
+  `Xvfb :99 -screen 0 1280x1024x24 &` then
+  `xwd -root -display :99 -out /tmp/desktop-proof/frame.xwd`, then
+  `node scripts/check/desktop-screenshot.mjs --input <frame> --out <receipt.png> --sidecar <receipt.json> [--image-digest <hex>]`.
+  Receipts live outside the repository; outputs under it are refused.
+
+Screenshot receipt gate (all four must hold): geometry at least 1024x768,
+non-dominant pixels at least 1%, PNG larger than 20KiB, and at least 16
+distinct RGB values. A solid-color fixture fails the gate and is the
+negative control. The sidecar carries `imageDigest`, `pngSha256`, `geometry`,
+`verdict` and `date`; screen pixels never enter audit lines or logs.
+
+Persistent volume declaration (Phase 75 enforces; NOT enforced here): one
+volume `realm-desktop-<id>` per session, labels `io.realm.managed=true` and
+`io.realm.session=<id>`, mounted read-write at `/home/desktop`. Orphan
+cleanup is reconcile plus delete-on-destroy plus startup reap of
+unreferenced `realm-desktop-*`. The quota approach is a du-based 5GiB
+default cap, stated here and proven in Phase 75.
