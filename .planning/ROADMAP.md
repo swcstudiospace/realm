@@ -28,7 +28,7 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v7.0 Carried findings closure** — Phases 45 to 48 (shipped 2026-11-19, release line 0.7.x; audit `.planning/v7.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - ✅ **v8.0 Shared sandboxes and durable recovery** — Phases 49 to 54 (shipped 2026-11-19, release line 0.8.x; audit `.planning/v8.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - ✅ **v9.0 Doctor health and concurrent binding** — Phases 55 to 59 (shipped 2026-11-28, release line 0.9.x; audit `.planning/v9.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
-- 🚧 **v10.0 Prove containment, bound footprint, template gates** — Phases 60 to 66 (in progress, release line 0.10.x; containment proof, footprint bounds, gate template)
+- ✅ **v10.0 Prove containment, bound footprint, template gates** — Phases 60 to 66 (shipped 2026-11-29, release line 0.10.x; audit `.planning/v10.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 
 ## Phases
 
