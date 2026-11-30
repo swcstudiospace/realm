@@ -199,12 +199,12 @@ RUN set -eu; \
         if apt-get -o Acquire::Retries=10 update > /tmp/apt-install.log 2>&1; then \
             if ! grep -Eq '^(Err|E):|Failed to fetch|Some index files failed' /tmp/apt-install.log; then \
                 if apt-get -o Acquire::Retries=10 install -y --no-install-recommends -f -s > /tmp/apt-dryrun.log 2>&1; then \
+                    cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; \
                     if grep -Eq ', 0 to remove[, ]' /tmp/apt-dryrun.log; then \
-                        cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; \
                         if apt-get -o Acquire::Retries=10 install -y --no-install-recommends -f >> /tmp/apt-install.log 2>&1; then \
                             installed=1; \
                         fi; \
-                    else echo "desktop: install attempt $attempt plans removals, retrying" >&2; fi; \
+                    else echo "desktop: install attempt $attempt plans removals, retrying" >&2; cat /tmp/apt-dryrun.log >&2; fi; \
                 fi; \
             fi; \
         fi; \
