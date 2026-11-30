@@ -188,9 +188,11 @@ RUN set -eu; \
         "x11-xserver-utils 7.7+10build2" \
         "dbus-x11 1.14.10-4ubuntu4"; do \
         name="${spec%% *}"; want="${spec#* }"; \
-        actual="$(dpkg-query -W -f='${Version}' "$name")"; \
+        actual="$(dpkg-query -W -f='${Version}' "$name" 2>/dev/null)" || actual="DPKG-FAILED:$?"; \
         if [ "$actual" != "$want" ]; then \
-            echo "desktop: $name version $actual does not match pin $want" >&2; \
+            echo "desktop: $name version [$actual] does not match pin [$want]" >&2; \
+            dpkg-query -W "$name" >&2 || true; \
+            apt-cache policy "$name" 2>&1 | head -n 12 >&2 || true; \
             exit 1; \
         fi; \
     done; \
