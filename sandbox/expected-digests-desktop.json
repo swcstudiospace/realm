@@ -2,8 +2,8 @@
   "schema": 1,
   "ubuntuBase": {
     "tag": "24.04",
-    "indexDigest": "sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b",
-    "amd64Digest": "sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a",
+    "indexDigest": "562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b",
+    "amd64Digest": "9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a",
     "resolved": "2026-11-30"
   },
   "aptSnapshot": "20261129T000000Z",
