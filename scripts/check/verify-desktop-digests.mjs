@@ -197,6 +197,25 @@ export function compareManifest(expected, dir) {
   return [];
 }
 
+// Compares the image labels that must repeat values of the desktop digests
+// file. Returns one finding per missing or mismatched label.
+export function compareDesktopLabels(expected, labels) {
+  const findings = [];
+  for (const [name, field] of LABEL_CHECKS) {
+    const want =
+      field === "packagesManifest"
+        ? expected.packagesManifest.sha256
+        : field.split(".").reduce((value, part) => value?.[part], expected);
+    const actual = labels?.[name] ?? null;
+    if (actual === null || actual === undefined) {
+      findings.push({ name, kind: "missing", expected: want, actual: null });
+    } else if (actual !== want) {
+      findings.push({ name, kind: "mismatch", expected: want, actual });
+    }
+  }
+  return findings;
+}
+
 // Builds a runner that invokes the given podman command with an argument vector, never a shell.
 export function createDesktopPodmanRunner(command) {
   return function run(args, options = {}) {
