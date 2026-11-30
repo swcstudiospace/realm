@@ -181,25 +181,31 @@ RUN set -eu; \
 # version still equals its pin. The manifest is generated from the verified
 # files (LC_ALL=C filename sort, sha256sum format) and must match its build
 # argument; the label repeats that digest.
-# Snapshot CDN 5xx errors are transient per-file failures, not drift: retry the
-# fetch up to 10 times (same pinned set every attempt, so retries are
-# idempotent and cannot admit unpinned content). Updates loop until the index
-# set is complete — a partial index previously caused silent package loss.
+# Snapshot CDN 5xx errors are transient per-file failures, not drift: each
+# attempt uses the same pinned set, so retries are idempotent and cannot
+# admit unpinned content. The six pins are held so the resolver must fail
+# loudly (exit 100) instead of "fixing" an incomplete index by removing
+# them — a partial universe index previously caused silent removal of the
+# xorg chain, surfacing only as a version mismatch. Attempts loop until the
+# update is complete and the fix installs, then the holds are released.
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
-    attempt=0; updated=""; \
-    while [ "$attempt" -lt 8 ] && [ -z "$updated" ]; do \
+    dpkg -i /tmp/debs/*.deb || true; \
+    apt-mark hold xrdp xorgxrdp xorg xserver-xorg-core x11-xserver-utils dbus-x11 > /dev/null; \
+    attempt=0; installed=""; \
+    while [ "$attempt" -lt 8 ] && [ -z "$installed" ]; do \
         attempt=$((attempt + 1)); \
-        if apt-get -o Acquire::Retries=10 update > /tmp/apt-update.log 2>&1; then \
-            if ! grep -Eq '^(Err|E):|Failed to fetch|Some index files failed' /tmp/apt-update.log; then \
-                updated=1; \
+        if apt-get -o Acquire::Retries=10 update > /tmp/apt-install.log 2>&1; then \
+            if ! grep -Eq '^(Err|E):|Failed to fetch|Some index files failed' /tmp/apt-install.log; then \
+                if apt-get -o Acquire::Retries=10 install -y --no-install-recommends -f >> /tmp/apt-install.log 2>&1; then \
+                    installed=1; \
+                fi; \
             fi; \
         fi; \
-        if [ -z "$updated" ]; then echo "desktop: apt update attempt $attempt incomplete, retrying" >&2; sleep 15; fi; \
+        if [ -z "$installed" ]; then echo "desktop: install attempt $attempt not complete, retrying" >&2; sleep 15; fi; \
     done; \
-    if [ -z "$updated" ]; then echo "desktop: apt update failed after retries" >&2; cat /tmp/apt-update.log >&2; exit 1; fi; \
-    dpkg -i /tmp/debs/*.deb || true; \
-    apt-get -o Acquire::Retries=10 install -y --no-install-recommends -f; \
+    if [ -z "$installed" ]; then echo "desktop: install failed after retries; last log:" >&2; cat /tmp/apt-install.log >&2; exit 1; fi; \
+    apt-mark unhold xrdp xorgxrdp xorg xserver-xorg-core x11-xserver-utils dbus-x11 > /dev/null; \
     rm -rf /var/lib/apt/lists/*; \
     for spec in \
         "xrdp 0.9.24-4" \
