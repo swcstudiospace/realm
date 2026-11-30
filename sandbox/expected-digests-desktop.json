@@ -53,7 +53,7 @@
   ],
   "packagesManifest": {
     "path": "/usr/local/lib/realm/desktop-packages.txt",
-    "sha256": "ce435b98358580919f2694c8021e777db1d0b5d172b782dbaa3012483f5e3043"
+    "sha256": "bef56b20a0cd87d7b1abb1cf1620a7d9dc81ca531034d4afe4adc3b0e0cc448f"
   },
   "desktop": {
     "user": "desktop",
