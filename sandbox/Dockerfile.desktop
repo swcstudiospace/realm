@@ -94,12 +94,13 @@ LABEL org.opencontainers.image.title="realm-desktop-proof" \
 # -updates versions of base libraries: without them the resolver would have
 # to downgrade to satisfy exact release dependencies.
 # Transport trust: the Ubuntu base ships no CA store while snapshot.ubuntu.com
-# is HTTPS-only, so ca-certificates is installed here from the default archive
-# as a transport enabler and purged with dpkg (never apt-get: its resolver
-# amputated the xorg chain as a side effect) after the last apt use below.
-# It is NOT a product input: every product .deb is sha256-gated against its
-# recorded digest,
-# so a hostile mirror can only fail the build, never slip content past it.
+# is HTTPS-only, so ca-certificates is bootstrapped from the default archive
+# and then kept at the frozen updates version (20260816ubuntu0.24.04.2): the
+# apport/requests stack inside the desktop closure depends on it, so purging
+# it amputated xorg and xserver-xorg. It is version-pinned and version-checked
+# like the other coherence pins; only the six direct product .debs are
+# sha256-gated, since a hostile mirror can only fail the build, never slip
+# content past the pins.
 RUN set -eu; \
     if ! printf '%s' "${APT_SNAPSHOT}" | grep -Eq '^[0-9]{8}T[0-9]{6}Z$'; then \
         echo "desktop: APT_SNAPSHOT must be exactly YYYYMMDDTHHMMSSZ" >&2; \
@@ -222,10 +223,10 @@ RUN set -eu; \
     attempt=0; installed=""; \
     while [ "$attempt" -lt 5 ] && [ -z "$installed" ]; do \
         attempt=$((attempt + 1)); \
-        if apt-get -o Acquire::Retries=10 install -y --no-install-recommends -s /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 xterm=390-1ubuntu3 > /tmp/apt-dryrun.log 2>&1; then \
+        if apt-get -o Acquire::Retries=10 install -y --no-install-recommends -s /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 xterm=390-1ubuntu3 ca-certificates=20260816ubuntu0.24.04.2 > /tmp/apt-dryrun.log 2>&1; then \
             cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; \
             if grep -Eq ', 0 to remove[, ]' /tmp/apt-dryrun.log; then \
-                if timeout 2700 apt-get -o Acquire::Retries=10 install -y --no-install-recommends /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 xterm=390-1ubuntu3 >> /tmp/apt-install.log 2>&1; then \
+                if timeout 2700 apt-get -o Acquire::Retries=10 install -y --no-install-recommends /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 xterm=390-1ubuntu3 ca-certificates=20260816ubuntu0.24.04.2 >> /tmp/apt-install.log 2>&1; then \
                     installed=1; \
                 fi; \
             else echo "desktop: install attempt $attempt plans removals, retrying" >&2; cat /tmp/apt-dryrun.log >&2; fi; \
@@ -244,7 +245,8 @@ RUN set -eu; \
         "dbus-bin 1.14.10-4ubuntu4" \
         "dbus-daemon 1.14.10-4ubuntu4" \
         "libdbus-1-3 1.14.10-4ubuntu4" \
-        "xterm 390-1ubuntu3"; do \
+        "xterm 390-1ubuntu3" \
+        "ca-certificates 20260816ubuntu0.24.04.2"; do \
         name="${spec%% *}"; want="${spec#* }"; \
         actual="$(dpkg-query -W -f='${Version}' "$name" 2>/dev/null)" || actual="DPKG-FAILED:$?"; \
         if [ "$actual" != "$want" ]; then \
@@ -263,7 +265,6 @@ RUN set -eu; \
     chmod 0444 /usr/local/lib/realm/desktop-packages.txt; \
     printf '%s  %s\n' "${PACKAGES_MANIFEST_SHA256}" /usr/local/lib/realm/desktop-packages.txt | sha256sum -c -; \
     rm -rf /tmp/debs; \
-    dpkg --purge ca-certificates; \
     rm -rf /var/lib/apt/lists/*
 # Desktop user. The session home /home/desktop is the Phase 75 volume
 # destination; the image only owns the directory, it mounts nothing.
