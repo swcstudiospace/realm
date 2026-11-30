@@ -28,7 +28,7 @@
 // pngSha256 is null on refusal. The date is the UTC calendar day (YYYY-MM-DD).
 
 import { createHash } from "node:crypto";
-import { createInflateRawSync, deflateRawSync } from "node:zlib";
+import { deflateRawSync, inflateRawSync } from "node:zlib";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -142,7 +142,7 @@ export function decodePng(buffer) {
     throw new Error("desktop-screenshot: only 8-bit truecolor PNG is accepted");
   }
   const idat = Buffer.concat(chunks.filter((entry) => entry.type === "IDAT").map((entry) => entry.data));
-  const raw = Buffer.from(createInflateRawSync(idat));
+  const raw = Buffer.from(inflateRawSync(idat));
   const stride = 1 + width * 3;
   if (raw.length !== height * stride) {
     throw new Error("desktop-screenshot: PNG pixel data does not match geometry");
