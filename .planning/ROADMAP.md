@@ -14,6 +14,7 @@ Milestone v7.0, Carried findings closure, closes the findings v6.0 carried, on r
 Milestone v8.0, Shared sandboxes and durable recovery, retests the eight requirements v7.0 carried and sketches the shared-sandbox steps, on release line 0.8.x. It recalibrates the Omp measurement after the bracket-arithmetic fix so a bound can be frozen (Phase 49), fixes the Grok harness defect GAP-48-03 and reruns the live Grok attach and production tier (Phase 50), reruns the stop-then-up windows for F-41-1 to the iteration bar (Phase 51), establishes or narrows the legacy kimi GAP-43-03 cause (Phase 52), and, as owner-approved (HITL) scope, freezes designs for concurrent sandbox binding (Phase 53) and durable workspace snapshots (Phase 54). It has six phases, 49 to 54; the four retest phases are independent in code and queue for the shared live window, and the two design phases produce frozen designs only.
 Milestone v9.0, Doctor health and concurrent binding, adds the Omp plugin health check to `realm doctor` with its runbook (Phase 55), establishes and bounds the F-51-1 dirty-stop cause (Phase 56), retests the two host-evidence items v8.0 carried (HTIER-01 attribution, Phase 57; KIMV-02 recorder fix and rerun, Phase 58), and implements concurrent binding on the frozen Phase 53 design once the owner ratifies it (Phase 59), on release line 0.9.x. It has five phases, 55 to 59; Phases 56, 57 and 58 queue for the shared live window, Phase 55 is hermetic-first, and Phase 59 is gated on the Phase 53 ratification.
 Milestone v10.0, Prove containment, bound footprint, template gates, proves the fail-closed guarantee with a Podman-gated escape suite and dated live receipts, or narrows the README claim to match them (Phase 60), measures Omp cold-attach latency with a budget SLO and a regression check (Phase 61), bounds disk and state with inventory, quotas, eviction and visibility (Phase 62), automates recovery drills with sabotage detection (Phase 63), traces the correlation id end to end (Phase 64), exports the verification template with sibling review (Phase 65), and stress-harnesses multi-worktree reconciliation (Phase 66), on release line 0.10.x. It has seven phases, 60 to 66; Phase 60 is hermetic-first with Podman-gated proofs, and Phases 61 and 63 queue for the shared live window.
+Milestone v11.0, Linux desktop in the sandbox, puts an RDP Linux desktop on Ubuntu LTS inside the digest-pinned sandbox for Autonogrammer-agent programmatic control and a human browser viewer from the start (Phase 70: image proof; Phase 71: display transport; Phase 72: input path), agrees the Autonogrammer MCP contract with the consumer side out of scope (Phase 73), adds the human viewer (Phase 74), hardens with threat-model rows and audit redaction (Phase 75), and exports docs plus verification template (Phase 76), on release line 0.11.x. It has seven phases, 70 to 76; Phase 70 is hermetic-first (reproducible image + headless screenshot), and Phases 71 and 73 queue for the shared live window. Persistent workspace volumes (orphan cleanup + quota handling) per D-v11-8; clipboard/file transfer denied by default, no GPU/audio.
 
 Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 requirements (HOST-01..03, OMP-LIVE-01..04, UI-01), mapped to phases 8 to 10. The production isolation build adds 31 PRD requirements, mapped to phases 9.1 to 9.6. v3.0 adds 52 requirements (HARN, QR, CRASH, ONB, DEF, OMPX, OBS, MULTI, RES, REL) mapped to phases 12 to 20.
 
@@ -29,6 +30,7 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v8.0 Shared sandboxes and durable recovery** — Phases 49 to 54 (shipped 2026-11-19, release line 0.8.x; audit `.planning/v8.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - ✅ **v9.0 Doctor health and concurrent binding** — Phases 55 to 59 (shipped 2026-11-28, release line 0.9.x; audit `.planning/v9.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - ✅ **v10.0 Prove containment, bound footprint, template gates** — Phases 60 to 66 (shipped 2026-11-29, release line 0.10.x; audit `.planning/v10.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
+- 🚧 **v11.0 Linux desktop in the sandbox** — Phases 70 to 76 (in progress, release line 0.11.x; RDP desktop on Ubuntu LTS, session-API drive, persistent volumes)
 
 ## Phases
 
@@ -1320,3 +1322,75 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. The harness runs in nightly CI with seeded determinism, and its SUMMARY states the largest N verified with receipts.
 **Plans**: #276 (code, merged) + #280 (live, open human review: .github/**)
+
+### Phase 70: RDP desktop image proof
+
+**Goal:** A reproducible Ubuntu LTS + xrdp + Xorg sandbox image builds from the digest-pinned workflow, and a headless screenshot proves pixels — no product claims beyond the proof.
+**Depends on:** Milestone v10.0 shipped
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. The image builds reproducibly from pinned digests (no floating tags), verified by rebuild.
+  2. A headless screenshot receipt shows the desktop rendered; the receipt is dated with image digest.
+  3. Persistent volume layout is declared (orphan cleanup + quota approach stated, enforced in Phase 75).
+**Plans**: TBD
+
+### Phase 71: Display transport
+
+**Goal:** The RDP channel leaves the sandbox through the daemon/control path or a declared port, with policy, tokens and timeouts; one live attach produces a versioned receipt.
+**Depends on:** Phase 70
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. One live attach from the loopback stack completes with a versioned receipt (policy decision + token + timeout recorded).
+  2. Denied attach (no/invalid token) is refused with a catalogue code and audited.
+**Plans**: TBD
+
+### Phase 72: Input path
+
+**Goal:** Keyboard/mouse injection as capability-gated tools; injected input lands in the session, refused without token.
+**Depends on:** Phase 71
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. Hermetic + live tests prove input lands with a valid capability and is refused (POLICY_DENIED) without one.
+  2. Every injection is audited with session id.
+**Plans**: TBD
+
+### Phase 73: Autonogrammer interface
+
+**Goal:** The MCP contract (screenshot, input, app launch) is agreed and documented in-repo; the consumer side stays out of scope.
+**Depends on:** Phase 72
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. Contract doc merged + hermetic join tests proving the tools round-trip through the dispatcher with audit lines.
+  2. No Autonogrammer-side code in this repo.
+**Plans**: TBD
+
+### Phase 74: Human viewer
+
+**Goal:** An operator opens the desktop through a browser/client with a named credential flow.
+**Depends on:** Phase 71
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. The viewer flow is documented and exercised once against the live stack with a named credential (no shared secrets in logs).
+  2. Session lock/timeout behavior is demonstrated.
+**Plans**: TBD
+
+### Phase 75: Hardening and audit redaction
+
+**Goal:** Threat-model desktop rows merged, screen content redacted from audit/logs, no-clipboard-exfil default enforced, persistent-volume orphan cleanup + quota proven.
+**Depends on:** Phase 74
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. Desktop threat-model rows merged with per-row evidence.
+  2. Redaction tests prove screen pixels/content never land in audit lines or logs.
+  3. Orphan cleanup + quota proof runs green; A10 verdict recorded.
+**Plans**: TBD
+
+### Phase 76: Docs and verification export
+
+**Goal:** Runbook, receipts and a verification export merged and referenced; sibling review of the template.
+**Depends on:** Phase 75
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. Runbook + dated receipts merged and linked from the README.
+  2. Sibling review recorded (or BLOCKED with reason, per v10 precedent).
+**Plans**: TBD
