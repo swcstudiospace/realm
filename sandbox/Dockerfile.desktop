@@ -118,7 +118,7 @@ RUN set -eu; \
     apt-get -o Acquire::Retries=10 update; \
     mkdir -p /tmp/debs; \
     cd /tmp/debs; \
-    apt-get download \
+    apt-get -o Acquire::Retries=10 download \
         xrdp=0.9.24-4 \
         xorgxrdp=1:0.9.19-1 \
         xorg=1:7.7+23ubuntu3 \
