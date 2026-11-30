@@ -99,15 +99,17 @@ RUN set -eu; \
     printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s/\nSuites: noble\nComponents: main universe\n' "${APT_SNAPSHOT}" \
         > /etc/apt/sources.list.d/snapshot.sources; \
     chmod 0644 /etc/apt/sources.list.d/snapshot.sources
-# Pinned download. Each direct package carries its exact version from the
-# snapshot's noble Packages files (main and universe, verified 2026-11-30).
-# Transitive dependencies resolve inside the same frozen snapshot, so a
-# rebuild at this timestamp resolves the same set.
+# Pinned download. Each direct package is fetched at its exact recorded version
+# with `apt-get download`, which fetches only the named .debs (no transitive
+# dependencies), so the manifest below covers exactly the six recorded files.
+# Transitive dependencies resolve inside the same frozen snapshot at install
+# time, so a rebuild at this timestamp resolves the same set.
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
     mkdir -p /tmp/debs; \
-    apt-get install -y --no-install-recommends --download-only -o Dir::Cache::Archives=/tmp/debs \
+    cd /tmp/debs; \
+    apt-get download \
         xrdp=0.9.24-4 \
         xorgxrdp=1:0.9.19-1 \
         xorg=1:7.7+23ubuntu3 \
@@ -143,8 +145,10 @@ RUN set -eu; \
 # argument; the label repeats that digest.
 RUN set -eu; \
     export DEBIAN_FRONTEND=noninteractive; \
-    dpkg -i /tmp/debs/*.deb; \
-    apt-get install -y --no-install-recommends -f -o Debug::NoLocking=1 || true; \
+    apt-get update; \
+    dpkg -i /tmp/debs/*.deb || true; \
+    apt-get install -y --no-install-recommends -f; \
+    rm -rf /var/lib/apt/lists/*;
     for spec in \
         "xrdp 0.9.24-4" \
         "xorgxrdp 1:0.9.19-1" \
