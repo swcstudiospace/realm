@@ -179,7 +179,7 @@ RUN set -eu; \
     apt-get -o Acquire::Retries=10 update; \
     dpkg -i /tmp/debs/*.deb || true; \
     apt-get -o Acquire::Retries=10 install -y --no-install-recommends -f; \
-    rm -rf /var/lib/apt/lists/*;
+    rm -rf /var/lib/apt/lists/*; \
     for spec in \
         "xrdp 0.9.24-4" \
         "xorgxrdp 1:0.9.19-1" \
