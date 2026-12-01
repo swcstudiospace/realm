@@ -1358,26 +1358,6 @@
       "reason": "T310c test-only seam: the bounded probe pinned by test/runtime/desktop-attach.test.ts; used only by tests"
     },
     {
-      "file": "src/autonogrammer/session.ts",
-      "name": "requestMachine",
-      "reason": "Wave 4 U4 frozen interface (n7 step 4).; only machine-actuating path, consumer out of scope"
-    },
-    {
-      "file": "src/autonogrammer/session.ts",
-      "name": "attachMachine",
-      "reason": "Wave 4 U4 frozen interface; only machine attach path, consumer out of scope"
-    },
-    {
-      "file": "src/autonogrammer/session.ts",
-      "name": "execMachine",
-      "reason": "Wave 4 U4 frozen interface; requires U1-admitted + U2-ready"
-    },
-    {
-      "file": "src/autonogrammer/session.ts",
-      "name": "teardownMachine",
-      "reason": "Wave 4 U4 exactly-one teardown pass"
-    },
-    {
       "file": "src/host-context/gate.ts",
       "name": "logGateDecision",
       "reason": "Wave 3 U1 frozen decision-line surface; consumer in machine states lane"
@@ -1388,14 +1368,34 @@
       "reason": "Wave 4 U3 frozen dormancy proof; machine-free Omp load"
     },
     {
-      "file": "src/status/machine-status.ts",
-      "name": "dualHostStatus",
-      "reason": "Wave 5 U6 frozen status surface; consumer in status lane"
-    },
-    {
       "file": "src/validate/redact.ts",
       "name": "redactForLog",
       "reason": "Wave 2 U5 frozen redaction leaf; consumers in daemon/observer lane"
+    },
+    {
+      "file": "src/desktop/tools.ts",
+      "name": "DesktopToolError",
+      "reason": "Phase 73 frozen tool wrapper error carrier; desktop lane consumer wired in the same commit (self-only error type + tool wrappers) - seam kept intentionally"
+    },
+    {
+      "file": "src/desktop/tools.ts",
+      "name": "fetchScreenshot",
+      "reason": "Phase 73 frozen tool wrapper (screenshot) - Wave-6 lane consumer pattern; kept intentionally"
+    },
+    {
+      "file": "src/desktop/tools.ts",
+      "name": "injectInput",
+      "reason": "Phase 73 frozen tool wrapper (input) over queue/apply - lane consumer pattern; kept intentionally"
+    },
+    {
+      "file": "src/desktop/tools.ts",
+      "name": "launchApp",
+      "reason": "Phase 73 frozen tool wrapper (launch) encode command array - lane consumer pattern; kept intentionally"
+    },
+    {
+      "file": "src/input/types.ts",
+      "name": "InputQueueError",
+      "reason": "Phase 72 frozen queue error carrier; input lane consumer arrives with tool wiring"
     }
   ]
 }
