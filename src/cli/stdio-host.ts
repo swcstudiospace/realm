@@ -228,8 +228,8 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
   const hint = createRefusalHint(input.hostId, (text) => {
     input.diagnostics.write(text);
   });
-  const observedCall = async (tool: unknown): Promise<ToolOutcome> => {
-    const outcome = await driver.call(tool);
+  const observedCall = async (tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome> => {
+    const outcome = await driver.call(tool, context);
     hint.observe(outcome);
     return outcome;
   };

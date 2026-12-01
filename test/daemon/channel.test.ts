@@ -122,10 +122,10 @@ void test("RT-06: requests and replies round-trip over a live socket with matchi
   }
 });
 
-void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, host-boot and capability-attach, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
+void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, host-boot, capability-attach and desktop-attach, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
   assert.deepEqual(
     [...CONTROL_METHODS].sort(),
-    ["capability-attach", "doctor", "down", "host-boot", "metrics", "status", "tool", "up"],
+    ["capability-attach", "desktop-attach", "doctor", "down", "host-boot", "metrics", "status", "tool", "up"],
   );
   assert.ok(
     CONTROL_TIMEOUT_MS.tool > TOOL_CALL_TIMEOUT_MS,
@@ -666,4 +666,121 @@ void test("CAPT-06: tool carries exactly { selection, tool } plus an optional to
   assertRefusesSchemaInvalid(() => parseControlSelection("tool", { selection: SELECTION, tool: call, extra: 1 }));
   assertRefusesSchemaInvalid(() => parseControlSelection("tool", { selection: SELECTION }));
   assertRefusesSchemaInvalid(() => parseControlSelection("tool", { tool: call }));
+});
+
+void test("Phase 64: tool accepts an optional caller correlation id, validated and copied through", () => {
+  const call = { read: { path: "a.txt" } };
+  assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, correlationId: "caller-1" }), {
+    selection: SELECTION,
+    correlationId: "caller-1",
+  });
+  assert.deepEqual(
+    parseControlSelection("tool", { selection: SELECTION, tool: call, token: "rcap1.a.b", correlationId: "caller-1" }),
+    { selection: SELECTION, correlationId: "caller-1" },
+  );
+  assert.deepEqual(
+    parseControlSelection("tool", { selection: SELECTION, tool: call, correlationId: "A".repeat(64) }),
+    { selection: SELECTION, correlationId: "A".repeat(64) },
+  );
+});
+
+void test("Phase 64: a malformed caller correlation id is dropped, never refused and never minted", () => {
+  const call = { read: { path: "a.txt" } };
+  for (const malformed of ["has spaces and/slashes!!", "", "A".repeat(65), 7, null, {}]) {
+    assert.deepEqual(
+      parseControlSelection("tool", { selection: SELECTION, tool: call, correlationId: malformed }),
+      { selection: SELECTION },
+      `malformed id ${JSON.stringify(malformed)} stays absent instead of refusing`,
+    );
+    assert.deepEqual(
+      parseControlSelection("tool", { selection: SELECTION, tool: call, token: "rcap1.a.b", correlationId: malformed }),
+      { selection: SELECTION },
+      `malformed id with a token ${JSON.stringify(malformed)} stays absent instead of refusing`,
+    );
+  }
+});
+
+void test("Phase 64: identity and unknown members on tool are still refused", () => {
+  const call = { read: { path: "a.txt" } };
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("tool", { selection: SELECTION, tool: call, correlationId: "caller-1", host: "claude" }),
+  );
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("tool", { selection: SELECTION, tool: call, correlationId: "caller-1", extra: 1 }),
+  );
+});
+
+// Phase 71 U2 (WS2) pins (Refs: phase 71 U2/U3/U4): desktop-attach carries
+// only the selection plus the token and/or the caller correlation id. A host,
+// a principal, or any other key is refused, so a request cannot name the
+// identity the audit records. Observable behavior only.
+void test("Phase 71 U2: desktop-attach accepts bare, token, correlationId, and both", () => {
+  assert.deepEqual(parseControlSelection("desktop-attach", { selection: SELECTION }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("desktop-attach", { selection: SELECTION, token: "rcap1.a.b" }), {
+    selection: SELECTION,
+  });
+  assert.deepEqual(parseControlSelection("desktop-attach", { selection: SELECTION, correlationId: "caller-1" }), {
+    selection: SELECTION,
+    correlationId: "caller-1",
+  });
+  assert.deepEqual(
+    parseControlSelection("desktop-attach", { selection: SELECTION, token: "rcap1.a.b", correlationId: "caller-1" }),
+    { selection: SELECTION, correlationId: "caller-1" },
+  );
+  assert.deepEqual(parseControlSelection("desktop-attach", { selection: SELECTION, token: "" }), {
+    selection: SELECTION,
+  });
+});
+
+void test("Phase 71 U2: desktop-attach refuses host, principal, and extra keys", () => {
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("desktop-attach", { selection: SELECTION, host: "claude" }),
+  );
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("desktop-attach", { selection: SELECTION, token: "rcap1.a.b", host: "claude" }),
+  );
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("desktop-attach", { selection: SELECTION, correlationId: "caller-1", host: "claude" }),
+  );
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("desktop-attach", {
+      selection: SELECTION,
+      token: "rcap1.a.b",
+      principal: { host: "claude", kid: "k1" },
+    }),
+  );
+  assertRefusesSchemaInvalid(() => parseControlSelection("desktop-attach", { selection: SELECTION, extra: 1 }));
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("desktop-attach", { selection: SELECTION, token: "rcap1.a.b", extra: 1 }),
+  );
+  assertRefusesSchemaInvalid(() => parseControlSelection("desktop-attach", { selection: SELECTION, tool: {} }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("desktop-attach", { token: "rcap1.a.b" }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("desktop-attach", undefined));
+});
+
+void test("Phase 71 U2: desktop-attach refuses malformed tokens and drops malformed correlation ids", () => {
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("desktop-attach", { selection: SELECTION, token: "x".repeat(513) }),
+  );
+  assertRefusesSchemaInvalid(() => parseControlSelection("desktop-attach", { selection: SELECTION, token: 7 }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("desktop-attach", { selection: SELECTION, token: null }));
+  for (const malformed of ["has spaces and/slashes!!", "", "A".repeat(65), 7, null, {}]) {
+    assert.deepEqual(
+      parseControlSelection("desktop-attach", { selection: SELECTION, correlationId: malformed }),
+      { selection: SELECTION },
+      `malformed id ${JSON.stringify(malformed)} stays absent instead of refusing`,
+    );
+    assert.deepEqual(
+      parseControlSelection("desktop-attach", { selection: SELECTION, token: "rcap1.a.b", correlationId: malformed }),
+      { selection: SELECTION },
+      `malformed id with a token ${JSON.stringify(malformed)} stays absent instead of refusing`,
+    );
+  }
+});
+
+// Phase 71 U2 (WS2) pin: the attach probe runs inside the daemon under the
+// transport bound, so the client bound covers only the socket round trip.
+void test("Phase 71 U2: desktop-attach timeout is the socket round-trip bound", () => {
+  assert.equal(SOCKET_TIMEOUT_MS, 5_000);
+  assert.equal(CONTROL_TIMEOUT_MS["desktop-attach"], SOCKET_TIMEOUT_MS);
 });

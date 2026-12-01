@@ -23,6 +23,13 @@ node scripts/check/breaking-change-guard.mjs [--base REF] [--head REF]
 - Report-only by default (exit 0, findings printed). With `--enforce` a
   violation or an unproven finding exits 1. Usage or input errors exit 2 in
   both modes.
+- The checked-in workflow (`.github/workflows/breaking-change-guard.yml`)
+  runs `node scripts/check/breaking-change-guard.mjs --enforce` on
+  `pull_request` (`opened`, `synchronize`, `reopened`, `edited`, same-repo
+  only). The merge method is not known in that event, so the landing is
+  `unknown` and the strict rule applies: a marked title and a marked commit.
+  `npm run check:breaking` is the same script without `--enforce`
+  (report-only).
 - It is deliberately not in `check:gates` or `check:docs`: the CI checkout
   has one commit and no PR context, so a gate there would either always
   report an unavailable range or fail every run. It checks the inputs it is
@@ -34,15 +41,15 @@ generator: the parity test fails if `HEADER_PATTERN` drifts from
 
 ## Worked failure example: caught breaking change
 
-A PR titled `feat(policy): tighten workspace root validation` merges with the
-merge method, carrying one commit whose subject is
+A PR titled `feat(policy): tighten workspace root validation` carrying one
+commit whose subject is
 `feat(policy)!: reject workspace roots outside the allowlist` — the `!`
-commit-marker — while the PR title carries no marker. Under
-`--merge-method merge` the commit marker is the signal that counts, and the
-guard reports the mismatch: the release notes would list the change as
-breaking (from the commit) while the PR title hides it. With `--enforce` the
-run exits 1 naming the quoted subject (cut to 200 characters, JSON-quoted so
-a newline in untrusted text can never start a line of its own in the report).
+commit-marker — while the PR title carries no marker. The checked-in workflow
+runs without `--merge-method`, so the landing is `unknown` and the strict rule
+applies: the commit side passes (one commit marked), but the title side reports
+`title-unmarked`. With `--enforce` the run exits 1 naming the quoted title
+(cut to 200 characters, JSON-quoted so a newline in untrusted text can never
+start a line of its own in the report).
 
 The template fix is to align the two: either retitle the PR to
 `feat(policy)!: ...` so reviewers see the breakage upfront, or confirm the

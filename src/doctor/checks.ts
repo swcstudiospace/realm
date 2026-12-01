@@ -54,8 +54,26 @@ import { hostPluginsCheck } from "./host-checks.js";
 import { latencySloCheck } from "./latency-slo-check.js";
 import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
+import { DESKTOP_PROOF_IMAGE, desktopState, refuseAttach } from "../runtime/desktop-attach.js";
 
 export type { ConnectSocket } from "../runtime/podman-probe.js";
+
+// NON-ADMISSION (ADR-0019, Phase 70 G1): the Phase 70 desktop proof image is
+// refused by `realm doctor` until a Phase 71+ change admits it. The markers
+// cover the exact proof reference, tag variants (`:...`), digest-pinned
+// variants (`@sha256:...`), and mirror renames that keep the desktop
+// repository name.
+export function isDesktopImageRef(value: unknown): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (value === DESKTOP_PROOF_IMAGE) {
+    return true;
+  }
+  const image = value.toLowerCase();
+  return image.includes("realm-desktop") || image.includes("desktop-proof");
+}
+
 export type CheckId =
   | "policy-file"
   | "state-dir"
@@ -74,7 +92,8 @@ export type CheckId =
   | "capability-tokens"
   | "omp-plugin"
   | "disk-quotas"
-  | "attach-latency-slo";
+  | "attach-latency-slo"
+  | "desktop";
 export type CheckStatus = "pass" | "warn" | "fail";
 
 export interface CheckResult {
@@ -223,7 +242,8 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.probeTimeoutMs === undefined ? {} : { timeoutMs: options.probeTimeoutMs }),
   });
   const attachLatencySlo = await latencySloCheck({ stateDir: options.stateDir });
-  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo];
+  const desktop = desktopCheck(options);
+  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.
@@ -827,6 +847,39 @@ async function readOmpVersion(options: DoctorOptions, timeoutMs: number): Promis
   }
   const version = parseOmpVersionText(outcome.stdout);
   return version === undefined ? null : `${String(version[0])}.${String(version[1])}.${String(version[2])}`;
+}
+
+// desktop (NON-ADMISSION, ADR-0019, Phase 70 G1). Read-only: the check
+// installs, removes and repairs nothing. The configured runtime image is
+// refused when it is a desktop image/tag/digest variant: fail with the attach
+// refusal code (REALM_NOT_ACTIVE, via desktop-attach.ts refuseAttach), never
+// replaced by the runtime image, never admitted, never warn-and-continue.
+// The desktopState call names the live caller of the pure state answer
+// (disconnected while unadmitted). A non-desktop configured image passes. No
+// configured image warns with REALM_NOT_ACTIVE (no admit-on-unknown), as the
+// agentos item does when no daemon answers.
+function desktopCheck(options: DoctorOptions): CheckResult {
+  const id: CheckId = "desktop";
+  const refusal = refuseAttach("doctor:desktop");
+  const state = desktopState({ admitted: false, machinePresent: false }, "doctor:desktop");
+  const image = options.runtimeConfig?.image;
+  if (image !== undefined && isDesktopImageRef(image)) {
+    return {
+      id,
+      status: "fail",
+      detail: `desktop image refused with ${refusal.code} (admission ${state.admission}, label ${state.label})`,
+      fix: "Remove the desktop image from config.json. The Phase 70 desktop proof image is refused until Phase 71 admits it; the digest-pinned runtime image is the only admitted image.",
+    };
+  }
+  if (image === undefined) {
+    return {
+      id,
+      status: "warn",
+      detail: `runtime image is not configured (${refusal.code})`,
+      fix: "Run realm init to write the config, or restore the existing config.json, then rerun doctor.",
+    };
+  }
+  return { id, status: "pass", detail: "runtime image is not the desktop image", fix: null };
 }
 
 // The host-binaries inputs, with every default applied here: the environment pins, the runner and both timeouts. The checks in

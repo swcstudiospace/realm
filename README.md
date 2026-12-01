@@ -12,7 +12,7 @@
 
 Realm is the agent sandbox component of the GSD-Core USSR Stack (Ultrathink, Substrate, Swarm, Realm). It runs an agent's execution and file mutations inside a locked-down sandbox, and it ships an Omp plugin, a standalone CLI with a long-running local daemon, and MCP and ACP surfaces. The MCP and ACP surfaces let other agent hosts, such as Muse Code, Claude Code, Grok Build, and Hermes Agent, use the same sandbox.
 
-The core guarantee, under the fail-closed policy: every file mutation either lands inside the realm under policy or fails closed, and the user can see whether the realm is active or disconnected for the session. The policy `mode` defaults to `fail-closed`: while the realm is not active, the Omp guard refuses host `edit` and Realm `write` calls (with `REALM_NOT_ACTIVE`, or the code of the realm's state). That default is not containment of Omp's own tools: with the realm active, fail-closed mode asks Omp to remove its built-in tools outside the Realm allowlist, and Realm `write` replaces the built-in `write`. That is a guard, not containment: the spike recorded a `write` transport that survived removal of the built-in write, and the live check is pending (`docs/integration/omp.md`). Advisory mode, which lets host `edit` and Realm `write` through with a warning while the realm is not active and the daemon is reachable (with the daemon unreachable, Realm `write` refuses), requires the explicit value `"mode": "advisory"` in the policy file (`docs/policy-reference.md`).
+The core guarantee, under the fail-closed policy (hermetic proof; live exec-containment receipt pending Podman 5.x): policy refuses every out-of-root Realm write/read and every non-active Realm write/exec with a catalogue code, or fails closed at load; admitted exec effects inside the root are not proven live in this checkout (local Podman 4.9.3; suite skips PODMAN_UNSUPPORTED_VERSION), and the user can see whether the realm is active or disconnected for the session. The policy `mode` defaults to `fail-closed`: while the realm is not active, the Omp guard refuses host `edit` and Realm `write` calls (with `REALM_NOT_ACTIVE`, or the code of the realm's state). That default is not containment of Omp's own tools: with the realm active, fail-closed mode asks Omp to remove its built-in tools outside the Realm allowlist, and Realm `write` replaces the built-in `write`. That is a guard, not containment: the spike recorded a `write` transport that survived removal of the built-in write; hermetic suite records the daemon's per-state decision (test/integration/containment-escape.test.ts), and live exec-containment is pending LIVE-PODMAN5 (docs/integration/podman.md receipt). Advisory mode, which lets host `edit` and Realm `write` through with a warning while the realm is not active and the daemon is reachable (with the daemon unreachable, Realm `write` refuses), requires the explicit value `"mode": "advisory"` in the policy file (`docs/policy-reference.md`).
 
 **Upgrading.** This changes the default of earlier releases. A policy file with no `mode` key, or no policy file at all, now loads as `fail-closed`, so host `write` and `edit` calls that used to proceed with a warning are refused with `REALM_NOT_ACTIVE` while the realm is not active (start it with `realm up`, or `/realm-retry` in Omp). To keep the old behaviour, add `"mode": "advisory"` to `<state-dir>/policy.json`; to take the new default, change nothing. `realm status` and `realm up` print the mode in effect, and `realm doctor` names the mode and its source in its `policy-file` check, warns for an explicit `advisory`, and exits 0 whatever its checks report. See "Upgrading" in `docs/policy-reference.md`.
 
@@ -279,6 +279,15 @@ The default of `capabilityTokens.mode` is `enforce`: a client that does not atta
 - [AGENTS.md](AGENTS.md): for AI agents and contributors
 - [CONTRIBUTING.md](CONTRIBUTING.md)
 - [SECURITY.md](SECURITY.md)
+
+### Verification template
+
+The stack's best gates are exported as a reusable template in
+[docs/verification-template/README.md](docs/verification-template/README.md):
+coverage floors, breaking-change guard, mutation workflow, and rollback — each
+with a worked failure example. Phase 65 SC-1 (sibling adoption) is BLOCKED as
+of 2026-11-29 (#279): no sibling program has applied the template to a real
+gate yet.
 
 ## Versioning
 

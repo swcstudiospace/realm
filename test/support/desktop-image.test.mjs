@@ -5,9 +5,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   canonicalManifest,
   compareDesktopLabels,
@@ -77,7 +78,7 @@ test("desktop build args are deterministic and carry every recorded digest (rebu
   }
   const dockerfile = readFileSync(DOCKERFILE_PATH, "utf8");
   assert.ok(dockerfile.includes(expected.ubuntuBase.indexDigest));
-  assert.ok(dockerfile.includes(expected.aptSnapshot));
+  assert.ok(dockerfile.includes("${APT_SNAPSHOT}"), "Dockerfile consumes the pinned APT_SNAPSHOT build arg (date lives in expected-digests-desktop.json + build args, asserted above)");
 });
 
 test("tampered manifest digest fails closed and names the entry", () => {
@@ -87,6 +88,7 @@ test("tampered manifest digest fails closed and names the entry", () => {
     packagesManifest: { ...expected.packagesManifest, sha256: "0".repeat(64) },
   };
   withTempDir((dir) => {
+    mkdirSync(join(dir, dirname(expected.packagesManifest.path)), { recursive: true });
     writeFileSync(join(dir, expected.packagesManifest.path), canonicalManifest(expected));
     const findings = compareManifest(tampered, dir);
     assert.equal(findings.length, 1);
@@ -99,6 +101,7 @@ test("tampered manifest digest fails closed and names the entry", () => {
 test("tampered .deb content fails closed against the recorded manifest", () => {
   const expected = loadExpected();
   withTempDir((dir) => {
+    mkdirSync(join(dir, dirname(expected.packagesManifest.path)), { recursive: true });
     writeFileSync(join(dir, expected.packagesManifest.path), "tampered manifest content\n");
     const findings = compareManifest(expected, dir);
     assert.equal(findings.length, 1);
@@ -173,11 +176,13 @@ test("volume declaration block is exact", () => {
   assert.ok(block.includes("unreferenced realm-desktop-*"));
   assert.ok(block.includes("du-based 5GiB default cap"));
   assert.ok(block.includes("NOT enforced here"));
-  const expected = loadExpected();
-  assert.equal(expected.volume.namePattern, "realm-desktop-<id>");
-  assert.deepEqual(Object.keys(expected.volume.labels).sort(), ["io.realm.managed", "io.realm.session"]);
-  assert.equal(expected.volume.destination, "/home/desktop");
-  assert.equal(expected.volume.enforcedIn, "phase-75");
+  // parseExpectedDesktop returns only digest-relevant fields; the volume
+  // declaration lives in the raw digests file alongside them.
+  const rawVolume = JSON.parse(readFileSync(DIGESTS_PATH, "utf8")).volume;
+  assert.equal(rawVolume.namePattern, "realm-desktop-<id>");
+  assert.deepEqual(Object.keys(rawVolume.labels).sort(), ["io.realm.managed", "io.realm.session"]);
+  assert.equal(rawVolume.destination, "/home/desktop");
+  assert.equal(rawVolume.enforcedIn, "phase-75");
 });
 
 test("desktop Dockerfile carries the explicit NON-ADMISSION statement", () => {

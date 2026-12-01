@@ -120,6 +120,9 @@ export interface DrillUnitCycle {
 }
 
 export interface DrillReceipt {
+  // Schema version of this receipt shape. Bump when a field is added,
+  // removed or reinterpreted, so scheduled runs stay comparable.
+  readonly version: 1;
   readonly invocation: number;
   readonly mode: DrillMode;
   readonly deviation: string | null;

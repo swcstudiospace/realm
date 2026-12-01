@@ -28,6 +28,27 @@
 # admits it. No create, verifyInspect or doctor change in this phase admits,
 # allowlists or special-cases it; admission is Phase 71+ work.
 #
+# ADMISSION AMENDMENT (Phase 71 U4, WS1; ADR-0019): Phase 71 admits the
+# proof-image digest tuple on POST /desktop/attach ONLY — the loopback
+# control-socket route, with a capability token carrying the attach
+# capability verified at the gate before any probe, the probe bounded by
+# symbol (DESKTOP_PROBE_BUDGET), and one live attach recorded as a versioned
+# receipt (policy decision + capability-token hash + timeout +
+# correlationId; the raw token is never persisted, logged, or audited).
+# Admission is the daemon's recorded phase decision (admitted:true on that
+# route only), never a caller claim; tags stay human labels only (identity
+# is the digest tuple — see the tag rule in
+# docs/architecture/contracts/api-desktop-attach.yaml).
+# What still refuses fail-closed: the sandbox create path (REALM_NOT_ACTIVE
+# via refuseAttach), the session verifyInspect image-digest property
+# (OPENSHELL_START_FAILED via HardeningRefusal), and `realm doctor`
+# (desktop CheckId fail) — all three refuse every desktop image/tag/digest
+# variant and agree; doctor never reports active for a refused image.
+# /desktop/input (Phase 72) and any viewer (Phase 74) still refuse 409 with
+# catalogue codes (POLICY_DENIED). A tampered manifest or label still fails
+# the digest gates naming the entry. This amendment changes no digest, no
+# label, no ARG, and no layer.
+#
 # Build arguments (all required, fail-closed):
 #   UBUNTU_BASE_INDEX_SHA256   sha256 of the ubuntu:24.04 image index. The FROM
 #                              line pins it; the gate re-checks the label.
@@ -223,10 +244,10 @@ RUN set -eu; \
     attempt=0; installed=""; \
     while [ "$attempt" -lt 5 ] && [ -z "$installed" ]; do \
         attempt=$((attempt + 1)); \
-        if apt-get -o Acquire::Retries=10 install -y --no-install-recommends -s /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 xterm=390-1ubuntu3 ca-certificates=20260816ubuntu0.24.04.2 > /tmp/apt-dryrun.log 2>&1; then \
+        if apt-get -o Acquire::Retries=10 install -y --allow-downgrades --no-install-recommends -s /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 xterm=390-1ubuntu3 ca-certificates=20260816ubuntu0.24.04.2 > /tmp/apt-dryrun.log 2>&1; then \
             cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; \
             if grep -Eq ', 0 to remove[, ]' /tmp/apt-dryrun.log; then \
-                if timeout 2700 apt-get -o Acquire::Retries=10 install -y --no-install-recommends /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 xterm=390-1ubuntu3 ca-certificates=20260816ubuntu0.24.04.2 >> /tmp/apt-install.log 2>&1; then \
+                if timeout 2700 apt-get -o Acquire::Retries=10 install -y --allow-downgrades --no-install-recommends /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 xterm=390-1ubuntu3 ca-certificates=20260816ubuntu0.24.04.2 >> /tmp/apt-install.log 2>&1; then \
                     installed=1; \
                 fi; \
             else echo "desktop: install attempt $attempt plans removals, retrying" >&2; cat /tmp/apt-dryrun.log >&2; fi; \

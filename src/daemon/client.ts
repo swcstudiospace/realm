@@ -28,6 +28,7 @@ import {
   type ControlRequest,
   type ControlSelection,
 } from "./channel.js";
+import { isCorrelationId } from "../observe/ids.js";
 import { isMetricsSnapshot, type MetricsSnapshot } from "../observe/metrics.js";
 import type { StatusValue, ToolOutcome } from "../tools/dispatch.js";
 import type { PolicyMode } from "../contract/validate.js";
@@ -57,7 +58,9 @@ export interface DaemonClient {
   up(): Promise<DaemonStatus>;
   // Dispatches one raw ToolCall. A refusal is a resolved ToolOutcome, not a throw. Same signature
   // as Pick<ToolDispatcher, "call">, so the MCP server and ACP adapter accept the client unchanged.
-  call(tool: unknown): Promise<ToolOutcome>;
+  // The optional context carries the caller's correlation id (Phase 64): a valid id is sent as the
+  // channel field, anything else (absent or malformed) sends no field and the daemon mints over it.
+  call(tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome>;
   // Reads the in-memory counters. Absent daemon is REALM_NOT_ACTIVE; there is no local report.
   metrics(): Promise<MetricsSnapshot>;
   // Ends the client. Idempotent. Later requests refuse with REALM_NOT_ACTIVE.
@@ -293,9 +296,15 @@ export function connectDaemon(
       }
       return result;
     },
-    async call(tool: unknown): Promise<ToolOutcome> {
+    async call(tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome> {
       const token = await tokenForCall();
-      const result = await request("tool", { tool, ...selected, ...(token === undefined ? {} : { token }) });
+      const correlationId = context?.correlationId;
+      const result = await request("tool", {
+        tool,
+        ...selected,
+        ...(token === undefined ? {} : { token }),
+        ...(correlationId !== undefined && isCorrelationId(correlationId) ? { correlationId } : {}),
+      });
       if (!isToolOutcome(result)) {
         throw makeRealmError("SCHEMA_INVALID");
       }

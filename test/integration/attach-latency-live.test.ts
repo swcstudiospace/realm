@@ -221,13 +221,13 @@ void test(
     const warmProject = join(parent, "warm");
     mkdirSync(warmProject, { recursive: true });
     const warmSandbox = sandboxNameFor(warmProject);
+    // Warm precondition: the session is up and status reports active before
+    // the leg starts; every iteration then times the same `realm up` to
+    // active operation as the cold leg (re-up on the live session).
     await upToActiveMs(inputs, scenario, warmProject);
     const warmMs: number[] = [];
     for (let run = 0; run < WARM_RUNS; run += 1) {
-      const startedAt = Date.now();
-      const redo = await realmCli(inputs, scenario, ["up", "--workspace", warmProject], UP_TIMEOUT_MS);
-      assert.equal(redo.exitCode, 0, `warm run ${String(run)}: realm up exits 0: ${describeResult(redo)}`);
-      warmMs.push(Date.now() - startedAt);
+      warmMs.push(await upToActiveMs(inputs, scenario, warmProject));
     }
     const closing = await realmCliWithWorkspace(inputs, scenario, ["status"], warmProject, STATUS_TIMEOUT_MS);
     assert.equal(stateOfStatus(closing.stdout), "active", `the warm session stays active: ${describeResult(closing)}`);

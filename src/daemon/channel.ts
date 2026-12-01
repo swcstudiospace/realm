@@ -23,6 +23,7 @@ export const CONTROL_METHODS = [
   "metrics",
   "host-boot",
   "capability-attach",
+  "desktop-attach",
 ] as const;
 export type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -64,6 +65,9 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   metrics: 5_000,
   "host-boot": 5_000,
   "capability-attach": 5_000,
+  // Phase 71 U2 (WS2): the attach probe runs inside the daemon under the
+  // transport bound, so the client bound only covers the socket round trip.
+  "desktop-attach": SOCKET_TIMEOUT_MS,
 });
 
 // The socket is chmod to this mode after listen (P6-D3).
@@ -121,6 +125,11 @@ function isWorkspaceRoot(value: unknown): value is string {
   );
 }
 
+// The correlation id shape (Phase 64). Mirrors isCorrelationId in
+// src/observe/ids.ts without importing it, so this module keeps its
+// five-import allowlist (P6-D10).
+const CORRELATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
 // True when the record carries exactly the listed own keys, no more and no fewer.
 // A host label: a lowercase letter, then up to 31 lowercase letters, digits or hyphens.
 const HOST_LABEL = /^[a-z][a-z0-9-]{0,31}$/;
@@ -155,12 +164,12 @@ function selectionOfRecord(value: unknown): ControlSelection | undefined {
 // The one validator for control selections. The daemon calls it on every request, and the client builds only
 // values it accepts. up carries only workspaceRoot and yields no selection; doctor may carry no params at all;
 // host-boot carries exactly { report } and yields no selection. capability-attach carries exactly { selection, host }. tool
-// carries exactly { selection, tool } plus an optional token string.
+// carries exactly { selection, tool } plus an optional token string and an optional caller correlation id (Phase 64).
 // Every refusal is SCHEMA_INVALID.
 export function parseControlSelection(
   method: ControlMethod,
   params: unknown,
-): { readonly selection: ControlSelection | null } {
+): { readonly selection: ControlSelection | null; readonly correlationId?: string } {
   if (method === "up") {
     if (!isRecord(params) || !hasExactKeys(params, ["workspaceRoot"]) || !isWorkspaceRoot(params["workspaceRoot"])) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -193,18 +202,52 @@ export function parseControlSelection(
     }
     return { selection };
   }
-  // tool carries its ToolCall under `tool` beside the selection, and optionally the capability token the client holds
-  // (CAPT-06). Any other key, a host or a principal included, is refused here, so a request cannot name the identity the
-  // audit records. The token is a string of bounded length: the channel checks the shape, the gate checks the secret.
+  // tool carries its ToolCall under `tool` beside the selection, optionally the capability token the client holds
+  // (CAPT-06), and optionally the caller's correlation id (Phase 64). Any other key, a host or a principal included, is
+  // refused here, so a request cannot name the identity the audit records. The token is a string of bounded length: the
+  // channel checks the shape, the gate checks the secret. A valid correlation id is copied through beside the selection;
+  // an absent or malformed one stays absent here (never refused for, never minted here) and the daemon mints over it.
   if (method === "tool") {
+    const plain = hasExactKeys(params, ["selection", "tool"]);
     const withToken = hasExactKeys(params, ["selection", "tool", "token"]);
-    if (!withToken && !hasExactKeys(params, ["selection", "tool"])) {
+    const withCorrelation = hasExactKeys(params, ["selection", "tool", "correlationId"]);
+    const withBoth = hasExactKeys(params, ["selection", "tool", "token", "correlationId"]);
+    if (!plain && !withToken && !withCorrelation && !withBoth) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    if (withToken && !isTokenText(params["token"])) {
+    if ((withToken || withBoth) && !isTokenText(params["token"])) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    return { selection };
+    const caller = withCorrelation || withBoth ? params["correlationId"] : undefined;
+    if (typeof caller !== "string" || !CORRELATION_ID_PATTERN.test(caller)) {
+      return { selection };
+    }
+    return { selection, correlationId: caller };
+}
+
+  // desktop-attach (Phase 71 U2, WS2) carries the selection and the
+  // capability token the attach presents, plus optionally the caller's
+  // correlation id (Phase 64). The channel checks the shape only: a missing
+  // token is accepted here and refused at the gate (POLICY_DENIED, 0 session
+  // bytes), so absence is never a schema question. A host, a principal, or
+  // any other key is refused here, so a request cannot name the identity the
+  // audit records.
+  if (method === "desktop-attach") {
+    const bare = hasExactKeys(params, ["selection"]);
+    const withToken = hasExactKeys(params, ["selection", "token"]);
+    const withCorrelation = hasExactKeys(params, ["selection", "correlationId"]);
+    const withBoth = hasExactKeys(params, ["selection", "token", "correlationId"]);
+    if (!bare && !withToken && !withCorrelation && !withBoth) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    if ((withToken || withBoth) && !isTokenText(params["token"])) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const caller = withCorrelation || withBoth ? params["correlationId"] : undefined;
+    if (typeof caller !== "string" || !CORRELATION_ID_PATTERN.test(caller)) {
+      return { selection };
+    }
+    return { selection, correlationId: caller };
   }
   // Every other method carries the selection alone.
   if (!hasExactKeys(params, ["selection"])) {

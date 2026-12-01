@@ -5,6 +5,7 @@ import { makeRealmError } from "../../core/errors.js";
 import { bindRoot, isInsideRoot } from "../../fs/root.js";
 import { isSessionId } from "../../session/paths.js";
 import { readWorkspaceEntry, verifyWorkspaceEntry } from "../../session/workspace-registry.js";
+import { DESKTOP_PROOF_IMAGE, refuseAttach } from "../desktop-attach.js";
 import { HARDENING_PROFILE } from "../hardening.js";
 import type { ContainerSpec } from "../libpod-client.js";
 import { REALM_SANDBOX_NAME_PREFIX } from "../openshell.js";
@@ -16,6 +17,24 @@ import { sandboxBindingOf } from "./sandbox-binding.js";
 import { secretDirOf } from "./secret-store.js";
 import type { ComputeDriverConfig, DriverSandboxMessage, ResourceQuantityMessage } from "./compute-driver.js";
 import { containerNameOf, recordCause, recordedCodeOf, WORKSPACE_ID_PATTERN } from "./compute-driver-state.js";
+
+// NON-ADMISSION (ADR-0019, Phase 70 G1): the Phase 70 desktop proof image is
+// refused by the sandbox create path until a Phase 71+ change admits it. Any
+// image/tag/digest variant of it refuses fail-closed with the attach refusal
+// code (REALM_NOT_ACTIVE, via desktop-attach.ts refuseAttach), never replaced
+// by the runtime image. The repository markers below cover the exact proof
+// reference, tag variants (`:...`), digest-pinned variants (`@sha256:...`),
+// and mirror renames that keep the desktop repository name.
+export function isDesktopImageRef(value: unknown): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (value === DESKTOP_PROOF_IMAGE) {
+    return true;
+  }
+  const image = value.toLowerCase();
+  return image.includes("realm-desktop") || image.includes("desktop-proof");
+}
 
 const CPU_QUANTITY_PATTERN = /^([0-9]+(?:\.[0-9]+)?)(m)?$/;
 const MEMORY_QUANTITY_PATTERN = /^([0-9]+)(Ki|Mi|Gi|Ti)?$/;
@@ -114,6 +133,13 @@ export function planCreate(
   const template = spec?.template;
   if (spec === null || spec === undefined || template === null || template === undefined) {
     throw refusal(scope, "create.spec");
+  }
+  // NON-ADMISSION comes first: a desktop image/tag/digest refuses with the
+  // attach refusal code (REALM_NOT_ACTIVE, via refuseAttach), not the
+  // profile-mismatch SCHEMA_INVALID below. No fallback to the runtime image,
+  // no admit-on-unknown, no warn-and-continue.
+  if (isDesktopImageRef(template.image)) {
+    throw refusal(scope, "create.image", refuseAttach(`${scope.rpc}:create.image`).code);
   }
   // The image must be the configured digest exactly. A tag, or any other digest, is refused.
   if (template.image !== config.sandboxImage) {

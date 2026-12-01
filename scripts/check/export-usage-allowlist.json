@@ -574,11 +574,6 @@
     },
     {
       "file": "src/omp/t310c-surfaces.ts",
-      "name": "AttachResponse",
-      "reason": "T310c test-only seam: the attach receipt shape pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
       "name": "BootDisconnectedState",
       "reason": "T310c test-only seam: the boot-disconnected state pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
     },
@@ -749,52 +744,12 @@
     },
     {
       "file": "src/runtime/desktop-attach.ts",
-      "name": "AttachResponse",
-      "reason": "T310c test-only seam: the attach receipt shape pinned by test/runtime/desktop-attach.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/runtime/desktop-attach.ts",
       "name": "DESKTOP_BOOT_BUDGET_MS",
       "reason": "T310c test-only seam: the scoped-loading boot budget pinned by test/runtime/desktop-attach.test.ts; Phase 71 wiring removes this entry"
     },
     {
       "file": "src/runtime/desktop-attach.ts",
-      "name": "DESKTOP_CONTRACT_VERSION",
-      "reason": "T310c test-only seam: the contract pin pinned by test/runtime/desktop-attach.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/runtime/desktop-attach.ts",
-      "name": "DESKTOP_PROBE_BUDGET",
-      "reason": "T310c test-only seam: the transport probe budget pinned by test/runtime/desktop-attach.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/runtime/desktop-attach.ts",
-      "name": "DESKTOP_PROOF_IMAGE",
-      "reason": "T310c test-only seam: the proof image ref pinned by test/runtime/desktop-attach.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/runtime/desktop-attach.ts",
-      "name": "attachProbeOk",
-      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/runtime/desktop-attach.ts",
       "name": "bootWithoutMachineOk",
-      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/runtime/desktop-attach.ts",
-      "name": "desktopState",
-      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/runtime/desktop-attach.ts",
-      "name": "isTokenHash",
-      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/runtime/desktop-attach.ts",
-      "name": "refuseAttach",
       "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
@@ -805,11 +760,6 @@
     {
       "file": "src/runtime/desktop-attach.ts",
       "name": "secretFree",
-      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/runtime/desktop-attach.ts",
-      "name": "validateDesktopAttachRecord",
       "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
@@ -1351,6 +1301,72 @@
       "file": "src/doctor/latency-slo-check.ts",
       "name": "summarizeLatencies",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/quotas/inventory.ts",
+      "name": "FsSeams",
+      "reason": "D-1306 test-only seam: fake-seams type for hermetic quota inventory tests, referenced only by tests"
+    },
+    {
+      "file": "src/quotas/snapshot-gate.ts",
+      "name": "SnapshotQuotaSeams",
+      "reason": "D-1306 test-only seam: fake-seams type for hermetic quota enforcement tests, referenced only by tests"
+    }
+    ,
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "DESKTOP_TRANSPORT_VERSION",
+      "reason": "T310c test-only seam: the transport version pin pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "DESKTOP_ATTACH_TIMEOUT_MS",
+      "reason": "T310c test-only seam: the attach timeout bound pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "DESKTOP_ATTACH_PROBE_ATTEMPTS",
+      "reason": "T310c test-only seam: the probe-attempt count pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "DESKTOP_ATTACH_POLICY_DECISION",
+      "reason": "T310c test-only seam: the admission receipt shape pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "DESKTOP_TRANSPORT_SCHEME",
+      "reason": "T310c test-only seam: the transport scheme pin pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "DESKTOP_ATTACH_TOOL",
+      "reason": "T310c test-only seam: the attach tool identity pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "DesktopAttachGate",
+      "reason": "T310c test-only seam: the gate contract pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "isLoopbackSocketTarget",
+      "reason": "T310c test-only seam: the loopback-only guard pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "tokenHashOf",
+      "reason": "T310c test-only seam: the token-hash helper pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "decideDesktopAttach",
+      "reason": "T310c test-only seam: the gate-fail/probe-fail/receipt decision pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-transport.ts",
+      "name": "probeDesktopTransport",
+      "reason": "T310c test-only seam: the bounded probe pinned by test/runtime/desktop-attach.test.ts; used only by tests"
     }
   ]
 }

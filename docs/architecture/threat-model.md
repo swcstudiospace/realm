@@ -168,7 +168,7 @@ Guard today: the surface holds no tool logic — each tool request becomes the T
 | Denial of service | Hung boot wedging the MCP connection open. **M:** pre-adoption calls fail fast with retryable `REALM_NOT_ACTIVE` instead of queueing (`src/cli/stdio-host.ts:9-12`); the server stops when stdin closes (`src/cli/stdio-host.ts:9-10`); teardown sends no `down` so the sandbox outlives the pipe (`src/cli/stdio-host.ts:18-20`). Owner: cli-host. Test: stdio-host cases. |
 | Elevation of privilege | Token-less or under-scoped caller reaching the dispatcher. **M:** missing/expired/malformed/forged/mismatched token, or one lacking the call's capability, is refused `POLICY_DENIED` before dispatch (policy-reference §`capabilityTokens`); a token never widens other policy keys (token with `exec.shell` under `shellEnabled: false` still gets `SHELL_NOT_ALLOWED`). Owner: capability/policy. Test: capability gate cases. |
 
-**OPEN (X11-O1):** Streamable HTTP binding has no coverage — the HTTP transport page was explicitly not read (`docs/integration/mcp.md:18`). If `realm mcp` ever serves HTTP, every row above must be re-proved for that binding. No evidence either way exists in-repo.
+**OPEN (X11-O1):** Streamable HTTP binding has no coverage — the HTTP transport page was explicitly not read (`docs/integration/mcp.md:18`). If `realm mcp` ever serves HTTP, every row above must be re-proved for that binding. No evidence either way exists in-repo. Owner: mcp/A10. Required evidence: per-row HTTP-binding proof, or a recorded decision that `realm mcp` never serves HTTP.
 
 ### X12 — Host → RealmDaemon via `realm acp` (ACP agent surface)
 
@@ -185,7 +185,7 @@ Guard today: ACP exposes after step 5 — its agent starts only after settle, so
 | Denial of service | Pre-ready stdin wedging the agent. **M:** nothing reads stdin before settle; a non-ready boot exits 1 before any frame (`src/cli/stdio-host.ts:13-14`). Owner: cli-host. Test: stdio-host cases. |
 | Elevation of privilege | Same token gate as X11 (daemon `tool` case gates before dispatch; `docs/integration/omp.md:128` `tool` refuses `POLICY_DENIED` before runtime I/O). **M:** per X11 elevation row. Owner: capability/policy. Test: capability gate cases. |
 
-**OPEN (X12-O1):** no evidence in-repo that an ACP `cancel`/`close` mid-call ends the in-sandbox exec tree the way the Phase 39 watchdog does for timed-out `exec` (`docs/integration/omp.md:144`). Marked open; the watchdog's detach-escape gap (fully detached processes survive) is already recorded against `exec` generally.
+**OPEN (X12-O1):** no evidence in-repo that an ACP `cancel`/`close` mid-call ends the in-sandbox exec tree the way the Phase 39 watchdog does for timed-out `exec` (`docs/integration/omp.md:144`). Marked open; the watchdog's detach-escape gap (fully detached processes survive) is already recorded against `exec` generally. Owner: acp/runtime/A10. Required evidence: mid-call cancel/close run ending the in-sandbox exec tree, or a recorded A10 acceptance carrying it.
 
 ### X13 — Shell-out file access (exec shell form, `/bin/sh -c`)
 
@@ -221,7 +221,7 @@ Guard today: `#exec` enforces active-only in both modes (`src/tools/dispatch.ts:
 
 Corrections to existing rows: none — no scout evidence disproving an existing cell was received by this lane, so every row above (§1–§6) stands unaltered.
 
-### X15 — Desktop state/attach/input + scoped Omp loading (T310c E/F; A10 co-sign pending)
+### X15 — Desktop state/attach/input + scoped Omp loading (T310c E/F; A10 co-signed 2026-12-01 for X15-O2)
 
 Policy should: the desktop image stays refused until Phase 71+ admits it; Omp starts with no machine and reports disconnected; the machine loads only on desktop connect in the same Realm capability-driven; every attach/input refusal is audited; screen pixels never land in audit or logs (enforced Phase 75).
 
@@ -236,6 +236,6 @@ Guard today: NON-ADMISSION (`sandbox/Dockerfile.desktop` §NON-ADMISSION) — th
 | Denial of service | Machine load at Omp startup wedging startup past 60 s. **M:** scoped loading — Omp starts with no machine (`/desktop/state` answers disconnected); the machine loads only on desktop connect, bounded by the 30 s probe budget × 3 attempts; startup budget 60 s (NFR-P1-310c, A08 measures). Owner: omp/daemon. Test: startup-without-machine cases (AC-119). |
 | Elevation of privilege | Capability-less input injection landing in the session. **M:** `/desktop/input` 409-refuses `POLICY_DENIED` without a capability token carrying the input capability; a token never widens policy (per X11 elevation row). Owner: capability/policy. Test: input-gate cases (Phase 72). |
 
-**OPEN (X15-O2):** RDP transport trust (loopback vs declared port, token binding on the channel) is Phase 71 design work — no transport claim is made here. **OPEN (X15-O3):** human-viewer credential flow is Phase 74 — no credential claim is made here. Both need A10 co-sign before Phase 71/74 implementation tasks open.
+**CLOSED (X15-O2):** RDP transport trust decided for Phase 71 — control-socket path only (`unix:///state/control.sock`, user-only dir 0700 / socket 0600); declared RDP port rejected, no network listeners opened beyond the control socket; capability token verified before any session byte flows, token never widens policy (per X11 elevation row); versioned receipt carries policy decision + capability-token hash (`isTokenHash` hex, raw token never persisted/logged/audited) + timeout + correlationId on both audit lines (dispatcher `#audited` pattern); budgets by symbol only (`DESKTOP_PROBE_BUDGET` per AC-118 via `attachProbeOk`, `DESKTOP_BOOT_BUDGET_MS` per AC-119). Owner: daemon/policy. Test: attach-refusal/receipt-join cases. `A10 co-sign: GRANTED 2026-12-01 (gate verdict CO-SIGN, six claims verified; implementation units open)` — X15-O1 (Phase 75) and X15-O3 (Phase 74) stay open.
 
 Corrections to existing rows: none — every row above (§1–§6, X11–X14) stands unaltered.

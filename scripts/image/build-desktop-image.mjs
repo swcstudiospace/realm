@@ -3,6 +3,9 @@
 //   node scripts/image/build-desktop-image.mjs [--tag <ref>] [--context <dir>] [--expected <file>]
 //                                              [--podman <command>]
 //
+// The default --tag (localhost/realm-desktop-proof:build) is a local label only;
+// verification compares digests, never tags.
+//
 // The digests file is parsed and validated first, and its values are passed to
 // `podman build` as build arguments, so a rebuild whose packages differ from the recorded
 // digests fails the Dockerfile.desktop's own sha256 gates. After a successful build the image is

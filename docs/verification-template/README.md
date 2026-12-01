@@ -10,14 +10,15 @@ gates, it only shows how to adopt the ones here.
 | Page | Gate | Enforced by |
 | --- | --- | --- |
 | `coverage-floors.md` | Per-directory coverage floors, measure-first | `scripts/check/coverage.mjs`, `scripts/check/coverage-floors.json`, CI `Coverage floors` step |
+| `breaking-change-guard.md` | Breaking-change marker guard | `scripts/check/breaking-change-guard.mjs`, `.github/workflows/breaking-change-guard.yml` |
 | `mutation.md` | Mutation workflow, survivors reported | `scripts/mutation/run.mjs`, `.github/workflows/mutation.yml` |
 | `rollback.md` | Rollback to a known-good release | `.github/workflows/rollback.yml`, `scripts/release/rollback.test.mjs` |
-| `breaking-change-guard.md` | Breaking-change marker guard | `scripts/check/breaking-change-guard.mjs`, `.github/workflows/breaking-change-guard.yml` |
 
 ## Adoption order
 
-1. Coverage floors first: they are the cheapest signal and they run on every
-   CI leg (`npm run test:coverage`).
+1. Coverage floors first: they are the cheapest signal and they run on the
+   gate leg only (Node `22.x`, matching `gateNode` in
+   `scripts/check/coverage-floors.json`) via `npm run test:coverage`.
 2. Breaking-change guard second: it is a static check over the PR range with
    no test run (`npm run check:breaking`).
 3. Mutation third: it is scheduled weekly (Mondays 06:00 UTC) because a full

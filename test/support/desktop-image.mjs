@@ -63,6 +63,24 @@ export function buildRenderPattern(width, height, seed = 70) {
   for (let i = 0; i < 12; i += 1) {
     rect(8 + i * 56, height - 38, 8 + i * 56 + 44, height - 6, 60 + i * 12, 110 + i * 8, 170);
   }
+  // Deterministic high-frequency texture: flat rects alone deflate below the
+  // 20KiB receipt gate, so dither pixels as a function of (x, y). Purely
+  // positional (no RNG state consumed), fast to encode, and it keeps the
+  // dominant fraction low and the distinct RGB count high.
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const index = (y * width + x) * 3;
+      if ((x + y) % 7 === 0) {
+        rgb[index] = (rgb[index] + 41) & 0xff;
+        rgb[index + 1] = (rgb[index + 1] + 17) & 0xff;
+        rgb[index + 2] = (rgb[index + 2] + 29) & 0xff;
+      } else if (x % 16 === 0 || y % 16 === 0) {
+        rgb[index] = (rgb[index] + 37) & 0xff;
+        rgb[index + 1] = (rgb[index + 1] + 53) & 0xff;
+        rgb[index + 2] = (rgb[index + 2] + 71) & 0xff;
+      }
+    }
+  }
   return { width, height, rgb };
 }
 

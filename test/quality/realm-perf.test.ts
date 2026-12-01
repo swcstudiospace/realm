@@ -15,13 +15,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { CONTROL_TIMEOUT_MS } from "../../src/daemon/channel.js";
+import { CONTROL_TIMEOUT_MS, SOCKET_TIMEOUT_MS } from "../../src/daemon/channel.js";
+import {
+  DESKTOP_ATTACH_PROBE_ATTEMPTS,
+  DESKTOP_ATTACH_TIMEOUT_MS,
+} from "../../src/runtime/desktop-transport.js";
 import { validate } from "../../src/contract/validate.js";
 import {
   attachProbeOk,
   bootWithoutMachineOk,
+  desktopState,
   DESKTOP_BOOT_BUDGET_MS,
   DESKTOP_PROBE_BUDGET,
+  refuseAttach,
+  refuseInput,
 } from "../../src/runtime/desktop-attach.js";
 import {
   DEFAULT_LATENCY_BUDGET_MS,
@@ -165,7 +172,9 @@ void test("live perf: the timing evidence pipeline is present and the budgets ho
   const recheck = perfSkipReason({ env: process.env, podman: await probePodman() });
   assert.equal(recheck, false, "the live run re-checks its gate fail-closed before touching anything");
   assert.equal(livePodman.kind, "output", "the gate ran with a successful podman probe");
-  for (const suite of ["../../doctor/latency-slo-check.test.js", "../../omp/attach-stall.test.js"]) {
+  // Mirrors HERMETIC_TIMING_SUITES in scripts/check/attach-timing-gate.mjs
+  // (Phase 61 U2): the compiled hermetic suites the CI perf gate enforces.
+  for (const suite of ["../../doctor/latency-slo-check.test.js", "./realm-perf.test.js"]) {
     assert.ok(
       existsSync(new URL(suite, import.meta.url)),
       `the timing suite the gate enforces exists: ${suite}`,
@@ -173,4 +182,45 @@ void test("live perf: the timing evidence pipeline is present and the budgets ho
   }
   assert.ok(CONTROL_TIMEOUT_MS.up === 230_000, "the live run is bounded by the same up bound");
   assert.equal(DESKTOP_BOOT_BUDGET_MS, 60000, "the live run is bounded by the same desktop boot budget");
+});
+
+// WS4 (Phase 71 U3): desktop refusal/state pins hold the boot/probe budgets by
+// symbol with 0-byte shapes (AC-117/AC-119/AC-120). Additive only; the budget
+// assertions above stay untouched.
+void test("perf desktop refusal pin: denied attach and disconnected state hold budgets with 0 bytes", () => {
+  assert.equal(DESKTOP_BOOT_BUDGET_MS, 60000);
+  assert.deepEqual(DESKTOP_PROBE_BUDGET, { attempts: 3, timeoutMs: 30000 });
+  assert.equal(bootWithoutMachineOk(60000), true);
+  assert.equal(bootWithoutMachineOk(60001), false);
+  assert.equal(attachProbeOk([true, true, true], 30000), true);
+  assert.equal(attachProbeOk([true, true, true], 30001), false);
+  const refused = refuseAttach("corr-perf-attach");
+  assert.equal(refused.code, "REALM_NOT_ACTIVE");
+  assert.equal(refused.retryable, true);
+  assert.deepEqual(Object.keys(refused).sort(), ["code", "correlationId", "retryable"]);
+  const denied = refuseInput("corr-perf-input");
+  assert.equal(denied.code, "POLICY_DENIED");
+  assert.equal(denied.retryable, false);
+  assert.deepEqual(Object.keys(denied).sort(), ["code", "correlationId", "retryable"]);
+  const state = desktopState({ admitted: false, machinePresent: false }, "corr-perf-state");
+  assert.equal(state.admission, "refused-until-phase-71");
+  assert.equal(state.label, "desktop disconnected");
+  assert.deepEqual(Object.keys(state).sort(), ["admission", "correlationId", "label"]);
+});
+
+// Phase 71 U2/U4 pin (Refs: phase 71 U2/U3/U4): the allow-path timeout and
+// probe count are the probe-budget symbols, and the client bound covers only
+// the socket round trip. Budget assertions only; no I/O, no wall-clock.
+void test("perf desktop attach pin: the allow-path timeout and probe count are the probe-budget symbols", () => {
+  assert.equal(DESKTOP_ATTACH_TIMEOUT_MS, DESKTOP_PROBE_BUDGET.timeoutMs);
+  assert.equal(DESKTOP_ATTACH_TIMEOUT_MS, 30000);
+  assert.equal(DESKTOP_ATTACH_PROBE_ATTEMPTS, DESKTOP_PROBE_BUDGET.attempts);
+  assert.equal(DESKTOP_ATTACH_PROBE_ATTEMPTS, 3);
+  assert.equal(SOCKET_TIMEOUT_MS, 5_000);
+  assert.equal(CONTROL_TIMEOUT_MS["desktop-attach"], SOCKET_TIMEOUT_MS);
+  assert.equal(attachProbeOk([true, true, true], DESKTOP_ATTACH_TIMEOUT_MS), true);
+  assert.equal(attachProbeOk([true, true, true], DESKTOP_ATTACH_TIMEOUT_MS + 1), false);
+  assert.equal(attachProbeOk([true, true, false], DESKTOP_ATTACH_TIMEOUT_MS), false);
+  assert.equal(bootWithoutMachineOk(DESKTOP_BOOT_BUDGET_MS), true);
+  assert.equal(bootWithoutMachineOk(DESKTOP_BOOT_BUDGET_MS + 1), false);
 });

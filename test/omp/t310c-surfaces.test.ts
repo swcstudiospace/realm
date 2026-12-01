@@ -21,6 +21,7 @@ import {
   type ProgramStatusState,
   type T310cPaintUi,
 } from "../../src/omp/t310c-surfaces.js";
+import { attachProbeOk, desktopState, refuseAttach, refuseInput } from "../../src/runtime/desktop-attach.js";
 // Every rendered line is plain text: no ANSI escapes, so NO_COLOR pipes keep
 // every label and code (a11y sheet, text-first).
 function assertTextOnly(lines: string[]): void {
@@ -272,4 +273,36 @@ void test("paint funnel dedups per key and never touches the under-bar", () => {
   for (const key of Object.values(T310C_WIDGET_KEYS)) {
     assert.equal(key.startsWith("realm-t310c-"), true);
   }
+});
+
+// WS4 (Phase 71 U3): attach/state rows join the backend refusal codes with
+// 0-byte scope notes (AC-117 denied attach, AC-118 probe window, AC-120
+// capability-less input, AC-119 disconnected state).
+void test("desktop attach/state rows join refusal codes with 0-byte notes (AC-117/AC-118/AC-120)", () => {
+  const attach = refuseAttach("corr-t310c-attach");
+  const input = refuseInput("corr-t310c-input");
+  assert.equal(attach.code, "REALM_NOT_ACTIVE");
+  assert.equal(attach.retryable, true);
+  assert.equal(input.code, "POLICY_DENIED");
+  assert.equal(input.retryable, false);
+  const failed = renderDesktopAttach({ kind: "error-attach-failed", cause: attach.code });
+  assert.equal(failed.some((line) => line.includes("REALM_NOT_ACTIVE")), true);
+  assert.equal(failed.some((line) => line.includes("0 out-of-phase files")), true);
+  assert.equal(failed.some((line) => line.includes("[DETACHED] ○")), true);
+  assertTextOnly(failed);
+  assertNeverPassAdjacent(failed);
+  assert.equal(attachProbeOk([true, true, true], 30000), true);
+  const timeout = renderDesktopAttach({ kind: "error-probe-timeout" });
+  assert.equal(timeout.some((line) => line.includes("30 s") && line.includes("no partial attach")), true);
+  assertNeverPassAdjacent(timeout);
+  const ok = renderDesktopAttach({ kind: "success" });
+  assert.equal(ok.some((line) => line.includes("probe 3/3 within 30 s")), true);
+  assert.equal(ok.some((line) => line.includes("0 bypass")), true);
+  const line = renderDesktopStateLine(desktopState({ admitted: false, machinePresent: false }, "corr-t310c-state"));
+  assert.equal(line.includes("○"), true);
+  assert.equal(line.includes("desktop disconnected"), true);
+  assert.equal(line.includes("refused-until-phase-71"), true);
+  const connected = renderDesktopStateLine(desktopState({ admitted: true, machinePresent: true }, "corr-t310c-state"));
+  assert.equal(connected.includes("●"), true);
+  assert.equal(connected.includes("desktop connected"), true);
 });

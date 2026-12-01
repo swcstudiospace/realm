@@ -37,7 +37,7 @@ paths:
       operationId: desktopAttach
       responses:
         '200':
-          description: Attach completes with a versioned receipt (policy decision plus token plus timeout)
+          description: Attach completes with a versioned receipt (policy decision + capability-token hash + timeout + correlationId, correlationId on both audit lines; raw token never persisted/logged/audited)
           content:
             application/json:
               schema:
@@ -79,28 +79,30 @@ components:
         admission:
           type: string
           enum: [refused-until-phase-71, admitted]
-          description: NON-ADMISSION binding — refused until a Phase 71+ change admits the image
+          description: DesktopAdmission closed enum per DESKTOP_CONTRACT_VERSION 1.0.0 — refused until a Phase 71+ change admits the image; admission is a recorded phase decision, never a caller claim
         label:
           type: string
           enum: [desktop disconnected, desktop connected]
           description: NFR-A1-310c — exactly 1 of 2 text labels, distinguishable without color; disconnected with no machine present
         correlationId:
           type: string
+          description: Per-call correlation id shared by both audit lines (dispatcher #audited pattern)
     AttachResponse:
       type: object
       required: [attached, policyDecision, correlationId]
       properties:
         attached:
           type: boolean
-          description: True only after 1 live attach completes within the 30 s probe budget on 3 consecutive attempts
+          description: attachProbeOk against DESKTOP_PROBE_BUDGET per AC-118 — last attempts all landed within budget; anything else is not a completion, never a partial attach
         policyDecision:
           type: string
-          description: Recorded allow decision for the versioned receipt
+          description: Recorded allow decision for the versioned receipt (recorded phase decision, never a caller claim)
         timeoutMs:
           type: integer
-          description: Attach timeout bound in milliseconds
+          description: Attach timeout bound in milliseconds (DESKTOP_PROBE_BUDGET per AC-118)
         correlationId:
           type: string
+          description: Per-call correlation id shared by both audit lines (dispatcher #audited pattern)
     ToolResult:
       type: object
       required: [code, retryable, correlationId]
@@ -113,3 +115,5 @@ components:
           description: Retryable flag from the catalogue
         correlationId:
           type: string
+
+# Tag rule: desktop image identity is the digest tuple (UBUNTU_BASE_INDEX_SHA256 + PACKAGES_MANIFEST_SHA256 + per-deb sha256 + built image digest); tags :build/:phase70/24.04 are human labels only.

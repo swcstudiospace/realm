@@ -21,8 +21,9 @@ against fixtures without touching the network):
    to its peeled full commit SHA. A bad tag fails here, before any remote
    mutation.
 2. **Mark the release** as a prerelease (`gh release edit`; the job holds
-   `contents: write` only for this and the tag fetch, full history with tags
-   is fetched for the ancestry check, no credential is kept in `.git/config`).
+   `contents: write` for this and the tag fetches, plus `actions: write` only
+   to dispatch `pages.yml`; full history with tags is fetched for the ancestry
+   check, no credential is kept in `.git/config`).
 3. **Dispatch Pages** for the known-good tag. `pages.yml` receives the peeled
    SHA together with the tag and builds exactly that commit, so a tag moved
    after validation cannot change what is built.

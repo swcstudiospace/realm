@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { collectStateInventory, listCheckpointRecords, type SessionInventory } from "../../src/quotas/inventory.js";
+import { collectStateInventory, duBytes, listCheckpointRecords, type FsSeams, type SessionInventory } from "../../src/quotas/inventory.js";
 
 // Indexed access can be absent per the types, so the missing-session case throws
 // here instead of reading through an optional chain: the test still fails loudly.
@@ -128,4 +128,18 @@ void test("a checkpoint dir with no session record surfaces bound=false with che
   assert.equal(session.recordBytes, 0);
   assert.equal(session.checkpoints.length, 1);
   assert.ok(session.checkpointBytes >= 64, "checkpoint bytes cover the orphan tree");
+});
+
+void test("fake seams read absent stack dirs as zero and never throw", async () => {
+  const missing: FsSeams = {
+    readdir: () => Promise.reject(new Error("ENOENT")),
+    stat: () => Promise.resolve(undefined),
+    removeDir: () => Promise.resolve(),
+  };
+  assert.equal(await duBytes("absent", missing), 0);
+  assert.deepEqual(await listCheckpointRecords("absent", "s", missing), []);
+  const inventory = await collectStateInventory("absent", missing);
+  assert.deepEqual(inventory.sessions, []);
+  assert.equal(inventory.totalBytes, 0);
+  assert.ok(Object.values(inventory.stacks).every((bytes) => bytes === 0));
 });
