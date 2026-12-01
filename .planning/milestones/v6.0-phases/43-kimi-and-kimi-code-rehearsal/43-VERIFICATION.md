@@ -75,3 +75,9 @@ passed, with KIMI-01 and KIMI-02 met as evidence and recording: Kimi Code 2.6.3 
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): host-live-kimi* fixtures + host-gaps 29 pass, 0 fail, 8 skipped (all `REALM_LIVE_KIMI=1 is not set`). Live items stand blocked (not attempted): Kimi CLIs + API credential + owner window. Note: GAP-43-03 closure evidence (legacy kimi deciding rerun 2026-11-27, response in log per D-58-3) is recorded in phase 58's track (58-WINDOW final); this phase's carried flag for that item follows 58's verdict. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

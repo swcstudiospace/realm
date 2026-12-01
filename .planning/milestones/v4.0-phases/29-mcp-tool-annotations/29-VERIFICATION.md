@@ -78,3 +78,9 @@ passed: the annotation table, the type, the pin module, the wire, mutation, beha
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): annotations 11 pass, descriptors 9 pass, server 31 pass (MCPA-01/02 incl. cross-era wire); `test/docs/mcp-annotations-doc.test.ts` absent by rename (documented in 29-VERIFICATION), successor `test/docs/tool-annotations-doc.test.js` 4 pass. Total 55 pass, 0 fail. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

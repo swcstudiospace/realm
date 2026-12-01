@@ -82,3 +82,9 @@ passed, with EXEC-01, EXEC-02 and EXEC-03 met: a timed-out exec's process tree i
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): exec-watchdog 18 pass, exec-kill-proof-helpers 10 pass. Total 28 pass, 0 fail. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

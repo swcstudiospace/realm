@@ -122,3 +122,9 @@ passed. ENF-01, ENF-02 and ENF-03 are met: the default is `enforce` and defined 
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): gate 16, admit 12, stdio-host 19, capability-token-doc 25 — all pass, 0 fail. Total 72 pass. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

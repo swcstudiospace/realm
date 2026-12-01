@@ -45,3 +45,17 @@ Then: every dirty stop must carry `causeCode` on its `daemon.stopped` row (reada
 - Gate probe above (`su - realmlive`, env list) — reproduced gate-closed.
 
 _Verified: 2026-11-25 · Verifier: gsd-verifier (Verify56)_
+
+## Hermetic confirmation at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Emission code present with path correction: `src/runtime/driver/teardown.ts` does NOT exist; actual emission is `src/daemon/teardown.ts:7-12,24-40` (`StopSessionsResult.causeCode` = first failed session's `RealmError.causeCode`) + `src/daemon/daemon.ts:575-577` (`daemon.stopped` logs `causeCode` when present). `stopCauseOf` lives only in `test/support/rapid-stop-up.ts:238`. Hermetic: stop-bounds 6/6 + teardown-failures + rapid-stop-up-helpers 74/74 pass; zero tests assert `causeCode` on a dirty stop (NOT-FIRED standing — D2/D3/D4 inject bare codes). Live dirty-stop window (≥20 clean variant-c + dirty capture) needs the shared-realm lock + provisioned stack (LIVE-BLOCKED, not run); 2026-11-27 final: 36 iters, 0 dirty stops, 3 identical `row-absent` failures.
+
+_Re-verifier: Omp (autonomous v11.0 run)_
+
+## Live window 2026-12-01 (Run56; realmlive login shells, live tree 7517be6 with causeCode emission, flock-held 06:08:32Z-06:15:47Z, target 50 / cap 3, ended at cap after 4 iters)
+
+- Clean stops 3 (iters 1,3,4; failedTeardowns=none). Dirty stops 1 (chain 1 iter 2: failedTeardowns=1, code AGENTOS_STOP_FAILED, stopMs 9591 — the F-51-1 shape, genuinely exhibited, nothing forced).
+- Cause codes: NONE captured. Dirty stop's daemon.stopped row = {"code":"AGENTOS_STOP_FAILED","failedTeardowns":1} with no causeCode key; zero causeCode/failedStep occurrences across all chain evidence. Emission code verified present in the running build (dist daemon.js:409, teardown.js:23) — the first failure genuinely carried no RealmError cause; stopCauseOf reads captured:false; product records no failed-step names.
+- Adjacent failures: iter 3 start-failed OPENSHELL_START_FAILED (chain-start settled up; previous daemon's sandbox destroyed at startup — F-41-1 shape, immediately after the dirty stop); iter 4 exec-failed (active→error, health.probe_failed). Outcome word (frozen rule): REPRODUCED (startFailed=1).
+- Receipts outside repo: `~realmlive/realm-evidence/z56-20261201/` (receipt/timeline .md + summary/iterations/facts.txt + c-chain{1,2,3}/). Stack left as found (3 user units active, 0 containers, lock free).
+- STOP-05 still NOT met: dirty shape reproduced but no failed-step cause code exists to record — the teardown failure path yields failedTeardowns without a RealmError cause. STOP-05/STOP-06 stay carried; the adjacent F-41-1 + probe failures are new evidence for the cause analysis, not the cause itself.

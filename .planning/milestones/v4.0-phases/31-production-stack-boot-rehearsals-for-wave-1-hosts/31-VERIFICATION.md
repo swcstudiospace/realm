@@ -80,3 +80,9 @@ passed, with BOOTP-01 and BOOTP-02 met: the harness, the recorder, the named gap
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): `test/docs/wave1-boot-matrix.test.js` 6/6 pass. Live rehearsal tiers (`host-live-claude/codex/opencode`, 13 tests) skipped with opt-in reasons (`REALM_LIVE_<HOST>=1 is not set`), gate-intended, not regressions. Re-rehearsal on the production stack still needs the owner window. Prior verdict (passed) stands for the hermetic basis.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

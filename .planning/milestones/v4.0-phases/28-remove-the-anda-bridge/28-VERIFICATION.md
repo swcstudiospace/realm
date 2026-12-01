@@ -86,3 +86,9 @@ Rule recorded by this phase: Realm no longer dials an Anda engine and has no And
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): `test/core/state-machine.test.js` 5 pass, `test/core/states.test.js` 34 pass (all `degraded` edges refused), `test/cli/cli.test.js` 65 pass (incl. D-28-02 retired-`andaUrl` refusals). Total 104 pass, 0 fail. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

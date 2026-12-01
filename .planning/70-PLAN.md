@@ -101,3 +101,22 @@ create/verifyInspect/doctor, Phase 75 enforcement, any runtime image change.
 7. Docs + `.dockerignore` — append the image/preflight section to
    `docs/integration/openshell.md` only; one re-admit line for the new
    Dockerfile (runtime layers unchanged).
+
+## G3 / AC-121 Teba9 5-file preservation record (filed 2026-12-01, autonomous)
+
+Canonical 5-file set: (1) `sandbox/Dockerfile.desktop`, (2) `sandbox/expected-digests-desktop.json`, (3) `scripts/image/build-desktop-image.mjs`, (4) `scripts/check/verify-desktop-digests.mjs`, (5) `scripts/check/desktop-screenshot.mjs`.
+
+Rebuild anchor (values recorded in-file, no new measurement): `packagesManifest.sha256 = bef56b20a0cd87d7b1abb1cf1620a7d9dc81ca531034d4afe4adc3b0e0cc448f`; `ubuntuBase.indexDigest = 562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b` (tag `24.04`, resolved 2026-11-30), amd64 child `9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a`.
+
+Byte-compare procedure: (1) `git diff --stat/-- <5 files>` shows 0 hunks except authorized follow-ups (this slice: help-text tag sentence in file 3; tag-rule comment in `api-desktop-attach.yaml`; new spec `docs/architecture/desktop-detection-contract.md` — all outside the 5-file set except the file-3 help text). (2) `node --test test/support/desktop-image.test.mjs` passes incl. rebuild-anchor and tamper-names-entry. (3) Prior A09/A10 PASS verdicts stand; no QF-001/QF-002 relitigation.
+
+## G5 live-host plan (CLOSED as plan 2026-12-01; execution dispatched)
+
+- Host: this machine (owner-approved "live host it is"); live account `realmlive` (uid 5002, lingering); operator shell is root — ALL live execution via `su - realmlive` login shells (never plain `su`; inherited XDG/HOME point at uid 5003 and break rootless podman).
+- Podman: 5.7.1 rootless under realmlive (socket /run/user/5002/podman/podman.sock; system podman is rootful and NOT used — Realm constraint).
+- Provisioned stack (verified up before dispatch): openshell-gateway `--name realm-live` (since Nov27, `--config ~realmlive/.local/state/realm/gateway/gateway.toml`); compute driver `node ~realmlive/realm-live/tree/dist/src/runtime/driver/main.js`; driver socket `~realmlive/.local/state/realm/gateway/driver.sock`.
+- Image: `localhost/realm-agentos:build` digest `sha256:6272a3ac4a84a49b52bd716309212d44786874f48c7551407a6c280baa362b5b` present; desktop-proof `localhost/realm-desktop-proof:phase70` present (built ~13h ago).
+- Builder: live runners rebuild in the live tree only (`~realmlive/realm-live/tree`); the feat/stage-70-desktop-image worktree (repo checkout, HEAD fd173ef + uncommitted hermetic work) is NEVER written by live runs.
+- Receipt landing: `~realmlive/realm-evidence/<window>/` (dated; outside every repo); live lock `~realmlive/realm-evidence/live.lock` via flock for all shared-stack windows (56/57/61-legs/63/quota); no lock for image-build/reconcile-stress (no shared state; recorded per window).
+- Trust recording: snapshot/apt/Xvfb trust recorded per-window in its receipt (Run70image covers snapshot+manifest+Xvfb); Podman/appliance facts recorded by each window.
+- Foreign sessions (realmdev active sandbox, realm root stack) are on different stacks — never disturbed; windows target realmlive's realm-live stack only.

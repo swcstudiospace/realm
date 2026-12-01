@@ -56,3 +56,9 @@ node --test dist/test/integration/host-live-kimi.test.ts
 Then record the failing component (client / recorder / `realm mcp` / stack) in `58-WINDOW.md` and the GAP-43-03 row with the bounding evidence (58-PLAN steps 3–4); if the response appears, the recorder was the cause; otherwise record the client's close-after-response race as the narrowed cause. Never relabel GAP-43-03 before that evidence exists (D-58-3/D-58-4).
 
 _Verified: 2026-11-25 · HEAD 404da2b · Verifier (gsd-verifier), read-only_
+
+## Closure confirmation at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Hermetic: `test/support/host-live-recorder.test.js` 2/2 pass (ordering + SIGKILL control); red-first holds per 58-EVIDENCE §2. Read-only confirmation of the 2026-11-27 deciding rerun (58-WINDOW final `z58-20261127/02-all` + `04-all`): `tools/list` at t=1586 → `realm-to-host response id=1 toolNames=[exec read write list status retry]` at t=1587; `kimi mcp test realm` 1.0.89-era 1.51.0 prints Connected + six tools, exit 0. Per D-58-3 the recorder was the cause; GAP-43-03 row in `docs/integration/host-plugin-gaps.md:72` now reads `closed` with the 2026-11-27 evidence appended. Remaining `realm down` TOOL_TIMEOUT ×2 under load is a separate teardown observation, not the recorder question. No live rerun executed here.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

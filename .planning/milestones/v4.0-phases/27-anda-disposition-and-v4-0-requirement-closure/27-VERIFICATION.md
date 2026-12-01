@@ -82,3 +82,9 @@ passed: the decision record, the two superseded notes, the adopted research note
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): removal holds — `src/anda/` and `test/anda/` absent; `rg ANDA_UNREACHABLE|ANDA_VERSION_MISMATCH src/ test/` 0 files; `andaUrl` only as retired-key sentence in `src/runtime/config.ts:61`; `docs/` names Anda only in history/tombstone docs. `test/anda/no-shim.test.ts` absent as expected (deleted by phase 28 removal commits); doc-test rename (29) noted. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

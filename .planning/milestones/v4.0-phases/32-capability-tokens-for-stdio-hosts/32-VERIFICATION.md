@@ -126,3 +126,9 @@ passed, with CAPT-02 to CAPT-09 met by repository evidence and CI on Node 22.x a
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): token 60, gate 16, admit 12, audit anchor 42, chain 31, log 28, principal 2, reconcile 53, redaction 41 — all pass, 0 fail, 0 skip. Total 285 pass. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

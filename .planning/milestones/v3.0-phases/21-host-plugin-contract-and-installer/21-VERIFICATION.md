@@ -121,3 +121,9 @@ passed: the contract, the runtime table, the boot-hook port with parity and a ha
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): adapter 30, boot 20, boot-conformance 29, cli/host 30 — all pass, 0 fail. Total 109 pass. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

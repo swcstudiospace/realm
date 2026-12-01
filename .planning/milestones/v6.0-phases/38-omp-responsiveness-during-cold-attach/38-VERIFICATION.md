@@ -81,3 +81,9 @@ The verdict above stands unchanged: gaps_found for OMPR-01 (not met, outcome VOI
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): support/responsiveness 17 pass; omp-responsiveness 5 skipped with opt-in reason (`REALM_LIVE_OMP_RESPONSIVENESS=1 is not set`). Quiet-host live window not available (not attempted): OMPR-01 VOID (1-of-3 valid runs) and OI-11 carried stand as recorded. Prior verdict (passed) stands for the hermetic basis.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

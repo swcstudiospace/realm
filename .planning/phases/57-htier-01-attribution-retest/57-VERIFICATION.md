@@ -57,3 +57,15 @@ the current tree at HEAD `404da2b`.
 - No builds, lint, or formatter run (per assignment).
 
 _Verified: 2026-11-25, HEAD 404da2b. Verifier: Verify57._
+
+## Evidence confirmation at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Read-only confirmation of the 2026-11-27 final (57-WINDOW final §, image sha256:6272a3ac; no live rerun executed here): `grok mcp doctor` PASS both variants (handshake + six tools, Grok 1.0.89); attribution (both-files→grok-build) + control (Claude-alone→claude) FAIL identically cold (2.3–3.7 s) and warm (1.3–2.4 s) — host leaves before attach settles, no audit line, no presence dir. Matches 57-VERIFICATION-UPDATE-20261127 criterion 1 (NOT MET — live evidence of the residual). Live window needs the shared-realm lock + provisioned stack (LIVE-BLOCKED, not run).
+
+_Re-verifier: Omp (autonomous v11.0 run)_
+
+## Live rerun 2026-12-01 (Run57; realmlive login shells, live tree, flock-held window 06:07:08Z-06:13:44Z, Grok 1.0.89, image sha256:6272a3ac, Podman 5.7.1)
+
+Cold: doctor PASS (2.36 s, six tools on wire); both-files attribution FAIL (91.5 s, no audit line, presence [], 0 boot reports); control FAIL (91.7 s, identical). Warm (REALM_LIVE_GROK_WARM=1): doctor PASS (2.16 s); attribution FAIL (105.6 s); control FAIL (100.9 s). Host exits in <1 s; attach needs ~90-105 s. Operator configs untouched; 0 containers after; no login/key/token/model turn. Receipts (mode 600) at `~realmlive/realm-evidence/z57-20261201/`.
+
+HTIER-01 stays carried; GAP-40-01/GAP-48-01 stay accepted-residual. The 2026-11-27 finding reproduces: lift needs cold-attach responsiveness (host must wait out attach), not another retest.

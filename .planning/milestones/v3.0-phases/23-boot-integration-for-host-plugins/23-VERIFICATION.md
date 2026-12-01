@@ -87,3 +87,9 @@ passed: attach logic exists once, the production boot driver and the `realm mcp|
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): attach 17, host-boot 11, host-boot-control 5, stdio-host 19 — all pass, 0 fail. Total 52 pass. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

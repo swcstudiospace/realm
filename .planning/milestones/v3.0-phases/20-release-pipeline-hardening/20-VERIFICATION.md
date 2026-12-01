@@ -56,3 +56,9 @@ PR 96 moved six jobs in `ci.yml`, `mutation.yml`, `pages.yml` and `rollback.yml`
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run (no rebuild, no live): `scripts/release/release-cases.test.mjs` 59 pass, 0 fail. Only drift is `.github/workflows/nightly-stress.yml`; release workflow + `scripts/release/*` untouched. Owner-accepted G1/G2 unchanged. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

@@ -92,3 +92,9 @@ The verdict above stands unchanged: gaps_found, with OMPR-04 and OMPR-05 met, OM
 OMPR-04/OMPR-05 hermetic criteria re-confirmed by executed tests: attach-stall, attach-window, stdio-cold-attach, cold-attach-e2e — 31 tests, 31 pass, 0 fail. OMPR-06/OMPR-01 remain as recorded (VOID/Carried under owner decision D-44-01).
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): attach-window + paired-ab 27 pass, 0 fail (incl. the 2026-11-19 loaded paired-window regression pin). OMPR-06 VOID (3/5 valid pairs) and the quiet-host window owned by phase 38 stand as recorded under owner decision D-44-01 (not attempted here). Prior verdict (passed_with_accepted_limitations) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

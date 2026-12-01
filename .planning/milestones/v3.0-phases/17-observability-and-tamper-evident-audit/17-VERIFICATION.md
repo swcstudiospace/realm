@@ -79,3 +79,9 @@ All 4 criteria re-confirmed on the current tree:
 Combined: 108 tests, 107 pass, 1 skipped, 0 fail (batch 1); 59/59 (batch 2).
 
 _Re-verifier: Omp (main session), tests executed on main 7ae9afc_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): metrics 10, errors 45, controller-health 11, agentos-supervisor 40, session-execution 90 — all pass, 0 fail. Total 196 pass. Drifted covered files (`src/lifecycle/controller.ts`, `src/tools/dispatch.ts`, `src/daemon/*`) show no behavior change on the OBS-03 metrics/correlation path per green specs. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

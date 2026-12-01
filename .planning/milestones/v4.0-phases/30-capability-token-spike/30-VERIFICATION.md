@@ -68,3 +68,9 @@ passed: the design note, the recorded experiments and their reading against the 
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Read-only recheck (design-only phase, no production code): decision-criteria hash recomputed `535b8cd6fc72b1acc606d4836a15e98196b3390ac58883dd4c69e8ae729e81c0`, equals the spike-note §1/§7 and SUMMARY-recorded value (assignment string `535e8cd6` was a nibble-4 transcription typo; true prefix `535b8cd6`). Spike note §§1–10 reread; DROP-by-rule + owner override D30-1 BUILD stand. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_
