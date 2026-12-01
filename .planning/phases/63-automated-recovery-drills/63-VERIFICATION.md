@@ -20,3 +20,7 @@ _Verifier: Omp (autonomous v11.0 run)_
 - Post-run: covered bystander left error/OPENSHELL_START_FAILED (adoption raced post-cycle gateway; drill re-up covers only the drilled session — design gap flagged). Manual recovery up 06:24:42Z restored p300b92003e77 active, same id. Verified active + only covered sandbox present; lock free.
 - Receipts (version 1, ok:true) at `~realm/realm-evidence/stage63-20261201/` (drill-1.json, drill-2.json, dated i1/i2 envelopes with Realm/Podman/image versions, TAP logs, sabotage.json).
 - Owner flags: (1) consider a pre-flight holder-freshness check (version-skew fails closed today); (2) synthetic legs should re-verify/re-up the covered bystander afterward.
+
+## Second consecutive run: STOOD DOWN 2026-12-01 (Run63b)
+
+Live lock held by foreign omp pid 3322811 continuously (~2h, three bounded waits honored); never broken per flock contract. Sabotage leg banked green 2/2 (receipts in `~realm/realm-evidence/stage63-20261201-B/`). Attempt recorded with contention details; lock left free. Second consecutive scheduled run rescheduled to the nightly workflow plus a later explicit window.
