@@ -24,3 +24,5 @@ _Verifier: Omp (autonomous v11.0 run)_
 ## Second consecutive run: STOOD DOWN 2026-12-01 (Run63b)
 
 Live lock held by foreign omp pid 3322811 continuously (~2h, three bounded waits honored); never broken per flock contract. Sabotage leg banked green 2/2 (receipts in `~realm/realm-evidence/stage63-20261201-B/`). Attempt recorded with contention details; lock left free. Second consecutive scheduled run rescheduled to the nightly workflow plus a later explicit window.
+
+Final Run63b report: holder verified alive (omp pid 3322811, not a zombie); three bounded waits honored, lock never broken, nothing held on exit. Attempt 1 failed fast (exit 1, 11 ms): PATH lacked /usr/sbin so spawn(runuser) resolved ENOENT in observePriorSession — drill-runner env gap (PATH must include /usr/sbin), no state change. Deviation recorded: drill legs must run from the feat worktree (live tree predates Nov-29 code, lacks the drill test, its git unreadable); sabotage hermetic green 2/2. Receipts: `~realm/realm-evidence/stage63-20261201-B/` (sabotage.log, attempt1-enoent.log, post-status.json, standdown.json).
