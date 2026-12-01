@@ -158,11 +158,6 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/core/states.ts",
-      "name": "isTransitionAllowed",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
       "file": "src/core/status.ts",
       "name": "StatusSnapshot",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
@@ -285,11 +280,6 @@
     {
       "file": "src/fs/credentials.ts",
       "name": "isCredentialAllowed",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/fs/credentials.ts",
-      "name": "isCredentialDenied",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
@@ -1311,8 +1301,7 @@
       "file": "src/quotas/snapshot-gate.ts",
       "name": "SnapshotQuotaSeams",
       "reason": "D-1306 test-only seam: fake-seams type for hermetic quota enforcement tests, referenced only by tests"
-    }
-    ,
+    },
     {
       "file": "src/runtime/desktop-transport.ts",
       "name": "DESKTOP_TRANSPORT_VERSION",
@@ -1367,6 +1356,46 @@
       "file": "src/runtime/desktop-transport.ts",
       "name": "probeDesktopTransport",
       "reason": "T310c test-only seam: the bounded probe pinned by test/runtime/desktop-attach.test.ts; used only by tests"
+    },
+    {
+      "file": "src/autonogrammer/session.ts",
+      "name": "requestMachine",
+      "reason": "Wave 4 U4 frozen interface (n7 step 4).; only machine-actuating path, consumer out of scope"
+    },
+    {
+      "file": "src/autonogrammer/session.ts",
+      "name": "attachMachine",
+      "reason": "Wave 4 U4 frozen interface; only machine attach path, consumer out of scope"
+    },
+    {
+      "file": "src/autonogrammer/session.ts",
+      "name": "execMachine",
+      "reason": "Wave 4 U4 frozen interface; requires U1-admitted + U2-ready"
+    },
+    {
+      "file": "src/autonogrammer/session.ts",
+      "name": "teardownMachine",
+      "reason": "Wave 4 U4 exactly-one teardown pass"
+    },
+    {
+      "file": "src/host-context/gate.ts",
+      "name": "logGateDecision",
+      "reason": "Wave 3 U1 frozen decision-line surface; consumer in machine states lane"
+    },
+    {
+      "file": "src/omp/dormant.ts",
+      "name": "proveDormantLoad",
+      "reason": "Wave 4 U3 frozen dormancy proof; machine-free Omp load"
+    },
+    {
+      "file": "src/status/machine-status.ts",
+      "name": "dualHostStatus",
+      "reason": "Wave 5 U6 frozen status surface; consumer in status lane"
+    },
+    {
+      "file": "src/validate/redact.ts",
+      "name": "redactForLog",
+      "reason": "Wave 2 U5 frozen redaction leaf; consumers in daemon/observer lane"
     }
   ]
 }
