@@ -185,7 +185,8 @@ function configure(t: TestContext, base: string, workspaceRoot: string): string 
   mkdirSync(join(base, "config", "realm"), { recursive: true });
   writeFileSync(join(base, "config", "realm", "config.json"), JSON.stringify({ image: IMAGE, stateDir, workspaceRoot }));
   mkdirSync(join(stateDir, "run"), { recursive: true });
-  setProcessEnv(t, { XDG_CONFIG_HOME: join(base, "config"), XDG_STATE_HOME: join(base, "xdg-state") });
+  // Explicit opt-in: since the plugin defaults off, every on-path test states REALM_OMP_ENABLED=1.
+  setProcessEnv(t, { XDG_CONFIG_HOME: join(base, "config"), XDG_STATE_HOME: join(base, "xdg-state"), REALM_OMP_ENABLED: "1" });
   return controlSocketPath(stateDir);
 }
 
@@ -316,7 +317,7 @@ void test("OMP-01: the Omp entry and the CLI dial one control socket, the state 
   const base = mkdtempSync(join(tmpdir(), "omp-extension-"));
   const stateDir = join(base, "state");
   const xdgStateHome = join(base, "xdg-state");
-  const env = { XDG_CONFIG_HOME: join(base, "config"), XDG_STATE_HOME: xdgStateHome };
+  const env = { XDG_CONFIG_HOME: join(base, "config"), XDG_STATE_HOME: xdgStateHome, REALM_OMP_ENABLED: "1" };
   mkdirSync(join(base, "config", "realm"), { recursive: true });
   writeFileSync(
     join(base, "config", "realm", "config.json"),
@@ -450,9 +451,9 @@ function recordingPi(): { readonly pi: OmpExtensionApi; readonly events: string[
   return { pi, events };
 }
 
-// Loads the Omp entry with REALM_OMP_REATTACH set to value (undefined leaves it unset).
+// Loads the Omp entry with REALM_OMP_REATTACH set to value (undefined leaves it unset); the plugin itself is always opted in here.
 function loadEntry(base: string, value: string | undefined, pi: OmpExtensionApi): void {
-  withProcessEnv({ XDG_CONFIG_HOME: join(base, "config"), REALM_OMP_REATTACH: value }, () => {
+  withProcessEnv({ XDG_CONFIG_HOME: join(base, "config"), REALM_OMP_ENABLED: "1", REALM_OMP_REATTACH: value }, () => {
     realmExtension(pi);
   });
 }
@@ -495,6 +496,14 @@ void test("O4 edge: any other REALM_OMP_REATTACH value fails the load with SCHEM
       (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
     );
   }
+});
+void test("unset REALM_OMP_ENABLED leaves the plugin off at the entry: 0 tools, 0 handlers, no attach", (t) => {
+  const base = configBase(t);
+  const { pi, events } = recordingPi();
+  withProcessEnv({ XDG_CONFIG_HOME: join(base, "config"), REALM_OMP_ENABLED: undefined }, () => {
+    realmExtension(pi);
+  });
+  assert.deepEqual(events, [], "unset leaves the plugin off: nothing is registered, so no attach can start");
 });
 
 void test("a refused attach for a subdirectory of the daemon's project keeps no client: a write with no workspace is refused and never reaches the daemon or the project's files", async (t) => {
