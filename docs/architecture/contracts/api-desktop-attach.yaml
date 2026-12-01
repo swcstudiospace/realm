@@ -1,0 +1,115 @@
+openapi: 3.1.0
+info:
+  title: Desktop Attach (Phase 71+ admission)
+  version: 1.0.0
+  description: >
+    Versioned contract for the Linux desktop proof image
+    (localhost/realm-desktop-proof:phase70) toward live attach and
+    transport. NON-ADMISSION binding (sandbox/Dockerfile.desktop): until a
+    Phase 71+ change admits the image, every attach/input path refuses
+    fail-closed and only /desktop/state answers. Scoped Omp loading
+    (slice F): Omp starts without a desktop machine present and reports
+    desktop state as disconnected; the machine loads only on desktop
+    connection inside the same Realm, driven by declared capability.
+    No Autonogrammer-side code lives in this repo (Phase 73 consumer
+    out of scope). Fail-closed default (D4) applies to every path below.
+servers:
+  - url: unix:///state/control.sock
+    description: User-only socket (directory 0700, socket 0600). No network listeners.
+paths:
+  /desktop/state:
+    get:
+      summary: Desktop admission and presence state without a machine
+      operationId: desktopState
+      responses:
+        '200':
+          description: Admission plus disconnected/connected label; answers with no machine present
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DesktopStateResponse'
+      x-nfr-bindings:
+        - NFR-P1-310c
+        - NFR-A1-310c
+  /desktop/attach:
+    post:
+      summary: Live attach to the desktop session (Phase 71 admits; refused until then)
+      operationId: desktopAttach
+      responses:
+        '200':
+          description: Attach completes with a versioned receipt (policy decision plus token plus timeout)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AttachResponse'
+        '409':
+          description: Fail-closed refusal (REALM_NOT_ACTIVE or POLICY_DENIED) with 0 session bytes; audited
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolResult'
+      x-nfr-bindings:
+        - NFR-P1-310c
+        - NFR-S1-310c
+  /desktop/input:
+    post:
+      summary: Capability-gated input injection (Phase 72 admits; refused until then)
+      operationId: desktopInput
+      responses:
+        '200':
+          description: Injected input lands in the session with audit line carrying the session id
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolResult'
+        '409':
+          description: Fail-closed refusal (POLICY_DENIED) without a capability token; 0 input bytes land
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolResult'
+      x-nfr-bindings:
+        - NFR-S1-310c
+components:
+  schemas:
+    DesktopStateResponse:
+      type: object
+      required: [admission, label, correlationId]
+      properties:
+        admission:
+          type: string
+          enum: [refused-until-phase-71, admitted]
+          description: NON-ADMISSION binding — refused until a Phase 71+ change admits the image
+        label:
+          type: string
+          enum: [desktop disconnected, desktop connected]
+          description: NFR-A1-310c — exactly 1 of 2 text labels, distinguishable without color; disconnected with no machine present
+        correlationId:
+          type: string
+    AttachResponse:
+      type: object
+      required: [attached, policyDecision, correlationId]
+      properties:
+        attached:
+          type: boolean
+          description: True only after 1 live attach completes within the 30 s probe budget on 3 consecutive attempts
+        policyDecision:
+          type: string
+          description: Recorded allow decision for the versioned receipt
+        timeoutMs:
+          type: integer
+          description: Attach timeout bound in milliseconds
+        correlationId:
+          type: string
+    ToolResult:
+      type: object
+      required: [code, retryable, correlationId]
+      properties:
+        code:
+          type: string
+          description: Frozen catalogue code from src/core/errors.ts (NFR-I1-310c)
+        retryable:
+          type: boolean
+          description: Retryable flag from the catalogue
+        correlationId:
+          type: string

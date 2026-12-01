@@ -1355,6 +1355,29 @@ void test("OBS-02: control.refused warns with the code of a refused tool call, a
   await awaitDone(daemon);
 });
 
+void test("OBS-02: control.refused names the catalogue cause of a refused selection, and logs no caller text", async (t) => {
+  const lines: string[] = [];
+  const logger = createLogger({
+    sink: { write: (line) => { lines.push(line); return true; } },
+    level: "debug",
+    now: () => new Date(CLOCK_ISO),
+  });
+  const fixture = makeDirs();
+  const { options } = daemonParts(fixture);
+  const daemon = await startDaemon({ ...options, logger });
+  t.after(() => cleanupDaemon(daemon));
+  // A selection outside every policy root: the daemon refuses the status with POLICY_DENIED caused by PATH_ESCAPE.
+  const refused = await sendRequest(daemon.socketPath, { id: "status-outside", method: "status", params: selectedBy(fixture.policyDir) });
+  assert.equal(refused.error?.code, "POLICY_DENIED");
+  assert.equal(refused.error.causeCode, "PATH_ESCAPE");
+  const warned = logRowsOf(lines).filter((row) => row["event"] === "control.refused");
+  assert.deepEqual(warned.map((row) => [row["method"], row["level"], row["code"], row["cause"]]), [["status", "warn", "POLICY_DENIED", "PATH_ESCAPE"]]);
+  assert.equal(lines.some((line) => line.includes(fixture.policyDir)), false, "the refused path is never logged");
+  const down = await sendRequest(daemon.socketPath, { id: "d1", method: "down", params: selectedBy(fixture.ws) });
+  assert.ok(down.result !== undefined);
+  await awaitDone(daemon);
+});
+
 void test("OBS-02: an unknown control method is refused as a warn with method unrecognized, and its text is never logged", async (t) => {
   const lines: string[] = [];
   const logger = createLogger({

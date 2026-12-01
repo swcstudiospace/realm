@@ -220,3 +220,22 @@ Guard today: `#exec` enforces active-only in both modes (`src/tools/dispatch.ts:
 **OPEN (X14-O1):** the watchdog does not reach a process that detaches itself completely (clears environment, closes output pipes) — recorded in `docs/integration/omp.md:144`, restated here so this row does not over-claim containment. Needs A10 acceptance, same class as §3 Q1.
 
 Corrections to existing rows: none — no scout evidence disproving an existing cell was received by this lane, so every row above (§1–§6) stands unaltered.
+
+### X15 — Desktop state/attach/input + scoped Omp loading (T310c E/F; A10 co-sign pending)
+
+Policy should: the desktop image stays refused until Phase 71+ admits it; Omp starts with no machine and reports disconnected; the machine loads only on desktop connect in the same Realm capability-driven; every attach/input refusal is audited; screen pixels never land in audit or logs (enforced Phase 75).
+
+Guard today: NON-ADMISSION (`sandbox/Dockerfile.desktop` §NON-ADMISSION) — the sandbox create path, the session verifyInspect hardening check, and `realm doctor` refuse the desktop image; `API-DesktopAttach` 1.0.0 encodes the refusal (`/desktop/attach` 409, `/desktop/input` 409, only `/desktop/state` answers `refused-until-phase-71`). ADR-0019 records the binding (accepted, L2).
+
+| STRIDE | Threat + mitigation |
+|---|---|
+| Spoofing | Unprivileged caller posing as an admitted desktop session. **M:** `/desktop/attach` 409-refuses with a catalogue code until Phase 71+ admission; admission is a recorded phase decision, never a caller claim. Owner: daemon/policy. Test: attach-refusal cases (Phase 71 proves the allow path). |
+| Tampering | Attach receipt forged or delivered to the wrong session. **M:** allow-path receipt carries the policy decision plus token plus timeout with the per-call correlation id on both audit lines (dispatcher `#audited` pattern). Owner: dispatcher/audit. Test: receipt-join cases (Phase 71). |
+| Repudiation | Refused attach/input unattributed. **M:** every 409 writes the admission line with the caller correlation id and the catalogue code (`REALM_NOT_ACTIVE`/`POLICY_DENIED`). Owner: audit. Test: refusal-audit cases. |
+| Information disclosure | Screen pixels or session bytes in audit/log output. **M:** `/desktop/state` carries labels and admission only — 0 pixels, 0 session bytes; **OPEN (X15-O1):** pixel-redaction enforcement lands in Phase 75 (redaction tests must prove screen content never reaches audit lines or logs). Owner: audit. Test: redaction suite + Phase 75 desktop rows. |
+| Denial of service | Machine load at Omp startup wedging startup past 60 s. **M:** scoped loading — Omp starts with no machine (`/desktop/state` answers disconnected); the machine loads only on desktop connect, bounded by the 30 s probe budget × 3 attempts; startup budget 60 s (NFR-P1-310c, A08 measures). Owner: omp/daemon. Test: startup-without-machine cases (AC-119). |
+| Elevation of privilege | Capability-less input injection landing in the session. **M:** `/desktop/input` 409-refuses `POLICY_DENIED` without a capability token carrying the input capability; a token never widens policy (per X11 elevation row). Owner: capability/policy. Test: input-gate cases (Phase 72). |
+
+**OPEN (X15-O2):** RDP transport trust (loopback vs declared port, token binding on the channel) is Phase 71 design work — no transport claim is made here. **OPEN (X15-O3):** human-viewer credential flow is Phase 74 — no credential claim is made here. Both need A10 co-sign before Phase 71/74 implementation tasks open.
+
+Corrections to existing rows: none — every row above (§1–§6, X11–X14) stands unaltered.

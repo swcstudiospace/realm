@@ -343,3 +343,29 @@ Addendum. The T8580 boot repair (blueprint §23, UX SCR-BootBindingDiag) persist
 - **ERD / FK.** One new edge (`BootBindingRecord → SessionRecord`): `data_fk_cycle_check` over the boot edges (`BootBindingRecord -> SessionRecord`, `SessionAnswer -> SessionRecord`, `AuditLine -> AuditAnchor`) returns `has_cycle=false`. No new index is created; restore is a keyed lookup by `sessionId` (no scan), so the EXPLAIN budget is satisfied vacuously (`data_explain_regression_check`: checked 1, `max_pct=0`, `within_budget=true`).
 - **PII.** All new fields are not PII (join keys, catalogue code, digest prefix, booleans, timestamps): `data_pii_tag_coverage` over the 7 `boot_binding.*` columns returns coverage `1.0` with `untagged=[]`. `workspaceRoot` stays the only `PII-indirect` field and is referenced by the config binding, never copied into this record, audit, or log.
 - **Retention / deletion.** Lives with the session store (0600, state dir); removing the session record set removes the binding record. Rollback of M-2026-011 is additive-only (stop emitting the record kind) and carries no backfill and no retention entry.
+
+## 19. Desktop attach state (T310c, M-2026-012)
+
+Addendum. The T310c desktop slice (blueprint §24, `API-DesktopAttach` 1.0.0, ADR-0019) persists 1 new record kind, `DesktopAttachRecord`, keyed by `sessionId`. The §0 ERD gains 1 node (`DesktopAttachRecord *──1 SessionRecord` by `sessionId`) and 1 edge; no new relation crosses a partition boundary. Until a Phase 71+ change admits the image, every attach/input path refuses fail-closed and only `/desktop/state` answers; the record below carries that refusal state, never a session byte.
+
+### `DesktopAttachRecord` (1 per sessionId; re-attach overwrites its own row only)
+
+| Field | Type | Rule |
+|---|---|---|
+| `sessionId` | string, required | Partition key; joins the record to its `SessionRecord` |
+| `correlationId` | string, optional | Per-operation join key (existing convention) |
+| `schemaVersion` | integer, optional | `1` |
+| `admission` | enum, optional | `refused-until-phase-71` or `admitted` (NON-ADMISSION binding; refused until Phase 71+ admits) |
+| `label` | enum, optional | `desktop disconnected` or `desktop connected` (exactly 1 of 2, NFR-A1-310c; disconnected with no machine present) |
+| `attached` | boolean, optional | `true` only after 1 live attach completes within the 30 s probe budget on 3 consecutive attempts |
+| `policyDecision` | string, optional | Recorded allow decision for the versioned receipt (catalogue code, never a secret) |
+| `timeoutMs` | integer, optional | Attach timeout bound in milliseconds |
+| `capabilityTokenHash` | string, optional | Lowercase hex sha256 of the capability token (hash only; the token itself is never persisted, logged, or audited) |
+| `attachedAt` | RFC3339, optional | Write time of the attach receipt |
+
+- **Scoped loading (slice F).** Omp starts with no machine and reports `desktop disconnected`; the machine loads only on desktop connect in the same Realm, capability-driven. The record is written only on state/attach transitions, never on startup.
+- **Input (Phase 72).** Input injection lands under a capability token and writes 1 audit line carrying the session id per injection; input bytes are never persisted in this record (payload rule as in `contracts.md` C2).
+- **Fail-closed.** A record failing schema validation (unknown keys rejected, closed keys, D-12) is refused, never coerced. While `admission` is `refused-until-phase-71`, attach/input refuse with `REALM_NOT_ACTIVE` or `POLICY_DENIED` (retryable), 0 session bytes, 1 audit line.
+- **ERD / FK.** One new edge (`DesktopAttachRecord -> SessionRecord`): `data_fk_cycle_check` returns `has_cycle=false`. No new index; restore is a keyed lookup by `sessionId` (no scan), so the EXPLAIN budget is satisfied vacuously (`data_explain_regression_check`: checked 1, `max_pct=0`, `within_budget=true`).
+- **PII.** All 10 fields not PII (join keys, enums, booleans, timeout, token hash, timestamps): `data_pii_tag_coverage` coverage `1.0` with `untagged=[]`. The raw capability token is a secret and is never stored; only its hash is persisted.
+- **Retention / deletion.** Lives with the session store (0600, state dir); removing the session record set removes the attach record. Rollback of M-2026-012 is additive-only (stop emitting the record kind) and carries no backfill and no retention entry.

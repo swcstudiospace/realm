@@ -777,3 +777,70 @@ Tier rule: fitness-fail on F1–F4/F6/F7 blocks downstream CLAIMED tasks; F5/F8 
 ### 23.10 What was decided vs UNVERIFIED (§23)
 
 Decided (L2): binding order + 1-code-per-failure mapping; active-proof definition and same-turn guard lift; secret-free diagnose envelope; additive `API-RealmBoot` 1.0.0; 100% NFR allocation; fitness F1–F4/F6 measured pass; 0 topology/dependency/licence deltas. UNVERIFIED (never inferred): `arch_contract_check` script run, ADR file recording, live NFR measurements and live boot receipt (realm account, Podman 5.7.1 / OpenShell 0.1.5), 8-gate/5-CI/PR/squash evidence, A10 threat co-sign, DEVT-01/Phase-59 owner ratifications, Linear/Notion rows (A01 executes).
+
+## 24. T310c multi-slice program addendum (T310c-arch)
+
+**Branch:** `feat/stage-70-desktop-image` · **Correlation:** `310ca0dd-c66a-4d06-83fa-3895cf985b7f` · **Task:** `T310c-arch` · **Capability:** `design.blueprint`
+**Status:** IN_REVIEW · **Sources:** `docs/requirements/spec-T310c-req.md` (US-137..US-144), `docs/requirements/acceptance-T310c-req.md` (AC-109..AC-124), `.planning/ROADMAP.md` §§70–76, `sandbox/Dockerfile.desktop` (NON-ADMISSION), `AGENTS.md`.
+No product code is written or committed under this task. Pre-existing uncommitted work (Teba9 Omp Policy/AgentOS fix: `docs/integration/omp-lifecycle-runbook.md`, `src/daemon/daemon.ts`, `src/doctor/checks.ts`, `test/daemon/daemon.test.ts`, `test/doctor/control-channel.test.ts`) is untouched by design artifacts.
+
+### 24.1 Slice map (what each slice may touch)
+
+| Slice | US / AC | Architecture bound |
+|---|---|---|
+| A quality pass | US-137 / AC-109..AC-110 | Diffs confined to touched modules plus narrow regression tests; 0 unrelated files; suite within 600 s; production-grade checklist 100% |
+| B Linear/Notion | US-138 / AC-111..AC-112 | 1 parent issue per phase, child issues, 0 duplicate titles, full-ID references; 0 guessed issues; 1 clarification entry within 24 h when credentials/mappings absent; reuses `API-GsdLinear` 1.0.0, no new tracking contract |
+| C HITL | US-139 / AC-113..AC-114 | 1 human question within 4 h of a blocking decision; resumption cites the answer id; 0 guessed defaults |
+| D PRs green | US-140 / AC-115..AC-116 | Required checks green within 3 retries; every PR body flags the standing review-skip conflict; 0 automation merges; Main alone merges |
+| E desktop proof→attach | US-141 / AC-117..AC-118 | Phase 70 proof only; attach/transport progress strictly inside the authorized phase scope; 0 out-of-phase files; probe within 30 s on 3 consecutive attempts |
+| F scoped loading | US-142 / AC-119..AC-120 | Omp starts within 60 s with no machine, reports disconnected; machine loads only on desktop connect in the same Realm capability-driven; 1 write probe; fail-closed on 1 induced failure, 0 silent bypass |
+| Preserve + waiver | US-143 / AC-121..AC-122 | Byte-identical Teba9 5-file set except authorized follow-ups; QF-001/QF-002 carried as 2 open blockers, 0 relitigation edits |
+| AGENTS.md rules | US-144 / AC-123..AC-124 | Host-shell execution, 1 container per session, rootless Podman only, 0 secret-scanner findings, Linux-only, 0 automation merges, 1 logged refusal within 60 s |
+
+### 24.2 C4 deltas (measured)
+
+17 containers, 17 distinct relations, max fan-out 3, over-budget [], isolated [] — measured by `arch_c4_fanout` (`container_count=17`, `relation_count=17`, `max_fan_out=3`, `over_budget=[]`, `isolated=[]`). Fan-out budget stays **8**. New containers vs §3: `DesktopImage` (Phase 70 proof, refused), `AutonogrammerMCP` (Phase 73 contract surface, consumer out of scope), `HumanViewer` (Phase 74 client, named credential flow). Removed from the active set: `AndaEngine` (already removed, D-27-01). Coupling rule unchanged: surfaces never touch the sandbox directly; every desktop call passes ToolDispatcher → PolicyEngine → AuditLog admission; daemon owns lifecycle; driver owns container creation.
+
+### 24.3 Module layering (measured)
+
+`layer_order`: surface → orchestration → runtime → domain → platform (unchanged). Desktop additions land in `runtime` (`desktop-image`, `rdp-transport`); no new layer. Measured by `arch_layer_violations`: `violation_count=0`, `checked_edges=7`, `unassigned=[]`. Measured by `arch_cycle_check`: `has_cycle=false` (8 nodes). Any new edge joins the fitness set; an upward edge or a cycle blocks downstream CLAIMED tasks.
+
+### 24.4 Contracts
+
+New: `API-DesktopAttach` 1.0.0 (`docs/architecture/contracts/api-desktop-attach.yaml`, 3 operations per `arch_contract_ops`: `GET /desktop/state`, `POST /desktop/attach`, `POST /desktop/input`). Until Phase 71+/72 admission, only `/desktop/state` answers (`refused-until-phase-71`); attach/input refuse fail-closed with catalogue codes. Existing contracts untouched (no revisions, no version bumps): `API-RealmControl` 1.0.0 (7 ops), `API-GsdLinear` 1.0.0 (5 ops), `API-RealmOmpPlugin` 1.0.0 (4 ops), `API-RealmBoot` 1.0.0 (2 ops), `API-UltrathinkCompletionGate` 1.1.0 (5 ops). `arch_contract_check` over the repo: PASS — 6 contracts, 0 breaking, 0 findings (`breaking_change=false`, `shared_verdict` pass on 0 severities).
+
+### 24.5 NFR bindings (measured)
+
+Measured by `arch_nfr_allocation`: `nfr_count=5`, `allocated=[NFR-P1-310c, NFR-S1-310c, NFR-A1-310c, NFR-I1-310c, NFR-C1-310c]`, `coverage_pct=100`, `fully_allocated=true`. Detail in `nfr-allocation.md` (T310c addendum). Measured by `arch_nfr_budget` with budgets {startup 60 s, regression 600 s, attach probe 30 s} and no measurements: `checked=0`, `within_budget=false`, `unmeasured=[startup_s, regression_s, attach_probe_s]` — honest fail-closed, not a pass; A08/A10 measure on the live stack.
+
+### 24.6 ADRs (recorded via `scripts/arch_adr.py`)
+
+- **ADR-0019** `docs/adr/0019-desktop-attach-refused-until-phase-71-with-scoped-omp-loadin.md` (accepted, L2): NON-ADMISSION refusal stays on create/verifyInspect/doctor; `API-DesktopAttach` 1.0.0 proposed; `/desktop/state` answers disconnected sans machine; attach/input refuse fail-closed until Phase 71+/72 admit. Slug via `arch_adr_slug` SUCCESS.
+- **ADR-0020** `docs/adr/0020-touched-module-quality-pass-with-narrow-regression-and-proce.md` (accepted, L2): slice A confined diffs; slices B/C/D as process lanes on `API-GsdLinear` with HITL gates, review-skip conflict flagged, 0 automation merges; QF-001/QF-002 carried. Slug via `arch_adr_slug` SUCCESS.
+- `arch_adr_supersession` over ADR-0019/0020: `valid=true`, heads [ADR-0019, ADR-0020], no dangling/forks/cycles. Neither supersedes an earlier ADR (same `docs/adr/` series as ADR-0001..0018; Tc8fd-arch ADR-0001..0007 live in `docs/architecture/adr-index.md`, a different series — cite with path).
+
+### 24.7 Fitness functions (T310c)
+
+| # | Function | Check | Result |
+|---|---|---|---|
+| F1 | Layer direction | `arch_layer_violations` (§24.3) | pass (0 violations) |
+| F2 | Acyclicity | `arch_cycle_check` (§24.3) | pass (no cycle) |
+| F3 | Coupling | `arch_c4_fanout` (§24.2) | pass (max 3 ≤ 8) |
+| F4 | NFR allocation | `arch_nfr_allocation` (§24.5) | pass (100%) |
+| F5 | NFR budget | `arch_nfr_budget` vs A08 live measurements | UNVERIFIED (no measurements yet) |
+| F6 | Contract conformance | `arch_contract_ops` (3 ops) + `arch_contract_check` repo PASS | pass (0 breaking) |
+| F7 | ADR lifecycle | `scripts/arch_adr.py` recorded ADR-0019/0020 + `arch_adr_supersession` valid | pass |
+
+Tier rule: F1–F4/F6/F7 fail blocks downstream CLAIMED tasks; F5 stays UNVERIFIED until A08 measures.
+
+### 24.8 Tech stack (carry-forward, changes: none)
+
+Node 22.13+ strict TS ESM single package (`node:test`, `fast-check` 200-run seeded properties); rootless Podman 5.x digest-pinned; OpenShell 0.1.5 + Realm compute driver; Ubuntu 24.04 LTS desktop proof via frozen snapshot.ubuntu.com timestamp + six sha256-gated .debs; no new dependency, no floating tags (a new dependency needs justification + licence + maintenance checks per CONTRIBUTING.md).
+
+### 24.9 Standing blockers (carried, not relitigated)
+
+L4 waiver QF-001/QF-002 (2 open blockers, AC-122); Teba9 5-file preservation (AC-121); review-skip conflict flagged in every PR body with 0 fake 5-of-5 claims (AC-115); HITL items for credentials/mappings and scope decisions (AC-112..AC-114). Breaking or external-facing contract changes remain L3 — none in this task (`breaking_change=false`).
+
+### 24.10 What was decided vs UNVERIFIED (§24)
+
+Decided (L2): slice bounds (§24.1); C4/layering/cycle budgets (§24.2–24.3); additive `API-DesktopAttach` 1.0.0 with refusal semantics (§24.4); 100% NFR allocation (§24.5); ADR-0019/0020 accepted; fitness F1–F4/F6/F7 measured pass; 0 topology/dependency/licence deltas. UNVERIFIED (never inferred): live NFR measurements and live attach/state receipt (realm account, Podman 5.x), gate/CI/PR evidence, A10 threat co-sign on §X15, Linear/Notion rows (A01 executes).

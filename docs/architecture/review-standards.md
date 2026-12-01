@@ -25,3 +25,15 @@ These rules restate decisions already taken in `blueprint.md` and `adr-index.md`
 ## Unverified
 
 Gate scripts (`typecheck`, `lint`, `test`, `build`, `check:docs`, `check:gates`, `check:pack`, `check:mcp`) and the contract check script were not run under this task (skip gates/formatters; edit only). A09 must obtain the parent's gate evidence after join before relying on these rules as pass/fail.
+
+## T310c addendum (T310c-arch, input for A09)
+
+These rules restate ADR-0019/0020 and `API-DesktopAttach` 1.0.0; they introduce no new decisions.
+
+- **R11 — Slice confinement.** Slice A diffs touch only the touched-module set plus narrow regression tests (AC-109); slice E touches 0 out-of-phase files (AC-117). Proof: diff file list vs the touched set. Rationale: ADR-0020, blueprint §24.1.
+- **R12 — Desktop refusal by default.** Until Phase 71+/72 admission, desktop attach/input refuse fail-closed with catalogue codes; only `/desktop/state` answers. Proof: `API-DesktopAttach` 1.0.0 + NON-ADMISSION in `sandbox/Dockerfile.desktop`. Rationale: ADR-0019, blueprint §24.4.
+- **R13 — Process-lane hygiene.** Tracking reuses `API-GsdLinear` 1.0.0 (0 duplicates, full IDs); PR bodies flag the review-skip conflict; 0 automation merges; QF-001/QF-002 stay open blockers. Rationale: ADR-0020, blueprint §24.1/§24.9.
+
+## Unverified (T310c)
+
+Live NFR measurements, gate/CI runs, and the A10 co-sign on threat-model §X15 were not produced under this task. A09 must obtain the owning suites' evidence after join before relying on R11–R13 as pass/fail.

@@ -573,6 +573,111 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "AttachResponse",
+      "reason": "T310c test-only seam: the attach receipt shape pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "BootDisconnectedState",
+      "reason": "T310c test-only seam: the boot-disconnected state pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "DesktopAttachState",
+      "reason": "T310c test-only seam: the desktop-attach state pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "HitlPromptState",
+      "reason": "T310c test-only seam: the HITL prompt state pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "ProgramStatusState",
+      "reason": "T310c test-only seam: the program-status state pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "T310C_BOOT_BUDGET_MS",
+      "reason": "T310c test-only seam: the scoped-loading boot budget pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "T310C_FOCUS_ORDER",
+      "reason": "T310c test-only seam: the focus order pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "T310C_PROBE_BUDGET",
+      "reason": "T310c test-only seam: the transport probe budget pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "T310C_PROOF_IMAGE",
+      "reason": "T310c test-only seam: the proof image ref pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "T310C_TARGETS",
+      "reason": "T310c test-only seam: the target-size map pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "T310C_TOKENS",
+      "reason": "T310c test-only seam: the design-token map pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "T310C_WIDGET_KEYS",
+      "reason": "T310c test-only seam: the widget keys pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "T310cPaintUi",
+      "reason": "T310c test-only seam: the paint UI shape pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "ToolResult",
+      "reason": "T310c test-only seam: the tool result shape pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "defaultProgramRows",
+      "reason": "T310c test-only seam: the default program rows pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "paintSurface",
+      "reason": "T310c test-only seam: the surface painter pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "renderBootDisconnected",
+      "reason": "T310c test-only seam: the boot-disconnected renderer pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "renderDesktopAttach",
+      "reason": "T310c test-only seam: the desktop-attach renderer pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "renderDesktopStateLine",
+      "reason": "T310c test-only seam: the desktop state-line renderer pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "renderHitlPrompt",
+      "reason": "T310c test-only seam: the HITL prompt renderer pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/omp/t310c-surfaces.ts",
+      "name": "renderProgramStatus",
+      "reason": "T310c test-only seam: the program-status renderer pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
       "file": "src/realm/compose.ts",
       "name": "CreateRealmHandleOptions",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
@@ -641,6 +746,71 @@
       "file": "src/runtime/config.ts",
       "name": "describeRuntimeConfigProblems",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "AttachResponse",
+      "reason": "T310c test-only seam: the attach receipt shape pinned by test/runtime/desktop-attach.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "DESKTOP_BOOT_BUDGET_MS",
+      "reason": "T310c test-only seam: the scoped-loading boot budget pinned by test/runtime/desktop-attach.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "DESKTOP_CONTRACT_VERSION",
+      "reason": "T310c test-only seam: the contract pin pinned by test/runtime/desktop-attach.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "DESKTOP_PROBE_BUDGET",
+      "reason": "T310c test-only seam: the transport probe budget pinned by test/runtime/desktop-attach.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "DESKTOP_PROOF_IMAGE",
+      "reason": "T310c test-only seam: the proof image ref pinned by test/runtime/desktop-attach.test.ts; Phase 71 wiring removes this entry"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "attachProbeOk",
+      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "bootWithoutMachineOk",
+      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "desktopState",
+      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "isTokenHash",
+      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "refuseAttach",
+      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "refuseInput",
+      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "secretFree",
+      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/runtime/desktop-attach.ts",
+      "name": "validateDesktopAttachRecord",
+      "reason": "T310c test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
       "file": "src/runtime/driver/channel.ts",

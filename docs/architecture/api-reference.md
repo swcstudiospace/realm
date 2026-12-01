@@ -180,3 +180,32 @@ with `AdvisoryResponse` (`note`, `pendingRows`, `continues`,
 `renderCount`, `failure`): 1 advisory note naming the graph id, pending
 rows, and unblocking action, 0 banned strings, request continues; silent on
 a complete plan; 1 named failure on malformed state.
+
+## Desktop attach (`api-desktop-attach.yaml`, 1.0.0)
+
+Server: `unix:///state/control.sock` (user-only socket; directory 0700,
+socket 0600; no network listeners). NON-ADMISSION: until Phase 71+ admits
+the image, only `GET /desktop/state` answers; attach/input refuse
+fail-closed.
+
+### GET /desktop/state
+
+Desktop admission and presence state without a machine (`desktopState`).
+Returns 200 with `DesktopStateResponse`: `admission`
+(`refused-until-phase-71`, `admitted`), `label` (`desktop disconnected`,
+`desktop connected`), and `correlationId`. Answers with no machine present.
+
+### POST /desktop/attach
+
+Live attach to the desktop session (`desktopAttach`; Phase 71 admits,
+refused until then). Returns 200 with `AttachResponse` (`attached`,
+`policyDecision`, `timeoutMs`, `correlationId`) when the attach completes
+within the 30 s probe budget on 3 consecutive attempts; 409
+`REALM_NOT_ACTIVE`/`POLICY_DENIED` with 0 session bytes otherwise.
+
+### POST /desktop/input
+
+Capability-gated input injection (`desktopInput`; Phase 72 admits, refused
+until then). Returns 200 with `ToolResult` when the input lands with a
+session-id audit line; 409 `POLICY_DENIED` with 0 input bytes landing
+without a capability token.

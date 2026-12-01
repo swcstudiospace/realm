@@ -142,9 +142,11 @@ export type OmpPluginProbe = () => Promise<OmpPluginReading>;
 // prerequisites; D-1206 in test/support/omp-live.ts). Newer versions run and are recorded.
 export const MIN_OMP_VERSION = "18.12.6";
 
-// What the daemon reports about AgentOS (CLI-03; P6-D14). bound false: no driver is bound, so realm up is
-// refused with AGENTOS_NOT_CONFIGURED. bound true: alive says whether the driver's live session answers.
-export type AgentOsReading = { readonly bound: false } | { readonly bound: true; readonly alive: boolean };
+// What the daemon reports about AgentOS (CLI-03; P6-D14). bound false: no driver is bound for the selected session,
+// so realm up is refused with AGENTOS_NOT_CONFIGURED. selected false: no session was selected (doctor ran without
+// --workspace), so liveness is not known and the item warns instead of failing. bound true: alive says whether the
+// driver's live session answers.
+export type AgentOsReading = { readonly bound: false; readonly selected: boolean } | { readonly bound: true; readonly alive: boolean };
 export type AgentOsProbe = () => Promise<AgentOsReading>;
 
 // What a writability probe reports. A refusal carries the probe's error text as its reason.
@@ -659,6 +661,16 @@ async function agentOsCheck(context: CheckContext): Promise<CheckResult> {
     };
   }
   if (!reading.bound) {
+    // No session was selected (doctor ran without --workspace), so there is no session to probe: warn, do not fail.
+    // A daemon with no driver bound for a selected session still fails with AGENTOS_NOT_CONFIGURED below.
+    if (!reading.selected) {
+      return {
+        id,
+        status: "warn",
+        detail: "no session selected, so AgentOS liveness is not known",
+        fix: "Rerun realm doctor --workspace <path>, then rerun doctor.",
+      };
+    }
     return {
       id,
       status: "fail",

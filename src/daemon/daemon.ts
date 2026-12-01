@@ -263,14 +263,15 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     bindingWaitMs: upWaitMs,
     ...(agentosFor === undefined ? {} : { agentosFor }),
   };
-  // The doctor report. With a session selected, its AgentOS reading is that session's supervisor; with none, unbound (C4).
+  // The doctor report. With a session selected, its AgentOS reading is that session's supervisor; with none, unbound (C4)
+  // and marked unselected, so the item warns instead of failing with a driver fix for a driver that is bound.
   const runDoctor = (sessionId: string | null): Promise<readonly CheckResult[]> =>
     (options.runChecks ?? runChecks)({
       stateDir,
       policyPath: options.policyPath,
       agentos: async (): Promise<AgentOsReading> =>
         sessionId === null || agentosFor === undefined
-          ? { bound: false }
+          ? { bound: false, selected: sessionId !== null }
           : { bound: true, alive: await agentosFor(sessionId).check() },
       env: options.env ?? {},
       ...options.doctorOptions,
@@ -324,8 +325,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     monotonicMs: () => performance.now(),
     version: packageVersion(),
   });
-  // The capability gate (CAPT-06): built only when the policy mode is enforce. With the default policy there is none, no
-  // token is minted or checked, and an incoming token member is ignored.
+  // The capability gate (CAPT-06): built only when the policy mode is enforce. enforce is the default (D34-1), so a policy
+  // without capabilityTokens still mints and checks tokens; only mode off leaves no gate, and an incoming token member is ignored then.
   const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger });
   const completed = new Set<Socket>();
 
@@ -795,7 +796,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     const refused = reply.error;
     metrics.recordControl(request.method, refused !== undefined);
     if (refused !== undefined) {
-      logger.warn("control.refused", { method: request.method, code: refused.code });
+      // The cause is a catalogue code the reply already carries to the client (refusalReply), never caller text,
+      // so a POLICY_DENIED names its class (PATH_ESCAPE, SANDBOX_NAME_IN_USE) in the log as it does on the wire.
+      logger.warn("control.refused", {
+        method: request.method,
+        code: refused.code,
+        ...(refused.causeCode === undefined ? {} : { cause: refused.causeCode }),
+      });
     }
     return reply;
   };
