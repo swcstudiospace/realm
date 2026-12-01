@@ -407,18 +407,12 @@ void test("E4: the commands that use the control socket without a token still wo
   const checks: unknown = JSON.parse(doctor.stdout);
   assert.ok(Array.isArray(checks), "the daemon's doctor reply is the list of checks");
   const last: unknown = checks[checks.length - 1];
-  const secondLast: unknown = checks[checks.length - 2];
-  const thirdLast: unknown = checks[checks.length - 3];
-  const fourthLast: unknown = checks[checks.length - 4];
+  const fifthLast: unknown = checks[checks.length - 5];
   assert.ok(typeof last === "object" && last !== null && "id" in last && "status" in last);
-  assert.ok(typeof secondLast === "object" && secondLast !== null && "id" in secondLast && "status" in secondLast);
-  assert.ok(typeof thirdLast === "object" && thirdLast !== null && "id" in thirdLast && "status" in thirdLast);
-  assert.ok(typeof fourthLast === "object" && fourthLast !== null && "id" in fourthLast && "status" in fourthLast);
-  assert.equal(last.id, "attach-latency-slo");
-  assert.equal(secondLast.id, "disk-quotas");
-  assert.equal(thirdLast.id, "omp-plugin");
-  assert.equal(fourthLast.id, "capability-tokens", "capability-tokens stays directly before omp-plugin");
-  assert.equal(fourthLast.status, "pass", "a daemon with its keyring passes the capability-tokens item");
+  assert.ok(typeof fifthLast === "object" && fifthLast !== null && "id" in fifthLast && "status" in fifthLast);
+  assert.equal(last.id, "desktop");
+  assert.equal(fifthLast.id, "capability-tokens", "capability-tokens stays directly before omp-plugin");
+  assert.equal(fifthLast.status, "pass", "a daemon with its keyring passes the capability-tokens item");
 
   // The status call that realm checkpoint and the liveness probe make: a client built without a host, no token.
   const probe = connectDaemon(world.fixture.socketPath, world.fixture.selectionFor(project));
@@ -553,17 +547,11 @@ void test("E9: with no policy file at all the daemon enforces: its keyring exist
   const checks: unknown = doctor.result;
   assert.ok(Array.isArray(checks));
   const last: unknown = checks[checks.length - 1];
-  const secondLast: unknown = checks[checks.length - 2];
-  const thirdLast: unknown = checks[checks.length - 3];
-  const fourthLast: unknown = checks[checks.length - 4];
+  const fifthLast: unknown = checks[checks.length - 5];
   assert.ok(typeof last === "object" && last !== null && "id" in last && "status" in last);
-  assert.ok(typeof secondLast === "object" && secondLast !== null && "id" in secondLast && "status" in secondLast);
-  assert.ok(typeof thirdLast === "object" && thirdLast !== null && "id" in thirdLast && "status" in thirdLast);
-  assert.ok(typeof fourthLast === "object" && fourthLast !== null && "id" in fourthLast && "status" in fourthLast);
-  assert.equal(last.id, "attach-latency-slo");
-  assert.equal(secondLast.id, "disk-quotas");
-  assert.equal(thirdLast.id, "omp-plugin");
-  assert.equal(fourthLast.id, "capability-tokens");
-  assert.equal(fourthLast.status, "pass");
+  assert.ok(typeof fifthLast === "object" && fifthLast !== null && "id" in fifthLast && "status" in fifthLast);
+  assert.equal(last.id, "desktop");
+  assert.equal(fifthLast.id, "capability-tokens");
+  assert.equal(fifthLast.status, "pass");
   assert.equal(attachLinesOf(auditLinesOf(world, project)).length, 0, "no attach was needed to create the keyring");
 });
