@@ -1379,11 +1379,6 @@
     },
     {
       "file": "src/desktop/tools.ts",
-      "name": "fetchScreenshot",
-      "reason": "Phase 73 frozen tool wrapper (screenshot) - Wave-6 lane consumer pattern; kept intentionally"
-    },
-    {
-      "file": "src/desktop/tools.ts",
       "name": "injectInput",
       "reason": "Phase 73 frozen tool wrapper (input) over queue/apply - lane consumer pattern; kept intentionally"
     },
@@ -1396,6 +1391,36 @@
       "file": "src/input/types.ts",
       "name": "InputQueueError",
       "reason": "Phase 72 frozen queue error carrier; input lane consumer arrives with tool wiring"
+    },
+    {
+      "file": "src/viewer/viewer.ts",
+      "name": "ScreenshotState",
+      "reason": "Phase 74 frozen viewer screenshot state; consumer arrives with operator workflows"
+    },
+    {
+      "file": "src/viewer/viewer.ts",
+      "name": "ViewerSession",
+      "reason": "Phase 74 frozen viewer session; consumer arrives with operator workflows"
+    },
+    {
+      "file": "src/viewer/viewer.ts",
+      "name": "createViewerSession",
+      "reason": "Phase 74 frozen viewer factory; session class wiring consumer"
+    },
+    {
+      "file": "src/viewer/viewer.ts",
+      "name": "openSession",
+      "reason": "Phase 74 frozen viewer open; operator-facing session factory"
+    },
+    {
+      "file": "src/viewer/viewer.ts",
+      "name": "lockSession",
+      "reason": "Phase 74 frozen viewer lock (idempotent) facing operator workflows"
+    },
+    {
+      "file": "src/viewer/viewer.ts",
+      "name": "unlockSession",
+      "reason": "Phase 74 frozen viewer unlock; operator workflows"
     }
   ]
 }
