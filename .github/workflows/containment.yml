@@ -1,0 +1,42 @@
+name: Containment
+
+# R6 (Phase 82): the escape suite in its scheduled lane. Runs only the escape suite
+# file (never the whole integration dir) weekly and on demand. The suite itself
+# reports which halves it could prove; a run on a Podman 5.x host with the
+# OpenShell stack is the live proof, and its receipts live in the repo docs.
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Every job runs on a GitHub-hosted runner (ubuntu-24.04).
+jobs:
+  containment:
+    name: Escape suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020b # v7.0.0
+        with:
+          node-version: "22"
+
+      - name: Install dependencies (exact, from the lockfile)
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Run the escape suite
+        run: node --test --test-concurrency=1 dist/test/integration/containment-escape.test.js
