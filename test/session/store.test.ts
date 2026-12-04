@@ -191,3 +191,31 @@ void test("RT-08: list() on an absent sessions directory returns an empty array,
   assert.equal(existsSync(sessionsDir), false);
   assert.deepEqual(store.list(), []);
 });
+
+void test("a bound record validates, serializes graphId after sessionId, and round-trips (R1)", (t) => {
+  const { store, stateDir, sessionsDir } = fixture(t);
+  const bound: SessionRecord = { ...recordFor(stateDir, "session-1"), graphId: "graph-1_A" };
+  store.save(bound);
+
+  const parsed = JSON.parse(readFileSync(join(sessionsDir, "session-1.json"), "utf8")) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsed), [
+    "realmId",
+    "sessionId",
+    "graphId",
+    "workspaceRoot",
+    "state",
+    "controlSocketPath",
+    "containerId",
+  ]);
+  assert.equal(parsed["graphId"], "graph-1_A");
+  assert.deepEqual(store.load("session-1"), bound);
+});
+
+void test("an invalid graphId is rejected with SCHEMA_INVALID and nothing is written (R1)", (t) => {
+  const { store, stateDir, sessionsDir } = fixture(t);
+  for (const graphId of ["", "bad id!", "x".repeat(129)]) {
+    const bound: SessionRecord = { ...recordFor(stateDir, "session-1"), graphId };
+    assertRejectsWith(() => { store.save(bound); }, "SCHEMA_INVALID");
+  }
+  assert.equal(existsSync(join(sessionsDir, "session-1.json")), false);
+});

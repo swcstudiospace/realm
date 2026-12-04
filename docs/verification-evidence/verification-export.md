@@ -435,3 +435,19 @@ examples stay truthful to the scripts and workflows they document
 Fail-closed rule for this document: if a check or proof cannot run, the
 bundle is reported as failed with a finding naming the check, rather than
 published. A `TBD` cell is never promoted to a pass by prose.
+
+## 5. Live debt
+
+Deferred live proofs (Phases 71/72/73) are tracked in the generated
+live-debt register, [`docs/verification-evidence/live-debt.md`](live-debt.md):
+a generated register (never hand-kept), updated from receipts only, where a
+proven receipt flips an entry to closed-by-receipt without deleting it,
+and unlisted debt blocks audit-close (Phase 78, D78-5). Refresh it with
+the generator, never by editing totals by hand:
+
+```sh
+node scripts/check/live-debt.mjs --format markdown
+```
+
+This section claims no live-proof outcome beyond the generator entries;
+receipts live outside the repo and are cited by date/run-id (Section 4).

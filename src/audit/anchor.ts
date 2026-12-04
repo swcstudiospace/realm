@@ -1,7 +1,7 @@
 // Devnet anchoring of one session's audit-log root (H1). The audit log is read by the caller; this module
 // hashes its lines into a Merkle root, encodes an anchor record as a Solana Memo, and publishes that memo in
-// a legacy transaction signed with an Ed25519 key. Only the record (session id, line count, root, time) is
-// ever published, never audit content. Node builtins only; no process.env (the CLI entry edge reads it).
+// a legacy transaction signed with an Ed25519 key. Only the record (session id, line count, root, time, and for
+// version 2 the graph id) is ever published, never audit content. Node builtins only; no process.env (the CLI entry edge reads it).
 
 import { Buffer } from "node:buffer";
 import { createHash, createPrivateKey, createPublicKey, sign as cryptoSign, timingSafeEqual, type Hash } from "node:crypto";
@@ -25,6 +25,8 @@ export const DEVNET_GENESIS_HASH = "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG
 export const MEMO_MAX_BYTES = 566;
 
 const ROOT_HEX = /^[0-9a-f]{64}$/;
+// The SAFE_ID shape a graph id must have (same shape as a session id): 1 to 128 safe characters.
+const GRAPH_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 const LEAF_PREFIX = Buffer.from([0x00]);
@@ -36,7 +38,7 @@ const BIG_ZERO = BigInt(0);
 const BIG_BASE = BigInt(58);
 const BIG_BYTE = BigInt(256);
 
-export interface AnchorRecord {
+interface AnchorRecordV1 {
   readonly version: typeof ANCHOR_RECORD_VERSION;
   readonly sessionId: string;
   readonly lineCount: number;
@@ -45,6 +47,21 @@ export interface AnchorRecord {
   // ISO-8601 UTC.
   readonly createdAt: string;
 }
+
+// Version 2 adds the host-supplied graph binding. The Merkle commitment covers the same first lineCount lines
+// as version 1; graphId is not hashed.
+interface AnchorRecordV2 {
+  readonly version: 2;
+  readonly sessionId: string;
+  readonly lineCount: number;
+  // 64 lowercase hex characters.
+  readonly rootSha256: string;
+  // ISO-8601 UTC.
+  readonly createdAt: string;
+  readonly graphId: string;
+}
+
+export type AnchorRecord = AnchorRecordV1 | AnchorRecordV2;
 
 export interface Ed25519Signer {
   readonly publicKey: Uint8Array;
@@ -122,17 +139,24 @@ export function buildAnchorRecord(input: {
   readonly sessionId: string;
   readonly lines: readonly Uint8Array[];
   readonly createdAt: Date;
+  readonly graphId?: string | undefined;
 }): AnchorRecord {
   if (Number.isNaN(input.createdAt.getTime())) {
     throw new AnchorError("anchor time is not a valid date", "SCHEMA_INVALID");
   }
-  return {
-    version: ANCHOR_RECORD_VERSION,
+  if (input.graphId !== undefined && !GRAPH_ID.test(input.graphId)) {
+    throw new AnchorError("anchor graph id is not a safe id", "SCHEMA_INVALID");
+  }
+  const base = {
     sessionId: input.sessionId,
     lineCount: input.lines.length,
     rootSha256: Buffer.from(merkleRoot(input.lines)).toString("hex"),
     createdAt: input.createdAt.toISOString(),
   };
+  if (input.graphId !== undefined) {
+    return { version: 2, ...base, graphId: input.graphId };
+  }
+  return { version: ANCHOR_RECORD_VERSION, ...base };
 }
 
 // Why an audit file does not match an anchor record. shorter-log: the file has fewer lines than the record covers.
@@ -168,9 +192,9 @@ export function parseAnchorRecord(value: unknown): AnchorRecord | undefined {
   if (fields === undefined) {
     return undefined;
   }
-  const { version, sessionId, lineCount, rootSha256, createdAt } = fields;
+  const { version, sessionId, lineCount, rootSha256, createdAt, graphId } = fields;
   if (
-    version !== ANCHOR_RECORD_VERSION ||
+    (version !== ANCHOR_RECORD_VERSION && version !== 2) ||
     typeof sessionId !== "string" ||
     typeof lineCount !== "number" ||
     !Number.isSafeInteger(lineCount) ||
@@ -180,6 +204,12 @@ export function parseAnchorRecord(value: unknown): AnchorRecord | undefined {
     typeof createdAt !== "string"
   ) {
     return undefined;
+  }
+  if (version === 2) {
+    if (typeof graphId !== "string" || !GRAPH_ID.test(graphId)) {
+      return undefined;
+    }
+    return { version: 2, sessionId, lineCount, rootSha256, createdAt, graphId };
   }
   return { version: ANCHOR_RECORD_VERSION, sessionId, lineCount, rootSha256, createdAt };
 }
@@ -199,6 +229,7 @@ export function encodeMemo(record: AnchorRecord): string {
     lineCount: record.lineCount,
     rootSha256: record.rootSha256,
     createdAt: record.createdAt,
+    ...(record.version === 2 ? { graphId: record.graphId } : {}),
   });
   if (Buffer.byteLength(memo, "utf8") > MEMO_MAX_BYTES) {
     throw new AnchorError(`anchor memo exceeds ${String(MEMO_MAX_BYTES)} bytes`, "SCHEMA_INVALID");

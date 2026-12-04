@@ -107,15 +107,20 @@ export class SessionStore {
 }
 
 // Fixed field order, with containerId written as null until the container exists.
+// graphId is written only when bound, after sessionId; an unbound record omits it.
 function orderedFields(record: SessionRecord): Record<string, string | null> {
-  return {
+  const fields: Record<string, string | null> = {
     realmId: record.realmId,
     sessionId: record.sessionId,
-    workspaceRoot: record.workspaceRoot,
-    state: record.state,
-    controlSocketPath: record.controlSocketPath,
-    containerId: record.containerId ?? null,
   };
+  if (record.graphId !== undefined) {
+    fields["graphId"] = record.graphId;
+  }
+  fields["workspaceRoot"] = record.workspaceRoot;
+  fields["state"] = record.state;
+  fields["controlSocketPath"] = record.controlSocketPath;
+  fields["containerId"] = record.containerId ?? null;
+  return fields;
 }
 
 function parseRecord(text: string): SessionRecord {

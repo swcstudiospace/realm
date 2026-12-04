@@ -74,6 +74,16 @@ const EXPECTED_RECORD = {
   createdAt: FIXED_ISO,
 };
 const EXPECTED_MEMO = `{"version":1,"sessionId":"${SESSION}","lineCount":3,"rootSha256":"${EXPECTED_ROOT}","createdAt":"${FIXED_ISO}"}`;
+const GRAPH_ID = "graph-77";
+const EXPECTED_RECORD_V2 = {
+  version: 2,
+  sessionId: SESSION,
+  lineCount: 3,
+  rootSha256: EXPECTED_ROOT,
+  createdAt: FIXED_ISO,
+  graphId: GRAPH_ID,
+};
+const EXPECTED_MEMO_V2 = `{"version":2,"sessionId":"${SESSION}","lineCount":3,"rootSha256":"${EXPECTED_ROOT}","createdAt":"${FIXED_ISO}","graphId":"${GRAPH_ID}"}`;
 
 // Writes <stateDir>/audit/<SESSION>.jsonl with the given content and returns stateDir.
 function stateWithAudit(content: string): string {
@@ -81,6 +91,21 @@ function stateWithAudit(content: string): string {
   mkdirSync(join(stateDir, "audit"), { recursive: true });
   writeFileSync(join(stateDir, "audit", `${SESSION}.jsonl`), content);
   return stateDir;
+}
+
+// Writes <stateDir>/sessions/<SESSION>.json holding the given graphId (or no graphId field when undefined).
+function stateWithSessionRecord(stateDir: string, graphId: string | undefined): void {
+  mkdirSync(join(stateDir, "sessions"), { recursive: true });
+  const record = {
+    realmId: "realm-1",
+    sessionId: SESSION,
+    workspaceRoot: "/tmp/workspace",
+    state: "ready",
+    controlSocketPath: "/tmp/control.sock",
+    containerId: null,
+    ...(graphId === undefined ? {} : { graphId }),
+  };
+  writeFileSync(join(stateDir, "sessions", `${SESSION}.json`), JSON.stringify(record));
 }
 
 // Parses the words after `anchor` and fails the test if the parser refuses them.
@@ -185,6 +210,52 @@ void test("realm anchor without --publish prints the record and memo with create
     memo: EXPECTED_MEMO,
     memoBytes: Buffer.byteLength(EXPECTED_MEMO, "utf8"),
   });
+});
+
+void test("realm anchor emits a version 2 record when the session record carries a graphId (H1 CLI graph binding)", async () => {
+  const stateDir = stateWithAudit(AUDIT_TEXT);
+  stateWithSessionRecord(stateDir, GRAPH_ID);
+  const node = fakeNode();
+  const result = await runAnchor(parsed(["--session", SESSION]), depsFor(stateDir, node, undefined));
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stderr, "");
+  assert.deepEqual(node.methods, []);
+  const out: unknown = JSON.parse(result.stdout);
+  assert.deepEqual(out, {
+    mode: "dry-run",
+    record: EXPECTED_RECORD_V2,
+    memo: EXPECTED_MEMO_V2,
+    memoBytes: Buffer.byteLength(EXPECTED_MEMO_V2, "utf8"),
+  });
+});
+
+void test("realm anchor stays on version 1 when the session record has no graphId (H1 CLI graph binding)", async () => {
+  const stateDir = stateWithAudit(AUDIT_TEXT);
+  stateWithSessionRecord(stateDir, undefined);
+  const node = fakeNode();
+  const result = await runAnchor(parsed(["--session", SESSION]), depsFor(stateDir, node, undefined));
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stderr, "");
+  assert.deepEqual(node.methods, []);
+  const out: unknown = JSON.parse(result.stdout);
+  assert.deepEqual(out, {
+    mode: "dry-run",
+    record: EXPECTED_RECORD,
+    memo: EXPECTED_MEMO,
+    memoBytes: Buffer.byteLength(EXPECTED_MEMO, "utf8"),
+  });
+});
+
+void test("realm anchor fails as SCHEMA_INVALID before any RPC call when the session record's graphId is badly shaped (H1 CLI graph binding)", async () => {
+  const stateDir = stateWithAudit(AUDIT_TEXT);
+  stateWithSessionRecord(stateDir, "has space");
+  const node = fakeNode();
+  const result = await runAnchor(parsed(["--session", SESSION]), depsFor(stateDir, node, undefined));
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.stdout, "");
+  assert.equal(result.stderr, "realm anchor: anchor graph id is not a safe id (SCHEMA_INVALID)\n");
+  assert.deepEqual(node.methods, []);
+  assert.deepEqual(node.urls, []);
 });
 
 void test("realm anchor fails with exitCode 1 and a stderr line when the session's audit file is missing, with zero RPC calls (H1 CLI)", async () => {

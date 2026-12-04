@@ -57,6 +57,8 @@ export interface AuditEntryInput {
   // pre-token shape. Both are validated here, so a caller cannot write a value the verifier of the chain would not expect.
   readonly host?: string;
   readonly kid?: string;
+  // Optional graph binding (R1): written only when present, so a line without one is the pre-binding shape.
+  readonly graphId?: string;
 }
 
 export function summarizeExec(exec: ExecShape): ExecSummary {
@@ -91,7 +93,8 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
   const upId = durableCorrelationId(input.upId);
   if (
     (input.host !== undefined && !AUDIT_HOST.test(input.host)) ||
-    (input.kid !== undefined && !AUDIT_KID.test(input.kid))
+    (input.kid !== undefined && !AUDIT_KID.test(input.kid)) ||
+    (input.graphId !== undefined && !SAFE_SESSION_ID.test(input.graphId))
   ) {
     throw makeRealmError("SCHEMA_INVALID");
   }
@@ -102,6 +105,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     ...(upId === undefined ? {} : { upId }),
     ...(input.host === undefined ? {} : { host: input.host }),
     ...(input.kid === undefined ? {} : { kid: input.kid }),
+    ...(input.graphId === undefined ? {} : { graphId: input.graphId }),
     tool: input.tool,
     outcome: input.outcome,
     phase: input.phase,

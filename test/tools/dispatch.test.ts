@@ -326,6 +326,34 @@ function auditIds(text: string): string[] {
     .map((line) => (JSON.parse(line) as { correlationId?: string }).correlationId ?? "");
 }
 
+void test("R1: a bound session write stamps graphId on both audit lines", async (t) => {
+  const h = makeHarness(t);
+  expectDone(await h.dispatcher.call({ write: { path: "doc.txt", content: "stamped" } }, { graphId: "graph-1" }), "write");
+  assert.equal(h.doc(), "stamped");
+  const lines = h.auditLines();
+  assert.deepEqual(lines.map((line) => line["phase"]), ["admission", "result"]);
+  assert.deepEqual(lines.map((line) => line["graphId"]), ["graph-1", "graph-1"]);
+});
+
+void test("R1: an unbound session write carries no graphId key on either audit line", async (t) => {
+  const h = makeHarness(t);
+  expectDone(await h.dispatcher.call({ write: { path: "doc.txt", content: "plain" } }), "write");
+  assert.equal(h.doc(), "plain");
+  const lines = h.auditLines();
+  assert.equal(lines.length, 2);
+  assert.ok(lines.every((line) => !("graphId" in line)));
+  assert.doesNotMatch(h.auditText(), /"graphId"/);
+});
+
+void test("R1: a malformed graphId in the call context is refused before any audit line", async (t) => {
+  const h = makeHarness(t);
+  const outcome = await h.dispatcher.call({ write: { path: "doc.txt", content: "never" } }, { graphId: "bad graph!" });
+  assert.deepEqual(outcome, refusal("write", "SCHEMA_INVALID", false));
+  assert.deepEqual(h.phases(), []);
+  assert.equal(h.auditText(), "");
+  assert.equal(h.doc(), "original");
+});
+
 void test("EXEC-03: the audit lines of an argv exec name the caller's argv and carry no watchdog text, while the runner got the wrapper", async (t) => {
   const h = makeHarness(t);
   expectDone(await h.dispatcher.call({ exec: { argv: [...WORKLOAD] } }), "exec");

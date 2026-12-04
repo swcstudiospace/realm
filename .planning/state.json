@@ -1,7 +1,7 @@
 {
   "contract": "1.0.0",
   "flavor": "core",
-  "milestone": "v9.0",
+  "milestone": "v12.0 — The sandbox joins the loop",
   "phases": [
     {
       "number": "1",
@@ -261,83 +261,83 @@
     {
       "number": "45",
       "name": "Omp responsiveness, a measurement that can yield a valid verdict",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "46",
       "name": "Rapid stop then up (F-41-1)",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "47",
       "name": "Legacy kimi production tier and environment forwarding",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "48",
       "name": "Grok Build attribution and production tiers for Muse Code, Prime Agent and Grok Build",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "49",
       "name": "Omp calibration repeat",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "50",
       "name": "Grok harness fix and production re-run",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "51",
       "name": "Rapid stop then up repeat (F-41-1)",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "52",
       "name": "Legacy kimi cause (GAP-43-03)",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "53",
       "name": "Concurrent binding design (HITL, owner-approved scope)",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "54",
       "name": "Snapshots design (HITL, owner-approved scope)",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "55",
       "name": "Omp plugin health check",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "56",
       "name": "F-51-1 cause",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "57",
       "name": "HTIER-01 attribution retest",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "58",
       "name": "KIMV-02 recorder fix and rerun",
-      "status": "pending"
+      "status": "complete"
     },
     {
       "number": "59",
       "name": "Concurrent binding implementation",
-      "status": "pending"
+      "status": "complete"
     }
   ],
   "next": {
-    "command": "/gsd-progress",
-    "label": "Show progress",
-    "reason": "Unsure of state — showing progress"
+    "command": "/gsd-discuss-phase",
+    "label": "Discuss the first phase",
+    "reason": "Project initialized — plan your first phase"
   },
-  "updated_at": "2026-11-20T09:00:00.000Z"
+  "updated_at": "2026-12-04T10:19:47.123Z"
 }
