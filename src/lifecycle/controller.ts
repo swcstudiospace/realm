@@ -144,14 +144,14 @@ export class LifecycleController {
   // Creates or refreshes the session's container under the session's start lock (checkpoint-lock.ts). The lock is taken
   // before any state is read, so a checkpoint that holds the session refuses the start with REALM_NOT_ACTIVE. Starts in this
   // process share the lock. Both the daemon's up and the tool retry reach create, so this is the one place a start is taken.
-  create(workspaceRoot: string): Promise<StateSnapshot> {
-    return withStartLock(this.deps.store.stateDir, this.deps.sessionId, () => this.createBound(workspaceRoot), () => this.unsettledStarts());
+  create(workspaceRoot: string, opts?: { readonly graphId?: string }): Promise<StateSnapshot> {
+    return withStartLock(this.deps.store.stateDir, this.deps.sessionId, () => this.createBound(workspaceRoot, opts), () => this.unsettledStarts());
   }
 
   // Acquires the cross-process workspace binding before anything is created, then runs the create. The binding
   // is held for the session life. A create that throws releases the granted binding before the caller sees the
   // error; the granted lock confers no right to skip the pre-create verification inside createHeld.
-  private async createBound(workspaceRoot: string): Promise<StateSnapshot> {
+  private async createBound(workspaceRoot: string, opts?: { readonly graphId?: string }): Promise<StateSnapshot> {
     // The pre-create pinned-root verification runs before any lock is taken, so a workspace outside the
     // pin is refused POLICY_DENIED without touching the binding.
     verifyPinnedAt(this.deps.pinnedRoot, workspaceRoot);
@@ -168,7 +168,7 @@ export class LifecycleController {
       this.binding = tryAcquireBinding(this.deps.store.stateDir, this.deps.sessionId, options) ?? (await acquireBinding(this.deps.store.stateDir, this.deps.sessionId, options));
     }
     try {
-      return await this.createHeld(workspaceRoot);
+      return await this.createHeld(workspaceRoot, opts);
     } catch (error) {
       this.releaseBinding();
       throw error;
@@ -212,7 +212,7 @@ export class LifecycleController {
   // budget keeps its port call, and a container the call later produces is destroyed (C2).
   // A port start still in flight when a teardown begins is waited for, and its container is stopped
   // once the start settles (F1).
-  private async createHeld(workspaceRoot: string): Promise<StateSnapshot> {
+  private async createHeld(workspaceRoot: string, opts?: { readonly graphId?: string }): Promise<StateSnapshot> {
     const { state } = this.machine.snapshot();
     if (state === "stopping") {
       throw makeRealmError("REALM_STOPPING");
@@ -226,6 +226,7 @@ export class LifecycleController {
     // path string that was resolved again after the check.
     const root = verifyPinnedAt(this.deps.pinnedRoot, workspaceRoot);
     const existing = this.deps.store.load(this.deps.sessionId);
+    const graphId = opts?.graphId ?? existing?.graphId;
     const priorContainerId = existing?.containerId ?? null;
     const live = isLiveState(state);
     // A record that names a container, or a live session, binds the workspace (S-02, F5).
@@ -264,11 +265,11 @@ export class LifecycleController {
         }
       }
       this.checkDeadline(deadline);
-      this.persist(realmId, root, current.id);
+      this.persist(realmId, root, current.id, this.machine.snapshot().state, graphId);
       this.checkDeadline(deadline);
       let startedId: string;
       if (current.id === null) {
-        const created = await this.createContainer(realmId, root, deadline, current, epoch);
+        const created = await this.createContainer(realmId, root, deadline, current, epoch, graphId);
         if (created === null) {
           return this.machine.snapshot();
         }
@@ -297,7 +298,7 @@ export class LifecycleController {
         ) {
           throw error;
         }
-        const replacement = await this.recoverStaleContainer(startedId, realmId, root, deadline, current, epoch);
+        const replacement = await this.recoverStaleContainer(startedId, realmId, root, deadline, current, epoch, graphId);
         if (replacement === null) {
           return this.machine.snapshot();
         }
@@ -311,7 +312,7 @@ export class LifecycleController {
       }
       // The record is written as active before the in-memory transition commits. A failed write
       // is routed to failCreate while the session is still connecting, so memory and record agree.
-      this.persist(realmId, root, current.id, "active");
+      this.persist(realmId, root, current.id, "active", graphId);
       this.machine.transition("active", "container running");
     } catch (error: unknown) {
       // A start the budget gave up on is still in flight. adoptStart keeps its outcome, unless a
@@ -324,7 +325,7 @@ export class LifecycleController {
       ) {
         this.adoptStart(issued.start);
       }
-      return this.failCreate(error, realmId, root, current.id, epoch);
+      return this.failCreate(error, realmId, root, current.id, epoch, graphId);
     }
     return this.machine.snapshot();
   }
@@ -628,6 +629,7 @@ export class LifecycleController {
     root: PinnedRoot,
     containerId: string | null,
     epoch: number,
+    graphId?: string,
   ): StateSnapshot {
     // The transition is valid only for the startup that owns the session. A stop or newer create that owns it instead
     // changes no state here. Its port failure is kept for the next destroy, except a startup budget expiry.
@@ -640,11 +642,11 @@ export class LifecycleController {
     }
     if (!(error instanceof RealmError)) {
       this.machine.transition("error", PORT_FAILURE_CODE);
-      this.persist(realmId, root, containerId);
+      this.persist(realmId, root, containerId, this.machine.snapshot().state, graphId);
       throw makeRealmError(PORT_FAILURE_CODE);
     }
     this.machine.transition("error", error.code);
-    this.persist(realmId, root, containerId);
+    this.persist(realmId, root, containerId, this.machine.snapshot().state, graphId);
     return this.machine.snapshot();
   }
 
@@ -769,6 +771,7 @@ export class LifecycleController {
     deadline: number,
     current: { id: string | null },
     epoch: number,
+    graphId?: string,
   ): Promise<string | null> {
     const pending = this.issueCreate(root);
     let created: { readonly containerId: string };
@@ -800,7 +803,7 @@ export class LifecycleController {
       return null;
     }
     current.id = created.containerId;
-    this.persist(realmId, root, created.containerId);
+    this.persist(realmId, root, created.containerId, this.machine.snapshot().state, graphId);
     this.checkDeadline(deadline);
     return created.containerId;
   }
@@ -834,6 +837,7 @@ export class LifecycleController {
     deadline: number,
     current: { id: string | null },
     epoch: number,
+    graphId?: string,
   ): Promise<string | null> {
     if (this.recoveryDestroy !== null) {
       await this.awaitRecoveryDestroy(deadline);
@@ -858,9 +862,9 @@ export class LifecycleController {
       return null;
     }
     this.checkDeadline(deadline);
-    this.persist(realmId, root, null);
+    this.persist(realmId, root, null, this.machine.snapshot().state, graphId);
     this.checkDeadline(deadline);
-    return this.createContainer(realmId, root, deadline, current, epoch);
+    return this.createContainer(realmId, root, deadline, current, epoch, graphId);
   }
 
   // Issues the port create for a startup that has no container yet. The attempt number lets an
@@ -1104,10 +1108,14 @@ export class LifecycleController {
 
   // Writes the record with the current state. The record is the only place the
   // containerId survives a restart, so every change of it goes through here.
-  private persist(realmId: string, root: PinnedRoot, containerId: string | null, state: StateSnapshot["state"] = this.machine.snapshot().state): void {
+  private persist(realmId: string, root: PinnedRoot, containerId: string | null, state: StateSnapshot["state"] = this.machine.snapshot().state, graphId?: string): void {
+    // A create that carries no graphId keeps the stored binding, so hydrate and start
+    // paths preserve an already-stored graphId rather than dropping it.
+    const effective = graphId ?? this.deps.store.load(this.deps.sessionId)?.graphId;
     this.deps.store.save({
       realmId,
       sessionId: this.deps.sessionId,
+      ...(effective === undefined ? {} : { graphId: effective }),
       workspaceRoot: root.realPath,
       state,
       controlSocketPath: controlSocketPath(this.deps.store.stateDir),

@@ -129,6 +129,8 @@ function isWorkspaceRoot(value: unknown): value is string {
 // src/observe/ids.ts without importing it, so this module keeps its
 // five-import allowlist (P6-D10).
 const CORRELATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+// The graph id shape (R1): the same safe file-name set as src/session/graph-events.ts.
+const GRAPH_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 // True when the record carries exactly the listed own keys, no more and no fewer.
 // A host label: a lowercase letter, then up to 31 lowercase letters, digits or hyphens.
@@ -162,17 +164,28 @@ function selectionOfRecord(value: unknown): ControlSelection | undefined {
 }
 
 // The one validator for control selections. The daemon calls it on every request, and the client builds only
-// values it accepts. up carries only workspaceRoot and yields no selection; doctor may carry no params at all;
+// values it accepts. up carries workspaceRoot plus an optional graphId (R1) and yields no selection; doctor may carry no params at all;
 // host-boot carries exactly { report } and yields no selection. capability-attach carries exactly { selection, host }. tool
 // carries exactly { selection, tool } plus an optional token string and an optional caller correlation id (Phase 64).
 // Every refusal is SCHEMA_INVALID.
 export function parseControlSelection(
   method: ControlMethod,
   params: unknown,
-): { readonly selection: ControlSelection | null; readonly correlationId?: string } {
+): { readonly selection: ControlSelection | null; readonly correlationId?: string; readonly graphId?: string } {
   if (method === "up") {
-    if (!isRecord(params) || !hasExactKeys(params, ["workspaceRoot"]) || !isWorkspaceRoot(params["workspaceRoot"])) {
+    if (
+      !isRecord(params) ||
+      !(hasExactKeys(params, ["workspaceRoot"]) || hasExactKeys(params, ["workspaceRoot", "graphId"])) ||
+      !isWorkspaceRoot(params["workspaceRoot"])
+    ) {
       throw makeRealmError("SCHEMA_INVALID");
+    }
+    const graphId: unknown = params["graphId"];
+    if (graphId !== undefined) {
+      if (typeof graphId !== "string" || !GRAPH_ID_PATTERN.test(graphId)) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+      return { selection: null, graphId };
     }
     return { selection: null };
   }

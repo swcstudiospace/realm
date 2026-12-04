@@ -55,7 +55,7 @@ export interface DaemonClient {
   // Reads the daemon's lifecycle snapshot, its display status, and its policy mode.
   status(): Promise<DaemonStatus>;
   // Asks the daemon to create the sandbox for this client's workspace root (idempotent).
-  up(): Promise<DaemonStatus>;
+  up(options?: { readonly graphId?: string }): Promise<DaemonStatus>;
   // Dispatches one raw ToolCall. A refusal is a resolved ToolOutcome, not a throw. Same signature
   // as Pick<ToolDispatcher, "call">, so the MCP server and ACP adapter accept the client unchanged.
   // The optional context carries the caller's correlation id (Phase 64): a valid id is sent as the
@@ -289,8 +289,13 @@ export function connectDaemon(
       }
       return result;
     },
-    async up(): Promise<DaemonStatus> {
-      const result = await request("up", { workspaceRoot: selected.selection.workspaceRoot });
+    async up(options?: { readonly graphId?: string }): Promise<DaemonStatus> {
+      const params = {
+        workspaceRoot: selected.selection.workspaceRoot,
+        ...(options?.graphId === undefined ? {} : { graphId: options.graphId }),
+      };
+      parseControlSelection("up", params);
+      const result = await request("up", params);
       if (!isDaemonStatus(result) || result.sessionId !== selected.selection.sessionId) {
         throw makeRealmError("SCHEMA_INVALID");
       }

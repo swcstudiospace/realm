@@ -25,6 +25,8 @@ import {
   merkleRoot,
   merkleRootOfLeaves,
   publishAnchor,
+  parseAnchorRecord,
+  verifyAnchorRecord,
   type AnchorRecord,
   type AnchorRpc,
   type Ed25519Signer,
@@ -92,6 +94,16 @@ const SAMPLE_RECORD: AnchorRecord = {
   createdAt: "2026-10-23T12:00:00.000Z",
 };
 const SAMPLE_MEMO = `{"version":1,"sessionId":"${SESSION}","lineCount":3,"rootSha256":"${SAMPLE_ROOT}","createdAt":"2026-10-23T12:00:00.000Z"}`;
+const GRAPH_ID = "graph-1_v2";
+const SAMPLE_RECORD_V2: AnchorRecord = {
+  version: 2,
+  sessionId: SESSION,
+  lineCount: 3,
+  rootSha256: SAMPLE_ROOT,
+  createdAt: "2026-10-23T12:00:00.000Z",
+  graphId: GRAPH_ID,
+};
+const SAMPLE_MEMO_V2 = `{"version":2,"sessionId":"${SESSION}","lineCount":3,"rootSha256":"${SAMPLE_ROOT}","createdAt":"2026-10-23T12:00:00.000Z","graphId":"${GRAPH_ID}"}`;
 
 interface TestKey {
   readonly seed: Uint8Array;
@@ -343,6 +355,63 @@ void test("buildAnchorRecord fills version, session, line count, root and an ISO
   });
   assert.deepEqual(record, SAMPLE_RECORD);
   assert.equal(record.version, ANCHOR_RECORD_VERSION);
+});
+
+// Anchor record v2 (graph binding) ---------------------------------------------------------------
+
+void test("buildAnchorRecord with a graphId emits a version 2 record, and without one stays version 1 (H1 record v2)", () => {
+  const bound = buildAnchorRecord({ sessionId: SESSION, lines: [A, B, C], createdAt: new Date("2026-10-23T12:00:00.000Z"), graphId: GRAPH_ID });
+  assert.deepEqual(bound, SAMPLE_RECORD_V2);
+  assert.equal(bound.version, 2);
+  const unbound = buildAnchorRecord({ sessionId: SESSION, lines: [A, B, C], createdAt: new Date("2026-10-23T12:00:00.000Z") });
+  assert.deepEqual(unbound, SAMPLE_RECORD);
+  assert.equal(unbound.version, 1);
+});
+
+void test("buildAnchorRecord refuses a graphId outside the SAFE_ID shape as SCHEMA_INVALID (H1 record v2)", () => {
+  for (const graphId of ["", "-leading", "has space", "slash/inside", "x".repeat(129)]) {
+    const error = thrownAnchorError(() =>
+      buildAnchorRecord({ sessionId: SESSION, lines: [A, B, C], createdAt: new Date("2026-10-23T12:00:00.000Z"), graphId }),
+    );
+    assert.equal(error.code, "SCHEMA_INVALID", graphId);
+  }
+});
+
+void test("encodeMemo writes a version 2 record with graphId last in the fixed key order (H1 record v2)", () => {
+  assert.equal(encodeMemo(SAMPLE_RECORD_V2), SAMPLE_MEMO_V2);
+  assert.equal(encodeMemo(SAMPLE_RECORD_V2).includes("\n"), false);
+});
+
+void test("a version 2 record round-trips through build, encodeMemo, parse and verify over the same lines (H1 record v2)", () => {
+  const built = buildAnchorRecord({ sessionId: SESSION, lines: [A, B, C], createdAt: new Date("2026-10-23T12:00:00.000Z"), graphId: GRAPH_ID });
+  const parsed = parseAnchorRecord(JSON.parse(encodeMemo(built)));
+  assert.deepEqual(parsed, SAMPLE_RECORD_V2);
+  const content = encoder.encode("alpha\nbravo\ncharlie\n");
+  assert.deepEqual(verifyAnchorRecord(content, parsed), { ok: true, lines: 3 });
+});
+
+void test("a hand-written version 1 record still parses and verifies (H1 record v1)", () => {
+  const parsed = parseAnchorRecord(JSON.parse(SAMPLE_MEMO));
+  assert.deepEqual(parsed, SAMPLE_RECORD);
+  const content = encoder.encode("alpha\nbravo\ncharlie\n");
+  assert.deepEqual(verifyAnchorRecord(content, parsed), { ok: true, lines: 3 });
+});
+
+void test("verifyAnchorRecord passes versions 1 and 2 for the same lines, and graphId is not hashed (H1 record v2)", () => {
+  const content = encoder.encode("alpha\nbravo\ncharlie\n");
+  assert.deepEqual(verifyAnchorRecord(content, SAMPLE_RECORD), { ok: true, lines: 3 });
+  assert.deepEqual(verifyAnchorRecord(content, SAMPLE_RECORD_V2), { ok: true, lines: 3 });
+  const otherGraph: AnchorRecord = { ...SAMPLE_RECORD_V2, graphId: "other-graph" };
+  assert.deepEqual(verifyAnchorRecord(content, otherGraph), { ok: true, lines: 3 });
+});
+
+void test("parseAnchorRecord rejects an unknown version, a version 2 record without graphId, and a badly shaped graphId (H1 record v2)", () => {
+  assert.equal(parseAnchorRecord({ ...SAMPLE_RECORD_V2, version: 3 }), undefined);
+  assert.equal(parseAnchorRecord({ ...SAMPLE_RECORD_V2, version: "2" }), undefined);
+  const withoutGraphId = { ...SAMPLE_RECORD_V2, graphId: undefined };
+  assert.equal(parseAnchorRecord(withoutGraphId), undefined);
+  assert.equal(parseAnchorRecord({ ...SAMPLE_RECORD_V2, graphId: "has space" }), undefined);
+  assert.equal(parseAnchorRecord({ ...SAMPLE_RECORD_V2, graphId: 42 }), undefined);
 });
 
 // encodeMemo -----------------------------------------------------------------------------------

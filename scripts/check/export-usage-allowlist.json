@@ -3,6 +3,21 @@
   "note": "Explicit allowlist for scripts/check/export-usage-gate.mjs. Each entry is an export of src/ kept as a documented D-1306 test-only seam. Remove an entry when its export is deleted or gains a src importer; the gate fails on a stale entry.",
   "allowed": [
     {
+      "file": "src/session/graph-mapping.ts",
+      "name": "GraphTarget",
+      "reason": "R1 test-only seam (Phase 77): completeness pin over every GraphState and RootState; kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/session/graph-mapping.ts",
+      "name": "GRAPH_PHASE_TARGET",
+      "reason": "R1 test-only seam (Phase 77): fixture-tested dialect table; kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/session/graph-mapping.ts",
+      "name": "ROOT_PHASE_TARGET",
+      "reason": "R1 test-only seam (Phase 77): fixture-tested dialect table; kept as a documented seam, referenced only by tests"
+    },
+    {
       "file": "src/acp/agent.ts",
       "name": "ACP_PROTOCOL_VERSION",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"

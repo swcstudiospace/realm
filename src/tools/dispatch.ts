@@ -107,10 +107,17 @@ export type ToolOutcome =
 interface CallScope {
   readonly correlationId: string;
   readonly upId?: string;
+  // The graph binding of the session that admitted the call; present only when the session is bound to a graph, so
+  // both audit lines of every call over that session carry it and a line without one is the pre-binding shape.
+  readonly graphId?: string;
   // The verified attribution of a call made with a capability token (CAPT-07): host and key id on every line of the call.
   readonly host?: string;
   readonly kid?: string;
 }
+
+// The graph id shape (src/audit/log.ts holds the same pattern for the persisted line): a refused context id is
+// rejected here before any audit line, never written and relied on to fail at the log.
+const SAFE_GRAPH_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 // The verified principal the daemon passes when a capability token authorised the call: exactly host and kid.
 interface CallPrincipal {
@@ -161,7 +168,7 @@ export class ToolDispatcher {
   // is unchanged.
   async call(
     raw: unknown,
-    context?: { readonly correlationId?: string; readonly upId?: string; readonly principal?: CallPrincipal },
+    context?: { readonly correlationId?: string; readonly upId?: string; readonly graphId?: string; readonly principal?: CallPrincipal },
   ): Promise<ToolOutcome> {
     const parsed = validate("tools", raw);
     if (!parsed.ok) {
@@ -176,6 +183,10 @@ export class ToolDispatcher {
     if (upId !== undefined && !isCorrelationId(upId)) {
       return refused(tool, "SCHEMA_INVALID");
     }
+    const graphId = context?.graphId;
+    if (graphId !== undefined && !SAFE_GRAPH_ID.test(graphId)) {
+      return refused(tool, "SCHEMA_INVALID");
+    }
     const principal: unknown = context?.principal;
     if (principal !== undefined && !isPrincipal(principal)) {
       return refused(tool, "SCHEMA_INVALID");
@@ -183,6 +194,7 @@ export class ToolDispatcher {
     const scope: CallScope = {
       correlationId: supplied ?? newCorrelationId(),
       ...(upId === undefined ? {} : { upId }),
+      ...(graphId === undefined ? {} : { graphId }),
       ...(principal === undefined ? {} : { host: principal.host, kid: principal.kid }),
     };
     // Whether an audit line was written for this call. A refusal after admission is already
@@ -202,6 +214,7 @@ export class ToolDispatcher {
           this.deps.logger?.warn("tool.refused", {
             correlationId: scope.correlationId,
             ...(scope.upId === undefined ? {} : { upId: scope.upId }),
+            ...(scope.graphId === undefined ? {} : { graphId: scope.graphId }),
             ...(scope.host === undefined ? {} : { host: scope.host }),
             ...(scope.kid === undefined ? {} : { kid: scope.kid }),
             tool,

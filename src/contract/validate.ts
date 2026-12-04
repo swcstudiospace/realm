@@ -99,9 +99,11 @@ export type ToolCall = {
 }[ToolName];
 
 // A persisted session record. Its workspaceRoot is the directory the session is bound to.
+// graphId, when present, is the host-supplied graph binding (R1); absent means unbound.
 export interface SessionRecord {
   readonly realmId: string;
   readonly sessionId: string;
+  readonly graphId?: string;
   readonly workspaceRoot: string;
   readonly state: State;
   readonly controlSocketPath: string;

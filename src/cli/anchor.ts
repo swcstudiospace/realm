@@ -69,6 +69,33 @@ export function parseAnchorArgs(args: readonly string[]): AnchorArgs | undefined
   return { sessionId, publish, rpcUrl };
 }
 
+// The graph binding recorded on the session record, when the session is bound. An absent or unreadable record,
+// or a record with no graphId, means unbound (v1). A present but non-string graphId is SCHEMA_INVALID; a string
+// graphId is shape-checked by buildAnchorRecord, so a bad shape fails before anything is published.
+function graphIdOfSession(stateDir: string, sessionId: string): string | undefined {
+  const file = join(stateDir, "sessions", `${sessionId}.json`);
+  if (!existsSync(file)) {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const graphId = (parsed as Record<string, unknown>)["graphId"];
+  if (graphId === undefined) {
+    return undefined;
+  }
+  if (typeof graphId !== "string") {
+    throw new AnchorError(`session record for session ${sessionId} has a non-string graph id`, "SCHEMA_INVALID");
+  }
+  return graphId;
+}
+
 // Reads the session's audit log and builds its anchor record. A missing, unreadable or empty log is an AnchorError;
 // a filesystem failure is reported with a fixed message so no host path reaches the CLI output.
 function recordOfAuditLog(
@@ -100,7 +127,8 @@ function recordOfAuditLog(
   if (lines.length === 0) {
     throw new AnchorError(`audit log for session ${sessionId} has no lines`, "SCHEMA_INVALID");
   }
-  const record = buildAnchorRecord({ sessionId, lines, createdAt: now });
+  const graphId = graphIdOfSession(stateDir, sessionId);
+  const record = buildAnchorRecord({ sessionId, lines, createdAt: now, graphId });
   return { record, memo: encodeMemo(record) };
 }
 
