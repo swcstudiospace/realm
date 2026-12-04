@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-04
+
+### Added
+- feat(graph): Phase 77 graph dialect published (R1) (79c3c823)
+
 ## [0.11.2] - 2026-12-04
 
 ### Changed
