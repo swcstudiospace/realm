@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.5] - 2026-12-04
+
+### Added
+- feat(containment): escape suite verdict, narrowed claim, scheduled lane (R6) (3edd96c1)
+
 ## [0.12.4] - 2026-12-04
 
 ### Added
