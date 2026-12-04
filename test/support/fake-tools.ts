@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Policy, ToolName } from "../../src/contract/validate.js";
-import type { ErrorCode } from "../../src/core/errors.js";
+import { ERROR_CATALOGUE, type ErrorCode } from "../../src/core/errors.js";
 import { createEventBus, type EventBus } from "../../src/core/events.js";
 import { RealmStateMachine, type StateSnapshot } from "../../src/core/state-machine.js";
 import type { State } from "../../src/core/states.js";
@@ -237,12 +237,14 @@ export function makeHarness(t: TestContext, options: HarnessOptions = {}): Harne
   };
 }
 
-// The exact refusal a call returns. The retryable flag is the catalogue value for the code. causeCode is
-// present only when given, as in the dispatcher's own outcome.
+// The exact refusal a call returns. The retryable flag is the catalogue value for the code, and the
+// structured refusal envelope (state, reason) rides beside it, as in the dispatcher's own outcome.
+// causeCode is present only when given, as in the dispatcher's own outcome.
 export function refusal(tool: ToolName | null, code: ErrorCode, retryable: boolean, causeCode?: ErrorCode): ToolOutcome {
+  const envelope = { state: "refused" as const, reason: ERROR_CATALOGUE[code].reason };
   return causeCode === undefined
-    ? { outcome: "refused", tool, code, retryable }
-    : { outcome: "refused", tool, code, retryable, causeCode };
+    ? { outcome: "refused", tool, code, retryable, ...envelope }
+    : { outcome: "refused", tool, code, retryable, causeCode, ...envelope };
 }
 
 // Resolves after the current macrotask, so promise continuations that wait on a settled timer run.

@@ -102,7 +102,7 @@ async function checkWindow(rig: Rig, launched: Launched): Promise<void> {
     [11, "read"],
   ] as const) {
     const reply = await replyWithin(launched, id, `tools/call ${name}`);
-    assert.deepEqual(toolOutcomeOf(reply), { outcome: "refused", tool: name, code: "REALM_NOT_ACTIVE", retryable: true });
+    assert.deepEqual(toolOutcomeOf(reply), { outcome: "refused", tool: name, code: "REALM_NOT_ACTIVE", retryable: true, state: "refused", reason: "The realm is not active; the request can run once the session reaches active." });
   }
   assert.deepEqual(rig.dispatched, [], "no tool reached a dispatcher");
   assert.deepEqual(toolLines(rig), [], "no audit line names a tool: the refusal made no daemon request");

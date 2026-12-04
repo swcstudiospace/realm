@@ -98,12 +98,29 @@ export type ToolCall = {
   [K in ToolName]: { readonly [P in K]: ToolParams[P] };
 }[ToolName];
 
+// The tenancy kind (R3): which caller family a session serves.
+export type TenancyKind = "swarm-lane" | "gsd-phase" | "autonogrammer-machine" | "human" | "other";
+
+// The work identity a tenancy names (R3): exactly one of a claim, a plan phase, or a machine.
+export type TenancyWork =
+  | { readonly claimId: string; readonly correlation?: string }
+  | { readonly planPhase: string; readonly planStep?: string }
+  | { readonly machineId: string };
+
+// The host-supplied tenancy of a session (R3): kind plus work identity.
+export interface Tenancy {
+  readonly kind: TenancyKind;
+  readonly work: TenancyWork;
+}
+
 // A persisted session record. Its workspaceRoot is the directory the session is bound to.
 // graphId, when present, is the host-supplied graph binding (R1); absent means unbound.
+// tenancy, when present, is the host-supplied tenancy (R3); absent means unbound.
 export interface SessionRecord {
   readonly realmId: string;
   readonly sessionId: string;
   readonly graphId?: string;
+  readonly tenancy?: Tenancy;
   readonly workspaceRoot: string;
   readonly state: State;
   readonly controlSocketPath: string;

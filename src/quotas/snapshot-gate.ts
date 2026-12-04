@@ -6,9 +6,24 @@
 // POLICY_DENIED when nothing evictable fits. A sandbox predicate that throws reads as active:
 // an unproven sandbox never loses a checkpoint. The checkpoint library supplies the bounded
 // filesystem seams; snapshotLocked keeps calling enforceSnapshotQuota.
-import { makeRealmError } from "../core/errors.js";
+//
+// Tenancy (Phase 79, U3): an optional tenant scopes the fit to that tenant's sessions via
+// the passed-in tenancy map, so a runaway tenant is capped against the tenant aggregate
+// while a sibling tenant with headroom is unaffected. Eviction stays inside the creating
+// session under the same holds; an exhaustion refuse carries the quota payload (scope,
+// limit, used, advice) in the U2 envelope shape on the thrown RealmError, never dropped.
+// Unscoped callers observe exactly the Phase 62 semantics.
+import { RealmError } from "../core/errors.js";
 import type { CheckpointRecord } from "./inventory.js";
-import { checkQuotaFit, selectEvictionCandidates, type QuotaLimits } from "./quotas.js";
+import {
+  checkQuotaFit,
+  quotaRefusalFromBreach,
+  selectEvictionCandidates,
+  type QuotaBreach,
+  type QuotaLimits,
+  type QuotaRefusalEnvelope,
+  type TenantSessionUsage,
+} from "./quotas.js";
 
 export interface SnapshotQuotaSeams {
   // The session's checkpoint records, oldest mtime first; absent directories read as none.
@@ -19,6 +34,37 @@ export interface SnapshotQuotaSeams {
   readonly probeActive: () => Promise<boolean>;
   // Removes one checkpoint directory of the session by id.
   readonly evict: (id: string) => Promise<void>;
+  // Session-id to tenant-key identity from the session records, passed in by the caller.
+  // Never read from a store; absent, the tenant fit is unavailable and the gate is unscoped.
+  readonly tenantOf?: ReadonlyMap<string, string>;
+  // Every session of the tenant with its checkpoint records, including the creating
+  // session's; the gate counts the creating session separately with the pending create.
+  readonly listTenantSessions?: (tenant: string) => Promise<readonly TenantSessionRecords[]>;
+}
+
+export interface TenantSessionRecords {
+  readonly sessionId: string;
+  readonly records: readonly CheckpointRecord[];
+}
+
+export interface SnapshotQuotaOptions {
+  // The tenancy key (Session Record work identity) to scope this fit to. Absent, the fit
+  // and the eviction are exactly the unscoped Phase 62 behavior.
+  readonly tenant?: string;
+}
+
+// A quota exhaustion refusal. The catalogue code stays POLICY_DENIED (same reason, same
+// retryable) so existing callers map it unchanged; the quota payload rides along for a
+// dispatcher that wants the typed envelope instead of matching the advice text.
+export class QuotaRefusalError extends RealmError {
+  declare readonly quota: QuotaBreach;
+  declare readonly refusal: QuotaRefusalEnvelope;
+
+  constructor(breach: QuotaBreach) {
+    super("POLICY_DENIED");
+    this.quota = breach;
+    this.refusal = quotaRefusalFromBreach(breach);
+  }
 }
 
 export async function enforceSnapshotQuota(
@@ -26,20 +72,60 @@ export async function enforceSnapshotQuota(
   newBytes: number,
   quota: QuotaLimits,
   seams: SnapshotQuotaSeams,
+  options?: SnapshotQuotaOptions,
 ): Promise<void> {
   const records = await seams.listRecords();
   const committed = records.filter((record) => record.complete);
   const committedBytes = committed.reduce((sum, record) => sum + record.bytes, 0);
   const stateBytes = await seams.readStateBytes();
-  const breached = (evictedCount: number, evictedBytes: number): boolean =>
-    checkQuotaFit({
+  const tenant = options?.tenant;
+  const tenantScoped =
+    tenant !== undefined && seams.tenantOf !== undefined && seams.listTenantSessions !== undefined;
+  const otherSessions: TenantSessionUsage[] = [];
+  let tenantMap: Map<string, string> | undefined;
+  if (tenantScoped) {
+    tenantMap = new Map(seams.tenantOf);
+    tenantMap.set(sessionId, tenant);
+    const tenantSessions = await seams.listTenantSessions(tenant);
+    for (const entry of tenantSessions) {
+      if (entry.sessionId === sessionId) {
+        continue;
+      }
+      const own = entry.records.filter((record) => record.complete);
+      otherSessions.push({
+        sessionId: entry.sessionId,
+        checkpointCount: own.length,
+        checkpointBytes: own.reduce((sum, record) => sum + record.bytes, 0),
+      });
+    }
+  }
+  const fit = (evictedCount: number, evictedBytes: number): QuotaBreach | undefined => {
+    const creating: TenantSessionUsage = {
       sessionId,
       checkpointCount: committed.length + 1 - evictedCount,
       checkpointBytes: committedBytes + newBytes - evictedBytes,
+    };
+    if (tenantScoped && tenantMap !== undefined) {
+      return checkQuotaFit({
+        sessionId,
+        checkpointCount: creating.checkpointCount,
+        checkpointBytes: creating.checkpointBytes,
+        stateBytes,
+        limits: quota,
+        tenant,
+        tenantSessions: [...otherSessions, creating],
+        sessionTenant: tenantMap,
+      });
+    }
+    return checkQuotaFit({
+      sessionId,
+      checkpointCount: creating.checkpointCount,
+      checkpointBytes: creating.checkpointBytes,
       stateBytes,
       limits: quota,
-    }) !== undefined;
-  if (!breached(0, 0)) {
+    });
+  };
+  if (fit(0, 0) === undefined) {
     return;
   }
   let active: boolean;
@@ -52,14 +138,15 @@ export async function enforceSnapshotQuota(
   let evictedCount = 0;
   let evictedBytes = 0;
   for (const candidate of plan.evict) {
-    if (!breached(evictedCount, evictedBytes)) {
+    if (fit(evictedCount, evictedBytes) === undefined) {
       break;
     }
     await seams.evict(candidate.id);
     evictedCount += 1;
     evictedBytes += candidate.bytes;
   }
-  if (breached(evictedCount, evictedBytes)) {
-    throw makeRealmError("POLICY_DENIED");
+  const breach = fit(evictedCount, evictedBytes);
+  if (breach !== undefined) {
+    throw new QuotaRefusalError(breach);
   }
 }

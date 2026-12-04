@@ -1,5 +1,5 @@
 {
   "src/omp/plugin.ts": 1021,
-  "src/lifecycle/controller.ts": 1125,
-  "src/daemon/daemon.ts": 1072
+  "src/lifecycle/controller.ts": 1133,
+  "src/daemon/daemon.ts": 1095
 }

@@ -66,6 +66,7 @@ import {
   type ControlRequest,
   type ControlSelection,
   type SocketDirDeps,
+  type Tenancy,
 } from "./channel.js";
 import { createHostBootRecorder } from "./host-boot.js";
 import {
@@ -257,6 +258,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // The graph binding of the up that last reached the create of each session, mirroring upIds: its tool calls stamp
   // every audit line with it, and a session admitted without one stamps nothing.
   const graphIds = new Map<string, string>();
+  // The tenancy of the up that last reached the create of each session, mirroring graphIds (R3): the session-create
+  // and destroy audit lines stamp it, and a session admitted without one stamps nothing.
+  const tenancies = new Map<string, Tenancy>();
   const buildHandle = options.buildHandle ?? buildDaemonHandle;
   // The options every session's handle is built from. The runtime input and the session id are per session.
   const handleBase = {
@@ -420,6 +424,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     waiter: boolean,
     dispatchedAt: number,
     graphId?: string,
+    tenancy?: Tenancy,
   ): Promise<StatusResult> => {
     if (downRequested) {
       throw makeRealmError("REALM_STOPPING");
@@ -483,8 +488,17 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     } else {
       graphIds.set(sessionId, graphId);
     }
+    if (tenancy === undefined) {
+      tenancies.delete(sessionId);
+    } else {
+      tenancies.set(sessionId, tenancy);
+    }
     try {
-      snapshot = await current.handle.controller.create(pinned.realPath, graphId === undefined ? undefined : { graphId });
+      const createOpts = {
+        ...(graphId === undefined ? {} : { graphId }),
+        ...(tenancy === undefined ? {} : { tenancy }),
+      };
+      snapshot = await current.handle.controller.create(pinned.realPath, graphId === undefined && tenancy === undefined ? undefined : createOpts);
     } catch (error: unknown) {
       settleFailedCreate(ledger, registry, stateDir, sessionId, current.handle, fresh);
       throw error;
@@ -528,8 +542,10 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       entry.health.dispose();
       upIds.delete(sessionId);
       graphIds.delete(sessionId);
+      const sessionTenancy = tenancies.get(sessionId);
+      tenancies.delete(sessionId);
       // The destroy of the session is one line in its own audit file, written before the head of that file is read.
-      appendAudit(stateDir, { sessionId, tool: "session.destroy", outcome: "ok" });
+      appendAudit(stateDir, { sessionId, tool: "session.destroy", outcome: "ok", ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }) });
       options.onAuditHead?.(sessionId);
     }
     if (!downRequested && registry.size === 0 && ledger.reservedCount() === 0) {
@@ -615,6 +631,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     params: unknown,
     callerCorrelationId?: string,
     graphId?: string,
+    tenancy?: Tenancy,
   ): Promise<ControlReply> => {
     switch (method) {
       case "status": {
@@ -635,7 +652,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         try {
           result = await withSessionLock(
             sessionId,
-            () => admitUp(realPath, sessionId, correlationId, waiter, startedAt, graphId),
+            () => admitUp(realPath, sessionId, correlationId, waiter, startedAt, graphId, tenancy),
             upWaitMs,
           );
         } catch (error: unknown) {
@@ -663,6 +680,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const verdict = capabilityGate?.check({ tool, token: frame["token"], sessionId });
         const upId = upIds.get(sessionId);
         const sessionGraphId = graphIds.get(sessionId);
+        const sessionTenancy = tenancies.get(sessionId);
         if (verdict?.ok === false) {
           // The denial still joins on one id: the caller's valid id verbatim, else one mint for this request.
           const denialId = callerCorrelationId ?? newCorrelationId();
@@ -672,6 +690,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
             sessionId,
             ...(upId === undefined ? {} : { upId }),
             ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
+            ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
             tool: verdict.tool,
             outcome: "refused",
             code: "POLICY_DENIED",
@@ -691,6 +710,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
             correlationId,
             ...(upId === undefined ? {} : { upId }),
             ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
+            ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }),
             ...(verdict?.ok === true ? { principal: verdict.principal } : {}),
           });
           const elapsed = Math.round(performance.now() - startedAt);
@@ -702,6 +722,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
               sessionId,
               ...(upId === undefined ? {} : { upId }),
               ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
+              ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
               tool: toolName,
               outcome: "refused",
               code: outcome.code,
@@ -721,6 +742,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
             sessionId,
             ...(upId === undefined ? {} : { upId }),
             ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
+            ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
             tool: toolName,
             outcome: "done",
             durationMs: elapsed,
@@ -734,6 +756,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
             sessionId,
             ...(upId === undefined ? {} : { upId }),
             ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
+            ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
             tool: "unknown",
             outcome: "error",
             code: codeOf(error),
@@ -848,7 +871,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const dispatchRequest = async (method: ControlMethod, id: ControlId, params: unknown): Promise<ControlReply> => {
     try {
       const parsed = parseControlSelection(method, params);
-      return await dispatch(method, id, parsed.selection, params, parsed.correlationId, parsed.graphId);
+      return await dispatch(method, id, parsed.selection, params, parsed.correlationId, parsed.graphId, parsed.tenancy);
     } catch (error: unknown) {
       return refusalReply(id, error);
     }

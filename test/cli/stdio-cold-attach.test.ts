@@ -142,7 +142,7 @@ void test("window: every tool call is refused REALM_NOT_ACTIVE, retryable, with 
     assert.equal(result.isError, true, `${call.name} is an error result`);
     assert.deepEqual(
       toolOutcomeOf(reply),
-      { outcome: "refused", tool: call.name, code: "REALM_NOT_ACTIVE", retryable: true },
+      { outcome: "refused", tool: call.name, code: "REALM_NOT_ACTIVE", retryable: true, state: "refused", reason: "The realm is not active; the request can run once the session reaches active." },
       `${call.name} is refused REALM_NOT_ACTIVE, retryable`,
     );
     id += 1;
@@ -164,7 +164,7 @@ void test("window: an unlabelled session behaves the same", async () => {
   const session = start({ argv: ["mcp", "--workspace", WORKSPACE], world });
   session.input.write(callStatus(1));
   const reply = await untilReply(session, 1);
-  assert.deepEqual(toolOutcomeOf(reply), { outcome: "refused", tool: "status", code: "REALM_NOT_ACTIVE", retryable: true });
+  assert.deepEqual(toolOutcomeOf(reply), { outcome: "refused", tool: "status", code: "REALM_NOT_ACTIVE", retryable: true, state: "refused", reason: "The realm is not active; the request can run once the session reaches active." });
   hold.release();
   await untilAttached(session);
   session.input.write(callStatus(2));
@@ -208,7 +208,7 @@ void test("retry in the window starts no second attach and is refused REALM_NOT_
   world.gateUp = hold.gate;
   const session = start({ argv: ["mcp", "--host", "claude", "--workspace", WORKSPACE], world });
   session.input.write(callFrame(1, "retry", {}));
-  assert.deepEqual(toolOutcomeOf(await untilReply(session, 1)), { outcome: "refused", tool: "retry", code: "REALM_NOT_ACTIVE", retryable: true });
+  assert.deepEqual(toolOutcomeOf(await untilReply(session, 1)), { outcome: "refused", tool: "retry", code: "REALM_NOT_ACTIVE", retryable: true, state: "refused", reason: "The realm is not active; the request can run once the session reaches active." });
   assert.equal(world.log.filter((entry) => entry === "up").length, 1, "still the one up");
   hold.release();
   await untilAttached(session);

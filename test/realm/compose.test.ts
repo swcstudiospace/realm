@@ -115,6 +115,8 @@ void test("OMP-05: a write while non-active is refused in required mode and warn
     tool: "write",
     code: "REALM_UNBOUND",
     retryable: ERROR_CATALOGUE["REALM_UNBOUND"].retryable,
+    state: "refused",
+    reason: "No workspace is bound to this realm session; bind a workspace root first.",
   });
   assert.equal(readFileSync(join(requiredFixture.ws, "doc.txt"), "utf8"), "original");
 

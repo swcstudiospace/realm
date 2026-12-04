@@ -132,6 +132,76 @@ const CORRELATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 // The graph id shape (R1): the same safe file-name set as src/session/graph-events.ts.
 const GRAPH_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
+// The tenancy kind set (R3).
+export type TenancyKind = "swarm-lane" | "gsd-phase" | "autonogrammer-machine" | "human" | "other";
+
+// The work identity shapes (R3): exactly one of a claim, a plan phase, or a machine.
+export type TenancyWork =
+  | { readonly claimId: string; readonly correlation?: string }
+  | { readonly planPhase: string; readonly planStep?: string }
+  | { readonly machineId: string };
+
+// The host-supplied tenancy (R3). Declared here, structurally identical to the
+// contract Tenancy, so this module keeps its five-import allowlist (P6-D10).
+export interface Tenancy {
+  readonly kind: TenancyKind;
+  readonly work: TenancyWork;
+}
+
+const TENANCY_KINDS: readonly string[] = ["swarm-lane", "gsd-phase", "autonogrammer-machine", "human", "other"];
+
+function isSafeId(value: unknown): value is string {
+  return typeof value === "string" && GRAPH_ID_PATTERN.test(value);
+}
+
+// The tenancy work shapes (R3). Every id is SAFE_ID; the key set must be exactly
+// one of the three shapes. Returns undefined for any other shape.
+function tenancyWorkOf(value: unknown): TenancyWork | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  if (hasExactKeys(value, ["claimId"]) || hasExactKeys(value, ["claimId", "correlation"])) {
+    const claimId: unknown = value["claimId"];
+    const correlation: unknown = value["correlation"];
+    if (!isSafeId(claimId) || (correlation !== undefined && !isSafeId(correlation))) {
+      return undefined;
+    }
+    return correlation === undefined ? { claimId } : { claimId, correlation };
+  }
+  if (hasExactKeys(value, ["planPhase"]) || hasExactKeys(value, ["planPhase", "planStep"])) {
+    const planPhase: unknown = value["planPhase"];
+    const planStep: unknown = value["planStep"];
+    if (!isSafeId(planPhase) || (planStep !== undefined && !isSafeId(planStep))) {
+      return undefined;
+    }
+    return planStep === undefined ? { planPhase } : { planPhase, planStep };
+  }
+  if (hasExactKeys(value, ["machineId"])) {
+    const machineId: unknown = value["machineId"];
+    if (!isSafeId(machineId)) {
+      return undefined;
+    }
+    return { machineId };
+  }
+  return undefined;
+}
+
+// The tenancy of an up request (R3): exactly { kind, work }. Returns undefined for any other shape.
+function tenancyOfRecord(value: unknown): Tenancy | undefined {
+  if (!isRecord(value) || !hasExactKeys(value, ["kind", "work"])) {
+    return undefined;
+  }
+  const kind: unknown = value["kind"];
+  if (typeof kind !== "string" || !TENANCY_KINDS.includes(kind)) {
+    return undefined;
+  }
+  const work = tenancyWorkOf(value["work"]);
+  if (work === undefined) {
+    return undefined;
+  }
+  return { kind: kind as TenancyKind, work };
+}
+
 // True when the record carries exactly the listed own keys, no more and no fewer.
 // A host label: a lowercase letter, then up to 31 lowercase letters, digits or hyphens.
 const HOST_LABEL = /^[a-z][a-z0-9-]{0,31}$/;
@@ -164,30 +234,37 @@ function selectionOfRecord(value: unknown): ControlSelection | undefined {
 }
 
 // The one validator for control selections. The daemon calls it on every request, and the client builds only
-// values it accepts. up carries workspaceRoot plus an optional graphId (R1) and yields no selection; doctor may carry no params at all;
+// values it accepts. up carries workspaceRoot plus an optional graphId (R1) and an optional tenancy (R3) and yields no selection; doctor may carry no params at all;
 // host-boot carries exactly { report } and yields no selection. capability-attach carries exactly { selection, host }. tool
 // carries exactly { selection, tool } plus an optional token string and an optional caller correlation id (Phase 64).
 // Every refusal is SCHEMA_INVALID.
 export function parseControlSelection(
   method: ControlMethod,
   params: unknown,
-): { readonly selection: ControlSelection | null; readonly correlationId?: string; readonly graphId?: string } {
+): { readonly selection: ControlSelection | null; readonly correlationId?: string; readonly graphId?: string; readonly tenancy?: Tenancy } {
   if (method === "up") {
-    if (
-      !isRecord(params) ||
-      !(hasExactKeys(params, ["workspaceRoot"]) || hasExactKeys(params, ["workspaceRoot", "graphId"])) ||
-      !isWorkspaceRoot(params["workspaceRoot"])
-    ) {
+    if (!isRecord(params) || !isWorkspaceRoot(params["workspaceRoot"])) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const graphId: unknown = params["graphId"];
-    if (graphId !== undefined) {
-      if (typeof graphId !== "string" || !GRAPH_ID_PATTERN.test(graphId)) {
-        throw makeRealmError("SCHEMA_INVALID");
-      }
-      return { selection: null, graphId };
+    const tenancyRaw: unknown = params["tenancy"];
+    // up carries workspaceRoot plus optional graphId and optional tenancy; any other key is refused.
+    const keys = Object.keys(params);
+    if (!keys.every((key) => key === "workspaceRoot" || key === "graphId" || key === "tenancy")) {
+      throw makeRealmError("SCHEMA_INVALID");
     }
-    return { selection: null };
+    if (graphId !== undefined && (typeof graphId !== "string" || !GRAPH_ID_PATTERN.test(graphId))) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const tenancy = tenancyRaw === undefined ? undefined : tenancyOfRecord(tenancyRaw);
+    if (tenancyRaw !== undefined && tenancy === undefined) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return {
+      selection: null,
+      ...(graphId === undefined ? {} : { graphId }),
+      ...(tenancy === undefined ? {} : { tenancy }),
+    };
   }
   if (method === "doctor" && params === undefined) {
     return { selection: null };

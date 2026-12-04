@@ -38,6 +38,23 @@ export type ExecShape =
 // Optional: a line with no phase keeps the pre-stage shape.
 export type AuditPhase = "admission" | "result" | "reconciliation";
 
+// The tenancy kind set (R3).
+export type AuditTenancyKind = "swarm-lane" | "gsd-phase" | "autonogrammer-machine" | "human" | "other";
+
+// The tenancy work identity shapes (R3), declared structurally so this module
+// does not import the contract layer (D-20).
+export type AuditTenancyWork =
+  | { readonly claimId: string; readonly correlation?: string }
+  | { readonly planPhase: string; readonly planStep?: string }
+  | { readonly machineId: string };
+
+// The tenancy (R3) of a session, stamped structurally so this module does not
+// import the contract layer (D-20).
+export interface AuditTenancy {
+  readonly kind: AuditTenancyKind;
+  readonly work: AuditTenancyWork;
+}
+
 export interface AuditEntryInput {
   readonly sessionId: string;
   readonly tool: string;
@@ -59,6 +76,8 @@ export interface AuditEntryInput {
   readonly kid?: string;
   // Optional graph binding (R1): written only when present, so a line without one is the pre-binding shape.
   readonly graphId?: string;
+  // Optional tenancy (R3): written only when present, so a line without one is the pre-tenancy shape.
+  readonly tenancy?: AuditTenancy;
 }
 
 export function summarizeExec(exec: ExecShape): ExecSummary {
@@ -84,6 +103,68 @@ const CORRELATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 // The host id and key id of a capability principal (src/capability/token.ts holds the same two shapes).
 const AUDIT_HOST = /^[a-z][a-z0-9-]{0,31}$/;
 const AUDIT_KID = /^[a-z0-9]{1,16}$/;
+// The tenancy kind set (R3).
+const AUDIT_TENANCY_KINDS: readonly string[] = ["swarm-lane", "gsd-phase", "autonogrammer-machine", "human", "other"];
+
+function isRecordValue(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasExactKeysValue(record: Record<string, unknown>, keys: readonly string[]): boolean {
+  const own = Object.keys(record);
+  return own.length === keys.length && keys.every((key) => own.includes(key));
+}
+
+function isSafeIdValue(value: unknown): value is string {
+  return typeof value === "string" && SAFE_SESSION_ID.test(value);
+}
+
+// The tenancy work shapes (R3): exactly one of a claim, a plan phase, or a machine, every id SAFE_ID.
+function auditTenancyWorkOf(value: unknown): AuditTenancyWork | undefined {
+  if (!isRecordValue(value)) {
+    return undefined;
+  }
+  if (hasExactKeysValue(value, ["claimId"]) || hasExactKeysValue(value, ["claimId", "correlation"])) {
+    const claimId: unknown = value["claimId"];
+    const correlation: unknown = value["correlation"];
+    if (!isSafeIdValue(claimId) || (correlation !== undefined && !isSafeIdValue(correlation))) {
+      return undefined;
+    }
+    return correlation === undefined ? { claimId } : { claimId, correlation };
+  }
+  if (hasExactKeysValue(value, ["planPhase"]) || hasExactKeysValue(value, ["planPhase", "planStep"])) {
+    const planPhase: unknown = value["planPhase"];
+    const planStep: unknown = value["planStep"];
+    if (!isSafeIdValue(planPhase) || (planStep !== undefined && !isSafeIdValue(planStep))) {
+      return undefined;
+    }
+    return planStep === undefined ? { planPhase } : { planPhase, planStep };
+  }
+  if (hasExactKeysValue(value, ["machineId"])) {
+    const machineId: unknown = value["machineId"];
+    if (!isSafeIdValue(machineId)) {
+      return undefined;
+    }
+    return { machineId };
+  }
+  return undefined;
+}
+
+// The tenancy of an audit line (R3): exactly { kind, work }. Returns undefined for any other shape.
+function auditTenancyOf(value: unknown): AuditTenancy | undefined {
+  if (!isRecordValue(value) || !hasExactKeysValue(value, ["kind", "work"])) {
+    return undefined;
+  }
+  const kind: unknown = value["kind"];
+  if (typeof kind !== "string" || !AUDIT_TENANCY_KINDS.includes(kind)) {
+    return undefined;
+  }
+  const work = auditTenancyWorkOf(value["work"]);
+  if (work === undefined) {
+    return undefined;
+  }
+  return { kind: kind as AuditTenancyKind, work };
+}
 
 export function appendAudit(stateDir: string, input: AuditEntryInput): void {
   if (!SAFE_SESSION_ID.test(input.sessionId)) {
@@ -94,7 +175,8 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
   if (
     (input.host !== undefined && !AUDIT_HOST.test(input.host)) ||
     (input.kid !== undefined && !AUDIT_KID.test(input.kid)) ||
-    (input.graphId !== undefined && !SAFE_SESSION_ID.test(input.graphId))
+    (input.graphId !== undefined && !SAFE_SESSION_ID.test(input.graphId)) ||
+    (input.tenancy !== undefined && auditTenancyOf(input.tenancy) === undefined)
   ) {
     throw makeRealmError("SCHEMA_INVALID");
   }
@@ -106,6 +188,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     ...(input.host === undefined ? {} : { host: input.host }),
     ...(input.kid === undefined ? {} : { kid: input.kid }),
     ...(input.graphId === undefined ? {} : { graphId: input.graphId }),
+    ...(input.tenancy === undefined ? {} : { tenancy: input.tenancy }),
     tool: input.tool,
     outcome: input.outcome,
     phase: input.phase,

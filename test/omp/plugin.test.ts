@@ -1346,7 +1346,7 @@ void test("HARN-02 C2: registered inactive fail-closed write refuses REALM_NOT_A
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitForDetail(fixture.ui, "runner unavailable");
   const result = await toolOf(fixture.pi, "write").execute("inactive", { path: "c2.txt", content: "denied" });
-  assert.deepEqual(result.details, { outcome: "refused", tool: "write", code: "REALM_NOT_ACTIVE", retryable: true });
+  assert.deepEqual(result.details, { outcome: "refused", tool: "write", code: "REALM_NOT_ACTIVE", retryable: true, state: "refused", reason: "The realm is not active; the request can run once the session reaches active." });
   assert.ok(!existsSync(join(workspace, "c2.txt")));
   assert.deepEqual(fixture.ui.notifications, []);
 });
