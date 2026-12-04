@@ -1,0 +1,36 @@
+{
+  "version": "1",
+  "measuredAtMs": 1796394414799,
+  "perMachine": {
+    "diskBytes": 0,
+    "ramBytes": 2147483648,
+    "provenance": "checkpoint-committed"
+  },
+  "diskGrowthBytesPerDay": null,
+  "headrooms": [
+    {
+      "resource": "cpu",
+      "total": 8,
+      "free": 8,
+      "perMachine": 1,
+      "sustainable": 8
+    },
+    {
+      "resource": "ram",
+      "total": 33653825536,
+      "free": 20761337856,
+      "perMachine": 2147483648,
+      "sustainable": 9
+    },
+    {
+      "resource": "disk",
+      "total": 9100824576,
+      "free": 9100824576,
+      "perMachine": 1,
+      "sustainable": 9100824576
+    }
+  ],
+  "bindingResource": "cpu",
+  "sustainableMachines": 8,
+  "uptimeSeconds": 37366.59
+}

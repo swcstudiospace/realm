@@ -1343,9 +1343,24 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/quotas/inventory.ts",
-      "name": "FsSeams",
-      "reason": "D-1306 test-only seam: fake-seams type for hermetic quota inventory tests, referenced only by tests"
+      "file": "src/quotas/capacity.ts",
+      "name": "measureCapacity",
+      "reason": "R7 test-only seam (Phase 83): the capacity drill; referenced only by tests and the checked-in record"
+    },
+    {
+      "file": "src/quotas/capacity.ts",
+      "name": "checkAdmission",
+      "reason": "R7 test-only seam (Phase 83): the admission check; referenced only by tests"
+    },
+    {
+      "file": "src/quotas/reaping.ts",
+      "name": "reapOrphans",
+      "reason": "R7 test-only seam (Phase 83): the orphan reaper; referenced only by tests"
+    },
+    {
+      "file": "src/quotas/reaping.ts",
+      "name": "OrphanReapOutcome",
+      "reason": "R7 test-only seam (Phase 83): reaper outcome type; referenced only by tests"
     },
     {
       "file": "src/quotas/snapshot-gate.ts",
