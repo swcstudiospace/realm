@@ -1,0 +1,70 @@
+# Live-debt register — deferred live proofs (Phase 78)
+
+Generated register, not a hand-kept list. The machine-readable register is
+emitted by the generator (`scripts/check/live-debt.mjs`, Phase 78 U1,
+D78-5); this page is a human-readable rendering of that generator's
+current output. Regenerate — never hand-keep: to refresh this page, run
+`node scripts/check/live-debt.mjs --format markdown` (or `--format json`
+for the machine-readable register) and paste its output; the generator
+reads the phase records and emits the register, it never writes a file.
+
+Regenerate (from the checkout root):
+
+```sh
+node scripts/check/live-debt.mjs --format markdown
+```
+
+Scope: phases 71, 72, 73 — the v11.0 live-carried halves recorded in
+`.planning/phases/78-live-proof-scheduled/78-CONTEXT.md` (D78-2/D78-3/D78-5).
+The lane is the operator lane (D78-2): CI is GitHub-hosted and the live
+gates skip there by design, so no CI lane exists. Receipts live outside
+the repo and are cited by date/run-id (D78-3); this page never commits a
+receipt or a host-local absolute path.
+
+## Update rule
+
+The register updates from receipts only. A proven receipt — a phase
+summary whose live-proof line records the proof as proven ("live proof"
+carrying "proven" or "receipt landed") — flips the entry to
+`closed-by-receipt`; it does not delete the entry. If both a deferred
+and a proven line are present, the deferred record still governs: the
+receipt must replace the deferred line. Open debt with no receipt stays
+`open`.
+
+## Audit-close rule
+
+A milestone cannot audit-close with unlisted debt (D78-5): the generator
+plus its test are the enforcement, not prose. Any debt that is not in
+this generated register blocks audit-close.
+
+## Current totals
+
+Sourced from the generator output run on 2026-12-04 (register version 1;
+generated 2026-12-04, audit closed 2026-12-04). Age is the whole days from
+the audit `closed_at` to the generator's `--now` (default: today, UTC);
+re-running on a later date moves age.
+
+| metric | value |
+|---|---|
+| Open | 3 |
+| Closed-by-receipt | 0 |
+| Total entries | 3 |
+
+## Per-phase entries
+
+As emitted by the generator on 2026-12-04 (open 3; closed-by-receipt 0):
+
+| phase | item | proof | needs | age (days) | lane | status |
+|---|---|---|---|---|---|---|
+| 71 | Display transport | Deferred: U5 single live attach with versioned receipt + denied-attach probe (needs merged code on the live line + shared live lock + quiet host). | merged code on the live line + shared live lock + quiet host | 0 | operator | open |
+| 72 | Input path | Live proof deferred: merges land on non-live tree; re-run hermetic suite + live session after merge/deploy on the live stack (serialised live lock). | serialised live lock | 0 | operator | open |
+| 73 | Autonogrammer interface | Live proof deferred to merged tree (serialised live lock). | serialised live lock | 0 | operator | open |
+
+## Live-window discipline
+
+Deferred live proofs run in the shared live window: one live run at a
+time, serialised by the shared live lock, on the live stack only. The
+operator discipline (preconditions, the shared live lock, and the
+"one live run at a time" rule) is in `docs/verification-evidence/runbook.md`
+section 0; the export gate that closes each entry from a receipt is in
+`docs/verification-evidence/verification-export.md` section 4.
