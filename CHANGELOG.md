@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.11.1] - 2026-12-04
+
+### Changed
+- Stage 70: RDP desktop image proof (Ubuntu LTS, snapshot-pinned) (#285) (d18fb1fe)
+
 ## [0.11.0] - 2026-11-30
 
 ### Changed
