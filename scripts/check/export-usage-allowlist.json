@@ -23,6 +23,11 @@
       "reason": "R4 test-only seam (Phase 80): the table version referenced by tests; kept as a documented seam, referenced only by tests"
     },
     {
+      "file": "src/session/pairs.ts",
+      "name": "readPairs",
+      "reason": "R5 test-only seam (Phase 81): per-session pair reading; kept as a documented seam, referenced only by tests"
+    },
+    {
       "file": "src/quotas/snapshot-gate.ts",
       "name": "TenantSessionRecords",
       "reason": "R3 test-only seam (Phase 79): tenant session map input; kept as a documented seam, referenced only by tests"

@@ -56,11 +56,14 @@ import {
   type QuotaLimits,
 } from "../quotas/quotas.js";
 import { controlSocketPath, isSessionId, type EnvironmentLike } from "../session/paths.js";
-import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import type { CliResult } from "./main.js";
+import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
+import { lookupPairs, recordPair, type CheckpointPairInput } from "../session/pairs.js";
 
 export const CHECKPOINT_USAGE =
-  "realm checkpoint: usage: realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>";
+  "realm checkpoint: usage: realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>" +
+  " | realm checkpoint pairs --graph <graphId>" +
+  " | realm checkpoint record-pair --session <sessionId> --realm <snapshotId> --substrate <substrateId> [--graph <graphId>]";
 
 // The bound on one Podman call of the stopped-sandbox proof, in milliseconds.
 export const PODMAN_PROOF_TIMEOUT_MS = 10_000;
@@ -126,6 +129,74 @@ function parseCheckpointArgs(words: readonly string[]): CheckpointArgs | undefin
   return { command, workspace, checkpointId };
 }
 
+// The checkpoint pair surfaces (R5): a graph lookup printing the pair set, and an
+// imperative record-pair for order realm-first. No daemon is needed: both read only
+// the configured state directory.
+interface PairsArgs {
+  readonly kind: "pairs";
+  readonly graphId: string;
+}
+
+interface RecordPairArgs {
+  readonly kind: "record-pair";
+  readonly sessionId: string;
+  readonly realmSnapshotId: string;
+  readonly substrateCheckpointId: string;
+  readonly graphId?: string;
+}
+
+function parsePairsArgs(words: readonly string[]): PairsArgs | RecordPairArgs | undefined {
+  const [command, ...flags] = words;
+  if (command === "pairs") {
+    const [flag, value] = flags;
+    if (flags.length !== 2 || flag !== "--graph" || value === undefined || !isSessionId(value)) {
+      return undefined;
+    }
+    return { kind: "pairs", graphId: value };
+  }
+  if (command === "record-pair") {
+    if (flags.length !== 6 && flags.length !== 8) {
+      return undefined;
+    }
+    const kv = new Map<string, string>();
+    for (let i = 0; i + 1 < flags.length; i += 2) {
+      const flag = flags[i];
+      const value = flags[i + 1];
+      if (flag === undefined || value === undefined || kv.has(flag)) {
+        return undefined;
+      }
+      kv.set(flag, value);
+    }
+    const sessionId = kv.get("--session");
+    const realmSnapshotId = kv.get("--realm");
+    const substrateCheckpointId = kv.get("--substrate");
+    const graphId = kv.get("--graph");
+    if (sessionId === undefined || realmSnapshotId === undefined || substrateCheckpointId === undefined) {
+      return undefined;
+    }
+    if (!isSessionId(sessionId) || !isSessionId(realmSnapshotId) || !isSessionId(substrateCheckpointId)) {
+      return undefined;
+    }
+    if (graphId !== undefined && !isSessionId(graphId)) {
+      return undefined;
+    }
+    for (const key of kv.keys()) {
+      if (key !== "--session" && key !== "--realm" && key !== "--substrate" && key !== "--graph") {
+        return undefined;
+      }
+    }
+    return {
+      kind: "record-pair",
+      sessionId,
+      realmSnapshotId,
+      substrateCheckpointId,
+      ...(graphId === undefined ? {} : { graphId }),
+    };
+  }
+  return undefined;
+}
+
+
 // The catalogue code and reason for a failure; a non-RealmError maps to SCHEMA_INVALID, as failureFor does in main.ts.
 function refusal(error: unknown): CliResult {
   const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
@@ -170,8 +241,41 @@ async function listThroughPodman(env: EnvironmentLike, key: string, value: strin
   }
   return new LibpodClient(socketPath).listContainersByLabel(key, value);
 }
+// The checkpoint pair surfaces (R5): a lookup prints the pair set for a graph as JSON; record-pair writes one
+// realm-first pair and prints it back. Both need only the state directory, never the daemon.
+function runPairsCommand(args: PairsArgs | RecordPairArgs, deps: CheckpointDeps): CliResult {
+  const resolved = configOf(deps);
+  if (!("config" in resolved)) {
+    return {
+      exitCode: 2,
+      stdout: "",
+      stderr: `realm checkpoint: cannot resolve a state directory (the realm config file under an absolute XDG_CONFIG_HOME or HOME must be present and valid) (${resolved.code})\n`,
+    };
+  }
+  const { stateDir } = resolved.config;
+  try {
+    if (args.kind === "pairs") {
+      const pairs = lookupPairs(stateDir, { graphId: args.graphId });
+      return { exitCode: 0, stdout: `${JSON.stringify({ graphId: args.graphId, pairs, count: pairs.length })}\n`, stderr: "" };
+    }
+    const pair: CheckpointPairInput = {
+      substrateCheckpointId: args.substrateCheckpointId,
+      realmSnapshotId: args.realmSnapshotId,
+      order: "realm-first",
+      ...(args.graphId === undefined ? {} : { graphId: args.graphId }),
+    };
+    const record = recordPair(stateDir, args.sessionId, pair);
+    return { exitCode: 0, stdout: `${JSON.stringify(record)}\n`, stderr: "" };
+  } catch (error) {
+    return refusal(error);
+  }
+}
 
 export async function runCheckpointCommand(words: readonly string[], deps: CheckpointDeps): Promise<CliResult> {
+  const pairsArgs = parsePairsArgs(words);
+  if (pairsArgs !== undefined) {
+    return runPairsCommand(pairsArgs, deps);
+  }
   const args = parseCheckpointArgs(words);
   if (args === undefined) {
     return { exitCode: 2, stdout: "", stderr: `${CHECKPOINT_USAGE}\n` };
