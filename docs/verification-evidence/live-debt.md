@@ -68,3 +68,30 @@ operator discipline (preconditions, the shared live lock, and the
 "one live run at a time" rule) is in `docs/verification-evidence/runbook.md`
 section 0; the export gate that closes each entry from a receipt is in
 `docs/verification-evidence/verification-export.md` section 4.
+
+## Attach-matrix drill pointer (Phase 78 U3)
+
+The cold/warm x with/without-desktop attach-matrix drill runner is
+`scripts/check/attach-matrix.mjs` (tests:
+`scripts/check/attach-matrix.test.mjs`). It is hermetic: it consumes
+recorded latency baselines (`LatencyBaseline`, the shape written by
+`test/integration/attach-latency-live.test.ts:205` and read by
+`src/doctor/latency-slo-check.ts`) and emits one versioned receipt JSON
+to stdout; it performs no live execution. This section is a pointer
+only: it adds no register entry and changes no total above.
+
+Live runs of the drill are operator lane (D78-2): the shared live
+window, one live run at a time under the shared live lock, with the
+real image digest recorded in the outside-repo receipt and cited here
+by date/run-id when it lands (D78-3); the receipt envelope is
+generalized from the Phase 71 attach receipt (`DesktopAttachRecord`,
+`src/runtime/desktop-attach.ts:69`). Operator next action: run the
+live drill on the live stack with the real digest and land the
+outside-repo receipt, then cite its date/run-id in this register.
+
+Explain-the-number binding-resource callout: every reported matrix
+number must name its binding resource — a cold number binds container
+creation, a warm number binds live-session reuse; a number reported
+without its binding resource is not evidence. The SLO posture stays
+warn-only until the first measured numbers are owner-accepted (D78-4;
+measure-then-freeze, no budget frozen here).
