@@ -1,0 +1,174 @@
+// Snapshot quota gate (Phase 62): past a cap the gate refuses with POLICY_DENIED while
+// the same input carries operator advice through checkQuotaFit; eviction is
+// hold-protected (never under an active sandbox, never the only or newest checkpoint,
+// never a partial) and stops as soon as the caps fit. A probe that throws reads as
+// active, so an unproven sandbox never loses a checkpoint. Hermetic: fake seams only,
+// no filesystem, no daemon.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { RealmError } from "../../src/core/errors.js";
+import type { CheckpointRecord } from "../../src/quotas/inventory.js";
+import {
+  checkQuotaFit,
+  resolveQuotaLimits,
+  type QuotaBreach,
+  type QuotaLimits,
+} from "../../src/quotas/quotas.js";
+import { enforceSnapshotQuota, type SnapshotQuotaSeams } from "../../src/quotas/snapshot-gate.js";
+
+function record(id: string, bytes: number, mtimeMs: number, complete = true): CheckpointRecord {
+  return { id, bytes, mtimeMs, complete };
+}
+
+function limits(): QuotaLimits {
+  return resolveQuotaLimits({
+    maxCheckpointsPerSession: 2,
+    maxCheckpointBytesPerSession: 250,
+    maxStateBytes: 100_000,
+  });
+}
+
+function seamsOf(
+  script: {
+    readonly records: readonly CheckpointRecord[];
+    readonly stateBytes: number;
+    readonly active: boolean | "throw";
+  },
+  evicted: string[],
+): SnapshotQuotaSeams {
+  return {
+    listRecords: () => Promise.resolve(script.records),
+    readStateBytes: () => Promise.resolve(script.stateBytes),
+    probeActive: () => {
+      if (script.active === "throw") {
+        return Promise.reject(new Error("probe failed"));
+      }
+      return Promise.resolve(script.active);
+    },
+    evict: (id: string) => {
+      evicted.push(id);
+      return Promise.resolve();
+    },
+  };
+}
+
+function requireBreach(breach: QuotaBreach | undefined): QuotaBreach {
+  if (breach === undefined) {
+    throw new Error("expected a quota breach, got undefined");
+  }
+  return breach;
+}
+
+async function rejectsDenied(promise: Promise<void>): Promise<void> {
+  await assert.rejects(
+    promise,
+    (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED",
+  );
+}
+
+void test("inside every cap the gate resolves without evicting", async () => {
+  const evicted: string[] = [];
+  await enforceSnapshotQuota("p1", 10, limits(), seamsOf({
+    records: [record("c1", 100, 1000)],
+    stateBytes: 100,
+    active: false,
+  }, evicted));
+  assert.deepEqual(evicted, []);
+});
+
+void test("past the count cap the gate evicts oldest-first and keeps the newest", async () => {
+  const evicted: string[] = [];
+  await enforceSnapshotQuota("p1", 10, limits(), seamsOf({
+    records: [record("c1", 100, 1000), record("c2", 100, 2000), record("c3", 100, 3000)],
+    stateBytes: 100,
+    active: false,
+  }, evicted));
+  assert.deepEqual(evicted, ["c1", "c2"]);
+});
+
+void test("eviction stops as soon as the caps fit, keeping the rest", async () => {
+  const evicted: string[] = [];
+  await enforceSnapshotQuota("p1", 10, limits(), seamsOf({
+    records: [record("c1", 200, 1000), record("c2", 50, 2000)],
+    stateBytes: 100,
+    active: false,
+  }, evicted));
+  assert.deepEqual(evicted, ["c1"]);
+});
+
+void test("under an active sandbox the gate refuses without evicting", async () => {
+  const evicted: string[] = [];
+  await rejectsDenied(enforceSnapshotQuota("p1", 10, limits(), seamsOf({
+    records: [record("c1", 100, 1000), record("c2", 100, 2000)],
+    stateBytes: 100,
+    active: true,
+  }, evicted)));
+  assert.deepEqual(evicted, []);
+});
+
+void test("a probe that throws reads as active: refuse without evicting", async () => {
+  const evicted: string[] = [];
+  await rejectsDenied(enforceSnapshotQuota("p1", 10, limits(), seamsOf({
+    records: [record("c1", 100, 1000), record("c2", 100, 2000)],
+    stateBytes: 100,
+    active: "throw",
+  }, evicted)));
+  assert.deepEqual(evicted, []);
+});
+
+void test("the only checkpoint is never evicted: refuse without evicting", async () => {
+  const evicted: string[] = [];
+  const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 1 });
+  await rejectsDenied(enforceSnapshotQuota("p1", 10, quota, seamsOf({
+    records: [record("c1", 100, 1000)],
+    stateBytes: 100,
+    active: false,
+  }, evicted)));
+  assert.deepEqual(evicted, []);
+});
+
+void test("partials are never evicted: the newest stays, the oldest goes", async () => {
+  const evicted: string[] = [];
+  const quota = resolveQuotaLimits({
+    maxCheckpointsPerSession: 10,
+    maxCheckpointBytesPerSession: 150,
+    maxStateBytes: 1_000_000_000,
+  });
+  await enforceSnapshotQuota("p1", 10, quota, seamsOf({
+    records: [record("c1", 100, 1000), record("c2", 100, 2000), record("p", 1000, 500, false)],
+    stateBytes: 100,
+    active: false,
+  }, evicted));
+  assert.deepEqual(evicted, ["c1"]);
+});
+
+void test("a state-bytes breach refuses: eviction cannot free the whole state", async () => {
+  const evicted: string[] = [];
+  const quota = resolveQuotaLimits({
+    maxCheckpointsPerSession: 10,
+    maxCheckpointBytesPerSession: 1_000_000_000,
+    maxStateBytes: 50,
+  });
+  await rejectsDenied(enforceSnapshotQuota("p1", 10, quota, seamsOf({
+    records: [record("c1", 100, 1000), record("c2", 100, 2000)],
+    stateBytes: 100,
+    active: false,
+  }, evicted)));
+  assert.ok(!evicted.includes("c2"), "the newest checkpoint is never evicted");
+});
+
+void test("the same over-cap input carries operator advice naming the key", () => {
+  const breach = requireBreach(
+    checkQuotaFit({
+      sessionId: "p1",
+      checkpointCount: 3,
+      checkpointBytes: 10,
+      stateBytes: 10,
+      limits: limits(),
+    }),
+  );
+  assert.equal(breach.scope, "checkpoints-per-session");
+  assert.match(breach.advice, /maxCheckpointsPerSession/);
+  assert.match(breach.advice, /config\.json/);
+});

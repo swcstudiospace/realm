@@ -34,3 +34,13 @@ Chosen option: "Add persisted boot.enabled default true gating all Omp registrat
 ## Consequences
 
 Adds BootBounds.enabled and ResolvedBoot.enabled; createRealmPlugin gates tool loop retry lifecycle handlers and paint funnel; hermetic FakePi tests count 0 registration when off. No new dependency, no breaking change.
+
+## Amended 2026-12-01: default flipped to off
+
+Omp auto-booted the realm on every session start, producing fail-closed
+errors (`POLICY_DENIED` reads, `REALM_NOT_ACTIVE` exec) in sessions whose
+operator never asked for Realm. The env edge default is now off: only an
+explicit `REALM_OMP_ENABLED=1` turns the plugin on; unset and `0` keep it
+fully disconnected (0 tools, 0 handlers, no attach). The persisted
+manifest default (`BOOT_BOUNDS.enabled`) is unchanged. No other file in
+this decision changes.

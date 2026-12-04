@@ -60,7 +60,7 @@ function yieldTurn(): Promise<void> {
   });
 }
 
-void test("toggle defaults on: resolveBoot and manifest parse give enabled true when unset", () => {
+void test("manifest resolveBoot defaults on when unset; the Omp edge needs explicit 1 (AC-36 empty.no-setting)", () => {
   assert.equal(BOOT_BOUNDS.enabled, true);
   const base = defaultManifestFor("omp", "1.0.0");
   assert.equal(resolveBoot(base).enabled, true, "no stored setting means on (AC-36 empty.no-setting)");
@@ -71,8 +71,8 @@ void test("toggle defaults on: resolveBoot and manifest parse give enabled true 
   assert.equal(resolveBoot(parsed).enabled, resolveBoot(parsed).enabled);
 });
 
-void test("pluginEnabledOf mirrors the reattach switch: unset/1 on, 0 off, else SCHEMA_INVALID", () => {
-  assert.equal(pluginEnabledOf(undefined), true);
+void test("pluginEnabledOf is explicit opt-in: 1 on, unset/0 off, else SCHEMA_INVALID", () => {
+  assert.equal(pluginEnabledOf(undefined), false);
   assert.equal(pluginEnabledOf("1"), true);
   assert.equal(pluginEnabledOf("0"), false);
   assert.throws(
@@ -93,7 +93,7 @@ void test("toggle switch target measures 48x28 px (WCAG 2.2 SC 2.5.8)", () => {
   assert.deepEqual(PLUGIN_TOGGLE_TARGET, { widthPx: 48, heightPx: 28 });
 });
 
-void test("toggle on (default): 5 tools registered, widget paints, 0 under-bar paints", async () => {
+void test("toggle on (explicit 1): 5 tools registered, widget paints, 0 under-bar paints", async () => {
   const pi = new RecordingPi();
   const ui = new WidgetUi();
   const snapshot: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK };

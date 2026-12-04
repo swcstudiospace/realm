@@ -76,3 +76,9 @@ What this phase is, stated once: a process and evidence phase. It added a guard 
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): breaking-change-guard 46/46 pass incl. changelog-parity; replay re-check on local history matches the 42-02-SUMMARY table (PR 162 marked+merge ok, unmarked+squash violations exit 1, PR 168 squash ok). Live items stand blocked (not attempted): owner's review of the exact workflow head + merge, no guard run on a real PR event, Task 4 throwaway-PR controls, ship-flow enforce run unconfirmed. Prior verdict (passed, DEBT-03 partial) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

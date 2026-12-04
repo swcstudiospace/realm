@@ -1,0 +1,115 @@
+name: Recovery drill
+
+# Phase 63 (U4): scheduled crash-recovery drill. The live drill itself
+# (test/integration/reboot-drill-live.test.ts, U3) only runs when its
+# window is open: production gate green, REALM_LIVE_DRILL=1, an existing
+# absolute REALM_DRILL_EVIDENCE_DIR, uid 0 and
+# REALM_LIVE_RUN_AS_USER=realm. On GitHub-hosted runners the window is
+# never open (no root system units, no live stack), so the scheduled run
+# records skip receipts instead of executing anything live. An operator
+# opens the window by dispatching this workflow on a self-hosted root
+# host with the REALM_LIVE_* environment set; the test's own gate is the
+# only thing that decides run vs skip, never a workflow conditional.
+#
+# Receipts: one versioned JSON receipt per scheduled run
+# (recovery-drill-receipt.json, schema version 1), kept as a workflow
+# artifact. Per-invocation live receipts (drill-<n>.json, version 1,
+# test/support/reboot-drill-live.ts) are written by the drill itself to
+# REALM_DRILL_EVIDENCE_DIR when the window is open. Two consecutive
+# scheduled runs on record (skip or live) prove the drill automation.
+on:
+  schedule:
+    # Sundays 05:00 UTC: clear of the nightly stress 03:00 slot, and one
+    # drill at a time (concurrency group below, no overlap).
+    - cron: "0 5 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: recovery-drill
+  cancel-in-progress: false
+
+# Every job runs on GitHub-hosted runners (ubuntu-24.04), matching ci.yml.
+jobs:
+  recovery-drill:
+    name: Recovery drill
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.x
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          npm ci
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          npm run build
+
+      # Hermetic sabotage proof (U1): always runs, no live state.
+      - name: Sabotage detection (hermetic)
+        id: sabotage
+        run: |
+          set -euo pipefail
+          node --test "dist/test/session/checkpoint-sabotage.test.js"
+
+      # Gated live drill (U3): executes only when the drill window is
+      # open; otherwise the file skips naming the first missing
+      # prerequisite. REALM_LIVE_DRILL is never set here, so hosted
+      # scheduled runs always take the skip path.
+      - name: Reboot drill (gated, runs only when window open)
+        id: drill
+        run: |
+          set -euo pipefail
+          node --test "dist/test/integration/reboot-drill-live.test.js"
+
+      # JSON receipt writer: always runs, so every scheduled run leaves
+      # a versioned receipt even when the drill window was closed.
+      - name: Write scheduled-run receipt
+        id: receipt
+        if: always()
+        env:
+          SABOTAGE_OUTCOME: ${{ steps.sabotage.outcome }}
+          DRILL_OUTCOME: ${{ steps.drill.outcome }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const receipt = {
+              version: 1,
+              workflow: "recovery-drill",
+              run_id: process.env.GITHUB_RUN_ID ?? "local",
+              run_number: Number(process.env.GITHUB_RUN_NUMBER ?? 0),
+              sha: process.env.GITHUB_SHA ?? "local",
+              date: new Date().toISOString(),
+              window_open: (process.env.REALM_LIVE_DRILL ?? "") === "1",
+              sabotage_outcome: process.env.SABOTAGE_OUTCOME ?? "unknown",
+              drill_outcome: process.env.DRILL_OUTCOME ?? "unknown",
+            };
+            fs.writeFileSync("recovery-drill-receipt.json", `${JSON.stringify(receipt, null, 2)}\n`);
+            console.log(JSON.stringify(receipt));
+          '
+
+      - name: Upload scheduled-run receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: recovery-drill-receipt
+          path: recovery-drill-receipt.json
+          if-no-files-found: error
+          retention-days: 90

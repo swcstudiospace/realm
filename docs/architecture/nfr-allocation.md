@@ -121,3 +121,21 @@ Measured by `arch_nfr_allocation`: `nfr_count=7`, `allocated=[NFR-P1, NFR-B1, NF
 | NFR-C1 | qualitative | clause | Redaction sentinel, AGPL-3.0-only | 0 | telemetry | `API-RealmControl /audit/verify` |
 
 **Budgets vs measurements:** `arch_nfr_budget` with budgets {startup_s max 200, control_read_s max 10, diagnose_s max 10, disconnect_successes max 0} and 0 measurements returns `checked=0`, `within_budget=false`, `unmeasured=[startup_s, control_read_s, diagnose_s, disconnect_successes]`. Measurements are pending A08 live proof on the 5.7.1 realm account. UNVERIFIED, not a pass.
+
+## T310c multi-slice addendum (T310c-arch)
+
+**Inputs:** `docs/requirements/spec-T310c-req.md` §NFRs (NFR-P1-310c, NFR-S1-310c, NFR-A1-310c, NFR-I1-310c, NFR-C1-310c) over US-137..US-144, AC-109..AC-124. No NFR is invented; every ID is verbatim from A02 spec.
+
+Measured by `arch_nfr_allocation`: `nfr_count=5`, `allocated=[NFR-P1-310c, NFR-S1-310c, NFR-A1-310c, NFR-I1-310c, NFR-C1-310c]`, `unallocated=[]`, `unmeasurable=[]`, `unknown_nfr_ids=[]`, `coverage_pct=100`, `fully_allocated=true`.
+
+| NFR id | Kind | Target kind | Target ref | Limit | Unit | Clause in contract |
+|---|---|---|---|---|---|---|
+| NFR-P1-310c | quantitative | component_budget | Omp startup without machine | 60 | s | `API-DesktopAttach /desktop/state` |
+| NFR-P1-310c | quantitative | component_budget | Touched-module regression suite | 600 | s | `8-gate narrow regression` |
+| NFR-P1-310c | quantitative | component_budget | Attach round-trip probe x3 | 30 | s | `API-DesktopAttach /desktop/attach` |
+| NFR-S1-310c | quantitative | clause | Fail-closed refusal on all failure paths | 0 | successes | `API-RealmControl /tools/write` + `API-DesktopAttach /desktop/attach` |
+| NFR-A1-310c | qualitative | clause | Operator prompts expose text labels, 100% labeled | 1 | label | `API-RealmOmpPlugin /plugin/status-paint` + `API-DesktopAttach /desktop/state` |
+| NFR-I1-310c | quantitative | clause | Frozen catalogue codes, 0 embedded literals | 0 | locale parses | `API-ToolResult` |
+| NFR-C1-310c | qualitative | clause | 0 automation merges, audit retained 90 days | 0 | merges | `API-RealmControl /audit/verify` |
+
+**Budgets vs measurements:** `arch_nfr_budget` with budgets {startup_s max 60, regression_s max 600, attach_probe_s max 30} and 0 measurements returns `checked=0`, `within_budget=false`, `unmeasured=[startup_s, regression_s, attach_probe_s]`. Measurements are pending A08 live proof. UNVERIFIED, not a pass.

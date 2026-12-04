@@ -74,3 +74,9 @@ passed, with TEAR-01 and TEAR-02 met as stated: the cause is established and rep
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): stop-bounds 6 pass (red-first R0–R4 bounds hold post-fix), teardown-stages 7 pass; `daemon.stopped` shape pinned unchanged. Live baseline non-recurrence and F-41-1 (OPENSHELL_START_FAILED) remain carried findings. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

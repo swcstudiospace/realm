@@ -8,3 +8,4 @@
 !src/runtime/agentos-runner.ts
 !src/runtime/agentos-probe.ts
 !sandbox/resolv.conf
+!sandbox/Dockerfile.desktop

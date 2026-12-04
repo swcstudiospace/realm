@@ -23,6 +23,7 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "omp-plugin",
   "disk-quotas",
   "attach-latency-slo",
+  "desktop",
 ];
 
 // The explicit host environment each doctor run receives in these tests. The doctor reads no process environment. PATH names an
@@ -361,6 +362,6 @@ void test("the driver roots add no check id: a config adds only driver-socket an
   const { workspace, stateDir, policyPath } = layout(t);
   const results = await runChecks({ policyPath, stateDir, env: DOCTOR_ENV, runtimeConfig: rootConfig(stateDir, workspace) });
   const ids = results.map((result) => result.id);
-  assert.deepEqual(ids, [...REGISTERED_IDS.slice(0, -5), "driver-socket", "gateway", "host-plugins", "capability-tokens", "omp-plugin", "disk-quotas", "attach-latency-slo"]);
+  assert.deepEqual(ids, [...REGISTERED_IDS.slice(0, 11), "driver-socket", "gateway", ...REGISTERED_IDS.slice(11)]);
   assert.equal(new Set(ids).size, ids.length, "no check id appears twice");
 });

@@ -2,49 +2,84 @@
 // regression and never on a live wall-clock number.
 
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { HERMETIC_TIMING_SUITES, checkTimingGate, main } from "./attach-timing-gate.mjs";
+import {
+  HERMETIC_TIMING_SUITES,
+  checkTimingGate,
+  hermeticOnlyViolation,
+  main,
+} from "./attach-timing-gate.mjs";
 
-function passingSpawn() {
-  return () => ({ status: 0 });
-}
-
-void test("the gate lists only the hermetic timing suites", () => {
+void test("the gate pins only the compiled hermetic timing suites", () => {
   assert.deepEqual(HERMETIC_TIMING_SUITES, [
     "dist/test/doctor/latency-slo-check.test.js",
-    "dist/test/omp/attach-stall.test.js",
+    "dist/test/quality/realm-perf.test.js",
   ]);
 });
 
-void test("the gate passes when every hermetic suite passes", () => {
-  const result = checkTimingGate("/nonexistent", passingSpawn());
-  assert.equal(result.ok, false, "a missing build fails before any spawn runs");
-  assert.match(result.detail, /not built/);
+void test("the pin carries no live-named suite", () => {
+  assert.deepEqual(hermeticOnlyViolation(), []);
+  assert.deepEqual(hermeticOnlyViolation(HERMETIC_TIMING_SUITES), []);
 });
 
-void test("the gate fails when a hermetic suite is not built", async () => {
+void test("a live-named suite is a hermetic-only violation", () => {
+  assert.deepEqual(
+    hermeticOnlyViolation([
+      ...HERMETIC_TIMING_SUITES,
+      "dist/test/integration/attach-latency-live.test.js",
+    ]),
+    ["dist/test/integration/attach-latency-live.test.js"],
+  );
+});
+
+async function withBuiltSuites() {
+  const dir = await mkdtemp(join(tmpdir(), "timing-gate-"));
+  for (const suite of HERMETIC_TIMING_SUITES) {
+    const path = join(dir, suite);
+    await mkdir(join(path, ".."), { recursive: true });
+    await writeFile(path, "built", "utf8");
+  }
+  return dir;
+}
+
+void test("the gate fails before spawning when a hermetic suite is not built", async () => {
   const dir = await mkdtemp(join(tmpdir(), "timing-gate-"));
   try {
-    const result = checkTimingGate(dir, passingSpawn());
+    let spawned = 0;
+    const result = checkTimingGate(dir, () => {
+      spawned += 1;
+      return { status: 0 };
+    });
     assert.equal(result.ok, false);
     assert.match(result.detail, /not built/);
+    assert.equal(spawned, 0);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+void test("the gate passes when every hermetic suite passes", async () => {
+  const dir = await withBuiltSuites();
+  try {
+    const calls = [];
+    const result = checkTimingGate(dir, (file, args) => {
+      calls.push([file, ...(args ?? [])].join(" "));
+      return { status: 0 };
+    });
+    assert.equal(result.ok, true);
+    assert.match(result.detail, /hermetic timing suites pass/);
+    assert.equal(calls.length, HERMETIC_TIMING_SUITES.length);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
 void test("the gate fails when a hermetic suite regresses", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "timing-gate-"));
+  const dir = await withBuiltSuites();
   try {
-    const { mkdir, writeFile } = await import("node:fs/promises");
-    for (const suite of HERMETIC_TIMING_SUITES) {
-      const path = join(dir, suite);
-      await mkdir(join(path, ".."), { recursive: true });
-      await writeFile(path, "built", "utf8");
-    }
     const calls = [];
     const result = checkTimingGate(dir, (file, args) => {
       calls.push(args);
@@ -52,13 +87,23 @@ void test("the gate fails when a hermetic suite regresses", async () => {
     });
     assert.equal(result.ok, false);
     assert.match(result.detail, /hermetic timing regression/);
-    assert.match(result.detail, /attach-stall/);
+    assert.match(result.detail, /realm-perf/);
     assert.equal(calls.length, 2);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
 });
 
-void test("main rejects arguments with a usage error", () => {
-  assert.equal(main(["--live"]), 2);
+void test("main rejects arguments with a hermetic-only usage error", () => {
+  const errors = [];
+  const original = console.error;
+  console.error = (message) => {
+    errors.push(String(message));
+  };
+  try {
+    assert.equal(main(["--live"]), 2);
+  } finally {
+    console.error = original;
+  }
+  assert.match(errors.join("\n"), /hermetic-only/);
 });

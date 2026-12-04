@@ -1,0 +1,301 @@
+# sandbox/Dockerfile.desktop: builds the Phase 70 RDP desktop proof image.
+#
+# Build context: the repository root. The image is Ubuntu 24.04 LTS (noble) plus
+# xrdp and Xorg from a timestamped snapshot.ubuntu.com apt source, so one
+# timestamp resolves every package deterministically; the direct .debs carry
+# exact pkg=version pins and their recorded sha256 (see
+# sandbox/expected-digests-desktop.json). No floating tags anywhere.
+#
+# Build-time network use: only the snapshot archive below. No stage copies
+# compiled output, secrets or other host files: the Dockerfile COPYs nothing
+# from the context (the manifest is generated from the verified .debs inside
+# the build). The .dockerignore re-admit of this file only keeps `-f` usable
+# with the repository-root context; it changes no layer of the runtime image.
+#
+# Stages:
+#   desktop   single stage. Writes the snapshot apt source, downloads the six
+#             pinned .debs, fails unless every .deb sha256 matches its build
+#             argument, installs them, fails unless every installed version
+#             equals its pin, writes the desktop-packages manifest from the
+#             verified .debs, and fails unless the manifest matches its build
+#             argument. Creates the unprivileged desktop user (uid 1100) with
+#             home /home/desktop. Exposes 3389 for the Phase 71 transport only;
+#             the NON-ADMISSION statement below applies until then.
+#
+# NON-ADMISSION (binding for Phases 70-74): this desktop image is a build and
+# render proof only. It is REFUSED by the sandbox create path, by the session
+# verifyInspect hardening check, and by `realm doctor` until a later phase
+# admits it. No create, verifyInspect or doctor change in this phase admits,
+# allowlists or special-cases it; admission is Phase 71+ work.
+#
+# ADMISSION AMENDMENT (Phase 71 U4, WS1; ADR-0019): Phase 71 admits the
+# proof-image digest tuple on POST /desktop/attach ONLY — the loopback
+# control-socket route, with a capability token carrying the attach
+# capability verified at the gate before any probe, the probe bounded by
+# symbol (DESKTOP_PROBE_BUDGET), and one live attach recorded as a versioned
+# receipt (policy decision + capability-token hash + timeout +
+# correlationId; the raw token is never persisted, logged, or audited).
+# Admission is the daemon's recorded phase decision (admitted:true on that
+# route only), never a caller claim; tags stay human labels only (identity
+# is the digest tuple — see the tag rule in
+# docs/architecture/contracts/api-desktop-attach.yaml).
+# What still refuses fail-closed: the sandbox create path (REALM_NOT_ACTIVE
+# via refuseAttach), the session verifyInspect image-digest property
+# (OPENSHELL_START_FAILED via HardeningRefusal), and `realm doctor`
+# (desktop CheckId fail) — all three refuse every desktop image/tag/digest
+# variant and agree; doctor never reports active for a refused image.
+# /desktop/input (Phase 72) and any viewer (Phase 74) still refuse 409 with
+# catalogue codes (POLICY_DENIED). A tampered manifest or label still fails
+# the digest gates naming the entry. This amendment changes no digest, no
+# label, no ARG, and no layer.
+#
+# Build arguments (all required, fail-closed):
+#   UBUNTU_BASE_INDEX_SHA256   sha256 of the ubuntu:24.04 image index. The FROM
+#                              line pins it; the gate re-checks the label.
+#   APT_SNAPSHOT               snapshot timestamp, exactly YYYYMMDDTHHMMSSZ.
+#                              It names the single frozen apt source, so a
+#                              rebuild resolves the same package set.
+#   DEB_XRDP_SHA256, DEB_XORGXRDP_SHA256, DEB_XORG_SHA256,
+#   DEB_XSERVER_XORG_CORE_SHA256, DEB_X11_XSERVER_UTILS_SHA256,
+#   DEB_DBUS_X11_SHA256         sha256 of each downloaded .deb. Each must match
+#                              the file apt fetched before it is installed.
+#   PACKAGES_MANIFEST_SHA256   sha256 of the manifest generated from the
+#                              verified .debs (LC_ALL=C sort, `sha256sum`
+#                              two-space format). The label repeats it, and
+#                              scripts/check/verify-desktop-digests.mjs
+#                              compares that label with
+#                              sandbox/expected-digests-desktop.json.
+#
+# sandbox/expected-digests-desktop.json records the digests of the last
+# verified build, and scripts/check/verify-desktop-digests.mjs compares a built
+# image's labels and manifest with it. This file never touches
+# sandbox/expected-digests.json or the runtime image scripts.
+#
+# VOLUME DECLARATION (Phase 75 enforces; NOT enforced here):
+#   name:            realm-desktop-<id>      (one volume per session id)
+#   labels:          io.realm.managed=true, io.realm.session=<id>
+#   destination:     /home/desktop           (read-write session home)
+#   orphan cleanup:  reconcile + delete-on-destroy + startup reap of
+#                    unreferenced realm-desktop-*
+#   quota approach:  du-based 5GiB default cap (approach for Phase 75,
+#                    NOT enforced here)
+# No VOLUME instruction below creates or mounts anything: the daemon volume
+# wiring lands with the Phase 75 enforcement. This block is the declaration
+# that Phase 75 implements and proves.
+
+ARG UBUNTU_BASE=docker.io/library/ubuntu@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
+# Ubuntu 24.04 LTS (noble) index digest, resolved 2026-11-30 with the Docker
+# Hub registry API for tag 24.04. Its linux/amd64 child is
+# sha256:9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a.
+# Both digests are recorded in sandbox/expected-digests-desktop.json.
+FROM ${UBUNTU_BASE} AS desktop
+ARG UBUNTU_BASE_INDEX_SHA256
+ARG APT_SNAPSHOT
+ARG DEB_XRDP_SHA256
+ARG DEB_XORGXRDP_SHA256
+ARG DEB_XORG_SHA256
+ARG DEB_XSERVER_XORG_CORE_SHA256
+ARG DEB_X11_XSERVER_UTILS_SHA256
+ARG DEB_DBUS_X11_SHA256
+ARG PACKAGES_MANIFEST_SHA256
+# Provenance labels. The io.realm.desktop labels repeat build arguments that
+# the gates below verify against the real files, so a label never names a
+# digest the image does not hold. sandbox/expected-digests-desktop.json
+# records the same values for the desktop verify script.
+LABEL org.opencontainers.image.title="realm-desktop-proof" \
+      org.opencontainers.image.source="https://github.com/swcstudiospace/realm" \
+      io.realm.desktop.base.index.sha256="${UBUNTU_BASE_INDEX_SHA256}" \
+      io.realm.desktop.apt.snapshot="${APT_SNAPSHOT}" \
+      io.realm.desktop.packages.manifest.sha256="${PACKAGES_MANIFEST_SHA256}" \
+      io.realm.desktop.admission="refused-until-phase-71"
+# Snapshot gate: the timestamp must be exactly one frozen snapshot id, so the
+# apt source below can only name an immutable package set. The floating noble
+# sources that ship in the base image are removed first. The frozen updates
+# and security suites ride along because the base image already carries
+# -updates versions of base libraries: without them the resolver would have
+# to downgrade to satisfy exact release dependencies.
+# Transport trust: the Ubuntu base ships no CA store while snapshot.ubuntu.com
+# is HTTPS-only, so ca-certificates is bootstrapped from the default archive
+# and then kept at the frozen updates version (20260816ubuntu0.24.04.2): the
+# apport/requests stack inside the desktop closure depends on it, so purging
+# it amputated xorg and xserver-xorg. It is version-pinned and version-checked
+# like the other coherence pins; only the six direct product .debs are
+# sha256-gated, since a hostile mirror can only fail the build, never slip
+# content past the pins.
+RUN set -eu; \
+    if ! printf '%s' "${APT_SNAPSHOT}" | grep -Eq '^[0-9]{8}T[0-9]{6}Z$'; then \
+        echo "desktop: APT_SNAPSHOT must be exactly YYYYMMDDTHHMMSSZ" >&2; \
+        exit 1; \
+    fi; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates; \
+    rm -rf /var/lib/apt/lists/*; \
+    rm -f /etc/apt/sources.list.d/ubuntu.sources; \
+    printf 'Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/%s/\nSuites: noble noble-updates noble-security\nComponents: main universe\n' "${APT_SNAPSHOT}" \
+        > /etc/apt/sources.list.d/snapshot.sources; \
+    chmod 0644 /etc/apt/sources.list.d/snapshot.sources
+# Pinned download. Each direct package is fetched at its exact recorded version
+# with `apt-get download`, which fetches only the named .debs (no transitive
+# dependencies), so the manifest below covers exactly the six recorded files.
+# Transitive dependencies resolve inside the same frozen snapshot at install
+# time, so a rebuild at this timestamp resolves the same set.
+RUN set -eu; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    attempt=0; updated=""; \
+    while [ "$attempt" -lt 8 ] && [ -z "$updated" ]; do \
+        attempt=$((attempt + 1)); \
+        if timeout 600 apt-get -o Acquire::Retries=10 update > /tmp/apt-update.log 2>&1; then \
+            if ! grep -Eq '^(Err|E):|Failed to fetch|Some index files failed' /tmp/apt-update.log; then \
+                updated=1; \
+            fi; \
+        fi; \
+        if [ -z "$updated" ]; then echo "desktop: apt update attempt $attempt incomplete, retrying" >&2; sleep 15; fi; \
+    done; \
+    if [ -z "$updated" ]; then echo "desktop: apt update failed after retries; last log:" >&2; cat /tmp/apt-update.log >&2; exit 1; fi; \
+    mkdir -p /tmp/debs; \
+    cd /tmp/debs; \
+    apt-get -o Acquire::Retries=10 download \
+        xrdp=0.9.24-4 \
+        xorgxrdp=1:0.9.19-1 \
+        xorg=1:7.7+23ubuntu3 \
+        xserver-xorg-core=2:21.1.12-1ubuntu1 \
+        x11-xserver-utils=7.7+10build2 \
+        dbus-x11=1.14.10-4ubuntu4; \
+    rm -rf /var/lib/apt/lists/*
+# Epoch-encoded download names need normalizing before the gates below:
+# apt-get download URL-encodes epoch colons (%3a), while Debian file names
+# strip the epoch (xorgxrdp_1%3a0.9.19-1 vs xorgxrdp_0.9.19-1). Rename every
+# encoded name to its stripped form, refusing to overwrite; the gate in the
+# next RUN then fails closed unless exactly the six recorded file names exist
+# with matching sha256, so an unexpected encoding can only fail the build.
+RUN set -eu; \
+    cd /tmp/debs; \
+    for have in *%3a*.deb; do \
+        if [ ! -f "$have" ]; then \
+            continue; \
+        fi; \
+        want=$(printf '%s' "$have" | sed 's/_[^_]*%3a/_/'); \
+        if [ -e "$want" ]; then \
+            echo "desktop: refusing to overwrite $want" >&2; \
+            exit 1; \
+        fi; \
+        mv "$have" "$want"; \
+    done
+# Fail closed: every downloaded .deb must be present and must match the sha256
+# its build argument records. The check runs before any install, so a
+# tampered mirror or a drifted snapshot cannot reach dpkg.
+RUN set -eu; \
+    for spec in \
+        "xrdp_0.9.24-4_amd64.deb:${DEB_XRDP_SHA256}" \
+        "xorgxrdp_0.9.19-1_amd64.deb:${DEB_XORGXRDP_SHA256}" \
+        "xorg_7.7+23ubuntu3_amd64.deb:${DEB_XORG_SHA256}" \
+        "xserver-xorg-core_21.1.12-1ubuntu1_amd64.deb:${DEB_XSERVER_XORG_CORE_SHA256}" \
+        "x11-xserver-utils_7.7+10build2_amd64.deb:${DEB_X11_XSERVER_UTILS_SHA256}" \
+        "dbus-x11_1.14.10-4ubuntu4_amd64.deb:${DEB_DBUS_X11_SHA256}"; do \
+        file="${spec%%:*}"; value="${spec#*:}"; \
+        if ! printf '%s' "$value" | grep -Eq '^[0-9a-f]{64}$'; then \
+            echo "desktop: missing or malformed sha256 build arg for $file" >&2; \
+            exit 1; \
+        fi; \
+        if [ ! -f "/tmp/debs/$file" ]; then \
+            echo "desktop: expected .deb not downloaded: $file" >&2; \
+            exit 1; \
+        fi; \
+        printf '%s  %s\n' "$value" "/tmp/debs/$file" | sha256sum -c -; \
+    done
+# Install from the verified .debs only, then fail unless every installed
+# version still equals its pin. The manifest is generated from the verified
+# files (LC_ALL=C filename sort, sha256sum format) and must match its build
+# argument; the label repeats that digest.
+# Snapshot CDN 5xx errors are transient per-file failures, not drift: each
+# attempt uses the same pinned set, so retries are idempotent and cannot
+# admit unpinned content. The verified .debs are handed to apt as local
+# files so the resolver installs them plus their closure: a bare `install
+# -f` deterministically preferred removing the xorg chain over installing
+# its closure (surfacing only as a version mismatch), while naming unpacked
+# packages made apt report "already the newest version" and skip their
+# deps. The frozen updates and security suites ride along because the base
+# image already carries -updates base libraries (release-only resolution
+# would force downgrades). Where a frozen updates version would break a
+# release exact (=) dependency, the release version is named explicitly:
+# dbus-x11 1.14.10-4ubuntu4 needs its three dbus companions at the same
+# version. xterm is named to satisfy xorg's terminal alternative without
+# dragging in the gnome-terminal GTK stack. The package lists are fetched
+# once (retried until complete; the
+# frozen snapshot cannot change under us, so retries reuse the same lists).
+# `timeout` bounds every network call because a stalled connection trips no
+# retry counter. Each install attempt dry-runs first and only proceeds when
+# the plan removes nothing.
+RUN set -eu; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    rm -rf /var/lib/apt/lists/*; \
+    attempt=0; updated=""; \
+    while [ "$attempt" -lt 8 ] && [ -z "$updated" ]; do \
+        attempt=$((attempt + 1)); \
+        if timeout 600 apt-get -o Acquire::Retries=10 update > /tmp/apt-install.log 2>&1; then \
+            if ! grep -Eq '^(Err|E):|Failed to fetch|Some index files failed' /tmp/apt-install.log; then \
+                updated=1; \
+            fi; \
+        fi; \
+        if [ -z "$updated" ]; then echo "desktop: apt update attempt $attempt incomplete, retrying" >&2; sleep 15; fi; \
+    done; \
+    if [ -z "$updated" ]; then echo "desktop: apt update failed after retries; last log:" >&2; cat /tmp/apt-install.log >&2; exit 1; fi; \
+    attempt=0; installed=""; \
+    while [ "$attempt" -lt 5 ] && [ -z "$installed" ]; do \
+        attempt=$((attempt + 1)); \
+        if apt-get -o Acquire::Retries=10 install -y --allow-downgrades --no-install-recommends -s /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 xterm=390-1ubuntu3 ca-certificates=20260816ubuntu0.24.04.2 > /tmp/apt-dryrun.log 2>&1; then \
+            cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; \
+            if grep -Eq ', 0 to remove[, ]' /tmp/apt-dryrun.log; then \
+                if timeout 2700 apt-get -o Acquire::Retries=10 install -y --allow-downgrades --no-install-recommends /tmp/debs/*.deb dbus-bin=1.14.10-4ubuntu4 dbus-daemon=1.14.10-4ubuntu4 libdbus-1-3=1.14.10-4ubuntu4 xterm=390-1ubuntu3 ca-certificates=20260816ubuntu0.24.04.2 >> /tmp/apt-install.log 2>&1; then \
+                    installed=1; \
+                fi; \
+            else echo "desktop: install attempt $attempt plans removals, retrying" >&2; cat /tmp/apt-dryrun.log >&2; fi; \
+        else echo "desktop: install attempt $attempt dry-run failed, retrying" >&2; cat /tmp/apt-dryrun.log >> /tmp/apt-install.log; cat /tmp/apt-dryrun.log >&2; fi; \
+        if [ -z "$installed" ]; then echo "desktop: install attempt $attempt not complete, retrying" >&2; sleep 15; fi; \
+    done; \
+    if [ -z "$installed" ]; then echo "desktop: install failed after retries; last log:" >&2; cat /tmp/apt-install.log >&2; exit 1; fi; \
+    rm -rf /var/lib/apt/lists/*; \
+    for spec in \
+        "xrdp 0.9.24-4" \
+        "xorgxrdp 1:0.9.19-1" \
+        "xorg 1:7.7+23ubuntu3" \
+        "xserver-xorg-core 2:21.1.12-1ubuntu1" \
+        "x11-xserver-utils 7.7+10build2" \
+        "dbus-x11 1.14.10-4ubuntu4" \
+        "dbus-bin 1.14.10-4ubuntu4" \
+        "dbus-daemon 1.14.10-4ubuntu4" \
+        "libdbus-1-3 1.14.10-4ubuntu4" \
+        "xterm 390-1ubuntu3" \
+        "ca-certificates 20260816ubuntu0.24.04.2"; do \
+        name="${spec%% *}"; want="${spec#* }"; \
+        actual="$(dpkg-query -W -f='${Version}' "$name" 2>/dev/null)" || actual="DPKG-FAILED:$?"; \
+        if [ "$actual" != "$want" ]; then \
+            echo "desktop: $name version [$actual] does not match pin [$want]" >&2; \
+            dpkg-query -W "$name" >&2 || true; \
+            apt-cache policy "$name" 2>&1 | head -n 12 >&2 || true; \
+            exit 1; \
+        fi; \
+    done; \
+    if ! printf '%s' "${PACKAGES_MANIFEST_SHA256}" | grep -Eq '^[0-9a-f]{64}$'; then \
+        echo "desktop: PACKAGES_MANIFEST_SHA256 build arg is required and must be a sha256 hex digest" >&2; \
+        exit 1; \
+    fi; \
+    install -d -o root -g root -m 0755 /usr/local/lib/realm; \
+    (cd /tmp/debs && sha256sum *.deb | LC_ALL=C sort -k2,2) > /usr/local/lib/realm/desktop-packages.txt; \
+    chmod 0444 /usr/local/lib/realm/desktop-packages.txt; \
+    printf '%s  %s\n' "${PACKAGES_MANIFEST_SHA256}" /usr/local/lib/realm/desktop-packages.txt | sha256sum -c -; \
+    rm -rf /tmp/debs; \
+    rm -rf /var/lib/apt/lists/*
+# Desktop user. The session home /home/desktop is the Phase 75 volume
+# destination; the image only owns the directory, it mounts nothing.
+RUN set -eu; \
+    groupadd --gid 1100 desktop; \
+    useradd --uid 1100 --gid 1100 --home-dir /home/desktop --create-home \
+            --shell /bin/bash desktop; \
+    chmod 0755 /home/desktop
+# RDP port for the Phase 71 transport. Listening is configured there; this
+# EXPOSE declares the port only and admits nothing (see NON-ADMISSION above).
+EXPOSE 3389
+USER desktop
+WORKDIR /home/desktop

@@ -249,3 +249,9 @@ Locally verifiable criteria re-confirmed by executed tests:
 86 tests, 86 pass, 0 fail. Live daemon-kill scenarios (RES-02) are Podman-gated and carried forward from the 2026-11-16 operator evidence.
 
 _Re-verifier: Omp (main session), tests executed on main 7ae9afc_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): all 21 `test/session/*.test.ts` files (163 pass incl. reap, checkpoint×7, graph, store, workspace×5, worktree×2) + 3 checkpoint `test/cli/` files (23 pass). Total 186 pass, 0 fail. Live daemon-kill scenario re-proof still needs the production-stack lock (LIVE-BLOCKED, not run). Prior verdict (passed) stands for the hermetic basis.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

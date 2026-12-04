@@ -84,3 +84,9 @@ Coverage ratchet note (not counted above, it is recorded evidence with a stated 
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): host-gaps 6, host-contract-matrix 49 (checker reads HOST_RUNTIMES + seeded-defect proof), wave1-boot-matrix 6, host-boot-matrix 21 (real local daemon incl. grok-build) — all pass, 0 fail. Total 82 pass. OQ-26-01/02/03/05 keep plan defaults; open GAP rows stay open. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

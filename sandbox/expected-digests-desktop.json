@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "ubuntuBase": {
+    "tag": "24.04",
+    "indexDigest": "562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b",
+    "amd64Digest": "9a04f13b3f80ef056361e30868593b1cfd2279fe19e4081cb93a90bf56819d6a",
+    "resolved": "2026-11-30"
+  },
+  "aptSnapshot": "20261129T000000Z",
+  "packages": [
+    {
+      "name": "dbus-x11",
+      "version": "1.14.10-4ubuntu4",
+      "filename": "dbus-x11_1.14.10-4ubuntu4_amd64.deb",
+      "size": 23310,
+      "sha256": "79acfb50f592c3a4ecc270712a7365da62c0e17b28005baf864020c517f572cf"
+    },
+    {
+      "name": "x11-xserver-utils",
+      "version": "7.7+10build2",
+      "filename": "x11-xserver-utils_7.7+10build2_amd64.deb",
+      "size": 169408,
+      "sha256": "ed933dc434b230239073640278f6eada663e6321e831f1f487743f8bf0558356"
+    },
+    {
+      "name": "xorg",
+      "version": "1:7.7+23ubuntu3",
+      "filename": "xorg_7.7+23ubuntu3_amd64.deb",
+      "size": 2902,
+      "sha256": "cd67c42db3f35e1196895cefc0ccf46e4990c2ebabe925d758172d1596e0952b"
+    },
+    {
+      "name": "xorgxrdp",
+      "version": "1:0.9.19-1",
+      "filename": "xorgxrdp_0.9.19-1_amd64.deb",
+      "size": 65284,
+      "sha256": "9d5c4b42eec95bc0b2e3da96151b4a59aec9b0af55cd236067e30ef36be22b00"
+    },
+    {
+      "name": "xrdp",
+      "version": "0.9.24-4",
+      "filename": "xrdp_0.9.24-4_amd64.deb",
+      "size": 535876,
+      "sha256": "925ef1fe7d55290aebd65af41b4d46a801138499f810d0c2c819a78d79d91583"
+    },
+    {
+      "name": "xserver-xorg-core",
+      "version": "2:21.1.12-1ubuntu1",
+      "filename": "xserver-xorg-core_21.1.12-1ubuntu1_amd64.deb",
+      "size": 1473572,
+      "sha256": "c60e8ad0a3022f3f593fe70d0062ee624e2a8b68b84018f2c9ab929d7fc9a692"
+    }
+  ],
+  "packagesManifest": {
+    "path": "/usr/local/lib/realm/desktop-packages.txt",
+    "sha256": "bef56b20a0cd87d7b1abb1cf1620a7d9dc81ca531034d4afe4adc3b0e0cc448f"
+  },
+  "desktop": {
+    "user": "desktop",
+    "uid": 1100,
+    "home": "/home/desktop",
+    "rdpPort": 3389
+  },
+  "volume": {
+    "namePattern": "realm-desktop-<id>",
+    "labels": {
+      "io.realm.managed": "true",
+      "io.realm.session": "<id>"
+    },
+    "destination": "/home/desktop",
+    "orphanCleanup": "reconcile + delete-on-destroy + startup reap of unreferenced realm-desktop-*",
+    "quotaApproach": "du-based 5GiB default cap",
+    "enforcedIn": "phase-75"
+  }
+}

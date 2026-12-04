@@ -97,3 +97,9 @@ What this phase is, stated once: a product change with an evidence tail. Plan 40
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): muse-code/prime-agent/grok-build recipes + adapters-labelled 127 pass, 0 fail — recipe bytes equal host writers' goldens. HOSTID-02 validator tier and HOSTID-03 docs agreement per the recorded verification; live host-driven calls remain behavior_unverified, unchanged. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

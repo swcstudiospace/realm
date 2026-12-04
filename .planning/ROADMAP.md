@@ -1346,6 +1346,8 @@ Plans:
 
 ### Phase 72: Input path
 
+**Progress:** hermetic complete (tool wrapper + queue/apply + deterministic-clock hermetic suite green); live proof deferred to merged tree. Tracked SPE-41496.
+
 **Goal:** Keyboard/mouse injection as capability-gated tools; injected input lands in the session, refused without token.
 **Depends on:** Phase 71
 **Requirements**: none new
@@ -1355,6 +1357,8 @@ Plans:
 **Plans**: TBD
 
 ### Phase 73: Autonogrammer interface
+
+**Progress:** hermetic complete (screenshot/input/launch writers + audit-per-call + hermetic join suite green); live proof deferred to merged tree. Tracked SPE-41497.
 
 **Goal:** The MCP contract (screenshot, input, app launch) is agreed and documented in-repo; the consumer side stays out of scope.
 **Depends on:** Phase 72

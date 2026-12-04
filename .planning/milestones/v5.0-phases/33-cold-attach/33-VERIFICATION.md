@@ -105,3 +105,9 @@ passed, with COLD-01 to COLD-04 met: `realm mcp` answers the handshake at once a
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): cold-attach-e2e 2 pass (real-daemon window/refusal/transition incl. enforce+labelled host), stdio-cold-attach 15 pass, stdio-settle 7 pass. Total 24 pass, 0 fail. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

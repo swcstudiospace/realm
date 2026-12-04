@@ -17,6 +17,7 @@ source directory, and compares each sum against the floors in
   "floors": {
     "src/fs": { "lines": 91, "branches": 87, "functions": 99 },
     "src/core": { "lines": 97, "branches": 95, "functions": 96 },
+    "src/tools": { "lines": 96, "branches": 92, "functions": 99 },
     "src/host": { "lines": 95, "branches": 93, "functions": 98 }
   }
 }
@@ -46,6 +47,8 @@ Never hand-write a floor. The workflow is:
 2. To preview without failing: `node scripts/check/coverage.mjs --report-only`.
 3. To evaluate an existing report without re-running the suite:
    `node scripts/check/coverage.mjs --lcov <file>`.
+   `--floors <file>` points at an alternate floors file (default: the
+   `coverage-floors.json` beside the script).
 4. After genuinely improving the suite, raise the floors to the new measured
    values with `node scripts/check/coverage.mjs --write` (floor = measured
    minus tolerance, never lower than the current floor). Commit the updated

@@ -21,9 +21,28 @@
 import { createHash } from "node:crypto";
 import { makeRealmError } from "../core/errors.js";
 import { OCI_RUNTIME_FIELD } from "./create-evidence.js";
+import { DESKTOP_PROOF_IMAGE, refuseAttach } from "./desktop-attach.js";
 import { KERNEL_STATUS_FIELD } from "./kernel-caps.js";
 import { keyringEvidenceHolds } from "./seccomp-evidence.js";
 import { SECCOMP_PROFILE_FILE_NAME } from "./driver/seccomp-profile.js";
+
+// NON-ADMISSION (ADR-0019, Phase 70 G1): the Phase 70 desktop proof image is
+// refused by the session verifyInspect hardening check until a Phase 71+
+// change admits it. The repository markers cover the exact proof reference,
+// tag variants (`:...`), digest-pinned variants (`@sha256:...`), and mirror
+// renames that keep the desktop repository name. A desktop binding image
+// fails the image-digest property below (fail-closed, OPENSHELL_START_FAILED
+// via HardeningRefusal), never replaced by the runtime image.
+export function isDesktopImageRef(value: unknown): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (value === DESKTOP_PROOF_IMAGE) {
+    return true;
+  }
+  const image = value.toLowerCase();
+  return image.includes("realm-desktop") || image.includes("desktop-proof");
+}
 
 const WORKLOAD_UID = 1001;
 const WORKLOAD_GID = 1001;
@@ -254,6 +273,15 @@ const CHECKS: Readonly<Record<HardeningProperty, Check>> = Object.freeze({
   "cpu-limit": (inspect) => field(inspect, ["HostConfig", "NanoCpus"]) === HARDENING_PROFILE.nanoCpus,
   "network-mode": (inspect) => field(inspect, ["HostConfig", "NetworkMode"]) === HARDENING_PROFILE.networkMode,
   "image-digest": (inspect, binding) => {
+    // NON-ADMISSION: a desktop binding image is refused here, before any
+    // digest comparison. The refuseAttach call names the live caller of the
+    // pure desktop-attach refusal (REALM_NOT_ACTIVE); the property failure
+    // surfaces as OPENSHELL_START_FAILED via HardeningRefusal, fail-closed
+    // with no fallback to the runtime image and no admit-on-unknown.
+    if (isDesktopImageRef(binding.image)) {
+      void refuseAttach("verifyInspect:image-digest");
+      return false;
+    }
     const pinned = digestOf(binding.image);
     return pinned !== undefined && field(inspect, ["ImageDigest"]) === pinned;
   },

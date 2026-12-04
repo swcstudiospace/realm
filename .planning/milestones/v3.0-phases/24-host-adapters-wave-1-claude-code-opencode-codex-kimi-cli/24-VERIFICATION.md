@@ -103,3 +103,9 @@ passed: the engine groundwork, the five recipes, the gated live files, the docs 
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): claude 37, opencode 37, codex 56, kimi 70 — all pass, 0 fail (ADPT-04..07). Total 200 pass. Live tiers (host-live-claude/codex/opencode/kimi/kimi-code) need model CLIs + owner window (LIVE-BLOCKED, not run). Prior verdict (passed) stands for the hermetic basis.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

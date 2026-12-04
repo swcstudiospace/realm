@@ -39,6 +39,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "omp-plugin",
   "disk-quotas",
   "attach-latency-slo",
+  "desktop",
 ];
 
 interface Layout {
@@ -293,12 +294,25 @@ void test("CLI-03: agentos fails with AGENTOS_NOT_CONFIGURED and a driver fix wh
   const results = await runChecks({
     ...silentBase(policyPath, stateDir),
     connectSocket: fakeConnect("connect", { dials: [], timeouts: [] }),
-    agentos: () => Promise.resolve({ bound: false }),
+    agentos: () => Promise.resolve({ bound: false, selected: true }),
   });
   const result = resultOf(results, "agentos");
   assert.equal(result.status, "fail");
   assert.match(result.detail, /AGENTOS_NOT_CONFIGURED/);
   assert.match(fixOf(result), /AgentOS driver/);
+});
+
+void test("CLI-03: agentos warns with a workspace rerun fix when no session is selected (CLI-03)", async (t) => {
+  const { policyPath, stateDir } = layout(t);
+  const results = await runChecks({
+    ...silentBase(policyPath, stateDir),
+    connectSocket: fakeConnect("connect", { dials: [], timeouts: [] }),
+    agentos: () => Promise.resolve({ bound: false, selected: false }),
+  });
+  const result = resultOf(results, "agentos");
+  assert.equal(result.status, "warn");
+  assert.doesNotMatch(result.detail, /AGENTOS_NOT_CONFIGURED/);
+  assert.match(fixOf(result), /--workspace/);
 });
 
 void test("CLI-03: every non-pass across both items carries a fix and every pass carries none (CLI-03)", async (t) => {

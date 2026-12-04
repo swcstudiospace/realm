@@ -100,3 +100,9 @@ passed, with V1LIVE-01 and V1LIVE-02 met: the live checks this host can run (doc
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic recheck (no rebuild, no live): 36-DISPOSITIONS 14-row OI ledger intact (Part C reconciliations hold, 38/44/45 OI-11 updates preserved); `src/anda` absent; live-closeout 5 tests skipped with opt-in reason (`REALM_LIVE_PRODUCTION=1 is not set`). Live labels remain historical, OI-11 carried as recorded. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

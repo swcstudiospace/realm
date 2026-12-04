@@ -65,7 +65,9 @@ export interface BootDriverOutcome {
 
 export interface BootDriver extends HostBootHook {
   // The dispatcher the stdio servers receive. Never throws: a blocked or failed call is a refused ToolOutcome.
-  readonly call: (tool: unknown) => Promise<ToolOutcome>;
+  // The optional context carries the caller's correlation id (Phase 64), forwarded to the daemon client unchanged;
+  // absent stays absent and the daemon mints over it.
+  readonly call: (tool: unknown, context?: { readonly correlationId?: string }) => Promise<ToolOutcome>;
   readonly outcome: () => BootDriverOutcome;
 }
 
@@ -526,7 +528,7 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
   const needsAttach = (): boolean => client === null || link === "failed" || link === "reconnecting";
   const retryableNow = (): boolean => link === "reconnecting" || link === "attaching" || current !== null;
 
-  const call = async (tool: unknown): Promise<ToolOutcome> => {
+  const call = async (tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome> => {
     const name = toolNameOf(tool);
     if (name === null) {
       return refused(null, "SCHEMA_INVALID", false);
@@ -544,7 +546,7 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
       return refused(name, lastCode ?? "REALM_NOT_ACTIVE", retryableNow());
     }
     try {
-      return await daemon.call(tool);
+      return await daemon.call(tool, context);
     } catch (error: unknown) {
       const code = codeOf(error);
       const lostLink = isLinkLostCode(code);

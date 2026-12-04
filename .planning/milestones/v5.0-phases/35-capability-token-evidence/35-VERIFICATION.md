@@ -85,3 +85,9 @@ passed. EVID-01 is met for Set A (two runs as a regular user on a `ptrace_scope`
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): capability-token-evidence 16 pass, capability-memory-probe 1 pass (root control found token+key). EVID-01/02/03 fresh-measurement and live enforce proof still need the production-stack window (LIVE-BLOCKED, not run). Prior verdict (passed) stands for the hermetic basis.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

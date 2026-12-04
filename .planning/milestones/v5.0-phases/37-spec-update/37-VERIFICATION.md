@@ -66,3 +66,9 @@ passed. SPEC-01 is met: the spec is well-formed, no longer contains `andaUrl`, `
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic recheck (no rebuild, no live): `xmllint --noout docs/specs/realm-spec.xml` exit 0; retirement greps hold (`andaUrl` 0, `ANDA_` 0 in spec and errors, six-state 0, degraded whole-word 0, `retired=` 15) — note: raw case-insensitive `degrad` = 6 hits, all the GRACEFUL_DEGRADATION element name, not a degraded-state requirement; five-state replacement wording intact. Spec has no commit since `cca02fd`. Prior verdict (passed) stands.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

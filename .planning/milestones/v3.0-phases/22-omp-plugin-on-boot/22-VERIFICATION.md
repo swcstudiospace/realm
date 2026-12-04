@@ -107,3 +107,9 @@ passed: Omp consumes the host boot contract and passes the conformance harness, 
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): omp-recipe 21, node-runtime 7 — all pass, 0 fail. Note: HEAD flips Omp boot to opt-in; the recipe/runtime specs pin the new behavior green. Prior verdict (passed) stands on the re-verified basis.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

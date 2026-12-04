@@ -1,0 +1,18 @@
+# Acceptance criteria — T310c-req (16 criteria, all automated)
+
+- AC-109: Given touched modules on branch feat/stage-70-desktop-image When quality pass applied Then diff touches only files in the touched-module set plus narrow regression tests and 0 unrelated files change. [automated]
+- AC-110: Given quality pass complete When regression suite for touched modules runs Then all tests pass within 600 seconds and production-grade checklist shows 100 percent complete. [automated]
+- AC-111: Given outstanding milestones with resolved workspace and state When issues programmed Then every phase has 1 parent issue with child issues, 0 duplicate titles exist, and every reference uses complete identifiers. [automated]
+- AC-112: Given absent credentials or mappings When programming blocked Then 0 issues created by guess and 1 human clarification entry records the gap within 24 hours. [automated]
+- AC-113: Given a blocking scope, acceptance, or credential decision When progress requires it Then work pauses and 1 human question is raised before any guessed action within 4 hours. [automated]
+- AC-114: Given raised questions When answers arrive Then resumption cites the answer identifier and 0 guessed defaults remain open. [automated]
+- AC-115: Given open pull requests including PR 285 When brought to ready state Then every required continuous check reports success within 3 retry attempts and each pull request body flags the standing review-skip conflict. [automated]
+- AC-116: Given ready pull requests When final state recorded Then 0 branches show merged-by-automation and merge control remains with Main alone. [automated]
+- AC-117: Given proof image localhost/realm-desktop-proof:phase70 When advanced per authorized phase plan Then live attachment and transport progress only inside authorized phase scope and 0 out-of-phase files change. [automated]
+- AC-118: Given live attachment attempted When transport health probed Then attachment succeeds and round-trip probe completes within 30 seconds on 3 consecutive attempts. [automated]
+- AC-119: Given no desktop machine present When application starts in Omp Then startup completes without machine dependency within 60 seconds and reports desktop state as disconnected. [automated]
+- AC-120: Given desktop connection requested in same realm When declared capability triggers load Then machine loads once, attachment plus 1 write probe succeed, and fail-closed behavior holds on 1 induced failure with 0 silent bypass. [automated]
+- AC-121: Given listed uncommitted Teba9 files (5 files) When any slice edits land Then byte comparison shows 0 unintended changes to the 5 listed files except authorized follow-ups and prior verdicts A09 PASS and A10 PASS remain recorded. [automated]
+- AC-122: Given standing waiver items QF-001 and QF-002 When status reported Then both appear as 2 open blockers awaiting owner waiver and 0 relitigation edits alter their scope. [automated]
+- AC-123: Given every change in this program When safety rules evaluated Then host shell execution, 1 container per session, rootless management only, secret-free tree verified by scanner with 0 findings, Linux-only paths, and 0 automation merges all hold. [automated]
+- AC-124: Given any violation attempt When detected Then the change stops closed with 1 logged refusal within 60 seconds and no partial write remains. [automated]

@@ -97,3 +97,9 @@ passed: the `shadows` guard, the `yaml-map` kind, the sixteen recipes, the three
 Full local suite executed on main 7ae9afc: 5945 tests, 5849 pass, 0 fail, 96 skipped (Podman-gated). Prior verdict (passed) stands; covered files changed only by later merged phases.
 
 _Re-verifier: Omp (main session)_
+
+## Re-verification at feat/stage-70-desktop-image fd173ef (2026-12-01, autonomous)
+
+Scoped hermetic re-run on prebuilt dist (no rebuild, no live): wave2-json-recipes 230, wave2-json-specifics 33, hermes 91, codebuddy 41, host-live-helpers fixtures 54 — all pass, 0 fail. Total 449 pass. Live validator/production tiers need model CLIs + owner window (LIVE-BLOCKED, not run). Prior verdict (passed) stands for the hermetic basis.
+
+_Re-verifier: Omp (autonomous v11.0 run)_

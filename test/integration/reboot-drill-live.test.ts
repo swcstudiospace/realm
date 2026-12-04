@@ -515,6 +515,7 @@ interface InvocationSetup {
 
 async function invoke(n: number, prior: PriorSessionObservation): Promise<void> {
   const receipt: MutableReceipt = {
+    version: 1,
     invocation: n,
     mode: "covered",
     deviation: null,

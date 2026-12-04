@@ -160,6 +160,7 @@ async function runAttach(options: RunOptions): Promise<RunResult> {
       setProcessEnv({
         XDG_CONFIG_HOME: join(base, "config"),
         XDG_STATE_HOME: join(base, "xdg-state"),
+        REALM_OMP_ENABLED: "1",
         REALM_OMP_REATTACH: options.upRefusals === undefined ? undefined : "1",
       }),
     );

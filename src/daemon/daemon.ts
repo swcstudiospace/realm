@@ -28,6 +28,7 @@ import { TEARDOWN_TIMEOUT_MS } from "../lifecycle/bounds.js";
 import { isLiveState, storedPinOf } from "../lifecycle/session-state.js";
 import { createRealmHandle, type RealmHandle } from "../realm/compose.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
+import { runDesktopAttachRoute } from "../runtime/desktop-transport.js";
 import { MAX_CONCURRENT_SESSIONS } from "../runtime/hardening.js";
 import { readHostProcStatus } from "../runtime/kernel-caps.js";
 import { productionOpenShellRunner } from "../runtime/session-execution.js";
@@ -263,14 +264,15 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     bindingWaitMs: upWaitMs,
     ...(agentosFor === undefined ? {} : { agentosFor }),
   };
-  // The doctor report. With a session selected, its AgentOS reading is that session's supervisor; with none, unbound (C4).
+  // The doctor report. With a session selected, its AgentOS reading is that session's supervisor; with none, unbound (C4)
+  // and marked unselected, so the item warns instead of failing with a driver fix for a driver that is bound.
   const runDoctor = (sessionId: string | null): Promise<readonly CheckResult[]> =>
     (options.runChecks ?? runChecks)({
       stateDir,
       policyPath: options.policyPath,
       agentos: async (): Promise<AgentOsReading> =>
         sessionId === null || agentosFor === undefined
-          ? { bound: false }
+          ? { bound: false, selected: sessionId !== null }
           : { bound: true, alive: await agentosFor(sessionId).check() },
       env: options.env ?? {},
       ...options.doctorOptions,
@@ -324,8 +326,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     monotonicMs: () => performance.now(),
     version: packageVersion(),
   });
-  // The capability gate (CAPT-06): built only when the policy mode is enforce. With the default policy there is none, no
-  // token is minted or checked, and an incoming token member is ignored.
+  // The capability gate (CAPT-06): built only when the policy mode is enforce. enforce is the default (D34-1), so a policy
+  // without capabilityTokens still mints and checks tokens; only mode off leaves no gate, and an incoming token member is ignored then.
   const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger });
   const completed = new Set<Socket>();
 
@@ -601,6 +603,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     id: ControlId,
     selection: ControlSelection | null,
     params: unknown,
+    callerCorrelationId?: string,
   ): Promise<ControlReply> => {
     switch (method) {
       case "status": {
@@ -647,15 +650,28 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const { sessionId } = resolved;
         // Token AND policy: the token is verified before the correlation id is minted and before any dispatcher stage.
         const verdict = capabilityGate?.check({ tool, token: frame["token"], sessionId });
+        const upId = upIds.get(sessionId);
         if (verdict?.ok === false) {
+          // The denial still joins on one id: the caller's valid id verbatim, else one mint for this request.
+          const denialId = callerCorrelationId ?? newCorrelationId();
           metrics.recordTool(verdict.tool, "refused", 0, "POLICY_DENIED");
+          logger.info("tool.result", {
+            correlationId: denialId,
+            sessionId,
+            ...(upId === undefined ? {} : { upId }),
+            tool: verdict.tool,
+            outcome: "refused",
+            code: "POLICY_DENIED",
+            durationMs: 0,
+          });
           return { id, error: { code: "POLICY_DENIED" } };
         }
         if (!isRecord(tool)) {
           return { id, error: { code: "SCHEMA_INVALID" } };
         }
-        const correlationId = newCorrelationId();
-        const upId = upIds.get(sessionId);
+        // The caller's valid id flows verbatim; absent or malformed mints once here, then joins the
+        // dispatcher audit lines with the tool.result line below. An absent upId stays absent.
+        const correlationId = callerCorrelationId ?? newCorrelationId();
         const startedAt = performance.now();
         try {
           const outcome = await resolved.entry.handle.dispatcher.call(tool, {
@@ -725,6 +741,48 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           return refusalReply(id, error);
         }
       }
+      case "desktop-attach": {
+        // Phase 71 U2 (WS2 allow path): the admitted attach. The gate checks
+        // the attach capability first (without it the refusal path, 0 session
+        // bytes); the transport then probes the controller seam thrice under
+        // its own bound and decides by the pure rules. No input path, no
+        // viewer, no transport beyond this single attach.
+        const entry = resolveTarget(requireSelection(selection)).entry;
+        if (entry === null) {
+          throw makeRealmError("REALM_NOT_ACTIVE");
+        }
+        const { sessionId } = entry;
+        const frame = isRecord(params) ? params : {};
+        // The caller's valid id flows verbatim; absent or malformed mints once
+        // here, then joins the refusal or the receipt (dispatcher #audited
+        // pattern: one id on every line of the call).
+        const correlationId = callerCorrelationId ?? newCorrelationId();
+        const startedAt = performance.now();
+        const outcome = await runDesktopAttachRoute({
+          gate: capabilityGate,
+          sessionId,
+          correlationId,
+          token: frame["token"],
+          admitted: true,
+          machinePresent: false,
+          readActive: () => isLiveState(entry.handle.controller.snapshot().state),
+        });
+        const durationMs = Math.round(performance.now() - startedAt);
+        if (!outcome.ok) {
+          logger.info("desktop.attach", { correlationId, sessionId, outcome: "refused", code: outcome.refusal.code, durationMs });
+          return { id, error: { code: outcome.refusal.code } };
+        }
+        logger.info("desktop.attach", {
+          correlationId,
+          sessionId,
+          outcome: "done",
+          policyDecision: outcome.response.policyDecision,
+          capabilityTokenHash: outcome.record.capabilityTokenHash,
+          timeoutMs: outcome.response.timeoutMs,
+          durationMs,
+        });
+        return { id, result: outcome.response };
+      }
       case "down": {
         const target = requireSelection(selection);
         // A request that finds the lock held is a waiter: only a waiter applies the post-grant checks.
@@ -772,8 +830,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // from the dispatch, becomes the reply under the request's id.
   const dispatchRequest = async (method: ControlMethod, id: ControlId, params: unknown): Promise<ControlReply> => {
     try {
-      const { selection } = parseControlSelection(method, params);
-      return await dispatch(method, id, selection, params);
+      const parsed = parseControlSelection(method, params);
+      return await dispatch(method, id, parsed.selection, params, parsed.correlationId);
     } catch (error: unknown) {
       return refusalReply(id, error);
     }
@@ -795,7 +853,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     const refused = reply.error;
     metrics.recordControl(request.method, refused !== undefined);
     if (refused !== undefined) {
-      logger.warn("control.refused", { method: request.method, code: refused.code });
+      // The cause is a catalogue code the reply already carries to the client (refusalReply), never caller text,
+      // so a POLICY_DENIED names its class (PATH_ESCAPE, SANDBOX_NAME_IN_USE) in the log as it does on the wire.
+      logger.warn("control.refused", {
+        method: request.method,
+        code: refused.code,
+        ...(refused.causeCode === undefined ? {} : { cause: refused.causeCode }),
+      });
     }
     return reply;
   };

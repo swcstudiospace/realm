@@ -35,6 +35,7 @@ import type { StateSnapshot } from "../core/state-machine.js";
 import { displayStatus, type DisplayStatus } from "../core/status.js";
 import type { State } from "../core/states.js";
 import { withTimeout } from "../core/timeout.js";
+import type { Logger } from "../observe/logger.js";
 import type { ListResult } from "../fs/list.js";
 import type { LockTable } from "../fs/locks.js";
 import type { ReadResult } from "../fs/read.js";
@@ -72,6 +73,10 @@ export interface ToolDispatcherDeps {
   readonly locks: LockTable;
   readonly stateDir: string;
   readonly runOpenShell: OpenShellRunner;
+  // Optional sink for refusals that write no audit line (Phase 64): a call refused before its
+  // admission line leaves no audit line (D-90), so the refusal is logged here with the call's id
+  // instead. Absent: refusals surface only as the returned outcome, as before.
+  readonly logger?: Logger;
 }
 
 export interface StatusValue {
@@ -180,30 +185,51 @@ export class ToolDispatcher {
       ...(upId === undefined ? {} : { upId }),
       ...(principal === undefined ? {} : { host: principal.host, kid: principal.kid }),
     };
+    // Whether an audit line was written for this call. A refusal after admission is already
+    // joined by its audit lines; only a refusal before any line is logged below.
+    const seen: { audited: boolean } = { audited: false };
+    const markAudited = (): void => {
+      seen.audited = true;
+    };
     try {
-      return await this.#run(parsed.value, scope);
+      return await this.#run(parsed.value, scope, markAudited);
     } catch (error: unknown) {
       if (error instanceof RealmError) {
+        if (!seen.audited) {
+          // Refused before admission: no audit line by rule (D-90), so the structured
+          // refusal log carries the call's id instead. No silent drop, no phantom id:
+          // this path runs only with a scope whose id is valid or freshly minted.
+          this.deps.logger?.warn("tool.refused", {
+            correlationId: scope.correlationId,
+            ...(scope.upId === undefined ? {} : { upId: scope.upId }),
+            ...(scope.host === undefined ? {} : { host: scope.host }),
+            ...(scope.kid === undefined ? {} : { kid: scope.kid }),
+            tool,
+            code: error.code,
+            ...(error.causeCode === undefined ? {} : { causeCode: error.causeCode }),
+          });
+        }
         return refused(tool, error.code, error.causeCode);
       }
       throw error;
     }
   }
 
-  #workspace(scope: CallScope): WorkspaceDeps {
+  #workspace(scope: CallScope, markAudited: () => void): WorkspaceDeps {
     return {
       ...this.workspace,
       audit: (entry) => {
         appendAudit(this.deps.stateDir, { ...entry, ...scope });
+        markAudited();
       },
     };
   }
 
   // Dispatches by tool key. Every ToolCall member has a branch; a value that matches none is refused (TOOL-03).
-  async #run(call: ToolCall, scope: CallScope): Promise<ToolOutcome> {
-    const workspace = this.#workspace(scope);
+  async #run(call: ToolCall, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const workspace = this.#workspace(scope, markAudited);
     if ("exec" in call) {
-      return this.#exec(call.exec, scope);
+      return this.#exec(call.exec, scope, markAudited);
     }
     if ("read" in call) {
       return { outcome: "done", tool: "read", value: readWorkspaceFile(workspace, call.read) };
@@ -215,10 +241,10 @@ export class ToolDispatcher {
       return { outcome: "done", tool: "list", value: listWorkspaceDir(workspace, call.list) };
     }
     if ("status" in call) {
-      return this.#status(scope);
+      return this.#status(scope, markAudited);
     }
     if ("retry" in call) {
-      return this.#retry(scope);
+      return this.#retry(scope, markAudited);
     }
     return refused(null, "SCHEMA_INVALID");
   }
@@ -238,7 +264,7 @@ export class ToolDispatcher {
   // builds the pinned exec argv. The audit summary below comes from the caller's params, so the watchdog
   // never appears in an audit line. The dispatcher also bounds the call with TOOL_CALL_TIMEOUT_MS, so a
   // runner that ignores its own deadline still returns TOOL_TIMEOUT.
-  async #exec(params: ExecParams, scope: CallScope): Promise<ToolOutcome> {
+  async #exec(params: ExecParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
     checkExecPolicy(this.deps.policy, params);
     const workload: readonly string[] = "argv" in params ? params.argv : ["/bin/sh", "-c", params.script];
     // Refuses a malformed workload before admission. runSandboxExec adds the watchdog prefix and builds the argv.
@@ -261,17 +287,17 @@ export class ToolDispatcher {
         ),
         TOOL_CALL_TIMEOUT_MS,
         "TOOL_TIMEOUT",
-      ),
-    );
+      )
+    , markAudited);
     return { outcome: "done", tool: "exec", value };
   }
 
   // status is not gated. It returns the controller snapshot with its display mapping (D-27).
-  async #status(scope: CallScope): Promise<ToolOutcome> {
+  async #status(scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
     const value = await this.#audited("status", null, scope, () => {
       const snapshot = this.deps.controller.snapshot();
       return Promise.resolve({ snapshot, display: displayStatus(snapshot) });
-    });
+    }, markAudited);
     return { outcome: "done", tool: "status", value };
   }
 
@@ -279,7 +305,7 @@ export class ToolDispatcher {
   // unbound and stopping are refused before admission, so the call is not run and not audited. The
   // admission append is I/O, so the state is read again inside the admitted window and the decision
   // uses that read (M-01).
-  async #retry(scope: CallScope): Promise<ToolOutcome> {
+  async #retry(scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
     refuseRetryIn(this.deps.controller.snapshot().state);
     const value = await this.#audited("retry", null, scope, async () => {
       const current = this.deps.controller.snapshot();
@@ -292,7 +318,7 @@ export class ToolDispatcher {
         TOOL_CALL_TIMEOUT_MS,
         "TOOL_TIMEOUT",
       );
-    });
+    }, markAudited);
     return { outcome: "done", tool: "retry", value };
   }
 
@@ -305,6 +331,7 @@ export class ToolDispatcher {
     execSummary: ExecSummary | null,
     scope: CallScope,
     execute: () => Promise<T>,
+    markAudited: () => void,
   ): Promise<T> {
     const base: AuditEntryInput = {
       sessionId: this.deps.sessionId,
@@ -314,6 +341,7 @@ export class ToolDispatcher {
       ...(execSummary === null ? {} : { execSummary }),
     };
     appendAudit(this.deps.stateDir, { ...base, phase: "admission" });
+    markAudited();
     let value: T;
     try {
       value = await execute();
