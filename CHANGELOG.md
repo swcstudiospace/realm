@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-04
+
+### Added
+- feat(live-debt): Phase 78 live proof, scheduled (R2) (9488346d)
+
 ## [0.12.0] - 2026-12-04
 
 ### Added
