@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.4] - 2026-12-04
+
+### Added
+- feat(checkpoints): checkpoint pairs, joint restore lookup (R5) (875ea7e9)
+
 ## [0.12.3] - 2026-12-04
 
 ### Added
