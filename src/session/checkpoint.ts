@@ -28,6 +28,8 @@
 // unreadable is refused, not taken over, so it needs manual removal.
 
 import { createHash, randomBytes } from "node:crypto";
+import type { AuditTenancy } from "../audit/log.js";
+import { recordPair } from "./pairs.js";
 import {
   type BigIntStats,
   type Stats,
@@ -121,6 +123,10 @@ export type SnapshotRequest = CheckpointScope & {
   readonly checkpointId: string;
   // Quota caps for the create (Phase 62). Absent, the create runs as before with no quota gate.
   readonly quota?: QuotaLimits;
+  // The checkpoint pair (R5, Phase 81): the Substrate checkpoint id this snapshot pairs with,
+  // with the graph/tenancy the host supplies. Recorded only on the commit path, so a snapshot
+  // the quota gate refuses never pairs (D81-4).
+  readonly pair?: { readonly substrateCheckpointId: string; readonly graphId?: string; readonly tenancy?: AuditTenancy };
 };
 
 export type RestoreRequest = CheckpointScope & {
@@ -210,7 +216,7 @@ async function takeSnapshot(request: SnapshotRequest): Promise<CheckpointResult>
   const lockPath = acquireSessionLock(checkpointSessionDirOf(stateRoot, workspace.sessionId));
   const steps: Steps = { pending: undefined, stuck: false };
   return settleUnderLock(lockPath, steps, () =>
-    snapshotLocked(stateRoot, workspace, checkpointDir, steps, request.quota),
+    snapshotLocked(stateRoot, workspace, checkpointDir, steps, request.quota, request.pair, request.checkpointId),
   );
 }
 
@@ -220,6 +226,8 @@ async function snapshotLocked(
   checkpointDir: string,
   steps: Steps,
   quota: QuotaLimits | undefined,
+  pair: { readonly substrateCheckpointId: string; readonly graphId?: string; readonly tenancy?: AuditTenancy } | undefined,
+  realmSnapshotId: string,
 ): Promise<CheckpointResult> {
   const { pinned, sessionId, workspaceRoot, sandboxRunning } = workspace;
   await requireSandboxStopped(sandboxRunning, sessionId);
@@ -252,6 +260,15 @@ async function snapshotLocked(
       flag: "wx",
       mode: 0o600,
     });
+    if (pair !== undefined) {
+      recordPair(stateRoot, sessionId, {
+        substrateCheckpointId: pair.substrateCheckpointId,
+        realmSnapshotId,
+        order: "substrate-first",
+        ...(pair.graphId === undefined ? {} : { graphId: pair.graphId }),
+        ...(pair.tenancy === undefined ? {} : { tenancy: pair.tenancy }),
+      });
+    }
     return { manifest, warnings: [] };
   } catch (error) {
     throw await undoSnapshot(error, checkpointDir, steps);
