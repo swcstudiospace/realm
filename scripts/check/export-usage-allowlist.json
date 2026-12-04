@@ -8,6 +8,21 @@
       "reason": "R3 test-only seam (Phase 79): structured quota refusal carrying the breach; kept as a documented seam, referenced only by tests"
     },
     {
+      "file": "src/lifecycle/conformance.ts",
+      "name": "CONFORMANCE_RULES",
+      "reason": "R4 test-only seam (Phase 80): the rule table as inspectable data; kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/lifecycle/conformance.ts",
+      "name": "isCombinationAllowed",
+      "reason": "R4 test-only seam (Phase 80): the allowed predicate over the rule table; kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/lifecycle/conformance.ts",
+      "name": "CONFORMANCE_TABLE_VERSION",
+      "reason": "R4 test-only seam (Phase 80): the table version referenced by tests; kept as a documented seam, referenced only by tests"
+    },
+    {
       "file": "src/quotas/snapshot-gate.ts",
       "name": "TenantSessionRecords",
       "reason": "R3 test-only seam (Phase 79): tenant session map input; kept as a documented seam, referenced only by tests"
