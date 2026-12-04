@@ -1,20 +1,16 @@
 ---
 gsd_state_version: "1.0"
-milestone: v11.0
-milestone_name: Linux desktop in the sandbox
-status: In Progress
-stopped_at: null
-last_updated: "2026-11-30T00:00:00.000Z"
-last_activity: 2026-11-30
-last_activity_desc: Milestone v11.0 opened (RDP Linux desktop in the sandbox, phases 70-76); trackers opened
-state_head: 6242ac4
+milestone: v12.0
+milestone_name: The sandbox joins the loop
+status: planning
+last_updated: "2026-12-04T09:44:14.178Z"
+last_activity: 2026-12-04
 progress:
-  total_phases: 7
+  total_phases: 0
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
   percent: 0
-current_phase: 74
 ---
 
 # Project State
@@ -28,10 +24,10 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 
 ## Current Position
 
-Phase: v9.0 complete (55 passed, 59 passed; 56/57/58 gaps_found carried with 2026-11-27 live evidence + SUMMARIES + v9.0-MILESTONE-AUDIT.md passed_with_accepted_limitations)
-Plan: v9.0 close-out: 56 OTHER-FAILURE 33/36 clean (row-absent x3, no dirty teardown); 57 carried (cold+warm attribution fail, host leaves 1.3-3.7s); 58 KIMV-02 met (wire log shows tools/list response, GAP-43-03 closed; cleanup-down TOOL_TIMEOUT under load noted)
-Status: Milestone v9.0 audited and complete with accepted limitations (.planning/v9.0-MILESTONE-AUDIT.md); ultrathink graph n1-n7 executed (inventory, decomposition, composition B/P2, clarifications, controls, Omp proof, N7 plan)
-Last activity: 2026-11-28 — v9.0 milestone audit + ultrathink wave close-out; image sha256:6272a3ac (check:image-digests ok); Linear SPE-39194..39200 series tracked; check:docs exit 0
+Phase: Not started (defining requirements)
+Plan: —
+Status: Defining requirements
+Last activity: 2026-12-04 — Milestone v12.0 started
 
 ## Current Recovery Boundaries
 

@@ -16,6 +16,8 @@ Milestone v9.0, Doctor health and concurrent binding, adds the Omp plugin health
 Milestone v10.0, Prove containment, bound footprint, template gates, proves the fail-closed guarantee with a Podman-gated escape suite and dated live receipts, or narrows the README claim to match them (Phase 60), measures Omp cold-attach latency with a budget SLO and a regression check (Phase 61), bounds disk and state with inventory, quotas, eviction and visibility (Phase 62), automates recovery drills with sabotage detection (Phase 63), traces the correlation id end to end (Phase 64), exports the verification template with sibling review (Phase 65), and stress-harnesses multi-worktree reconciliation (Phase 66), on release line 0.10.x. It has seven phases, 60 to 66; Phase 60 is hermetic-first with Podman-gated proofs, and Phases 61 and 63 queue for the shared live window.
 Milestone v11.0, Linux desktop in the sandbox, puts an RDP Linux desktop on Ubuntu LTS inside the digest-pinned sandbox for Autonogrammer-agent programmatic control and a human browser viewer from the start (Phase 70: image proof; Phase 71: display transport; Phase 72: input path), agrees the Autonogrammer MCP contract with the consumer side out of scope (Phase 73), adds the human viewer (Phase 74), hardens with threat-model rows and audit redaction (Phase 75), and exports docs plus verification template (Phase 76), on release line 0.11.x. It has seven phases, 70 to 76; Phase 70 is hermetic-first (reproducible image + headless screenshot), and Phases 71 and 73 queue for the shared live window. Persistent workspace volumes (orphan cleanup + quota handling) per D-v11-8; clipboard/file transfer denied by default, no GPU/audio.
 
+Milestone v12.0, The sandbox joins the loop, connects Realm to the Graph State Phase Loop it currently parallels in private (Phase 77: graph dialect published — attach-time graph binding, anchor record v2, mapping doc + table), schedules the hermetic/live debt and measures cold attach (Phase 78: live-debt register + attach SLO drill), makes tenants first-class in the records (Phase 79: tenancy binding, structured refusals, per-tenancy quotas), pins the three FSMs to one conformance table (Phase 80), coordinates Substrate and Realm checkpoints (Phase 81: pair record + joint restore lookup), closes the containment proof question (Phase 82: escape suite + narrowed claims), prices desktop capacity (Phase 83: capacity record + orphan reaping + admission honesty), and exports the verification discipline as a kit (Phase 84: floors + mutation + drills + receipts, dogfooded), on release line 0.12.x. It has eight phases, 77 to 84; Phases 78, 82 and 83 queue for the shared live window. Every join is by record and publication only: Realm gains no outbound clients (fail-closed stays the default).
+
 Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 requirements (HOST-01..03, OMP-LIVE-01..04, UI-01), mapped to phases 8 to 10. The production isolation build adds 31 PRD requirements, mapped to phases 9.1 to 9.6. v3.0 adds 52 requirements (HARN, QR, CRASH, ONB, DEF, OMPX, OBS, MULTI, RES, REL) mapped to phases 12 to 20.
 
 ## Milestones
@@ -31,6 +33,7 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v9.0 Doctor health and concurrent binding** — Phases 55 to 59 (shipped 2026-11-28, release line 0.9.x; audit `.planning/v9.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - ✅ **v10.0 Prove containment, bound footprint, template gates** — Phases 60 to 66 (shipped 2026-11-29, release line 0.10.x; audit `.planning/v10.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - 🚧 **v11.0 Linux desktop in the sandbox** — Phases 70 to 76 (in progress, release line 0.11.x; RDP desktop on Ubuntu LTS, session-API drive, persistent volumes)
+- 🚧 **v12.0 The sandbox joins the loop** — Phases 77 to 84 (in progress, release line 0.12.x; graph dialect published, live proof scheduled, tenants in the records, three-FSM conformance, coordinated checkpoints, containment proof, capacity economics, verification kit)
 
 ## Phases
 
@@ -1397,4 +1400,92 @@ Plans:
 **Success Criteria** (what must be TRUE):
   1. Runbook + dated receipts merged and linked from the README.
   2. Sibling review recorded (or BLOCKED with reason, per v10 precedent).
+**Plans**: TBD
+
+### Phase 77: The graph dialect, published
+
+**Goal:** Realm's per-worktree GSPL dialect is legible to the fabric loop: hosts bind sessions to graphs at attach, anchor records carry the graph id, and the state-to-phase mapping is published as data.
+**Depends on:** Phase 76
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. A bound session's anchor is on devnet with its graph id in the record; mapping doc merged; unbound sessions behave as today.
+  2. Anchor v2 records verify through the existing verifier; v1 records still verify.
+  3. Mapping table fixture covers every GraphState and RootState value — an unmapped state fails the test.
+**Plans**: TBD
+
+### Phase 78: Live proof, scheduled
+
+**Goal:** Deferred live proofs have a register with owner-visible totals and cold-attach latency is a measured SLO.
+**Depends on:** Phase 77
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. The live-debt register exists with v11's real debt (Phases 71/72/73 live halves) listed with needs and age.
+  2. The cold-attach SLO is a number with p50/p95 measurements (cold vs warm, with/without desktop) under it, produced by a repeatable drill.
+  3. Register updates from receipt-shaped records, not manual memory.
+**Plans**: TBD
+
+### Phase 79: Tenants in the records
+
+**Goal:** Sessions record WHO they serve and WHAT WORK: tenancy kinds with structured refusals and per-tenancy quotas.
+**Depends on:** Phase 77
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. One real lane-shaped and one real GSD-shaped session have run with tenancy in their records, produced by the hosts' actual attach paths (or host fixtures, labelled).
+  2. Refusals parse to a typed shape without changing refusal semantics.
+  3. A runaway tenant is capped without starving the sibling tenant.
+**Plans**: TBD
+
+### Phase 80: Three FSMs, one conformance
+
+**Goal:** Machine, session and graph FSMs conform to one versioned table; illegal combinations are refused at the mutation gate with the table cited.
+**Depends on:** Phase 79
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. The cross-FSM mapping table is merged; the conformance suite runs under the existing floors.
+  2. Random legal/illegal walks never reach a forbidden combination; orphaned-reaped is a first-class walk.
+  3. One forced illegal combination is refused at the mutation gate citing the table.
+**Plans**: TBD
+
+### Phase 81: Coordinated checkpoints
+
+**Goal:** Substrate checkpoints and Realm snapshots are one findable lookup.
+**Depends on:** Phase 77
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. One real graph-bound session has a checkpoint pair on record; the lookup prints it.
+  2. Pair fixtures recorded in both orders; a gate-failed snapshot never pairs.
+  3. The lookup returns the complete pair set for a graph with three checkpoints.
+**Plans**: TBD
+
+### Phase 82: Containment: proof or a narrower claim
+
+**Goal:** The containment claim equals the evidence: an escape suite passes, or the claim narrows by name.
+**Depends on:** Phase 77
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. The README's containment paragraph is replaced by the suite's verdict; the suite runs from the docs alone.
+  2. The suite runs in the live lane on a schedule with results checked in as receipts.
+  3. Every escape that ever succeeded is a permanent regression fixture.
+**Plans**: TBD
+
+### Phase 83: Capacity economics for the desktop era
+
+**Goal:** A planner can know whether a machine can exist before asking: measured capacity, enforced orphan reaping, honest admission refusals.
+**Depends on:** Phase 79
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. The capacity record exists with real numbers (binding resource named with headroom).
+  2. Young orphans survive, old ones reap, audit shows both.
+  3. Exhaustion refuses with the capacity payload in the structured refusal.
+**Plans**: TBD
+
+### Phase 84: The verification template, exported as a kit
+
+**Goal:** The verification discipline is an adoptable kit with a conformance check, and this repo runs on its own kit.
+**Depends on:** Phase 78
+**Requirements**: none new
+**Success Criteria** (what must be TRUE):
+  1. The kit exists at a version (floors + mutation + drills + receipts + agent adoption guide).
+  2. The conformance check passes here and fails on a fixture repo with floors present-but-unenforced.
+  3. One other stack repo's adoption is at least fixture-proven.
 **Plans**: TBD
