@@ -3,13 +3,12 @@ gsd_state_version: "1.0"
 milestone: v12.0
 milestone_name: The sandbox joins the loop
 current_phase: 84
-current_phase_name: The verification template, exported as a kit
-status: planning
-stopped_at: Phase 83 complete, ready to plan Phase 84
-last_updated: "2026-12-04T14:48:28.729Z"
+status: completed
+stopped_at: Phase 84 complete — all phases complete
+last_updated: "2026-12-04T15:12:55.140Z"
 last_activity: 2026-12-04
-last_activity_desc: Phase 83 complete, transitioned to Phase 84
-state_head: 82f4aeec21e41bee2d83ede8a70e80814e27ea0c
+last_activity_desc: Phase 84 complete
+state_head: 04887f41f8fed970d1bb7fe577946df9db78f110
 progress:
   total_phases: 0
   completed_phases: 66
@@ -29,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 
 ## Current Position
 
-Phase: 84 — The verification template, exported as a kit
+Phase: 84
 Plan: Not started
-Status: Ready to plan
-Last activity: 2026-12-04 — Phase 83 complete, transitioned to Phase 84
+Status: All phases complete
+Last activity: 2026-12-04 — Phase 84 complete
 
 ## Current Recovery Boundaries
 
@@ -58,7 +57,7 @@ not a fresh instruction to restart discovery, install a runtime or close a phase
 
 **Velocity:**
 
-- Total plans completed: 128
+- Total plans completed: 129
 - Average duration: N/A
 - Total execution time: 0 hours
 
@@ -106,6 +105,7 @@ not a fresh instruction to restart discovery, install a runtime or close a phase
 | 81 | 1 | - | - |
 | 82 | 1 | - | - |
 | 83 | 1 | - | - |
+| 84 | 1 | - | - |
 
 **Recent Trend:**
 
@@ -252,7 +252,7 @@ Detail, by phase: Phase 3 covers RT-01, RT-02, RT-03, RT-09, and the live parts 
 ## Session Continuity
 
 Last session: 2026-11-08T16:41:15.821Z
-Stopped at: Phase 83 complete, ready to plan Phase 84
+Stopped at: Phase 84 complete — all phases complete
 Resume file: None
 Branch note (2026-11-20, gsd/phase-15-complete merged with origin/main v0.9.0): this branch ran a swarm pass recorded here for continuity — A01 DONE 8, A10 remediated, Linear SPE-35321..35355, PR #249. The merge keeps main's current milestone/phase position as truth. v3.0 phases are NOT marked complete by this note: HARN-03 remains owner-blocked and the CRASH-04 live gap remains open.
 
