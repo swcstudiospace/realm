@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.2] - 2026-12-04
+
+### Added
+- feat(tenancy): tenancy records, structured refusals and per-tenant quotas (R3) (56b5273b)
+
 ## [0.12.1] - 2026-12-04
 
 ### Added
