@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.3] - 2026-12-04
+
+### Added
+- feat(conformance): three FSMs, one conformance table + gate consult (R4) (35d67e84)
+
 ## [0.12.2] - 2026-12-04
 
 ### Added
