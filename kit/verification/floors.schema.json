@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Verification kit floors",
+  "description": "Coverage floors the floors checker enforces. reportOnly must be false: the discipline is that a floor below the measured value fails the job. Lowering a floor is a hand edit with a reason in the pull request.",
+  "type": "object",
+  "required": ["reportOnly", "floors"],
+  "properties": {
+    "gateNode": { "type": "string", "description": "The Node release line the floors were measured on." },
+    "tolerance": { "type": "number", "description": "Tolerance below floor(measured); floors are enforced, never lowered to land a phase." },
+    "floors": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["lines", "branches", "functions"],
+        "properties": {
+          "lines": { "type": "number", "minimum": 0, "maximum": 100 },
+          "branches": { "type": "number", "minimum": 0, "maximum": 100 },
+          "functions": { "type": "number", "minimum": 0, "maximum": 100 }
+        },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

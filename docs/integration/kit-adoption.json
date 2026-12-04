@@ -1,0 +1,6 @@
+{
+  "kitVersion": "1.0.0",
+  "adoptedAt": "2026-12-04",
+  "commit": "82f4aee",
+  "note": "Realm re-adopts its own kit from the export (D84-3): this record's kitVersion must equal kit/verification/README.md's KIT_VERSION, or conformance fails."
+}
