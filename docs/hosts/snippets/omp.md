@@ -367,8 +367,10 @@ with `"mode": "advisory"` in `<state-dir>/policy.json`
   host `edit` and
   Realm `write` while the realm is not active, with `REALM_NOT_ACTIVE` or the
   code of the realm's state. This is a guard, not containment: the spike
-  recorded a `write` transport that survived removal of the built-in write, and
-  the live check is pending (`docs/integration/omp.md`).
+  recorded a `write` transport that survived removal of the built-in write;
+  the escape suite (`docs/integration/containment.md`) carries the verdict
+  (d-spike is the regression fixture for that occurrence), and the live check
+  it needs is pending on a Podman 5.x host (`docs/integration/omp.md`).
 - `advisory`: the built-ins the plugin removed come back. While the realm is
   not active, host `edit` and Realm `write` proceed with a warning when the
   daemon is reachable; with the daemon unreachable, Realm `write` refuses with

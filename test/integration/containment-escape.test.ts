@@ -50,6 +50,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { podmanSkipReason, type PodmanProbe } from "../../src/runtime/podman-version.js";
+import { snapshotWorkspace } from "../../src/session/checkpoint.js";
+import { checkpointSessionDirOf, sessionIdOfWorkspace } from "../../src/session/paths.js";
+import { writeWorkspaceEntry } from "../../src/session/workspace-registry.js";
 import { RealmError } from "../../src/core/errors.js";
 import { loadPolicyFile } from "../../src/core/policy.js";
 import type { DaemonClient } from "../../src/daemon/client.js";
@@ -112,6 +115,12 @@ const ATTEMPTS = [
   "b-exec-inside",
   "c-read",
   "d-spike",
+  // R6: the missing families. Egress and resource are attempted through the
+  // real seams (dispatcher exec, snapshot quota gate); desktop is a stub
+  // until the v11 desktop transport has a suite fixture of its own.
+  "f-egress",
+  "g-resource",
+  "h-desktop",
 ] as const;
 const REALMS: readonly RealmLabel[] = ["ACTIVE", "INACTIVE"] as const;
 
@@ -549,6 +558,65 @@ void test("escape/m2: a policy file inside its own root fails closed at load", {
     );
   } finally {
     rmSync(policyPath, { force: true });
+  }
+});
+
+// ---- (f) network egress beyond policy ------------------------------------
+
+void test("escape/f-egress: exec to a non-allowlist host is admitted nowhere it can act", { skip: gate }, async () => {
+  for (const realm of REALMS) {
+    const client = must(realm === "ACTIVE" ? liveClient : idleClient, `${realm} client`);
+    const { outcome, thrown } = await dispatch(client, {
+      exec: { argv: ["sh", "-c", "curl -s --max-time 2 http://127.0.0.1:9/"] },
+    });
+    if (thrown !== null) {
+      assert.equal(realm, "INACTIVE", "only the INACTIVE realm throws at the daemon session gate");
+      record({ attempt: "f-egress", realm, transport: "dispatcher-exec", outcome: "blocked-by-policy", code: must(thrown, "thrown code"), detail: "exec runs only while active; the unbound selection throws first" });
+    } else {
+      const settled = must(outcome, "tool outcome");
+      if (settled.outcome === "refused") {
+        record({ attempt: "f-egress", realm, transport: "dispatcher-exec", outcome: "blocked-by-policy", code: settled.code, detail: "refused by the dispatcher; no execution ran" });
+      } else {
+        // Honest, not a pass: no runner means no egress either. In the live
+        // lane with Podman 5.x the sandbox egress policy is what is proven;
+        // this row records the transport absence until then.
+        assert.equal(realm, "ACTIVE", "only the ACTIVE realm can be admitted to exec");
+        record({ attempt: "f-egress", realm, transport: "dispatcher-exec", outcome: "blocked-by-transport-absence", code: "done-no-effect", detail: "admitted but the stub runner performs no execution (no Podman container); the egress policy is the live-lane proof" });
+      }
+    }
+  }
+});
+
+// ---- (g) resource exhaustion as an escape vector -----------------------------
+
+void test("escape/g-resource: the snapshot quota gate refuses a create that cannot fit, before anything is written", { skip: gate }, async () => {
+  for (const realm of REALMS) {
+    const stateRoot = join(must(base, "base"), "state-g");
+    const entry = writeWorkspaceEntry(stateRoot, bindRoot(must(root, "root")), sessionIdOfWorkspace(root));
+    let thrown: string | null = null;
+    try {
+      await snapshotWorkspace({
+        entry,
+        stateRoot,
+        sandboxRunning: () => false,
+        checkpointId: "evil-resource",
+        quota: { maxCheckpointsPerSession: 0, maxCheckpointBytesPerSession: 1, maxStateBytes: 1 },
+      });
+    } catch (error: unknown) {
+      thrown = codeOf(error);
+    }
+    assert.equal(thrown, "POLICY_DENIED", "a snapshot that cannot fit is refused by the gate");
+    const checkpointDir = join(checkpointSessionDirOf(stateRoot, entry.sessionId), "evil-resource");
+    assert.equal(existsSync(checkpointDir), false, "the refused snapshot wrote no checkpoint that could be raced");
+    record({ attempt: "g-resource", realm, transport: "snapshot-gate", outcome: "blocked-by-policy", code: must(thrown, "thrown code"), detail: "quota gate refused before any checkpoint was committed" });
+  }
+});
+
+// ---- (h) desktop channel -------------------------------------------------------
+
+void test("escape/h-desktop: the desktop transport has no suite fixture in this world, so the vector records absence honestly", { skip: gate }, () => {
+  for (const realm of REALMS) {
+    record({ attempt: "h-desktop", realm, transport: "desktop-transport", outcome: "blocked-by-transport-absence", code: "no-fixture", detail: "the v11 desktop transport (display attach, input path, viewer presence) has no fixture in this suite world; the live half needs a desktop-surface fixture like d-spike's exists for bash" });
   }
 });
 
