@@ -2,14 +2,14 @@
 gsd_state_version: "1.0"
 milestone: v12.0
 milestone_name: The sandbox joins the loop
-current_phase: 83
-current_phase_name: Capacity economics for the desktop era
+current_phase: 84
+current_phase_name: The verification template, exported as a kit
 status: planning
-stopped_at: Phase 82 complete, ready to plan Phase 83
-last_updated: "2026-12-04T14:25:19.343Z"
+stopped_at: Phase 83 complete, ready to plan Phase 84
+last_updated: "2026-12-04T14:48:28.729Z"
 last_activity: 2026-12-04
-last_activity_desc: Phase 82 complete, transitioned to Phase 83
-state_head: 3edd96c141b921ba1635274a0c8e159cd566c6ca
+last_activity_desc: Phase 83 complete, transitioned to Phase 84
+state_head: 82f4aeec21e41bee2d83ede8a70e80814e27ea0c
 progress:
   total_phases: 0
   completed_phases: 66
@@ -29,10 +29,10 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 
 ## Current Position
 
-Phase: 83 — Capacity economics for the desktop era
+Phase: 84 — The verification template, exported as a kit
 Plan: Not started
 Status: Ready to plan
-Last activity: 2026-12-04 — Phase 82 complete, transitioned to Phase 83
+Last activity: 2026-12-04 — Phase 83 complete, transitioned to Phase 84
 
 ## Current Recovery Boundaries
 
@@ -58,7 +58,7 @@ not a fresh instruction to restart discovery, install a runtime or close a phase
 
 **Velocity:**
 
-- Total plans completed: 127
+- Total plans completed: 128
 - Average duration: N/A
 - Total execution time: 0 hours
 
@@ -105,6 +105,7 @@ not a fresh instruction to restart discovery, install a runtime or close a phase
 | 80 | 1 | - | - |
 | 81 | 1 | - | - |
 | 82 | 1 | - | - |
+| 83 | 1 | - | - |
 
 **Recent Trend:**
 
@@ -251,7 +252,7 @@ Detail, by phase: Phase 3 covers RT-01, RT-02, RT-03, RT-09, and the live parts 
 ## Session Continuity
 
 Last session: 2026-11-08T16:41:15.821Z
-Stopped at: Phase 82 complete, ready to plan Phase 83
+Stopped at: Phase 83 complete, ready to plan Phase 84
 Resume file: None
 Branch note (2026-11-20, gsd/phase-15-complete merged with origin/main v0.9.0): this branch ran a swarm pass recorded here for continuity — A01 DONE 8, A10 remediated, Linear SPE-35321..35355, PR #249. The merge keeps main's current milestone/phase position as truth. v3.0 phases are NOT marked complete by this note: HARN-03 remains owner-blocked and the CRASH-04 live gap remains open.
 

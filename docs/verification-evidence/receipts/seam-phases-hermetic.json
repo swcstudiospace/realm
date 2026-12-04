@@ -1,0 +1,10 @@
+{
+  "version": "1",
+  "kind": "hermetic",
+  "environment": { "os": "linux", "node": "v24.18.0" },
+  "timings": { "startedAt": "2026-12-04T13:40:00Z", "endedAt": "2026-12-04T13:42:00Z", "durationMs": 120000 },
+  "verdict": "pass: full hermetic suite for the seam phases (R3-R7)",
+  "provenance": { "runId": "phase-83-battery", "commit": "82f4aee" },
+  "tests": { "total": 6477, "pass": 6353, "fail": 0, "skipped": 124 },
+  "gates": { "lint": "no issues", "coverage": "ok, every metric at or above its floor" }
+}
