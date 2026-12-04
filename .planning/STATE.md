@@ -2,14 +2,14 @@
 gsd_state_version: "1.0"
 milestone: v12.0
 milestone_name: The sandbox joins the loop
-current_phase: 79
-current_phase_name: Tenants in the records
-status: executing
-stopped_at: Phase 78 complete, ready to execute Phase 79
-last_updated: "2026-12-04T10:44:55.527Z"
+current_phase: 80
+current_phase_name: Three FSMs, one conformance
+status: planning
+stopped_at: Phase 79 complete, ready to plan Phase 80
+last_updated: "2026-12-04T12:55:15.214Z"
 last_activity: 2026-12-04
-last_activity_desc: Phase 78 complete, transitioned to Phase 79
-state_head: ebd7ebca1db982aaba30c249d878de441f2a6b12
+last_activity_desc: Phase 79 complete, transitioned to Phase 80
+state_head: 56b5273bb16d4b3b2fe69f763902093720af1178
 progress:
   total_phases: 0
   completed_phases: 66
@@ -29,10 +29,10 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 
 ## Current Position
 
-Phase: 79 — Tenants in the records
+Phase: 80 — Three FSMs, one conformance
 Plan: Not started
-Status: Ready to execute
-Last activity: 2026-12-04 — Phase 78 complete, transitioned to Phase 79
+Status: Ready to plan
+Last activity: 2026-12-04 — Phase 79 complete, transitioned to Phase 80
 
 ## Current Recovery Boundaries
 
@@ -58,7 +58,7 @@ not a fresh instruction to restart discovery, install a runtime or close a phase
 
 **Velocity:**
 
-- Total plans completed: 123
+- Total plans completed: 124
 - Average duration: N/A
 - Total execution time: 0 hours
 
@@ -101,6 +101,7 @@ not a fresh instruction to restart discovery, install a runtime or close a phase
 | 44 | 3 | - | - |
 | 77 | 1 | - | - |
 | 78 | 1 | - | - |
+| 79 | 1 | - | - |
 
 **Recent Trend:**
 
@@ -247,7 +248,7 @@ Detail, by phase: Phase 3 covers RT-01, RT-02, RT-03, RT-09, and the live parts 
 ## Session Continuity
 
 Last session: 2026-11-08T16:41:15.821Z
-Stopped at: Phase 78 complete, ready to execute Phase 79
+Stopped at: Phase 79 complete, ready to plan Phase 80
 Resume file: None
 Branch note (2026-11-20, gsd/phase-15-complete merged with origin/main v0.9.0): this branch ran a swarm pass recorded here for continuity — A01 DONE 8, A10 remediated, Linear SPE-35321..35355, PR #249. The merge keeps main's current milestone/phase position as truth. v3.0 phases are NOT marked complete by this note: HARN-03 remains owner-blocked and the CRASH-04 live gap remains open.
 

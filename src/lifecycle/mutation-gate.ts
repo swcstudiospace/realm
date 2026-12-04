@@ -9,17 +9,24 @@
 import type { Policy } from "../contract/validate.js";
 import { decideMutation, type MutationDenyCode } from "../core/policy.js";
 import type { State } from "../core/states.js";
+import { findViolation, type FsmCombination } from "./conformance.js";
 
 export type GateOutcome =
   | { readonly outcome: "proceed" }
   | { readonly outcome: "proceed-with-warning"; readonly warning: string }
-  | { readonly outcome: "refused"; readonly code: MutationDenyCode };
+  | { readonly outcome: "refused"; readonly code: MutationDenyCode; readonly rule?: string; readonly tableVersion?: string };
 
 export type GatedResult<T> =
   | { readonly outcome: "done"; readonly value: T; readonly warning: string | null }
   | { readonly outcome: "refused"; readonly code: MutationDenyCode };
 
-export function gateMutation(policy: Policy, state: State): GateOutcome {
+export function gateMutation(policy: Policy, state: State, context?: Pick<FsmCombination, "machine" | "graph" | "root">): GateOutcome {
+  if (context !== undefined) {
+    const violation = findViolation({ machine: context.machine, session: state, graph: context.graph, root: context.root });
+    if (violation !== null) {
+      return { outcome: "refused", code: "REALM_NOT_ACTIVE", rule: violation.rule, tableVersion: violation.tableVersion };
+    }
+  }
   const decision = decideMutation(policy, state);
   switch (decision.decision) {
     case "allow":
