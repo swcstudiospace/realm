@@ -162,6 +162,8 @@ async (t) => {
       tool: null,
       code: "SCHEMA_INVALID",
       retryable: ERROR_CATALOGUE["SCHEMA_INVALID"].retryable,
+      state: "refused",
+      reason: "The input does not match its published schema.",
     });
   }
   assert.deepEqual(

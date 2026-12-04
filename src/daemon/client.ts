@@ -27,6 +27,7 @@ import {
   type ControlReply,
   type ControlRequest,
   type ControlSelection,
+  type Tenancy,
 } from "./channel.js";
 import { isCorrelationId } from "../observe/ids.js";
 import { isMetricsSnapshot, type MetricsSnapshot } from "../observe/metrics.js";
@@ -55,7 +56,7 @@ export interface DaemonClient {
   // Reads the daemon's lifecycle snapshot, its display status, and its policy mode.
   status(): Promise<DaemonStatus>;
   // Asks the daemon to create the sandbox for this client's workspace root (idempotent).
-  up(options?: { readonly graphId?: string }): Promise<DaemonStatus>;
+  up(options?: { readonly graphId?: string; readonly tenancy?: Tenancy }): Promise<DaemonStatus>;
   // Dispatches one raw ToolCall. A refusal is a resolved ToolOutcome, not a throw. Same signature
   // as Pick<ToolDispatcher, "call">, so the MCP server and ACP adapter accept the client unchanged.
   // The optional context carries the caller's correlation id (Phase 64): a valid id is sent as the
@@ -289,10 +290,11 @@ export function connectDaemon(
       }
       return result;
     },
-    async up(options?: { readonly graphId?: string }): Promise<DaemonStatus> {
+    async up(options?: { readonly graphId?: string; readonly tenancy?: Tenancy }): Promise<DaemonStatus> {
       const params = {
         workspaceRoot: selected.selection.workspaceRoot,
         ...(options?.graphId === undefined ? {} : { graphId: options.graphId }),
+        ...(options?.tenancy === undefined ? {} : { tenancy: options.tenancy }),
       };
       parseControlSelection("up", params);
       const result = await request("up", params);

@@ -217,3 +217,44 @@ export async function collectStateInventory(
     totalBytes: await duBytes(stateDir, seams),
   };
 }
+
+// One tenant's committed checkpoint usage over the whole inventory (Phase 79, U3). Counts
+// and bytes cover complete records only; partials belong to recovery, never to quotas.
+export interface TenantUsage {
+  readonly tenant: string;
+  readonly sessionIds: readonly string[];
+  readonly checkpointCount: number;
+  readonly checkpointBytes: number;
+}
+
+// Groups the inventory's sessions by tenant key, using only the caller-supplied
+// session-id to tenant-key map (from the session records): quota code never reads a
+// store to resolve tenancy. Sessions absent from the map belong to no tenant and are
+// excluded, so a sibling tenant's usage never leaks into a runaway tenant's total.
+// Sorted by tenant key for deterministic reports.
+export function groupInventoryByTenant(
+  inventory: StateInventory,
+  tenantOf: ReadonlyMap<string, string>,
+): readonly TenantUsage[] {
+  const groups = new Map<string, { sessionIds: string[]; checkpointCount: number; checkpointBytes: number }>();
+  for (const session of inventory.sessions) {
+    const tenant = tenantOf.get(session.sessionId);
+    if (tenant === undefined) {
+      continue;
+    }
+    const committed = session.checkpoints.filter((checkpoint) => checkpoint.complete);
+    const group = groups.get(tenant) ?? { sessionIds: [], checkpointCount: 0, checkpointBytes: 0 };
+    group.sessionIds.push(session.sessionId);
+    group.checkpointCount += committed.length;
+    group.checkpointBytes += committed.reduce((sum, checkpoint) => sum + checkpoint.bytes, 0);
+    groups.set(tenant, group);
+  }
+  return [...groups.entries()]
+    .map(([tenant, group]) => ({
+      tenant,
+      sessionIds: [...group.sessionIds].sort(),
+      checkpointCount: group.checkpointCount,
+      checkpointBytes: group.checkpointBytes,
+    }))
+    .sort((a, b) => (a.tenant < b.tenant ? -1 : a.tenant > b.tenant ? 1 : 0));
+}

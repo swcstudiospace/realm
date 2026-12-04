@@ -473,6 +473,8 @@ void test("TOOL-05: a dispatcher refusal surfaces the catalogue code in the repl
     tool: null,
     code: "SCHEMA_INVALID",
     retryable: ERROR_CATALOGUE["SCHEMA_INVALID"].retryable,
+    state: "refused",
+    reason: ERROR_CATALOGUE["SCHEMA_INVALID"].reason,
   };
   const result = resultRecord(driven.stdoutLines[0]);
   assert.deepEqual(result["structuredContent"], refused, "the dispatcher outcome crosses unchanged as structuredContent");

@@ -17,7 +17,7 @@
 //
 // Shutdown closes the client and nothing else: the sandbox outlives every host, so no `down` is ever sent from here.
 
-import { ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import { ERROR_CODES, ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { PolicyMode, ToolName } from "../contract/validate.js";
 import type { State } from "../core/states.js";
 import type { DaemonClient, DaemonStatus } from "../daemon/client.js";
@@ -523,6 +523,8 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     tool: name !== null && isRealmTool(name) ? name : null,
     code,
     retryable,
+    state: "refused",
+    reason: ERROR_CATALOGUE[code].reason,
   });
   // Whether a Realm tool call should wait for a fresh attach: no client, or a link that is down.
   const needsAttach = (): boolean => client === null || link === "failed" || link === "reconnecting";

@@ -57,6 +57,15 @@ export interface QuotaBreach {
   readonly advice: string;
 }
 
+// One session's post-create usage as the tenant aggregation sums it. Counts include the
+// pending create for the creating session; bytes are committed checkpoint bytes plus the
+// estimated new checkpoint for the creating session.
+export interface TenantSessionUsage {
+  readonly sessionId: string;
+  readonly checkpointCount: number;
+  readonly checkpointBytes: number;
+}
+
 export interface QuotaFitInput {
   readonly sessionId: string;
   // Committed checkpoints after the pending create (count includes the one being created).
@@ -65,33 +74,62 @@ export interface QuotaFitInput {
   readonly checkpointBytes: number;
   readonly stateBytes: number;
   readonly limits: QuotaLimits;
+  // The tenancy key (Session Record work identity) when this fit is scoped to one tenant.
+  // Absent, the fit is the unscoped per-session fit exactly as before.
+  readonly tenant?: string;
+  // The tenant's sessions with post-create usage. When present with sessionTenant, the fit
+  // sums checkpoint count and bytes over the tenant's sessions instead of the single
+  // session's figures: a runaway tenant reaches the cap while a sibling tenant with
+  // headroom is unaffected. The whole-state byte cap is never tenancy-scoped.
+  readonly tenantSessions?: readonly TenantSessionUsage[];
+  // Session-id to tenant-key identity, supplied by the caller from the session records.
+  // Passed in as a map; quota code never reads a store to resolve it.
+  readonly sessionTenant?: ReadonlyMap<string, string>;
 }
 
 // Refuse-plus-advise: undefined when everything fits, otherwise the first breached cap with
 // the remedy. The count cap is checked first because it is the cheapest to fix (eviction),
 // then the per-session bytes, then the whole-state bytes.
 export function checkQuotaFit(input: QuotaFitInput): QuotaBreach | undefined {
-  if (input.checkpointCount > input.limits.maxCheckpointsPerSession) {
+  let checkpointCount = input.checkpointCount;
+  let checkpointBytes = input.checkpointBytes;
+  if (
+    input.tenant !== undefined &&
+    input.tenantSessions !== undefined &&
+    input.sessionTenant !== undefined
+  ) {
+    checkpointCount = 0;
+    checkpointBytes = 0;
+    for (const session of input.tenantSessions) {
+      if (input.sessionTenant.get(session.sessionId) === input.tenant) {
+        checkpointCount += session.checkpointCount;
+        checkpointBytes += session.checkpointBytes;
+      }
+    }
+  }
+  const subject = input.tenant !== undefined ? `tenant ${input.tenant}` : `session ${input.sessionId}`;
+  const holder = input.tenant !== undefined ? "of this tenant" : "of this session";
+  if (checkpointCount > input.limits.maxCheckpointsPerSession) {
     return {
       scope: "checkpoints-per-session",
       limit: input.limits.maxCheckpointsPerSession,
-      used: input.checkpointCount,
+      used: checkpointCount,
       advice:
-        `session ${input.sessionId} holds ${String(input.checkpointCount)} checkpoints against ` +
+        `${subject} holds ${String(checkpointCount)} checkpoints against ` +
         `maxCheckpointsPerSession ${String(input.limits.maxCheckpointsPerSession)}: ` +
-        `remove the oldest checkpoint directories of this session or raise ` +
+        `remove the oldest checkpoint directories ${holder} or raise ` +
         `maxCheckpointsPerSession in config.json`,
     };
   }
-  if (input.checkpointBytes > input.limits.maxCheckpointBytesPerSession) {
+  if (checkpointBytes > input.limits.maxCheckpointBytesPerSession) {
     return {
       scope: "checkpoint-bytes-per-session",
       limit: input.limits.maxCheckpointBytesPerSession,
-      used: input.checkpointBytes,
+      used: checkpointBytes,
       advice:
-        `session ${input.sessionId} checkpoints use ${formatBytes(input.checkpointBytes)} against ` +
+        `${subject} checkpoints use ${formatBytes(checkpointBytes)} against ` +
         `maxCheckpointBytesPerSession ${formatBytes(input.limits.maxCheckpointBytesPerSession)}: ` +
-        `remove the oldest checkpoint directories of this session or raise ` +
+        `remove the oldest checkpoint directories ${holder} or raise ` +
         `maxCheckpointBytesPerSession in config.json`,
     };
   }
@@ -238,4 +276,32 @@ export function formatBytes(bytes: number): string {
     unit = next;
   }
   return `${value.toFixed(1)} ${unit ?? "B"}`;
+}
+
+// The structured refusal a quota exhaustion surfaces beside the human message (the U2
+// envelope shape: state, reason and retryable next to the message). The quota payload
+// (scope, limit, used, advice) rides along so a dispatcher can map the refusal without
+// string-matching the advice. reason is the breached scope token; message is the advice.
+export interface QuotaRefusalEnvelope {
+  readonly state: "quota-exhausted";
+  readonly reason: string;
+  readonly retryable: boolean;
+  readonly message: string;
+  readonly scope: QuotaScope;
+  readonly limit: number;
+  readonly used: number;
+  readonly advice: string;
+}
+
+export function quotaRefusalFromBreach(breach: QuotaBreach): QuotaRefusalEnvelope {
+  return {
+    state: "quota-exhausted",
+    reason: breach.scope,
+    retryable: false,
+    message: breach.advice,
+    scope: breach.scope,
+    limit: breach.limit,
+    used: breach.used,
+    advice: breach.advice,
+  };
 }

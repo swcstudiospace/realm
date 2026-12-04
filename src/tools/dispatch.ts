@@ -18,7 +18,7 @@
 // subscribes to the controller's event bus for one queue wait and removes that subscription when the
 // wait settles (D-105).
 
-import { appendAudit, summarizeExec, type AuditEntryInput, type ExecSummary } from "../audit/log.js";
+import { appendAudit, summarizeExec, type AuditEntryInput, type AuditTenancy, type AuditTenancyWork, type ExecSummary } from "../audit/log.js";
 import { isCorrelationId, newCorrelationId } from "../observe/ids.js";
 import {
   validate,
@@ -28,7 +28,7 @@ import {
   type ToolName,
   type WriteParams,
 } from "../contract/validate.js";
-import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import { ERROR_CATALOGUE, ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { EventBus } from "../core/events.js";
 import { checkExecPolicy } from "../core/policy.js";
 import type { StateSnapshot } from "../core/state-machine.js";
@@ -84,8 +84,11 @@ export interface StatusValue {
   readonly display: DisplayStatus;
 }
 
-// A refusal carries its catalogue code and retryable flag. tool is null when the schema stage refused
-// a call whose tool name could not be read.
+// A refusal carries its catalogue code, its catalogue retryable flag, and the structured refusal
+// envelope beside the human message: `reason` is the catalogue reason for the code (the text a
+// RealmError carries as its message) and `state` is the refusal outcome state, "refused". Both are
+// additive and optional on the variant, so v1 shapes that omit them (and lenient parsers) stay
+// valid. `tool` is null when the schema stage refused a call whose tool name could not be read.
 export type ToolOutcome =
   | { readonly outcome: "done"; readonly tool: "exec"; readonly value: OpenShellRunOutcome }
   | { readonly outcome: "done"; readonly tool: "read"; readonly value: ReadResult }
@@ -100,7 +103,54 @@ export type ToolOutcome =
       readonly retryable: boolean;
       // Present only when the refusing RealmError carried a cause. Additive and optional.
       readonly causeCode?: ErrorCode;
+      // The structured refusal envelope (Phase 79 U2): the outcome state and the catalogue reason
+      // for `code`, sourced from the catalogue; the catalogue carries no session state, so none is
+      // invented here.
+      readonly state?: "refused";
+      readonly reason?: string;
     };
+
+// The structured refusal envelope (Phase 79 U2): the typed legible form of a refusal, beside the
+// human message. `state` is the refusal outcome state; `reason` and `retryable` come from the
+// RealmError catalogue for `code`. It carries no session state, because the catalogue carries none.
+export interface RefusalEnvelope {
+  readonly state: "refused";
+  readonly code: ErrorCode;
+  readonly reason: string;
+  readonly retryable: boolean;
+  // Present only when the refusal carried a cause. Additive and optional.
+  readonly causeCode?: ErrorCode;
+}
+
+// Parses an emitted refusal (or a v1 refusal without the envelope fields) to the typed envelope.
+// The human message is never read: `reason` is re-derived from the catalogue by `code`, and
+// `retryable` is the carried flag. Returns null for a done outcome, for a non-record, for an
+// unknown code, and for a refusal whose retryable flag or cause is malformed.
+export function parseRefusal(value: unknown): RefusalEnvelope | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const record = value as Record<string, unknown>;
+  if (record["outcome"] !== "refused" && record["state"] !== "refused") {
+    return null;
+  }
+  const code: unknown = record["code"];
+  if (typeof code !== "string" || !ERROR_CODES.includes(code as ErrorCode)) {
+    return null;
+  }
+  const retryable: unknown = record["retryable"];
+  if (typeof retryable !== "boolean") {
+    return null;
+  }
+  const causeCode: unknown = record["causeCode"];
+  if (causeCode !== undefined && (typeof causeCode !== "string" || !ERROR_CODES.includes(causeCode as ErrorCode))) {
+    return null;
+  }
+  const entry = ERROR_CATALOGUE[code as ErrorCode];
+  return causeCode === undefined
+    ? { state: "refused", code: code as ErrorCode, reason: entry.reason, retryable }
+    : { state: "refused", code: code as ErrorCode, reason: entry.reason, retryable, causeCode: causeCode as ErrorCode };
+}
 
 // The audit identity of one call (D-1703, O-g). `upId` is the correlation id of the `up` that admitted the call; it is
 // present only when the call arrives over an attached session and names that session on both audit lines.
@@ -110,6 +160,9 @@ interface CallScope {
   // The graph binding of the session that admitted the call; present only when the session is bound to a graph, so
   // both audit lines of every call over that session carry it and a line without one is the pre-binding shape.
   readonly graphId?: string;
+  // The tenancy of the session that admitted the call; present only when the session is bound to a tenancy, so
+  // both audit lines of every call over that session carry it and a line without one is the pre-tenancy shape.
+  readonly tenancy?: AuditTenancy;
   // The verified attribution of a call made with a capability token (CAPT-07): host and key id on every line of the call.
   readonly host?: string;
   readonly kid?: string;
@@ -144,6 +197,51 @@ function isPrincipal(value: unknown): value is CallPrincipal {
     PRINCIPAL_KID.test(kid)
   );
 }
+// The tenancy shape (src/audit/log.ts holds the same pattern for the persisted line): exactly
+// { kind, work }, where work is exactly one of a claim, a plan phase, or a machine, every id SAFE_ID.
+// A malformed tenancy is rejected here before any audit line, never written and relied on to fail at the log.
+const TENANCY_KINDS: readonly string[] = ["swarm-lane", "gsd-phase", "autonogrammer-machine", "human", "other"];
+
+function isSafeId(value: unknown): value is string {
+  return typeof value === "string" && SAFE_GRAPH_ID.test(value);
+}
+
+function isTenancyWork(value: unknown): value is AuditTenancyWork {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const own = Object.keys(value);
+  const exact = (keys: readonly string[]): boolean =>
+    own.length === keys.length && keys.every((key) => own.includes(key));
+  if (exact(["claimId"]) || exact(["claimId", "correlation"])) {
+    const claimId: unknown = Reflect.getOwnPropertyDescriptor(value, "claimId")?.value;
+    const correlation: unknown = Reflect.getOwnPropertyDescriptor(value, "correlation")?.value;
+    return isSafeId(claimId) && (correlation === undefined || isSafeId(correlation));
+  }
+  if (exact(["planPhase"]) || exact(["planPhase", "planStep"])) {
+    const planPhase: unknown = Reflect.getOwnPropertyDescriptor(value, "planPhase")?.value;
+    const planStep: unknown = Reflect.getOwnPropertyDescriptor(value, "planStep")?.value;
+    return isSafeId(planPhase) && (planStep === undefined || isSafeId(planStep));
+  }
+  if (exact(["machineId"])) {
+    return isSafeId(Reflect.getOwnPropertyDescriptor(value, "machineId")?.value);
+  }
+  return false;
+}
+
+// Exactly { kind, work } with a known kind and a valid work shape. Anything else is malformed.
+function isTenancy(value: unknown): value is AuditTenancy {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const own = Object.keys(value);
+  if (own.length !== 2 || !own.includes("kind") || !own.includes("work")) {
+    return false;
+  }
+  const kind: unknown = Reflect.getOwnPropertyDescriptor(value, "kind")?.value;
+  const work: unknown = Reflect.getOwnPropertyDescriptor(value, "work")?.value;
+  return typeof kind === "string" && TENANCY_KINDS.includes(kind) && isTenancyWork(work);
+}
 
 export class ToolDispatcher {
   private readonly deps: ToolDispatcherDeps;
@@ -164,11 +262,11 @@ export class ToolDispatcher {
   // that is not a RealmError escapes. The correlation id is the call's join key: a caller edge
   // (MCP) may supply it, validated here, and an absent one is minted here, so both audit lines of
   // the call share one (D-1703, Phase 64). Every exec audit line carries it, and a denial recorded
-  // after admission (the result line of a failed execution) carries it too. The tool result shape
-  // is unchanged.
+  // after admission (the result line of a failed execution) carries it too. A refused result gains
+  // only the additive envelope fields (state, reason); codes, retryable values and admission are unchanged.
   async call(
     raw: unknown,
-    context?: { readonly correlationId?: string; readonly upId?: string; readonly graphId?: string; readonly principal?: CallPrincipal },
+    context?: { readonly correlationId?: string; readonly upId?: string; readonly graphId?: string; readonly tenancy?: AuditTenancy; readonly principal?: CallPrincipal },
   ): Promise<ToolOutcome> {
     const parsed = validate("tools", raw);
     if (!parsed.ok) {
@@ -187,6 +285,10 @@ export class ToolDispatcher {
     if (graphId !== undefined && !SAFE_GRAPH_ID.test(graphId)) {
       return refused(tool, "SCHEMA_INVALID");
     }
+    const tenancy: unknown = context?.tenancy;
+    if (tenancy !== undefined && !isTenancy(tenancy)) {
+      return refused(tool, "SCHEMA_INVALID");
+    }
     const principal: unknown = context?.principal;
     if (principal !== undefined && !isPrincipal(principal)) {
       return refused(tool, "SCHEMA_INVALID");
@@ -195,6 +297,7 @@ export class ToolDispatcher {
       correlationId: supplied ?? newCorrelationId(),
       ...(upId === undefined ? {} : { upId }),
       ...(graphId === undefined ? {} : { graphId }),
+      ...(tenancy === undefined ? {} : { tenancy }),
       ...(principal === undefined ? {} : { host: principal.host, kid: principal.kid }),
     };
     // Whether an audit line was written for this call. A refusal after admission is already
@@ -215,11 +318,15 @@ export class ToolDispatcher {
             correlationId: scope.correlationId,
             ...(scope.upId === undefined ? {} : { upId: scope.upId }),
             ...(scope.graphId === undefined ? {} : { graphId: scope.graphId }),
+            ...(scope.tenancy === undefined ? {} : { tenancyKind: scope.tenancy.kind }),
             ...(scope.host === undefined ? {} : { host: scope.host }),
             ...(scope.kid === undefined ? {} : { kid: scope.kid }),
             tool,
             code: error.code,
             ...(error.causeCode === undefined ? {} : { causeCode: error.causeCode }),
+            state: "refused",
+            reason: error.reason,
+            retryable: error.retryable,
           });
         }
         return refused(tool, error.code, error.causeCode);
@@ -370,10 +477,11 @@ export class ToolDispatcher {
 }
 
 function refused(tool: ToolName | null, code: ErrorCode, causeCode?: ErrorCode): ToolOutcome {
-  const retryable = ERROR_CATALOGUE[code].retryable;
+  const entry = ERROR_CATALOGUE[code];
+  const envelope = { state: "refused" as const, reason: entry.reason };
   return causeCode === undefined
-    ? { outcome: "refused", tool, code, retryable }
-    : { outcome: "refused", tool, code, retryable, causeCode };
+    ? { outcome: "refused", tool, code, retryable: entry.retryable, ...envelope }
+    : { outcome: "refused", tool, code, retryable: entry.retryable, causeCode, ...envelope };
 }
 
 // retry is refused in unbound and stopping (D-95). It runs before admission and again at the decision point.

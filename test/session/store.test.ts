@@ -219,3 +219,70 @@ void test("an invalid graphId is rejected with SCHEMA_INVALID and nothing is wri
   }
   assert.equal(existsSync(join(sessionsDir, "session-1.json")), false);
 });
+
+void test("a bound record validates, serializes tenancy after graphId, and round-trips (R3)", (t) => {
+  const { store, stateDir, sessionsDir } = fixture(t);
+  const bound: SessionRecord = {
+    ...recordFor(stateDir, "session-1"),
+    graphId: "graph-1_A",
+    tenancy: { kind: "swarm-lane", work: { claimId: "claim-1", correlation: "corr-1" } },
+  };
+  store.save(bound);
+
+  const parsed = JSON.parse(readFileSync(join(sessionsDir, "session-1.json"), "utf8")) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsed), [
+    "realmId",
+    "sessionId",
+    "graphId",
+    "tenancy",
+    "workspaceRoot",
+    "state",
+    "controlSocketPath",
+    "containerId",
+  ]);
+  assert.deepEqual(parsed["tenancy"], { kind: "swarm-lane", work: { claimId: "claim-1", correlation: "corr-1" } });
+  assert.deepEqual(store.load("session-1"), bound);
+});
+
+void test("a record with tenancy but no graphId serializes tenancy after sessionId (R3)", (t) => {
+  const { store, stateDir, sessionsDir } = fixture(t);
+  const bound: SessionRecord = {
+    ...recordFor(stateDir, "session-1"),
+    tenancy: { kind: "autonogrammer-machine", work: { machineId: "machine-1" } },
+  };
+  store.save(bound);
+
+  const parsed = JSON.parse(readFileSync(join(sessionsDir, "session-1.json"), "utf8")) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsed), [
+    "realmId",
+    "sessionId",
+    "tenancy",
+    "workspaceRoot",
+    "state",
+    "controlSocketPath",
+    "containerId",
+  ]);
+  assert.deepEqual(store.load("session-1"), bound);
+});
+
+void test("an unbound record gains no tenancy key in its stored bytes (R3)", (t) => {
+  const { store, stateDir, sessionsDir } = fixture(t);
+  store.save(recordFor(stateDir, "session-1"));
+  const text = readFileSync(join(sessionsDir, "session-1.json"), "utf8");
+  assert.equal(text.includes("tenancy"), false);
+});
+
+void test("an invalid tenancy is rejected with SCHEMA_INVALID and nothing is written (R3)", (t) => {
+  const { store, stateDir, sessionsDir } = fixture(t);
+  const invalid: SessionRecord[] = [
+    { ...recordFor(stateDir, "session-1"), tenancy: { kind: "lane" as never, work: { claimId: "claim-1" } } },
+    { ...recordFor(stateDir, "session-1"), tenancy: { kind: "human", work: { claimId: "bad id!" } } },
+    { ...recordFor(stateDir, "session-1"), tenancy: { kind: "human", work: { machineId: "x".repeat(129) } } },
+    { ...recordFor(stateDir, "session-1"), tenancy: { kind: "human", work: { claimId: "a", planPhase: "b" } } },
+    { ...recordFor(stateDir, "session-1"), tenancy: { kind: "human", work: { machineId: "m1", extra: "x" } as never } },
+  ];
+  for (const bound of invalid) {
+    assertRejectsWith(() => { store.save(bound); }, "SCHEMA_INVALID");
+  }
+  assert.equal(existsSync(join(sessionsDir, "session-1.json")), false);
+});

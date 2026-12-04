@@ -351,7 +351,7 @@ void test("call refuses a malformed tool map with SCHEMA_INVALID and no daemon c
   }
   const before = daemon.log.length;
   for (const bad of [null, undefined, [], {}, { exec: {}, read: {} }, "exec", 7, new Shaped(), [{ exec: {} }]]) {
-    assert.deepEqual(await driver.call(bad), { outcome: "refused", tool: null, code: "SCHEMA_INVALID", retryable: false });
+    assert.deepEqual(await driver.call(bad), { outcome: "refused", tool: null, code: "SCHEMA_INVALID", retryable: false, state: "refused", reason: "The input does not match its published schema." });
   }
   assert.equal(daemon.log.length, before);
   await driver.shutdown();
@@ -361,7 +361,7 @@ void test("call of a name outside the six tools: refused POLICY_DENIED under fai
   const closed = new FakeDaemon({ root: ROOT, mode: "fail-closed" });
   const one = build([ok(closed)]);
   await one.driver.start(ROOT);
-  assert.deepEqual(await one.driver.call({ bogus: {} }), { outcome: "refused", tool: null, code: "POLICY_DENIED", retryable: false });
+  assert.deepEqual(await one.driver.call({ bogus: {} }), { outcome: "refused", tool: null, code: "POLICY_DENIED", retryable: false, state: "refused", reason: "The active policy denies this operation, or the caller holds no valid capability token (capability tokens are enforced by default; run realm doctor)." });
   assert.equal(calls(closed).length, 0);
   await one.driver.shutdown();
   const advisory = new FakeDaemon({ root: ROOT, mode: "advisory" });
@@ -380,7 +380,7 @@ void test("call while reconnecting is refused REALM_NOT_ACTIVE, retryable, with 
   await timers.advance(2_000);
   assert.equal(driver.status().link, "reconnecting");
   const before = daemon.log.length;
-  assert.deepEqual(await driver.call({ exec: { argv: ["true"] } }), { outcome: "refused", tool: "exec", code: "REALM_NOT_ACTIVE", retryable: true });
+  assert.deepEqual(await driver.call({ exec: { argv: ["true"] } }), { outcome: "refused", tool: "exec", code: "REALM_NOT_ACTIVE", retryable: true, state: "refused", reason: "The realm is not active; the request can run once the session reaches active." });
   assert.equal(daemon.log.length, before);
   await driver.shutdown();
 });
@@ -404,7 +404,7 @@ for (const reattach of [false, true]) {
     await flushMicrotasks();
     for (const tool of [{ exec: { argv: ["true"] } }, { status: {} }]) {
       const name = Object.keys(tool)[0];
-      assert.deepEqual(await driver.call(tool), { outcome: "refused", tool: name, code: "REALM_NOT_ACTIVE", retryable: true });
+      assert.deepEqual(await driver.call(tool), { outcome: "refused", tool: name, code: "REALM_NOT_ACTIVE", retryable: true, state: "refused", reason: "The realm is not active; the request can run once the session reaches active." });
     }
     assert.equal(daemon.log.length, 0);
     settle(daemon);
@@ -418,7 +418,7 @@ for (const reattach of [false, true]) {
     const started = driver.start(ROOT);
     await flushMicrotasks();
     assert.equal(attaches(), 1);
-    assert.deepEqual(await driver.call({ retry: {} }), { outcome: "refused", tool: "retry", code: "REALM_NOT_ACTIVE", retryable: true });
+    assert.deepEqual(await driver.call({ retry: {} }), { outcome: "refused", tool: "retry", code: "REALM_NOT_ACTIVE", retryable: true, state: "refused", reason: "The realm is not active; the request can run once the session reaches active." });
     await driver.retry();
     assert.equal(attaches(), 1, "no second attach was started");
     settle(daemon);
@@ -441,6 +441,8 @@ void test("a failed attempt with re-attach off still refuses with its code and r
     tool: "exec",
     code: "DAEMON_START_TIMEOUT",
     retryable: false,
+    state: "refused",
+    reason: "The daemon did not answer on its control socket within the daemon start timeout after it was spawned.",
   });
   await driver.retry();
   assert.equal(script.roots.length, 2);
@@ -478,7 +480,7 @@ void test("a client whose call rejects REALM_NOT_ACTIVE yields a refusal, not a 
   await driver.start(ROOT);
   daemon.close();
   const outcome = await driver.call({ list: { path: ".", depth: 1 } });
-  assert.deepEqual(outcome, { outcome: "refused", tool: "list", code: "REALM_NOT_ACTIVE", retryable: true });
+  assert.deepEqual(outcome, { outcome: "refused", tool: "list", code: "REALM_NOT_ACTIVE", retryable: true, state: "refused", reason: "The realm is not active; the request can run once the session reaches active." });
   assert.deepEqual(events.map((event) => event.phase), ["attached", "link-lost"]);
   await driver.shutdown();
 });

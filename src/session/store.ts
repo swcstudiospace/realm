@@ -9,7 +9,7 @@
 
 import { existsSync, closeSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { validate, type SessionRecord } from "../contract/validate.js";
+import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import {
   atomicWriteFile,
@@ -107,14 +107,18 @@ export class SessionStore {
 }
 
 // Fixed field order, with containerId written as null until the container exists.
-// graphId is written only when bound, after sessionId; an unbound record omits it.
-function orderedFields(record: SessionRecord): Record<string, string | null> {
-  const fields: Record<string, string | null> = {
+// graphId is written only when bound, after sessionId; tenancy only when bound, after
+// graphId; an unbound record omits both.
+function orderedFields(record: SessionRecord): Record<string, string | null | Tenancy> {
+  const fields: Record<string, string | null | Tenancy> = {
     realmId: record.realmId,
     sessionId: record.sessionId,
   };
   if (record.graphId !== undefined) {
     fields["graphId"] = record.graphId;
+  }
+  if (record.tenancy !== undefined) {
+    fields["tenancy"] = record.tenancy;
   }
   fields["workspaceRoot"] = record.workspaceRoot;
   fields["state"] = record.state;

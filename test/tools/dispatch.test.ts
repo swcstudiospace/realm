@@ -6,6 +6,7 @@ import { type ErrorCode, makeRealmError } from "../../src/core/errors.js";
 import type { State } from "../../src/core/states.js";
 import { createEventBus } from "../../src/core/events.js";
 import { gateMutation } from "../../src/lifecycle/mutation-gate.js";
+import type { AuditTenancy } from "../../src/audit/log.js";
 import { type DispatcherController, ToolDispatcher, type ToolOutcome } from "../../src/tools/dispatch.js";
 import {
   ADVISORY,
@@ -348,6 +349,64 @@ void test("R1: an unbound session write carries no graphId key on either audit l
 void test("R1: a malformed graphId in the call context is refused before any audit line", async (t) => {
   const h = makeHarness(t);
   const outcome = await h.dispatcher.call({ write: { path: "doc.txt", content: "never" } }, { graphId: "bad graph!" });
+  assert.deepEqual(outcome, refusal("write", "SCHEMA_INVALID", false));
+  assert.deepEqual(h.phases(), []);
+  assert.equal(h.auditText(), "");
+  assert.equal(h.doc(), "original");
+});
+void test("R3: a bound session write stamps tenancy on both audit lines", async (t) => {
+  const h = makeHarness(t);
+  expectDone(await h.dispatcher.call({ write: { path: "doc.txt", content: "stamped" } }, { tenancy: { kind: "swarm-lane", work: { claimId: "claim-1" } } }), "write");
+  assert.equal(h.doc(), "stamped");
+  const lines = h.auditLines();
+  assert.deepEqual(lines.map((line) => line["phase"]), ["admission", "result"]);
+  assert.deepEqual(lines.map((line) => line["tenancy"]), [
+    { kind: "swarm-lane", work: { claimId: "claim-1" } },
+    { kind: "swarm-lane", work: { claimId: "claim-1" } },
+  ]);
+});
+
+void test("R3: the other two work shapes stamp through the dispatcher", async (t) => {
+  const h1 = makeHarness(t);
+  expectDone(await h1.dispatcher.call({ write: { path: "doc.txt", content: "gsd" } }, { tenancy: { kind: "gsd-phase", work: { planPhase: "phase-2", planStep: "step-1" } } }), "write");
+  assert.deepEqual(h1.auditLines().map((line) => line["tenancy"]), [
+    { kind: "gsd-phase", work: { planPhase: "phase-2", planStep: "step-1" } },
+    { kind: "gsd-phase", work: { planPhase: "phase-2", planStep: "step-1" } },
+  ]);
+  const h2 = makeHarness(t);
+  expectDone(await h2.dispatcher.call({ write: { path: "doc.txt", content: "auto" } }, { tenancy: { kind: "autonogrammer-machine", work: { machineId: "machine-1" } } }), "write");
+  assert.deepEqual(h2.auditLines().map((line) => line["tenancy"]), [
+    { kind: "autonogrammer-machine", work: { machineId: "machine-1" } },
+    { kind: "autonogrammer-machine", work: { machineId: "machine-1" } },
+  ]);
+  for (const bad of [
+    { kind: "gsd-phase", work: { planPhase: "bad phase!" } },
+    { kind: "autonogrammer-machine", work: { machineId: "bad id" } },
+  ] as const) {
+    const h = makeHarness(t);
+    const outcome = await h.dispatcher.call({ write: { path: "doc.txt", content: "never" } }, { tenancy: bad });
+    assert.deepEqual(outcome, refusal("write", "SCHEMA_INVALID", false));
+    assert.equal(h.doc(), "original");
+  }
+  const empty = makeHarness(t);
+  const rejected = await empty.dispatcher.call({ write: { path: "doc.txt", content: "never" } }, { tenancy: { kind: "autonogrammer-machine", work: {} } as unknown as AuditTenancy });
+  assert.deepEqual(rejected, refusal("write", "SCHEMA_INVALID", false));
+  assert.equal(empty.doc(), "original");
+});
+
+void test("R3: an unbound session write carries no tenancy key on either audit line", async (t) => {
+  const h = makeHarness(t);
+  expectDone(await h.dispatcher.call({ write: { path: "doc.txt", content: "plain" } }), "write");
+  assert.equal(h.doc(), "plain");
+  const lines = h.auditLines();
+  assert.equal(lines.length, 2);
+  assert.ok(lines.every((line) => !("tenancy" in line)));
+  assert.doesNotMatch(h.auditText(), /"tenancy"/);
+});
+
+void test("R3: a malformed tenancy in the call context is refused before any audit line", async (t) => {
+  const h = makeHarness(t);
+  const outcome = await h.dispatcher.call({ write: { path: "doc.txt", content: "never" } }, { tenancy: { kind: "swarm-lane", work: { claimId: "bad claim!" } } });
   assert.deepEqual(outcome, refusal("write", "SCHEMA_INVALID", false));
   assert.deepEqual(h.phases(), []);
   assert.equal(h.auditText(), "");
