@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.6] - 2026-12-04
+
+### Added
+- feat(capacity): capacity record, orphan reaping, honest admission (R7) (82f4aeec)
+
 ## [0.12.5] - 2026-12-04
 
 ### Added
