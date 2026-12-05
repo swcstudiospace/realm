@@ -95,3 +95,24 @@ creation, a warm number binds live-session reuse; a number reported
 without its binding resource is not evidence. The SLO posture stays
 warn-only until the first measured numbers are owner-accepted (D78-4;
 measure-then-freeze, no budget frozen here).
+
+## Production live suite re-run (2026-12-05)
+
+The production live suite (`test/integration/production-driver.test.ts`)
+was re-run end-to-end against a scratch driver+gateway stack with
+Podman 5.4.2 after the Option A upgrade (disk reclaim + rebuild). The
+run completed today: **2 pass / 14 fail / 1 skip** (exit 1, 283s).
+
+Every failing scenario shares one blocker: `OPENSHELL_START_FAILED` —
+`openshell sandbox create` is rejected by the OpenShell gateway with
+`Client specified an invalid argument / The input does not match its
+published schema`, in every flag subset tried (name, policy, cpu,
+memory, detach, `--no-auto-providers` all bisected out; even a bare
+`--from` create fails on all live gateways). This is outside Realm: it
+is a gateway-side schema rejection, reproduced interactively outside
+the suite. The two passing scenarios (4: invalid image fails closed,
+9: 1ms startup budget) are the only ones that never create a sandbox.
+
+Live debt: the production-suite proof remains open as a register
+item, blocked on the OpenShell create-path rejection. The next step is
+gateway-side (create request schema), not Realm-side.
