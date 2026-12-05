@@ -116,3 +116,32 @@ the suite. The two passing scenarios (4: invalid image fails closed,
 Live debt: the production-suite proof remains open as a register
 item, blocked on the OpenShell create-path rejection. The next step is
 gateway-side (create request schema), not Realm-side.
+
+## Production live suite re-run — outcome corrected (2026-12-05, later)
+
+The 2/14 outcome above was an invocation artifact, not a gateway
+rejection. Two causes, both in how the suite was launched:
+
+1. A HOME pointing at the operator's production stack makes the
+   scenario copy the *production* openshell registration (active
+   gateway `realmdev`, port 17675), so the create went to the
+   production stack and its driver rejected the request schema —
+   every flag subset fails there.
+2. Failing that, a HOME pointing at a bare scratch home selects the
+   scratch gateway (port 17676) correctly, but the harness's own
+   `podman ps` calls then read an empty store, because the containers
+   live in the stack user's podman storage, not under the scratch
+   HOME. Every container-listing assertion then reports "found 0"
+   while the sandbox is running.
+
+With a unified HOME holding both (scratch openshell registration plus
+the stack user's podman storage), the same suite on the same scratch
+stack completed today: **39 pass / 0 fail / 1 skip** (exit 0, ~362s).
+Receipt: `docs/verification-evidence/receipts/production-live-2026-12-05.json`
+(run-id `production-live-2026-12-05-unified-home`; the one skip is a
+lane gate, not a failure).
+
+Live debt: the production-suite proof is now closed-by-receipt. The
+earlier "blocked on gateway-side schema" item was never a Realm or
+gateway defect; it was the launcher's HOME. The 71/72/73 items above
+remain open (desktop live halves, unrelated to this suite).
