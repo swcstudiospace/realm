@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.8] - 2026-12-05
+
+### Maintenance
+- ci: retrigger for pull request #296 (eb83f03b)
+
 ## [0.12.7] - 2026-12-04
 
 ### Added
