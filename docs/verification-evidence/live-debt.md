@@ -145,3 +145,21 @@ Live debt: the production-suite proof is now closed-by-receipt. The
 earlier "blocked on gateway-side schema" item was never a Realm or
 gateway defect; it was the launcher's HOME. The 71/72/73 items above
 remain open (desktop live halves, unrelated to this suite).
+
+## Omp live proof on the root stack (2026-12-05, later)
+
+A real Omp 19.4.4 session with the built Realm extension attached to
+the live root daemon (rootful Podman opt-in,
+`REALM_ALLOW_ROOTFUL_PODMAN=1`, isolated default store): status
+painted "realm active", and a scripted Realm `write` landed
+byte-identical through the sandbox (sha256 verified, file removed
+afterwards). Receipt:
+`docs/verification-evidence/receipts/omp-live-root-2026-12-05.json`
+(run-id `omp-live-root-2026-12-05`).
+
+Two findings for the owning programs, not blockers for this register:
+the Omp live-guard harness assumes the extension registers before the
+first prompt (true on the Omp 18 it was written for; 19.4.4 registers
+lazily, so status-before-prompt times out), and it does not set the
+default-off `REALM_OMP_ENABLED=1` toggle. The rootful path itself is
+proven end to end here.

@@ -85,7 +85,7 @@ export const HARDENING_PROFILE = Object.freeze({
   // The scratch volume's destination (R2). The session's named volume is mounted read-write here, and it is the only mount
   // beyond the three binds.
   scratchDestination: "/scratch",
-  // A tmpfs of the runtime's CA material, mounted noexec and mode 1703. The runtime creates its owned material directory under this mount.
+  // A tmpfs of the runtime's CA material, mounted noexec and mode 1713. The runtime creates its owned material directory under this mount.
   supervisorCaDestination: SUPERVISOR_CA_DESTINATION,
   // The workload identity of the sandbox process. The user namespace maps the realm account to this uid and gid.
   workloadUid: WORKLOAD_UID,
@@ -169,13 +169,15 @@ export const RUNTIME_ARGV: readonly string[] = Object.freeze([RUNTIME_BINARY, "-
 // The options the channel mount carries, as Podman's inspect reports them. Writability is not listed here: Podman reports it in the RW
 // field, which the pre-start check reads, and the create asks for rw explicitly.
 export const CHANNEL_MOUNT_OPTIONS: readonly string[] = Object.freeze(["noexec", "nosuid", "nodev"]);
-// The options of the CA tmpfs: noexec, nosuid and nodev, and mode 1703 (sticky, owner rwx, no group bits, other -wx). The mode
-// keeps other users from listing the root. The sticky bit gives no protection between processes of the same uid: the runtime and
-// the workload run as the same uid, so either can remove or replace the other's entry. The material is protected by the runtime's
-// own directory permissions and by Landlock, not by the sticky bit. The driver no longer verifies the owner, because Podman's
-// create route refuses the uid and gid tmpfs options. The runtime creates its owned directory under the mount, per
-// SUPERVISOR_CA_RUNTIME_DIR in the runtime contract.
-export const SUPERVISOR_CA_TMPFS_OPTIONS: readonly string[] = Object.freeze(["noexec", "nosuid", "nodev", "mode=1703"]);
+// The options of the CA tmpfs: noexec, nosuid and nodev, and mode 1713 (sticky, owner rwx, group --x, other -wx). The
+// upstream boundary rejects a CA parent unless owner, group and other all carry an execute bit; the runtime also needs
+// other-write to create its material directory under the root-owned mount. The mode keeps every class from listing the
+// root. The sticky bit gives no protection between processes of the same uid: the runtime and the workload run as the
+// same uid, so either can remove or replace the other's entry. The material is protected by the runtime's own
+// directory permissions and by Landlock, not by the sticky bit. The driver no longer verifies the owner, because
+// Podman's create route refuses the uid and gid tmpfs options. The runtime creates its owned directory under the
+// mount, per SUPERVISOR_CA_RUNTIME_DIR in the runtime contract.
+export const SUPERVISOR_CA_TMPFS_OPTIONS: readonly string[] = Object.freeze(["noexec", "nosuid", "nodev", "mode=1713"]);
 
 // The scratch volume (R2). Each session has one named volume, mounted read-write at the profile's scratch destination. Its name and
 // labels are derived here from the session id, so the driver's create, delete and adoption and the verifier read one value.

@@ -195,7 +195,7 @@ const EXPECTED_BODY = {
     {
       type: "tmpfs",
       destination: "/run/openshell-supervisor-ca",
-      options: ["noexec", "nosuid", "nodev", "mode=1703", "size=4m"],
+      options: ["noexec", "nosuid", "nodev", "mode=1713", "size=4m"],
     },
     { type: "bind", source: WORKSPACE_DIR, destination: "/workspace", options: ["rw", "noexec", "nosuid", "nodev"] },
     { type: "bind", source: STATE_DIR, destination: "/realm-state", options: ["ro", "noexec", "nosuid", "nodev"] },

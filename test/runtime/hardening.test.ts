@@ -186,7 +186,7 @@ void test("every tmpfs of the profile has a bounded size, and a destination with
     assert.ok(options.some((option) => /^size=[1-9][0-9]*[kmg]$/.test(option)), destination);
     assert.ok(options.includes("noexec") && options.includes("nosuid") && options.includes("nodev"), destination);
   }
-  assert.ok(tmpfsOptionsOf(SUPERVISOR_CA).includes("mode=1703"));
+  assert.ok(tmpfsOptionsOf(SUPERVISOR_CA).includes("mode=1713"));
   assert.throws(
     () => tmpfsOptionsOf("/var/tmp"),
     (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
