@@ -512,6 +512,9 @@ export interface AdoptionVerdictDeps {
   readonly sandboxStateRoot: string | undefined;
   readonly readOciConfig: (path: string) => string;
   readonly readProcStatus: (pid: number) => string;
+  // Explicit operator opt-in to accept a rootful Podman (REALM_ALLOW_ROOTFUL_PODMAN="1"). Absent, the binding carries the
+  // libpod rootless flag unchanged.
+  readonly allowRootfulPodman?: boolean;
   readonly resolve: (selection: ControlSelection) => ResolvedSelection;
 }
 
@@ -547,7 +550,7 @@ export function adoptionVerdictOver(
     const info = await withTimeout(deps.libpod.info(), SWEEP_CALL_TIMEOUT_MS, "PODMAN_MACHINE_DOWN");
     const binding: HardeningBinding = {
       image: deps.image,
-      rootless: info.rootless,
+      rootless: info.rootless || deps.allowRootfulPodman === true,
       sessionId: record.sessionId,
       ...sandboxBindingOf(
         { workspaceRoot: resolved.pinned.realPath, stateRoot: sandboxStateRoot, secretRoot },

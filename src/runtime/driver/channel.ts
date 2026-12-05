@@ -13,6 +13,7 @@ import { execFile } from "node:child_process";
 import { connect as tlsConnect } from "node:tls";
 import {
   chmodSync,
+  chownSync,
   closeSync,
   constants,
   fchmodSync,
@@ -39,6 +40,7 @@ import {
   TLS_WORK_DIR_NAME,
 } from "./secret-store.js";
 import { serializeJson, type RuntimeChannel } from "./runtime-channel.js";
+import { HARDENING_PROFILE } from "../hardening.js";
 
 const PRIVATE_DIR_MODE = 0o700;
 const PRIVATE_FILE_MODE = 0o600;
@@ -155,6 +157,37 @@ export function writeRuntimeFiles(paths: ChannelPaths, channel: RuntimeChannel):
   writePrivateFile(paths.bootstrap, `${serializeJson(channel.bootstrap)}\n`);
   writePrivateFile(paths.descriptor, `${serializeJson(channel.descriptor)}\n`);
   writePrivateFile(paths.auth, `${channel.auth}\n`);
+}
+
+// In rootful mode the workload runs as the hardening profile's workload uid on the host with no user namespace, so it cannot read
+// the driver-written 0600 channel payload. This hands the payload files to that uid, and also hands the channel and
+// sandbox-state directories themselves to that uid. Ownership, not just mode, is required: the workload refuses a channel or
+// state directory it does not own, failing its boundary check with EACCES ("consume boundary config ... Permission denied")
+// even once the payload files are chowned, because the directories are root-owned and the runtime checks boundary ownership
+// against its own uid. The 0711 chmods keep owner rwx and add other-x so the workload can traverse the directories. The
+// secret root and secret directories are never touched, and in rootless mode the caller does not invoke this at all. A
+// failure refuses the create with SCHEMA_INVALID, as the sibling file helpers do, and names no path.
+export function fixRootfulChannelOwnership(
+  paths: ChannelPaths,
+  stateDir: string,
+  workloadUid: number = HARDENING_PROFILE.workloadUid,
+  workloadGid: number = HARDENING_PROFILE.workloadGid,
+): void {
+  try {
+    for (const path of [paths.bootstrap, paths.certificate, paths.privateKey]) {
+      if (lstatOrAbsent(path, "SCHEMA_INVALID") !== null) {
+        chownSync(path, workloadUid, workloadGid);
+      }
+    }
+    chownSync(paths.descriptor, workloadUid, workloadGid);
+    chownSync(paths.auth, workloadUid, workloadGid);
+    chownSync(paths.channelDir, workloadUid, workloadGid);
+    chownSync(stateDir, workloadUid, workloadGid);
+    chmodSync(paths.channelDir, 0o711);
+    chmodSync(stateDir, 0o711);
+  } catch {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
 }
 
 // Refuses a socket path, on the host or in the container, that a unix socket address cannot hold: the control socket and the SSH

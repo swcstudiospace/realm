@@ -109,6 +109,9 @@ export interface SessionExecutionOptions {
   readonly readOciConfig?: (path: string) => string;
   // Bound on the AgentOS stop in stop() and destroy(). Defaults to AGENTOS_STOP_DEADLINE_MS.
   readonly stopDeadlineMs?: number;
+  // Explicit operator opt-in (REALM_ALLOW_ROOTFUL_PODMAN="1"): the create binding reports rootless even when libpod info
+  // reports a rootful Podman. Absent, the binding carries the libpod flag unchanged and the verifier fails closed on rootful.
+  readonly allowRootfulPodman?: boolean;
 }
 
 // A container whose hardening check failed. It carries the first failed property of the D-51 list,
@@ -162,6 +165,7 @@ export class SessionExecution implements ExecutionService {
   private readonly readProcStatus: (pid: number) => string;
   private readonly readOciConfig: (path: string) => string;
   private readonly stopDeadlineMs: number;
+  private readonly allowRootfulPodman: boolean | undefined;
   // Sandbox names this instance has deleted with no create since, so a repeated stop makes no second delete call.
   private readonly deletedSandboxes = new Set<string>();
   // The sandbox name known for each container id, recorded when a create or a stop names it and cleared by a successful delete.
@@ -182,6 +186,7 @@ export class SessionExecution implements ExecutionService {
     this.config = options.config;
     this.secretRoot = options.secretRoot;
     this.sandboxStateRoot = options.sandboxStateRoot;
+    this.allowRootfulPodman = options.allowRootfulPodman;
     this.stopDeadlineMs = options.stopDeadlineMs ?? AGENTOS_STOP_DEADLINE_MS;
     if (!(this.stopDeadlineMs > 0) || !Number.isFinite(this.stopDeadlineMs)) {
       throw new RangeError("the AgentOS stop deadline must be a positive finite number");
@@ -219,7 +224,7 @@ export class SessionExecution implements ExecutionService {
       // The sandbox binding is the one derivation the driver builds this sandbox's mounts from (C2).
       const binding: HardeningBinding = {
         image: runtime.image,
-        rootless: info.rootless,
+        rootless: info.rootless || this.allowRootfulPodman === true,
         sessionId,
         ...sandboxBindingOf({ workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandbox),
       };

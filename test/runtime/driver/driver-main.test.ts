@@ -136,6 +136,25 @@ void test("an unset supervisor digest pin loads as before and carries no pin", (
   assert.equal(config.supervisorSha256, undefined);
   assert.equal("supervisorSha256" in config, false);
 });
+void test("REALM_ALLOW_ROOTFUL_PODMAN=1 carries the rootful opt-in on the process config", (t) => {
+  const env = { ...completeEnv(fixturesFor(t)), REALM_ALLOW_ROOTFUL_PODMAN: "1" };
+  assert.equal(loadDriverProcessConfig(env, IMPLEMENTATION_VERSION).allowRootfulPodman, true);
+});
+
+void test("without REALM_ALLOW_ROOTFUL_PODMAN the process config carries no opt-in", (t) => {
+  const config = loadDriverProcessConfig(completeEnv(fixturesFor(t)), IMPLEMENTATION_VERSION);
+  assert.equal(config.allowRootfulPodman, undefined);
+  assert.equal("allowRootfulPodman" in config, false);
+});
+
+for (const value of ["0", ""]) {
+  void test(`REALM_ALLOW_ROOTFUL_PODMAN=${JSON.stringify(value)} carries no opt-in`, (t) => {
+    const env = { ...completeEnv(fixturesFor(t)), REALM_ALLOW_ROOTFUL_PODMAN: value };
+    const config = loadDriverProcessConfig(env, IMPLEMENTATION_VERSION);
+    assert.equal(config.allowRootfulPodman, undefined);
+    assert.equal("allowRootfulPodman" in config, false);
+  });
+}
 
 // The driver's runtime host is what startDriver hands the compute driver, so a spawn through it carries the process config's pin.
 // A create cannot be driven through startDriver itself here: it needs a live libpod socket and a TLS listener in the sandbox.

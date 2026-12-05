@@ -104,6 +104,9 @@ export interface DriverLifecycleOptions {
   readonly readProcStatus?: ((pid: number) => string) | undefined;
   // Reads the text of a container's OCI config file. The create-time check reads its seccomp section through it. Bounded to 1 MiB by default.
   readonly readOciConfig?: ((path: string) => string) | undefined;
+  // Explicit operator opt-in to accept a non-rootless Podman engine, from REALM_ALLOW_ROOTFUL_PODMAN=1 through the driver
+  // configuration. Absent keeps the fail-closed default.
+  readonly allowRootfulPodman?: boolean | undefined;
   // Reads the device of a path without following a symlink. The workspace scan compares the device of every directory under the
   // workspace with the device of the workspace's real path, so a mount of another filesystem nested in the workspace is refused.
   // A same-filesystem bind mount shares its parent's device and is not detected. lstatSync by default.
@@ -209,6 +212,7 @@ export class DriverLifecycle {
   private readonly secretRoot: string;
   private readonly readProcStatus: (pid: number) => string;
   private readonly readOciConfig: (path: string) => string;
+  private readonly allowRootfulPodman: boolean;
   private readonly lstat: (path: string) => Pick<Stats, "dev">;
   private readonly removeDirectory: (dir: string) => void;
   private swept = false;
@@ -225,6 +229,7 @@ export class DriverLifecycle {
     this.secretRoot = options.secretRoot;
     this.readProcStatus = options.readProcStatus ?? readHostProcStatus;
     this.readOciConfig = options.readOciConfig ?? readHostOciConfig;
+    this.allowRootfulPodman = options.allowRootfulPodman ?? false;
     this.lstat = options.lstat ?? lstatSync;
     this.removeDirectory = options.removeDirectory ?? removeTree;
   }
@@ -243,7 +248,7 @@ export class DriverLifecycle {
     const secretDirs = secretDirsUnder(this.secretRoot);
     const info = await bounded(this.libpod.info());
     const inspected = await this.inspectAll(listed);
-    const verdicts = inspected.map(({ container, inspect }) => this.verdictOf(container, inspect, roots, info.rootless));
+    const verdicts = inspected.map(({ container, inspect }) => this.verdictOf(container, inspect, roots, info.rootless || this.allowRootfulPodman));
     const adoptions = verdicts.filter((verdict): verdict is Adoption => verdict.kind === "adopt");
     const removals = verdicts.filter((verdict): verdict is Removal => verdict.kind === "remove");
     const keptSandboxes = new Set(adoptions.map((adoption) => adoption.sandboxName));
@@ -333,7 +338,7 @@ export class DriverLifecycle {
       }
       throw error;
     }
-    const binding: HardeningBinding = { image: spec.image, rootless: info.rootless, sessionId, ...sandboxBinding };
+    const binding: HardeningBinding = { image: spec.image, rootless: info.rootless || this.allowRootfulPodman, sessionId, ...sandboxBinding };
     try {
       return await this.createSandboxContainer(spec, binding, beforeStart);
     } catch (error) {
@@ -450,7 +455,7 @@ export class DriverLifecycle {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const info = await bounded(this.libpod.info());
-    const binding = this.rebuildBinding(sandboxName, roots, info.rootless);
+    const binding = this.rebuildBinding(sandboxName, roots, info.rootless || this.allowRootfulPodman);
     if (typeof binding === "string") {
       throw makeRealmError("OPENSHELL_START_FAILED");
     }

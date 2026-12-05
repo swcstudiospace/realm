@@ -237,7 +237,8 @@ export type HardeningProperty = (typeof HARDENING_PROPERTIES)[number];
 export interface HardeningBinding {
   // Digest-pinned image reference from RuntimeConfig.image (D-52).
   readonly image: string;
-  // From libpod info, never inferred (D-51). Anything other than true fails the rootless check.
+  // From libpod info, never inferred (D-51). Anything other than true fails the rootless check. The daemon sets this true
+  // for a rootful Podman only under the explicit operator opt-in REALM_ALLOW_ROOTFUL_PODMAN="1"; the check itself is unchanged.
   readonly rootless: boolean;
   // The two mount sources of the session container, and no others (D-51): the workspace read-write, the state directory read-only.
   readonly workspaceRoot: string;

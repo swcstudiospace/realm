@@ -784,6 +784,25 @@ void test("RT-01, D-51: a libpod that reports rootless false fails the rootless 
   );
   assert.equal(f.store.list().length, 0, "the container of a rootless-false engine is removed");
 });
+void test("RT-01: with the REALM_ALLOW_ROOTFUL_PODMAN opt-in, a libpod that reports rootless false still creates and the container is kept", async (t) => {
+  const f = await fixture(t, { rootless: false });
+  const exec = new SessionExecution({
+    libpod: new LibpodClient(join(f.base, "podman.sock")),
+    runner: f.openshell.runner,
+    agentosFor: () => f.supervisor,
+    config: { image: IMAGE, stateDir: f.stateDir },
+    secretRoot: f.secretRoot,
+    sandboxStateRoot: f.sandboxStateRoot,
+    egressAllow: EGRESS,
+    readProcStatus: () => f.procStatus.text,
+    readOciConfig: f.readOciConfig,
+    allowRootfulPodman: true,
+  });
+  const { containerId } = await createWith(f, exec);
+  assert.equal(typeof containerId, "string");
+  assert.equal(f.store.list().length, 1, "the container of a rootless-false engine is kept under the opt-in");
+  assert.equal(f.store.get(containerId)?.running, true);
+});
 
 void test("RT-03: stop stops the container, destroy removes it, and a repeated stop or destroy leaves the store unchanged", async (t) => {
   const f = await fixture(t);

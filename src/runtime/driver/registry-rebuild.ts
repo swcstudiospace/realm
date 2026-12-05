@@ -12,7 +12,7 @@ import { basename, join } from "node:path";
 import { makeRealmError, RealmError } from "../../core/errors.js";
 import { hardeningEvidenceDigest } from "../hardening.js";
 import { sessionOfRealmSandbox } from "../openshell.js";
-import { channelPathsOf, generateRuntimeTls, makeChannelDirectory, removeKeyFile, writeRuntimeFiles } from "./channel.js";
+import { channelPathsOf, fixRootfulChannelOwnership, generateRuntimeTls, makeChannelDirectory, removeKeyFile, writeRuntimeFiles } from "./channel.js";
 import type { ComputeDriver, ComputeDriverConfig, RuntimeHost, SandboxRecord } from "./compute-driver.js";
 import { addCleanupNote, SUPERVISOR_NOT_STOPPED } from "./compute-driver-state.js";
 import { runtimeKeysOf } from "./compute-driver-create.js";
@@ -121,6 +121,9 @@ async function respawnSupervisor(
     });
     assertRuntimeFilesAgree(files.bootstrap, files.descriptor);
     writeRuntimeFiles(channel, files);
+    if (config.allowRootfulPodman) {
+      fixRootfulChannelOwnership(channel, join(config.sandboxStateRoot, sandboxName));
+    }
   });
   await deps.runtime.awaitListener(channel.controlSocket, { caPem: trust.caPem, serverName });
   // The handshake completed, so the runtime has loaded its key, as at create.

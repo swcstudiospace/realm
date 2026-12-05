@@ -74,7 +74,7 @@ void test("RT-03: the client exposes exactly the D-54 methods and the four scrat
   const client = new LibpodClient("/run/user/1000/podman/podman.sock");
   assert.deepEqual(
     Object.getOwnPropertyNames(client),
-    ["transport", "seccompProfilePath", "infoTtlMs", "infoCache"],
+    ["transport", "seccompProfilePath", "infoTtlMs", "infoCache", "allowRootfulPodman"],
     "the instance holds only its transport, its seccomp profile path and its info cache (data fields, no function members)",
   );
   for (const name of Object.getOwnPropertyNames(client)) {
