@@ -590,9 +590,15 @@ void test("escape/f-egress: exec to a non-allowlist host is admitted nowhere it 
 // ---- (g) resource exhaustion as an escape vector -----------------------------
 
 void test("escape/g-resource: the snapshot quota gate refuses a create that cannot fit, before anything is written", { skip: gate }, async () => {
+  // A clean workspace of its own: the suite root has planted symlinks that
+  // the snapshot scan must refuse (a filesystem-escape answer, not a resource
+  // refusal), so this vector uses a scratch root like m1 does.
+  const gBase = realpathSync(mkdtempSync(join(tmpdir(), "realm-escape-g-")));
+  const gRoot = join(gBase, "root");
+  mkdirSync(gRoot, { recursive: true });
   for (const realm of REALMS) {
-    const stateRoot = join(must(base, "base"), "state-g");
-    const entry = writeWorkspaceEntry(stateRoot, bindRoot(must(root, "root")), sessionIdOfWorkspace(root));
+    const stateRoot = join(gBase, "state-g");
+    const entry = writeWorkspaceEntry(stateRoot, bindRoot(gRoot), sessionIdOfWorkspace(gRoot));
     let thrown: string | null = null;
     try {
       await snapshotWorkspace({
@@ -610,6 +616,7 @@ void test("escape/g-resource: the snapshot quota gate refuses a create that cann
     assert.equal(existsSync(checkpointDir), false, "the refused snapshot wrote no checkpoint that could be raced");
     record({ attempt: "g-resource", realm, transport: "snapshot-gate", outcome: "blocked-by-policy", code: must(thrown, "thrown code"), detail: "quota gate refused before any checkpoint was committed" });
   }
+  rmSync(gBase, { recursive: true, force: true });
 });
 
 // ---- (h) desktop channel -------------------------------------------------------
