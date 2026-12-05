@@ -4,6 +4,36 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.6] - 2026-12-04
+
+### Added
+- feat(capacity): capacity record, orphan reaping, honest admission (R7) (82f4aeec)
+
+## [0.12.5] - 2026-12-04
+
+### Added
+- feat(containment): escape suite verdict, narrowed claim, scheduled lane (R6) (3edd96c1)
+
+## [0.12.4] - 2026-12-04
+
+### Added
+- feat(checkpoints): checkpoint pairs, joint restore lookup (R5) (875ea7e9)
+
+## [0.12.3] - 2026-12-04
+
+### Added
+- feat(conformance): three FSMs, one conformance table + gate consult (R4) (35d67e84)
+
+## [0.12.2] - 2026-12-04
+
+### Added
+- feat(tenancy): tenancy records, structured refusals and per-tenant quotas (R3) (56b5273b)
+
+## [0.12.1] - 2026-12-04
+
+### Added
+- feat(live-debt): Phase 78 live proof, scheduled (R2) (9488346d)
+
 ## [0.12.0] - 2026-12-04
 
 ### Added
