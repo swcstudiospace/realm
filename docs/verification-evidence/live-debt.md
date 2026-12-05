@@ -163,3 +163,10 @@ first prompt (true on the Omp 18 it was written for; 19.4.4 registers
 lazily, so status-before-prompt times out), and it does not set the
 default-off `REALM_OMP_ENABLED=1` toggle. The rootful path itself is
 proven end to end here.
+
+Host toggle state (same day, later): the operator host now exports
+`REALM_OMP_ENABLED=1` for root shell sessions (above the interactive
+guard in the shell profile, so login and non-login shells both see
+it), alongside the existing driver/socket/rootful exports. A fresh
+login-shell Omp session was proven to attach (realm active) with only
+that inherited environment, and the proof file was removed afterwards.
