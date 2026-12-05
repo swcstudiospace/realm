@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.7] - 2026-12-04
+
+### Added
+- feat(kit): verification kit v1.0.0 with conformance check (R8) (04887f41)
+
 ## [0.12.6] - 2026-12-04
 
 ### Added
