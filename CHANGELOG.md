@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.10] - 2026-12-06
+
+### Added
+- feat(session): transparent refresh on sandbox identity loss (#298) (d0ceb597)
+
 ## [0.12.9] - 2026-12-06
 
 ### Added
