@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "kind": "live",
+  "environment": { "os": "linux", "podman": "5.4.2", "openshell": "0.1.5", "omp": "19.4.4" },
+  "timings": { "startedAt": "2026-12-05T15:50:01Z", "endedAt": "2026-12-05T15:50:06Z", "durationMs": 5034 },
+  "verdict": "pass: real Omp 19.4.4 session with the built Realm extension (REALM_OMP_ENABLED=1) attached to the live root daemon, status painted realm active, scripted Realm write landed byte-identical and was cleaned up",
+  "provenance": { "runId": "omp-live-root-2026-12-05", "script": "throwaway proof script, removed after proof" },
+  "suites": { "omp-live-root": { "pass": 1, "fail": 0, "skipped": 0 } }
+}

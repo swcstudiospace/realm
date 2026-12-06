@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "kind": "live",
+  "environment": { "os": "linux", "podman": "5.4.2", "openshell": "0.1.5" },
+  "timings": { "startedAt": "2026-12-05T01:44:00Z", "endedAt": "2026-12-05T01:45:00Z", "durationMs": 50000 },
+  "verdict": "pass: full escape suite live on Podman 5.4.2 (19 tests, all arms blocked by policy or transport-absence; no outside escape)",
+  "provenance": { "runId": "escape-suite-live-2026-12-05" },
+  "suites": { "escape-suite": { "pass": 19, "fail": 0, "skipped": 0 } }
+}

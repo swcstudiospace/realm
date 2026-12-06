@@ -57,6 +57,8 @@ export interface DriverProcessConfig {
   readonly driver: ComputeDriverConfig;
   // The sha256 the host supervisor file must have, checked at load and again right before each spawn. Absent means no pin.
   readonly supervisorSha256?: string;
+  // Explicit operator opt-in to accept a non-rootless Podman, set only when REALM_ALLOW_ROOTFUL_PODMAN is "1". Absent means no opt-in.
+  readonly allowRootfulPodman?: boolean;
 }
 
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -79,6 +81,8 @@ export function loadDriverProcessConfig(
   const supervisorBinary = requiredExecutableFile(env, DRIVER_ENV.supervisorBinary);
   const gatewayEndpoint = requiredHttpsEndpoint(env, DRIVER_ENV.gatewayEndpoint);
   const supervisorSha256 = optionalSha256(env, DRIVER_ENV.supervisorSha256);
+  // Explicit operator opt-in to serve a non-rootless Podman. Unset (or any other value) keeps the fail-closed default.
+  const allowRootfulPodman = env["REALM_ALLOW_ROOTFUL_PODMAN"] === "1";
   if (supervisorSha256 !== undefined) {
     assertSha256OfFile(supervisorBinary, supervisorSha256);
   }
@@ -102,8 +106,10 @@ export function loadDriverProcessConfig(
       implementationVersion,
       gatewayId,
       supervisor: { binary: supervisorBinary, gatewayEndpoint, gatewayCaPath },
+      ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
     },
     ...(supervisorSha256 === undefined ? {} : { supervisorSha256 }),
+    ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
   };
 }
 
@@ -236,12 +242,18 @@ export interface DriverStartSeams {
 // bound. The host supervisors of the previous generation exited when its driver's stdin pipes closed.
 export async function startDriver(config: DriverProcessConfig, seams: DriverStartSeams = {}): Promise<SocketServer> {
   const seccompProfilePath = installSeccompProfile(config.socketPath);
-  const libpod: LifecycleLibpod = seams.libpod ?? new LibpodClient(config.libpodSocketPath, { seccompProfilePath });
+  const libpod: LifecycleLibpod =
+    seams.libpod ??
+    new LibpodClient(config.libpodSocketPath, {
+      seccompProfilePath,
+      ...(config.allowRootfulPodman !== undefined ? { allowRootfulPodman: config.allowRootfulPodman } : {}),
+    });
   const runtime = seams.runtime ?? runtimeHostOf(config);
   const lifecycle = new DriverLifecycle({
     libpod,
     sandboxStateRoot: config.driver.sandboxStateRoot,
     secretRoot: config.driver.secretRoot,
+    allowRootfulPodman: config.allowRootfulPodman,
     readProcStatus: seams.readProcStatus,
     readOciConfig: seams.readOciConfig,
   });

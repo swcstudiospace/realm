@@ -48,7 +48,7 @@ import type { LibpodClient } from "../libpod-client.js";
 import { hardeningEvidenceDigest } from "../hardening.js";
 import { OPENSHELL_ISOLATION_ROLE_LABEL_KEY, OPENSHELL_SANDBOX_NAME_LABEL_KEY, OPENSHELL_SANDBOX_ROLE_VALUE } from "../openshell.js";
 import { DRIVER_ADMISSION_ACKNOWLEDGEMENT } from "./admission.js";
-import { channelPathsOf, generateRuntimeTls, makeChannelDirectory, removeKeyFile, writeRuntimeFiles, type ListenerTrust } from "./channel.js";
+import { channelPathsOf, fixRootfulChannelOwnership, generateRuntimeTls, makeChannelDirectory, removeKeyFile, writeRuntimeFiles, type ListenerTrust } from "./channel.js";
 import { driverFailureOf, DriverStatusError, driverNotFound, driverUnimplemented, toServerError } from "./grpc-status.js";
 import { assertStateDirClear } from "./lifecycle-guards.js";
 import type { DriverLifecycle } from "./lifecycle.js";
@@ -136,6 +136,9 @@ export interface ComputeDriverConfig {
     readonly gatewayEndpoint: string;
     readonly gatewayCaPath: string;
   };
+  // Explicit operator opt-in to accept a non-rootless Podman (REALM_ALLOW_ROOTFUL_PODMAN=1). In rootful mode the workload runs as
+  // the hardening profile's workload uid with no user namespace, so the channel payload is handed to that uid after it is written.
+  readonly allowRootfulPodman?: boolean;
   // Receives each refusal line (refusal.ts). Stderr when absent.
   readonly refusalLog?: RefusalLog;
 }
@@ -437,6 +440,9 @@ export class ComputeDriver {
     try {
       containerId = await this.deps.lifecycle.create(plan.spec, () => {
         writeRuntimeFiles(channel, files);
+        if (this.config.allowRootfulPodman) {
+          fixRootfulChannelOwnership(channel, plan.spec.stateDir);
+        }
         return Promise.resolve();
       });
     } catch (error: unknown) {

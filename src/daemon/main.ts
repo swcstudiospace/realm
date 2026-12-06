@@ -80,6 +80,7 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
     const { runtimeInput, stateDir } = readHostRuntime(deps.env, deps.readConfig);
     const roots = runtimeRootsOf(loadRuntimeConfig(runtimeInput));
     const libpodSocketPath = podmanSocketPath(deps.env);
+    const allowRootfulPodman = deps.env["REALM_ALLOW_ROOTFUL_PODMAN"] === "1";
     const agentosDriver = productionAgentOsDriver(deps.env, stateDir);
     // Lines the file sinks refused or threw and that stderr received instead. The daemon reports the count as logLinesFallback.
     const fallbacks = { lines: 0 };
@@ -103,6 +104,7 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         policyPath: defaultPolicyPath(stateDir),
         env: deps.env,
         ...(libpodSocketPath === undefined ? {} : { libpodSocketPath }),
+        ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
         agentosDriver,
         healthReattach: HEALTH_REATTACH,
         secretRoot: roots.secretRoot,

@@ -1035,6 +1035,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       image: config.image,
       secretRoot: options.secretRoot,
       sandboxStateRoot: options.sandboxStateRoot,
+      ...(options.allowRootfulPodman !== undefined ? { allowRootfulPodman: options.allowRootfulPodman } : {}),
       readOciConfig: options.readOciConfig ?? readHostOciConfig,
       readProcStatus: options.readProcStatus ?? readHostProcStatus,
       resolve: resolveTarget,

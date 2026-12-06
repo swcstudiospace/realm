@@ -456,6 +456,8 @@ const SIMULATED_CHANNEL_DIR = "/srv/realm-test/secrets/sess-1/channel";
 interface Arrangement {
   readonly mutate?: ((body: Record<string, unknown>) => void) | undefined;
   readonly rootless?: boolean | undefined;
+  // The REALM_ALLOW_ROOTFUL_PODMAN opt-in: the create binding reports rootless even when the engine's info says rootful.
+  readonly allowRootfulPodman?: boolean | undefined;
   readonly pid?: number | undefined;
   readonly hangCreate?: boolean | undefined;
   readonly failStart?: boolean | undefined;
@@ -539,6 +541,7 @@ async function harness(t: TestContext, arrangement: Arrangement = {}): Promise<H
     readOciConfig: arrangement.readOciConfig ?? ociReaderOf(arrangement.ociConfigText ?? RUNTIME_OCI_CONFIG_TEXT),
     lstat: arrangement.lstat,
     removeDirectory: arrangement.removeDirectory,
+    allowRootfulPodman: arrangement.allowRootfulPodman,
   });
   if (arrangement.sweep !== false) {
     await lifecycle.adoptSurvivors(roots);
@@ -701,6 +704,29 @@ for (const row of PROPERTY_CASES) {
     assert.equal(h.fake.store.size, 0);
   });
 }
+
+void test("PRD-CTR-01: with the REALM_ALLOW_ROOTFUL_PODMAN opt-in, a rootful engine's create succeeds and the container is kept", async (t) => {
+  const h = await harness(t, { rootless: false, allowRootfulPodman: true });
+  assert.equal(await h.lifecycle.create(h.spec), CREATED_ID);
+  assert.equal(h.fake.store.size, 1);
+  assert.equal(forcedRemoval(h.fake.seen, CREATED_ID), false);
+});
+
+void test("PRD-CTR-01: the opt-in accepts only rootless; every other property is still checked on a rootful engine", async (t) => {
+  const h = await harness(t, {
+    rootless: false,
+    allowRootfulPodman: true,
+    mutate: (body) => {
+      hostConfig(body).Privileged = true;
+    },
+  });
+  await assert.rejects(
+    h.lifecycle.create(h.spec),
+    (error: unknown) => error instanceof HardeningRefusal && error.property === "privileged" && error.code === "OPENSHELL_START_FAILED",
+  );
+  assert.equal(forcedRemoval(h.fake.seen, CREATED_ID), true);
+  assert.equal(h.fake.store.size, 0);
+});
 
 void test("PRD-CTR-01: a socket mount fails mounts and socket-path, and create names mounts first", () => {
   const body = {

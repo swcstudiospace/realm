@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "kind": "live",
+  "environment": { "os": "linux", "podman": "5.4.2", "openshell": "0.1.5" },
+  "timings": { "startedAt": "2026-12-05T06:15:00Z", "endedAt": "2026-12-05T06:21:00Z", "durationMs": 362250 },
+  "verdict": "pass: full production live suite 39 pass / 0 fail / 1 skip on scratch driver+gateway stack with unified HOME (scratch openshell registration + podman store symlink)",
+  "provenance": { "runId": "production-live-2026-12-05-unified-home" },
+  "suites": { "production-live": { "pass": 39, "fail": 0, "skipped": 1 } }
+}

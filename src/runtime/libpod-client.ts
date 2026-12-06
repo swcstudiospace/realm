@@ -71,6 +71,9 @@ export interface LibpodClientOptions {
   readonly infoTimeoutMs?: number;
   // How long a successful info reply is reused, in milliseconds. A failure is never reused, and concurrent calls share one request.
   readonly infoTtlMs?: number;
+  // Explicit operator opt-in to accept a rootful Podman (REALM_ALLOW_ROOTFUL_PODMAN="1"). When set, creates omit the keep-id
+  // user-namespace option and the engine's rootful default applies. Absent, every create carries keep-id.
+  readonly allowRootfulPodman?: boolean;
   // The clock the info cache reads, in milliseconds. The default is performance.now(); a test passes a manual clock.
   readonly now?: () => number;
 }
@@ -142,6 +145,7 @@ export class LibpodClient {
   private readonly seccompProfilePath: string | undefined;
   private readonly infoTtlMs: number;
   private readonly infoCache: InfoCache;
+  private readonly allowRootfulPodman: boolean;
 
   constructor(socketPath: string, options: LibpodClientOptions = {}) {
     if (!isAbsolute(socketPath)) {
@@ -169,6 +173,7 @@ export class LibpodClient {
       throw makeRealmError("SCHEMA_INVALID");
     }
     this.seccompProfilePath = seccompProfilePath;
+    this.allowRootfulPodman = options.allowRootfulPodman === true;
     this.infoTtlMs = infoTtlMs;
     this.infoCache = { now: options.now ?? (() => performance.now()), value: undefined, expiresAt: 0, pending: undefined };
     this.transport = Object.freeze({ socketPath, timeoutMs, infoTimeoutMs });
@@ -269,7 +274,7 @@ export class LibpodClient {
     if (this.seccompProfilePath === undefined) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    const body = JSON.stringify(containerCreateBody(spec, this.seccompProfilePath));
+    const body = JSON.stringify(containerCreateBody(spec, this.seccompProfilePath, this.allowRootfulPodman));
     const reply = await exchangeRoute(this.transport, LIBPOD_ROUTES.createContainer, { body });
     if (reply.status === 409) {
       throw makeRealmError("SANDBOX_NAME_IN_USE");
@@ -574,7 +579,11 @@ function scratchVolumeOfSandbox(sandboxName: string): string {
 
 // The create body. Every field comes from the spec, from HARDENING_PROFILE, or, for seccomp_profile_path, from the profile file
 // the client was built with, so the verifier and the create request read the same values. Nothing else is added.
-function containerCreateBody(spec: ContainerSpec, seccompProfilePath: string): Readonly<Record<string, unknown>> {
+function containerCreateBody(
+  spec: ContainerSpec,
+  seccompProfilePath: string,
+  allowRootfulPodman: boolean,
+): Readonly<Record<string, unknown>> {
   const profile = HARDENING_PROFILE;
   // The sandbox container carries the profile's scratch paths and the runtime's CA directory.
   const scratch = [...profile.tmpfs, profile.supervisorCaDestination];
@@ -583,7 +592,7 @@ function containerCreateBody(spec: ContainerSpec, seccompProfilePath: string): R
     image: spec.image,
     entrypoint: [...RUNTIME_ARGV],
     user: profile.workloadUser,
-    userns: { nsmode: "keep-id", value: WORKLOAD_USERNS },
+    ...(allowRootfulPodman ? {} : { userns: { nsmode: "keep-id", value: WORKLOAD_USERNS } }),
     labels: {
       [OPENSHELL_MANAGED_LABEL_KEY]: OPENSHELL_MANAGED_LABEL_VALUE,
       [OPENSHELL_SANDBOX_NAME_LABEL_KEY]: spec.sandboxName,

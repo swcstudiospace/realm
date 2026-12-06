@@ -61,6 +61,9 @@ export interface BuildDaemonHandleOptions {
   readonly readProcStatus?: (pid: number) => string;
   // The bound of one session's teardown in milliseconds. Defaults to TEARDOWN_TIMEOUT_MS. A test injects a small value; production never sets it.
   readonly teardownTimeoutMs?: number;
+  // Explicit operator opt-in to accept a rootful Podman (REALM_ALLOW_ROOTFUL_PODMAN="1"). Absent, the hardening binding
+  // carries the libpod rootless flag unchanged. Passed through to SessionExecution and the adoption verdict.
+  readonly allowRootfulPodman?: boolean;
   // The cross-process workspace binding wait budget (upLockWaitMs for up). Absent, a held binding
   // refuses with LOCK_CONFLICT, never waits.
   readonly bindingWaitMs?: number;
@@ -208,8 +211,14 @@ export function supervisorsOver(driver: AgentOsDriver): SupervisorFor {
 export function libpodOf(options: {
   readonly libpod?: SessionContainers;
   readonly libpodSocketPath?: string;
+  readonly allowRootfulPodman?: boolean;
 }): SessionContainers | undefined {
-  return options.libpod ?? (options.libpodSocketPath !== undefined ? new LibpodClient(options.libpodSocketPath) : undefined);
+  return options.libpod ??
+    (options.libpodSocketPath !== undefined
+      ? new LibpodClient(options.libpodSocketPath, {
+          ...(options.allowRootfulPodman !== undefined ? { allowRootfulPodman: options.allowRootfulPodman } : {}),
+        })
+      : undefined);
 }
 
 export function defaultExec(
@@ -230,6 +239,7 @@ export function defaultExec(
     libpod,
     runner: runOpenShell,
     ...(agentosFor !== undefined ? { agentosFor } : {}),
+    ...(options.allowRootfulPodman !== undefined ? { allowRootfulPodman: options.allowRootfulPodman } : {}),
     ...(options.secretRoot !== undefined ? { secretRoot: options.secretRoot } : {}),
     ...(options.sandboxStateRoot !== undefined ? { sandboxStateRoot: options.sandboxStateRoot } : {}),
     ...(options.readOciConfig !== undefined ? { readOciConfig: options.readOciConfig } : {}),

@@ -179,6 +179,25 @@ void test("a valid config starts once with the derived options and resolves 0 on
   assert.deepEqual(call.env, env);
   assert.deepEqual(h.lines, []);
 });
+void test("REALM_ALLOW_ROOTFUL_PODMAN=1 reaches the started daemon as allowRootfulPodman true; unset, it is absent", async (t) => {
+  const dir = tempDir(t);
+  const raw = validConfig(dir);
+  const writeConfigEnv = writeConfig(dir, raw);
+  const calls: DaemonStartOptions[] = [];
+  const start = (options: DaemonStartOptions): Promise<StartedDaemon> => {
+    calls.push(options);
+    return Promise.resolve(startedWith(Promise.resolve()));
+  };
+  const optedIn = harness({ ...writeConfigEnv, REALM_ALLOW_ROOTFUL_PODMAN: "1" }, { start });
+  assert.equal(await runDaemon(optedIn.deps), 0);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.allowRootfulPodman, true);
+  const defaulted = harness(writeConfigEnv, { start });
+  assert.equal(await runDaemon(defaulted.deps), 0);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1]?.allowRootfulPodman, undefined);
+  assert.equal("allowRootfulPodman" in (calls[1] ?? {}), false);
+});
 
 void test("OBS-02: a request line is written to the bounded daemon log, not stderr", async (t) => {
   const dir = tempDir(t);
