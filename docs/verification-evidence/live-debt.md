@@ -269,3 +269,11 @@ classification (or consult gateway identity on the check-failure path).
 
 Receipt: `docs/verification-evidence/receipts/session-refresh-u8-2026-12-06.json`.
 Full recipe + trace: `docs/integration/session-refresh-runbook.md` (§7).
+
+## Live refresh proof (2026-12-06, later)
+
+Row-delete induction on a scratch workspace with the knob on: the
+session swapped automatically (generation 0→1, new container, audit
+pair), back to active with no manual step, workspace bytes identical.
+Knob stays ON. Receipt:
+`docs/verification-evidence/receipts/session-refresh-live-2026-12-06.json`.

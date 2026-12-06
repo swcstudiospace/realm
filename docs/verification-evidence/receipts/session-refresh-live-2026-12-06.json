@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "kind": "live",
+  "runId": "session-refresh-live-proof-2026-12-06",
+  "induction": "gateway identity row deleted directly; container left running",
+  "observed": "automatic swap, generation 0 to 1, new container, refresh.begin/end audit pair, back to active, no manual up",
+  "workspace": "scratch workspace outside any project",
+  "workspaceUnchanged": true,
+  "knob": "sessionRefresh on (host policy only)"
+}

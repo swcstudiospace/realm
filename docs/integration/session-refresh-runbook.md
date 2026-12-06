@@ -289,3 +289,16 @@ daemon exited with the last `down` (no daemon, empty `sessions/`),
 scratch directory removed. Workspace files verified byte-identical
 throughout and then removed with the scratch. The compute driver that
 predated the window was left untouched.
+
+## Outcome — live proof 2026-12-06 (row-delete induction, refresh ON)
+
+Knob `sessionRefresh: "on"` in the host policy only; daemon rebuilt from
+merged main and restarted; scratch workspace up → active, generation
+absent (=0). Identity row for the sandbox deleted directly in the
+gateway store (container left running — the exact natural failure).
+Session stayed active ~5 min, then swapped automatically: generation
+0→1, new container id, `refresh.begin` (admission/ok) + `refresh.end`
+(result/ok) audit pair, back to active with no manual `up`. Workspace
+bytes verified identical before and after. No outage window beyond the
+health-tick detection; tool calls during the swap see the ordinary
+error-then-active transition, never a stuck session.
