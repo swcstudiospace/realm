@@ -4,6 +4,21 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.9] - 2026-12-06
+
+### Added
+- feat(capacity): concurrent sessions 2 to 4 on measured headroom, frictionless attach notes (3dd51ebf)
+- feat(podman): rootful opt-in via REALM_ALLOW_ROOTFUL_PODMAN (b1b91031)
+
+### Fixed
+- fix(sandbox): CA tmpfs mode 1713 so upstream boundary accepts rootful sandboxes (9fc4fb1c)
+- fix(escape-suite): g-resource uses its own clean workspace (6b1611f9)
+
+### Documentation
+- docs(live-debt): record root host OMP toggle persistence (647d901c)
+- docs(live-debt): record corrected production suite outcome 39/0/1 (4a4f6d82)
+- docs(live-debt): record 2026-12-05 production suite outcome (8eadee44)
+
 ## [0.12.8] - 2026-12-05
 
 ### Maintenance
