@@ -71,8 +71,9 @@ export const HARDENING_PROFILE = Object.freeze({
   nanoCpus: 2_000_000_000,
   // Aggregate budget of all concurrent sessions (C7): 4 GiB of memory. The per-container memoryBytes above stays as it is.
   aggregateMemoryBytes: 4 * 1024 * 1024 * 1024,
-  // Aggregate budget of all concurrent sessions (C7): 4e9 nanoCpus. The per-container nanoCpus above stays as it is.
-  aggregateNanoCpus: 4_000_000_000,
+  // Aggregate budget of all concurrent sessions (C7): 8e9 nanoCpus. The per-container nanoCpus above stays as it is.
+  // Capacity tuning 2026-12-06: 8-CPU/31GiB host (18GiB available); worst-case 4x1GiB=4GiB fits headroom, per-sandbox 2-CPU/1GiB caps unchanged, new cap min(4,4)=4.
+  aggregateNanoCpus: 8_000_000_000,
   networkMode: "none",
   socketNames: Object.freeze(["docker.sock", "podman.sock"]),
   // Mount destinations inside the container (R1, D-51). The workspace path is the in-sandbox path that the

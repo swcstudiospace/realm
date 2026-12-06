@@ -170,3 +170,14 @@ guard in the shell profile, so login and non-login shells both see
 it), alongside the existing driver/socket/rootful exports. A fresh
 login-shell Omp session was proven to attach (realm active) with only
 that inherited environment, and the proof file was removed afterwards.
+
+## Frictionless attach (same day, later)
+Policy widened for multi-project use: workspace roots, daemon ceiling
+and driver ceiling all cover the whole source tree, so any project
+folder under it attaches on load with no per-project allowlisting;
+fail-closed stands outside that tree. The concurrent-session cap was
+the next gate (2, third workspace refused): raised to 4 on measured
+host headroom (per-sandbox caps unchanged), profile and pins updated
+with the justification in code. Proven: three concurrent sessions in
+one workspace share one sandbox (one container), and a never-attached
+folder auto-attached through the extension path in seconds.
