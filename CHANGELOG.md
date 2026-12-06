@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.11] - 2026-12-06
+
+### Documentation
+- docs(refresh): live proof evidence and runbook outcome (#299) (9c09d50f)
+
 ## [0.12.10] - 2026-12-06
 
 ### Added
