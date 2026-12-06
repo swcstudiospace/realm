@@ -121,3 +121,27 @@ for (const key of ["token", "secret", "env", "schemaVersion"]) {
     assert.match(error.detail, new RegExp(key));
   });
 }
+
+void test("a record with generation 0 is accepted and preserved (session refresh contract)", () => {
+  assert.deepEqual(value(validate("sessionRecord", { ...RECORD, generation: 0 })), { ...RECORD, generation: 0 });
+});
+
+void test("a record with a positive generation is accepted (a refreshed session)", () => {
+  assert.equal(value(validate("sessionRecord", { ...RECORD, generation: 3 })).generation, 3);
+});
+
+void test("a record without generation is accepted because the field is optional (absent means 0)", () => {
+  assert.equal(value(validate("sessionRecord", RECORD)).generation, undefined);
+});
+
+void test("a non-integer generation is rejected and the key is named", () => {
+  const error = rejection(validate("sessionRecord", { ...RECORD, generation: 1.5 }));
+  assert.equal(error.code, "SCHEMA_INVALID");
+  assert.match(error.detail, /generation/);
+});
+
+void test("a negative generation is rejected and the key is named", () => {
+  const error = rejection(validate("sessionRecord", { ...RECORD, generation: -1 }));
+  assert.equal(error.code, "SCHEMA_INVALID");
+  assert.match(error.detail, /generation/);
+});

@@ -11,6 +11,7 @@
 import { isAbsolute } from "node:path";
 import { performance } from "node:perf_hooks";
 import { makeRealmError, RealmError } from "../core/errors.js";
+import { IDENTITY_DENIED_CAUSE, isIdentityDenial } from "./session-execution.js";
 import { dialWithin, withTimeout } from "../core/timeout.js";
 import { redactString } from "../audit/redact.js";
 import { currentBootId } from "../session/proc-identity.js";
@@ -120,6 +121,20 @@ interface SessionRunner {
 function assertPositiveFinite(value: number): void {
   if (!(value > 0) || !Number.isFinite(value)) {
     throw new RangeError("AgentOS timeouts must be positive finite numbers");
+  }
+}
+
+// One readiness probe with capture on: the resolved outcome, or undefined when
+// the probe was rejected or missed its budget. The caller reads the exit code
+// and the denial class from the outcome; a missed probe carries neither.
+async function probeOnce(run: () => Promise<OpenShellRunOutcome>, budgetMs: number): Promise<OpenShellRunOutcome | undefined> {
+  if (!(budgetMs > 0)) {
+    return undefined;
+  }
+  try {
+    return await withTimeout(run(), budgetMs, "OPENSHELL_START_FAILED");
+  } catch {
+    return undefined;
   }
 }
 
@@ -327,12 +342,19 @@ export function createOpenShellAgentOsDriver(options: OpenShellAgentOsDriverOpti
           break;
         }
         const probeBudget = Math.min(callTimeoutMs, left());
-        if (await succeeds(() => runner(argv.probe, { timeoutMs: probeBudget }), probeBudget)) {
+        const probed = await probeOnce(() => runner(argv.probe, { timeoutMs: probeBudget, captureOutput: true }), probeBudget);
+        if (probed !== undefined && probed.exitCode === 0) {
           // A stop that landed while the probe ran wins: the runner is not reported as up.
           if (stops === stopsAtCall) {
             return;
           }
           break;
+        }
+        if (probed !== undefined && probed.exitCode !== 0 && isIdentityDenial(probed.stderr)) {
+          // The gateway refused the sandbox identity: the start fails with the
+          // denial cause, not a generic miss. Only the bounded stderr is read.
+          await stopRunner();
+          throw makeRealmError("OPENSHELL_START_FAILED", IDENTITY_DENIED_CAUSE);
         }
         const pauseMs = Math.min(probeIntervalMs, left());
         if (pauseMs <= 0) {
@@ -427,7 +449,10 @@ export function createOpenShellAgentOsDriver(options: OpenShellAgentOsDriverOpti
       const outcome = await createOutcomeOf(() => runner(createArgv, { timeoutMs, captureOutput: true }), timeoutMs);
       if (outcome.exitCode !== "0") {
         process.stderr.write(createFailureLine(outcome));
-        throw makeRealmError("OPENSHELL_START_FAILED");
+        // A refused sandbox identity carries the denial cause; every other
+        // create failure keeps its causeless shape. The journal line above is
+        // already redacted by createFailureLine.
+        throw makeRealmError("OPENSHELL_START_FAILED", isIdentityDenial(outcome.stderr) ? IDENTITY_DENIED_CAUSE : undefined);
       }
     },
     async start(sessionId: string): Promise<void> {
@@ -459,6 +484,21 @@ export function createOpenShellAgentOsDriver(options: OpenShellAgentOsDriverOpti
         return null;
       }
       return connectsWithin(driverSocketPath, DRIVER_PROBE_TIMEOUT_MS);
+    },
+    // True when the gateway's sandbox listing names the sandbox, false when the listing answers without it, and null
+    // when the listing cannot be read: a rejection, a missed bound, a non-zero exit, or unreadable stdout. Only the
+    // names are read, so no gateway text leaves the call, and it never throws. The supervisor asks it on the failure
+    // path only, never on a healthy check.
+    async gatewayHoldsSandbox(sandbox: string): Promise<boolean | null> {
+      try {
+        const names = await listedSandboxNames(runner, callTimeoutMs);
+        if (names === undefined) {
+          return null;
+        }
+        return names.includes(sandbox);
+      } catch {
+        return null;
+      }
     },
   };
 }

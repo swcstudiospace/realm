@@ -19,6 +19,7 @@
 import { spawn, type ChildProcess, type StdioOptions } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import { IDENTITY_DENIED } from "../lifecycle/refresh-classify.js";
 import { sleep, withTimeout } from "../core/timeout.js";
 import { bindRoot } from "../fs/root.js";
 import type { CreateRequest, ExecutionService, ProbeResult } from "../core/ports.js";
@@ -48,6 +49,7 @@ import {
 } from "./teardown-stages.js";
 import {
   buildExecArgv,
+  buildSandboxNamesArgv,
   deleteSandbox,
   sessionOfRealmSandbox,
   OPENSHELL_OUTPUT_LIMIT_BYTES,
@@ -65,6 +67,10 @@ import {
 
 // Bound for the whole OpenShell create, including the label poll (OQ-P3-01).
 const OPENSHELL_CREATE_DEADLINE_MS = 60_000;
+// Bound for the failure-path gateway identity read (OBS-04 family): a listing that misses it reads as a gateway whose
+// answer for this sandbox is unknown. It matches the gateway-status bound, so one unanswering gateway costs one
+// status-shaped wait, never the whole probe (the controller still races the probe with the startup budget).
+const GATEWAY_IDENTITY_TIMEOUT_MS = 10_000;
 // The sandbox limits come from the frozen profile, so they cannot drift from the verifier.
 const SANDBOX_CPUS = HARDENING_PROFILE.nanoCpus / 1_000_000_000;
 const SANDBOX_MEMORY = `${String(HARDENING_PROFILE.memoryBytes / 1024 ** 3)}Gi`;
@@ -109,6 +115,9 @@ export interface SessionExecutionOptions {
   readonly readOciConfig?: (path: string) => string;
   // Bound on the AgentOS stop in stop() and destroy(). Defaults to AGENTOS_STOP_DEADLINE_MS.
   readonly stopDeadlineMs?: number;
+  // Bound on the failure-path gateway identity read in probe(): the `openshell sandbox list --names` run and the wait
+  // around it. Defaults to GATEWAY_IDENTITY_TIMEOUT_MS. Asked only after libpod reports no such container.
+  readonly gatewayIdentityTimeoutMs?: number;
   // Explicit operator opt-in (REALM_ALLOW_ROOTFUL_PODMAN="1"): the create binding reports rootless even when libpod info
   // reports a rootful Podman. Absent, the binding carries the libpod flag unchanged and the verifier fails closed on rootful.
   readonly allowRootfulPodman?: boolean;
@@ -165,6 +174,7 @@ export class SessionExecution implements ExecutionService {
   private readonly readProcStatus: (pid: number) => string;
   private readonly readOciConfig: (path: string) => string;
   private readonly stopDeadlineMs: number;
+  private readonly gatewayIdentityTimeoutMs: number;
   private readonly allowRootfulPodman: boolean | undefined;
   // Sandbox names this instance has deleted with no create since, so a repeated stop makes no second delete call.
   private readonly deletedSandboxes = new Set<string>();
@@ -190,6 +200,10 @@ export class SessionExecution implements ExecutionService {
     this.stopDeadlineMs = options.stopDeadlineMs ?? AGENTOS_STOP_DEADLINE_MS;
     if (!(this.stopDeadlineMs > 0) || !Number.isFinite(this.stopDeadlineMs)) {
       throw new RangeError("the AgentOS stop deadline must be a positive finite number");
+    }
+    this.gatewayIdentityTimeoutMs = options.gatewayIdentityTimeoutMs ?? GATEWAY_IDENTITY_TIMEOUT_MS;
+    if (!(this.gatewayIdentityTimeoutMs > 0) || !Number.isFinite(this.gatewayIdentityTimeoutMs)) {
+      throw new RangeError("the gateway identity timeout must be a positive finite number");
     }
   }
 
@@ -285,13 +299,53 @@ export class SessionExecution implements ExecutionService {
   // Healthy only when the container runs and AgentOS reports alive. An unhealthy answer is a false result. A
   // failure to answer, such as a libpod error or AGENTOS_CRASH_LOOP, is thrown with its own code, so the lifecycle
   // records that code rather than a generic unhealthy result.
+  //
+  // When libpod reports no such container, the probe asks the gateway — on this failure path only, never on a
+  // healthy tick — whether it still holds the sandbox identity (`openshell sandbox list --names`, the same listing
+  // the create path waits on; the compute driver's GetSandbox/ListSandboxes RPCs face the gateway, not the realm, so
+  // this CLI list is the reachable signal). A gateway that still lists the sandbox keeps today's unhealthy result. A
+  // gateway that answers absent, or whose listing cannot be read (rejection, miss, non-zero exit), no longer holds the
+  // identity: the probe throws the identity-denial class (REALM_NOT_ACTIVE with the shared denial cause), which the
+  // controller records through enterError so the landed refresh dispatch admits it. Only the listing stdout is read;
+  // nothing is logged or copied into an error.
   async probe(containerId: string, sandbox: string): Promise<ProbeResult> {
     const agentos = this.requireAgentOs(sessionOf(sandbox));
     const inspect = await this.libpod.inspectContainer(containerId);
-    if (inspect === null || !isRunning(inspect)) {
+    if (inspect === null) {
+      if ((await this.gatewayHoldsSandbox(sandbox)) !== true) {
+        throw makeRealmError("REALM_NOT_ACTIVE", IDENTITY_DENIED_CAUSE);
+      }
+      return "unhealthy";
+    }
+    if (!isRunning(inspect)) {
       return "unhealthy";
     }
     return (await agentos.check()) ? "healthy" : "unhealthy";
+  }
+
+  // Whether the gateway still holds the session's sandbox identity, read from the gateway's own sandbox list. True
+  // when listed, false when the listing answers without the name, null when the listing cannot be read: a rejection,
+  // a missed bound, a non-zero exit, or unreadable stdout. Only the names are read; nothing is logged, so no gateway
+  // text leaves the probe. Asked only after libpod reports no such container.
+  private async gatewayHoldsSandbox(sandbox: string): Promise<boolean | null> {
+    let outcome: OpenShellRunOutcome;
+    try {
+      outcome = await withTimeout(
+        this.runner(buildSandboxNamesArgv(), { timeoutMs: this.gatewayIdentityTimeoutMs, captureOutput: true }),
+        this.gatewayIdentityTimeoutMs,
+        "OPENSHELL_START_FAILED",
+      );
+    } catch {
+      return null;
+    }
+    if (outcome.exitCode !== 0) {
+      return null;
+    }
+    const names = (outcome.stdout ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "");
+    return names.includes(sandbox);
   }
 
   // Stops AgentOS, then the container, then deletes the session's realm sandbox. The caller names the sandbox, and the name is
@@ -799,6 +853,22 @@ export function productionOpenShellRunner(source: EnvironmentLike): OpenShellRun
   return spawnOpenShellRunner(selectOpenShellEnvironment(source));
 }
 
+// The gateway/sandbox identity-denial signatures: the gateway refuses an exec
+// whose sandbox identity it does not hold. Only these two literals count, so a
+// workload that merely mentions identity in its own output never matches.
+const IDENTITY_DENIAL_SIGNATURES: readonly string[] = Object.freeze(["unknown_identity", "sandbox-removed"]);
+
+// The shared identity-denial literal as a catalogue cause. It is carried as the
+// cause only, never as the primary code, so no catalogue lookup runs on it.
+export const IDENTITY_DENIED_CAUSE: ErrorCode = IDENTITY_DENIED as unknown as ErrorCode;
+
+// True when a bounded exec stderr carries the identity-denial class. The input
+// is only the already-bounded stderr; nothing raw is logged or copied into an
+// error, and an absent stderr is never a denial.
+export function isIdentityDenial(stderr: string | undefined): boolean {
+  return stderr !== undefined && IDENTITY_DENIAL_SIGNATURES.some((signature) => stderr.includes(signature));
+}
+
 // Runs one workload in a session's running sandbox through the injected runner (D-92, D-94). The argv is the
 // pinned exec form from buildExecArgv, and output is captured and bounded per stream. A non-zero exit is a
 // successful call carrying exitCode. A runner rejection maps to REALM_NOT_ACTIVE and a deadline expiry to
@@ -832,6 +902,14 @@ export async function runSandboxExec(
   }
   if (now() - startedAt >= timeoutMs) {
     throw makeRealmError("TOOL_TIMEOUT");
+  }
+  // A non-zero exit carrying the denial class means the workload never ran: the
+  // gateway refused the sandbox identity. It maps to the not-run bucket, with
+  // the denial cause so refresh can tell it from a dead runner. A non-zero exit
+  // without the class, including an exit 0 whose streams merely mention the
+  // signatures, keeps its current shape.
+  if (outcome.exitCode !== 0 && isIdentityDenial(outcome.stderr)) {
+    throw makeRealmError("REALM_NOT_ACTIVE", IDENTITY_DENIED_CAUSE);
   }
   return outcome;
 }

@@ -109,8 +109,8 @@ export class SessionStore {
 // Fixed field order, with containerId written as null until the container exists.
 // graphId is written only when bound, after sessionId; tenancy only when bound, after
 // graphId; an unbound record omits both.
-function orderedFields(record: SessionRecord): Record<string, string | null | Tenancy> {
-  const fields: Record<string, string | null | Tenancy> = {
+function orderedFields(record: SessionRecord): Record<string, string | number | null | Tenancy> {
+  const fields: Record<string, string | number | null | Tenancy> = {
     realmId: record.realmId,
     sessionId: record.sessionId,
   };
@@ -124,6 +124,9 @@ function orderedFields(record: SessionRecord): Record<string, string | null | Te
   fields["state"] = record.state;
   fields["controlSocketPath"] = record.controlSocketPath;
   fields["containerId"] = record.containerId ?? null;
+  if (record.generation !== undefined) {
+    fields["generation"] = record.generation;
+  }
   return fields;
 }
 

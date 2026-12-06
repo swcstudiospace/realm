@@ -58,6 +58,16 @@ export interface HealthProbeFailureCount {
   readonly count: number;
 }
 
+// Session-refresh counters (session-refresh contract): attempts counts begun refreshes
+// (refresh.begin audit lines), success and failures count their outcomes (refresh.end audit
+// lines). attempts minus success minus failures is the in-flight refresh count. Every key is
+// a closed counter, so a caller cannot grow the snapshot.
+export interface RefreshCounts {
+  readonly attempts: number;
+  readonly success: number;
+  readonly failures: number;
+}
+
 // One row per distinct (host, transport, phase, code) a host reported through host-boot. Self-reported labels (BOOT-06).
 export interface HostBootCount {
   readonly hostId: BootReportHost;
@@ -88,6 +98,9 @@ export interface MetricsSnapshot {
   readonly hostBoot?: readonly HostBootCount[];
   readonly timings: { readonly attachMs: Timing; readonly toolCallMs: Timing; readonly hostBootMs?: Timing };
   readonly healthProbeFailures: readonly HealthProbeFailureCount[];
+  // Refresh outcome counters. Optional so a snapshot from an older daemon still validates;
+  // a daemon that knows the contract always emits it (zeroed when no refresh ran).
+  readonly refresh?: RefreshCounts;
   readonly logLinesDropped: number;
   // Lines a file sink refused or threw and that stderr received instead (owner ruling 2026-11-07, item 14).
   readonly logLinesFallback: number;
@@ -100,6 +113,11 @@ export interface Metrics {
   recordAttach(durationMs: number): void;
   recordHostBoot(report: HostBootObservation): void;
   recordHealthProbeFailure(code: string): void;
+  // Counts one begun session refresh (a refresh.begin audit line).
+  recordRefreshAttempt(): void;
+  // Counts one finished session refresh (a refresh.end audit line): "success" or "failure".
+  // Any other outcome is ignored, mirroring the closed-vocabulary guards above.
+  recordRefreshResult(outcome: string): void;
   setLogLinesDropped(count: number): void;
   setLogLinesFallback(count: number): void;
   snapshot(): MetricsSnapshot;
@@ -203,6 +221,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
   const toolCallMs = emptyTiming();
   let logLinesDropped = 0;
   let logLinesFallback = 0;
+  const refresh: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
 
   return {
     recordControl(method, refused) {
@@ -266,6 +285,16 @@ export function createMetrics(options: MetricsOptions): Metrics {
       }
       health.set(code, (health.get(code) ?? 0) + 1);
     },
+    recordRefreshAttempt() {
+      refresh.attempts += 1;
+    },
+    recordRefreshResult(outcome) {
+      if (outcome === "success") {
+        refresh.success += 1;
+      } else if (outcome === "failure") {
+        refresh.failures += 1;
+      }
+    },
     setLogLinesDropped(count) {
       logLinesDropped = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : logLinesDropped;
     },
@@ -312,6 +341,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
         healthProbeFailures: [...health.entries()]
           .sort((left, right) => left[0].localeCompare(right[0]))
           .map(([code, count]) => ({ code, count })),
+        refresh: { ...refresh },
         logLinesDropped,
         logLinesFallback,
       };
@@ -366,7 +396,7 @@ function isTiming(value: unknown): boolean {
 }
 
 export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
-  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
+  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "refresh"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
     return false;
   }
   const timings = value["timings"];
@@ -396,6 +426,11 @@ export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
     "hostBoot" in value &&
     (!Array.isArray(hostBootRows) || !hostBootRows.every((row) => isHostBootRow(row)) || !isTiming(timings["hostBootMs"]))
   ) {
+    return false;
+  }
+  // Refresh counters are standalone-optional: an older daemon emits no refresh key, and a
+  // newer one always emits all three closed counters.
+  if ("refresh" in value && !isRefreshCounts(value["refresh"])) {
     return false;
   }
   return (
@@ -451,6 +486,16 @@ function isHealthRow(value: unknown): boolean {
     typeof value["code"] === "string" &&
     isHealthCode(value["code"]) &&
     isFiniteNumber(value["count"])
+  );
+}
+
+function isRefreshCounts(value: unknown): value is RefreshCounts {
+  return (
+    isRecord(value) &&
+    keysMatch(value, ["attempts", "success", "failures"], ["attempts", "success", "failures"]) &&
+    isFiniteNumber(value["attempts"]) &&
+    isFiniteNumber(value["success"]) &&
+    isFiniteNumber(value["failures"])
   );
 }
 

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Realm session record",
-  "description": "Frozen session-record schema (D-14). Persisted on disk; one-way. Holds no token, secret, or environment field. Every object rejects unknown keys (D-12). containerId is optional because the record is written before container creation. graphId is optional: when present it is the host-supplied graph binding (R1); when absent the session is unbound. tenancy is optional: when present it is the host-supplied tenancy (R3); when absent the session is unbound. The state enum is not written here: src/contract/validate.ts sets it from the STATES constant in src/core/states.ts.",
+  "description": "Frozen session-record schema (D-14). Persisted on disk; one-way. Holds no token, secret, or environment field. Every object rejects unknown keys (D-12). containerId is optional because the record is written before container creation. graphId is optional: when present it is the host-supplied graph binding (R1); when absent the session is unbound. tenancy is optional: when present it is the host-supplied tenancy (R3); when absent the session is unbound. generation is optional: when present it is the count of successful session refreshes; when absent it is 0 (the session has never refreshed). The state enum is not written here: src/contract/validate.ts sets it from the STATES constant in src/core/states.ts.",
   "type": "object",
   "additionalProperties": false,
   "required": ["realmId", "sessionId", "workspaceRoot", "state", "controlSocketPath"],
@@ -48,6 +48,7 @@
     "workspaceRoot": { "type": "string", "minLength": 1 },
     "state": { "type": "string" },
     "controlSocketPath": { "type": "string", "minLength": 1 },
-    "containerId": { "type": ["string", "null"] }
+    "containerId": { "type": ["string", "null"] },
+    "generation": { "type": "integer", "minimum": 0 }
   }
 }

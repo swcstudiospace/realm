@@ -55,9 +55,19 @@ export interface AuditTenancy {
   readonly work: AuditTenancyWork;
 }
 
+// Refresh lifecycle events (session-refresh contract): written as the tool name of the
+// audit line, so a refresh opens with refresh.begin and closes with refresh.end. The
+// catalogue outcome on the refresh.end line names the result (ok, or the IDENTITY_DENIED
+// cause family when the refresh itself failed).
+export type AuditRefreshEvent = "refresh.begin" | "refresh.end";
+
+// The tool name of an audit line: any tool call name, including the refresh lifecycle
+// events above. Kept open as a string so new tools stay additive.
+export type AuditTool = AuditRefreshEvent | (string & {});
+
 export interface AuditEntryInput {
   readonly sessionId: string;
-  readonly tool: string;
+  readonly tool: AuditTool;
   readonly outcome: AuditOutcome;
   readonly phase?: AuditPhase;
   readonly path?: string;

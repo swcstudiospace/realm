@@ -91,12 +91,17 @@ const SUPPORTED_CAPABILITIES: readonly string[] = Object.freeze([
 ]);
 
 const DEFAULT_WATCH_INTERVAL_MS = 1000;
+// A Watch omission becomes a deleted emission only after this many consecutive snapshots omit a previously-known
+// sandbox whose registry entry is still held. One driver watch snapshot omitting running sandboxes caused a synchronized
+// mass deletion (three sandbox_deleted emissions with store deletes in one second, 2026-12-06T09:25:24Z), followed by
+// unknown_identity denials once the gateway deleted the rows. Counting consecutive misses makes a single flapped
+// snapshot unable to delete anything; a reappearance resets the count.
+const WATCH_DELETE_CONFIRM_POLLS = 3;
 // The longest a List, Get or Watch poll waits for the startup rebuild before it fails with REALM_NOT_ACTIVE, which the gRPC mapping
 // reports as UNAVAILABLE. It is under the 5 s client request bound (sweep.ts), so a caller gets the answer before it gives up.
 const READY_WAIT_MS = 4_000;
 // How often that wait checks the rebuild's readiness.
 const READY_POLL_MS = 50;
-
 // The gateway accepts an implementation version of 1 to 128 bytes that is not blank and holds no control characters
 // (openshell-core extension_protocol validate_text). The driver applies the same rule, so an invalid value fails here.
 const MAX_IMPLEMENTATION_VERSION_BYTES = 128;
@@ -674,6 +679,11 @@ export class ComputeDriver {
     }
     return snapshots;
   }
+  // True when the registry still holds the gateway name. The watch uses it to tell an explicit delete (the entry is gone,
+  // so the omission is trusted at once) from a snapshot flap (the entry is held, so the omission must confirm over polls).
+  isSandboxRegistered(name: string): boolean {
+    return this.registry.has(name);
+  }
 
   async listSandboxes(): Promise<{ sandboxes: DriverSandboxOut[] }> {
     const snapshots = await this.snapshotAll();
@@ -916,15 +926,26 @@ interface WatchedSandbox {
 }
 
 // The stream of observations. It sends every sandbox on connect, then polls the labelled containers and sends each
-// change. A sandbox that disappears is sent as deleted. Cancellation, from the client or from the stream ending, aborts
-// the signal, which stops the timer and makes any poll still in flight send nothing more.
+// change. A sandbox the poll stops seeing is sent as deleted only once its absence confirms: either its registry entry is
+// gone (an explicit delete, trusted at once) or WATCH_DELETE_CONFIRM_POLLS consecutive snapshots omit it while the entry
+// is still held. A snapshot that omits more than half of the previously-known sandboxes is treated as suspect: it sends no
+// deleted emission and forces an immediate re-poll instead of waiting for the next tick. At most WATCH_DELETE_CONFIRM_POLLS
+// consecutive suspect snapshots are held this way, so a genuine removal still reports within the confirm bound.
+// Cancellation, from the client or from the stream ending, aborts the signal, which stops the timer and makes any poll still
+// in flight send nothing more.
 function watchSandboxes(
   driver: ComputeDriver,
   intervalMs: number,
 ): (call: ServerWritableStream<unknown, unknown>) => void {
   return (call) => {
     const cancelled = new AbortController();
-    let previous = new Map<string, WatchedSandbox>();
+    // The last confirmed-known sandboxes: every sandbox the latest trusted snapshot held, plus every omission still counting
+    // toward confirmation. An omission under confirmation stays here until it confirms or reappears.
+    const previous = new Map<string, WatchedSandbox>();
+    // Consecutive snapshots omitting each sandbox of previous whose registry entry is still held. A reappearance clears it.
+    const misses = new Map<string, number>();
+    // Consecutive suspect (mass-drop) snapshots held without emitting. Capped so a genuine removal still confirms in bound.
+    let consecutiveVetoes = 0;
     let polling = false;
     const timer = setInterval(() => {
       void poll();
@@ -938,6 +959,7 @@ function watchSandboxes(
         return;
       }
       polling = true;
+      let repoll = false;
       try {
         let next: Map<string, DriverSandboxOut>;
         try {
@@ -959,18 +981,60 @@ function watchSandboxes(
             call.write({ sandbox: { sandbox } });
           }
         }
+        // An omission whose registry entry is gone was explicitly deleted: trust it at once. The rest may be a flapped listing.
+        const missing: string[] = [];
         for (const [name, before] of previous) {
           if (!current.has(name)) {
-            call.write({ deleted: { sandbox_id: before.id } });
+            if (driver.isSandboxRegistered(name)) {
+              missing.push(name);
+            } else {
+              call.write({ deleted: { sandbox_id: before.id } });
+              previous.delete(name);
+              misses.delete(name);
+            }
           }
         }
-        previous = current;
+        if (missing.length > 0 && previous.size > 0 && missing.length > previous.size / 2 && consecutiveVetoes < WATCH_DELETE_CONFIRM_POLLS) {
+          // A single snapshot omitting most of what was known is suspect, not truth: count the misses but send nothing, and re-poll
+          // at once instead of waiting for the next tick. A reappearance on the re-poll clears the counts.
+          for (const name of missing) {
+            misses.set(name, (misses.get(name) ?? 0) + 1);
+          }
+          consecutiveVetoes += 1;
+          repoll = true;
+        } else {
+          consecutiveVetoes = 0;
+          for (const name of missing) {
+            const count = (misses.get(name) ?? 0) + 1;
+            if (count >= WATCH_DELETE_CONFIRM_POLLS) {
+              const before = previous.get(name);
+              if (before !== undefined) {
+                call.write({ deleted: { sandbox_id: before.id } });
+                previous.delete(name);
+              }
+              misses.delete(name);
+            } else {
+              misses.set(name, count);
+            }
+          }
+        }
+        for (const name of current.keys()) {
+          misses.delete(name);
+        }
+        for (const [name, watched] of current) {
+          previous.set(name, watched);
+        }
       } catch (error: unknown) {
         // A write the stream cannot take ends it with the error, as before.
         stop();
         call.emit("error", toServerError(driverFailureOf(error)));
       } finally {
         polling = false;
+        if (repoll && !cancelled.signal.aborted) {
+          setImmediate(() => {
+            void poll();
+          });
+        }
       }
     };
     call.on("cancelled", stop);

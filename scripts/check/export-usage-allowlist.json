@@ -1487,5 +1487,21 @@
       "name": "unlockSession",
       "reason": "Phase 74 frozen viewer unlock; operator workflows"
     }
+    ,
+    {
+      "file": "src/daemon/sessions.ts",
+      "name": "SessionRefreshPolicy",
+      "reason": "Refresh test-only seam: health dispatch options type, referenced only by daemon tests"
+    },
+    {
+      "file": "src/daemon/sessions.ts",
+      "name": "refreshInputOfSnapshot",
+      "reason": "Refresh test-only seam: snapshot-to-classifier input builder, referenced only by daemon tests"
+    },
+    {
+      "file": "src/daemon/sessions.ts",
+      "name": "refreshInputOfThrown",
+      "reason": "Refresh test-only seam: thrown-to-classifier input builder, referenced only by daemon tests"
+    }
   ]
 }

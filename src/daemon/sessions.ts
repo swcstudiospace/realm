@@ -8,6 +8,7 @@ import type { Policy } from "../contract/validate.js";
 import { ERROR_CODES, type ErrorCode, makeRealmError, RealmError } from "../core/errors.js";
 import { INITIAL_REASON, type StateSnapshot } from "../core/state-machine.js";
 import { bindWorkspaceUnderPolicy, isInsideRoot, type PinnedRoot, verifyPinnedAt } from "../fs/root.js";
+import { classifyProbeFailure, IDENTITY_DENIED, type ClassifyProbeFailureInput, type DenialCode } from "../lifecycle/refresh-classify.js";
 import { PROBE_FAILED_REASON, type Metrics } from "../observe/metrics.js";
 import type { Logger } from "../observe/logger.js";
 import type { RealmHandle } from "../realm/compose.js";
@@ -229,6 +230,45 @@ export interface SessionHealthOptions {
   // restart restarts each adopted sandbox's container and ends its runner, so a healthy daemon re-launches the runner instead of leaving
   // the project disconnected until a retry. Absent, a probe failure is terminal until an explicit retry (owner ruling N1).
   readonly reattach: SessionReattachPolicy | undefined;
+  // The session-refresh dispatch (session-refresh contract). The daemon builds it from the loaded policy: sessionRefresh
+  // carries the typed knob, refresh swaps the container through controller.refresh. Only sessionRefresh === "on" enables
+  // the path; absent, or any other value, keeps a probe failure on the existing reattach path only, with no refresh call,
+  // no refresh audit and no refresh metrics.
+  readonly refresh?: SessionRefreshPolicy | undefined;
+}
+
+// The session-refresh dispatch of one session's health loop (session-refresh contract). The typed knob gates the entire
+// dispatch: only the explicit "on" enables it, so off or absent behaves exactly as today.
+export interface SessionRefreshPolicy {
+  readonly sessionRefresh: Policy["sessionRefresh"];
+  readonly refresh: (input: ClassifyProbeFailureInput) => Promise<StateSnapshot>;
+}
+
+// Builds the classifier input from a probe that moved the session to error. The probe outcome is unhealthy only for the
+// controller's own unhealthy reason; any other reason leaves it unknown. The gateway is known to answer when it issued
+// the refusal itself (the denial literal as the reason, or the denial the failed probe carried: a received denial proves
+// the gateway answered). Every other failure leaves it unknown, and the daemon holds no sandbox-listing signal, so
+// listing is always unknown. Unknown signals resolve to "transient", never to a destructive action, so only a denial
+// reaches the "refresh" verdict.
+export function refreshInputOfSnapshot(snapshot: StateSnapshot, denialCode?: DenialCode | null): ClassifyProbeFailureInput {
+  const denied = snapshot.reason === IDENTITY_DENIED || denialCode === IDENTITY_DENIED;
+  return {
+    probeOutcome: snapshot.reason === PROBE_FAILED_REASON ? "unhealthy" : null,
+    gatewayAnswers: denied ? true : null,
+    denialCode: denied ? IDENTITY_DENIED : (catalogueCode(snapshot.reason) ?? null),
+  };
+}
+
+// Builds the classifier input from a probe that threw out of the controller. Only a denial cause (the exec boundary's
+// refusal with IDENTITY_DENIED as its cause) marks the gateway as answering with a refusal; every other throw leaves
+// the signals unknown and resolves to "transient".
+export function refreshInputOfThrown(error: unknown): ClassifyProbeFailureInput {
+  const denied = error instanceof RealmError && (error.causeCode as string | undefined) === IDENTITY_DENIED;
+  return {
+    probeOutcome: null,
+    gatewayAnswers: denied ? true : null,
+    denialCode: denied ? IDENTITY_DENIED : codeOf(error),
+  };
 }
 
 // The bounded re-attach a health loop runs after a probe failure: how many attempts, the delay unit between them, the wait, and the
@@ -296,6 +336,12 @@ export class SessionHealth {
     }
   }
 
+  // True only when the typed policy knob explicitly opts into session refresh. Off or absent keeps today's behavior
+  // exactly: the dispatch below never runs, so no refresh is classified, called, audited or counted.
+  get #refreshEnabled(): boolean {
+    return this.#options.refresh?.sessionRefresh === "on";
+  }
+
   async #tick(): Promise<void> {
     const { handle, metrics, logger, sessionId } = this.#options;
     const { state } = handle.controller.snapshot();
@@ -316,15 +362,63 @@ export class SessionHealth {
           ...(code === undefined ? { reason: snapshot.reason } : { code }),
           sessionId,
         });
-        await this.#reattach();
+        if (this.#refreshEnabled) {
+          await this.#dispatchAfterFailure(refreshInputOfSnapshot(snapshot, handle.controller.denialCause()));
+        } else {
+          await this.#reattach();
+        }
       }
     } catch (error: unknown) {
       const code = codeOf(error);
       metrics.recordHealthProbeFailure(code);
       logger.warn("health.probe_failed", { code, sessionId });
       this.#options.onProbeFailure?.(code);
+      if (this.#refreshEnabled) {
+        await this.#dispatchThrown(error);
+      }
     } finally {
       this.#probing = false;
+    }
+  }
+
+  // Routes a probe failure that moved the session to error. A "refresh" verdict swaps the container through
+  // controller.refresh (which re-checks the knob and the verdict, so a hydrate or transient input stays a no-op there);
+  // any other verdict keeps the existing bounded reattach, with its policy, attempts and delays untouched.
+  async #dispatchAfterFailure(input: ClassifyProbeFailureInput): Promise<void> {
+    if (classifyProbeFailure(input) === "refresh") {
+      await this.#refresh(input);
+      return;
+    }
+    await this.#reattach();
+  }
+
+  // Routes a probe that threw out of the controller. Only a "refresh" verdict acts, swapping the container. Any other
+  // verdict keeps today's behavior: the failure is already logged and reported above, and no reattach runs here.
+  async #dispatchThrown(error: unknown): Promise<void> {
+    const input = refreshInputOfThrown(error);
+    if (classifyProbeFailure(input) === "refresh") {
+      await this.#refresh(input);
+    }
+  }
+
+  // Swaps the session's container after a refresh verdict, recording the attempt around the call and its outcome after:
+  // success when the session left error, failure when it is still in error or the call threw. A session that already
+  // left error, or a stopping daemon, runs nothing and records nothing. A failed refresh does not fall back to reattach:
+  // the swap owns the outcome.
+  async #refresh(input: ClassifyProbeFailureInput): Promise<void> {
+    const { handle, metrics, logger, sessionId } = this.#options;
+    const dispatch = this.#options.refresh?.refresh;
+    if (dispatch === undefined || this.#options.isStopping() || handle.controller.snapshot().state !== "error") {
+      return;
+    }
+    metrics.recordRefreshAttempt();
+    try {
+      const snapshot = await dispatch(input);
+      metrics.recordRefreshResult(snapshot.state === "error" ? "failure" : "success");
+      logger.info("health.refresh", { state: snapshot.state, sessionId });
+    } catch (error: unknown) {
+      metrics.recordRefreshResult("failure");
+      logger.warn("health.refresh_failed", { code: codeOf(error), sessionId });
     }
   }
 

@@ -13,7 +13,9 @@ import type { ProbeResult } from "../../src/core/ports.js";
 import { displayStatus, STATUS_LABELS } from "../../src/core/status.js";
 import { bindWorkspaceUnderPolicy } from "../../src/fs/root.js";
 import { LifecycleController } from "../../src/lifecycle/controller.js";
+import { IDENTITY_DENIED } from "../../src/lifecycle/refresh-classify.js";
 import { AgentOsSupervisor } from "../../src/runtime/agentos.js";
+import { IDENTITY_DENIED_CAUSE } from "../../src/runtime/session-execution.js";
 import { SessionStore } from "../../src/session/store.js";
 import { FakeAgentOsDriver } from "../support/fake-agentos.js";
 import { FakeExecutionService } from "../support/fake-execution.js";
@@ -309,4 +311,41 @@ void test("RT-04: a failure from an earlier life is not applied to a session tha
 
   assert.equal(late.state, "active");
   assert.equal(controller.snapshot().reason, "container running");
+});
+
+void test("a probe failure carrying the identity-denial cause keeps the error code as the reason and records the denial", async (t) => {
+  const { controller, exec, workspace } = fixture(t);
+  await controller.create(workspace);
+  exec.failNext("probe", makeRealmError("REALM_NOT_ACTIVE", IDENTITY_DENIED_CAUSE));
+
+  const snapshot = await controller.probe();
+
+  assert.equal(snapshot.state, "error");
+  assert.equal(snapshot.reason, "REALM_NOT_ACTIVE");
+  assert.equal(controller.denialCause(), IDENTITY_DENIED);
+});
+
+void test("a causeless probe failure records no denial", async (t) => {
+  const { controller, exec, workspace } = fixture(t);
+  await controller.create(workspace);
+  exec.failNext("probe", makeRealmError("AGENTOS_CRASH_LOOP"));
+
+  const snapshot = await controller.probe();
+
+  assert.equal(snapshot.state, "error");
+  assert.equal(snapshot.reason, "AGENTOS_CRASH_LOOP");
+  assert.equal(controller.denialCause(), null);
+});
+
+void test("a newer stop invalidates the recorded denial", async (t) => {
+  const { controller, exec, workspace } = fixture(t);
+  await controller.create(workspace);
+  exec.failNext("probe", makeRealmError("REALM_NOT_ACTIVE", IDENTITY_DENIED_CAUSE));
+  await controller.probe();
+  assert.equal(controller.denialCause(), IDENTITY_DENIED);
+
+  await controller.stop();
+
+  assert.equal(controller.snapshot().state, "unbound");
+  assert.equal(controller.denialCause(), null);
 });

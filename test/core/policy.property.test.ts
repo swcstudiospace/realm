@@ -41,11 +41,13 @@ const POLICY_KEYS = [
   "credentialAllow",
   "egressAllow",
   "shellEnabled",
+  "sessionRefresh",
   "startupBudgetMs",
   "toolQueueMs",
   "capabilityTokens",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
+const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
 const PORT = schema.$defs.egressRule.properties["port"] ?? {};
 // A property's default as the loader fills it: an object schema with properties fills each member's own default.
 function defaultOf(property: SchemaProperty): unknown {
@@ -103,6 +105,7 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
     credentialAllow: fc.array(textArb(8), { maxLength: 4 }),
     egressAllow: fc.array(egressRuleArb, { maxLength: 3 }),
     shellEnabled: fc.boolean(),
+    sessionRefresh: fc.constantFrom(...REFRESH_MODES),
     startupBudgetMs: fc.integer({
       min: schema.properties["startupBudgetMs"]?.minimum ?? 1,
       max: schema.properties["startupBudgetMs"]?.maximum ?? MAX_BUDGET,

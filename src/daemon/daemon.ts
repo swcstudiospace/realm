@@ -113,6 +113,7 @@ import {
   type StartupReapSeams,
   type StartupReport,
 } from "./startup.js";
+import type { ClassifyProbeFailureInput } from "../lifecycle/refresh-classify.js";
 
 // How the start gate settles: open for serving, or failed with the start error.
 type GateOutcome = { readonly ok: true } | { readonly ok: false; readonly error: unknown };
@@ -395,6 +396,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
                 return handle.controller.hydrate(recorded);
               },
             },
+      // The session-refresh dispatch (session-refresh contract): the knob travels from the loaded policy, and the
+      // dispatch swaps the container through the session's own controller. SessionHealth gates the entire dispatch on
+      // sessionRefresh === "on"; off or absent keeps the existing reattach path only.
+      refresh: {
+        sessionRefresh: policy.sessionRefresh,
+        refresh: (input: ClassifyProbeFailureInput) => handle.controller.refresh(input),
+      },
       upIdOf: (sessionId) => upIds.get(sessionId),
     });
     return { sessionId, pinned, handle, health };
