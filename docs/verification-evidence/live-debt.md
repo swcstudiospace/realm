@@ -181,3 +181,91 @@ host headroom (per-sandbox caps unchanged), profile and pins updated
 with the justification in code. Proven: three concurrent sessions in
 one workspace share one sandbox (one container), and a never-attached
 folder auto-attached through the extension path in seconds.
+
+## Session-refresh live proof deferred — infeasible on landed code (U6, 2026-12-06)
+
+Branch `feat/session-refresh` (all code landed; build + targeted tests green).
+Knob `sessionRefresh` left OFF (policy default); shared daemon not restarted;
+no session induced. Workspace files untouched (no live session was created or
+deleted against); the host policy file was never edited.
+
+Why no live proof: the only live caller of `controller.refresh` is the daemon
+health-loop dispatch, but every production-shaped probe failure reaches its
+classifier as unknown-gateway/listing and resolves to `transient` (or `hydrate`
+for a listed dead runner) — never `refresh`. The exec layer maps gateway
+`unknown_identity` / `sandbox-removed` stderr to `REALM_NOT_ACTIVE` with the
+shared denial cause, yet `controller.enterError` keeps only the code as the
+snapshot reason (cause dropped) and the daemon builds no listing signal, so the
+denial never survives to the verdict. Demonstrated against rebuilt `dist`
+(all three production reasons → `transient`; only a synthetic denial-cause
+throw → `refresh`). Missing link for a future unit: carry the denial cause
+(and/or gateway-answers + listing signals) from the probe into the dispatch
+input. Until then the knob changes nothing observable live.
+
+Standing in (hermetic, honestly labeled, 3/3 pass):
+`test/integration/session-refresh-denial-chain.test.ts` pins the
+gateway-stderr → verdict chain that does work plus the fail-safe routing
+(production-shaped snapshots never `refresh`). Swap mechanics themselves
+(generation +1, audit pair, knob-off parity, single flight) remain covered by
+the landed unit suites. U0 bounded check: zero `sandbox_deleted` / identity
+lines in `daemon.log`; `requests.log` transitions per-session sequential with
+no synchronized multi-session deletion cluster — absence-of-recurrence, not
+guard proof.
+
+Receipt: `docs/verification-evidence/receipts/session-refresh-u6-2026-12-06.json`.
+Full recipe + trace: `docs/integration/session-refresh-runbook.md`.
+
+## Session-refresh live re-attempt — chain-stop at the probe (U7, 2026-12-06)
+
+Branch `feat/session-refresh` with the U6 missing link landed (denial cause
+flows `enterError` → `denialCause()`/`withDenial()` → `refreshInput`
+builders). Rebuilt `dist`, knob `sessionRefresh` ON in the host policy only,
+daemon restarted on the new code, scratch workspace (a throwaway directory
+outside any project) up → active (session `pdeeceb557458`,
+generation 0, container `edd00fb6`), then induced via the gateway's own
+`openshell sandbox delete realm-pdeeceb557458`. Result: still no refresh.
+The probe (`SessionExecution.probe`) returns `"unhealthy"` when libpod
+inspect finds no container — a value, never a throw, before any gateway
+call — so `controller.probe` records `"probe failed"` directly, bypassing
+`enterError`; `denialCause()` stays null and the classifier says
+`transient` (`refresh.attempts` 0, no audit pair). Bounded reattach then
+burned its attempts inside the gateway's async cleanup window (two Podman
+engine refusals, then `SCHEMA_INVALID` with the record's `containerId`
+null); a manual diagnostic `up` minutes later reached active in ~6s, so the
+environment was healthy and the failures were the cleanup race. Workspace
+`sha256sum` identical throughout. Knob restored OFF with reason; policy file
+byte-identical to pre-run; scratch torn down. Hermetic pins now 6/6 (new pin:
+deleted sandbox → unhealthy → "probe failed" → no denial → transient).
+Next link: the probe itself must surface identity-denial for a
+gateway-deleted sandbox, or the dispatch needs a listing signal.
+
+Receipt: `docs/verification-evidence/receipts/session-refresh-u7-2026-12-06.json`.
+Full recipe + trace: `docs/integration/session-refresh-runbook.md` (§6).
+
+## Session-refresh live re-attempt — chain-stop at the supervisor (U8, 2026-12-06)
+
+Branch `feat/session-refresh` with the U7 missing link landed (probe asks
+the gateway on the libpod-absent failure path only and throws the
+identity-denial class when the sandbox is no longer listed). Rebuilt `dist`,
+knob `sessionRefresh` ON in the host policy only, daemon spawned fresh on the
+new code, scratch workspace (a throwaway directory under the policy roots,
+outside the repo) up → active (session `pfa950ea00e98`, generation 0,
+container `fe3e4d82`), then induced via the gateway's own sandbox delete.
+Result: still no refresh. The failure surfaced as causeless
+`AGENTOS_CRASH_LOOP` through the AgentOS supervisor hold/classify — at probe
+time the container still existed in libpod (gateway deletes the identity row
+first, reaps asynchronously), so the new libpod-absent link never fired and
+the denial was dropped one layer above the landed `enterError` link. The
+classifier saw unknown gateway/listing and said `transient`
+(`refresh.attempts` 0, no audit pair); bounded reattach burned its attempts
+in the cleanup window, terminal error. Watched ~3min with no intervention:
+still error, generation 0. Workspace `sha256sum` identical throughout.
+Knob restored OFF with reason (refresh unproven live; documented default
+stands until proof lands); policy file byte-identical to pre-run; scratch
+torn down; daemon exited with the last down; pre-existing compute driver
+untouched. Hermetic pins 9/9 denial-chain plus 32/32 refresh-unit pins on
+the rebuilt tree. Next link: carry the denial through the supervisor
+classification (or consult gateway identity on the check-failure path).
+
+Receipt: `docs/verification-evidence/receipts/session-refresh-u8-2026-12-06.json`.
+Full recipe + trace: `docs/integration/session-refresh-runbook.md` (§7).

@@ -1,0 +1,53 @@
+{
+  "environment": {
+    "openshell": "0.1.5",
+    "os": "linux",
+    "podman": "5.4.2"
+  },
+  "evidence": {
+    "auditPair": false,
+    "cleanup": "scratch down; knob restored OFF (policy file byte-identical to pre-run); ON-knob daemon stopped; up/down cycle proved healthy respawn on OFF; left fully torn down (no daemon, no containers, empty sessions/)",
+    "containerAfter": "a2e7227a95322c8c372cfd0982f76722b4c2d395a137980a2773d08caebb26cc (manual diagnostic up 12:13:10Z, NOT automatic)",
+    "containerBefore": "edd00fb66a1617e2370f8adeadc1987cc7301bd4e7b8955955a6749afcfa14d5",
+    "generationAfter": 0,
+    "generationBefore": 0,
+    "induction": "openshell sandbox delete realm-pdeeceb557458 (gateway DeleteSandbox RPC) at ~12:09Z; accepted, cleanup pending",
+    "metrics": {
+      "healthProbeFailures": [
+        {
+          "code": "probe failed",
+          "count": 1
+        }
+      ],
+      "refresh": {
+        "attempts": 0,
+        "failures": 0,
+        "success": 0
+      }
+    },
+    "note": "12:08 restart startup maintenance reaped 4 stale containerless session records (p30b629b, p599767c, p87e3ee, pc12306457de6); workspace files kept; owners re-up normally",
+    "probeFailedAt": "2026-12-06T12:09:04Z",
+    "reattach": "attempts 1-2 OPENSHELL_START_FAILED (Podman engine refusal inside gateway cleanup window), attempt 3 SCHEMA_INVALID (record containerId null), then terminal error",
+    "sessionId": "pdeeceb557458",
+    "workspace": "scratch-workspace-outside-projects",
+    "workspaceSha256Unchanged": true
+  },
+  "kind": "live-induction",
+  "provenance": {
+    "branch": "feat/session-refresh",
+    "knob": "sessionRefresh ON in host policy only for the induction window; restored OFF with reason afterwards",
+    "runId": "session-refresh-u7-2026-12-06"
+  },
+  "suites": {
+    "hermetic-denial-chain": {
+      "fail": 0,
+      "pass": 6,
+      "skipped": 0
+    }
+  },
+  "timings": {
+    "endedAt": "2026-12-06T12:16:00Z",
+    "startedAt": "2026-12-06T12:08:31Z"
+  },
+  "verdict": "no live proof: gateway-deleted sandbox probes unhealthy (value, no throw) before any gateway call, so controller.probe records probe failed without enterError, denialCause() is null, classifier says transient, refresh.attempts stays 0; precise chain-stop pinned hermetically; knob OFF with reason"
+}

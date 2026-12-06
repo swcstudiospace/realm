@@ -29,6 +29,11 @@
       "type": "boolean",
       "default": false
     },
+    "sessionRefresh": {
+      "type": "string",
+      "enum": ["off", "on"],
+      "default": "off"
+    },
     "startupBudgetMs": {
       "type": "integer",
       "minimum": 1,

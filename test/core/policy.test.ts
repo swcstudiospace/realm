@@ -43,6 +43,7 @@ void test("CORE-03: a missing policy file yields the default policy (fail-closed
       credentialAllow: [],
       egressAllow: [],
       shellEnabled: false,
+      sessionRefresh: "off",
       startupBudgetMs: 200000,
       toolQueueMs: 2000,
       capabilityTokens: { mode: "enforce", ttlSeconds: 3600, profiles: {} },

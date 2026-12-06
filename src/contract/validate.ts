@@ -46,6 +46,9 @@ export interface Policy {
   readonly egressAllow: readonly EgressRule[];
   readonly shellEnabled: boolean;
   readonly startupBudgetMs: number;
+  // Always present on a validated policy (the schema fills the default, off). Optional in the type only so
+  // hand-built Policy literals keep compiling.
+  readonly sessionRefresh?: "off" | "on";
   readonly toolQueueMs: number;
   // Always present on a validated policy (the schema fills the default, mode enforce). Optional in the type only so
   // hand-built Policy literals keep compiling. Read it through capabilityPolicyOf (src/capability/admit.ts), which
@@ -116,6 +119,7 @@ export interface Tenancy {
 // A persisted session record. Its workspaceRoot is the directory the session is bound to.
 // graphId, when present, is the host-supplied graph binding (R1); absent means unbound.
 // tenancy, when present, is the host-supplied tenancy (R3); absent means unbound.
+// generation, when present, is the count of successful session refreshes; absent means 0 (never refreshed).
 export interface SessionRecord {
   readonly realmId: string;
   readonly sessionId: string;
@@ -125,6 +129,7 @@ export interface SessionRecord {
   readonly state: State;
   readonly controlSocketPath: string;
   readonly containerId?: string | null;
+  readonly generation?: number;
 }
 
 // The typed value each named schema validates to.

@@ -11,6 +11,7 @@ import { LifecycleController } from "../../src/lifecycle/controller.js";
 import { bindWorkspaceUnderPolicy } from "../../src/fs/root.js";
 import { SessionStore } from "../../src/session/store.js";
 import { createOpenShellAgentOsDriver, DEFAULT_AGENTOS_PROBE_PATH, DEFAULT_AGENTOS_RUNNER_PATH } from "../../src/runtime/agentos-driver.js";
+import { IDENTITY_DENIED } from "../../src/lifecycle/refresh-classify.js";
 import type { RunnerChild } from "../../src/runtime/agentos-workload.js";
 import { renderNetworkPolicies } from "../../src/runtime/egress.js";
 import { HARDENING_PROFILE, RUNTIME_ARGV, RUNTIME_BINARY, scratchVolumeNameOf, tmpfsOptionsOf } from "../../src/runtime/hardening.js";
@@ -31,10 +32,12 @@ import {
   realmSandboxName,
   sessionOfRealmSandbox,
   type OpenShellRunner,
+  type OpenShellRunOutcome,
 } from "../../src/runtime/openshell.js";
 import {
   AGENTOS_WORKLOAD_BINARY,
   HardeningFailedError,
+  isIdentityDenial,
   runSandboxExec,
   SessionExecution,
   type SessionContainers,
@@ -587,6 +590,132 @@ void test("OBS-04: a runner that exits while the OpenShell gateway does not answ
   await assertCode(f.exec.probe(containerId, realmSandboxName(SESSION)), "OPENSHELL_GATEWAY_LOST");
   assert.equal(f.driver.callCount("start"), 1, "the supervisor does not restart the runner");
 });
+void test("probe of a container libpod no longer reports stays unhealthy when the gateway still lists the sandbox", async (t) => {
+  const f = await fixture(t);
+  const sandbox = realmSandboxName(SESSION);
+  const { containerId } = await createSession(f);
+  // The container is gone out of band (the gateway-delete shape): libpod no
+  // longer reports it, but the gateway still holds the sandbox identity, so
+  // the probe keeps today's unhealthy result.
+  f.store.remove(containerId);
+  assert.equal(await f.exec.probe(containerId, sandbox), "unhealthy");
+  // The supervisor was never consulted: the create is the only AgentOS call.
+  assert.deepEqual(f.driver.calls(), ["create"]);
+});
+
+void test("probe of a container libpod no longer reports throws the identity-denial class when the gateway no longer lists the sandbox", async (t) => {
+  const f = await fixture(t);
+  await createSession(f);
+  // A sandbox the gateway never held: the listing answers without the name.
+  const sandbox = realmSandboxName("sess-99");
+  await assert.rejects(
+    f.exec.probe("missing-container", sandbox),
+    (error: unknown) =>
+      error instanceof RealmError &&
+      error.code === "REALM_NOT_ACTIVE" &&
+      (error.causeCode as string | undefined) === IDENTITY_DENIED,
+  );
+  assert.deepEqual(f.driver.calls(), ["create"]);
+});
+
+// A probe-only SessionExecution over the fixture's libpod server whose gateway
+// list leg is scripted: list runs resolve from answer, and any other run is a
+// test failure. listCalls records every list run, pinning the failure-path-only
+// rule: healthy ticks run none.
+function scriptedProbeExec(
+  f: Fixture,
+  listCalls: { readonly argv: readonly string[] }[],
+  answer: () => Promise<OpenShellRunOutcome>,
+  gatewayIdentityTimeoutMs = 10_000,
+): SessionExecution {
+  const runner: OpenShellRunner = (argv) => {
+    if (argv[2] === "list") {
+      listCalls.push({ argv: [...argv] });
+      return answer();
+    }
+    throw new Error(`unexpected OpenShell run outside the list leg: ${argv.join(" ")}`);
+  };
+  return new SessionExecution({
+    libpod: new LibpodClient(join(f.base, "podman.sock")),
+    runner,
+    agentosFor: (sessionId) => f.supervisorFor(sessionId),
+    config: { image: IMAGE, stateDir: f.stateDir },
+    secretRoot: f.secretRoot,
+    sandboxStateRoot: f.sandboxStateRoot,
+    egressAllow: EGRESS,
+    gatewayIdentityTimeoutMs,
+  });
+}
+
+// Asserts the probe rejects with the identity-denial class: REALM_NOT_ACTIVE
+// with the shared denial cause, which the controller records through
+// enterError for the refresh dispatch.
+async function assertIdentityDenied(work: Promise<unknown>): Promise<void> {
+  await assert.rejects(
+    work,
+    (error: unknown) =>
+      error instanceof RealmError &&
+      error.code === "REALM_NOT_ACTIVE" &&
+      (error.causeCode as string | undefined) === IDENTITY_DENIED,
+  );
+}
+
+void test("probe of a gone container throws the identity-denial class when the listing rejects", async (t) => {
+  const f = await fixture(t);
+  const listCalls: { readonly argv: readonly string[] }[] = [];
+  const exec = scriptedProbeExec(f, listCalls, () => Promise.reject(new Error("spawn openshell ENOENT")));
+  await assertIdentityDenied(exec.probe("missing-container", realmSandboxName("sess-99")));
+  assert.deepEqual(
+    listCalls.map((call) => call.argv),
+    [[OPENSHELL_BINARY, "sandbox", "list", "--names"]],
+  );
+});
+
+void test("probe of a gone container throws the identity-denial class when the listing exits non-zero", async (t) => {
+  const f = await fixture(t);
+  const listCalls: { readonly argv: readonly string[] }[] = [];
+  const exec = scriptedProbeExec(f, listCalls, () => Promise.resolve({ exitCode: 1, stdout: "", stderr: "lost" }));
+  await assertIdentityDenied(exec.probe("missing-container", realmSandboxName("sess-99")));
+  assert.equal(listCalls.length, 1);
+});
+
+void test("probe of a gone container bounds the listing: a hang reads as a denied identity", async (t) => {
+  const f = await fixture(t);
+  const listCalls: { readonly argv: readonly string[] }[] = [];
+  const exec = scriptedProbeExec(
+    f,
+    listCalls,
+    () => new Promise<OpenShellRunOutcome>(() => undefined),
+    50,
+  );
+  await assertIdentityDenied(exec.probe("missing-container", realmSandboxName("sess-99")));
+  assert.equal(listCalls.length, 1);
+});
+
+void test("a healthy probe runs no gateway list call", async (t) => {
+  const f = await fixture(t);
+  const listCalls: { readonly argv: readonly string[] }[] = [];
+  const exec = scriptedProbeExec(f, listCalls, () =>
+    Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }),
+  );
+  // A present, running container whose runner answers alive.
+  f.store.add({ id: "probe-container", labels: {}, running: true });
+  await f.supervisorFor("sess-healthy").start();
+  assert.equal(await exec.probe("probe-container", realmSandboxName("sess-healthy")), "healthy");
+  assert.deepEqual(listCalls, [], "a healthy tick runs no gateway call");
+});
+
+void test("a stopped-but-present container stays unhealthy with no gateway list call", async (t) => {
+  const f = await fixture(t);
+  const listCalls: { readonly argv: readonly string[] }[] = [];
+  const exec = scriptedProbeExec(f, listCalls, () =>
+    Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }),
+  );
+  f.store.add({ id: "probe-container", labels: {}, running: true });
+  f.store.setRunning("probe-container", false);
+  assert.equal(await exec.probe("probe-container", realmSandboxName("sess-healthy")), "unhealthy");
+  assert.deepEqual(listCalls, [], "only a container libpod no longer reports is asked of the gateway");
+});
 
 void test("RT-01, RT-03: a reused container whose inspect does not conform is verified on the reuse path, removed, and refused", async (t) => {
   const f = await fixture(t);
@@ -1036,6 +1165,50 @@ void test("TOOL-03: a non-zero remote exit code is a successful call carrying ex
   const outcome = await runSandboxExec(f.openshell.runner, SESSION, WORKLOAD, 1500);
   assert.equal(outcome.exitCode, 7);
   assert.equal(outcome.stdout, "partial");
+});
+
+void test("TOOL-03: a non-zero exec whose stderr carries the identity-denial class maps to REALM_NOT_ACTIVE with IDENTITY_DENIED as its cause", async (t) => {
+  for (const stderr of [
+    "gateway error: unknown_identity for sandbox realm-sess-01",
+    "sandbox-removed: realm-sess-01 is no longer known",
+  ]) {
+    const f = await fixture(t);
+    f.openshell.next({ output: { exitCode: 1, stdout: "", stderr, truncated: false } });
+    await assert.rejects(
+      runSandboxExec(f.openshell.runner, SESSION, WORKLOAD, 1500),
+      (error: unknown) =>
+        error instanceof RealmError &&
+        error.code === "REALM_NOT_ACTIVE" &&
+        (error.causeCode as string | undefined) === IDENTITY_DENIED &&
+        !error.message.includes("unknown_identity") &&
+        !error.message.includes("sandbox-removed"),
+    );
+  }
+});
+
+void test("TOOL-03: a non-zero exec without the denial class stays a successful call, and an exit 0 that mentions the class stays a success", async (t) => {
+  const failed = await fixture(t);
+  failed.openshell.next({ output: { exitCode: 7, stdout: "partial", stderr: "boom: something failed", truncated: false } });
+  const carried = await runSandboxExec(failed.openshell.runner, SESSION, WORKLOAD, 1500);
+  assert.equal(carried.exitCode, 7);
+  assert.equal(carried.stdout, "partial");
+  const clean = await fixture(t);
+  clean.openshell.next({
+    output: { exitCode: 0, stdout: "unknown_identity is not a word this workload fears", stderr: "", truncated: false },
+  });
+  const outcome = await runSandboxExec(clean.openshell.runner, SESSION, WORKLOAD, 1500);
+  assert.equal(outcome.exitCode, 0);
+});
+
+void test("isIdentityDenial matches only the gateway/sandbox denial signatures", () => {
+  assert.equal(isIdentityDenial("unknown_identity"), true);
+  assert.equal(isIdentityDenial("sandbox-removed"), true);
+  assert.equal(isIdentityDenial("gateway error: unknown_identity for sandbox realm-x"), true);
+  assert.equal(isIdentityDenial(undefined), false);
+  assert.equal(isIdentityDenial(""), false);
+  assert.equal(isIdentityDenial("unknown identity"), false);
+  assert.equal(isIdentityDenial("sandbox removed"), false);
+  assert.equal(isIdentityDenial("connection refused"), false);
 });
 
 void test("TOOL-03: a runner rejection during exec maps to REALM_NOT_ACTIVE, and the error carries no child text", async (t) => {

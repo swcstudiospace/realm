@@ -13,11 +13,12 @@
 //
 // Owner ruling (phase 9.6, N1; RT-04 amended 2026-10-28): once the session is active this supervisor never restarts the runner and
 // there is no hysteresis. (Since 2026-11-16 the daemon's health loop, not this class, runs a bounded re-attach after a failed probe: SessionHealth.) A runner exit, or one failed probe (alive answers false, does not answer in time or rejects, which
-// covers a stale heartbeat and an OpenShell failure), holds the supervisor, and check throws a catalogue code, so the
-// session moves to error with that code. Phase 17 (OBS-04) tells the causes apart. The failure path asks the driver
-// whether the gateway answers (gatewayAnswers): a gateway that does not answer throws OPENSHELL_GATEWAY_LOST. A gateway
-// that answers is asked whether the compute driver behind it answers (driverAnswers): a driver that answers, or whose socket
-// is not configured so is not probed, throws AGENTOS_CRASH_LOOP; a driver that does not answer throws OPENSHELL_GATEWAY_LOST.
+// covers a stale heartbeat and an OpenShell failure), holds the supervisor, and check throws a catalogue code (carrying
+// the denial cause when the gateway dropped the sandbox identity), so the session moves to error with that code. Phase 17
+// (OBS-04) tells the causes apart. The failure path asks the driver whether the gateway answers (gatewayAnswers): a gateway
+// that does not answer throws OPENSHELL_GATEWAY_LOST. A gateway that answers is asked whether the compute driver behind it
+// answers (driverAnswers): a driver that answers, or whose socket is not configured so is not probed, throws AGENTOS_CRASH_LOOP;
+// a driver that does not answer throws OPENSHELL_GATEWAY_LOST.
 // A healthy check asks nothing extra. Recovery is realm down then realm up, or the
 // retry command: the next stop removes the sandbox and an explicit start() begins again. The ruling applies only after
 // the initial start has finished: a check made while that start is still pending (for example realm doctor during
@@ -30,7 +31,8 @@
 
 import { computeBackoffDelayMs, type RandomSource } from "../core/backoff.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
-import type { SandboxCreateRequest } from "./openshell.js";
+import { IDENTITY_DENIED } from "../lifecycle/refresh-classify.js";
+import { realmSandboxName, type SandboxCreateRequest } from "./openshell.js";
 
 export interface AgentOsDriver {
   // Creates the session's sandbox from the request, running the create argv once within timeoutMs.
@@ -49,6 +51,11 @@ export interface AgentOsDriver {
   // non-socket or missed connection is false. null when no absolute socket path is configured: the driver is not probed and
   // is not claimed down. It is asked only after gatewayAnswers() is true. The socket is shared, so no session is named.
   driverAnswers(): Promise<boolean | null>;
+  // Whether the gateway still holds the session's sandbox identity, read from the gateway's own sandbox list: true when
+  // listed, false when the listing answers without the name, null when the listing cannot be read. The supervisor asks it
+  // on the failure path only, when the gateway and the driver both answer, and never on a healthy check. Optional: a driver
+  // that cannot answer it omits it, and the supervisor classifies exactly as today.
+  gatewayHoldsSandbox?(sandbox: string): Promise<boolean | null>;
 }
 
 export const AGENTOS_BACKOFF_BASE_MS = 500;
@@ -76,6 +83,10 @@ type Phase = "idle" | "running" | "held" | "stopped";
 type Settled<T> = { readonly ok: true; readonly value: T } | Failed;
 type Failed = { readonly ok: false; readonly causeCode?: ErrorCode };
 
+// The shared identity-denial literal as a catalogue cause. It is carried as the cause only, never as the primary code,
+// so no catalogue lookup runs on it. The exec boundary (src/runtime/session-execution.ts) carries the same twin.
+const IDENTITY_DENIED_CAUSE: ErrorCode = IDENTITY_DENIED as unknown as ErrorCode;
+
 export class AgentOsSupervisor {
   private readonly driver: AgentOsDriver;
   private readonly sessionId: string;
@@ -94,6 +105,10 @@ export class AgentOsSupervisor {
   // The code every check throws while held: set by a start that gave up, or by the classification of a failed check.
   // Null while that classification is still in flight, and after start().
   private heldCode: ErrorCode | null = null;
+
+  // The denial cause a failed check carried, when the gateway no longer holds the sandbox identity. Null keeps today's
+  // causeless shape. Set and cleared with heldCode, and thrown with it by hold() and throwHeld().
+  private heldCause: ErrorCode | null = null;
   // The classification in flight for the current hold, or null. It settles with the code, or with null when a stop or a
   // newer start overtook it. A check made meanwhile awaits it, so every check of one hold throws the same code.
   private classifying: Promise<ErrorCode | null> | null = null;
@@ -138,6 +153,7 @@ export class AgentOsSupervisor {
     this.starting = true;
     this.failures = 0;
     this.heldCode = null;
+    this.heldCause = null;
     this.classifying = null;
     this.aliveSince = null;
     try {
@@ -157,8 +173,8 @@ export class AgentOsSupervisor {
   // its runner has not exited. Anything else is terminal (owner ruling N1): a runner that exited, before or during the
   // probe, or a probe that answers false, fails to answer in time, or rejects (a stale heartbeat, an OpenShell failure)
   // holds the supervisor and throws. The code is OPENSHELL_GATEWAY_LOST when the gateway or the compute driver does not
-  // answer, and AGENTOS_CRASH_LOOP when both do. There is no restart and no failure count here, and every later check throws the same
-  // code until start() is called again.
+  // answer, and AGENTOS_CRASH_LOOP when both do; a crash loop the gateway no longer lists the sandbox for carries the
+  // denial cause. There is no restart and no failure count here, and every later check throws the same
   async check(): Promise<boolean> {
     if (this.phase === "idle" || this.phase === "stopped") {
       return false;
@@ -314,13 +330,14 @@ export class AgentOsSupervisor {
     this.aliveSince = null;
     this.phase = "held";
     this.heldCode = null;
+    this.heldCause = null;
     const classification = this.classify(epoch);
     this.classifying = classification;
     const code = await classification;
     if (code === null) {
       return false;
     }
-    throw makeRealmError(code);
+    return this.throwHeld();
   }
 
   // Asks the driver whether the gateway answers and, when it does, whether the compute driver behind it answers. Only a hold
@@ -328,26 +345,40 @@ export class AgentOsSupervisor {
   private async classify(epoch: number): Promise<ErrorCode | null> {
     const gateway = await this.race(() => this.driver.gatewayAnswers());
     // The driver is asked only when the gateway answers. A stop() cancels the race, so a probe that stop() overtakes reads
-    // as not answering; the phase check after both probes then returns null.
+    // as not answering; the trailing phase check then returns null.
     const driver = gateway.ok && gateway.value ? await this.race(() => this.driver.driverAnswers()) : null;
-    if (this.phase !== "held" || this.epoch !== epoch) {
-      return null;
-    }
     // Only a driver that answers, or one with no socket to probe (null), leaves the runner's crash as the cause. A driver that
     // answers false, or whose probe failed or timed out, is the driver the gateway lost.
     const driverAnswers = driver?.ok === true && driver.value !== false;
     const code: ErrorCode = driverAnswers ? "AGENTOS_CRASH_LOOP" : "OPENSHELL_GATEWAY_LOST";
+    // A hold the gateway and the driver both answer may still be a sandbox the gateway no longer holds: status answers while
+    // the identity is gone. The sandbox listing is the reachable signal, asked here on the failure path only, never on a
+    // healthy check. Absent or unreadable reads as a denied identity and travels as the denial cause on the crash-loop code,
+    // so the refresh dispatch admits it; a still-listed sandbox, or a driver without the listing signal, keeps today's
+    // causeless shape.
+    if (driverAnswers) {
+      const holdsSandbox = this.driver.gatewayHoldsSandbox?.bind(this.driver);
+      if (holdsSandbox !== undefined) {
+        const identity = await this.race(() => holdsSandbox(realmSandboxName(this.sessionId)));
+        this.heldCause = identity.ok && identity.value === true ? null : IDENTITY_DENIED_CAUSE;
+      }
+    }
+    // Only a hold that is still this epoch's records the code and the cause: a stop or a newer start that overtook the
+    // hold reads null.
+    if (this.phase !== "held" || this.epoch !== epoch) {
+      return null;
+    }
     this.heldCode = code;
     return code;
   }
 
-  // A check made while held: throws the held code, waiting for the classification when it is still in flight.
+  // A check made while held: throws the held code and its denial cause, waiting for the classification when it is still in flight.
   private async throwHeld(): Promise<boolean> {
     const code = this.heldCode ?? (await this.classifying);
     if (code === null) {
       return false;
     }
-    throw makeRealmError(code);
+    throw makeRealmError(code, this.heldCause ?? undefined);
   }
 }
 

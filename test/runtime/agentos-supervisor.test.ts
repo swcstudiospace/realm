@@ -2,6 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { RealmError } from "../../src/core/errors.js";
+import { IDENTITY_DENIED } from "../../src/lifecycle/refresh-classify.js";
 import {
   AGENTOS_BACKOFF_BASE_MS,
   AGENTOS_BACKOFF_CAP_MS,
@@ -709,4 +710,126 @@ void test("OBS-04: a new start that overtakes the classification makes check ret
   assert.equal(await pending, false);
   driver.gatewayUp();
   assert.equal(await supervisor.check(), true, "the new run is healthy and is not held by the old classification");
+});
+
+// The session-refresh supervisor link: a check failure the gateway and the driver both answer may still be a sandbox
+// the gateway no longer holds. The driver below answers the listing signal from a script, so the consult the
+// supervisor runs on the failure path is pinned without a gateway.
+class IdentityScriptDriver extends FakeAgentOsDriver {
+  identityChecks = 0;
+  readonly seenSandbox: string[] = [];
+  constructor(private identity: boolean | null | "reject") {
+    super();
+  }
+  gatewayHoldsSandbox(sandbox: string): Promise<boolean | null> {
+    this.identityChecks += 1;
+    this.seenSandbox.push(sandbox);
+    if (this.identity === "reject") {
+      throw new Error("scripted identity list failure");
+    }
+    return Promise.resolve(this.identity);
+  }
+}
+
+function identityHarness(identity: boolean | null | "reject"): {
+  readonly driver: IdentityScriptDriver;
+  readonly supervisor: AgentOsSupervisor;
+} {
+  const driver = new IdentityScriptDriver(identity);
+  const supervisor = new AgentOsSupervisor({
+    driver,
+    sessionId: "sess-supervisor",
+    callTimeoutMs: CALL_TIMEOUT_MS,
+    random: () => 1,
+    sleep: () => Promise.resolve(),
+    now: () => 0,
+  });
+  return { driver, supervisor };
+}
+
+void test("refresh link: a check failure the gateway no longer lists carries the denial cause on AGENTOS_CRASH_LOOP", async () => {
+  // Absent (false), unknown (null) and unreadable (reject) all read as a denied identity: the gateway answers status
+  // while the sandbox is gone.
+  for (const identity of [false, null, "reject"] as const) {
+    const { driver, supervisor } = identityHarness(identity);
+    await supervisor.start();
+    driver.crash();
+    await assert.rejects(
+      supervisor.check(),
+      (error: unknown) =>
+        error instanceof RealmError &&
+        error.code === "AGENTOS_CRASH_LOOP" &&
+        error.retryable &&
+        (error.causeCode as string | undefined) === IDENTITY_DENIED,
+    );
+    assert.equal(driver.identityChecks, 1, "the failure path consults the sandbox identity once");
+    assert.deepEqual(driver.seenSandbox, ["realm-sess-supervisor"], "the consult names the session's sandbox");
+    await assert.rejects(
+      supervisor.check(),
+      (error: unknown) =>
+        error instanceof RealmError &&
+        error.code === "AGENTOS_CRASH_LOOP" &&
+        (error.causeCode as string | undefined) === IDENTITY_DENIED,
+    );
+    assert.equal(driver.identityChecks, 1, "a held check asks nothing again");
+  }
+});
+
+void test("refresh link: a check failure the gateway still lists stays causeless", async () => {
+  const { driver, supervisor } = identityHarness(true);
+  await supervisor.start();
+  driver.crash();
+  await assert.rejects(
+    supervisor.check(),
+    (error: unknown) =>
+      error instanceof RealmError && error.code === "AGENTOS_CRASH_LOOP" && error.causeCode === undefined,
+  );
+  assert.equal(driver.identityChecks, 1, "the failure path still consults, and the listing keeps today's shape");
+});
+
+void test("refresh link: a healthy check and a gateway-down or driver-down hold never consult the sandbox identity", async () => {
+  // Healthy: the consult would answer dead, and the check still passes without asking.
+  const healthy = identityHarness(false);
+  await healthy.supervisor.start();
+  assert.equal(await healthy.supervisor.check(), true);
+  assert.equal(healthy.driver.identityChecks, 0, "a healthy check asks nothing extra");
+
+  // Gateway down: causeless, and the listing is never asked.
+  const gatewayLost = identityHarness(false);
+  await gatewayLost.supervisor.start();
+  gatewayLost.driver.crash();
+  gatewayLost.driver.gatewayDown();
+  await assert.rejects(
+    gatewayLost.supervisor.check(),
+    (error: unknown) =>
+      error instanceof RealmError && error.code === "OPENSHELL_GATEWAY_LOST" && error.causeCode === undefined,
+  );
+  assert.equal(gatewayLost.driver.identityChecks, 0, "a gateway that does not answer ends the classification first");
+
+  // Driver down: causeless, and the listing is never asked.
+  const driverLost = identityHarness(false);
+  await driverLost.supervisor.start();
+  driverLost.driver.crash();
+  driverLost.driver.driverDown();
+  await assert.rejects(
+    driverLost.supervisor.check(),
+    (error: unknown) =>
+      error instanceof RealmError && error.code === "OPENSHELL_GATEWAY_LOST" && error.causeCode === undefined,
+  );
+  assert.equal(driverLost.driver.identityChecks, 0, "a driver that does not answer keeps today's causeless shape");
+});
+
+void test("refresh link: a driver without the identity signal classifies exactly as today", async () => {
+  // The listing signal is optional, so a driver that omits it — including the production driver until it is wired —
+  // classifies byte-identically: no consult, no cause.
+  const { driver, supervisor } = harness();
+  await supervisor.start();
+  driver.crash();
+  await assert.rejects(
+    supervisor.check(),
+    (error: unknown) =>
+      error instanceof RealmError && error.code === "AGENTOS_CRASH_LOOP" && error.causeCode === undefined,
+  );
+  assert.equal(driver.gatewayCheckCount(), 1, "the failure path still asks the gateway once");
+  assert.equal(driver.driverCheckCount(), 1, "the gateway answering is still followed by one driver check");
 });

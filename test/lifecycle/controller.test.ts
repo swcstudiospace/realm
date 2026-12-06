@@ -1,14 +1,16 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
+import { tmpdir } from "node:os";
 import type { Policy, SessionRecord } from "../../src/contract/validate.js";
-import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
+import { ERROR_CATALOGUE, makeRealmError, RealmError } from "../../src/core/errors.js";
 import type { RealmEvent } from "../../src/core/events.js";
 import { LockTable } from "../../src/fs/locks.js";
 import { bindWorkspaceUnderPolicy } from "../../src/fs/root.js";
 import { LifecycleController } from "../../src/lifecycle/controller.js";
+import { IDENTITY_DENIED } from "../../src/lifecycle/refresh-classify.js";
+import { IDENTITY_DENIED_CAUSE } from "../../src/runtime/session-execution.js";
 import { SessionStore } from "../../src/session/store.js";
 import { bindingLockPathOf } from "../../src/session/paths.js";
 import { bindingIsLive } from "../../src/session/workspace-binding.js";
@@ -34,6 +36,9 @@ function policyFor(workspaceRoots: readonly string[]): Policy {
 interface FixtureOptions {
   readonly policyRoots?: (base: string, workspace: string, second: string) => readonly string[];
   readonly teardownTimeoutMs?: number;
+  // The sessionRefresh policy knob for refresh tests. Absent means the knob is
+  // absent (off); the validated policy gains the knob separately.
+  readonly sessionRefresh?: unknown;
 }
 
 // Real directories under a temporary base, a session store on disk, and the fake
@@ -59,7 +64,10 @@ function fixture(t: TestContext, options: FixtureOptions = {}) {
   const locks = new LockTable();
   const controller = new LifecycleController({
     sessionId: SESSION,
-    policy: policyFor(roots),
+    policy: {
+      ...policyFor(roots),
+      ...(options.sessionRefresh === undefined ? {} : { sessionRefresh: options.sessionRefresh }),
+    } as Policy,
     store,
     exec,
     clock: () => new Date(CLOCK_TIME),
@@ -544,4 +552,166 @@ void test("grant-then-swap: a swapped workspace is refused POLICY_DENIED and the
   await assertRejectsWith(controller.create(workspace), "POLICY_DENIED");
   assert.equal(store.load(SESSION), null);
   assert.equal(bindingIsLive(bindingLockPathOf(store.stateDir, SESSION)), false);
+});
+
+// The session-refresh audit lines this controller wrote, in file order. Empty
+// when no refresh ran far enough to open the swap.
+function refreshAuditLines(base: string): { tool: string; outcome: string; correlationId: string; phase: string }[] {
+  const file = join(base, "state", "audit", `${SESSION}.jsonl`);
+  if (!existsSync(file)) {
+    return [];
+  }
+  return readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line) as { tool: string; outcome: string; correlationId: string; phase: string });
+}
+
+void test("refresh swaps the container under the same session: record cleared, container replaced, generation +1, audit pair", async (t) => {
+  const { controller, store, exec, workspace, base } = fixture(t, { sessionRefresh: "on" });
+  const seen: string[] = [];
+  controller.events.subscribe((event: RealmEvent) => {
+    seen.push(`${event.from}>${event.to}`);
+  });
+  await controller.create(workspace);
+  const oldId = store.load(SESSION)?.containerId;
+  assert.ok(oldId);
+  exec.setHealth(oldId, "unhealthy");
+  await controller.probe();
+  assert.equal(controller.snapshot().state, "error");
+
+  const cleared: (SessionRecord | null)[] = [];
+  exec.beforeCall("create", () => {
+    cleared.push(store.load(SESSION));
+  });
+  const snapshot = await controller.refresh({ probeOutcome: "unhealthy", gatewayAnswers: true, sandboxListed: false });
+
+  assert.equal(snapshot.state, "active");
+  const after = store.load(SESSION);
+  assert.ok(after?.containerId);
+  assert.notEqual(after.containerId, oldId);
+  assert.equal(after.workspaceRoot, workspace);
+  assert.equal(after.generation, 1);
+  assert.equal(cleared.length, 1);
+  assert.equal(cleared[0]?.containerId, null);
+  assert.deepEqual(
+    exec.calls().filter((call) => call.operation === "destroy").map((call) => call.containerId),
+    [oldId],
+  );
+  assert.deepEqual(seen, [
+    "unbound>connecting",
+    "connecting>active",
+    "active>error",
+    "error>connecting",
+    "connecting>active",
+  ]);
+  const lines = refreshAuditLines(base).filter((line) => line.tool === "refresh.begin" || line.tool === "refresh.end");
+  assert.deepEqual(
+    lines.map((line) => `${line.tool}/${line.phase}/${line.outcome}`),
+    ["refresh.begin/admission/ok", "refresh.end/result/ok"],
+  );
+  assert.equal(lines[0]?.correlationId, lines[1]?.correlationId);
+});
+
+void test("refresh is a no-op returning the current snapshot when the sessionRefresh knob is off", async (t) => {
+  const { controller, store, exec, workspace, base } = fixture(t, { sessionRefresh: "off" });
+  await controller.create(workspace);
+  const oldId = store.load(SESSION)?.containerId;
+  assert.ok(oldId);
+  exec.setHealth(oldId, "unhealthy");
+  await controller.probe();
+  assert.equal(controller.snapshot().state, "error");
+
+  const callsBefore = exec.calls().length;
+  const snapshot = await controller.refresh({ probeOutcome: "unhealthy", gatewayAnswers: true, sandboxListed: false });
+
+  assert.equal(snapshot.state, "error");
+  assert.equal(exec.calls().length, callsBefore);
+  assert.equal(store.load(SESSION)?.containerId, oldId);
+  assert.equal(store.load(SESSION)?.generation, undefined);
+  assert.deepEqual(refreshAuditLines(base), []);
+});
+
+void test("refresh returns the snapshot unchanged when the verdict is hydrate or transient", async (t) => {
+  const { controller, store, exec, workspace, base } = fixture(t, { sessionRefresh: "on" });
+  await controller.create(workspace);
+  const containerId = store.load(SESSION)?.containerId;
+  assert.ok(containerId);
+
+  const callsBefore = exec.calls().length;
+  // Sandbox listed with a dead runner: hydrate owns it, not refresh.
+  const hydrateVerdict = await controller.refresh({ probeOutcome: "unhealthy", gatewayAnswers: true, sandboxListed: true });
+  assert.equal(hydrateVerdict.state, "active");
+  // Gateway down: transient, back off.
+  const transientVerdict = await controller.refresh({ gatewayAnswers: false, sandboxListed: false });
+  assert.equal(transientVerdict.state, "active");
+
+  assert.equal(exec.calls().length, callsBefore);
+  assert.equal(store.load(SESSION)?.containerId, containerId);
+  assert.equal(store.load(SESSION)?.generation, undefined);
+  assert.deepEqual(refreshAuditLines(base), []);
+});
+
+void test("concurrent refreshes share one flight: one swap and one generation bump", async (t) => {
+  const { controller, store, exec, workspace, base } = fixture(t, { sessionRefresh: "on" });
+  await controller.create(workspace);
+  const oldId = store.load(SESSION)?.containerId;
+  assert.ok(oldId);
+  exec.setHealth(oldId, "unhealthy");
+  await controller.probe();
+  assert.equal(controller.snapshot().state, "error");
+
+  // Park the replacement create so both callers join the same flight.
+  const release = exec.holdNext("create");
+  const input = { probeOutcome: "unhealthy", gatewayAnswers: true, sandboxListed: false } as const;
+  const first = controller.refresh(input);
+  const second = controller.refresh(input);
+  release();
+  const [one, two] = await Promise.all([first, second]);
+
+  assert.equal(one.state, "active");
+  assert.equal(two.state, "active");
+  assert.equal(exec.callCount("create"), 2, "the initial create plus one refresh replacement");
+  assert.equal(exec.callCount("destroy"), 1);
+  assert.equal(store.load(SESSION)?.generation, 1);
+  const lines = refreshAuditLines(base).filter((line) => line.tool === "refresh.begin" || line.tool === "refresh.end");
+  assert.equal(lines.length, 2);
+});
+
+void test("refresh admits the recorded probe denial: a causeless input still swaps, and the record clears", async (t) => {
+  const { controller, store, exec, workspace } = fixture(t, { sessionRefresh: "on" });
+  await controller.create(workspace);
+  const oldId = store.load(SESSION)?.containerId;
+  assert.ok(oldId);
+  exec.failNext("probe", makeRealmError("REALM_NOT_ACTIVE", IDENTITY_DENIED_CAUSE));
+  await controller.probe();
+  assert.equal(controller.snapshot().state, "error");
+  assert.equal(controller.denialCause(), IDENTITY_DENIED);
+
+  // The input carries no denial of its own: the recorded cause admits the swap.
+  const snapshot = await controller.refresh({ probeOutcome: null, gatewayAnswers: null });
+
+  assert.equal(snapshot.state, "active");
+  assert.notEqual(store.load(SESSION)?.containerId, oldId);
+  assert.equal(store.load(SESSION)?.generation, 1);
+  assert.equal(controller.denialCause(), null);
+});
+
+void test("refresh without a recorded denial leaves a causeless input untouched: no swap, no record", async (t) => {
+  const { controller, store, exec, workspace } = fixture(t, { sessionRefresh: "on" });
+  await controller.create(workspace);
+  const oldId = store.load(SESSION)?.containerId;
+  assert.ok(oldId);
+  exec.failNext("probe", makeRealmError("AGENTOS_CRASH_LOOP"));
+  await controller.probe();
+  assert.equal(controller.snapshot().state, "error");
+  assert.equal(controller.denialCause(), null);
+
+  const callsBefore = exec.calls().length;
+  const snapshot = await controller.refresh({ probeOutcome: null, gatewayAnswers: null });
+
+  assert.equal(snapshot.state, "error");
+  assert.equal(exec.calls().length, callsBefore);
+  assert.equal(store.load(SESSION)?.containerId, oldId);
+  assert.equal(store.load(SESSION)?.generation, undefined);
 });

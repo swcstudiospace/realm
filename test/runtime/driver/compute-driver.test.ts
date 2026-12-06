@@ -1530,3 +1530,205 @@ void test("PRD-DRV-01: a Watch poll the driver rejects is logged with its code, 
   assert.deepEqual(call.written, []);
   assert.deepEqual(errors, []);
 });
+// A driver holding three sandboxes under project-a/b/c, with distinct gateway ids. The fake lifecycle keys its containers
+// by the spec's sandbox name, so each sandbox's container is named for its gateway name.
+async function threeSandboxHarness(): Promise<{
+  driver: ComputeDriver;
+  libpod: FakeLibpod;
+  names: string[];
+  ids: string[];
+}> {
+  const libpod = new FakeLibpod();
+  const config = driverConfig();
+  const driver = new ComputeDriver(config, { lifecycle: new FakeLifecycle(libpod), libpod, runtime: new FakeRuntime() });
+  const names: string[] = [];
+  const ids: string[] = [];
+  for (const [index, dir] of ["project-a", "project-b", "project-c"].entries()) {
+    const bound = bindProject(config, dir);
+    const id = `sandbox-${String(index)}`;
+    await driver.createSandbox(validSandbox({ name: bound.name, id }));
+    names.push(bound.name);
+    ids.push(id);
+  }
+  return { driver, libpod, names, ids };
+}
+
+// Every deleted sandbox id the watch has emitted so far.
+function deletedIds(call: FakeWatchCall): string[] {
+  const ids: string[] = [];
+  for (const message of call.written) {
+    if ("deleted" in message) {
+      ids.push(message.deleted.sandbox_id);
+    }
+  }
+  return ids;
+}
+// Resolves once the watch has written count messages in total. The initial poll writes every sandbox in one synchronous
+// burst, so awaiting the writes one at a time misses the ones written before the next waiter is registered and hangs.
+// The length check runs before each waiter is registered with no await between them, so no write slips through unseen.
+async function awaitWrites(call: FakeWatchCall, count: number): Promise<void> {
+  while (call.written.length < count) {
+    await call.nextWrite();
+  }
+}
+
+// Resolves once the wrapped snapshotAll has answered target polls. The stub counts each answer and fires the gate, so the
+// test waits on the driver's own signal rather than on a guessed duration. The executor form is used because tsconfig's
+// ES2023 lib has no Promise.withResolvers, as the FakeWatchCall above notes.
+function pollGate(target: number): { gate: Promise<void>; count: (polls: number) => void } {
+  let resolve: () => void = () => undefined;
+  const gate = new Promise<void>((resolveGate) => {
+    resolve = () => {
+      resolveGate();
+    };
+  });
+  return {
+    gate,
+    count: (polls: number) => {
+      if (polls >= target) {
+        resolve();
+      }
+    },
+  };
+}
+
+void test("watch holds a briefly omitted sandbox, and its reappearance resets the miss count", { timeout: 10_000 }, async () => {
+  const { driver, names } = await threeSandboxHarness();
+  const target = names[2];
+  assert.ok(target !== undefined);
+  const call = new FakeWatchCall();
+  const errors: unknown[] = [];
+  call.on("error", (error: unknown) => {
+    errors.push(error);
+  });
+  watchOf(driver, WATCH_TICK_MS)(call);
+  await awaitWrites(call, 3);
+  // Omit the target on polls 1-2 and 5-6, with two present polls between: the longest absence run is two polls.
+  const snapshotAll = driver.snapshotAll.bind(driver);
+  const ten = pollGate(10);
+  let polls = 0;
+  driver.snapshotAll = async () => {
+    polls += 1;
+    ten.count(polls);
+    const full = await snapshotAll();
+    if (polls <= 2 || (polls >= 5 && polls <= 6)) {
+      full.delete(target);
+    }
+    return full;
+  };
+  await ten.gate;
+  // Neither absence run reaches three consecutive omissions, and the reappearance between them resets the count: without
+  // the reset the fifth miss would have confirmed the deletion.
+  assert.deepEqual(deletedIds(call), []);
+  assert.deepEqual(errors, []);
+  call.emit("cancelled");
+});
+
+void test("watch emits a persistently omitted sandbox only after three consecutive snapshots omit it", { timeout: 10_000 }, async () => {
+  const { driver, names, ids } = await threeSandboxHarness();
+  const target = names[2];
+  const targetId = ids[2];
+  assert.ok(target !== undefined);
+  assert.ok(targetId !== undefined);
+  const call = new FakeWatchCall();
+  const errors: unknown[] = [];
+  call.on("error", (error: unknown) => {
+    errors.push(error);
+  });
+  watchOf(driver, WATCH_TICK_MS)(call);
+  await awaitWrites(call, 3);
+  const snapshotAll = driver.snapshotAll.bind(driver);
+  let polls = 0;
+  driver.snapshotAll = async () => {
+    polls += 1;
+    const full = await snapshotAll();
+    full.delete(target);
+    return full;
+  };
+  for (;;) {
+    const message = await call.nextWrite();
+    if ("deleted" in message && message.deleted.sandbox_id === targetId) {
+      break;
+    }
+  }
+  // The first two omitting snapshots sent nothing: confirmation needed a third consecutive omission.
+  assert.ok(polls >= 3);
+  assert.deepEqual(deletedIds(call), [targetId]);
+  assert.deepEqual(errors, []);
+  call.emit("cancelled");
+});
+
+void test("watch holds a mass-drop snapshot, emits nothing, and re-polls at once", { timeout: 10_000 }, async () => {
+  const { driver } = await threeSandboxHarness();
+  const call = new FakeWatchCall();
+  const errors: unknown[] = [];
+  call.on("error", (error: unknown) => {
+    errors.push(error);
+  });
+  // A 500 ms tick with a 200 ms immediacy bound proves the re-poll is immediate: the vetoed snapshots re-poll at once
+  // instead of waiting for the next tick, so polls 2 and 3 follow poll 1 far sooner than the tick. Without the re-poll,
+  // the gaps would each be a full tick.
+  watchOf(driver, 500)(call);
+  await awaitWrites(call, 3);
+  const snapshotAll = driver.snapshotAll.bind(driver);
+  const three = pollGate(3);
+  const startedAt: number[] = [];
+  let polls = 0;
+  driver.snapshotAll = async () => {
+    polls += 1;
+    startedAt.push(Date.now());
+    three.count(polls);
+    const full = await snapshotAll();
+    if (polls <= 2) {
+      full.clear();
+    }
+    return full;
+  };
+  // Two consecutive snapshots omitting all three sandboxes send nothing, then the immediate re-poll sees them again and
+  // clears the counts.
+  await three.gate;
+  assert.ok(startedAt.length >= 3);
+  const t0 = startedAt[0];
+  const t1 = startedAt[1];
+  const t2 = startedAt[2];
+  assert.ok(t0 !== undefined && t1 !== undefined && t2 !== undefined);
+  assert.ok(t1 - t0 < 200, "first re-poll is immediate, not a tick later");
+  assert.ok(t2 - t1 < 200, "second re-poll is immediate, not a tick later");
+  assert.deepEqual(deletedIds(call), []);
+  assert.deepEqual(errors, []);
+  call.emit("cancelled");
+});
+
+void test("watch emits only the one sandbox whose container is genuinely gone", { timeout: 10_000 }, async () => {
+  const { driver, libpod, names, ids } = await threeSandboxHarness();
+  const target = names[2];
+  const targetId = ids[2];
+  assert.ok(target !== undefined);
+  assert.ok(targetId !== undefined);
+  const call = new FakeWatchCall();
+  const errors: unknown[] = [];
+  call.on("error", (error: unknown) => {
+    errors.push(error);
+  });
+  watchOf(driver, WATCH_TICK_MS)(call);
+  await awaitWrites(call, 3);
+  // The container is gone while the registry entry is still held: a genuine removal that must confirm over polls.
+  libpod.containers.delete(target);
+  const snapshotAll = driver.snapshotAll.bind(driver);
+  let polls = 0;
+  driver.snapshotAll = async () => {
+    polls += 1;
+    return snapshotAll();
+  };
+  for (;;) {
+    const message = await call.nextWrite();
+    if ("deleted" in message && message.deleted.sandbox_id === targetId) {
+      break;
+    }
+  }
+  assert.ok(polls >= 3);
+  // Only the gone sandbox reports deleted: the two survivors stay silent.
+  assert.deepEqual(deletedIds(call), [targetId]);
+  assert.deepEqual(errors, []);
+  call.emit("cancelled");
+});

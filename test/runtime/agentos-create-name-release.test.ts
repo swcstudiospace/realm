@@ -1,5 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { RealmError } from "../../src/core/errors.js";
+import { IDENTITY_DENIED } from "../../src/lifecycle/refresh-classify.js";
 import { createOpenShellAgentOsDriver } from "../../src/runtime/agentos-driver.js";
 import { realmSandboxName, type OpenShellRunner, type SandboxCreateRequest } from "../../src/runtime/openshell.js";
 
@@ -13,8 +15,8 @@ function request(): SandboxCreateRequest {
 }
 
 // A runner that answers each `sandbox list` with the next scripted listing (the last one repeats), exits listExit for it, and
-// answers the create with createExit. Every argv is recorded in order.
-function scriptedRunner(listings: readonly string[], listExit = 0, createExit = 0) {
+// answers the create with createExit and createStderr. Every argv is recorded in order.
+function scriptedRunner(listings: readonly string[], listExit = 0, createExit = 0, createStderr = "") {
   const calls: string[][] = [];
   let listed = 0;
   const runner: OpenShellRunner = (argv) => {
@@ -24,7 +26,7 @@ function scriptedRunner(listings: readonly string[], listExit = 0, createExit = 
       listed += 1;
       return Promise.resolve({ exitCode: listExit, stdout, stderr: "" });
     }
-    return Promise.resolve({ exitCode: createExit, stdout: "", stderr: "" });
+    return Promise.resolve({ exitCode: createExit, stdout: "", stderr: createStderr });
   };
   return { runner, calls };
 }
@@ -67,4 +69,28 @@ void test("create is refused, without running, when the gateway's sandbox list c
   const { runner, calls } = scriptedRunner([""], 1);
   await assert.rejects(driverWith(runner, 5000).create(request(), 5000), { code: "OPENSHELL_START_FAILED" });
   assert.equal(calls.filter(isCreate).length, 0, "no create may run when the name cannot be checked");
+});
+
+void test("a create refused with the identity-denial class carries IDENTITY_DENIED as its cause", async () => {
+  for (const createStderr of [
+    "gateway error: unknown_identity for sandbox realm-daemon",
+    "sandbox-removed: realm-daemon is no longer known",
+  ]) {
+    const { runner } = scriptedRunner([`realm-other\n`], 0, 1, createStderr);
+    await assert.rejects(
+      driverWith(runner, 50).create(request(), 5000),
+      (error: unknown) =>
+        error instanceof RealmError &&
+        error.code === "OPENSHELL_START_FAILED" &&
+        (error.causeCode as string | undefined) === IDENTITY_DENIED,
+    );
+  }
+});
+
+void test("a create failure without the denial class keeps OPENSHELL_START_FAILED with no cause", async () => {
+  const { runner } = scriptedRunner([`realm-other\n`], 0, 1, "connection refused");
+  await assert.rejects(
+    driverWith(runner, 50).create(request(), 5000),
+    (error: unknown) => error instanceof RealmError && error.code === "OPENSHELL_START_FAILED" && error.causeCode === undefined,
+  );
 });

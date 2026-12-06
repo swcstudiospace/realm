@@ -515,3 +515,15 @@ void test("CAPT-07: host and kid pattern boundaries are enforced and a mismatch 
     assert.equal(readLines(stateDir).length, 3, "nothing was written for a mismatch");
   });
 });
+
+void test("refresh.begin and refresh.end audit lines round-trip their tool names (session refresh contract)", () => {
+  withStateDir((stateDir) => {
+    appendAudit(stateDir, { sessionId: SESSION, tool: "refresh.begin", outcome: "ok", phase: "admission" });
+    appendAudit(stateDir, { sessionId: SESSION, tool: "refresh.end", outcome: "ok", phase: "result" });
+    const lines = readLines(stateDir);
+    assert.equal(lines.length, 2);
+    assert.equal((JSON.parse(lines[0] ?? "") as Record<string, unknown>)["tool"], "refresh.begin");
+    assert.equal((JSON.parse(lines[1] ?? "") as Record<string, unknown>)["tool"], "refresh.end");
+    assert.equal((JSON.parse(lines[1] ?? "") as Record<string, unknown>)["outcome"], "ok");
+  });
+});

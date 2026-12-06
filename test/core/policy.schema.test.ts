@@ -32,6 +32,7 @@ const DEFAULTS = {
   credentialAllow: [],
   egressAllow: [],
   shellEnabled: false,
+  sessionRefresh: "off",
   startupBudgetMs: 200000,
   toolQueueMs: 2000,
   capabilityTokens: { mode: "enforce", ttlSeconds: 3600, profiles: {} },

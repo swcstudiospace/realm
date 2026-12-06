@@ -6,6 +6,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { IDENTITY_DENIED } from "../../src/lifecycle/refresh-classify.js";
 import { RealmError, type ErrorCode } from "../../src/core/errors.js";
 import {
   answerOfConnectError,
@@ -15,7 +16,7 @@ import {
 } from "../../src/runtime/agentos-driver.js";
 import { AgentOsSupervisor } from "../../src/runtime/agentos.js";
 import type { RunnerChild } from "../../src/runtime/agentos-workload.js";
-import { OPENSHELL_BINARY, type OpenShellRunner } from "../../src/runtime/openshell.js";
+import { buildSandboxNamesArgv, OPENSHELL_BINARY, realmSandboxName, type OpenShellRunner } from "../../src/runtime/openshell.js";
 import { boundedWait } from "../support/timing.js";
 
 const SESSION = "sess-driver";
@@ -43,14 +44,22 @@ function runnerExecFor(sessionId: string): string[] {
     RUNNER,
   ];
 }
-const RUNNER_EXEC = runnerExecFor(SESSION);
+const SANDBOX = realmSandboxName(SESSION);
+// The pinned sandbox-list argv the listing signal reads. Healthy paths never run it.
+const LIST_ARGV = buildSandboxNamesArgv();
+function isListCall(argv: readonly string[]): boolean {
+  return argv.length === LIST_ARGV.length && argv.every((token, index) => token === LIST_ARGV[index]);
+}
 
-// One scripted OpenShell answer: an exit code, or "reject" for a runner that rejects.
-type Answer = number | "reject";
+// One scripted OpenShell answer: an exit code, "reject" for a runner that
+// rejects, or an exit code with stderr and stdout for the denial-class and listing probes.
+type Answer = number | "reject" | { readonly exitCode: number; readonly stderr?: string; readonly stdout?: string };
 
 interface Answers {
   // Answers for each probe, in order. The last one repeats. Default [0].
   readonly probes?: readonly Answer[];
+  // Answers for each sandbox-list call, in order. The last one repeats. Default: an empty listing.
+  readonly lists?: readonly Answer[];
   // Makes every spawned runner child exit as soon as it is spawned.
   readonly childExitsOnSpawn?: boolean;
   // Makes every spawned runner child's terminate report CLEANUP_FAILED, as a child whose group cannot be signalled does.
@@ -71,6 +80,7 @@ interface Answers {
 interface Recorded {
   readonly argv: readonly string[];
   readonly timeoutMs: number;
+  readonly captureOutput: boolean;
 }
 
 // A runner child the test controls. exit() ends it as the OS would; terminate() records the kill in the step log.
@@ -193,18 +203,29 @@ function harness(answers: Answers = {}): Harness {
   const children: FakeChild[] = [];
   const probes = answers.probes ?? [0];
   let probeCount = 0;
+  const lists = answers.lists ?? [{ exitCode: 0, stdout: "" }];
+  let listCount = 0;
   const runner: OpenShellRunner = (argv, options) => {
-    calls.push({ argv: [...argv], timeoutMs: options.timeoutMs });
+    calls.push({ argv: [...argv], timeoutMs: options.timeoutMs, captureOutput: options.captureOutput === true });
     steps.push("probe");
-    const scripted = entry(probes, probeCount);
-    probeCount += 1;
+    // The sandbox listing is answered from its own script, so list answers never consume probe answers and vice versa.
+    const listed = isListCall(argv);
+    const scripted = listed ? entry(lists, listCount) : entry(probes, probeCount);
+    if (listed) {
+      listCount += 1;
+    } else {
+      probeCount += 1;
+    }
     if (scripted === "reject") {
       return Promise.reject(new Error("runner failed"));
     }
+    const scriptedExit = typeof scripted === "number" ? scripted : scripted.exitCode;
+    const scriptedStderr = typeof scripted === "number" ? "" : (scripted.stderr ?? "");
+    const scriptedStdout = typeof scripted === "number" ? "" : (scripted.stdout ?? "");
     if (answers.probeGate !== undefined) {
-      return answers.probeGate.then(() => ({ exitCode: scripted }));
+      return answers.probeGate.then(() => ({ exitCode: scriptedExit, stderr: scriptedStderr, stdout: scriptedStdout }));
     }
-    return Promise.resolve({ exitCode: scripted });
+    return Promise.resolve({ exitCode: scriptedExit, stderr: scriptedStderr, stdout: scriptedStdout });
   };
   const spawnRunner = (argv: readonly string[]): FakeChild => {
     steps.push("spawn");
@@ -233,6 +254,8 @@ function harness(answers: Answers = {}): Harness {
 // The driver as the caller of one session sees it: every call names SESSION.
 function driverOf(h: Harness) {
   const driver = createOpenShellAgentOsDriver(h.options);
+  const gatewayHoldsSandbox = driver.gatewayHoldsSandbox?.bind(driver);
+  assert.ok(gatewayHoldsSandbox !== undefined, "the production driver answers the sandbox listing signal");
   return {
     start: () => driver.start(SESSION),
     alive: () => driver.alive(SESSION),
@@ -240,6 +263,7 @@ function driverOf(h: Harness) {
     runnerExited: () => driver.runnerExited(SESSION),
     gatewayAnswers: () => driver.gatewayAnswers(),
     driverAnswers: () => driver.driverAnswers(),
+    gatewayHoldsSandbox: (sandbox: string) => gatewayHoldsSandbox(sandbox),
   };
 }
 
@@ -260,7 +284,7 @@ function refusedWith(code: ErrorCode): (error: unknown) => boolean {
 void test("start spawns the session's runner child with its exact exec argv, and the first probe follows it", async () => {
   const h = harness();
   await driverOf(h).start();
-  assert.deepEqual(h.spawns, [RUNNER_EXEC]);
+  assert.deepEqual(h.spawns, [runnerExecFor(SESSION)]);
   assert.deepEqual(h.steps, ["spawn", "probe"]);
   assert.equal(h.calls.some((call) => call.argv[2] === "create"), false, "start creates no sandbox");
 });
@@ -278,6 +302,37 @@ void test("a probe that never passes gives OPENSHELL_START_FAILED at the deadlin
   assert.ok(h.steps.filter((step) => step === "probe").length >= 2, "the probe is retried until the deadline");
   assert.equal(childAt(h, 0).hasExited(), true);
   assert.equal(h.steps.at(-1), "terminate");
+});
+
+void test("a probe refused with the identity-denial class fails the start at once with OPENSHELL_START_FAILED carrying IDENTITY_DENIED", async () => {
+  for (const stderr of [
+    "gateway error: unknown_identity for sandbox realm-sess-driver",
+    "sandbox-removed: realm-sess-driver is no longer known",
+  ]) {
+    const h = harness({ probes: [{ exitCode: 1, stderr }] });
+    await assert.rejects(
+      driverOf(h).start(),
+      (error: unknown) =>
+        error instanceof RealmError &&
+        error.code === "OPENSHELL_START_FAILED" &&
+        (error.causeCode as string | undefined) === IDENTITY_DENIED,
+    );
+    assert.deepEqual(h.steps, ["spawn", "probe", "terminate"], "a denied probe fails the first probe without retrying");
+    assert.equal(h.calls[0]?.captureOutput, true, "the denial class is read from captured probe stderr");
+  }
+});
+
+void test("a probe miss without the denial class keeps OPENSHELL_START_FAILED with no denial cause", async () => {
+  const rejected = harness({ probes: ["reject"], startTimeoutMs: 50 });
+  await assert.rejects(
+    driverOf(rejected).start(),
+    (error: unknown) => error instanceof RealmError && error.code === "OPENSHELL_START_FAILED" && error.causeCode === undefined,
+  );
+  const failed = harness({ probes: [{ exitCode: 1, stderr: "connection refused" }], startTimeoutMs: 50 });
+  await assert.rejects(
+    driverOf(failed).start(),
+    (error: unknown) => error instanceof RealmError && error.code === "OPENSHELL_START_FAILED" && error.causeCode === undefined,
+  );
 });
 
 void test("a runner child that exits before its probe passes fails the start", async () => {
@@ -413,7 +468,7 @@ void test("a start called while another start is in flight joins it: one runner 
   probe.release();
   await Promise.all([first, second]);
   assert.deepEqual(h.steps, ["spawn", "probe"]);
-  assert.deepEqual(h.spawns, [RUNNER_EXEC]);
+  assert.deepEqual(h.spawns, [runnerExecFor(SESSION)]);
 });
 
 void test("two starts called during a stop leave one runner child (F6)", async () => {
@@ -626,4 +681,64 @@ void test("a runner is never spawned without a state directory", async () => {
   await assertCode(driverOf(h).start(), "OPENSHELL_START_FAILED");
   assert.deepEqual(h.spawns, [], "no runner child is spawned");
   assert.deepEqual(h.steps, []);
+});
+
+void test("gatewayHoldsSandbox is true when the gateway lists the session's sandbox", async () => {
+  const h = harness({ lists: [{ exitCode: 0, stdout: `${SANDBOX}\nrealm-other\n` }] });
+  assert.equal(await driverOf(h).gatewayHoldsSandbox(SANDBOX), true);
+  const listCalls = h.calls.filter((call) => isListCall(call.argv));
+  assert.equal(listCalls.length, 1, "the signal reads the gateway's sandbox list once");
+  const listCall = listCalls[0];
+  assert.ok(listCall !== undefined);
+  assert.deepEqual(listCall.argv, [OPENSHELL_BINARY, "sandbox", "list", "--names"], "the signal runs the pinned names listing");
+  assert.equal(listCall.timeoutMs, TIMEOUT_MS, "the listing is bounded by the call timeout");
+  assert.equal(listCall.captureOutput, true, "the listing captures its output");
+  assert.equal(h.spawns.length, 0, "the listing starts no runner child");
+});
+
+void test("gatewayHoldsSandbox is false when the listing answers without the sandbox", async () => {
+  const h = harness({ lists: [{ exitCode: 0, stdout: "realm-other\n" }] });
+  assert.equal(await driverOf(h).gatewayHoldsSandbox(SANDBOX), false);
+});
+
+void test("gatewayHoldsSandbox is null when the listing cannot be read, and never throws", async () => {
+  const refused = harness({ lists: [{ exitCode: 1, stdout: `${SANDBOX}\n` }] });
+  assert.equal(await driverOf(refused).gatewayHoldsSandbox(SANDBOX), null, "a non-zero exit is unreadable even when it names the sandbox");
+  const rejected = harness({ lists: ["reject"] });
+  assert.equal(await driverOf(rejected).gatewayHoldsSandbox(SANDBOX), null, "a rejected listing is unreadable, never thrown");
+});
+
+void test("gatewayHoldsSandbox is null when the listing never answers within the call timeout", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.after(() => {
+    t.mock.timers.reset();
+  });
+  const h = harness({ probeGate: gate().open });
+  let settled = false;
+  const answer = driverOf(h)
+    .gatewayHoldsSandbox(SANDBOX)
+    .then((holds) => {
+      settled = true;
+      return holds;
+    });
+  t.mock.timers.tick(TIMEOUT_MS - 1);
+  await nextTurn();
+  assert.equal(settled, false, "the hung listing must not end before the bound");
+  t.mock.timers.tick(1);
+  assert.equal(await answer, null);
+});
+
+void test("healthy paths never read the sandbox listing", async () => {
+  const h = harness();
+  const driver = driverOf(h);
+  await driver.start();
+  assert.equal(await driver.alive(), true);
+  await driver.stop();
+  assert.equal(await driver.gatewayAnswers(), true);
+  assert.equal(await driver.driverAnswers(), false, "the absent socket answers false with no OpenShell call");
+  assert.deepEqual(
+    h.calls.filter((call) => isListCall(call.argv)),
+    [],
+    "no healthy path runs the sandbox list: the listing is failure-path only",
+  );
 });

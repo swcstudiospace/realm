@@ -13,12 +13,14 @@
 import { statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
+import { appendAudit, type AuditOutcome } from "../audit/log.js";
 import type { Policy, Tenancy } from "../contract/validate.js";
 import { type ErrorCode, makeRealmError, RealmError } from "../core/errors.js";
 import { createEventBus } from "../core/events.js";
 import type { ExecutionService, ProbeResult } from "../core/ports.js";
 import { INITIAL_REASON, RealmStateMachine, type StateSnapshot } from "../core/state-machine.js";
 import { withTimeout } from "../core/timeout.js";
+import { classifyProbeFailure, IDENTITY_DENIED, type ClassifyProbeFailureInput, type RefreshDecision } from "./refresh-classify.js";
 import { LockTable } from "../fs/locks.js";
 import { PinnedRoot, verifyPinnedAt } from "../fs/root.js";
 import { realmSandboxName } from "../runtime/openshell.js";
@@ -43,6 +45,12 @@ const PORT_FAILURE_CODE: ErrorCode = "OPENSHELL_START_FAILED";
 function portFailureCode(error: unknown): ErrorCode {
   return error instanceof RealmError ? error.code : PORT_FAILURE_CODE;
 }
+
+// The shared identity-denial literal (session-refresh contract) as a catalogue
+// cause. It is not yet in the error catalogue, so it is carried as the literal
+// until the catalogue adopts it — the same cast the exec boundary uses
+// (src/runtime/session-execution.ts).
+const IDENTITY_DENIED_CAUSE: ErrorCode = IDENTITY_DENIED as unknown as ErrorCode;
 
 // Reason recorded while teardown is in progress.
 const STOPPING_REASON = "stopping";
@@ -120,10 +128,21 @@ export class LifecycleController {
   // life, released on destroy and on the settled-failed-create path. Null while unbound.
   private binding: BindingHandle | null = null;
   private orphanFailure: ErrorCode | null = null;
+  // The refresh in flight, or null. Concurrent refreshes share one flight: a
+  // second caller gets the first call's outcome and no second container is
+  // created. Cleared once the flight settles.
+  private refreshInFlight: Promise<StateSnapshot> | null = null;
   // Counts the starts and ends of a session's life: it advances when a create begins and when a
   // stop or destroy takes the session. A probe compares it before and after its port call, so the
   // result of a probe that began in an earlier life is never applied to a later one.
   private lifeEpoch = 0;
+  // The life epoch of the last probe failure that carried the identity-denial
+  // cause, or null. The snapshot reason stays the error code — the reason
+  // vocabulary is catalogue codes and the probe-failed literal — so a denial a
+  // failed probe carried travels here instead. Keyed by life epoch: a newer
+  // startup, stop or destroy advances the epoch and invalidates the record.
+  // denialCause peaks it for the health-loop dispatch; refresh takes it.
+  private lastDenialEpoch: number | null = null;
 
   constructor(deps: LifecycleDeps) {
     this.deps = deps;
@@ -393,6 +412,62 @@ export class LifecycleController {
       this.writeState("error");
     }
     return this.machine.snapshot();
+  }
+
+  // Refreshes the session's container for an identity-denial class of probe
+  // failure (session-refresh contract). The failed probe already moved the
+  // session to error; refresh swaps the container under the same session id —
+  // destroy-gone-is-success, the record cleared to null, then create and start —
+  // reusing the pinned workspace and the held binding, which are never
+  // re-resolved, re-canonicalized, or re-bound. The generation counter advances
+  // by one on success and is persisted in the record; absent reads as 0. Audit
+  // refresh.begin opens the swap and refresh.end closes it.
+  //
+  // Refresh is a startup: it takes the session start lock and honors the
+  // ownsStartup epoch, so a stop, destroy, or newer create that lands mid-swap
+  // wins. Concurrent refreshes share one flight: a second caller gets the first
+  // call's outcome and no second container is created.
+  //
+  // Refresh is a no-op returning the current snapshot when the sessionRefresh
+  // policy knob is off (absent reads off: behaves exactly as today), when the
+  // classifier verdict is not "refresh" (hydrate and transient keep their
+  // existing paths), or when a startup already owns the session. Stopping
+  // refuses with REALM_STOPPING and unbound with REALM_UNBOUND.
+  async refresh(reason: ClassifyProbeFailureInput): Promise<StateSnapshot> {
+    // The knob is read structurally: the validated policy carries it once the
+    // policy schema adopts it, so only the explicit opt-in enables the path.
+    if (!("sessionRefresh" in this.deps.policy && this.deps.policy.sessionRefresh === "on")) {
+      return this.machine.snapshot();
+    }
+    const input = this.withDenial(reason);
+    const verdict: RefreshDecision = classifyProbeFailure(input);
+    if (verdict !== "refresh") {
+      return this.machine.snapshot();
+    }
+    if (this.refreshInFlight !== null) {
+      return this.refreshInFlight;
+    }
+    const correlationId = randomUUID();
+    const run = withStartLock(
+      this.deps.store.stateDir,
+      this.deps.sessionId,
+      () => this.refreshHeld(correlationId),
+      () => this.unsettledStarts(),
+    );
+    this.refreshInFlight = run;
+    void run.then(
+      () => {
+        if (this.refreshInFlight === run) {
+          this.refreshInFlight = null;
+        }
+      },
+      () => {
+        if (this.refreshInFlight === run) {
+          this.refreshInFlight = null;
+        }
+      },
+    );
+    return run;
   }
 
   // Hydrates an adopted survivor under the session's start lock (checkpoint-lock.ts), as create is.
@@ -716,7 +791,178 @@ export class LifecycleController {
       throw makeRealmError(PORT_FAILURE_CODE);
     }
     this.machine.transition("error", error.code);
+    // The snapshot reason stays the error code, so a denial the failure
+    // carried travels in the epoch-keyed record instead: a received denial
+    // proves the gateway answered. The literal is not in the error catalogue,
+    // so the comparison runs on the untyped cause — the same cast the exec
+    // boundary uses (src/runtime/session-execution.ts).
+    if ((error.causeCode as string | undefined) === IDENTITY_DENIED) {
+      this.lastDenialEpoch = this.lifeEpoch;
+    }
     this.writeState("error");
+    return this.machine.snapshot();
+  }
+
+  // The identity-denial cause of the probe failure that moved the session to
+  // error, when that failure carried it and no newer startup, stop or destroy
+  // has run since. The health loop feeds it to the refresh dispatch input.
+  // Otherwise null: a causeless failure routes exactly as today.
+  denialCause(): typeof IDENTITY_DENIED | null {
+    return this.lastDenialEpoch === this.lifeEpoch ? IDENTITY_DENIED : null;
+  }
+
+  // Admits the recorded identity denial into the dispatch input: a denial the
+  // failed probe carried proves the gateway answered, so the classifier sees a
+  // refresh. Takes and clears the record — one denial admits one dispatch —
+  // leaving a caller-supplied denial and the other signals untouched.
+  private withDenial(input: ClassifyProbeFailureInput): ClassifyProbeFailureInput {
+    if (this.lastDenialEpoch !== this.lifeEpoch) {
+      return input;
+    }
+    this.lastDenialEpoch = null;
+    if (input.denialCode === IDENTITY_DENIED) {
+      return input;
+    }
+    return { ...input, gatewayAnswers: true, denialCode: IDENTITY_DENIED };
+  }
+
+  // Swaps the session's container after the refresh() gate admitted it: the
+  // classifier said "refresh" and the knob is on. Runs under the session start
+  // lock. From error the session moves through connecting to active, reusing
+  // the stale-container recovery and the create/start internals. From active it
+  // first leaves service with the denial as the reason, so tools fail closed
+  // for the whole swap. A connecting session already has a startup that owns
+  // it, so the snapshot is returned and nothing is issued.
+  //
+  // The workspace is never re-resolved, re-canonicalized, or re-bound: the
+  // swap reuses the pinned root the session was bound under and the held
+  // cross-process binding. The generation counter advances by exactly one on
+  // success; intermediate persists keep the stored generation.
+  private async refreshHeld(correlationId: string): Promise<StateSnapshot> {
+    const { state } = this.machine.snapshot();
+    if (state === "stopping") {
+      throw makeRealmError("REALM_STOPPING");
+    }
+    if (state === "connecting") {
+      return this.machine.snapshot();
+    }
+    const record = this.deps.store.load(this.deps.sessionId);
+    if (record === null || state === "unbound") {
+      throw makeRealmError("REALM_UNBOUND");
+    }
+    if (state === "active") {
+      this.machine.transition("error", IDENTITY_DENIED);
+      this.writeState("error");
+    }
+    this.auditRefreshBegin(correlationId);
+    const realmId = record.realmId;
+    // The pinned root the session was bound under: reused as is, never
+    // re-resolved from the workspace string (FS-02, refresh contract).
+    const root = this.deps.pinnedRoot;
+    const priorGeneration = record.generation ?? 0;
+    const deadline = performance.now() + this.deps.policy.startupBudgetMs;
+    this.lifeEpoch += 1;
+    const epoch = this.lifeEpoch;
+    this.machine.transition("connecting", "refreshing container");
+    // The container this refresh currently owns, mirroring createHeld: updated
+    // the moment a port call settles, before any write or deadline check that
+    // can throw, so failRefresh records the live container.
+    const current: { id: string | null } = { id: record.containerId ?? null };
+    const issued: { start: PendingStart | null } = { start: null };
+    try {
+      if (this.recoveryDestroy !== null) {
+        await this.awaitRecoveryDestroy(deadline);
+        if (!this.ownsStartup(epoch)) {
+          return this.machine.snapshot();
+        }
+      }
+      this.checkDeadline(deadline);
+      this.persist(realmId, root, current.id, this.machine.snapshot().state);
+      this.checkDeadline(deadline);
+      let startedId: string;
+      if (current.id === null) {
+        const created = await this.createContainer(realmId, root, deadline, current, epoch, undefined, undefined);
+        if (created === null) {
+          return this.machine.snapshot();
+        }
+        startedId = created;
+      } else {
+        const replacement = await this.recoverStaleContainer(current.id, realmId, root, deadline, current, epoch, undefined, undefined);
+        if (replacement === null) {
+          return this.machine.snapshot();
+        }
+        startedId = replacement;
+      }
+      // The failed swap is attributable: the connecting-to-active transition
+      // carries the identity-denial cause (design recoveredCode rule).
+      this.machine.holdRecoveredCode(IDENTITY_DENIED_CAUSE);
+      const start = this.issueStart(startedId);
+      issued.start = start;
+      await withTimeout(
+        start.started,
+        Math.max(0, deadline - performance.now()),
+        "STARTUP_BUDGET_EXCEEDED",
+      );
+      if (!this.ownsStartup(epoch)) {
+        // A stop began while start was in flight. Its teardown waits for the
+        // start and stops the container once the start settles (F1).
+        return this.machine.snapshot();
+      }
+      // The record is written as active with the advanced generation before the
+      // in-memory transition commits, so memory and record agree.
+      this.persist(realmId, root, current.id, "active", undefined, undefined, priorGeneration + 1);
+      this.machine.transition("active", "container running");
+      this.auditRefreshEnd(correlationId, "ok");
+    } catch (error: unknown) {
+      // A start the budget gave up on is still in flight. adoptStart keeps its
+      // outcome, unless a stop is in progress, which reclaims that start itself.
+      if (
+        issued.start !== null &&
+        error instanceof RealmError &&
+        error.code === "STARTUP_BUDGET_EXCEEDED" &&
+        this.machine.snapshot().state !== "stopping"
+      ) {
+        this.adoptStart(issued.start);
+      }
+      const outcome = error instanceof RealmError ? error.code : PORT_FAILURE_CODE;
+      try {
+        return this.failRefresh(error, realmId, root, current.id, epoch);
+      } finally {
+        this.auditRefreshEnd(correlationId, outcome);
+      }
+    }
+    return this.machine.snapshot();
+  }
+
+  // Disposes of a failed refresh, as failCreate does for a create. A stop,
+  // destroy, or newer create that began during the swap owns the session, so
+  // this refresh changes no state and keeps its port failure for the next
+  // destroy. Otherwise the session moves to error with the port's code and the
+  // failed swap stays attributable: the error entry carries the
+  // identity-denial cause, and a raw failure throws with it.
+  private failRefresh(
+    error: unknown,
+    realmId: string,
+    root: PinnedRoot,
+    containerId: string | null,
+    epoch: number,
+  ): StateSnapshot {
+    if (!this.ownsStartup(epoch)) {
+      if (error instanceof RealmError && error.code === "REALM_STOPPING") {
+        throw error;
+      }
+      if (portFailureCode(error) !== "STARTUP_BUDGET_EXCEEDED") this.orphanFailure = portFailureCode(error);
+      return this.machine.snapshot();
+    }
+    if (!(error instanceof RealmError)) {
+      this.machine.holdRecoveredCode(IDENTITY_DENIED_CAUSE);
+      this.machine.transition("error", PORT_FAILURE_CODE);
+      this.persist(realmId, root, containerId, this.machine.snapshot().state);
+      throw makeRealmError(PORT_FAILURE_CODE, IDENTITY_DENIED_CAUSE);
+    }
+    this.machine.holdRecoveredCode(IDENTITY_DENIED_CAUSE);
+    this.machine.transition("error", error.code);
+    this.persist(realmId, root, containerId, this.machine.snapshot().state);
     return this.machine.snapshot();
   }
 
@@ -1112,13 +1358,15 @@ export class LifecycleController {
 
   // Writes the record with the current state. The record is the only place the
   // containerId survives a restart, so every change of it goes through here.
-  private persist(realmId: string, root: PinnedRoot, containerId: string | null, state: StateSnapshot["state"] = this.machine.snapshot().state, graphId?: string, tenancy?: Tenancy): void {
+  private persist(realmId: string, root: PinnedRoot, containerId: string | null, state: StateSnapshot["state"] = this.machine.snapshot().state, graphId?: string, tenancy?: Tenancy, generation?: number): void {
     // A create that carries no graphId keeps the stored binding, so hydrate and start
     // paths preserve an already-stored graphId rather than dropping it. The same rule
-    // holds for tenancy (R3).
+    // holds for tenancy (R3) and for generation: only a successful refresh passes
+    // a generation, so intermediate persists keep the stored count.
     const stored = this.deps.store.load(this.deps.sessionId);
     const effective = graphId ?? stored?.graphId;
     const effectiveTenancy = tenancy ?? stored?.tenancy;
+    const effectiveGeneration = generation ?? stored?.generation;
     this.deps.store.save({
       realmId,
       sessionId: this.deps.sessionId,
@@ -1128,6 +1376,31 @@ export class LifecycleController {
       state,
       controlSocketPath: controlSocketPath(this.deps.store.stateDir),
       containerId,
+      ...(effectiveGeneration === undefined ? {} : { generation: effectiveGeneration }),
+    });
+  }
+
+  // The audit lines of the session-refresh lifecycle (session-refresh contract):
+  // refresh.begin opens the swap with the refresh correlation id, refresh.end
+  // closes it with the catalogue outcome. Both carry the correlation id, so the
+  // pair joins.
+  private auditRefreshBegin(correlationId: string): void {
+    appendAudit(this.deps.store.stateDir, {
+      sessionId: this.deps.sessionId,
+      tool: "refresh.begin",
+      outcome: "ok",
+      phase: "admission",
+      correlationId,
+    });
+  }
+
+  private auditRefreshEnd(correlationId: string, outcome: AuditOutcome): void {
+    appendAudit(this.deps.store.stateDir, {
+      sessionId: this.deps.sessionId,
+      tool: "refresh.end",
+      outcome,
+      phase: "result",
+      correlationId,
     });
   }
 }
