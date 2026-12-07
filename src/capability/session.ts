@@ -82,9 +82,9 @@ export function createVerifiedSessionRegistry(): VerifiedSessionRegistry {
       if (record === undefined) {
         return { state: "none" };
       }
-      // Expiry prunes by time for live records and closed tombstones alike.
+      // Expiry reports by time for live records and closed tombstones alike; the
+      // record is kept so a repeated consult still reports expired.
       if (nowSeconds >= record.expiresAtSeconds) {
-        records.delete(key);
         return { state: "expired", record };
       }
       if (record.closed) {
@@ -106,7 +106,10 @@ export function createVerifiedSessionRegistry(): VerifiedSessionRegistry {
       return dropped;
     },
 
-    recordOf: (sessionId, host) => records.get(keyOf(sessionId, host)),
+    recordOf: (sessionId, host) => {
+      const record = records.get(keyOf(sessionId, host));
+      return record !== undefined && !record.closed ? record : undefined;
+    },
   };
 }
 
