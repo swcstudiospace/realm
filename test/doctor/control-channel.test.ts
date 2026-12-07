@@ -40,6 +40,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "disk-quotas",
   "attach-latency-slo",
   "desktop",
+  "gateway-store",
 ];
 
 interface Layout {

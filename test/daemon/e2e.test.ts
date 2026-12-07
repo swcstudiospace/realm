@@ -302,6 +302,7 @@ void test("doctor through the CLI against the fake-backed daemon lists every ite
     "disk-quotas",
     "attach-latency-slo",
     "desktop",
+    "gateway-store",
   ];
   for (const expected of expectedIds) {
     assert.ok(ids.includes(expected), `doctor report must list ${expected}`);
@@ -318,9 +319,10 @@ void test("doctor through the CLI against the fake-backed daemon lists every ite
     ids.indexOf("host-binaries") > ids.indexOf("agentos") && ids.indexOf("kernel-hardening") > ids.indexOf("host-binaries"),
     "host-binaries and kernel-hardening must be appended after agentos, in that order",
   );
-  assert.equal(ids.at(-1), "desktop", "desktop is the last item of the daemon report");
-  assert.equal(ids.at(-2), "attach-latency-slo", "attach-latency-slo stays directly before desktop");
-  assert.equal(ids.at(-3), "disk-quotas", "disk-quotas stays directly before attach-latency-slo");
+  assert.equal(ids.at(-1), "gateway-store", "gateway-store is the last item of the daemon report");
+  assert.equal(ids.at(-2), "desktop", "desktop stays directly before gateway-store");
+  assert.equal(ids.at(-3), "attach-latency-slo", "attach-latency-slo stays directly before desktop");
+  assert.equal(ids.at(-4), "disk-quotas", "disk-quotas stays directly before attach-latency-slo");
 
   for (const item of report) {
     assert.ok(typeof item.id === "string");

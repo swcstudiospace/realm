@@ -9,7 +9,7 @@
 // P6-D14); the list is a costly change under D-44. Phase 9.7 appends host-binaries and
 // kernel-hardening after agentos for the same reason. Phase 21 appends host-plugins, Phase 32 appends
 // capability-tokens after it, Phase 55 appends omp-plugin after capability-tokens, and Phase 62
-// appends disk-quotas after omp-plugin.
+// appends disk-quotas after omp-plugin; gateway-store is appended after desktop.
 //
 // Details and fixes name paths, rules, and schema pointers. They never carry a value read
 // from the policy file (the privacy rule in src/contract/validate.ts).
@@ -51,6 +51,7 @@ import {
   type HostBinaryPins,
 } from "./checks-host.js";
 import { hostPluginsCheck } from "./host-checks.js";
+import { gatewayStoreCheck } from "./gateway-store-check.js";
 import { latencySloCheck } from "./latency-slo-check.js";
 import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
@@ -93,7 +94,8 @@ export type CheckId =
   | "omp-plugin"
   | "disk-quotas"
   | "attach-latency-slo"
-  | "desktop";
+  | "desktop"
+  | "gateway-store";
 export type CheckStatus = "pass" | "warn" | "fail";
 
 export interface CheckResult {
@@ -243,7 +245,8 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
   });
   const attachLatencySlo = await latencySloCheck({ stateDir: options.stateDir });
   const desktop = desktopCheck(options);
-  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop];
+  const gatewayStore = await gatewayStoreCheck({ readTimeoutMs: probeTimeoutOf(options) });
+  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.
