@@ -464,6 +464,7 @@ export class SessionHealth {
       transport: "answers",
       runner: "answers",
     });
+    this.#healthyProbes = 0;
   }
 
   // Revives the session after a probe moved it to error (liveness contract, n2-1): the bounded
@@ -507,14 +508,35 @@ export class SessionHealth {
     }
     const correlationId = randomUUID();
     metrics.recordReviveAttempt();
+    let began = false;
+    let resultRecorded = false;
+    let endWritten = false;
     try {
       this.#auditRevive("revive.begin", "ok", correlationId);
-      const outcome = await this.#reviveAttempts(policy, initialCode);
+      began = true;
+      const outcome = (await this.#reviveAttempts(policy, initialCode)) ?? initialCode;
+      if (outcome === undefined) {
+        metrics.recordReviveResult("failure");
+        resultRecorded = true;
+        logger.warn("health.revive_failed", { sessionId });
+        return;
+      }
       metrics.recordReviveResult(outcome === "ok" ? "success" : "failure");
+      resultRecorded = true;
       this.#auditRevive("revive.end", outcome, correlationId);
+      endWritten = true;
       logger.info("health.revive", { state: handle.controller.snapshot().state, sessionId });
     } catch (error: unknown) {
-      metrics.recordReviveResult("failure");
+      if (!resultRecorded) {
+        metrics.recordReviveResult("failure");
+      }
+      if (began && !endWritten) {
+        try {
+          this.#auditRevive("revive.end", codeOf(error), correlationId);
+        } catch {
+          // The audit seam must not throw; the original failure is already recorded above.
+        }
+      }
       logger.warn("health.revive_failed", { code: codeOf(error), sessionId });
     }
   }
@@ -524,7 +546,7 @@ export class SessionHealth {
   // leaves the error state, when the daemon is stopping, or when another call has already moved
   // the session on. Returns the outcome the revive.end line carries: "ok" when the session left
   // error, otherwise the last catalogue code an attempt or the closing snapshot produced.
-  async #reviveAttempts(policy: SessionReattachPolicy, initialCode: ErrorCode | undefined): Promise<AuditOutcome> {
+  async #reviveAttempts(policy: SessionReattachPolicy, initialCode: ErrorCode | undefined): Promise<AuditOutcome | undefined> {
     const { handle, logger, sessionId } = this.#options;
     let lastCode: ErrorCode | undefined = initialCode;
     for (let attempt = 1; attempt <= policy.attempts; attempt += 1) {
@@ -547,7 +569,7 @@ export class SessionHealth {
     if (handle.controller.snapshot().state !== "error") {
       return "ok";
     }
-    return lastCode ?? catalogueCode(handle.controller.snapshot().reason) ?? "SCHEMA_INVALID";
+    return lastCode ?? catalogueCode(handle.controller.snapshot().reason) ?? initialCode;
   }
 
   // One line of the revive audit pair (liveness contract, n2-1), mirroring the refresh pair in
