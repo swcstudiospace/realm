@@ -4,6 +4,12 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.16] - 2026-12-07
+
+### Fixed
+- fix(doctor): guard owner-stat failure and thread probe timeout (Muse review) (4740de14)
+- fix(doctor): gateway-store isolation check for the 362s session death (ffec9261)
+
 ## [0.12.15] - 2026-12-07
 
 ### Added
