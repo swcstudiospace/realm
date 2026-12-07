@@ -11,6 +11,12 @@
 // under the address key, pinned for that host (identity-registry.ts, first use pins, a changed key refuses), is minted
 // a token whose audience is the host's did:key. Challenges are daemon-memory only, single-use and short-lived.
 //
+// The verified session (Anda programme n2-2, session.ts): attach establishes the gate's one live record for
+// the (session, host) pair and a re-attach rekeys it, superseding the previous token at once; check consults the
+// record after the token verifies, so a token authorises only while it (or its delegation lineage) is the
+// session's current one. A valid token with no record is adopted — the record is daemon memory, so this is how a
+// session survives a daemon restart. The daemon closes the record when it destroys the session.
+//
 // Privacy rule: no log line, audit line or error built here carries a token, a key or a payload. A log line names the
 // host, the kid, the session id, the tool name and the refusal class only. The did of a SIWS-verified principal is a
 // public key and rides the audit attribution beside host and kid; the Solana address never reaches a log.
@@ -33,6 +39,7 @@ import {
   type KeyringSnapshot,
 } from "./keyring.js";
 import { createLimiter } from "./limiter.js";
+import { createVerifiedSessionRegistry, lineageFingerprintOfToken } from "./session.js";
 import { buildSiwsMessage, nonceFromBytes, verifySiwsSignature, type SiwsFields } from "./siws.js";
 import { mintToken, verifyToken, type RefusalClass, type TokenPrincipal, type VerifyResult } from "./token.js";
 import { issuerSignerFromKeyringKey, mintRootToken, verifyUcanToken } from "./token-v2.js";
@@ -91,6 +98,9 @@ export interface CapabilityGate {
   }): CapabilityAttachResult;
   // Verifies the token of one tool request. Never throws.
   check(input: { readonly tool: unknown; readonly token: unknown; readonly sessionId: string }): CapabilityVerdict;
+  // Ends the session's verified records (the daemon calls it when the session is destroyed). Never throws: a
+  // session_end audit line that cannot be written is logged and dropped, as refusals are.
+  close(sessionId: string): void;
 }
 
 // A SIWS challenge lives five minutes, matching the daemon's bounded memory for it.
@@ -116,6 +126,9 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
   const held: { snapshot: KeyringSnapshot | undefined; dropped: number } = { snapshot: undefined, dropped: 0 };
   // Outstanding SIWS challenges, one per (session, host). Memory only: a daemon restart voids them all.
   const pending = new Map<string, { readonly fields: SiwsFields; readonly message: string }>();
+  // The verified sessions (n2-2). Memory only, like the SIWS challenges: a daemon restart voids them all, and
+  // check adopts the first valid token it sees for a pair (see the module header).
+  const sessions = createVerifiedSessionRegistry();
 
   // The keyring as it is now: the held snapshot while the file identity is unchanged, a fresh read when it changed. The
   // verify path never creates the file (a missing keyring refuses); the mint path creates it.
@@ -174,7 +187,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
   const refuse = (
     sessionId: string,
     tool: string,
-    refusal: RefusalClass | "keyring",
+    refusal: RefusalClass | "keyring" | "session",
     principal: CapabilityPrincipal | undefined,
   ): CapabilityVerdict => {
     logger.warn("capability.refused", { refusal, tool, sessionId });
@@ -239,6 +252,21 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
     } catch {
       throw makeRealmError("AUDIT_WRITE_FAILED");
     }
+    const record = sessions.establish({
+      sessionId,
+      host: hostId,
+      fingerprint: lineageFingerprintOfToken(token),
+      kid: snapshot.active,
+      ...(audienceDid === undefined ? {} : { did: audienceDid }),
+      issuedAtSeconds: iat,
+      expiresAtSeconds: exp,
+    });
+    logger.info(record.generation > 1 ? "capability.session_rekeyed" : "capability.session_established", {
+      host: hostId,
+      kid: snapshot.active,
+      sessionId,
+      generation: record.generation,
+    });
     logger.info("capability.attached", { host: hostId, kid: snapshot.active, sessionId });
     return { token, expiresAt: exp };
   };
@@ -319,25 +347,67 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
       const name = toolNameOf(tool);
       const needed = requiredCapability(tool);
       const neededCap = needed === "none" || needed === "unmapped" ? null : needed;
+      const nowSeconds = Math.floor(now() / 1000);
+      // The verified session (n2-2): a verified token authorises only while its lineage is the session's current
+      // one. No record adopts the token from its verified claims; a superseded or expired record refuses with
+      // the internal class "session". The consultation is uniform across tools, so mutations are gated on the
+      // live session exactly as reads are. Runs only on a token that verified, so the cast is safe.
+      const consultSession = (
+        principal: CapabilityPrincipal,
+        claims: { readonly iat: number; readonly exp: number },
+      ): CapabilityVerdict => {
+        const fingerprint = lineageFingerprintOfToken(token as string);
+        const consult = sessions.consult(sessionId, principal.host, fingerprint, nowSeconds);
+        if (consult.state === "current") {
+          return { ok: true, principal };
+        }
+        if (consult.state === "none") {
+          sessions.establish({
+            sessionId,
+            host: principal.host,
+            fingerprint,
+            kid: principal.kid,
+            ...(principal.did === undefined ? {} : { did: principal.did }),
+            issuedAtSeconds: claims.iat,
+            expiresAtSeconds: claims.exp,
+          });
+          logger.info("capability.session_adopted", { host: principal.host, kid: principal.kid, sessionId });
+          return { ok: true, principal };
+        }
+        return refuse(sessionId, name, "session", principal);
+      };
       try {
         if (settings.format === "rcap2") {
-          const verdict = verifyUcanToken(token, keyring(false).lookup, sessionId, neededCap, Math.floor(now() / 1000));
+          const verdict = verifyUcanToken(token, keyring(false).lookup, sessionId, neededCap, nowSeconds);
           if (verdict.ok) {
-            return {
-              ok: true,
-              principal: { host: verdict.principal.host, kid: verdict.principal.kid, did: verdict.principal.did },
-            };
+            return consultSession(
+              { host: verdict.principal.host, kid: verdict.principal.kid, did: verdict.principal.did },
+              verdict.claims,
+            );
           }
           return refuse(sessionId, name, verdict.refusal, verdict.principal);
         }
-        const verdict: VerifyResult = verifyToken(token, keyring(false).lookup, sessionId, neededCap, Math.floor(now() / 1000));
+        const verdict: VerifyResult = verifyToken(token, keyring(false).lookup, sessionId, neededCap, nowSeconds);
         if (verdict.ok) {
-          return { ok: true, principal: { host: verdict.claims.host, kid: verdict.claims.kid } };
+          return consultSession({ host: verdict.claims.host, kid: verdict.claims.kid }, verdict.claims);
         }
         return refuse(sessionId, name, verdict.refusal, verdict.principal);
       } catch {
         // An absent, unreadable or unsafe keyring refuses every verification: fail closed.
         return refuse(sessionId, name, "keyring", undefined);
+      }
+    },
+
+    close: (sessionId) => {
+      const dropped = sessions.close(sessionId);
+      if (dropped === 0) {
+        return;
+      }
+      logger.info("capability.session_closed", { sessionId, dropped });
+      try {
+        write(stateDir, { sessionId, tool: "capability.session_end", outcome: "ok" });
+      } catch {
+        logger.warn("capability.audit_failed", { tool: "capability.session_end" });
       }
     },
   };

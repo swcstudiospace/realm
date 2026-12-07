@@ -47,6 +47,31 @@ contract, n2-1, `src/daemon/sessions.ts`):
   built, a revive runs nothing and records nothing, exactly as reattach
   behaved before the contract.
 
+## 1B. The verified session (no knob)
+
+Under capability-token enforcement the gate keeps one live verified
+session per (session, host) pair (`src/capability/session.ts`, n2-2):
+
+- **Establish.** A successful attach records the session: the SHA-256
+  fingerprint of the minted token (never the token itself), its kid,
+  the host did under rcap2, its issue/expiry seconds and a generation
+  counter. Daemon log: `capability.session_established`.
+- **Verify.** Every tool check verifies the token as before, then
+  consults the record: the token authorises only while its lineage is
+  the session's current one. A delegated rcap2 token resolves to its
+  chain root's fingerprint, so a delegation shares the root's session.
+  A valid token with no record is adopted (the record is daemon memory;
+  this is how a session survives a daemon restart) — log
+  `capability.session_adopted`.
+- **Rekey.** A re-attach for the same pair supersedes the previous
+  token at once (log `capability.session_rekeyed`, generation +1); the
+  old token then refuses `POLICY_DENIED` for every tool, mutations
+  included. The daemon client's renew-margin re-attach is the rekey
+  driver, so a long-lived host rotates roughly once per token TTL.
+- **Close.** When the daemon destroys a session it closes the records:
+  a `capability.session_end` audit line lands in the session's audit
+  file and the pair refuses until a fresh attach establishes it again.
+
 ## 2. Enable
 
 1. Edit the host-local policy file (never commit it): the daemon's
