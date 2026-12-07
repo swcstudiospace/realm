@@ -23,7 +23,14 @@ import {
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { RealmError, type ErrorCode } from "../core/errors.js";
+import { packageVersion } from "../core/package-version.js";
 import { syncDirectory, tempFileName } from "../fs/atomic-write.js";
+import { createHostAdapter, type HostAdapterDeps, type RecipeHostAdapter } from "../host/adapter.js";
+import { hostEnvFrom } from "../host/env.js";
+import { defaultManifestFor } from "../host/manifest.js";
+import { HOST_RUNTIMES } from "../host/runtimes.js";
+import type { HostEnv, HostId, HostRuntimeEntry } from "../host/types.js";
+import { nullLogger } from "../observe/logger.js";
 import { loadRuntimeConfig, runtimeRootsOf, type RuntimeRoots } from "../runtime/config.js";
 import { defaultPolicyPath, resolveConfigPath } from "../runtime/host-paths.js";
 import { channelPathsOf } from "../runtime/driver/channel.js";
@@ -32,7 +39,7 @@ import { realmSandboxName } from "../runtime/openshell.js";
 import { controlSocketPath, sessionIdOfWorkspace, type EnvironmentLike } from "../session/paths.js";
 
 export const INIT_USAGE =
-  "realm init: usage: realm init --image <name@sha256:64-hex-digest> [--workspace <absolute path>] [--state-dir <absolute path>]";
+  "realm init: usage: realm init --image <name@sha256:64-hex-digest> [--workspace <absolute path>] [--state-dir <absolute path>] [--no-hosts]";
 
 // A refusal the operator can act on. The code is a catalogue code; the detail names the file or flag, never a
 // file's contents.
@@ -49,6 +56,8 @@ export interface InitArgs {
   readonly image: string;
   readonly workspace: string | undefined;
   readonly stateDir: string | undefined;
+  // Set by --no-hosts: after a successful init, skip the host auto-install step entirely.
+  readonly noHosts?: boolean;
 }
 
 // Called after a name is linked. Test seam, as the stage hook in src/fs/atomic-write.ts: a test fails a write after
@@ -75,16 +84,28 @@ const INIT_FLAGS: Readonly<Record<string, true>> = {
   "--state-dir": true,
 };
 
-// Parses `--image <ref>`, `--workspace <path>` and `--state-dir <path>`, each at most once, in any order.
-// --image is required. A missing value, a flag where a value belongs, an unknown flag, or a repeated flag is a usage
-// error (undefined).
+// Parses `--image <ref>`, `--workspace <path>`, `--state-dir <path>` (each at most once, with a value) and the
+// valueless `--no-hosts` (at most once), in any order. --image is required. A missing value, a flag where a value
+// belongs, an unknown flag, or a repeated flag is a usage error (undefined).
+const INIT_VALUELESS_FLAGS: Readonly<Record<string, true>> = { "--no-hosts": true };
+
 export function parseInitArgs(words: readonly string[]): InitArgs | undefined {
   const values = new Map<string, string>();
-  for (let index = 0; index < words.length; index += 2) {
+  let noHosts = false;
+  for (let index = 0; index < words.length; index += 1) {
     const flag = words[index];
+    if (flag === undefined) {
+      return undefined;
+    }
+    if (Object.hasOwn(INIT_VALUELESS_FLAGS, flag)) {
+      if (noHosts) {
+        return undefined;
+      }
+      noHosts = true;
+      continue;
+    }
     const value = words[index + 1];
     if (
-      flag === undefined ||
       value === undefined ||
       value.startsWith("--") ||
       !Object.hasOwn(INIT_FLAGS, flag) ||
@@ -93,12 +114,13 @@ export function parseInitArgs(words: readonly string[]): InitArgs | undefined {
       return undefined;
     }
     values.set(flag, value);
+    index += 1;
   }
   const image = values.get("--image");
   if (image === undefined) {
     return undefined;
   }
-  return { image, workspace: values.get("--workspace"), stateDir: values.get("--state-dir") };
+  return { image, workspace: values.get("--workspace"), stateDir: values.get("--state-dir"), noHosts };
 }
 
 // The state directory when --state-dir is absent: $XDG_STATE_HOME/realm when XDG_STATE_HOME is absolute, else
@@ -506,4 +528,88 @@ export function runInit(args: InitArgs, deps: InitDeps): InitSummary {
   const policyText = `${JSON.stringify({ mode: "fail-closed", workspaceRoots: [workspaceRoot] }, null, 2)}\n`;
   writeFiles({ configPath, configText, policyPath, policyText }, stateDir, roots, deps.afterLink);
   return { config: configPath, policy: policyPath, stateDir, mode: "fail-closed" };
+}
+// The CLI hosts realm init wires up with their MCP entry after a successful init, in a fixed order.
+const INIT_HOST_IDS = Object.freeze(["muse-code", "claude", "codex", "grok-build", "hermes", "omp"] as readonly HostId[]);
+
+export interface InitHostDeps {
+  readonly env: EnvironmentLike;
+  readonly stateDir: string;
+  // Test seam, no production caller yet: the runtime table (default HOST_RUNTIMES).
+  readonly hostRuntimes?: Readonly<Record<HostId, HostRuntimeEntry>>;
+  // Test seam, no production caller yet: the shipped adapters/ directory (default: the package's own).
+  readonly hostAdaptersDir?: string;
+}
+
+// The shipped adapters/ directory: dist/src/cli/init.js lies three levels below the package root.
+function defaultAdaptersDir(): string {
+  return decodeURIComponent(new URL("../../../adapters", import.meta.url).pathname);
+}
+
+// init's host step: detect each CLI host of INIT_HOST_IDS through its adapter and install the Realm MCP entry for
+// every detected one. Undetected hosts are skipped silently (no line). One line per event: `installed` when the
+// install changed something (a no-op reinstall is silent, so a second install never reinstalls), `failed (<code>)`
+// when one host fails. A failure never stops the others and never fails init: the notes are returned for the
+// caller to print, one line each, and the caller exits 0 either way. Notes carry an id and a code only, never a
+// path or file content. Without a usable HOME no host can be detected: one skip line, still exit 0.
+export async function autoInstallHosts(deps: InitHostDeps): Promise<readonly string[]> {
+  let env: HostEnv;
+  try {
+    env = hostEnvFrom(deps.env);
+  } catch (error: unknown) {
+    return [`realm init host: skipped (${codeOf(error)})`];
+  }
+  const runtimes = deps.hostRuntimes ?? HOST_RUNTIMES;
+  const adapterDeps: HostAdapterDeps = {
+    stateDir: deps.stateDir,
+    adaptersDir: deps.hostAdaptersDir ?? defaultAdaptersDir(),
+    logger: nullLogger,
+    now: () => new Date(),
+  };
+  const notes: string[] = [];
+  for (const id of INIT_HOST_IDS) {
+    const entry = runtimes[id];
+    if (entry === undefined) {
+      continue;
+    }
+    try {
+      const adapter: RecipeHostAdapter = createHostAdapter(entry, defaultManifestFor(id, packageVersion()), adapterDeps);
+      const found = await adapter.detect(env);
+      if (!found.detected) {
+        continue;
+      }
+      const result = await adapter.install(env, { dryRun: false });
+      if (result.changed) {
+        notes.push(`realm init host ${id}: installed`);
+      }
+    } catch (error: unknown) {
+      notes.push(`realm init host ${id}: failed (${codeOf(error)})`);
+    }
+  }
+  return notes;
+}
+
+export interface InitWithHostsResult {
+  readonly summary: InitSummary;
+  readonly notes: readonly string[];
+}
+
+// realm init with its host step: runInit first (a refusal or write failure throws before any host is touched),
+// then autoInstallHosts, unless --no-hosts was given. The notes are one line per host event for the caller to
+// print; the init summary is the same one runInit returns, regardless of the host notes.
+export async function runInitWithHosts(
+  args: InitArgs,
+  deps: InitDeps & Pick<InitHostDeps, "hostRuntimes" | "hostAdaptersDir">,
+): Promise<InitWithHostsResult> {
+  const summary = runInit(args, deps);
+  if (args.noHosts === true) {
+    return { summary, notes: [] };
+  }
+  const notes = await autoInstallHosts({
+    env: deps.env,
+    stateDir: summary.stateDir,
+    ...(deps.hostRuntimes === undefined ? {} : { hostRuntimes: deps.hostRuntimes }),
+    ...(deps.hostAdaptersDir === undefined ? {} : { hostAdaptersDir: deps.hostAdaptersDir }),
+  });
+  return { summary, notes };
 }

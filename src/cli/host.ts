@@ -1,4 +1,4 @@
-// realm host (HOST-07): list, detect, status, install and uninstall for the 22 hosts of the plugin contract
+// realm host (HOST-07): list, detect, status, install, setup and uninstall for the 22 hosts of the plugin contract
 // (src/host), and token status and token rotate for the capability keyring (CAPT-08, D-32-12). The commands never need a
 // running daemon and never spawn a process. Arguments are parsed before
 // any file is read, so a usage error changes nothing. Exit codes follow the other subcommands: 0 success (one
@@ -19,7 +19,7 @@ import { ERROR_CATALOGUE, RealmError, type ErrorCode } from "../core/errors.js";
 import { loadPolicyFile } from "../core/policy.js";
 import { packageVersion } from "../core/package-version.js";
 import { readPresence } from "../host/presence.js";
-import { createHostAdapter, type HostAdapterDeps, type RecipeHostAdapter } from "../host/adapter.js";
+import { createHostAdapter, type HostAdapterDeps, type HostOperationDetail, type RecipeHostAdapter } from "../host/adapter.js";
 import { hostEnvFrom, hostLogPath } from "../host/env.js";
 import { defaultManifestFor } from "../host/manifest.js";
 import { HostRefusal } from "../host/recipe.js";
@@ -34,7 +34,7 @@ import type { EnvironmentLike } from "../session/paths.js";
 import type { CliResult } from "./main.js";
 
 const HOST_USAGE =
-  "realm host: usage: realm host list | detect [<host>] | status [<host>] | install <host> [--dry-run] [--config-home <absolute path>] | uninstall <host> [--dry-run] [--config-home <absolute path>] | token status | token rotate [--revoke-previous]";
+  "realm host: usage: realm host list | detect [<host>] | status [<host>] | install <host> [--dry-run] [--config-home <absolute path>] | uninstall <host> [--dry-run] [--config-home <absolute path>] | setup [<host> ...] | token status | token rotate [--revoke-previous]";
 
 // A user-supplied host name is echoed only when it is short and made of these characters.
 const ECHOABLE_NAME = /^[A-Za-z0-9._-]{1,32}$/;
@@ -56,7 +56,7 @@ export interface HostCliDeps {
   readonly readPolicy?: (path: string) => Policy;
 }
 
-type HostSubcommand = "list" | "detect" | "status" | "install" | "uninstall" | "token status" | "token rotate";
+type HostSubcommand = "list" | "detect" | "status" | "install" | "uninstall" | "setup" | "token status" | "token rotate";
 
 interface MutateArgs {
   readonly kind: "mutate";
@@ -77,13 +77,20 @@ interface TokenArgs {
   readonly revokePrevious: boolean;
 }
 
+// setup with no host covers the detected hosts of SETUP_DEFAULT_HOSTS; with hosts, only those (each must be detected).
+interface SetupArgs {
+  readonly kind: "setup";
+  readonly hosts: readonly HostId[];
+}
+
 type HostArgs =
   | { readonly kind: "list" }
   | { readonly kind: "usage"; readonly unknownHost: string | undefined }
   | { readonly kind: "detect"; readonly host: HostId | undefined }
   | StatusArgs
   | MutateArgs
-  | TokenArgs;
+  | TokenArgs
+  | SetupArgs;
 
 const USAGE_ERROR: HostArgs = { kind: "usage", unknownHost: undefined };
 
@@ -153,6 +160,24 @@ function tokenArgs(rest: readonly string[]): HostArgs {
   return USAGE_ERROR;
 }
 
+// setup takes zero or more host names and no flags; an unknown name is a usage error with the odd-name echo rule.
+function setupArgs(rest: readonly string[]): HostArgs {
+  if (rest.some(isFlag)) {
+    return USAGE_ERROR;
+  }
+  const hosts: HostId[] = [];
+  for (const name of rest) {
+    const host = resolveHostId(name);
+    if (host === undefined) {
+      return { kind: "usage", unknownHost: name };
+    }
+    if (!hosts.includes(host)) {
+      hosts.push(host);
+    }
+  }
+  return { kind: "setup", hosts };
+}
+
 // Exactly the accepted forms; anything else is a usage error.
 function parseHostArgs(words: readonly string[]): HostArgs {
   const [sub, ...rest] = words;
@@ -165,6 +190,8 @@ function parseHostArgs(words: readonly string[]): HostArgs {
     case "install":
     case "uninstall":
       return mutatingArgs(sub, rest);
+    case "setup":
+      return setupArgs(rest);
     case "token":
       return tokenArgs(rest);
     default:
@@ -262,7 +289,7 @@ function listRows(runtimes: Readonly<Record<HostId, HostRuntimeEntry>>): readonl
   });
 }
 
-function subOf(args: MutateArgs | StatusArgs): HostSubcommand {
+function subOf(args: MutateArgs | StatusArgs | SetupArgs): HostSubcommand {
   return args.kind === "mutate" ? args.op : args.kind;
 }
 
@@ -275,6 +302,9 @@ interface Ports {
 function adapterOf(id: HostId, ports: Ports): RecipeHostAdapter {
   return createHostAdapter(ports.runtimes[id], defaultManifestFor(id, packageVersion()), ports.adapterDeps);
 }
+
+// The auto-connect set: with no argument, setup covers every detected host among these and skips the rest silently.
+const SETUP_DEFAULT_HOSTS: readonly HostId[] = Object.freeze(["muse-code", "claude", "codex", "grok-build", "hermes", "omp"]);
 
 async function runDetect(host: HostId | undefined, ports: Ports): Promise<CliResult> {
   const rows: unknown[] = [];
@@ -318,6 +348,61 @@ async function runMutation(args: MutateArgs, ports: Ports): Promise<CliResult> {
     dryRun: result.dryRun,
     actions: result.actions.map((action) => ({ path: action.path, action: action.action, bytes: action.bytes })),
   });
+}
+
+// One setup row: installed/noop rows carry the install actions and the verified status; failed rows carry the code.
+async function runSetup(args: SetupArgs, ports: Ports): Promise<CliResult> {
+  const named = args.hosts.length > 0;
+  const candidates = named ? args.hosts : SETUP_DEFAULT_HOSTS;
+  let targets: readonly HostId[];
+  if (named) {
+    // Preflight every named host before writing anything, so an undetected one refuses with no partial install.
+    for (const id of candidates) {
+      const found = await adapterOf(id, ports).detect(ports.env);
+      if (!found.detected) {
+        const refusal = new HostRefusal("not-detected");
+        return { exitCode: 1, stdout: `${refusal.code}\n`, stderr: `realm host setup: ${id}: ${refusal.refusal}: ${refusal.message}\n` };
+      }
+    }
+    targets = candidates;
+  } else {
+    const detected: HostId[] = [];
+    for (const id of candidates) {
+      const found = await adapterOf(id, ports).detect(ports.env);
+      if (found.detected) {
+        detected.push(id);
+      }
+    }
+    targets = detected;
+  }
+  const rows: unknown[] = [];
+  for (const id of targets) {
+    const adapter = adapterOf(id, ports);
+    let installed: HostOperationDetail;
+    try {
+      installed = await adapter.install(ports.env, { dryRun: false });
+    } catch (error: unknown) {
+      const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+      const reason = error instanceof HostRefusal ? error.refusal : code;
+      rows.push({ id, status: "failed", code, reason });
+      continue;
+    }
+    let verified: string;
+    try {
+      verified = (await adapter.status(ports.env)).status;
+    } catch (error: unknown) {
+      const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+      const reason = error instanceof HostRefusal ? error.refusal : code;
+      rows.push({ id, status: "failed", code, reason });
+      continue;
+    }
+    if (verified !== "installed") {
+      rows.push({ id, status: "failed", code: "POLICY_DENIED", reason: "verify-failed", verified });
+      continue;
+    }
+    rows.push({ id, status: installed.outcome, actions: installed.actions.map((action) => ({ path: action.path, action: action.action, bytes: action.bytes })), verified });
+  }
+  return success(rows);
 }
 
 // The mode the policy sets for capability tokens, or unknown when the policy cannot be loaded: the policy-file doctor item
@@ -372,7 +457,7 @@ function runToken(args: TokenArgs, deps: HostCliDeps): CliResult {
 }
 
 async function runWithStateDir(
-  args: MutateArgs | StatusArgs,
+  args: MutateArgs | StatusArgs | SetupArgs,
   deps: HostCliDeps,
   runtimes: Readonly<Record<HostId, HostRuntimeEntry>>,
   now: () => Date,
@@ -390,7 +475,7 @@ async function runWithStateDir(
       env: hostEnvFrom(deps.env),
       adapterDeps: { stateDir, adaptersDir: deps.hostAdaptersDir ?? defaultAdaptersDir(), logger: log.logger, now },
     };
-    const result = args.kind === "mutate" ? await runMutation(args, ports) : await runStatus(args.host, ports);
+    const result = args.kind === "mutate" ? await runMutation(args, ports) : args.kind === "setup" ? await runSetup(args, ports) : await runStatus(args.host, ports);
     return withFallbackLines(result, log);
   } catch (error: unknown) {
     return withFallbackLines(refusalResult(subOf(args), error), log);

@@ -1,12 +1,10 @@
 // Status rendering for the Omp plugin (OMP-02, OMP-03; P5-D5; ADR-0002 widget merge).
-// Extracted verbatim from src/omp/plugin.ts: one shared label with a readable marker, reason,
-// time and mode disclosure. Cache the full text per UI so any change repaints and identical
-// status reads stay quiet. A known mode is current only after a successful status read and
-// active-tool readback. On a failed read or application, it describes the last success, not
-// the present tool set. Paints land only in the additional-UI widget region (1 text item,
-// 1 label per paint); the under-bar surface is never called. Text shape is byte-identical to
-// the old under-bar text. src/omp/plugin.ts re-exports REALM_STATUS_KEY, REALM_WIDGET_KEY and
-// renderRealmStatus from here, so every import of those names keeps working unchanged.
+// Extracted verbatim from src/omp/plugin.ts: one shared label with a readable marker and the
+// catalogue code when the paint carries one. Cache the full text per UI so any change repaints
+// and identical status reads stay quiet. Paints land only in the additional-UI widget region
+// (1 text item, 1 label per paint); the under-bar surface is never called. src/omp/plugin.ts
+// re-exports REALM_STATUS_KEY, REALM_WIDGET_KEY and renderRealmStatus from here, so every import
+// of those names keeps working unchanged.
 
 import type { PolicyMode } from "../contract/validate.js";
 import type { StateSnapshot } from "../core/state-machine.js";
@@ -42,10 +40,10 @@ export function bucketOfPaint(state: StateSnapshot["state"], code?: string, reas
 
 import type { ActiveSession, OmpStatusUi } from "./plugin.js";
 
-// The single status key (P5-D5). The label, reason, and time are one item, so the indicator can
-// never present two competing labels. After the merge (ADR-0002) this key names the widget region
-// entry, not the under-bar slot: paint() routes through ctx.ui.setWidget with this key, and no code
-// path calls an under-bar status surface.
+// The single status key (P5-D5). The label and code are one item, so the indicator can never
+// present two competing labels. After the merge (ADR-0002) this key names the widget region
+// entry, not the under-bar slot: paint() routes through ctx.ui.setWidget with this key, and no
+// code path calls an under-bar status surface.
 export const REALM_STATUS_KEY = "realm";
 export const REALM_WIDGET_KEY = REALM_STATUS_KEY;
 export const PLUGIN_TOGGLE_WIDGET_KEY = "realm-plugin-toggle";
@@ -69,11 +67,10 @@ export function paintToggleOnce(session: ActiveSession, text: string): boolean {
 
 const lastPainted = new WeakMap<OmpStatusUi, string>();
 
-export function renderRealmStatus(ui: OmpStatusUi, snapshot: StateSnapshot, mode: PolicyMode | null, confirmed: boolean, reconnectCode?: string): boolean {
+export function renderRealmStatus(ui: OmpStatusUi, snapshot: StateSnapshot, _mode: PolicyMode | null, _confirmed: boolean, reconnectCode?: string): boolean {
   const display = displayStatus(snapshot);
   const marker = display.label === STATUS_LABELS.active ? "●" : "○";
-  const modeText = mode === null ? "mode: unknown" : `${confirmed ? "applied mode" : "last successfully applied mode"}: ${mode}${mode === "fail-closed" ? " (Omp host-tool guard; not host process containment)" : ""}`;
-  const text = `${marker} ${display.label} · ${display.reason}${reconnectCode === undefined ? "" : ` (${reconnectCode})`} · ${display.lastTransitionAt} · ${modeText}`;
+  const text = `${marker} ${display.label}${reconnectCode === undefined ? "" : ` (${reconnectCode})`}`;
   if (lastPainted.get(ui) === text) {
     return true;
   }
@@ -148,7 +145,7 @@ export function notifyPaintTransition(session: ActiveSession): boolean {
 }
 
 // The one funnel every status paint goes through: it renders the text and records what was shown. reconnectCode is the code the
-// text carries after the reason; shownCode defaults to it, and an error paint (whose reason is the code) passes its own.
+// text carries in parentheses; shownCode defaults to it, and an error paint (whose reason is the code) passes its own.
 export function paint(
   session: ActiveSession,
   snapshot: StateSnapshot,
@@ -163,48 +160,17 @@ export function paint(
   }
 }
 
-// Paints an error whose reason is a catalogue code.
+// Paints an error whose reason is a catalogue code, carried in the text as the parenthesised code.
 export function paintError(session: ActiveSession, code: string, at: string, confirmed: boolean): void {
-  paint(session, { state: "error", reason: code, lastTransitionAt: at }, session.mode, confirmed, undefined, code);
-}
-
-// Keeps a catalogue code to the reconnect-code slot shape: `cause: CODE`.
-// Anything but a catalogue code renders nothing, so no daemon or host text can
-// enter the widget through the cause. An absent cause paints byte-identical.
-function sanitizeCause(causeCode?: string): string | undefined {
-  if (causeCode === undefined) {
-    return undefined;
-  }
-  return /^[A-Z][A-Z0-9_]*$/.test(causeCode) ? `cause: ${causeCode}` : undefined;
-}
-
-function refusalCauseOf(refusal: NonNullable<ActiveSession["refusal"]>): string | undefined {
-  // The refusal type carries the sanitized catalogue cause as causeCode when the
-  // attach reported one; the `in` narrow reads it only when present, so this
-  // compiles with or without the field.
-  if ("causeCode" in refusal) {
-    const cause: unknown = refusal.causeCode;
-    if (typeof cause === "string") {
-      return cause;
-    }
-  }
-  return undefined;
+  paint(session, { state: "error", reason: code, lastTransitionAt: at }, session.mode, confirmed, code, code);
 }
 
 // Paints a refusal the attach reported, in the same error rendering a thrown attach error uses: the reason is the refusal's code.
-// The stamp is kept while the same code stands, so repaint ticks stay quiet. The optional
-// cause renders sanitized through the reconnect-code slot; absent, paints stay byte-identical.
-export function paintRefusal(session: ActiveSession, code: string, confirmed = false, causeCode?: string): void {
+// The stamp is kept while the same code stands, so repaint ticks stay quiet.
+export function paintRefusal(session: ActiveSession, code: string, confirmed = false): void {
   const at = session.errorStamp?.code === code ? session.errorStamp.at : nowIso();
   session.errorStamp = { code, at };
-  paint(
-    session,
-    { state: "error", reason: code, lastTransitionAt: at },
-    session.mode,
-    confirmed,
-    sanitizeCause(causeCode),
-    code,
-  );
+  paint(session, { state: "error", reason: code, lastTransitionAt: at }, session.mode, confirmed, code, code);
 }
 
 // Paints one successful status read. While the daemon reports the state a refusal was reported in, the refusal stays on
@@ -212,7 +178,7 @@ export function paintRefusal(session: ActiveSession, code: string, confirmed = f
 export function paintStatusRead(session: ActiveSession, snapshot: StateSnapshot): void {
   const refusal = session.refusal;
   if (refusal !== null && refusal.state === snapshot.state) {
-    paintRefusal(session, refusal.code, true, refusalCauseOf(refusal));
+    paintRefusal(session, refusal.code, true);
     return;
   }
   session.refusal = null;

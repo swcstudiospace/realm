@@ -52,13 +52,13 @@ import { runAuditCommand } from "./audit.js";
 import { runCheckpointCommand } from "./checkpoint.js";
 import { runHostCommand } from "./host.js";
 import { runStdioHost, type StdioHostFormat, type StdioSignal, type StdioSignals } from "./stdio-host.js";
-import { INIT_USAGE, InitRefusal, parseInitArgs, runInit } from "./init.js";
+import { INIT_USAGE, InitRefusal, parseInitArgs, runInitWithHosts } from "./init.js";
 
 export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "mcp", "acp", "anchor", "audit", "metrics", "checkpoint", "host"] as const;
 export type CliCommand = (typeof CLI_COMMANDS)[number];
 
 const USAGE =
-  "Usage: realm <init|up|down|status|doctor|mcp|acp|anchor|audit|metrics|checkpoint|host> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|status|down|metrics [--workspace <absolute path>]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm anchor --session <id> [--publish] [--rpc <url>]; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall> [<host>] [--dry-run] [--config-home <absolute path>]; realm host token <status|rotate> [--revoke-previous])";
+  "Usage: realm <init|up|down|status|doctor|mcp|acp|anchor|audit|metrics|checkpoint|host> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|status|down|metrics [--workspace <absolute path>]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm anchor --session <id> [--publish] [--rpc <url>]; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>]; realm host token <status|rotate> [--revoke-previous])";
 const RETRY_INTERVAL_MS = 25;
 const MCP_POLL_INTERVAL_MS = 100;
 
@@ -677,14 +677,14 @@ function auditStateDir(deps: CliDeps): { readonly stateDir: string } | { readonl
 // realm init (ONB-01) runs before any config is read: it is the command that writes the config. A malformed
 // invocation is a usage error (exit 2). A refusal or write failure is its catalogue code on stdout and its detail
 // on stderr (exit 1). Success prints one JSON line of paths and the mode; no file content is printed.
-function runInitCommand(words: readonly string[], deps: CliDeps): CliResult {
+async function runInitCommand(words: readonly string[], deps: CliDeps): Promise<CliResult> {
   const args = parseInitArgs(words);
   if (args === undefined) {
     return { exitCode: 2, stdout: "", stderr: `${INIT_USAGE}\n` };
   }
   try {
-    const summary = runInit(args, { env: deps.env, cwd: deps.cwd ?? process.cwd() });
-    return { exitCode: 0, stdout: `${JSON.stringify(summary)}\n`, stderr: "" };
+    const { summary, notes } = await runInitWithHosts(args, { env: deps.env, cwd: deps.cwd ?? process.cwd() });
+    return { exitCode: 0, stdout: `${JSON.stringify(summary)}\n`, stderr: notes.length === 0 ? "" : `${notes.join("\n")}\n` };
   } catch (error) {
     if (error instanceof InitRefusal) {
       return { exitCode: 1, stdout: `${error.code}\n`, stderr: `realm init: ${error.detail}\n` };

@@ -29,8 +29,8 @@ import {
 const CLOCK_ISO = "2026-11-19T09:30:00.000Z";
 const ACTIVE: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
 const ACTIVE_LABEL = `● ${STATUS_LABELS.active}`;
+const DISCONNECTED_LABEL = `○ ${STATUS_LABELS.disconnected}`;
 const WORKSPACE = "/ws";
-const SEPARATOR = " · ";
 
 // One turn of the event loop: every promise chain here settles in microtasks, so a turn flushes a completed tick.
 function yieldTurn(): Promise<void> {
@@ -262,10 +262,6 @@ function toolCallOf(pi: FakePi): (call: HostToolCall) => Promise<HostToolVerdict
   return handler;
 }
 
-function detailOf(text: string): string {
-  return text.split(SEPARATOR).slice(1, -1).join(SEPARATOR);
-}
-
 const NOT_ACTIVE = { outcome: "refused", code: "REALM_NOT_ACTIVE", retryable: true };
 
 void test("OMPR-05: the session_start handler returns while the deferral is held and nothing has started", async () => {
@@ -275,7 +271,7 @@ void test("OMPR-05: the session_start handler returns while the deferral is held
   await yieldTurn();
 
   assert.equal(rig.ui.texts.length, 1, "only the connecting render has landed");
-  assert.ok(detailOf(rig.ui.last()).startsWith("connecting"), "the status item shows connecting");
+  assert.equal(rig.ui.last(), DISCONNECTED_LABEL, "the status item shows connecting");
   assert.equal(rig.deferred.length, 1, "the attach waits for the deferral");
   assert.deepEqual(rig.attachCalls, [], "attachDaemon has not been called, so nothing was ensured, spawned or dialled");
   assert.deepEqual(rig.standIn.calls, [], "the stand-in has seen no connection");
@@ -331,7 +327,7 @@ void test("OMPR-05: with the deferral run and the up held open, Realm calls are 
   assert.deepEqual(rig.standIn.calls, [], "no tool request reaches the daemon");
   assert.deepEqual(await toolCallOf(rig.pi)({ toolName: "edit" }), { block: true, reason: "REALM_NOT_ACTIVE" });
   assert.deepEqual(rig.pi.activeSets, [], "the host tool set has not been changed");
-  assert.ok(detailOf(rig.ui.last()).startsWith("connecting"), "the item still shows connecting");
+  assert.equal(rig.ui.last(), DISCONNECTED_LABEL, "the item still shows connecting");
 });
 
 void test("OMPR-05: when the daemon answers, the same session adopts the client and the next Realm call is forwarded", async () => {
