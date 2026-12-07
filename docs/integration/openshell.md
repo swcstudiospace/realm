@@ -705,3 +705,57 @@ volume `realm-desktop-<id>` per session, labels `io.realm.managed=true` and
 cleanup is reconcile plus delete-on-destroy plus startup reap of
 unreferenced `realm-desktop-*`. The quota approach is a du-based 5GiB
 default cap, stated here and proven in Phase 75.
+
+## Gateway store isolation: shared SQLite store root cause (2026-12-07)
+
+Recorded 2026-12-07 from a live investigation on the operator host. Sessions
+were dying about every six minutes; the cause was not Realm, the driver or
+token expiry, but a second OpenShell gateway sharing Realm's gateway store.
+
+- **Symptom.** Sessions refreshed every ~362s (refresh gaps p87, n=131,
+  median 362.291s; session generations reached 131). The health probe
+  reported `AGENTOS_CRASH_LOOP` with an `IDENTITY_DENIED` cause, and the
+  gateway logged OCSF `DENIED` events with `unknown_identity` for
+  `sandbox_jwt`: the sandbox still existed, but the gateway no longer knew
+  its identity.
+- **Not token expiry.** The sandbox tokens are non-expiring (`exp` 0, with
+  `sandbox_token_ttl` unset upstream), so no TTL explains the fixed
+  interval.
+- **Actor.** Upstream's stock user unit `openshell-gateway.service`
+  (`StateDirectory=openshell/gateway`) ran a second gateway as the same
+  user. Both gateways defaulted to the same SQLite store,
+  `<home>/.local/state/openshell/gateway/openshell.db`. The stock gateway's
+  store-versus-backend reconcile sweeps every minute and prunes sandbox
+  rows its own compute driver does not list once they pass the 5-minute
+  orphan grace (`ORPHAN_GRACE_PERIOD` and `RECONCILE_INTERVAL` in upstream
+  `crates/openshell-server/src/compute/mod.rs`, revision `bdb956f2cd65`,
+  read 2026-12-07). Realm's sandboxes are invisible to that driver, so
+  every Realm sandbox row looked orphaned and was pruned at
+  grace-plus-sweep age — the observed ~362s.
+- **Evidence, in order.** A live watcher saw the gateway store row for a
+  sandbox disappear while its Podman container still ran; Realm's own
+  gateway journal carried no `DELETE` for it; and two gateway processes
+  held file descriptors on the same `openshell.db`.
+- **Fix.** Realm's gateway must run with its own store:
+  `OPENSHELL_DB_URL=sqlite:<stateDir>/gateway/openshell.db`. The variable
+  is environment-only upstream — the equivalent key is rejected in
+  `gateway.toml` — so it belongs in the gateway unit's environment, not in
+  the rendered TOML. The stock user unit must not share the store with
+  Realm's gateway (its own default store is fine once Realm's gateway no
+  longer uses it). `realm doctor` now has a `gateway-store` item that
+  fails when two gateway processes open one store, so a host that drifts
+  back into sharing is named before sessions start dying.
+- **Session refresh.** The refresh-on-identity-loss mitigation stays in
+  place as defense in depth. With an isolated store it is no longer the
+  mechanism keeping sessions alive, and a refresh cadence of minutes is
+  again a bug to investigate, not background behaviour.
+- **Live proof (2026-12-07).** After the host gateway was moved to its
+  own store (online backup of the shared database, then
+  `OPENSHELL_DB_URL` pinned to the Realm state directory and the gateway
+  restarted; all four sandboxes survived the restart), a 15-minute
+  watcher polling session generations and store rows once a minute
+  (08:46:40Z–09:01:40Z) recorded zero generation increments and zero
+  store-row changes across the four live sessions — each already older
+  than the previous ~362s lifetime when the watch began, and still on
+  the same container at its end. `realm doctor` (local checks) reports
+  the `gateway-store` item passing on that host.

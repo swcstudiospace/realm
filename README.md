@@ -46,6 +46,13 @@ runtime account needs:
 - The OpenShell 0.1.5 CLI, a registered default gateway under that account's
   `HOME`, working gateway trust, and a configured Realm compute driver and
   supervisor. See [OpenShell integration](docs/integration/openshell.md).
+- A gateway store of Realm's own: Realm's gateway runs with
+  `OPENSHELL_DB_URL=sqlite:<stateDir>/gateway/openshell.db` and never shares
+  the default OpenShell SQLite store with a second gateway (such as
+  upstream's stock user unit), whose reconcile loop prunes Realm's sandbox
+  rows. `realm doctor`'s `gateway-store` item fails on a shared store; see
+  the root-cause record in
+  [OpenShell integration](docs/integration/openshell.md).
 - A locally available, digest-pinned AgentOS image matching the driver's
   `REALM_DRIVER_SANDBOX_IMAGE`. The observed reference below names an image
   in local Podman storage; it is not a registry download URL.
