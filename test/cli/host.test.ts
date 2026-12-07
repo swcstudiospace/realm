@@ -747,3 +747,120 @@ void test("ADPT-03: a symlinked owned file is reported unreadable, not drifted, 
   assert.equal(status.status, "drifted");
   assert.deepEqual(status.entries.map((entry) => entry.state), ["unreadable"]);
 });
+
+// ---- setup --------------------------------------------------------------------------------------------------------------------
+
+const SETUP_IDS = ["muse-code", "claude", "codex", "grok-build", "hermes", "omp", "windsurf"] as const;
+
+function multiSetupRig(t: TestContext): { host: FixtureHost; deps: CliDeps; homes: Readonly<Record<(typeof SETUP_IDS)[number], string>> } {
+  const host = makeFixtureHost(t);
+  const homes = {} as Record<(typeof SETUP_IDS)[number], string>;
+  const entries: Partial<Record<HostId, HostRuntimeEntry>> = {};
+  for (const id of SETUP_IDS) {
+    const rel = `.fixture-${id}`;
+    homes[id] = join(host.home, rel);
+    const base: HostRuntimeEntry = { ...fixtureEntry(fixtureRecipe("json-merge")), id, homes: [{ rel, role: "config" as const }] };
+    entries[id] = id === "windsurf" ? { ...base, recipe: null } : base;
+  }
+  const deps: CliDeps = {
+    env: { HOME: host.home, PATH: "", XDG_CONFIG_HOME: join(host.root, "config") },
+    readConfig: () => ({ image: IMAGE, stateDir: host.stateDir, workspaceRoot: join(host.root, "projects") }),
+    now: () => new Date("2026-01-01T00:00:00.000Z"),
+    hostRuntimes: { ...HOST_RUNTIMES, ...entries },
+    hostAdaptersDir: host.adaptersDir,
+  };
+  return { host, deps, homes };
+}
+
+function setupJson(deps: CliDeps, ...words: string[]): Promise<CliResult> {
+  return runCli(["host", "setup", ...words], deps);
+}
+
+interface SetupRow {
+  id: string;
+  status: string;
+  actions?: { path: string; action: string; bytes: number }[];
+  verified?: string;
+  code?: string;
+  reason?: string;
+}
+
+void test("HOST-07-SETUP: setup with no argument covers every detected host among the six and skips undetected ones silently", async (t) => {
+  const m = multiSetupRig(t);
+  mkdirSync(m.homes.claude, { recursive: true });
+  mkdirSync(m.homes.codex, { recursive: true });
+  const rows = json(await setupJson(m.deps)) as SetupRow[];
+  assert.deepEqual(rows.map((row) => row.id), ["claude", "codex"]);
+  for (const row of rows) {
+    assert.equal(row.status, "installed", row.id);
+    assert.equal(row.verified, "installed", row.id);
+    assert.deepEqual(row.actions?.map((action) => [action.path, action.action]), [["settings.json", "create"]], row.id);
+    const firstAction = row.actions.at(0);
+    assert.ok(firstAction !== undefined, row.id);
+    assert.deepEqual(Object.keys(firstAction), ["path", "action", "bytes"], row.id);
+  }
+  assert.equal(existsSync(join(m.homes["muse-code"], "settings.json")), false, "an undetected host is skipped");
+  assert.equal(existsSync(join(m.homes.omp, "settings.json")), false, "an undetected omp is skipped");
+});
+
+void test("HOST-07-SETUP: setup with named hosts installs only those, in the given order", async (t) => {
+  const m = multiSetupRig(t);
+  mkdirSync(m.homes.claude, { recursive: true });
+  mkdirSync(m.homes.codex, { recursive: true });
+  mkdirSync(m.homes.hermes, { recursive: true });
+  const rows = json(await setupJson(m.deps, "codex", "claude")) as SetupRow[];
+  assert.deepEqual(rows.map((row) => row.id), ["codex", "claude"]);
+  assert.ok(rows.every((row) => row.status === "installed" && row.verified === "installed"));
+  assert.equal(existsSync(join(m.homes.codex, "settings.json")), true);
+  assert.equal(existsSync(join(m.homes.claude, "settings.json")), true);
+  assert.equal(existsSync(join(m.homes.hermes, "settings.json")), false, "a detected but unnamed host is not covered");
+});
+
+void test("HOST-07-SETUP: setup naming an undetected host is a clear refusal and writes nothing, not even a partial install", async (t) => {
+  const m = multiSetupRig(t);
+  mkdirSync(m.homes.claude, { recursive: true });
+  const before = treeHash(m.host.home);
+  const result = await setupJson(m.deps, "claude", "codex");
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.stdout, "POLICY_DENIED\n");
+  assert.ok(result.stderr.includes("codex"), result.stderr);
+  assert.ok(result.stderr.includes("not-detected"), result.stderr);
+  assert.ok(result.stderr.startsWith("realm host setup: "), result.stderr);
+  assert.equal(treeHash(m.host.home), before, "no host file changed");
+  assert.equal(existsSync(join(m.host.stateDir, "hosts")), false, "no receipt was written");
+  assert.equal(existsSync(join(m.host.stateDir, "audit")), false, "no audit line was written");
+});
+
+void test("HOST-07-SETUP: a recipe-pending host is reported failed with its code and does not block the healthy host", async (t) => {
+  const m = multiSetupRig(t);
+  mkdirSync(m.homes.claude, { recursive: true });
+  mkdirSync(m.homes.windsurf, { recursive: true });
+  const rows = json(await setupJson(m.deps, "claude", "windsurf")) as SetupRow[];
+  assert.deepEqual(rows.map((row) => [row.id, row.status]), [["claude", "installed"], ["windsurf", "failed"]]);
+  const healthy = rows.find((row) => row.id === "claude");
+  assert.equal(healthy?.verified, "installed");
+  const pending = rows.find((row) => row.id === "windsurf");
+  assert.equal(pending?.code, "POLICY_DENIED");
+  assert.equal(pending.reason, "recipe-pending");
+  const status = json(await runCli(["host", "status", "claude"], m.deps)) as { status: string };
+  assert.equal(status.status, "installed", "the healthy host still installed and verifies");
+  assert.equal(existsSync(join(m.homes.windsurf, "settings.json")), false);
+});
+
+void test("HOST-07-SETUP: re-running setup on a healthy install is a no-op success", async (t) => {
+  const m = multiSetupRig(t);
+  mkdirSync(m.homes.claude, { recursive: true });
+  const first = json(await setupJson(m.deps, "claude")) as SetupRow[];
+  assert.deepEqual(first.map((row) => [row.id, row.status, row.verified]), [["claude", "installed", "installed"]]);
+  const audit = join(m.host.stateDir, "audit", "host-plugins.jsonl");
+  const afterFirst = auditLineCount(audit);
+  assert.equal(afterFirst, 2);
+  const secondResult = await setupJson(m.deps, "claude");
+  assert.equal(secondResult.exitCode, 0, secondResult.stderr);
+  const second = json(secondResult) as SetupRow[];
+  assert.deepEqual(second.map((row) => [row.id, row.status, row.verified]), [["claude", "noop", "installed"]]);
+  assert.ok((second[0]?.actions ?? []).every((action) => action.action === "noop"));
+  assert.equal(auditLineCount(audit), afterFirst, "a noop adds no audit line");
+  const status = json(await runCli(["host", "status", "claude"], m.deps)) as { status: string };
+  assert.equal(status.status, "installed");
+});

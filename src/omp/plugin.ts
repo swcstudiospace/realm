@@ -40,17 +40,16 @@ import {
   isLinkLostCode,
   isRetryableAttachCode,
   reattachTransitionAllowed,
-  refusalCauseText,
   withRefusalCause,
   type BootLink,
   type ResolvedBoot,
 } from "../host/boot.js";
 import { hostToolSetOf, modeOf, setHostMode, type HostToolSet } from "./host-tools.js";
-import { nowIso, notifyPaintTransition, paint, paintError, paintRefusal, paintStatusRead, paintToggleOnce, shownBySession } from "./status-render.js";
+import { nowIso, notifyPaintTransition, paint, paintError, paintRefusal, paintStatusRead, shownBySession } from "./status-render.js";
 
 // Status rendering lives in ./status-render.js (extracted to keep this module under the size
 // ratchet); the names below stay importable from here, unchanged.
-export { REALM_STATUS_KEY, REALM_WIDGET_KEY, PLUGIN_TOGGLE_WIDGET_KEY, renderRealmStatus } from "./status-render.js";
+export { REALM_STATUS_KEY, REALM_WIDGET_KEY, PLUGIN_TOGGLE_WIDGET_KEY, renderRealmStatus, paintToggleOnce } from "./status-render.js";
 
 // ---- Verified host surface (minimal structural reads) ----------------------
 // Each interface names only members the plugin calls. A richer host object is
@@ -189,11 +188,11 @@ export const REALM_RETRY_COMMAND = "realm-retry";
 
 // The Omp plugin toggle text line (SCR-OmpPluginToggle, AC-36/AC-37). State is always a text line,
 // never position or color alone: exactly two states exist. The switch target is 48x28 px (WCAG 2.2
-// SC 2.5.8, a11y sheet); the text line rides the widget/notify surface, the host owns placement.
-// (see pluginToggleLine below): its own key, so the status paints under REALM_WIDGET_KEY keep their
-// dedup and counts untouched. Only the on state can be reached there, because bounds.enabled false
-// returns before any handler exists (AC-37: 0 handlers, 0 paints); the off line stays the contract
-// text for hosts that render it.
+// SC 2.5.8, a11y sheet). The plugin never paints this line; it is the contract text a host
+// renders under PLUGIN_TOGGLE_WIDGET_KEY, separate from the status paints under
+// REALM_WIDGET_KEY. Only the on state can be reached from the plugin, because bounds.enabled
+// false returns before any handler exists (AC-37: 0 handlers, 0 paints); the off line stays
+// the contract text for hosts that render it.
 export const PLUGIN_TOGGLE_TARGET = Object.freeze({ widthPx: 48, heightPx: 28 });
 export function pluginToggleLine(enabled: boolean): string {
   return enabled ? "Realm plugin on — 5 tools registered" : "Realm plugin off — 0 tools registered, status hidden";
@@ -292,22 +291,6 @@ function runCallback(session: ActiveSession, callback: () => void): void {
   } catch (error: unknown) {
     noticeFailure(session, error);
   }
-}
-
-// Paints a refusal the attach reported, carrying its sanitized cause as a fixed suffix of catalogue
-// codes only ("CODE (cause: CAUSE)", via refusalCauseText in src/host/boot.ts): never a path, an
-// environment value or daemon text. The stamp and the shown code keep the bare code, so the
-// retryable/terminal disposition of the code never changes with its cause. Without a catalogue
-// cause this is paintRefusal unchanged, so causeless paints stay byte-identical.
-function paintRefusalWithCause(session: ActiveSession, code: string, causeCode: unknown, confirmed = false): void {
-  const cause = refusalCauseText(causeCode);
-  if (cause === undefined) {
-    paintRefusal(session, code, confirmed);
-    return;
-  }
-  const at = session.errorStamp?.code === code ? session.errorStamp.at : nowIso();
-  session.errorStamp = { code, at };
-  paint(session, { state: "error", reason: code, lastTransitionAt: at }, session.mode, confirmed, cause, code);
 }
 
 // The retry command's reply for one attach outcome.
@@ -492,7 +475,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (attached === null) {
       // The budget or the attach failed. A client that lands later is released, never adopted.
       void pending.then(({ client }) => { client.close(); }, () => undefined);
-      paintRefusalWithCause(session, code, causeCode);
+      paintRefusal(session, code);
       return { outcome: "failed", code, causeCode };
     }
     session.client = attached.client;
@@ -507,14 +490,11 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
         paint(session, attached.status.snapshot, session.mode, true);
       } else {
         session.errorStamp = null;
-        paintRefusalWithCause(session, attached.refusal.code, attached.refusal.causeCode, true);
+        paintRefusal(session, attached.refusal.code, true);
       }
     } else {
-      paintRefusalWithCause(session, attached.hostCode, attached.hostCauseCode);
+      paintRefusal(session, attached.hostCode);
     }
-    // The toggle line paints once per session alongside the first daemon paint, inside this same
-    // error path: a widget failure surfaces as exactly one notice (noticeFailure), never a kill.
-    paintToggleOnce(session, pluginToggleLine(bounds.enabled));
     // The daemon keeps its startup-reap notice for its lifetime; each attach shows it once.
     if (attached.status.notice !== undefined) {
       ctx.ui.notify(attached.status.notice);
@@ -913,15 +893,10 @@ export async function guardHostToolCall(
   }
   try {
     await setHostMode(tools, modeOf(status), isCurrent);
-  } catch (error: unknown) {
-    // Verdict reason stays bare POLICY_DENIED (fails closed, terminal): only the paint carries
-    // the cause, and only when the failure already holds a distinct catalogue code.
-    const causeCode =
-      error instanceof RealmError
-        ? (error.causeCode ?? (error.code !== "POLICY_DENIED" ? error.code : undefined))
-        : undefined;
+  } catch {
+    // Verdict reason stays bare POLICY_DENIED (fails closed, terminal).
     if (!moved()) {
-      paintRefusalWithCause(session, "POLICY_DENIED", causeCode);
+      paintRefusal(session, "POLICY_DENIED");
     }
     return { block: true, reason: "POLICY_DENIED" };
   }

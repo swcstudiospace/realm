@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createRealmPlugin, pluginToggleLine, PLUGIN_TOGGLE_TARGET, renderRealmStatus, REALM_STATUS_KEY, type OmpExtensionApi, type OmpSessionContext, type OmpStatusUi } from "../../src/omp/plugin.js";
+import { createRealmPlugin, pluginToggleLine, PLUGIN_TOGGLE_TARGET, PLUGIN_TOGGLE_WIDGET_KEY, renderRealmStatus, REALM_STATUS_KEY, type OmpExtensionApi, type OmpSessionContext, type OmpStatusUi } from "../../src/omp/plugin.js";
 import { getPluginStatusPaint } from "../../src/omp/status-paint.js";
 import { pluginEnabledOf } from "../../src/omp/extension.js";
 import { BOOT_BOUNDS, resolveBoot } from "../../src/host/boot.js";
@@ -113,15 +113,15 @@ void test("toggle on (explicit 1): 5 tools registered, widget paints, 0 under-ba
   });
   assert.equal(pi.registrations.length, 5, "on registers all 5 Realm tools");
   assert.deepEqual(pi.commands, ["realm-retry"]);
-  // renderRealmStatus is the paint funnel: widget only, byte-identical text shape, 0 under-bar.
+  // renderRealmStatus is the paint funnel: widget only, compact label text, 0 under-bar.
   renderRealmStatus(ui, snapshot, "fail-closed", true);
   assert.equal(ui.widgetCalls.length, 1);
   const first = ui.widgetCalls[0];
   assert.ok(first !== undefined, "one widget paint");
   assert.equal(first.key, REALM_STATUS_KEY);
   assert.equal(ui.underBarCalls.length, 0, "AC-39: 0 under-bar paints");
-  assert.ok(first.text.startsWith("● realm active · container running · "));
-  assert.ok(first.text.endsWith("applied mode: fail-closed (Omp host-tool guard; not host process containment)"));
+  assert.equal(first.text, "● realm active");
+  assert.equal(ui.widgetCalls.filter((call) => call.key === PLUGIN_TOGGLE_WIDGET_KEY).length, 0, "the toggle line is never painted");
   await yieldTurn();
 });
 
@@ -158,7 +158,7 @@ void test("4 truthful daemon states paint snapshot-matching text with 1 label pe
     const ui = new WidgetUi();
     renderRealmStatus(ui, snapshot, "fail-closed", true);
     assert.equal(ui.widgetCalls.length, 1, `one paint for ${snapshot.state}`);
-    assert.ok(ui.widgetCalls[0]?.text.startsWith(marker), `truthful label for ${snapshot.state}`);
+    assert.equal(ui.widgetCalls[0]?.text, marker, `truthful label for ${snapshot.state}`);
     assert.equal(ui.underBarCalls.length, 0);
   }
 });

@@ -69,12 +69,6 @@ const UNBOUND: StateSnapshot = { state: "unbound", reason: "no workspace", lastT
 const ACTIVE_LABEL = `● ${STATUS_LABELS.active}`;
 const DISCONNECTED_LABEL = `○ ${STATUS_LABELS.disconnected}`;
 const WORKSPACE = "/ws";
-const SEPARATOR = " · ";
-const FAIL_CLOSED_STATUS = "applied mode: fail-closed (Omp host-tool guard; not host process containment)";
-const LAST_FAIL_CLOSED_STATUS = "last successfully applied mode: fail-closed (Omp host-tool guard; not host process containment)";
-const ADVISORY_STATUS = "applied mode: advisory";
-const LAST_ADVISORY_STATUS = "last successfully applied mode: advisory";
-const UNKNOWN_STATUS = "mode: unknown";
 
 // Yields one turn of the event loop. No wall-clock wait: the awaited conditions settle on promises.
 // Every promise chain in these tests settles in microtasks, so one turn flushes a completed tick.
@@ -124,14 +118,14 @@ class FakeUi implements OmpStatusUi {
   }
 }
 
-// The status item is "<label> · <reason> · <time> · <mode disclosure>".
+// The status item is "<marker> <label>" with an optional parenthesised catalogue code.
 function labelOf(text: string): string {
-  return text.split(SEPARATOR)[0] ?? "";
+  return text.replace(/ \([A-Z][A-Z0-9_]*\)$/, "");
 }
 
-// Existing detail checks cover the reason and time; mode checks use the complete status text.
+// The painted catalogue code, or "" when the paint carries none.
 function detailOf(text: string): string {
-  return text.split(SEPARATOR).slice(1, -1).join(SEPARATOR);
+  return text.match(/\(([A-Z][A-Z0-9_]*)\)$/)?.[1] ?? "";
 }
 
 function statusTexts(ui: FakeUi): string[] {
@@ -501,9 +495,11 @@ function pollOf(ctx: FakeCtx): ArmedTimer {
   return entry;
 }
 
-// Waits until the start attach has settled: the connecting render and the settled render are both painted.
+// Waits until the start attach has settled: the connecting render has landed and the attach's
+// status read has happened. Compact label-only text means a settled paint can dedup to the
+// connecting paint, so the count>=2 wait is gone; the daemon read is the settled signal.
 async function waitForSettledDetails(fixture: Fixture): Promise<void> {
-  await waitUntil(() => statusTexts(fixture.ui).length >= 2);
+  await waitUntil(() => statusTexts(fixture.ui).length >= 1 && fixture.daemon.count("status") >= 1);
 }
 
 void test("OMP-01: session start attaches the daemon for the session cwd and returns while connecting (P5-D8)", async () => {
@@ -519,7 +515,7 @@ void test("OMP-01: session start attaches the daemon for the session cwd and ret
 
   // The handler returned while the attach is still in flight: only the connecting render has landed.
   assert.deepEqual(labelsOf(fixture.ui), [DISCONNECTED_LABEL]);
-  assert.ok(detailsOf(fixture.ui)[0]?.startsWith("connecting · "), "connecting detail paints first");
+  assert.equal(statusTexts(fixture.ui)[0], DISCONNECTED_LABEL, "connecting label paints first");
   assert.ok(fixture.ctx.timeouts.includes(STARTUP_BUDGET_MS), "the attach runs under the startup budget");
   // attachDaemon is invoked from a microtask, so the workspace root is observed after one turn of the event loop.
   await yieldTurn();
@@ -527,16 +523,16 @@ void test("OMP-01: session start attaches the daemon for the session cwd and ret
 
   gate.resolve();
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
-  assert.equal(lastDetail(fixture.ui), `container running · ${CLOCK_ISO}`);
+  assert.equal(statusTexts(fixture.ui).at(-1), ACTIVE_LABEL);
 });
 
 void test("OMP-01: a successful attach renders the status the daemon reports and never ups the realm (P5-D5)", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
 
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.equal(lastLabel(fixture.ui), ACTIVE_LABEL);
-  assert.equal(lastDetail(fixture.ui), `container running · ${CLOCK_ISO}`);
+  assert.equal(statusTexts(fixture.ui).at(-1), ACTIVE_LABEL);
   assert.equal(fixture.daemon.count("status"), 1, "attach reads status once");
   assert.equal(fixture.daemon.count("call"), 0, "the plugin dispatches no tools");
   // The settled attach clears its budget timer.
@@ -549,7 +545,7 @@ void test("CRASH-04: an attach whose status carries a notice shows it through ui
   fixture.daemon.notice = notice;
   startHandlerOf(fixture.pi)(fixture.ctx);
 
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.deepEqual(fixture.ui.notifications, [notice]);
   // A later repaint tick reads the same status and does not show the notice again.
   const readsBefore = fixture.daemon.count("status");
@@ -563,7 +559,7 @@ void test("CRASH-04: an attach whose status carries no notice never calls ui.not
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
 
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.deepEqual(fixture.ui.notifications, []);
 });
 
@@ -573,7 +569,7 @@ void test("OMP-01 (a): an attach failure settles disconnected with the catalogue
 
   await waitForDetail(fixture.ui, "AGENTOS_CRASH_LOOP");
   assert.equal(lastLabel(fixture.ui), DISCONNECTED_LABEL);
-  assert.match(lastDetail(fixture.ui) ?? "", /^AGENTOS_CRASH_LOOP · /);
+  assert.match(lastDetail(fixture.ui) ?? "", /^AGENTOS_CRASH_LOOP$/);
   // No daemon was attached, so the guard has no client and refuses a guarded edit.
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "edit" }), { block: true, reason: "REALM_NOT_ACTIVE" });
 });
@@ -587,7 +583,7 @@ void test("OMP-01 (c): a refused up with a live status paints the refusal code a
 
   await waitForDetail(fixture.ui, "PODMAN_UNSUPPORTED_VERSION");
   assert.equal(lastLabel(fixture.ui), DISCONNECTED_LABEL);
-  assert.match(lastDetail(fixture.ui) ?? "", /^PODMAN_UNSUPPORTED_VERSION · /);
+  assert.match(lastDetail(fixture.ui) ?? "", /^PODMAN_UNSUPPORTED_VERSION$/);
   assert.ok(
     !statusTexts(fixture.ui).some((text) => text.includes(displayStatus(UNBOUND).reason)),
     "the refusal replaces the daemon's own unbound reason",
@@ -614,13 +610,13 @@ void test("OMP-01 (c): a status read that reports a different state replaces the
   pollOf(fixture.ctx).callback();
   await waitUntil(() => fixture.daemon.count("status") > readsBefore);
   await yieldTurn();
-  assert.match(lastDetail(fixture.ui) ?? "", /^PODMAN_UNSUPPORTED_VERSION · /);
+  assert.match(lastDetail(fixture.ui) ?? "", /^PODMAN_UNSUPPORTED_VERSION$/);
   assert.equal(statusTexts(fixture.ui).length, paintsBefore, "a repeat tick of the same state paints nothing");
 
   // A status read that reports a different state replaces the refusal text.
   fixture.daemon.snapshot = ACTIVE;
   pollOf(fixture.ctx).callback();
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.equal(lastLabel(fixture.ui), ACTIVE_LABEL);
   assert.equal(lastDetail(fixture.ui)?.includes("PODMAN_UNSUPPORTED_VERSION"), false);
 });
@@ -638,7 +634,7 @@ void test("OMP-01 (a): an attach that outlives the startup budget settles discon
   expireTimer(fixture.ctx, STARTUP_BUDGET_MS);
   await waitForDetail(fixture.ui, "STARTUP_BUDGET_EXCEEDED");
   assert.equal(lastLabel(fixture.ui), DISCONNECTED_LABEL);
-  assert.match(lastDetail(fixture.ui) ?? "", /^STARTUP_BUDGET_EXCEEDED · /);
+  assert.match(lastDetail(fixture.ui) ?? "", /^STARTUP_BUDGET_EXCEEDED$/);
 
   // The attach lands after the budget: it is closed, never adopted, so the guard still has no client.
   gate.resolve();
@@ -663,7 +659,7 @@ void test("OMP-01: an attachDaemon that throws synchronously paints disconnected
 void test("OMP-01 (b): session shutdown closes the client, never calls down, and refuses guarded calls after (P5-D8)", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   shutdownHandlerOf(fixture.pi)();
   assert.equal(fixture.daemon.count("close"), 1, "shutdown closes the client once");
@@ -680,7 +676,7 @@ void test("OMP-01 (b): session shutdown closes the client, never calls down, and
 void test("OMP-02: every status read paints one shared label across every transition, in one status item (P5-D5)", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
   fixture.daemon.snapshot = { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
@@ -697,53 +693,48 @@ void test("OMP-02: every status read paints one shared label across every transi
   assert.ok(labels.includes(DISCONNECTED_LABEL), "disconnected renders");
   assert.ok(labels.includes(ACTIVE_LABEL), "active renders");
   assert.equal(labels.at(-1), ACTIVE_LABEL, "the last transition leaves the active label");
-  // One status item carries the label, the reason, and the time: no second status key competes with it.
-  // The toggle line rides its own widget key (PLUGIN_TOGGLE_WIDGET_KEY), painted once at boot.
+  // One status item carries the label alone: no second status key competes with it, and the
+  // toggle line is never painted.
   const keys = new Set(fixture.ui.calls.map((call) => call.key));
-  assert.deepEqual(keys, new Set([REALM_STATUS_KEY, PLUGIN_TOGGLE_WIDGET_KEY]));
-  assert.equal(statusTexts(fixture.ui).at(-1), `${ACTIVE_LABEL} · container running · ${CLOCK_ISO} · ${FAIL_CLOSED_STATUS}`);
+  assert.deepEqual(keys, new Set([REALM_STATUS_KEY]));
+  assert.equal(fixture.ui.calls.filter((call) => call.key === PLUGIN_TOGGLE_WIDGET_KEY).length, 0, "the toggle line is never painted");
+  assert.equal(statusTexts(fixture.ui).at(-1), ACTIVE_LABEL);
 });
 
-void test("OMP-03: the reason and last-transition time follow the label in the one status item on every transition (P5-D5)", async () => {
+void test("OMP-03: the label alone paints in the one status item on every transition, with no reason or time (P5-D5)", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
-  // Tooltip deviation (P5-D5): the host offers no tooltip, so the reason and the ISO instant ride in the
-  // text of the one status item on every transition.
-  const transitions: Array<{ readonly snapshot: StateSnapshot; readonly label: string; readonly detail: string }> = [
-    {
-      snapshot: { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO },
-      label: DISCONNECTED_LABEL,
-      detail: `AGENTOS_CRASH_LOOP · ${CLOCK_ISO}`,
-    },
-    { snapshot: ACTIVE, label: ACTIVE_LABEL, detail: `container running · ${CLOCK_ISO}` },
+  const transitions: Array<{ readonly snapshot: StateSnapshot; readonly label: string }> = [
+    { snapshot: { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO }, label: DISCONNECTED_LABEL },
+    { snapshot: ACTIVE, label: ACTIVE_LABEL },
   ];
   for (const transition of transitions) {
     fixture.daemon.snapshot = transition.snapshot;
     await toolCall({ toolName: "edit" });
-    assert.equal(lastLabel(fixture.ui), transition.label, `label for ${transition.detail}`);
-    assert.equal(lastDetail(fixture.ui), transition.detail);
+    assert.equal(statusTexts(fixture.ui).at(-1), transition.label, `label-only text for ${transition.snapshot.state}`);
+    assert.equal(lastDetail(fixture.ui), "", "a successful status read carries no catalogue code");
   }
 });
 
 void test("OMP-02: a daemon transition reaches the indicator on the poll, with no guarded call (P5-D5)", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   fixture.daemon.snapshot = { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
   pollOf(fixture.ctx).callback();
   await waitUntil(() => lastLabel(fixture.ui) === DISCONNECTED_LABEL);
-  assert.equal(lastDetail(fixture.ui), `AGENTOS_CRASH_LOOP · ${CLOCK_ISO}`);
+  assert.equal(statusTexts(fixture.ui).at(-1), DISCONNECTED_LABEL);
   // First poll after attach only sets the silent baseline (connected -> terminal baselines; startup/link notices stay attach-owned).
   assert.deepEqual(fixture.ui.notifications, []);
 
   fixture.daemon.snapshot = ACTIVE;
   pollOf(fixture.ctx).callback();
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
-  assert.equal(lastDetail(fixture.ui), `container running · ${CLOCK_ISO}`);
+  assert.equal(statusTexts(fixture.ui).at(-1), ACTIVE_LABEL);
   // Second poll notifies the terminal -> connected transition exactly once.
   assert.deepEqual(fixture.ui.notifications, ["realm status: connected"]);
 
@@ -757,7 +748,7 @@ void test("OMP-02: a daemon transition reaches the indicator on the poll, with n
 void test("OMP-02: session start arms one poll at the bounded interval, and an unchanged poll paints nothing (P5-D5)", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   assert.equal(fixture.ctx.intervals.length, 1, "one poll per session");
   assert.equal(pollOf(fixture.ctx).ms, STATUS_POLL_MS);
@@ -772,7 +763,7 @@ void test("OMP-02: session start arms one poll at the bounded interval, and an u
 void test("OMP-02: a poll tick that lands while a read is in flight does not stack reads (P5-D5)", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   fixture.daemon.hangStatus = true;
 
   pollOf(fixture.ctx).callback();
@@ -784,14 +775,14 @@ void test("OMP-02: a poll tick that lands while a read is in flight does not sta
 void test("OMP-02: a failed poll read paints its code once, and a repeat of the same failure stays quiet (P5-D5)", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   fixture.daemon.hangStatus = true;
 
   pollOf(fixture.ctx).callback();
   expireTimer(fixture.ctx, GUARD_STATUS_BUDGET_MS);
   await waitUntil(() => lastLabel(fixture.ui) === DISCONNECTED_LABEL);
-  assert.match(lastDetail(fixture.ui) ?? "", /^TOOL_TIMEOUT · /);
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(LAST_FAIL_CLOSED_STATUS));
+  assert.match(lastDetail(fixture.ui) ?? "", /^TOOL_TIMEOUT$/);
+  assert.equal(fixture.view().mode, "fail-closed", "the last applied mode is retained in the view");
   const paintsAfterFirstFailure = fixture.ui.calls.length;
 
   pollOf(fixture.ctx).callback();
@@ -804,7 +795,7 @@ void test("OMP-02: a failed poll read paints its code once, and a repeat of the 
 void test("OMP-02: a poll tick that fires after shutdown reads no status and paints nothing (P5-D5)", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const poll = pollOf(fixture.ctx);
 
   shutdownHandlerOf(fixture.pi)();
@@ -824,14 +815,14 @@ void test("OMP-04: the retry command re-runs the attach path and moves error to 
   await waitForDetail(fixture.ui, "AGENTOS_CRASH_LOOP");
   assert.equal(lastLabel(fixture.ui), DISCONNECTED_LABEL);
 
-  const detailsBefore = detailsOf(fixture.ui).length;
+  const paintsBefore = statusTexts(fixture.ui).length;
   const result = await command.handler();
 
   assert.match(result, /active/, "retry reports the active state");
   assert.deepEqual(fixture.attachCalls, [WORKSPACE, WORKSPACE], "retry runs the same attach with the session cwd");
-  const after = detailsOf(fixture.ui).slice(detailsBefore);
-  const connectingAt = after.findIndex((text) => text.startsWith("connecting"));
-  const activeAt = after.findIndex((text) => text.includes("container running"));
+  const after = statusTexts(fixture.ui).slice(paintsBefore);
+  const connectingAt = after.findIndex((text) => labelOf(text) === DISCONNECTED_LABEL);
+  const activeAt = after.findIndex((text) => labelOf(text) === ACTIVE_LABEL);
   assert.ok(connectingAt !== -1 && activeAt !== -1 && connectingAt < activeAt, `retry passes through connecting then active: ${after.join(" | ")}`);
   assert.equal(lastLabel(fixture.ui), ACTIVE_LABEL);
 });
@@ -861,7 +852,7 @@ void test("OMP-05: required mode refuses host edit while the realm is non-active
 void test("OMP-05 (c): required mode blocks an edit when the status snapshot says not active (P5-D6)", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
   fixture.daemon.snapshot = { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
@@ -907,7 +898,7 @@ void test("OMP-05: read, list, status, and retry pass the guard untouched withou
 void test("OMP-05 (d): required mode blocks an edit when the status fetch times out (P5-D6)", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   fixture.daemon.hangStatus = true;
 
   const verdict = toolCallOf(fixture.pi)({ toolName: "edit" });
@@ -920,7 +911,7 @@ void test("OMP-05 (d): required mode blocks an edit when the status fetch times 
 void test("OMP-05 (d): advisory mode refuses an edit when the status fetch times out and warns nothing (P5-D6, CR-01)", async () => {
   const fixture = makeFixture({ mode: "advisory" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   fixture.daemon.hangStatus = true;
 
   const verdict = toolCallOf(fixture.pi)({ toolName: "edit" });
@@ -975,7 +966,7 @@ void test("timers: session shutdown clears the attach budget and the poll, and a
 void test("timers: session shutdown settles an in-flight guard read as refused and clears its timer (P5-D6)", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   fixture.daemon.hangStatus = true;
 
   const verdict = toolCallOf(fixture.pi)({ toolName: "edit" });
@@ -989,7 +980,7 @@ void test("timers: session shutdown settles an in-flight guard read as refused a
 void test("timers: a settled attach and a settled guard read leave no timer armed (CORE-06)", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const budgetHandle = armedTimer(fixture.ctx, STARTUP_BUDGET_MS).handle;
   assert.ok(fixture.ctx.cleared.includes(budgetHandle), "the settled attach clears its budget");
 
@@ -1005,14 +996,14 @@ void test("timers: a settled attach and a settled guard read leave no timer arme
 void test("OMP-01 / MED-02: a budget timer that fires after the attach settled does not overwrite the settled status (P5-D8)", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   // A host may run an already-queued timer after clearTimer; it must not paint over the status.
   const paintsBefore = fixture.ui.calls.length;
   armedTimer(fixture.ctx, STARTUP_BUDGET_MS).callback();
   assert.equal(fixture.ui.calls.length, paintsBefore, "the late expiry paints nothing");
   assert.equal(lastLabel(fixture.ui), ACTIVE_LABEL);
-  assert.equal(lastDetail(fixture.ui), `container running · ${CLOCK_ISO}`);
+  assert.equal(statusTexts(fixture.ui).at(-1), ACTIVE_LABEL);
 });
 
 void test("OMP-02 / MED-03: a throwing status write leaves the paint cache stale so the next render repaints (P5-D5)", () => {
@@ -1035,7 +1026,7 @@ void test("OMP-02 / MED-03: a throwing status write leaves the paint cache stale
   renderRealmStatus(ui, snapshot, null, false);
 
   assert.deepEqual(writes, [
-    { key: REALM_STATUS_KEY, text: `${DISCONNECTED_LABEL} · STARTUP_BUDGET_EXCEEDED · ${CLOCK_ISO} · ${UNKNOWN_STATUS}` },
+    { key: REALM_STATUS_KEY, text: DISCONNECTED_LABEL },
   ]);
 });
 
@@ -1075,7 +1066,7 @@ void test("OMPX-02: a Realm tool hands its input to the daemon as one frozen Too
   const refusal: ToolOutcome = { outcome: "refused", tool: "read", code: "PATH_ESCAPE", retryable: false };
   fixture.daemon.callOutcome = refusal;
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   const result = await toolOf(fixture.pi, "read").execute("call-1", { path: "notes/a.txt", maxBytes: 16 });
   assert.deepEqual(fixture.daemon.dispatched.at(-1), { read: { path: "notes/a.txt", maxBytes: 16 } });
@@ -1105,7 +1096,7 @@ void test("OMPX-02: a Realm tool called with no attached daemon refuses with REA
 void test("OMPX-03: fail-closed attach removes every built-in outside the allowlist, reads the set back, and keeps the Realm tools", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   assert.equal(fixture.pi.activeSets.length, 1, "one removal per attach");
   assert.deepEqual(sortedNames(fixture.pi.activeSets[0] ?? []), FAIL_CLOSED_ALLOWLIST);
@@ -1123,7 +1114,7 @@ void test("OMPX-03 / B8: a removal that does not hold paints POLICY_DENIED, keep
   await waitForDetail(fixture.ui, "POLICY_DENIED");
 
   assert.equal(lastLabel(fixture.ui), DISCONNECTED_LABEL);
-  assert.match(lastDetail(fixture.ui) ?? "", /^POLICY_DENIED · /);
+  assert.match(lastDetail(fixture.ui) ?? "", /^POLICY_DENIED$/);
   assert.equal(fixture.daemon.count("close"), 0, "the daemon answered its status, so its client is adopted, not released (B8)");
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), { block: true, reason: "POLICY_DENIED" });
   fixture.daemon.callOutcome = { outcome: "refused", tool: "status", code: "REALM_UNBOUND", retryable: false };
@@ -1146,14 +1137,14 @@ void test("OMPX-03: before the first attach settles no mode is known, so a host 
   assert.equal(fixture.pi.activeSets.length, 0, "nothing is removed before the attach reads the mode");
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), { block: true, reason: "POLICY_DENIED" });
   gate.resolve();
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.equal(fixture.pi.activeSets.length, 1, "the removal runs once the mode is read");
 });
 
 void test("OMPX-03: in fail-closed mode the tool_call backstop refuses a host bash call with a catalogue code and passes the read-only tools", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
   const bash = await toolCall({ toolName: "bash" });
@@ -1241,7 +1232,7 @@ void test("B3 / T3: reachable, realm not active, fail-closed: the daemon's REALM
 void test("B4 / T4: a host write failure from the daemon propagates as an error and is never reported as success", async () => {
   const fixture = makeFixture({ mode: "advisory" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   fixture.daemon.callError = "WRITE_NOT_ATOMIC";
 
   const result = await toolOf(fixture.pi, "write").execute("call-1", { path: "notes.txt", content: "hello" });
@@ -1268,7 +1259,7 @@ void test("B9 / T5: the Realm write stays active across every realm transition, 
 void test("B9 / T6: advisory with an unreadable status refuses the Realm write before any daemon call, and the write stays active", async () => {
   const fixture = makeFixture({ mode: "advisory" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   fixture.daemon.hangStatus = true;
   const verdict = toolCallOf(fixture.pi)({ toolName: "write" });
@@ -1323,7 +1314,7 @@ function makeRegisteredWorkspace(t: TestContext, mode: PolicyMode): {
 void test("HARN-02 C1: registered advisory write warns on every inactive invocation and writes exact host bytes", async (t) => {
   const { fixture, workspace, stateDir } = makeRegisteredWorkspace(t, "advisory");
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "runner unavailable");
+  await waitUntil(() => fixture.view().state === "error");
   const write = toolOf(fixture.pi, "write");
   for (const [index, content] of ["first π\n", "second 🙂\n"].entries()) {
     const invocationId: string = index === 0 ? "advisory-0" : "advisory-1";
@@ -1344,7 +1335,7 @@ void test("HARN-02 C1: registered advisory write warns on every inactive invocat
 void test("HARN-02 C2: registered inactive fail-closed write refuses REALM_NOT_ACTIVE without a host file", async (t) => {
   const { fixture, workspace } = makeRegisteredWorkspace(t, "fail-closed");
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "runner unavailable");
+  await waitUntil(() => fixture.view().state === "error");
   const result = await toolOf(fixture.pi, "write").execute("inactive", { path: "c2.txt", content: "denied" });
   assert.deepEqual(result.details, { outcome: "refused", tool: "write", code: "REALM_NOT_ACTIVE", retryable: true, state: "refused", reason: "The realm is not active; the request can run once the session reaches active." });
   assert.ok(!existsSync(join(workspace, "c2.txt")));
@@ -1357,7 +1348,7 @@ for (const mode of ["advisory", "fail-closed"] as const) {
   void test(`HARN-02: registered ${mode} write refuses an unreachable daemon without host fallback`, async (t) => {
     const { fixture, workspace } = makeRegisteredWorkspace(t, mode);
     startHandlerOf(fixture.pi)(fixture.ctx);
-    await waitForDetail(fixture.ui, "runner unavailable");
+    await waitUntil(() => fixture.view().state === "error");
     fixture.daemon.failStatus = "REALM_NOT_ACTIVE";
     // The dispatch replaces the real dispatcher route, so the refusal is set on the dispatch itself.
     fixture.daemon.call = () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE"));
@@ -1373,7 +1364,7 @@ for (const mode of ["advisory", "fail-closed"] as const) {
 void test("HARN-02 C1: registered advisory writes propagate validation, path and conditional-write failures", async (t) => {
   const { fixture, workspace } = makeRegisteredWorkspace(t, "advisory");
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "runner unavailable");
+  await waitUntil(() => fixture.view().state === "error");
   writeFileSync(join(workspace, "existing.txt"), "original");
   symlinkSync(join(workspace, "existing.txt"), join(workspace, "link.txt"));
   const write = toolOf(fixture.pi, "write");
@@ -1397,7 +1388,7 @@ void test("HARN-02 C1: registered advisory writes propagate validation, path and
 void test("P16 (b): the mode is published only after the tool set takes it, so a refused change leaves the last published mode", async () => {
   const fixture = makeFixture({ mode: "advisory" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
   fixture.daemon.mode = "fail-closed";
@@ -1416,7 +1407,7 @@ void test("P16 (b): the mode is published only after the tool set takes it, so a
 void test("P16 (c): in the same mode, a built-in that Omp puts back is removed again on the next guarded call", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   await fixture.pi.setActiveTools([...fixture.pi.getActiveTools(), "edit"]);
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), { block: true, reason: "POLICY_DENIED" });
@@ -1426,7 +1417,7 @@ void test("P16 (c): in the same mode, a built-in that Omp puts back is removed a
 void test("P16 (d): a Realm tool that drops out of the active set is put back by the next guarded call in the same mode", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   await fixture.pi.setActiveTools(fixture.pi.getActiveTools().filter((name) => name !== "write"));
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), { block: true, reason: "POLICY_DENIED" });
@@ -1436,7 +1427,7 @@ void test("P16 (d): a Realm tool that drops out of the active set is put back by
 void test("P16 (e): a status whose mode cannot be read is refused: no host tool changes and the guarded call is refused", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   const setsBefore = fixture.pi.activeSets.length;
   fixture.daemon.mode = "unreadable" as unknown as PolicyMode;
@@ -1506,7 +1497,7 @@ void test("P16 (a): a setter that resolves after its attach budget expired is re
   await waitUntil(() => fixture.pi.activeSets.length === 1);
   expireTimer(fixture.ctx, STARTUP_BUDGET_MS);
   await waitForDetail(fixture.ui, "STARTUP_BUDGET_EXCEEDED");
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(UNKNOWN_STATUS));
+  assert.equal(statusTexts(fixture.ui).at(-1), `${DISCONNECTED_LABEL} (STARTUP_BUDGET_EXCEEDED)`);
 
   gate.resolve();
   await waitUntil(() => fixture.tools.inFlight === 0);
@@ -1515,7 +1506,7 @@ void test("P16 (a): a setter that resolves after its attach budget expired is re
 
   fixture.pi.holdSetters = null;
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST), "the next session's read leaves the planned set");
   assert.deepEqual(sortedNames(fixture.tools.removed), REMOVED_BUILTINS);
   assert.equal(await publishedModeOf(fixture), "fail-closed");
@@ -1529,7 +1520,7 @@ void test("P16 (a): a setter that resolves after session shutdown is read back, 
   await waitUntil(() => fixture.pi.activeSets.length === 1);
   shutdownHandlerOf(fixture.pi)();
   const paintsAtShutdown = statusTexts(fixture.ui).length;
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(UNKNOWN_STATUS));
+  assert.equal(statusTexts(fixture.ui).at(-1), DISCONNECTED_LABEL);
 
   gate.resolve();
   await waitUntil(() => fixture.tools.inFlight === 0);
@@ -1539,10 +1530,10 @@ void test("P16 (a): a setter that resolves after session shutdown is read back, 
 
   fixture.pi.holdSetters = null;
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST), "the next session finds the planned set");
   assert.equal(fixture.pi.activeSets.length, 1, "the next session changes nothing");
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(FAIL_CLOSED_STATUS));
+  assert.equal(fixture.view().mode, "fail-closed");
 });
 
 void test("P16 (a): a setter that resolves after a new session start is read back, and the new session's read finds the plan in place", async () => {
@@ -1555,7 +1546,7 @@ void test("P16 (a): a setter that resolves after a new session start is read bac
   await waitUntil(() => fixture.tools.inFlight === 2);
 
   gate.resolve();
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.equal(fixture.pi.activeSets.length, 1, "the new session finds the set already at the plan and changes nothing");
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST));
   assert.deepEqual(sortedNames(fixture.tools.removed), REMOVED_BUILTINS);
@@ -1564,7 +1555,7 @@ void test("P16 (a): a setter that resolves after a new session start is read bac
 void test("P16 (lifecycle a): active-tool drift in the same mode is restored on the next guarded call", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   await fixture.pi.setActiveTools([...fixture.pi.getActiveTools().filter((name) => name !== "write"), "edit"]);
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT);
@@ -1575,7 +1566,7 @@ void test("P16 (lifecycle a): active-tool drift in the same mode is restored on 
 void test("P16 (lifecycle b): fail-closed, advisory, then fail-closed moves the active set and the published mode at each step", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST), "fail-closed holds the allowlist");
   assert.equal(await publishedModeOf(fixture), "fail-closed");
@@ -1596,7 +1587,7 @@ void test("P16 (lifecycle b): fail-closed, advisory, then fail-closed moves the 
 void test("P16 (lifecycle c): a failed restore followed by an unavailable daemon leaves the planned set, and edit is refused on an unreadable status whatever the last published mode", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
   await fixture.pi.setActiveTools(fixture.pi.getActiveTools().filter((name) => name !== "write"));
@@ -1645,7 +1636,7 @@ void test("P16 (lifecycle d): a deferred setter outlives its timeout, a retry an
   gate.resolve();
   await waitUntil(() => fixture.tools.inFlight === 0);
   pollOf(fixture.ctx).callback();
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST), "the poll of the new session leaves the planned set");
   assert.deepEqual(sortedNames(fixture.tools.removed), REMOVED_BUILTINS);
   assert.equal(await publishedModeOf(fixture), "fail-closed");
@@ -1654,7 +1645,7 @@ void test("P16 (lifecycle d): a deferred setter outlives its timeout, a retry an
 void test("P16 (lifecycle e): a registered tool that disappears from the registry is not restored, and leaves the owed list", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.ok(fixture.tools.removed.includes("edit"), "edit is owed while fail-closed removes it");
 
   fixture.pi.dropBuiltin("edit");
@@ -1668,7 +1659,7 @@ void test("P16 (lifecycle e): a registered tool that disappears from the registr
 void test("P16 (lifecycle f): a tool the user deactivated stays deactivated across a mode cycle", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   await fixture.pi.setActiveTools(fixture.pi.getActiveTools().filter((name) => name !== "glob"));
 
   for (const mode of ["advisory", "fail-closed", "advisory", "fail-closed"] as const) {
@@ -1682,7 +1673,7 @@ void test("P16 (lifecycle f): a tool the user deactivated stays deactivated acro
 void test("P16 (lifecycle g): a refused setter never publishes the new mode", async () => {
   const fixture = makeFixture({ mode: "advisory" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.equal(await publishedModeOf(fixture), "advisory");
 
   fixture.daemon.mode = "fail-closed";
@@ -1745,10 +1736,11 @@ function fireWait(ctx: FakeCtx): void {
   ctx.clearTimer(wait.handle);
 }
 
-// Resolves once a drop has armed its wait. The wait is pending and the status item paints connecting, which the plugin does only
-// after it arms the wait. A guard read still in flight is also pending, so the pending count alone would resolve too early.
+// Resolves once a drop has armed its wait. The wait is pending and the status item paints the
+// disconnected label, which the plugin does only after it arms the wait. A guard read still
+// in flight is also pending, so the pending count alone would resolve too early.
 async function waitArmed(fixture: Fixture): Promise<void> {
-  await waitUntil(() => pendingWaits(fixture.ctx).length === 1 && (lastDetail(fixture.ui) ?? "").startsWith("connecting"));
+  await waitUntil(() => pendingWaits(fixture.ctx).length === 1 && lastLabel(fixture.ui) === DISCONNECTED_LABEL);
 }
 
 // Drives a streak whose every attach fails: each wait fires in turn, and the last attach exhausts the cap. Returns the wait lengths.
@@ -1766,7 +1758,7 @@ async function exhaustStreak(fixture: Fixture): Promise<number[]> {
 void test("O4 R1: a dropped link is detected on the poll, paints connecting, and re-attaches after one jittered wait to active", async () => {
   const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(1) } });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   fixture.daemon.failStatus = "REALM_NOT_ACTIVE";
   pollOf(fixture.ctx).callback();
@@ -1774,7 +1766,7 @@ void test("O4 R1: a dropped link is detected on the poll, paints connecting, and
   const wait = soleWait(fixture.ctx);
   assert.ok(wait.ms >= 500 && wait.ms <= 1000, `attempt 1 waits within [500, 1000] ms, got ${String(wait.ms)}`);
   assert.equal(lastLabel(fixture.ui), DISCONNECTED_LABEL);
-  assert.match(lastDetail(fixture.ui) ?? "", /^connecting \(REALM_NOT_ACTIVE\) · /);
+  assert.match(statusTexts(fixture.ui).at(-1) ?? "", /^○ realm disconnected \(REALM_NOT_ACTIVE\)$/);
   assert.equal(fixture.daemon.count("close"), 1, "the dropped client is closed once");
 
   fixture.daemon.failStatus = undefined;
@@ -1822,7 +1814,7 @@ void test("O4 R3: retry exhaustion reaches FAILED with the catalogue code, notif
   await exhaustStreak(fixture);
   assert.equal(fixture.attachCalls.length, 1 + REATTACH_RETRY_CAP, "one attach at start and one per wait");
   assert.equal(lastLabel(fixture.ui), DISCONNECTED_LABEL);
-  assert.match(lastDetail(fixture.ui) ?? "", /^REALM_NOT_ACTIVE · /, "the label carries the catalogue code");
+  assert.match(lastDetail(fixture.ui) ?? "", /^REALM_NOT_ACTIVE$/, "the label carries the catalogue code");
   assert.ok(
     fixture.ui.notifications.some((text) => text.includes("REALM_NOT_ACTIVE") && text.includes(`/${REALM_RETRY_COMMAND}`)),
     "FAILED notifies the code and the /realm-retry action",
@@ -1846,14 +1838,14 @@ void test("O4 R4: a non-retryable refusal reaches FAILED at once with no wait", 
     await waitUntil(() => fixture.ui.notifications.some((text) => text.includes(`/${REALM_RETRY_COMMAND}`)));
     assert.equal(fixture.attachCalls.length, 1, `${code}: no re-attach is made`);
     assert.deepEqual(pendingTimers(fixture.ctx), [], `${code}: no wait is armed`);
-    assert.match(lastDetail(fixture.ui) ?? "", new RegExp(`^${code} · `), `${code}: the label carries its own code`);
+    assert.match(lastDetail(fixture.ui) ?? "", new RegExp(`^${code}$`), `${code}: the label carries its own code`);
   }
 });
 
 void test("O4 R5: shutdown during a backoff clears the wait and starts no attach", async () => {
   const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(5) } });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   fixture.daemon.failStatus = "REALM_NOT_ACTIVE";
   pollOf(fixture.ctx).callback();
   await waitArmed(fixture);
@@ -1870,7 +1862,7 @@ void test("O4 R5: shutdown during a backoff clears the wait and starts no attach
 void test("O4 R6: a second loss signal during a wait arms no second timer; realm-retry cancels the wait and attaches once; the counter resets", async () => {
   const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(6) } });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   fixture.daemon.failStatus = "REALM_NOT_ACTIVE";
   pollOf(fixture.ctx).callback();
   await waitArmed(fixture);
@@ -1901,11 +1893,11 @@ void test("O4 R7: with the option absent or disabled, a drop behaves exactly as 
   for (const variant of variants) {
     const fixture = makeFixture(variant);
     startHandlerOf(fixture.pi)(fixture.ctx);
-    await waitForDetail(fixture.ui, "container running");
+    await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
     fixture.daemon.failStatus = "REALM_NOT_ACTIVE";
     pollOf(fixture.ctx).callback();
     await waitUntil(() => lastLabel(fixture.ui) === DISCONNECTED_LABEL);
-    assert.match(lastDetail(fixture.ui) ?? "", /^REALM_NOT_ACTIVE · /, "the poll paints the code, as before");
+    assert.match(lastDetail(fixture.ui) ?? "", /^REALM_NOT_ACTIVE$/, "the poll paints the code, as before");
     assert.equal(fixture.attachCalls.length, 1, "no re-attach runs");
     assert.deepEqual(pendingTimers(fixture.ctx), [], "no wait is armed");
     assert.deepEqual(fixture.ui.notifications, [], "no re-attach notice is shown");
@@ -1915,7 +1907,7 @@ void test("O4 R7: with the option absent or disabled, a drop behaves exactly as 
 void test("O4 R8: an in-flight write that loses the link reports AUDIT_OUTCOME_UNKNOWN and is not dispatched again", async () => {
   const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(8) } });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   fixture.daemon.lostReply = "REALM_NOT_ACTIVE";
   const result = await toolOf(fixture.pi, "write").execute("call-r8", { path: "a.txt", content: "x" });
@@ -1928,7 +1920,7 @@ void test("O4 R8: an in-flight write that loses the link reports AUDIT_OUTCOME_U
 void test("CR-01: with re-attach off, a write whose reply is lost after delivery reports AUDIT_OUTCOME_UNKNOWN and is not dispatched again", async () => {
   const fixture = makeFixture();
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   fixture.daemon.lostReply = "REALM_NOT_ACTIVE";
   const result = await toolOf(fixture.pi, "write").execute("call-cr01", { path: "a.txt", content: "x" });
@@ -1941,7 +1933,7 @@ void test("CR-01: with re-attach off, a write whose reply is lost after delivery
 void test("WR-01: a write whose delivered reply is undecodable reports AUDIT_OUTCOME_UNKNOWN, with one dispatch and no re-attach wait", async () => {
   const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(11) } });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   fixture.daemon.lostReply = "SCHEMA_INVALID";
   const result = await toolOf(fixture.pi, "write").execute("call-wr01", { path: "a.txt", content: "x" });
@@ -1954,7 +1946,7 @@ void test("WR-01: a write whose delivered reply is undecodable reports AUDIT_OUT
 void test("CR-01: a write the daemon refuses with REALM_NOT_ACTIVE in its reply keeps that code and is not reported as unknown", async () => {
   const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(10) } });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   fixture.daemon.callError = "REALM_NOT_ACTIVE";
   const result = await toolOf(fixture.pi, "write").execute("call-refused", { path: "a.txt", content: "x" });
@@ -1966,7 +1958,7 @@ void test("CR-01: a write the daemon refuses with REALM_NOT_ACTIVE in its reply 
 void test("O4 R8b: a read that loses the link keeps the code it failed with and still arms one wait", async () => {
   const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(9) } });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   fixture.daemon.callError = "TOOL_TIMEOUT";
   const result = await toolOf(fixture.pi, "read").execute("call-r8b", { path: "a.txt", maxBytes: 16 });
@@ -1978,7 +1970,7 @@ void test("O4 R8b: a read that loses the link keeps the code it failed with and 
 void test("O4 R9: a hung status read is bounded by GUARD_STATUS_BUDGET_MS and counts as a loss; every wait stays at or below 60 s", async () => {
   const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(10) } });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
   fixture.daemon.hangStatus = true;
   pollOf(fixture.ctx).callback();
@@ -1996,7 +1988,7 @@ void test("O4 R9: a hung status read is bounded by GUARD_STATUS_BUDGET_MS and co
 void test("O4 R10: re-up is idempotent: a re-attach registers no tool again and arms no second poll", async () => {
   const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(11) } });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const registeredAtStart = fixture.pi.registrations.length;
 
   for (let cycle = 0; cycle < 2; cycle += 1) {
@@ -2031,7 +2023,7 @@ void test("O4 R11: a transition outside the table is rejected and reported throu
   assert.equal(fixture.attachCalls.length, 1, "the refused retry starts no second attach");
 
   gate.resolve();
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.equal(lastLabel(fixture.ui), ACTIVE_LABEL);
 });
 
@@ -2145,17 +2137,17 @@ void test("plan 10 T2 (c): a session switch whose context carries no working dir
   assert.equal(fixture.daemon.calls.filter((call) => call === "close").length, 0, "the attachment is kept");
 });
 
-void test("status disclosure follows read-back on attach and mode-only poll changes", async () => {
+void test("published mode follows read-back on attach and mode-only poll changes", async () => {
   const fixture = makeFixture();
   const gate = makeGate();
   fixture.pi.holdSetters = gate.promise;
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitUntil(() => fixture.pi.activeSets.length === 1);
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(UNKNOWN_STATUS));
+  assert.equal(fixture.view().mode, null);
   assert.ok(sameActive(fixture.pi, EVERY_TOOL));
 
   gate.resolve();
-  await waitUntil(() => statusTexts(fixture.ui).at(-1)?.endsWith(FAIL_CLOSED_STATUS) === true);
+  await waitUntil(() => fixture.view().mode === "fail-closed");
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST));
   fixture.pi.holdSetters = null;
   const initialPaints = statusTexts(fixture.ui).length;
@@ -2165,31 +2157,31 @@ void test("status disclosure follows read-back on attach and mode-only poll chan
 
   fixture.daemon.mode = "advisory";
   pollOf(fixture.ctx).callback();
-  await waitUntil(() => statusTexts(fixture.ui).at(-1)?.endsWith(ADVISORY_STATUS) === true);
+  await waitUntil(() => fixture.view().mode === "advisory");
   assert.ok(sameActive(fixture.pi, EVERY_TOOL));
-  assert.equal(statusTexts(fixture.ui).length, initialPaints + 1);
+  assert.equal(statusTexts(fixture.ui).length, initialPaints, "a mode-only change repaints nothing: the label text is unchanged");
   fixture.daemon.mode = "fail-closed";
   pollOf(fixture.ctx).callback();
-  await waitUntil(() => statusTexts(fixture.ui).at(-1)?.endsWith(FAIL_CLOSED_STATUS) === true);
+  await waitUntil(() => fixture.view().mode === "fail-closed");
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST));
-  assert.equal(statusTexts(fixture.ui).length, initialPaints + 2);
+  assert.equal(statusTexts(fixture.ui).length, initialPaints);
 });
 
 void test("guarded mode change waits for the setter and read-back before repainting", async () => {
   const fixture = makeFixture({ mode: "advisory" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const gate = makeGate();
   fixture.pi.holdSetters = gate.promise;
   fixture.daemon.mode = "fail-closed";
   const pending = toolCallOf(fixture.pi)({ toolName: "bash" });
   await waitUntil(() => fixture.pi.activeSets.length === 1);
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(ADVISORY_STATUS));
+  assert.equal(fixture.view().mode, "advisory");
   assert.ok(sameActive(fixture.pi, EVERY_TOOL));
   gate.resolve();
   assert.deepEqual(await pending, POLICY_DENIED_VERDICT);
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST));
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(FAIL_CLOSED_STATUS));
+  assert.equal(fixture.view().mode, "fail-closed");
 });
 
 void test("initial rejected or nonholding setter reports unknown and preserves POLICY_DENIED", async () => {
@@ -2199,10 +2191,10 @@ void test("initial rejected or nonholding setter reports unknown and preserves P
     fixture.pi.ignoreRemoval = failure === "mismatch";
     startHandlerOf(fixture.pi)(fixture.ctx);
     await waitForDetail(fixture.ui, "POLICY_DENIED");
-    assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(UNKNOWN_STATUS), failure);
+    assert.equal(fixture.view().mode, null, failure);
     assert.ok(sameActive(fixture.pi, EVERY_TOOL), failure);
     assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT);
-    assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(UNKNOWN_STATUS), failure);
+    assert.equal(fixture.view().mode, null, failure);
   }
 });
 
@@ -2213,10 +2205,10 @@ void test("already-correct host tools require a successful read-back before publ
   await waitForDetail(fixture.ui, "POLICY_DENIED");
   assert.equal(fixture.pi.activeSets.length, 0, "no setter was needed");
   assert.ok(fixture.pi.activeReads >= 4, "the unchanged set was read back");
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(UNKNOWN_STATUS));
+  assert.equal(fixture.view().mode, null);
   fixture.pi.activeReadOverride = null;
   pollOf(fixture.ctx).callback();
-  await waitUntil(() => statusTexts(fixture.ui).at(-1)?.endsWith(ADVISORY_STATUS) === true);
+  await waitUntil(() => fixture.view().mode === "advisory");
   assert.ok(sameActive(fixture.pi, EVERY_TOOL));
 });
 
@@ -2225,14 +2217,13 @@ void test("failed poll mode changes retain last applied posture and unreadable g
     for (const failure of ["reject", "mismatch"] as const) {
       const fixture = makeFixture({ mode: previous });
       startHandlerOf(fixture.pi)(fixture.ctx);
-      await waitForDetail(fixture.ui, "container running");
+      await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
       fixture.daemon.mode = previous === "advisory" ? "fail-closed" : "advisory";
       fixture.pi.rejectSetter = failure === "reject";
       fixture.pi.ignoreRemoval = failure === "mismatch";
       pollOf(fixture.ctx).callback();
       await waitForDetail(fixture.ui, "POLICY_DENIED");
-      const retained = previous === "advisory" ? LAST_ADVISORY_STATUS : LAST_FAIL_CLOSED_STATUS;
-      assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(retained), `${previous}, ${failure}`);
+      assert.equal(fixture.view().mode, previous, `${previous}, ${failure}`);
       assert.ok(sameActive(fixture.pi, previous === "advisory" ? EVERY_TOOL : FAIL_CLOSED_ALLOWLIST));
       fixture.pi.rejectSetter = false;
       fixture.pi.ignoreRemoval = false;
@@ -2242,7 +2233,7 @@ void test("failed poll mode changes retain last applied posture and unreadable g
       expireTimer(fixture.ctx, GUARD_STATUS_BUDGET_MS);
       assert.deepEqual(await pending, { block: true, reason: "TOOL_TIMEOUT" }, `${previous}, ${failure}: an unreadable status refuses edit`);
       assert.equal(fixture.ui.notifications.length, noticesBeforeEdit, `${previous}, ${failure}: the refused edit adds no notification`);
-      assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(retained));
+      assert.equal(fixture.view().mode, previous);
     }
   }
 });
@@ -2252,14 +2243,14 @@ void test("failed guarded mode changes never paint the requested posture", async
     for (const failure of ["reject", "mismatch"] as const) {
       const fixture = makeFixture({ mode: previous });
       startHandlerOf(fixture.pi)(fixture.ctx);
-      await waitForDetail(fixture.ui, "container running");
+      await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
       fixture.daemon.mode = previous === "advisory" ? "fail-closed" : "advisory";
       fixture.pi.rejectSetter = failure === "reject";
       fixture.pi.ignoreRemoval = failure === "mismatch";
       assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT);
       const text = statusTexts(fixture.ui).at(-1) ?? "";
       assert.match(text, /POLICY_DENIED/);
-      assert.ok(text.endsWith(previous === "advisory" ? LAST_ADVISORY_STATUS : LAST_FAIL_CLOSED_STATUS));
+      assert.equal(fixture.view().mode, previous);
       assert.ok(sameActive(fixture.pi, previous === "advisory" ? EVERY_TOOL : FAIL_CLOSED_ALLOWLIST));
       fixture.pi.rejectSetter = false;
       fixture.pi.ignoreRemoval = false;
@@ -2269,7 +2260,7 @@ void test("failed guarded mode changes never paint the requested posture", async
       expireTimer(fixture.ctx, GUARD_STATUS_BUDGET_MS);
       assert.deepEqual(await pending, { block: true, reason: "TOOL_TIMEOUT" }, `${previous}, ${failure}: an unreadable status refuses edit`);
       assert.equal(fixture.ui.notifications.length, noticesBeforeEdit, `${previous}, ${failure}: the refused edit adds no notification`);
-      assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(previous === "advisory" ? LAST_ADVISORY_STATUS : LAST_FAIL_CLOSED_STATUS));
+      assert.equal(fixture.view().mode, previous);
     }
   }
 });
@@ -2287,20 +2278,20 @@ void test("disconnect keeps last applied mode and error until successful reconne
     },
   });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   fixture.daemon.failStatus = "REALM_NOT_ACTIVE";
   pollOf(fixture.ctx).callback();
   await waitArmed(fixture);
-  assert.match(statusTexts(fixture.ui).at(-1) ?? "", /connecting \(REALM_NOT_ACTIVE\) · /);
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(LAST_ADVISORY_STATUS));
+  assert.match(statusTexts(fixture.ui).at(-1) ?? "", /^○ realm disconnected \(REALM_NOT_ACTIVE\)$/);
+  assert.equal(fixture.view().mode, "advisory");
   const disconnectedText = statusTexts(fixture.ui).at(-1);
   fixture.daemon.failStatus = undefined;
   fixture.daemon.mode = "fail-closed";
   fireWait(fixture.ctx);
   await waitUntil(() => attaches === 2);
-  assert.equal(statusTexts(fixture.ui).at(-1), disconnectedText, "the retry retains the error code and its time");
+  assert.equal(statusTexts(fixture.ui).at(-1), disconnectedText, "the retry retains the error paint");
   reconnect.resolve();
-  await waitUntil(() => statusTexts(fixture.ui).at(-1)?.endsWith(FAIL_CLOSED_STATUS) === true);
+  await waitUntil(() => fixture.view().mode === "fail-closed");
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST));
 });
 
@@ -2316,58 +2307,51 @@ void test("a superseded guarded setter cannot paint into the switched session", 
     },
   });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const setter = makeGate();
   fixture.pi.holdSetters = setter.promise;
   fixture.daemon.mode = "advisory";
   const pending = toolCallOf(fixture.pi)({ toolName: "bash" });
   await waitUntil(() => fixture.pi.activeSets.length === 2);
   switchHandlerOf(fixture.pi)(new FakeCtx(fixture.ui, "/ws-b"));
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(UNKNOWN_STATUS));
+  assert.equal(fixture.view().mode, null);
   const switchedPaints = statusTexts(fixture.ui).length;
   setter.resolve();
   assert.deepEqual(await pending, { block: true, reason: "REALM_NOT_ACTIVE" });
   assert.equal(statusTexts(fixture.ui).length, switchedPaints);
   fixture.pi.holdSetters = null;
   nextAttach.resolve();
-  await waitUntil(() => statusTexts(fixture.ui).at(-1)?.endsWith(ADVISORY_STATUS) === true);
+  await waitUntil(() => fixture.view().mode === "advisory");
   assert.ok(sameActive(fixture.pi, EVERY_TOOL));
 });
 
 void test("invalid daemon mode reports the error without publishing it", async () => {
   const fixture = makeFixture({ mode: "advisory" });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   fixture.daemon.mode = "invalid" as unknown as PolicyMode;
   pollOf(fixture.ctx).callback();
   await waitForDetail(fixture.ui, "POLICY_DENIED");
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(LAST_ADVISORY_STATUS));
+  assert.equal(fixture.view().mode, "advisory");
   assert.ok(sameActive(fixture.pi, EVERY_TOOL));
   const paints = statusTexts(fixture.ui).length;
   pollOf(fixture.ctx).callback();
   await yieldTurn();
-  assert.equal(statusTexts(fixture.ui).length, paints, "the same failure and timestamp stay quiet");
+  assert.equal(statusTexts(fixture.ui).length, paints, "the same failure stays quiet");
 });
 
-void test("a failed UI write for a mode-only change remains retryable", () => {
+void test("a mode-only change paints nothing: the identical label text stays deduplicated", () => {
   const writes: string[] = [];
-  let reject = false;
   const ui: OmpStatusUi = {
     setWidget(_key, text) {
-      if (reject) throw new Error("rpc transport");
       writes.push(Array.isArray(text) ? text.join("\n") : text);
     },
     notify() {},
   };
   renderRealmStatus(ui, ACTIVE, "fail-closed", true);
-  reject = true;
-  assert.throws(() => { renderRealmStatus(ui, ACTIVE, "advisory", true); }, /rpc transport/);
-  reject = false;
   renderRealmStatus(ui, ACTIVE, "advisory", true);
   renderRealmStatus(ui, ACTIVE, "advisory", true);
-  assert.equal(writes.length, 2);
-  assert.ok(writes[0]?.endsWith(FAIL_CLOSED_STATUS));
-  assert.ok(writes[1]?.endsWith(ADVISORY_STATUS));
+  assert.deepEqual(writes, [ACTIVE_LABEL]);
 });
 
 void test("an invalid initial mode and an unreadable status remain unknown", async () => {
@@ -2375,10 +2359,10 @@ void test("an invalid initial mode and an unreadable status remain unknown", asy
   fixture.daemon.mode = "invalid" as unknown as PolicyMode;
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitForDetail(fixture.ui, "POLICY_DENIED");
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(UNKNOWN_STATUS));
+  assert.equal(fixture.view().mode, null);
   assert.ok(sameActive(fixture.pi, EVERY_TOOL));
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT);
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(UNKNOWN_STATUS));
+  assert.equal(fixture.view().mode, null);
 });
 
 void test("a same-state attach refusal survives a later successful mode reconciliation", async () => {
@@ -2392,11 +2376,11 @@ void test("a same-state attach refusal survives a later successful mode reconcil
   fixture.pi.rejectSetter = true;
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT);
   assert.match(statusTexts(fixture.ui).at(-1) ?? "", /POLICY_DENIED/);
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(LAST_FAIL_CLOSED_STATUS));
+  assert.equal(fixture.view().mode, "fail-closed");
   fixture.pi.rejectSetter = false;
   assert.equal(await toolCallOf(fixture.pi)({ toolName: "bash" }), undefined);
   assert.match(statusTexts(fixture.ui).at(-1) ?? "", /PODMAN_UNSUPPORTED_VERSION/);
-  assert.ok(statusTexts(fixture.ui).at(-1)?.endsWith(ADVISORY_STATUS));
+  assert.equal(fixture.view().mode, "advisory");
   assert.ok(sameActive(fixture.pi, EVERY_TOOL));
 });
 
@@ -2404,9 +2388,9 @@ void test("reconnect error is disclosed without changing the shared connecting r
   const ui = new FakeUi();
   const connecting = { ...CONNECTING, reason: "daemon detail is normalized" };
   renderRealmStatus(ui, connecting, "advisory", false);
-  assert.equal(statusTexts(ui).at(-1), `${DISCONNECTED_LABEL} · connecting · ${CLOCK_ISO} · ${LAST_ADVISORY_STATUS}`);
+  assert.equal(statusTexts(ui).at(-1), DISCONNECTED_LABEL);
   renderRealmStatus(ui, connecting, "advisory", false, "REALM_NOT_ACTIVE");
-  assert.equal(statusTexts(ui).at(-1), `${DISCONNECTED_LABEL} · connecting (REALM_NOT_ACTIVE) · ${CLOCK_ISO} · ${LAST_ADVISORY_STATUS}`);
+  assert.equal(statusTexts(ui).at(-1), `${DISCONNECTED_LABEL} (REALM_NOT_ACTIVE)`);
   renderRealmStatus(ui, connecting, "advisory", false, "REALM_NOT_ACTIVE");
   assert.equal(statusTexts(ui).length, 2, "unchanged full reconnect status stays deduplicated");
 });
@@ -2434,7 +2418,7 @@ void test("bounds: the startup budget is armed at bounds.startupBudgetMs and exp
 void test("bounds: the guarded status read and the repaint poll use bounds.guardStatusBudgetMs and bounds.statusPollMs", async () => {
   const fixture = makeFixture({ extra: { bounds: boundsWith({ guardStatusBudgetMs: 70, statusPollMs: 30 }) } });
   startHandlerOf(fixture.pi)(fixture.ctx);
-  await waitForDetail(fixture.ui, "container running");
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   assert.ok(fixture.ctx.intervals.some((interval) => interval.ms === 30), "the repaint poll runs at the overridden interval");
   assert.equal(fixture.ctx.intervals.some((interval) => interval.ms === STATUS_POLL_MS), false);
   fixture.daemon.hangStatus = true;
@@ -2665,7 +2649,7 @@ const REFUSAL_CAUSES: ReadonlyArray<{ readonly name: string; readonly code: Erro
   { name: "admission refused", code: "POLICY_DENIED", cause: "LOCK_CONFLICT" },
 ];
 
-void test("refusal cause: a refused up paints CODE (cause: CAUSE), keeps the bare code in view, and reports the bare code onAttach", async () => {
+void test("refusal cause: a refused up paints the bare code, keeps the bare code in view, and reports the bare code onAttach", async () => {
   for (const { name, code, cause } of REFUSAL_CAUSES) {
     const events: PluginAttachOutcome[] = [];
     const fixture = makeFixture({
@@ -2675,21 +2659,21 @@ void test("refusal cause: a refused up paints CODE (cause: CAUSE), keeps the bar
     });
     startHandlerOf(fixture.pi)(fixture.ctx);
     await waitForDetail(fixture.ui, code);
-    assert.match(lastDetail(fixture.ui) ?? "", new RegExp(`^${code} \\(cause: ${cause}\\) · `), `${name}: the paint carries the named suffix`);
+    assert.equal(lastDetail(fixture.ui), code, `${name}: the paint carries the bare code`);
     assert.equal((statusTexts(fixture.ui).at(-1) ?? "").includes(WORKSPACE), false, `${name}: the paint carries no workspace path`);
     assert.deepEqual(fixture.view(), { state: "error", mode: "fail-closed", link: "off", code }, `${name}: the view keeps the bare code`);
     assert.deepEqual(events, [{ outcome: "failed", code }], `${name}: onAttach reports the bare code only`);
   }
 });
 
-void test("refusal cause: a thrown attach failure with a cause paints the suffix and the retry reply names it", async () => {
+void test("refusal cause: a thrown attach failure with a cause paints the bare code and the retry reply names the cause", async () => {
   for (const { name, code, cause } of REFUSAL_CAUSES) {
     const fixture = makeFixture({
       attach: () => Promise.reject(makeRealmError(code, cause)),
     });
     startHandlerOf(fixture.pi)(fixture.ctx);
     await waitForDetail(fixture.ui, code);
-    assert.match(lastDetail(fixture.ui) ?? "", new RegExp(`^${code} \\(cause: ${cause}\\) · `), `${name}: the thrown refusal paints the suffix`);
+    assert.equal(lastDetail(fixture.ui), code, `${name}: the thrown refusal paints the bare code`);
     assert.equal(await retryCommandOf(fixture.pi).handler(), `realm retry refused: ${code} (cause: ${cause})`, `${name}: the retry reply carries the suffix`);
     assert.equal(fixture.attachCalls.length, 2, `${name}: the retry ran the attach again`);
   }
@@ -2703,7 +2687,7 @@ void test("refusal cause: a terminal refusal notifies once with the suffix; manu
   });
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitUntil(() => fixture.ui.notifications.some((text) => text.includes(`/${REALM_RETRY_COMMAND}`)));
-  assert.match(lastDetail(fixture.ui) ?? "", /^POLICY_DENIED \(cause: PATH_ESCAPE\) · /);
+  assert.equal(lastDetail(fixture.ui), "POLICY_DENIED");
   const failed = fixture.ui.notifications.filter((text) => text.startsWith("realm link failed"));
   assert.equal(failed.length, 1, "one terminal, one notice");
   assert.equal(failed[0], "realm link failed (POLICY_DENIED (cause: PATH_ESCAPE)); run /realm-retry to try again");
@@ -2711,12 +2695,12 @@ void test("refusal cause: a terminal refusal notifies once with the suffix; manu
   assert.equal(fixture.attachCalls.length, 1, "POLICY_DENIED never auto-retries, even with a cause");
   assert.equal(fixture.daemon.count("close"), 0, "the adopted refusal client stays until a manual retry");
 
-  const paintedBefore = detailsOf(fixture.ui).length;
+  const paintedBefore = statusTexts(fixture.ui).length;
   assert.equal(await retryCommandOf(fixture.pi).handler(), "realm retry refused: POLICY_DENIED (cause: PATH_ESCAPE)");
   assert.equal(fixture.attachCalls.length, 2, "the retry attaches once");
   assert.equal(fixture.daemon.count("close"), 1, "the stale adopted client is terminated exactly once");
-  const connecting = detailsOf(fixture.ui).slice(paintedBefore).find((detail) => detail.startsWith("connecting"));
-  assert.ok(connecting !== undefined && !connecting.includes("POLICY_DENIED"), `the retry starts without the stale stamp: ${connecting ?? ""}`);
+  const connecting = statusTexts(fixture.ui).slice(paintedBefore).find((text) => text === DISCONNECTED_LABEL);
+  assert.ok(connecting !== undefined, "the retry starts with a bare connecting label");
   const failedAfter = fixture.ui.notifications.filter((text) => text.startsWith("realm link failed"));
   assert.equal(failedAfter.length, 2, "the second terminal notifies once more, with the suffix");
   assert.equal(failedAfter[1], failed[0]);
@@ -2725,12 +2709,12 @@ void test("refusal cause: a terminal refusal notifies once with the suffix; manu
 // Only a setter timeout carries a catalogue code (TOOL_TIMEOUT), painted as the cause of a
 // terminal POLICY_DENIED. Queue-full and pure readback mismatches stay bare: no fitting
 // catalogue cause exists, and the verdict reason stays bare in every path.
-void test("host setter timeout paints POLICY_DENIED (cause: TOOL_TIMEOUT) and stays terminal", async () => {
+void test("host setter timeout paints POLICY_DENIED and stays terminal", async () => {
   const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(90725) } });
   fixture.pi.setActiveTools = (): Promise<void> => Promise.reject(makeRealmError("TOOL_TIMEOUT"));
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitUntil(() => fixture.ui.notifications.some((text) => text.includes(`/${REALM_RETRY_COMMAND}`)));
-  assert.match(lastDetail(fixture.ui) ?? "", /^POLICY_DENIED \(cause: TOOL_TIMEOUT\) · /);
+  assert.equal(lastDetail(fixture.ui), "POLICY_DENIED");
   const failed = fixture.ui.notifications.filter((text) => text.startsWith("realm link failed"));
   assert.equal(failed.length, 1, "one terminal, one notice");
   assert.equal(failed[0], "realm link failed (POLICY_DENIED (cause: TOOL_TIMEOUT)); run /realm-retry to try again");
@@ -2740,14 +2724,14 @@ void test("host setter timeout paints POLICY_DENIED (cause: TOOL_TIMEOUT) and st
   assert.equal(fixture.attachCalls.length, 2, "the retry attaches once");
 });
 
-void test("guard host timeout paints the cause and still refuses bare POLICY_DENIED", async () => {
+void test("guard host timeout paints the code and still refuses bare POLICY_DENIED", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitForSettledDetails(fixture);
   fixture.daemon.mode = "advisory";
   fixture.pi.setActiveTools = (): Promise<void> => Promise.reject(makeRealmError("TOOL_TIMEOUT"));
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT);
-  assert.match(lastDetail(fixture.ui) ?? "", /POLICY_DENIED \(cause: TOOL_TIMEOUT\)/);
+  assert.equal(lastDetail(fixture.ui), "POLICY_DENIED");
 });
 
 void test("guard queue-full and pure mismatch paints stay bare with no cause", async () => {
@@ -2762,7 +2746,7 @@ void test("guard queue-full and pure mismatch paints stay bare with no cause", a
       fixture.pi.ignoreRemoval = true;
     }
     assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT, failure);
-    assert.match(lastDetail(fixture.ui) ?? "", /^POLICY_DENIED · /, `${failure}: the paint stays bare`);
+    assert.match(lastDetail(fixture.ui) ?? "", /^POLICY_DENIED$/, `${failure}: the paint stays bare`);
     assert.equal(await retryCommandOf(fixture.pi).handler(), "realm retry refused: POLICY_DENIED", `${failure}: the retry reply stays bare`);
   }
 });

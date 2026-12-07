@@ -1,5 +1,4 @@
 {
-  "src/omp/plugin.ts": 1021,
   "src/lifecycle/controller.ts": 1406,
   "src/daemon/daemon.ts": 1104,
   "src/runtime/driver/compute-driver.ts": 1068

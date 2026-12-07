@@ -486,7 +486,7 @@ void test("HOST-07: the usage text names realm host and its subcommands, and hos
   assert.ok((CLI_COMMANDS as readonly string[]).includes("host"));
   const result = await runCli([], { env: ENV });
   assert.equal(result.exitCode, 2);
-  assert.ok(result.stderr.includes("realm host <list|detect|status|install|uninstall>"), result.stderr);
+  assert.ok(result.stderr.includes("realm host <list|detect|status|install|uninstall|setup>"), result.stderr);
   assert.ok(result.stderr.includes("realm host token <status|rotate> [--revoke-previous]"), result.stderr);
 });
 

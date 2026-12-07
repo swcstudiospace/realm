@@ -305,26 +305,25 @@ Copy rules (principle 7): state is always a text line, never position or color a
 
 ```
 ┌─ [ds/StatusReadout] realm widget region (role=status) ┐
-│ ● realm active · container running · <time>            │
-│ · applied mode: fail-closed (Omp host-tool guard; …)   │
+│ ● realm active                                            │
 └────────────────────────────────────────────────────────┘
 ```
 
 - `default`: the region is painted with 1 text item and 1 label per paint (AC-39); 0 calls reach `ctx.ui.setStatus(REALM_STATUS_KEY)` — the under-bar slot is never used after the merge. `adapters/omp/index.js` gains no realm logic; it stays the host shim.
-- `loading`: `○ realm disconnected · connecting · <time> · mode: unknown` — the connecting member of the 4 truthful daemon states (AC-40).
-- `error.disconnected`: `○ realm disconnected · <reason> · <time> · last successfully applied mode: …` (unbound/stopping/error map to the disconnected label, exactly as today).
+- `loading`: `○ realm disconnected` — the connecting member of the 4 truthful daemon states (AC-40).
+- `error.disconnected`: `○ realm disconnected` (unbound/stopping/error map to the disconnected label, exactly as today).
 - `error.connecting`: the same connecting paint while an attach/re-attach is in flight, including the reconnect catalogue code when one is shown.
-- `error.refused`: `○ realm disconnected · <CATALOGUE_CODE> · <time> · <mode disclosure>` — refused up etc. painted in the widget with the same rendering as the old status item (4-state truthfulness, AC-40).
+- `error.refused`: `○ realm disconnected (<CATALOGUE_CODE>)` — refused up etc. painted in the widget (4-state truthfulness, AC-40).
 - `empty.toggle-off`: plugin toggle off → 0 paints occur and the last truthful text remains on screen unchanged (AC-41). Off is not blank and not a fifth state.
-- `success`: active paint: `● realm active · <reason> · <time> · applied mode: fail-closed (Omp host-tool guard; not host process containment)` (or `applied mode: advisory` in advisory) — the mode disclosure is retained verbatim (P5-D5 one-item rule; never two competing labels).
+- `success`: active paint: `● realm active` (P5-D5 one-item rule; never two competing labels).
 
-Truthfulness rules: text shape is byte-identical to today's under-bar text `<marker> <label> · <reason> · <time> · <mode disclosure>` (labels `realm active`/`realm disconnected` from `src/core/status.ts`); painted text matches the daemon snapshot in 4 of 4 states (AC-40). Identical status reads stay quiet (cache rule unchanged) and the 2 s poll cadence is unchanged — paint happens on change only. A11y: the region is `role="status"`, `aria-live="polite"`, non-interactive (never in tab order); keyboard flow is editor → `realm-retry`. Widget surface uses `color.surface.widget` with `color.border.default` border; text on it passes AA (min 6.19 this run).
-**Components:** `ds/StatusReadout@1.0` (widget body), `ds/ModeBanner@1.0` (mode disclosure line within the text item).
+Truthfulness rules: text shape is `<marker> <label>` plus ` (<catalogue code>)` when the paint carries one (labels `realm active`/`realm disconnected` from `src/core/status.ts`); painted text matches the daemon snapshot in 4 of 4 states (AC-40). Identical status reads stay quiet (cache rule unchanged) and the 2 s poll cadence is unchanged — paint happens on change only. A11y: the region is `role="status"`, `aria-live="polite"`, non-interactive (never in tab order); keyboard flow is editor → `realm-retry`. Widget surface uses `color.surface.widget` with `color.border.default` border; text on it passes AA (min 6.19 this run).
+**Components:** `ds/StatusReadout@1.0` (widget body; the applied mode is not part of the painted text).
 **Focus order:** `editor-input`, `realm-retry`.
 **A11y:** target WCAG-2.2-AA; min_contrast 6.19.
 
 ```json
-{ "screen_id": "SCR-OmpAdditionalUi", "flows": ["read-status", "follow-connecting", "check-truth", "retry"], "states": ["default", "loading", "error.disconnected", "error.connecting", "error.refused", "empty.toggle-off", "success"], "components": [{ "ref": "ds/StatusReadout@1.0", "props": { "labels": ["realm active", "realm disconnected"] } }, { "ref": "ds/ModeBanner@1.0", "props": { "modes": ["applied mode", "last successfully applied mode", "mode: unknown"] } }], "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["editor-input", "realm-retry"], "min_contrast": 6.19 }, "tokens_version": "1.1.0", "fidelity": "lofi", "provisional": true, "acceptance_refs": ["AC-39", "AC-40", "AC-41"] }
+{ "screen_id": "SCR-OmpAdditionalUi", "flows": ["read-status", "follow-connecting", "check-truth", "retry"], "states": ["default", "loading", "error.disconnected", "error.connecting", "error.refused", "empty.toggle-off", "success"], "components": [{ "ref": "ds/StatusReadout@1.0", "props": { "labels": ["realm active", "realm disconnected"] } }], "a11y": { "target": "WCAG-2.2-AA", "focus_order": ["editor-input", "realm-retry"], "min_contrast": 6.19 }, "tokens_version": "1.1.0", "fidelity": "lofi", "provisional": true, "acceptance_refs": ["AC-39", "AC-40", "AC-41"] }
 ```
 
 ## SCR-CiGates — CI / gate board (docs view of gates)

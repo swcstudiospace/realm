@@ -358,9 +358,19 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/host/adapter.ts",
-      "name": "HostOperationDetail",
-      "reason": "D-1306 test-only seam: the operation detail shape that the cross-host contract checker (test/support/host-contract.ts) reads from install, uninstall and status; kept exported so the checker types match the adapter's result"
+      "file": "src/cli/init.ts",
+      "name": "runInit",
+      "reason": "CLI auto-connect test-only seam: the synchronous init core pinned by test/cli/init.test.ts; production goes through runInitWithHosts"
+    },
+    {
+      "file": "src/cli/init.ts",
+      "name": "autoInstallHosts",
+      "reason": "CLI auto-connect test-only seam: the host auto-install core pinned by test/cli/init.test.ts; production goes through runInitWithHosts"
+    },
+    {
+      "file": "src/host/boot.ts",
+      "name": "refusalCauseText",
+      "reason": "Test-only seam: the catalogue-code cause renderer pinned by test/host/boot.test.ts; referenced only by tests"
     },
     {
       "file": "src/host/boot-diagnose.ts",

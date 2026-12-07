@@ -148,15 +148,11 @@ void test("toggle-off surface (no widget region) paints and notifies nothing", (
   assert.deepEqual(notifications, []);
 });
 
-void test("keep path forwards the refusal cause so polls preserve the suffix", () => {
+void test("keep path paints the refusal code so polls preserve the error paint", () => {
   const ui = new WidgetUi();
   const session = makeSession(ui);
   session.refusal = { code: "POLICY_DENIED", state: "error", causeCode: "PATH_ESCAPE" };
   paintStatusRead(session, { state: "error", reason: "stale-daemon-reason", lastTransitionAt: CLOCK });
   assert.equal(ui.widgetCalls.length, 1);
-  assert.match(
-    ui.widgetCalls[0]?.text ?? "",
-    /^○ realm disconnected · POLICY_DENIED \(cause: PATH_ESCAPE\) · /,
-    "the same-state poll repaints the suffix instead of reverting to the bare code",
-  );
+  assert.equal(ui.widgetCalls[0]?.text, "○ realm disconnected (POLICY_DENIED)", "the same-state poll repaints the refusal code");
 });
