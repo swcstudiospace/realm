@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.15] - 2026-12-07
+
+### Added
+- feat(hosts): CLI agent auto-connect (Muse Code first) + clean Omp status UI (#301) (1b9f6e3c)
+
 ## [0.12.14] - 2026-12-07
 
 ### Maintenance
