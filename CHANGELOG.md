@@ -4,6 +4,17 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.17] - 2026-12-07
+
+### Added
+- feat(hosts): SIWS two-step attach through the daemon, the host client and doctor (3f9160ab)
+- feat(capability): rcap2 format and SIWS attach in the gate, policy and audit (ee0c87ad)
+- feat(capability): add rcap2 did:key UCAN foundation (827d6829)
+
+### Maintenance
+- chore(gates): ratchet the size ceiling and declare the rcap2 seams (273af581)
+- test(capability): move the contract pins to the rcap2 shape (28e7126b)
+
 ## [0.12.16] - 2026-12-07
 
 ### Fixed
