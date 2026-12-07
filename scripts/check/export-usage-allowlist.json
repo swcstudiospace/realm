@@ -244,6 +244,11 @@
     },
     {
       "file": "src/daemon/sessions.ts",
+      "name": "HEARTBEAT_PROBE_CADENCE",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/daemon/sessions.ts",
       "name": "SessionReattachPolicy",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
