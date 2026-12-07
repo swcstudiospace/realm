@@ -62,7 +62,7 @@ export function createVerifiedSessionRegistry(): VerifiedSessionRegistry {
       const previous = records.get(key);
       const record: VerifiedSessionRecord = Object.freeze({
         ...input,
-        generation: previous === undefined || previous.closed ? 1 : previous.generation + 1,
+        generation: previous === undefined ? 1 : previous.generation + 1,
         closed: false,
       });
       records.set(key, record);
@@ -83,10 +83,9 @@ export function createVerifiedSessionRegistry(): VerifiedSessionRegistry {
         return { state: "none" };
       }
       // Expiry reports by time for live records and closed tombstones alike; the
-      // expired record is evicted so expired records never leak, while this
-      // consult still reports expired once.
+      // expired record is retained so repeated consults report expired
+      // consistently until opportunistic pruning evicts it.
       if (nowSeconds >= record.expiresAtSeconds) {
-        records.delete(key);
         return { state: "expired", record };
       }
       if (record.closed) {
