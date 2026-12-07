@@ -518,6 +518,8 @@ export class SessionHealth {
       if (outcome === undefined) {
         metrics.recordReviveResult("failure");
         resultRecorded = true;
+        this.#auditRevive("revive.end", "AUDIT_OUTCOME_UNKNOWN", correlationId);
+        endWritten = true;
         logger.warn("health.revive_failed", { sessionId });
         return;
       }

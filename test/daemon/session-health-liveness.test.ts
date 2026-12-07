@@ -257,6 +257,23 @@ void test("revive: exhausted attempts close the pair with the last failure code 
   assert.deepEqual(run.metrics.snapshot().revive, { attempts: 1, success: 0, failures: 1 });
 });
 
+void test("revive: an unknown outcome still closes the pair with AUDIT_OUTCOME_UNKNOWN", async (t) => {
+  const run = arrange(t, POLICY, ["error"], ["error", "error", "error"]);
+  await run.tick();
+  assert.equal(run.starts(), 3);
+  assert.equal(run.stateNow(), "error");
+  assert.equal(run.audited.length, 2, "the revive wrote its audit pair");
+  const begin = run.audited[0];
+  const end = run.audited[1];
+  assert.ok(begin !== undefined);
+  assert.ok(end !== undefined);
+  assert.equal(begin.tool, "revive.begin");
+  assert.equal(end.tool, "revive.end");
+  assert.equal(end.outcome, "AUDIT_OUTCOME_UNKNOWN");
+  assert.equal(begin.correlationId, end.correlationId, "the pair joins on one correlation id");
+  assert.deepEqual(run.metrics.snapshot().revive, { attempts: 1, success: 0, failures: 1 });
+});
+
 void test("revive: without a reattach policy nothing is audited or counted", async (t) => {
   const run = arrange(t, undefined, ["error"], ["active"]);
   await run.tick();
