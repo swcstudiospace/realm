@@ -131,3 +131,21 @@ void test("gateway-store: gateways owned by another account do not count", async
   assert.equal(result.status, "pass");
   assert.equal(result.detail, "no gateway process found");
 });
+
+void test("gateway-store: an owner stat that throws skips that pid instead of failing the check", async (t) => {
+  const { root, procDir } = fixture(t);
+  const store = join(root, "shared", "openshell.db");
+  addProcess(procDir, "101", GATEWAY, [store]);
+  addProcess(procDir, "202", GATEWAY, [store]);
+  const result = await gatewayStoreCheck({
+    procDir,
+    statOwner: (path) => {
+      if (path.endsWith("202")) {
+        throw new Error("EIO");
+      }
+      return { uid: process.getuid?.() ?? 0 };
+    },
+  });
+  assert.equal(result.status, "pass");
+  assert.match(result.detail, /1 gateway process found, no gateway store is shared/);
+});

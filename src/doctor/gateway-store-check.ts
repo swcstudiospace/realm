@@ -35,6 +35,8 @@ export interface GatewayStoreCheckOptions {
   readonly readFile?: (path: string) => Promise<string>;
   // Only gateway processes owned by this uid count (default: the current process uid, if any).
   readonly uid?: number;
+  // Test seam: stats a pid directory for its owner (default lstatIfPresent).
+  readonly statOwner?: (path: string) => { readonly uid: number } | null;
 }
 
 const GATEWAY_ARGV0 = "openshell-gateway";
@@ -107,13 +109,19 @@ async function isGateway(options: GatewayStoreCheckOptions, procDir: string, pid
 }
 
 // Whether the process belongs to the checking account. The owner of the pid directory is the
-// process owner; without a uid to compare (non-POSIX host), every process counts.
+// process owner; without a uid to compare (non-POSIX host), every process counts. An owner stat
+// that fails skips the process, like an unreadable command line: the check never throws for one pid.
 function isOwnProcess(options: GatewayStoreCheckOptions, procDir: string, pid: string): boolean {
   const uid = options.uid ?? process.getuid?.();
   if (uid === undefined) {
     return true;
   }
-  const stats = lstatIfPresent(join(procDir, pid));
+  let stats: { readonly uid: number } | null;
+  try {
+    stats = (options.statOwner ?? lstatIfPresent)(join(procDir, pid));
+  } catch {
+    return false;
+  }
   return stats !== null && stats.uid === uid;
 }
 

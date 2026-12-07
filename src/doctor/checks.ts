@@ -245,7 +245,7 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
   });
   const attachLatencySlo = await latencySloCheck({ stateDir: options.stateDir });
   const desktop = desktopCheck(options);
-  const gatewayStore = await gatewayStoreCheck({});
+  const gatewayStore = await gatewayStoreCheck({ readTimeoutMs: probeTimeoutOf(options) });
   return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore];
 }
 
