@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.19] - 2026-12-07
+
+### Fixed
+- fix(capability): settle verified-session semantics — fail closed, records retained (#314) (8d76ef13)
+
 ## [0.12.18] - 2026-12-07
 
 ### Added
