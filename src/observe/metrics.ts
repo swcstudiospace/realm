@@ -68,6 +68,16 @@ export interface RefreshCounts {
   readonly failures: number;
 }
 
+// Session-revive counters (liveness contract, n2-1): the same closed shape as the refresh
+// counters. attempts counts begun revives (revive.begin audit lines), success and failures
+// count their outcomes (revive.end audit lines). A revive re-hydrates the runner in the
+// session's recorded container; it never creates or replaces a container.
+export interface ReviveCounts {
+  readonly attempts: number;
+  readonly success: number;
+  readonly failures: number;
+}
+
 // One row per distinct (host, transport, phase, code) a host reported through host-boot. Self-reported labels (BOOT-06).
 export interface HostBootCount {
   readonly hostId: BootReportHost;
@@ -101,6 +111,10 @@ export interface MetricsSnapshot {
   // Refresh outcome counters. Optional so a snapshot from an older daemon still validates;
   // a daemon that knows the contract always emits it (zeroed when no refresh ran).
   readonly refresh?: RefreshCounts;
+  // Revive outcome counters and the heartbeat count (liveness contract, n2-1). Optional for
+  // the same reason as refresh: an older daemon emits neither key.
+  readonly revive?: ReviveCounts;
+  readonly heartbeats?: number;
   readonly logLinesDropped: number;
   // Lines a file sink refused or threw and that stderr received instead (owner ruling 2026-11-07, item 14).
   readonly logLinesFallback: number;
@@ -118,6 +132,13 @@ export interface Metrics {
   // Counts one finished session refresh (a refresh.end audit line): "success" or "failure".
   // Any other outcome is ignored, mirroring the closed-vocabulary guards above.
   recordRefreshResult(outcome: string): void;
+  // Counts one begun session revive (a revive.begin audit line).
+  recordReviveAttempt(): void;
+  // Counts one finished session revive (a revive.end audit line): "success" or "failure".
+  // Any other outcome is ignored, mirroring the closed-vocabulary guards above.
+  recordReviveResult(outcome: string): void;
+  // Counts one emitted heartbeat (a health.heartbeat log line).
+  recordHeartbeat(): void;
   setLogLinesDropped(count: number): void;
   setLogLinesFallback(count: number): void;
   snapshot(): MetricsSnapshot;
@@ -222,6 +243,8 @@ export function createMetrics(options: MetricsOptions): Metrics {
   let logLinesDropped = 0;
   let logLinesFallback = 0;
   const refresh: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
+  const revive: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
+  let heartbeats = 0;
 
   return {
     recordControl(method, refused) {
@@ -295,6 +318,19 @@ export function createMetrics(options: MetricsOptions): Metrics {
         refresh.failures += 1;
       }
     },
+    recordReviveAttempt() {
+      revive.attempts += 1;
+    },
+    recordReviveResult(outcome) {
+      if (outcome === "success") {
+        revive.success += 1;
+      } else if (outcome === "failure") {
+        revive.failures += 1;
+      }
+    },
+    recordHeartbeat() {
+      heartbeats += 1;
+    },
     setLogLinesDropped(count) {
       logLinesDropped = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : logLinesDropped;
     },
@@ -342,6 +378,8 @@ export function createMetrics(options: MetricsOptions): Metrics {
           .sort((left, right) => left[0].localeCompare(right[0]))
           .map(([code, count]) => ({ code, count })),
         refresh: { ...refresh },
+        revive: { ...revive },
+        heartbeats,
         logLinesDropped,
         logLinesFallback,
       };
@@ -396,7 +434,7 @@ function isTiming(value: unknown): boolean {
 }
 
 export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
-  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "refresh"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
+  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "refresh", "revive", "heartbeats"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
     return false;
   }
   const timings = value["timings"];
@@ -431,6 +469,13 @@ export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
   // Refresh counters are standalone-optional: an older daemon emits no refresh key, and a
   // newer one always emits all three closed counters.
   if ("refresh" in value && !isRefreshCounts(value["refresh"])) {
+    return false;
+  }
+  // Revive counters and the heartbeat count are standalone-optional the same way.
+  if ("revive" in value && !isReviveCounts(value["revive"])) {
+    return false;
+  }
+  if ("heartbeats" in value && !isFiniteNumber(value["heartbeats"])) {
     return false;
   }
   return (
@@ -490,6 +535,16 @@ function isHealthRow(value: unknown): boolean {
 }
 
 function isRefreshCounts(value: unknown): value is RefreshCounts {
+  return (
+    isRecord(value) &&
+    keysMatch(value, ["attempts", "success", "failures"], ["attempts", "success", "failures"]) &&
+    isFiniteNumber(value["attempts"]) &&
+    isFiniteNumber(value["success"]) &&
+    isFiniteNumber(value["failures"])
+  );
+}
+
+function isReviveCounts(value: unknown): value is ReviveCounts {
   return (
     isRecord(value) &&
     keysMatch(value, ["attempts", "success", "failures"], ["attempts", "success", "failures"]) &&

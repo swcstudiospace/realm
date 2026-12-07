@@ -210,3 +210,30 @@ void test("BOOT-06: controlRequests shows host-boot after recordControl", () => 
   registry.recordControl("host-boot", true);
   assert.deepEqual(registry.snapshot().controlRequests, [{ method: "host-boot", count: 2, refused: 1 }]);
 });
+
+void test("liveness: revive counters and heartbeats count in the closed shapes and validate", () => {
+  const registry = createMetrics({ now: () => CLOCK, monotonicMs: () => 0 });
+  const empty = registry.snapshot();
+  assert.deepEqual(empty.revive, { attempts: 0, success: 0, failures: 0 }, "a daemon that knows the contract emits zeroed revive counters");
+  assert.equal(empty.heartbeats, 0);
+  registry.recordReviveAttempt();
+  registry.recordReviveResult("success");
+  registry.recordReviveAttempt();
+  registry.recordReviveResult("failure");
+  registry.recordReviveResult("bogus");
+  registry.recordHeartbeat();
+  registry.recordHeartbeat();
+  const snap = registry.snapshot();
+  assert.deepEqual(snap.revive, { attempts: 2, success: 1, failures: 1 }, "an outcome outside the closed set is ignored");
+  assert.equal(snap.heartbeats, 2);
+  assert.equal(isMetricsSnapshot(snap), true);
+  assert.equal(isMetricsSnapshot({ ...snap, revive: { attempts: 1, success: 0 } }), false, "a partial revive record is refused");
+  assert.equal(isMetricsSnapshot({ ...snap, revive: { attempts: 1, success: 0, failures: 0, extra: 1 } }), false, "an open revive record is refused");
+  assert.equal(isMetricsSnapshot({ ...snap, revive: "counts" }), false);
+  assert.equal(isMetricsSnapshot({ ...snap, heartbeats: Number.NaN }), false);
+  assert.equal(isMetricsSnapshot({ ...snap, heartbeats: "two" }), false);
+  const bare: Record<string, unknown> = { ...snap };
+  Reflect.deleteProperty(bare, "revive");
+  Reflect.deleteProperty(bare, "heartbeats");
+  assert.equal(isMetricsSnapshot(bare), true, "an older daemon emits neither liveness key");
+});

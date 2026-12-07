@@ -81,7 +81,13 @@ function arrange(
       logged.push(event);
     },
   } as unknown as Logger;
-  const metrics = { recordTransition: (): void => undefined, recordHealthProbeFailure: (): void => undefined } as unknown as Metrics;
+  const metrics = {
+    recordTransition: (): void => undefined,
+    recordHealthProbeFailure: (): void => undefined,
+    recordReviveAttempt: (): void => undefined,
+    recordReviveResult: (): void => undefined,
+    recordHeartbeat: (): void => undefined,
+  } as unknown as Metrics;
   const health = new SessionHealth({
     sessionId: "s",
     handle: { controller } as unknown as RealmHandle,

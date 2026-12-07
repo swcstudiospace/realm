@@ -4,6 +4,8 @@
 // settleFailedCreate keep the admission ledger in step with the registry and with the containers. SessionHealth is the health
 // loop of one session (RT-04, N1).
 
+import { randomUUID } from "node:crypto";
+import type { AuditEntryInput, AuditOutcome } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
 import { ERROR_CODES, type ErrorCode, makeRealmError, RealmError } from "../core/errors.js";
 import { INITIAL_REASON, type StateSnapshot } from "../core/state-machine.js";
@@ -21,6 +23,12 @@ import type { ControlSelection } from "./channel.js";
 // The period of the health probe of an active session (RT-04, owner ruling N1). A runner that exited while the session is
 // active is reported by the probe as AGENTOS_CRASH_LOOP, and the session moves to error.
 export const HEALTH_PROBE_INTERVAL_MS = 10_000;
+
+// The heartbeat cadence of the health loop (liveness contract, n2-1): one heartbeat is emitted per
+// HEARTBEAT_PROBE_CADENCE consecutive healthy probes. At the 10 s probe period this is one heartbeat a
+// minute: frequent enough that liveness is provable from the daemon log alone, rare enough to stay a
+// heartbeat and not become a second probe log.
+export const HEARTBEAT_PROBE_CADENCE = 6;
 
 // Slack on a request's own bound, for the daemon's reply and the socket round trip (CONTROL_TIMEOUT_MS is the client bound).
 export const DAEMON_REPLY_ALLOWANCE_MS = 5_000;
@@ -235,6 +243,11 @@ export interface SessionHealthOptions {
   // the path; absent, or any other value, keeps a probe failure on the existing reattach path only, with no refresh call,
   // no refresh audit and no refresh metrics.
   readonly refresh?: SessionRefreshPolicy | undefined;
+  // The audit seam of the revive lifecycle (liveness contract, n2-1): the daemon binds the state directory,
+  // so a revive writes its revive.begin and revive.end lines into the session's audit file, joining on the
+  // revive correlation id as the refresh pair does. Absent, a revive writes no audit lines (the pre-contract
+  // reattach behavior); its metrics and log lines still record it.
+  readonly appendAudit?: ((entry: AuditEntryInput) => void) | undefined;
 }
 
 // The session-refresh dispatch of one session's health loop (session-refresh contract). The typed knob gates the entire
@@ -290,6 +303,11 @@ export class SessionHealth {
   readonly #unsubscribe: () => void;
   #timer: NodeJS.Timeout | undefined;
   #probing = false;
+  // Consecutive healthy probes since the last failed probe or heartbeat (liveness contract, n2-1).
+  #healthyProbes = 0;
+  // The revive in flight, or null. Concurrent revives share one flight: a second caller gets the
+  // first call's run, as concurrent refreshes do in the controller.
+  #reviveInFlight: Promise<void> | null = null;
 
   constructor(options: SessionHealthOptions) {
     this.#options = options;
@@ -352,6 +370,7 @@ export class SessionHealth {
     try {
       const snapshot = await handle.controller.probe();
       if (snapshot.state === "error") {
+        this.#healthyProbes = 0;
         const code = catalogueCode(snapshot.reason);
         if (code !== undefined) {
           metrics.recordHealthProbeFailure(code);
@@ -365,10 +384,13 @@ export class SessionHealth {
         if (this.#refreshEnabled) {
           await this.#dispatchAfterFailure(refreshInputOfSnapshot(snapshot, handle.controller.denialCause()));
         } else {
-          await this.#reattach();
+          await this.#revive(code);
         }
+      } else {
+        this.#heartbeat(snapshot);
       }
     } catch (error: unknown) {
+      this.#healthyProbes = 0;
       const code = codeOf(error);
       metrics.recordHealthProbeFailure(code);
       logger.warn("health.probe_failed", { code, sessionId });
@@ -383,13 +405,14 @@ export class SessionHealth {
 
   // Routes a probe failure that moved the session to error. A "refresh" verdict swaps the container through
   // controller.refresh (which re-checks the knob and the verdict, so a hydrate or transient input stays a no-op there);
-  // any other verdict keeps the existing bounded reattach, with its policy, attempts and delays untouched.
+  // any other verdict keeps the bounded revive, with its policy, attempts and delays untouched.
   async #dispatchAfterFailure(input: ClassifyProbeFailureInput): Promise<void> {
     if (classifyProbeFailure(input) === "refresh") {
       await this.#refresh(input);
       return;
     }
-    await this.#reattach();
+    const initial = input.denialCode;
+    await this.#revive(initial !== null && initial !== undefined && initial !== IDENTITY_DENIED ? initial : undefined);
   }
 
   // Routes a probe that threw out of the controller. Only a "refresh" verdict acts, swapping the container. Any other
@@ -422,29 +445,121 @@ export class SessionHealth {
     }
   }
 
-  // After a probe moved the session to error, runs policy.restart() up to policy.attempts times, waiting policy.delayMs times the attempt
-  // number before each. restart() starts the runner against the recorded container and never replaces it. It stops at the first
-  // attempt that leaves the error state, and when the daemon is stopping or another call has already moved the session on.
-  async #reattach(): Promise<void> {
-    const policy = this.#options.reattach;
-    if (policy === undefined) {
+  // The heartbeat of one session (liveness contract, n2-1). A healthy probe proves the two layers it
+  // crosses: the driver transport answered and the runner answered healthy against the session's
+  // recorded container. One heartbeat per HEARTBEAT_PROBE_CADENCE consecutive healthy probes records
+  // that proof in the daemon log and the metrics, so a session's liveness — and the moment it stops —
+  // is readable from the log alone, with timestamps, without a probe line every ten seconds.
+  #heartbeat(snapshot: StateSnapshot): void {
+    this.#healthyProbes += 1;
+    if (this.#healthyProbes % HEARTBEAT_PROBE_CADENCE !== 0) {
       return;
     }
+    const { metrics, logger, sessionId } = this.#options;
+    metrics.recordHeartbeat();
+    logger.info("health.heartbeat", {
+      sessionId,
+      state: snapshot.state,
+      probes: this.#healthyProbes,
+      transport: "answers",
+      runner: "answers",
+    });
+  }
+
+  // Revives the session after a probe moved it to error (liveness contract, n2-1): the bounded
+  // reattach, promoted to a named lifecycle. restart() starts the runner against the recorded
+  // container and never replaces it, so a revive reuses the project container and re-establishes
+  // the connection; only a refresh verdict swaps the container. Concurrent revives share one
+  // flight, as concurrent refreshes do. While the session is in error a tool call refuses
+  // REALM_NOT_ACTIVE (retryable), so a revive never runs concurrently with an exec: the state
+  // itself serializes them. initialCode is the probe failure's catalogue code, when it has one;
+  // it seeds the outcome the revive.end line carries if no attempt produces a code of its own.
+  async #revive(initialCode: ErrorCode | undefined): Promise<void> {
+    if (this.#reviveInFlight !== null) {
+      return this.#reviveInFlight;
+    }
+    const run = this.#reviveRun(initialCode);
+    this.#reviveInFlight = run;
+    void run.then(
+      () => {
+        if (this.#reviveInFlight === run) {
+          this.#reviveInFlight = null;
+        }
+      },
+      () => {
+        if (this.#reviveInFlight === run) {
+          this.#reviveInFlight = null;
+        }
+      },
+    );
+    return run;
+  }
+
+  // One revive run. A session with no reattach policy, a stopping daemon, or a session that
+  // already left error runs nothing and records nothing, as the refresh dispatch does. A begun
+  // revive always closes its accounting: attempt and result metrics, and the revive.begin /
+  // revive.end audit pair when the audit seam is bound.
+  async #reviveRun(initialCode: ErrorCode | undefined): Promise<void> {
+    const policy = this.#options.reattach;
+    const { handle, metrics, logger, sessionId } = this.#options;
+    if (policy === undefined || this.#options.isStopping() || handle.controller.snapshot().state !== "error") {
+      return;
+    }
+    const correlationId = randomUUID();
+    metrics.recordReviveAttempt();
+    try {
+      this.#auditRevive("revive.begin", "ok", correlationId);
+      const outcome = await this.#reviveAttempts(policy, initialCode);
+      metrics.recordReviveResult(outcome === "ok" ? "success" : "failure");
+      this.#auditRevive("revive.end", outcome, correlationId);
+      logger.info("health.revive", { state: handle.controller.snapshot().state, sessionId });
+    } catch (error: unknown) {
+      metrics.recordReviveResult("failure");
+      logger.warn("health.revive_failed", { code: codeOf(error), sessionId });
+    }
+  }
+
+  // The attempts of one revive: runs policy.restart() up to policy.attempts times, waiting
+  // policy.delayMs times the attempt number before each, and stops at the first attempt that
+  // leaves the error state, when the daemon is stopping, or when another call has already moved
+  // the session on. Returns the outcome the revive.end line carries: "ok" when the session left
+  // error, otherwise the last catalogue code an attempt or the closing snapshot produced.
+  async #reviveAttempts(policy: SessionReattachPolicy, initialCode: ErrorCode | undefined): Promise<AuditOutcome> {
     const { handle, logger, sessionId } = this.#options;
+    let lastCode: ErrorCode | undefined = initialCode;
     for (let attempt = 1; attempt <= policy.attempts; attempt += 1) {
       await policy.sleep(policy.delayMs * attempt);
       if (this.#options.isStopping() || handle.controller.snapshot().state !== "error") {
-        return;
+        break;
       }
       try {
         const snapshot = await policy.restart();
         logger.info("health.reattach", { attempt, state: snapshot.state, sessionId });
         if (snapshot.state !== "error") {
-          return;
+          return "ok";
         }
+        lastCode = catalogueCode(snapshot.reason) ?? lastCode;
       } catch (error: unknown) {
-        logger.warn("health.reattach_failed", { attempt, code: codeOf(error), sessionId });
+        lastCode = codeOf(error);
+        logger.warn("health.reattach_failed", { attempt, code: lastCode, sessionId });
       }
     }
+    if (handle.controller.snapshot().state !== "error") {
+      return "ok";
+    }
+    return lastCode ?? catalogueCode(handle.controller.snapshot().reason) ?? "SCHEMA_INVALID";
+  }
+
+  // One line of the revive audit pair (liveness contract, n2-1), mirroring the refresh pair in
+  // the controller: revive.begin opens with phase admission, revive.end closes with phase result,
+  // and both carry the revive correlation id so the pair joins. An unbound seam writes nothing.
+  #auditRevive(tool: "revive.begin" | "revive.end", outcome: AuditOutcome, correlationId: string): void {
+    this.#options.appendAudit?.({
+      sessionId: this.#options.sessionId,
+      tool,
+      outcome,
+      phase: tool === "revive.begin" ? "admission" : "result",
+      correlationId,
+    });
   }
 }

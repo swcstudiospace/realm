@@ -22,6 +22,31 @@ and what the 2026-12-06 live attempt found.
   sandboxes is vetoed and re-polled at once
   (`src/runtime/driver/compute-driver.ts`).
 
+## 1A. Liveness: heartbeat and revive (no knob)
+
+Two health-loop behaviors are always on and have no policy key (liveness
+contract, n2-1, `src/daemon/sessions.ts`):
+
+- **Heartbeat.** The loop probes an active session every 10 s. A healthy
+  probe writes nothing; every 6 consecutive healthy probes (one minute)
+  emit one `health.heartbeat` daemon log line and one heartbeat count in
+  the metrics snapshot (`heartbeats`). The line names what the probe
+  proves — `transport: "answers"`, `runner: "answers"` — so a session's
+  liveness, and the minute it stops, is readable from `daemon.log` alone.
+  A failed probe resets the count.
+- **Revive.** The bounded reattach runs as a named lifecycle wherever the
+  daemon builds a reattach policy: `revive.begin` / `revive.end` audit
+  lines (joining on one correlation id) in the session's audit file,
+  `revive` counters (`attempts` / `success` / `failures`) in the metrics
+  snapshot, and a closing `health.revive` log line. A revive restarts the
+  runner against the session's recorded container and never creates or
+  replaces a container — the container swap stays refresh's alone, under
+  the knob above. Concurrent revives share one flight; while the session
+  is in error, tool calls refuse `REALM_NOT_ACTIVE` (retryable), so a
+  revive never runs concurrently with an exec. With no reattach policy
+  built, a revive runs nothing and records nothing, exactly as reattach
+  behaved before the contract.
+
 ## 2. Enable
 
 1. Edit the host-local policy file (never commit it): the daemon's

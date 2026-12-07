@@ -61,9 +61,16 @@ export interface AuditTenancy {
 // cause family when the refresh itself failed).
 export type AuditRefreshEvent = "refresh.begin" | "refresh.end";
 
-// The tool name of an audit line: any tool call name, including the refresh lifecycle
-// events above. Kept open as a string so new tools stay additive.
-export type AuditTool = AuditRefreshEvent | (string & {});
+// Revive lifecycle events (liveness contract, n2-1): written as the tool name of the
+// audit line, so a revive opens with revive.begin and closes with revive.end. The
+// catalogue outcome on the revive.end line names the result (ok, or the failure code
+// the revive attempts ended on). A revive re-hydrates the runner in the recorded
+// container; unlike a refresh it never creates or replaces a container.
+export type AuditReviveEvent = "revive.begin" | "revive.end";
+
+// The tool name of an audit line: any tool call name, including the refresh and revive
+// lifecycle events above. Kept open as a string so new tools stay additive.
+export type AuditTool = AuditRefreshEvent | AuditReviveEvent | (string & {});
 
 export interface AuditEntryInput {
   readonly sessionId: string;

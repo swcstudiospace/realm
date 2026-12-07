@@ -399,6 +399,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       logger,
       isStopping: () => downRequested,
       onProbeFailure: options.onHealthProbeFailure,
+      // The revive audit seam (liveness contract, n2-1): revive.begin / revive.end land in the
+      // session's audit file, as the refresh pair does through the controller.
+      appendAudit: (entry) => {
+        appendAudit(stateDir, entry);
+      },
       reattach:
         options.healthReattach === undefined
           ? undefined
