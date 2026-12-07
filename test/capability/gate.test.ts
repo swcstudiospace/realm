@@ -240,7 +240,13 @@ void test("D34-1: two gates built on one state directory leave one keyring with 
   const stored = JSON.parse(readFileSync(keyringPathOf(first.stateDir), "utf8")) as { keys: unknown[] };
   assert.equal(stored.keys.length, 1);
   const { token } = minted(second.attach({ sessionId: SESSION, host: "claude" }));
-  assert.equal(first.gate.check({ tool: { status: {} }, token, sessionId: SESSION }).ok, true, "both gates share one key");
+  // Both gates share the one key: the token minted by the second gate VERIFIES at the first gate. Under the
+  // verified-session design (n2-2, fail closed on no record) it still authorises nothing there — the first
+  // gate holds no record for the pair, so the refusal class is "session", where a key mismatch would refuse
+  // as bad-mac or unknown-kid before the session is ever consulted.
+  assert.equal(first.gate.check({ tool: { status: {} }, token, sessionId: SESSION }).ok, false);
+  const refused = first.logs().filter((entry) => entry["event"] === "capability.refused").at(-1);
+  assert.equal(refused?.["refusal"], "session", "both gates share one key: the token verified, only the session refused it");
 });
 
 void test("D34-1: a keyring that cannot be created is logged at error level with no detail, the gate is still returned, and every attach and check is refused", (t) => {
@@ -539,10 +545,12 @@ void test("n2-2: a re-attach rekeys the verified session and the superseded toke
   assert.equal(sessionLogs[1]?.["generation"], 2);
 });
 
-void test("n2-2: a fresh gate over the same keyring adopts a valid token, and its rekey then supersedes it", (t) => {
+void test("n2-2: a fresh gate refuses a token with no record until an attach establishes the session", (t) => {
   const r = rig(t, undefined);
   const first = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
   // A second gate over the same state dir stands for a restarted daemon: no session records, the same keyring.
+  // The token still verifies cryptographically, but with no record the session is not established: fail closed.
+  // Adoption would resurrect a superseded or closed session whose record the restart voided.
   const logger = createLogger({
     sink: {
       write: () => true,
@@ -560,11 +568,11 @@ void test("n2-2: a fresh gate over the same keyring adopts a valid token, and it
     },
   });
   assert.ok(gate2 !== undefined);
-  assert.ok(gate2.check({ tool: { read: { path: "a" } }, token: first.token, sessionId: SESSION }).ok);
+  assert.equal(gate2.check({ tool: { read: { path: "a" } }, token: first.token, sessionId: SESSION }).ok, false);
   r.clock.ms += 1_000;
   const second = minted(gate2.attach({ sessionId: SESSION, host: "claude" }));
-  assert.equal(gate2.check({ tool: { read: { path: "a" } }, token: first.token, sessionId: SESSION }).ok, false);
   assert.ok(gate2.check({ tool: { read: { path: "a" } }, token: second.token, sessionId: SESSION }).ok);
+  assert.equal(gate2.check({ tool: { read: { path: "a" } }, token: first.token, sessionId: SESSION }).ok, false);
 });
 
 void test("n2-2: close ends the verified session until a re-attach establishes it again", (t) => {

@@ -90,3 +90,18 @@ void test("n2-2: a delegated token resolves to its chain root's fingerprint", ()
   // A non-token string recognises only itself.
   assert.equal(lineageFingerprintOfToken("not-a-token"), fingerprintOfToken("not-a-token"));
 });
+
+void test("n2-2: records are retained across consults, and recordOf hides a closed record", () => {
+  const registry = createVerifiedSessionRegistry();
+  registry.establish(establishInput("fp-a", 1_200));
+  registry.establish({ ...establishInput("fp-b"), host: "omp" });
+  // Consulting the omp pair leaves the claude pair's expired record untouched: it still reports expired.
+  // Retention is deliberate (review round 7): a consult never evicts, so no state can decay into "none".
+  assert.equal(registry.consult(SESSION, "omp", "fp-b", 1_300).state, "current");
+  assert.equal(registry.consult(SESSION, "claude", "fp-a", 1_300).state, "expired");
+  // A closed record is not a live record for the diagnostics seam, and past its expiry it reports expired.
+  registry.close(SESSION);
+  assert.equal(registry.recordOf(SESSION, "omp"), undefined);
+  assert.equal(registry.consult(SESSION, "omp", "fp-b", 1_500).state, "closed");
+  assert.equal(registry.consult(SESSION, "omp", "fp-b", 2_500).state, "expired");
+});
