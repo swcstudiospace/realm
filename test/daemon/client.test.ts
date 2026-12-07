@@ -14,6 +14,8 @@ import type { StatusValue, ToolOutcome } from "../../src/tools/dispatch.js";
 import { connectDaemon, selectionOf, type DaemonStatus } from "../../src/daemon/client.js";
 import { decodeRequest, encodeReply, type ControlRequest, type ControlSelection } from "../../src/daemon/channel.js";
 import { sessionIdOfWorkspace } from "../../src/session/paths.js";
+import { ephemeralHostIdentity } from "../../src/capability/host-identity.js";
+import { verifySiwsSignature } from "../../src/capability/siws.js";
 
 const TS = "2026-10-22T00:00:00.000Z";
 const FIXED_SESSION = "p0123456789ab";
@@ -498,6 +500,10 @@ function scripted(attachReplies: readonly string[], toolReplies: readonly string
   };
 }
 
+function challengeReply(message: string, requestId: string): string {
+  return JSON.stringify({ id: 0, result: { mode: "enforce", challenge: { message, requestId } } });
+}
+
 function enforceReply(token: string, expiresAt: number): string {
   return JSON.stringify({ id: 0, result: { mode: "enforce", token, expiresAt } });
 }
@@ -635,7 +641,7 @@ void test("CAPT-06: a malformed attach reply is SCHEMA_INVALID", async (t) => {
     { mode: "other" },
     { mode: "enforce" },
     { mode: "enforce", token: 7, expiresAt: 1 },
-    { mode: "enforce", token: "x".repeat(513), expiresAt: 1 },
+    { mode: "enforce", token: "x".repeat(8193), expiresAt: 1 },
     { mode: "enforce", token: TOKEN_ONE, expiresAt: "9" },
     { mode: "enforce", token: TOKEN_ONE, expiresAt: 1.5 },
     { mode: "enforce", token: TOKEN_ONE, expiresAt: Number.MAX_SAFE_INTEGER + 2 },
@@ -680,4 +686,49 @@ void test("CAPT-06: the token is no property of the client and appears in no key
   for (const value of Object.values(client)) {
     assert.equal(typeof value, "function");
   }
+});
+
+
+void test("siws: a challenge reply is answered with a signature over its exact bytes, and the confirmed token is used", async (t) => {
+  const selection = projectSelection(t);
+  const identity = ephemeralHostIdentity();
+  const message = "realm.local wants you to sign in with your Solana account:\n" + identity.address;
+  const stub = await startScripted(t, [challengeReply(message, "req-1"), enforceReply(TOKEN_ONE, NOW_MS / 1000 + 3600)]);
+  const clock = { ms: NOW_MS };
+  const client = connectDaemon(stub.socketPath, selection, { host: "claude", now: () => clock.ms, loadSiwsIdentity: () => identity });
+  await client.call({ status: {} });
+  const attaches = framesOf(stub, "capability-attach");
+  assert.equal(attaches.length, 2);
+  assert.deepEqual(attaches[0]?.params, { selection, host: "claude", address: identity.address });
+  const confirm = attaches[1]?.params as { address?: unknown; requestId?: unknown; signature?: unknown } | undefined;
+  assert.equal(confirm?.address, identity.address);
+  assert.equal(confirm?.requestId, "req-1");
+  assert.equal(typeof confirm?.signature, "string");
+  assert.ok(verifySiwsSignature(message, confirm?.signature as string, identity.publicKey));
+  const tools = framesOf(stub, "tool");
+  assert.equal(tools.length, 1);
+  assert.equal(tokenMember(tools[0]), TOKEN_ONE);
+});
+
+void test("siws: a challenge with no identity loader is SCHEMA_INVALID and no tool frame is sent", async (t) => {
+  const selection = projectSelection(t);
+  const stub = await startScripted(t, [challengeReply("a challenge", "req-1")]);
+  const clock = { ms: NOW_MS };
+  const client = connectDaemon(stub.socketPath, selection, { host: "claude", now: () => clock.ms });
+  await assert.rejects(client.call({ status: {} }), (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID");
+  assert.equal(framesOf(stub, "capability-attach").length, 1);
+  assert.equal(framesOf(stub, "tool").length, 0);
+});
+
+void test("siws: with a loader, a label daemon's immediate token reply is used and the address member stays inert", async (t) => {
+  const selection = projectSelection(t);
+  const identity = ephemeralHostIdentity();
+  const stub = await startScripted(t, [enforceReply(TOKEN_ONE, NOW_MS / 1000 + 3600)]);
+  const clock = { ms: NOW_MS };
+  const client = connectDaemon(stub.socketPath, selection, { host: "claude", now: () => clock.ms, loadSiwsIdentity: () => identity });
+  await client.call({ status: {} });
+  const attaches = framesOf(stub, "capability-attach");
+  assert.equal(attaches.length, 1);
+  assert.deepEqual(attaches[0]?.params, { selection, host: "claude", address: identity.address });
+  assert.equal(tokenMember(framesOf(stub, "tool")[0]), TOKEN_ONE);
 });

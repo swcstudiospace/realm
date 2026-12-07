@@ -24,6 +24,7 @@ import {
   type ControlSelection,
 } from "../daemon/channel.js";
 import { connectDaemon, selectionOf, type ConnectDaemonOptions, type DaemonClient, type DaemonStatus } from "../daemon/client.js";
+import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
 import { ensureDaemon, daemonAnswers, daemonLogPath, reportingStartFailure } from "../daemon/ensure.js";
 import { defaultSpawnDaemon, launchFilteredDaemon, type SpawnDaemon } from "../daemon/launch.js";
 import { formatDiagnoseLine, startDiagnose } from "../daemon/diagnose.js";
@@ -619,6 +620,12 @@ function runStdio(
     transport,
     workspaceRoot,
     hostId: host ?? null,
+    // The SIWS identity loader for a labelled host: the key file at its default path, created on first use.
+    // The client calls it only when an attach carries or answers a challenge, so a label-auth daemon never
+    // touches it.
+    ...(host === undefined
+      ? {}
+      : { loadSiwsIdentity: () => loadOrCreateHostIdentityFile(defaultHostIdentityPath(deps.env, host)) }),
     reattach,
     socketPath,
     stateDir: deps.stateDir,

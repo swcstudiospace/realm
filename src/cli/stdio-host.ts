@@ -28,6 +28,7 @@ import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { ControlReply, ControlRequest, ControlSelection } from "../daemon/channel.js";
 import { selectionOf, type ConnectDaemonOptions, type DaemonClient, type DaemonStatus } from "../daemon/client.js";
 import { createDaemonAttach, type RefusalRetention } from "../host/attach.js";
+import type { HostIdentity } from "../capability/host-identity.js";
 import { BOOT_BOUNDS, resolveBoot, type ResolvedBoot } from "../host/boot.js";
 import { bootHookOf, createBootDriver, type BootDriver } from "../host/boot-driver.js";
 import { createBootObserver, type BootObserver } from "../host/boot-observer.js";
@@ -64,6 +65,9 @@ export interface StdioHostInput {
   readonly workspaceRoot: string;
   // The canonical id of an mcp-config host, or null for a session started with no --host.
   readonly hostId: HostId | null;
+  // Loads the host's SIWS signing identity for the attach, when the daemon's capability auth is siws.
+  // Absent: the session attaches bare, which a siws daemon refuses.
+  readonly loadSiwsIdentity?: () => HostIdentity;
   readonly reattach: boolean;
   readonly socketPath: string;
   readonly stateDir: string;
@@ -173,6 +177,7 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
     connect: input.connect,
     // The host id it was given, never the unlabelled placeholder: an unlabelled session attaches as no host (CAPT-06).
     ...(input.hostId === null ? {} : { host: input.hostId }),
+    ...(input.loadSiwsIdentity === undefined ? {} : { loadSiwsIdentity: input.loadSiwsIdentity }),
     spawnDaemon: input.spawnDaemon,
     diagnostics: input.diagnostics,
     upBoundMs: input.upBoundMs,

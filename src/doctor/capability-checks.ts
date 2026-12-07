@@ -9,6 +9,7 @@ import { lstatSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, relative, sep } from "node:path";
 import { capabilityPolicyOf, DEFAULT_CAPABILITY_POLICY } from "../capability/admit.js";
 import { keyringPathOf, readKeyring, type KeyringRead } from "../capability/keyring.js";
+import { readHostIdentityRegistry } from "../capability/identity-registry.js";
 import type { CapabilityTokenPolicy } from "../contract/validate.js";
 import { loadPolicyFileDetailed } from "../core/policy.js";
 import { runtimeRootsOf, type RuntimeConfig } from "../runtime/config.js";
@@ -115,7 +116,7 @@ function guardClass(
   return kind === "file" && found.size > MAX_FILE_BYTES ? "too-large" : null;
 }
 
-function enforcedCheck(options: CapabilityTokensCheckOptions, hostsWithProfile: number): CapabilityTokensCheckResult {
+function enforcedCheck(options: CapabilityTokensCheckOptions, policy: CapabilityTokenPolicy, hostsWithProfile: number): CapabilityTokensCheckResult {
   const keyringPath = keyringPathOf(options.stateDir);
   if (options.runtimeConfig !== undefined && isUnder(runtimeRootsOf(options.runtimeConfig).sandboxStateRoot, keyringPath)) {
     return {
@@ -153,15 +154,37 @@ function enforcedCheck(options: CapabilityTokensCheckOptions, hostsWithProfile: 
   const detail = `capability tokens enforce: active key ${active}, ${String(retired.length)} retired key(s), ${String(hostsWithProfile)} host(s) with a profile`;
   const guidance =
     "a client refused POLICY_DENIED with no other cause is stale or unlabelled: upgrade it, add --host ID to its realm mcp launcher, or set capabilityTokens.mode to off";
+  // The rcap2 shape of the policy, named so an operator can see which token world the daemon runs. Under
+  // siws the pinned-host count from the identity registry joins it; a registry that cannot be read is a
+  // fail, because every siws attach would be refused on it.
+  let shape = `token format ${policy.format === "rcap2" ? "UCAN" : "legacy"}, attach auth ${policy.auth}`;
+  if (policy.auth === "siws") {
+    let pins: number;
+    try {
+      const registry = readHostIdentityRegistry(options.stateDir, {
+        ...(uid === undefined ? {} : { uid }),
+        ...(options.now === undefined ? {} : { now: options.now }),
+      });
+      pins = registry.present ? registry.pins.length : 0;
+    } catch {
+      return {
+        id: ID,
+        status: "fail",
+        detail: "capability tokens enforce: the host identity registry cannot be read, so every siws attach would be refused",
+        fix: "Remove the host identity registry in the state directory's capability directory so hosts pin again on first attach, or set capabilityTokens.auth to label.",
+      };
+    }
+    shape = `${shape}, ${String(pins)} host identit${pins === 1 ? "y" : "ies"} pinned`;
+  }
   if (expired > 0) {
     return {
       id: ID,
       status: "warn",
-      detail: `${detail}; ${String(expired)} retired key(s) are past their prune time`,
+      detail: `${detail}; ${shape}; ${String(expired)} retired key(s) are past their prune time`,
       fix: "Run realm host token rotate to prune the expired retired keys.",
     };
   }
-  return { id: ID, status: "pass", detail: `${detail}; ${guidance}`, fix: null };
+  return { id: ID, status: "pass", detail: `${detail}; ${shape}; ${guidance}`, fix: null };
 }
 
 // Never throws. A policy that cannot be loaded is a warn that points at the policy-file item, which reports the failure.
@@ -195,5 +218,5 @@ export function capabilityTokensCheck(options: CapabilityTokensCheckOptions): Ca
       fix: "Remove capabilityTokens.mode from the policy, or set it to enforce, once every client is labelled.",
     };
   }
-  return enforcedCheck(options, hostsWithProfile);
+  return enforcedCheck(options, policy, hostsWithProfile);
 }

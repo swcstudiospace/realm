@@ -20,6 +20,7 @@ import type { ControlSelection } from "../daemon/channel.js";
 import { selectionOf, type ConnectDaemonOptions, type DaemonClient, type DaemonStatus } from "../daemon/client.js";
 import { daemonAnswers, ensureDaemon, reportingStartFailure } from "../daemon/ensure.js";
 import type { HostId } from "./types.js";
+import type { HostIdentity } from "../capability/host-identity.js";
 
 export type RefusalRetention = "verified" | "always" | "never";
 
@@ -31,6 +32,9 @@ export interface DaemonAttachOptions {
   // The host id the client attaches its capability token as. Absent for a host that has no label (an unlabelled stdio
   // session): its client never attaches and sends no token.
   readonly host?: HostId;
+  // Loads the host's SIWS signing identity for the client, forwarded only with a host. The loader owns the
+  // key file (the entry builds it); this module only forwards it.
+  readonly loadSiwsIdentity?: () => HostIdentity;
   // Starts the daemon detached. Called at most once per attach, and only when the socket is absent.
   readonly spawnDaemon: () => void;
   readonly diagnostics: { write(text: string): void };
@@ -96,7 +100,10 @@ export function createDaemonAttach(options: DaemonAttachOptions): (workspaceRoot
     const client =
       options.host === undefined
         ? options.connect(options.socketPath, selection)
-        : options.connect(options.socketPath, selection, { host: options.host });
+        : options.connect(options.socketPath, selection, {
+            host: options.host,
+            ...(options.loadSiwsIdentity === undefined ? {} : { loadSiwsIdentity: options.loadSiwsIdentity }),
+          });
     let status: DaemonStatus;
     try {
       status = await client.up();

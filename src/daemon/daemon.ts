@@ -13,7 +13,7 @@
 import { createServer, type Server, type Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 import { appendAudit } from "../audit/log.js";
-import { createCapabilityGate } from "../capability/gate.js";
+import { createCapabilityGate, type SiwsAttachStep } from "../capability/gate.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { nullLogger, type Logger } from "../observe/logger.js";
 import { createMetrics } from "../observe/metrics.js";
@@ -188,6 +188,26 @@ export interface StartedDaemon {
 // createRealmHandle path the realm mcp surface uses, so no second tool path can
 // bypass the dispatcher. Production adapters are built only for the seams the
 // caller leaves open; every supplied fake flows through untouched.
+// The SIWS members of a capability-attach, lifted from the params when the client sent them. The channel
+// (parseControlSelection) has already checked their shapes, so this only lifts the three strings; a member
+// that is absent or not a string stays absent, and the gate decides what an incomplete step means.
+function siwsStepOf(params: unknown): SiwsAttachStep | undefined {
+  if (!isRecord(params)) {
+    return undefined;
+  }
+  const address = params["address"];
+  if (typeof address !== "string") {
+    return undefined;
+  }
+  const requestId = params["requestId"];
+  const signature = params["signature"];
+  return {
+    address,
+    ...(typeof requestId === "string" ? { requestId } : {}),
+    ...(typeof signature === "string" ? { signature } : {}),
+  };
+}
+
 export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandle {
   const config = loadRuntimeConfig(options.runtimeInput);
   const policy = options.policy ?? loadPolicyFile(options.policyPath);
@@ -782,8 +802,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           return { id, result: { mode: "off" } };
         }
         const host = isRecord(params) ? params["host"] : undefined;
+        const siws = siwsStepOf(params);
         try {
-          const attached = capabilityGate.attach({ sessionId: resolved.sessionId, host: typeof host === "string" ? host : "" });
+          const attached = capabilityGate.attach({
+            sessionId: resolved.sessionId,
+            host: typeof host === "string" ? host : "",
+            ...(siws === undefined ? {} : { siws }),
+          });
           return { id, result: { mode: "enforce", ...attached } };
         } catch (error: unknown) {
           return refusalReply(id, error);

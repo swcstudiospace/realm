@@ -289,6 +289,22 @@ export function createHostIdentityFile(path: string, options: HostIdentityOption
   }
 }
 
+// Loads the identity at the path, creating it on first use: the attach-time shape of the TOFU design, where
+// the first key a host presents is the key it keeps. A create that loses a race (the file appeared between
+// the load and the create) falls back to the load, so two first attaches of one host converge on one
+// identity; a load refused for any other guard reason is refused again by the retry, unchanged.
+export function loadOrCreateHostIdentityFile(path: string, options: HostIdentityOptions = {}): HostIdentity {
+  try {
+    return loadHostIdentityFile(path, options);
+  } catch {
+    try {
+      return createHostIdentityFile(path, options);
+    } catch {
+      return loadHostIdentityFile(path, options);
+    }
+  }
+}
+
 // An identity that exists only in this process: a fresh seed from the given source (the system CSPRNG by
 // default), kept solely inside the sign closure. A source that does not produce 32 bytes is POLICY_DENIED.
 export function ephemeralHostIdentity(randomBytes?: (size: number) => Uint8Array): HostIdentity {
