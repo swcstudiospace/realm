@@ -519,3 +519,62 @@ void test("rcap2: a SIWS host delegates an attenuated token the gate verifies un
     (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
   );
 });
+
+void test("n2-2: a re-attach rekeys the verified session and the superseded token authorises nothing", (t) => {
+  const r = rig(t, undefined);
+  const first = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
+  assert.ok(r.gate.check({ tool: { write: { path: "a", content: "x" } }, token: first.token, sessionId: SESSION }).ok);
+  r.clock.ms += 1_000;
+  const second = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
+  assert.notEqual(second.token, first.token);
+  // Superseded for a mutation and for a bare status call alike: the consultation is uniform.
+  assert.equal(r.gate.check({ tool: { write: { path: "a", content: "x" } }, token: first.token, sessionId: SESSION }).ok, false);
+  assert.equal(r.gate.check({ tool: { status: {} }, token: first.token, sessionId: SESSION }).ok, false);
+  assert.ok(r.gate.check({ tool: { write: { path: "a", content: "x" } }, token: second.token, sessionId: SESSION }).ok);
+  const sessionLogs = r.logs().filter((line) => line["event"] === "capability.session_established" || line["event"] === "capability.session_rekeyed");
+  assert.deepEqual(
+    sessionLogs.map((line) => line["event"]),
+    ["capability.session_established", "capability.session_rekeyed"],
+  );
+  assert.equal(sessionLogs[1]?.["generation"], 2);
+});
+
+void test("n2-2: a fresh gate over the same keyring adopts a valid token, and its rekey then supersedes it", (t) => {
+  const r = rig(t, undefined);
+  const first = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
+  // A second gate over the same state dir stands for a restarted daemon: no session records, the same keyring.
+  const logger = createLogger({
+    sink: {
+      write: () => true,
+    },
+    level: "debug",
+    now: () => new Date(r.clock.ms),
+  });
+  const gate2 = createCapabilityGate({
+    stateDir: r.stateDir,
+    policy: policyOf(undefined),
+    now: () => r.clock.ms,
+    logger,
+    appendAudit: (_dir, entry) => {
+      r.audit.push(entry);
+    },
+  });
+  assert.ok(gate2 !== undefined);
+  assert.ok(gate2.check({ tool: { read: { path: "a" } }, token: first.token, sessionId: SESSION }).ok);
+  r.clock.ms += 1_000;
+  const second = minted(gate2.attach({ sessionId: SESSION, host: "claude" }));
+  assert.equal(gate2.check({ tool: { read: { path: "a" } }, token: first.token, sessionId: SESSION }).ok, false);
+  assert.ok(gate2.check({ tool: { read: { path: "a" } }, token: second.token, sessionId: SESSION }).ok);
+});
+
+void test("n2-2: close ends the verified session until a re-attach establishes it again", (t) => {
+  const r = rig(t, undefined);
+  const first = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
+  assert.ok(r.gate.check({ tool: { read: { path: "a" } }, token: first.token, sessionId: SESSION }).ok);
+  r.gate.close(SESSION);
+  assert.equal(r.gate.check({ tool: { read: { path: "a" } }, token: first.token, sessionId: SESSION }).ok, false);
+  assert.ok(r.audit.some((entry) => entry.tool === "capability.session_end"));
+  r.clock.ms += 1_000;
+  const second = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
+  assert.ok(r.gate.check({ tool: { read: { path: "a" } }, token: second.token, sessionId: SESSION }).ok);
+});

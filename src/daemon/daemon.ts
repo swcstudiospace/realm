@@ -577,6 +577,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       graphIds.delete(sessionId);
       const sessionTenancy = tenancies.get(sessionId);
       tenancies.delete(sessionId);
+      // The verified session ends with the session (n2-2): its records are dropped and its session_end line lands
+      // in the same audit file, before the destroy line below.
+      capabilityGate?.close(sessionId);
       // The destroy of the session is one line in its own audit file, written before the head of that file is read.
       appendAudit(stateDir, { sessionId, tool: "session.destroy", outcome: "ok", ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }) });
       options.onAuditHead?.(sessionId);
