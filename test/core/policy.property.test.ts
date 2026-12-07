@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import type { TokenCapability } from "../../src/capability/token.js";
-import { SchemaInvalidError, type CapabilityTokenMode, type ExecParams, type Policy, type PolicyMode } from "../../src/contract/validate.js";
+import { SchemaInvalidError, type CapabilityAttachAuth, type CapabilityTokenFormat, type CapabilityTokenMode, type ExecParams, type Policy, type PolicyMode } from "../../src/contract/validate.js";
 import { RealmError } from "../../src/core/errors.js";
 import { checkExecPolicy, decideMutation, loadPolicyFile } from "../../src/core/policy.js";
 import { STATES } from "../../src/core/states.js";
@@ -59,6 +59,8 @@ function defaultOf(property: SchemaProperty): unknown {
 const DEFAULTS = Object.fromEntries(Object.entries(schema.properties).map(([key, property]) => [key, defaultOf(property)]));
 const TOKEN_SCHEMA = schema.properties["capabilityTokens"]?.properties ?? {};
 const TOKEN_MODES = TOKEN_SCHEMA["mode"]?.enum as readonly CapabilityTokenMode[];
+const TOKEN_FORMATS = TOKEN_SCHEMA["format"]?.enum as readonly CapabilityTokenFormat[];
+const TOKEN_AUTHS = TOKEN_SCHEMA["auth"]?.enum as readonly CapabilityAttachAuth[];
 const TOKEN_HOSTS = TOKEN_SCHEMA["profiles"]?.propertyNames?.enum as readonly HostId[];
 const TOKEN_CAPS = TOKEN_SCHEMA["profiles"]?.additionalProperties?.items?.enum as readonly TokenCapability[];
 const MAX_BUDGET = 2 ** 31 - 1;
@@ -114,6 +116,8 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
     capabilityTokens: fc.record(
       {
         mode: fc.constantFrom(...TOKEN_MODES),
+        format: fc.constantFrom(...TOKEN_FORMATS),
+        auth: fc.constantFrom(...TOKEN_AUTHS),
         ttlSeconds: fc.integer({ min: TOKEN_SCHEMA["ttlSeconds"]?.minimum ?? 60, max: TOKEN_SCHEMA["ttlSeconds"]?.maximum ?? 86400 }),
         profiles: fc.dictionary(fc.constantFrom(...TOKEN_HOSTS), fc.uniqueArray(fc.constantFrom(...TOKEN_CAPS), { maxLength: TOKEN_CAPS.length }), {
           maxKeys: 4,

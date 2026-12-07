@@ -15,6 +15,8 @@ export type RequiredCapability = TokenCapability | "none" | "unmapped";
 // source of the default; a test pins the two equal so they cannot drift (D34-1).
 export const DEFAULT_CAPABILITY_POLICY: CapabilityTokenPolicy = Object.freeze({
   mode: "enforce",
+  format: "rcap1",
+  auth: "label",
   ttlSeconds: 3600,
   profiles: Object.freeze({}),
 });

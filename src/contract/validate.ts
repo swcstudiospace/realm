@@ -30,10 +30,23 @@ export interface EgressRule {
 // Whether the daemon mints and checks capability tokens: enforce is the default (D34-1); off is the opt-out and changes nothing.
 export type CapabilityTokenMode = "off" | "enforce";
 
-// The capabilityTokens policy key (CAPT-04): whether the daemon mints and checks capability tokens, how long one
-// lives, and which capabilities each host's token carries. A host with no entry in profiles gets all six.
+// The token wire format (rcap2 program): rcap1 is the HMAC token of CAPT-01..08 and stays the default; rcap2 is the
+// Ed25519 UCAN-class token with did:key principals and delegation chains (src/capability/token-v2.ts). The format is
+// a daemon-wide choice: a token of the other format is refused at the gate.
+export type CapabilityTokenFormat = "rcap1" | "rcap2";
+
+// How an attach proves its host label (rcap2 program): label is the CAPT-06 behaviour (the client names its host and
+// the audit line is the detection trail); siws requires the host to sign a Sign-In With Solana challenge with the
+// Ed25519 host key pinned for that host before any token is minted.
+export type CapabilityAttachAuth = "label" | "siws";
+
+// The capabilityTokens policy key (CAPT-04): whether the daemon mints and checks capability tokens, in which wire
+// format and under which attach proof, how long one lives, and which capabilities each host's token carries. A host
+// with no entry in profiles gets all six.
 export interface CapabilityTokenPolicy {
   readonly mode: CapabilityTokenMode;
+  readonly format: CapabilityTokenFormat;
+  readonly auth: CapabilityAttachAuth;
   readonly ttlSeconds: number;
   readonly profiles: Readonly<Record<string, readonly string[]>>;
 }

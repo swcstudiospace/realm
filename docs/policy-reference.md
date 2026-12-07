@@ -273,8 +273,8 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
 
 ## `capabilityTokens`
 
-- **Type:** `object` with the members `mode`, `ttlSeconds` and `profiles`, and no
-  other key (the `capabilityTokens` property of `src/core/policy.schema.json`;
+- **Type:** `object` with the members `mode`, `format`, `auth`, `ttlSeconds` and
+  `profiles`, and no other key (the `capabilityTokens` property of `src/core/policy.schema.json`;
   `CapabilityTokenPolicy` and the optional `Policy.capabilityTokens` in
   `src/contract/validate.ts`). A loaded policy always has it, because the schema
   fills the default; the member is optional in the type only so that hand-built
@@ -283,6 +283,20 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   them, from `DEFAULT_CAPABILITY_POLICY` (same file), a constant that a test
   pins equal to the schema default so the two cannot drift.
   - `mode`: `"off" | "enforce"`.
+  - `format`: `"rcap1" | "rcap2"`, the token wire format. `rcap1` is the HMAC
+    token of the first generation; `rcap2` is the Ed25519 UCAN-class token with
+    `did:key` principals and attenuation-only delegation chains
+    (`src/capability/token-v2.ts`). The format is a daemon-wide choice: a token
+    of the other format is refused at the gate.
+  - `auth`: `"label" | "siws"`, how an attach proves its host label. `label` is
+    the first-generation behaviour: the client names its host and is minted a
+    token at once. `siws` requires the host to sign a Sign-In With Solana
+    challenge with the Ed25519 host key pinned for that host (first use pins,
+    a changed key refuses; `src/capability/identity-registry.ts`) before any
+    token is minted; the minted token's audience is the host's `did:key`, and
+    the verified `did` rides the audit attribution beside the host and the key
+    id. A host's key file lives at the default host-identity path
+    (`src/capability/host-identity.ts`), created on first use.
   - `ttlSeconds`: `integer`, minimum 60, maximum 86400.
   - `profiles`: an object whose keys are host ids and whose values are arrays of
     unique capability names. The host ids are exactly the 22 entries of
@@ -294,7 +308,8 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     `SCHEMA_INVALID`, and the failure names the pointer, never the value. A test
     pins both lists to the host layer, so the schema, the token and the host
     layer cannot drift.
-- **Default:** `{ "mode": "enforce", "ttlSeconds": 3600, "profiles": {} }` (the
+- **Default:** `{ "mode": "enforce", "format": "rcap1", "auth": "label",
+  "ttlSeconds": 3600, "profiles": {} }` (the
   `capabilityTokens` property of `src/core/policy.schema.json`; decision D34-1,
   2026-11-18). A policy file with no `capabilityTokens` key, a missing policy
   file, an object with no `mode` and an object with only some members (only
@@ -334,8 +349,12 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   - The schema and `validate` (`src/contract/validate.ts`) for the shape, the
     bounds and the defaults.
   - Token minting and verification (`mintToken` and `verifyToken`,
-    `src/capability/token.ts`), key storage and rotation (`src/capability/keyring.ts`),
-    and the mapping and profile functions (`src/capability/admit.ts`).
+    `src/capability/token.ts`; under `rcap2`, `mintRootToken`, `delegateToken`
+    and `verifyUcanToken`, `src/capability/token-v2.ts`), key storage and rotation (`src/capability/keyring.ts`),
+    and the mapping and profile functions (`src/capability/admit.ts`). Under
+    `siws`, the challenge itself (`src/capability/siws.ts`), the host key files
+    (`src/capability/host-identity.ts`) and the pin registry
+    (`src/capability/identity-registry.ts`).
   - The daemon capability gate (`src/capability/gate.ts`, called from the
     daemon's `tool` and `capability-attach` cases) and the client
     (`src/daemon/client.ts`). With `enforce`, the daemon mints a per-session,
