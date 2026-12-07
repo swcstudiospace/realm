@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.14] - 2026-12-07
+
+### Maintenance
+- build(deps-dev): bump the dev-tooling group across 1 directory with 5 updates (#286) (abfedaf3)
+
 ## [0.12.13] - 2026-12-07
 
 ### Maintenance
