@@ -4,6 +4,26 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.18] - 2026-12-07
+
+### Added
+- feat(capability): verified session over the capability gate (Anda n2-2) (#310) (50479e55)
+- feat(liveness): heartbeat and audited revive in the session health loop (#307) (52483a08)
+
+### Changed
+- Install Muse Review caller workflow (ADR-0021, SPE-46091) (#304) (7d77e580)
+
+### Fixed
+- fix(ci): wire the Muse Code Review App secrets into the caller driver step (#311) (5b695812)
+- fix(ci): advance caller REVIEWER_REF to the Bot-identity driver (8ab7e8df) (#309) (570de21e)
+- fix(ci): pin muse-review caller runner to ubuntu-24.04 (org template sync) (#308) (33ec393d)
+- fix(ci): caller — uncapped driver pin (9b612eb9), job timeout 360m (SPE-46091) (#306) (a02fe68b)
+- fix(ci): sync Muse Review caller with hardened template (SPE-46091) (#305) (54444d86)
+
+### Maintenance
+- chore: remove the bot-identity scratch proof file (#313) (ebe685e7)
+- chore: bot identity scratch proof (do not merge) (#312) (edd02c42)
+
 ## [0.12.17] - 2026-12-07
 
 ### Added
