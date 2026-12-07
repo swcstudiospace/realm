@@ -200,6 +200,11 @@ void test("heartbeat: one heartbeat per cadence of consecutive healthy probes, n
     await run.tick();
   }
   assert.equal(run.metrics.snapshot().heartbeats, 2, "the next cadence emits the next heartbeat");
+  const second = run.logged.filter(([event]) => event === "health.heartbeat")[1];
+  assert.ok(second !== undefined);
+  const secondFields = second[1];
+  assert.ok(secondFields !== undefined);
+  assert.equal(secondFields["probes"], HEARTBEAT_PROBE_CADENCE, "each heartbeat reports one cadence of probes behind it");
 });
 
 void test("heartbeat: a failed probe resets the cadence count", async (t) => {
