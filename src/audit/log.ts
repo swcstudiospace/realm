@@ -84,6 +84,8 @@ export interface AuditEntryInput {
   // pre-token shape. Both are validated here, so a caller cannot write a value the verifier of the chain would not expect.
   readonly host?: string;
   readonly kid?: string;
+  // Optional did:key of the verified rcap2 principal (the final token's audience), written only when present.
+  readonly did?: string;
   // Optional graph binding (R1): written only when present, so a line without one is the pre-binding shape.
   readonly graphId?: string;
   // Optional tenancy (R3): written only when present, so a line without one is the pre-tenancy shape.
@@ -113,6 +115,8 @@ const CORRELATION_ID = /^[A-Za-z0-9_-]{1,64}$/;
 // The host id and key id of a capability principal (src/capability/token.ts holds the same two shapes).
 const AUDIT_HOST = /^[a-z][a-z0-9-]{0,31}$/;
 const AUDIT_KID = /^[a-z0-9]{1,16}$/;
+// A did:key (multibase base58btc of the multicodec-prefixed Ed25519 key), as src/capability/did-key.ts forms it.
+const AUDIT_DID = /^did:key:z[1-9A-HJ-NP-Za-km-z]{32,64}$/;
 // The tenancy kind set (R3).
 const AUDIT_TENANCY_KINDS: readonly string[] = ["swarm-lane", "gsd-phase", "autonogrammer-machine", "human", "other"];
 
@@ -185,6 +189,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
   if (
     (input.host !== undefined && !AUDIT_HOST.test(input.host)) ||
     (input.kid !== undefined && !AUDIT_KID.test(input.kid)) ||
+    (input.did !== undefined && !AUDIT_DID.test(input.did)) ||
     (input.graphId !== undefined && !SAFE_SESSION_ID.test(input.graphId)) ||
     (input.tenancy !== undefined && auditTenancyOf(input.tenancy) === undefined)
   ) {
@@ -197,6 +202,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     ...(upId === undefined ? {} : { upId }),
     ...(input.host === undefined ? {} : { host: input.host }),
     ...(input.kid === undefined ? {} : { kid: input.kid }),
+    ...(input.did === undefined ? {} : { did: input.did }),
     ...(input.graphId === undefined ? {} : { graphId: input.graphId }),
     ...(input.tenancy === undefined ? {} : { tenancy: input.tenancy }),
     tool: input.tool,

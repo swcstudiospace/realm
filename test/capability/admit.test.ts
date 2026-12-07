@@ -126,11 +126,11 @@ void test("requiredCapability accepts a null-prototype plain object", () => {
 });
 
 void test("capabilityPolicyOf returns the default for a policy with no member, and the member when present", () => {
-  assert.deepEqual(capabilityPolicyOf(LITERAL), { mode: "enforce", ttlSeconds: 3600, profiles: {} });
+  assert.deepEqual(capabilityPolicyOf(LITERAL), { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} });
   assert.equal(capabilityPolicyOf(LITERAL), DEFAULT_CAPABILITY_POLICY);
-  const configured = { mode: "enforce", ttlSeconds: 600, profiles: { cursor: ["fs.read"] } } as const;
+  const configured = { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 600, profiles: { cursor: ["fs.read"] } } as const;
   assert.deepEqual(capabilityPolicyOf({ ...LITERAL, capabilityTokens: configured }), configured);
-  assert.deepEqual(capabilityPolicyOf(policyOf({})), { mode: "enforce", ttlSeconds: 3600, profiles: {} });
+  assert.deepEqual(capabilityPolicyOf(policyOf({})), { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} });
 });
 
 void test("D34-1: DEFAULT_CAPABILITY_POLICY equals what validating an empty policy yields, so the schema and the constant cannot drift", () => {

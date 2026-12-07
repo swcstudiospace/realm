@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCapabilityGate } from "../../src/capability/gate.js";
 import { ensureKeyring, keyringPathOf, rotateKeyring } from "../../src/capability/keyring.js";
+import { ephemeralHostIdentity } from "../../src/capability/host-identity.js";
+import { pinHostIdentity } from "../../src/capability/identity-registry.js";
 import { validate, type Policy } from "../../src/contract/validate.js";
 import { createLogger } from "../../src/observe/logger.js";
 import { capabilityTokensCheck } from "../../src/doctor/capability-checks.js";
@@ -321,4 +323,20 @@ void test("T-32-22: no result text of any case carries a key, a token shape or a
     assert.ok(!text.includes("rcap1"), "no token shape");
     assert.ok(!text.includes("/"), `a path-like value: ${text}`);
   }
+});
+
+
+void test("CAPT-08: under rcap2/siws the pass names the format, the auth and the pinned count; a pinned host joins the count", (t) => {
+  const s = scratch(t);
+  writePolicy(s, { capabilityTokens: { mode: "enforce", format: "rcap2", auth: "siws" } });
+  ensureKeyring(s.stateDir);
+  const before = check(s);
+  produced.push(before);
+  assert.equal(before.status, "pass", before.detail);
+  assert.ok(before.detail.includes("token format UCAN, attach auth siws, 0 host identities pinned"), before.detail);
+  const identity = ephemeralHostIdentity();
+  pinHostIdentity(s.stateDir, { host: "claude", address: identity.address, did: identity.did });
+  const after = check(s);
+  produced.push(after);
+  assert.ok(after.detail.includes("1 host identity pinned"), after.detail);
 });

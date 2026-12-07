@@ -50,7 +50,7 @@ void test("OMPR-05: the Omp extension's closure reaches no CLI, doctor, MCP, ACP
   assert.ok(modules.has("src/daemon/launch.ts"));
   // The exact size of the closure: a change that grows it is a decision, not a drift. It was 98 modules before the move.
   // (43 -> 44: src/omp/status-render.ts extracted from plugin.ts for the widget-only paint.)
-  assert.equal(modules.size, 44);
+  assert.equal(modules.size, 48);
 });
 
 void test("OMPR-05: src/daemon/launch.ts is the only module of the extension's closure that imports node:child_process", async () => {

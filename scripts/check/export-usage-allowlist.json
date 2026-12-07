@@ -94,16 +94,6 @@
     },
     {
       "file": "src/audit/anchor.ts",
-      "name": "base58Decode",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/audit/anchor.ts",
-      "name": "base58Encode",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/audit/anchor.ts",
       "name": "buildMemoTransaction",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
@@ -161,11 +151,6 @@
       "file": "src/audit/redact.ts",
       "name": "SECRET_VALUE_PATTERNS",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/capability/token.ts",
-      "name": "MintClaims",
-      "reason": "Phase 32 test-only seam: the claims type of mintToken, referenced only by the capability tests and the wire harness"
     },
     {
       "file": "src/capability/token.ts",
@@ -1496,8 +1481,7 @@
       "file": "src/viewer/viewer.ts",
       "name": "unlockSession",
       "reason": "Phase 74 frozen viewer unlock; operator workflows"
-    }
-    ,
+    },
     {
       "file": "src/daemon/sessions.ts",
       "name": "SessionRefreshPolicy",
@@ -1512,6 +1496,116 @@
       "file": "src/daemon/sessions.ts",
       "name": "refreshInputOfThrown",
       "reason": "Refresh test-only seam: thrown-to-classifier input builder, referenced only by daemon tests"
+    },
+    {
+      "file": "src/capability/did-key.ts",
+      "name": "isDidKey",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the did:key shape predicate of the codec; tests pin its accept and refuse table"
+    },
+    {
+      "file": "src/capability/gate.ts",
+      "name": "CapabilityAttachResult",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the attach result union (token or SIWS challenge) the daemon narrows; referenced only by tests"
+    },
+    {
+      "file": "src/capability/host-identity.ts",
+      "name": "loadHostIdentityFile",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the load half of the entries' load-or-create; tests exercise it and its failure modes directly"
+    },
+    {
+      "file": "src/capability/host-identity.ts",
+      "name": "createHostIdentityFile",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the create half of the entries' load-or-create; tests exercise it and its failure modes directly"
+    },
+    {
+      "file": "src/capability/host-identity.ts",
+      "name": "ephemeralHostIdentity",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the in-memory identity constructor for tests and harnesses; writes no file"
+    },
+    {
+      "file": "src/capability/identity-registry.ts",
+      "name": "HostIdentityPin",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the pin record type the registry returns; referenced only by tests"
+    },
+    {
+      "file": "src/capability/identity-registry.ts",
+      "name": "HostIdentityPinRequest",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the pin request type the registry takes; referenced only by tests"
+    },
+    {
+      "file": "src/capability/identity-registry.ts",
+      "name": "hostIdentityRegistryPathOf",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the registry path rule; tests pin its location under the state directory"
+    },
+    {
+      "file": "src/capability/identity-registry.ts",
+      "name": "resetHostIdentity",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the re-pin operation for a rotated host key; no CLI surface yet, exercised by tests"
+    },
+    {
+      "file": "src/capability/siws.ts",
+      "name": "SIWS_DOMAIN",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): a fixed SIWS message field; tests pin the rendered message byte for byte"
+    },
+    {
+      "file": "src/capability/siws.ts",
+      "name": "SIWS_URI",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): a fixed SIWS message field; tests pin the rendered message byte for byte"
+    },
+    {
+      "file": "src/capability/siws.ts",
+      "name": "SIWS_STATEMENT",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): a fixed SIWS message field; tests pin the rendered message byte for byte"
+    },
+    {
+      "file": "src/capability/siws.ts",
+      "name": "SIWS_CLUSTER",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the fixed SIWS cluster field; tests pin the rendered message byte for byte"
+    },
+    {
+      "file": "src/capability/siws.ts",
+      "name": "parseSiwsMessage",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the strict message parser the signature check composes; tests pin its refusal table"
+    },
+    {
+      "file": "src/capability/token-v2.ts",
+      "name": "UCAN_TOKEN_PREFIX",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the rcap2 wire prefix; tests pin it"
+    },
+    {
+      "file": "src/capability/token-v2.ts",
+      "name": "MAX_UCAN_CHAIN_DEPTH",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the delegation chain depth bound; tests pin it"
+    },
+    {
+      "file": "src/capability/token-v2.ts",
+      "name": "MAX_UCAN_TOKEN_CHARS",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the rcap2 token size bound the verifier enforces; tests pin it"
+    },
+    {
+      "file": "src/capability/token-v2.ts",
+      "name": "UcanVerifyResult",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the verify result union type; referenced only by tests"
+    },
+    {
+      "file": "src/capability/token-v2.ts",
+      "name": "IssuerKeyLookup",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the issuer key lookup type the verifier takes; referenced only by tests"
+    },
+    {
+      "file": "src/capability/token-v2.ts",
+      "name": "issuerPublicKeyFromKeyringKey",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the keyring-to-issuer derivation the gate composes at construction; tests pin it"
+    },
+    {
+      "file": "src/capability/token-v2.ts",
+      "name": "delegateToken",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the attenuation-only delegation mint; the gate verifies chains today, delegation is minted by hosts and tests"
+    },
+    {
+      "file": "src/capability/token-v2.ts",
+      "name": "ucanTokenExpiry",
+      "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the token expiry reader; tests pin it"
     }
   ]
 }

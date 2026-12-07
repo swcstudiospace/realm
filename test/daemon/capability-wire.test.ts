@@ -10,6 +10,7 @@ import { Buffer } from "node:buffer";
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { keyringPathOf } from "../../src/capability/keyring.js";
+import { ephemeralHostIdentity } from "../../src/capability/host-identity.js";
 import { TOKEN_CAPABILITIES } from "../../src/capability/token.js";
 import { startRig, type Rig } from "../support/capability-harness.js";
 import { testTimeout } from "../support/timing.js";
@@ -383,4 +384,45 @@ void test("CAPT-06: with the explicit opt-out (mode off) a tokenless call is adm
     assert.equal("host" in line, false);
     assert.equal("kid" in line, false);
   }
+});
+
+
+void test("rcap2/siws: the two-step attach over the wire mints a UCAN token that admits a read, and the audit lines carry the did", testTimeout(60_000), async (t) => {
+  const rig = await startRig(t, { capabilityTokens: { mode: "enforce", format: "rcap2", auth: "siws", profiles: { claude: SIX } } });
+  await rig.up();
+  const identity = ephemeralHostIdentity();
+  const selection = rig.selection();
+  // A bare attach is refused: siws demands the challenge dance.
+  const bare = await rig.send("capability-attach", { selection, host: "claude" });
+  assert.equal(bare.error?.code, "POLICY_DENIED");
+  const step1 = await rig.send("capability-attach", { selection, host: "claude", address: identity.address });
+  if (step1.error !== undefined || typeof step1.result !== "object" || step1.result === null || !("challenge" in step1.result)) {
+    throw new Error("expected a SIWS challenge reply");
+  }
+  const challenge = step1.result.challenge as { message: string; requestId: string };
+  const signature = Buffer.from(identity.sign(new TextEncoder().encode(challenge.message))).toString("base64url");
+  const step2 = await rig.send("capability-attach", {
+    selection,
+    host: "claude",
+    address: identity.address,
+    requestId: challenge.requestId,
+    signature,
+  });
+  if (step2.error !== undefined || typeof step2.result !== "object" || step2.result === null || !("token" in step2.result)) {
+    throw new Error("expected a token reply");
+  }
+  const token = step2.result.token as string;
+  assert.ok(token.startsWith("rcap2."));
+  const read = await rig.tool(READ, { token });
+  assert.equal(read.error, undefined);
+  const lines = rig.auditLines();
+  const attachLine = lines.find((line) => line["tool"] === "capability.attach");
+  assert.equal(attachLine?.["did"], identity.did);
+  assert.ok(
+    lines.some((line) => line["tool"] !== "capability.attach" && line["did"] === identity.did),
+    "a dispatcher audit line carries the did",
+  );
+  // The address itself is never in the audit file or the daemon log.
+  assert.equal(rig.auditText().includes(identity.address), false);
+  assert.equal(rig.logText().includes(identity.address), false);
 });

@@ -1,12 +1,16 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AuditEntryInput } from "../../src/audit/log.js";
-import { createCapabilityGate } from "../../src/capability/gate.js";
+import { createCapabilityGate, type CapabilityAttachResult } from "../../src/capability/gate.js";
 import { keyringPathOf, readKeyring, rotateKeyring } from "../../src/capability/keyring.js";
-import { TOKEN_CAPABILITIES, verifyToken } from "../../src/capability/token.js";
+import { mintToken, TOKEN_CAPABILITIES, verifyToken } from "../../src/capability/token.js";
+import { ephemeralHostIdentity, type HostIdentity } from "../../src/capability/host-identity.js";
+import { readHostIdentityRegistry } from "../../src/capability/identity-registry.js";
+import { delegateToken, issuerSignerFromKeyringKey, mintRootToken } from "../../src/capability/token-v2.js";
 import { validate, type Policy } from "../../src/contract/validate.js";
 import { RealmError } from "../../src/core/errors.js";
 import { createLogger } from "../../src/observe/logger.js";
@@ -69,6 +73,14 @@ function rig(t: TestContext, capabilityTokens: unknown, failAudit = false, prepa
   return { gate, stateDir, audit, logs, clock };
 }
 
+// Under label auth attach always mints at once; this asserts that shape so the CAPT-06/07 tests read as before.
+function minted(result: CapabilityAttachResult): { token: string; expiresAt: number } {
+  if (!("token" in result)) {
+    throw new Error("expected attach to mint a token, got a SIWS challenge");
+  }
+  return result;
+}
+
 function deniedWith(action: () => unknown, code: string): void {
   assert.throws(action, (error: unknown) => error instanceof RealmError && error.code === code);
 }
@@ -87,7 +99,7 @@ void test("CAPT-06: with the mode off no gate is built", (t) => {
 
 void test("CAPT-06: attach creates the keyring, mints a token that verifies, writes its audit line and logs no token", (t) => {
   const r = rig(t, ENFORCE);
-  const { token, expiresAt } = r.gate.attach({ sessionId: SESSION, host: "cursor" });
+  const { token, expiresAt } = minted(r.gate.attach({ sessionId: SESSION, host: "cursor" }));
   assert.equal(expiresAt, START_MS / 1000 + 3600);
   const keyring = readKeyring(r.stateDir);
   assert.ok(keyring.present);
@@ -106,13 +118,13 @@ void test("CAPT-06: attach creates the keyring, mints a token that verifies, wri
 
 void test("CAPT-06: a host with no profile entry gets all six capabilities, and an empty profile gets none", (t) => {
   const r = rig(t, { mode: "enforce", profiles: { codex: [] } });
-  const keyring = r.gate.attach({ sessionId: SESSION, host: "claude" });
+  const keyring = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
   const lookup = readKeyring(r.stateDir);
   assert.ok(lookup.present);
   for (const capability of TOKEN_CAPABILITIES) {
     assert.ok(verifyToken(keyring.token, lookup.snapshot.lookup, SESSION, capability, START_MS / 1000).ok, capability);
   }
-  const empty = r.gate.attach({ sessionId: SESSION, host: "codex" });
+  const empty = minted(r.gate.attach({ sessionId: SESSION, host: "codex" }));
   assert.ok(verifyToken(empty.token, lookup.snapshot.lookup, SESSION, null, START_MS / 1000).ok);
   assert.equal(verifyToken(empty.token, lookup.snapshot.lookup, SESSION, "fs.read", START_MS / 1000).ok, false);
 });
@@ -147,7 +159,7 @@ void test("CAPT-07: the 61st attach in the same millisecond is POLICY_DENIED, an
 
 void test("CAPT-06: check admits a token that grants the call and names the verified principal", (t) => {
   const r = rig(t, ENFORCE);
-  const { token } = r.gate.attach({ sessionId: SESSION, host: "cursor" });
+  const { token } = minted(r.gate.attach({ sessionId: SESSION, host: "cursor" }));
   const read = r.gate.check({ tool: { read: { path: "a" } }, token, sessionId: SESSION });
   assert.deepEqual(read, { ok: true, principal: { host: "cursor", kid: "k1" } });
   const status = r.gate.check({ tool: { status: {} }, token, sessionId: SESSION });
@@ -161,7 +173,7 @@ void test("CAPT-06: check admits a token that grants the call and names the veri
 
 void test("CAPT-06: check refuses a missing capability, another session and a missing token, with the internal class in the log only", (t) => {
   const r = rig(t, ENFORCE);
-  const { token } = r.gate.attach({ sessionId: SESSION, host: "cursor" });
+  const { token } = minted(r.gate.attach({ sessionId: SESSION, host: "cursor" }));
   r.audit.length = 0;
   const cases: readonly { readonly name: string; readonly input: { tool: unknown; token: unknown; sessionId: string }; readonly refusal: string; readonly tool: string; readonly authentic: boolean }[] = [
     { name: "write without fs.write", input: { tool: { write: { path: "a", content: "b" } }, token, sessionId: SESSION }, refusal: "capability-not-granted", tool: "write", authentic: true },
@@ -227,7 +239,7 @@ void test("D34-1: two gates built on one state directory leave one keyring with 
   assert.equal(keyring.snapshot.active, "k1");
   const stored = JSON.parse(readFileSync(keyringPathOf(first.stateDir), "utf8")) as { keys: unknown[] };
   assert.equal(stored.keys.length, 1);
-  const { token } = second.attach({ sessionId: SESSION, host: "claude" });
+  const { token } = minted(second.attach({ sessionId: SESSION, host: "claude" }));
   assert.equal(first.gate.check({ tool: { status: {} }, token, sessionId: SESSION }).ok, true, "both gates share one key");
 });
 
@@ -255,18 +267,18 @@ void test("D34-1: with the keyring removed after construction a check refuses an
   rmSync(keyringPathOf(r.stateDir));
   assert.equal(r.gate.check({ tool: { status: {} }, token: "rcap1.a.b", sessionId: SESSION }).ok, false);
   assert.equal(existsSync(keyringPathOf(r.stateDir)), false, "the verify path does not create the file");
-  const { token } = r.gate.attach({ sessionId: SESSION, host: "claude" });
+  const { token } = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
   assert.ok(existsSync(keyringPathOf(r.stateDir)));
   assert.equal(r.gate.check({ tool: { status: {} }, token, sessionId: SESSION }).ok, true);
 });
 
 void test("CAPT-06: a rotation is noticed on the next request, and a revoke refuses the old token at once", (t) => {
   const r = rig(t, ENFORCE);
-  const { token } = r.gate.attach({ sessionId: SESSION, host: "cursor" });
+  const { token } = minted(r.gate.attach({ sessionId: SESSION, host: "cursor" }));
   const call = { tool: { read: { path: "a" } }, token, sessionId: SESSION };
   rotateKeyring(r.stateDir, { revokePrevious: false }, { now: () => Math.floor(r.clock.ms / 1000) });
   assert.equal(r.gate.check(call).ok, true, "a planned rotation keeps the old key verifying");
-  const fresh = r.gate.attach({ sessionId: SESSION, host: "cursor" });
+  const fresh = minted(r.gate.attach({ sessionId: SESSION, host: "cursor" }));
   assert.equal(r.gate.check({ ...call, token: fresh.token }).ok, true);
   rotateKeyring(r.stateDir, { revokePrevious: true }, { now: () => Math.floor(r.clock.ms / 1000) });
   assert.equal(r.gate.check(call).ok, false);
@@ -300,4 +312,210 @@ void test("CAPT-06: check never throws, whatever its input", (t) => {
       assert.equal(r.gate.check({ tool, token, sessionId: SESSION }).ok, false);
     }
   }
+});
+
+// The rcap2 world (format rcap2, auth label | siws): UCAN tokens at the same gate, the SIWS two-step attach
+// and delegation through the gate's check.
+
+const RCAP2_LABEL = { mode: "enforce", format: "rcap2", profiles: { claude: ["fs.read", "fs.list"] } };
+const RCAP2_SIWS = { mode: "enforce", format: "rcap2", auth: "siws", profiles: { claude: ["fs.read", "fs.list"] } };
+
+function signChallenge(identity: HostIdentity, message: string): string {
+  return Buffer.from(identity.sign(new TextEncoder().encode(message))).toString("base64url");
+}
+
+// Runs both SIWS steps for a fresh challenge and returns the minted token shape.
+function siwsAttach(r: Rig, identity: HostIdentity): { token: string; expiresAt: number } {
+  const first = r.gate.attach({ sessionId: SESSION, host: "claude", siws: { address: identity.address } });
+  if (!("challenge" in first)) {
+    throw new Error("expected a SIWS challenge");
+  }
+  return minted(
+    r.gate.attach({
+      sessionId: SESSION,
+      host: "claude",
+      siws: { address: identity.address, requestId: first.challenge.requestId, signature: signChallenge(identity, first.challenge.message) },
+    }),
+  );
+}
+
+function keyBytesOf(r: Rig): Uint8Array {
+  const read = readKeyring(r.stateDir);
+  assert.ok(read.present);
+  const key = read.snapshot.lookup("k1");
+  assert.ok(key !== undefined);
+  return key;
+}
+
+void test("rcap2: under format rcap2 a label attach mints a UCAN token; check verifies it under the issuer did and the audit line carries no did", (t) => {
+  const r = rig(t, RCAP2_LABEL);
+  const { token } = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
+  assert.ok(token.startsWith("rcap2."));
+  const verdict = r.gate.check({ tool: { read: { path: "a" } }, token, sessionId: SESSION });
+  assert.ok(verdict.ok);
+  assert.equal(verdict.principal.did, issuerSignerFromKeyringKey(keyBytesOf(r)).did);
+  assert.deepEqual(r.audit, [{ sessionId: SESSION, tool: "capability.attach", outcome: "ok", host: "claude", kid: "k1" }]);
+});
+
+void test("rcap2: a token of the other format never verifies, in either direction", (t) => {
+  const nowS = START_MS / 1000;
+  const r2 = rig(t, RCAP2_LABEL);
+  const foreign1 = mintToken(keyBytesOf(r2), { kid: "k1", sid: SESSION, host: "claude", caps: ["fs.read"], iat: nowS, exp: nowS + 3600 });
+  assert.equal(r2.gate.check({ tool: { read: { path: "a" } }, token: foreign1, sessionId: SESSION }).ok, false);
+  const r1 = rig(t, ENFORCE);
+  const key = keyBytesOf(r1);
+  const foreign2 = mintRootToken(key, {
+    aud: issuerSignerFromKeyringKey(key).did,
+    sid: SESSION,
+    host: "claude",
+    kid: "k1",
+    caps: ["fs.read"],
+    nonce: new Uint8Array(16),
+    iat: nowS,
+    nbf: nowS,
+    exp: nowS + 3600,
+  });
+  assert.equal(r1.gate.check({ tool: { read: { path: "a" } }, token: foreign2, sessionId: SESSION }).ok, false);
+});
+
+void test("siws: the two-step attach pins the host key, mints to the host did, audits the did, and a repeat attach matches the pin", (t) => {
+  const r = rig(t, RCAP2_SIWS);
+  const identity = ephemeralHostIdentity();
+  const { token } = siwsAttach(r, identity);
+  assert.ok(token.startsWith("rcap2."));
+  const verdict = r.gate.check({ tool: { read: { path: "a" } }, token, sessionId: SESSION });
+  assert.ok(verdict.ok);
+  assert.equal(verdict.principal.did, identity.did);
+  assert.deepEqual(r.audit, [{ sessionId: SESSION, tool: "capability.attach", outcome: "ok", host: "claude", kid: "k1", did: identity.did }]);
+  const registry = readHostIdentityRegistry(r.stateDir);
+  assert.ok(registry.present);
+  assert.equal(registry.pins.length, 1);
+  const pin = registry.pins[0];
+  assert.ok(pin !== undefined);
+  assert.equal(pin.host, "claude");
+  assert.equal(pin.did, identity.did);
+  // The same key attaches again against the pin, and no second pin appears.
+  siwsAttach(r, identity);
+  const again = readHostIdentityRegistry(r.stateDir);
+  assert.ok(again.present);
+  assert.equal(again.pins.length, 1);
+});
+
+void test("siws: a bare attach, a signature with no challenge, and a malformed address are all refused", (t) => {
+  const r = rig(t, RCAP2_SIWS);
+  const identity = ephemeralHostIdentity();
+  deniedWith(() => r.gate.attach({ sessionId: SESSION, host: "claude" }), "POLICY_DENIED");
+  deniedWith(
+    () => r.gate.attach({ sessionId: SESSION, host: "claude", siws: { address: identity.address, signature: "AAAA" } }),
+    "POLICY_DENIED",
+  );
+  deniedWith(() => r.gate.attach({ sessionId: SESSION, host: "claude", siws: { address: "not-an-address" } }), "POLICY_DENIED");
+  assert.equal(r.audit.length, 0);
+});
+
+void test("siws: a wrong signature is refused and spends the challenge; a replayed confirm is refused; an expired challenge is refused", (t) => {
+  const r = rig(t, RCAP2_SIWS);
+  const identity = ephemeralHostIdentity();
+  const first = r.gate.attach({ sessionId: SESSION, host: "claude", siws: { address: identity.address } });
+  if (!("challenge" in first)) {
+    throw new Error("expected a SIWS challenge");
+  }
+  const { requestId } = first.challenge;
+  deniedWith(
+    () =>
+      r.gate.attach({
+        sessionId: SESSION,
+        host: "claude",
+        siws: { address: identity.address, requestId, signature: signChallenge(identity, "some other message") },
+      }),
+    "POLICY_DENIED",
+  );
+  // The failed confirm spent the challenge: even the correct signature is now refused.
+  deniedWith(
+    () =>
+      r.gate.attach({
+        sessionId: SESSION,
+        host: "claude",
+        siws: { address: identity.address, requestId, signature: signChallenge(identity, first.challenge.message) },
+      }),
+    "POLICY_DENIED",
+  );
+  // A successful pair cannot be replayed either.
+  const { token } = siwsAttach(r, identity);
+  assert.ok(token.startsWith("rcap2."));
+  // Expiry: a fresh challenge confirmed after its five minutes is refused.
+  const late = r.gate.attach({ sessionId: SESSION, host: "claude", siws: { address: identity.address } });
+  if (!("challenge" in late)) {
+    throw new Error("expected a SIWS challenge");
+  }
+  r.clock.ms += 301_000;
+  deniedWith(
+    () =>
+      r.gate.attach({
+        sessionId: SESSION,
+        host: "claude",
+        siws: { address: identity.address, requestId: late.challenge.requestId, signature: signChallenge(identity, late.challenge.message) },
+      }),
+    "POLICY_DENIED",
+  );
+});
+
+void test("siws: a different key for an already pinned host is refused at the confirm", (t) => {
+  const r = rig(t, RCAP2_SIWS);
+  const first = ephemeralHostIdentity();
+  siwsAttach(r, first);
+  const second = ephemeralHostIdentity();
+  const step = r.gate.attach({ sessionId: SESSION, host: "claude", siws: { address: second.address } });
+  if (!("challenge" in step)) {
+    throw new Error("expected a SIWS challenge");
+  }
+  deniedWith(
+    () =>
+      r.gate.attach({
+        sessionId: SESSION,
+        host: "claude",
+        siws: { address: second.address, requestId: step.challenge.requestId, signature: signChallenge(second, step.challenge.message) },
+      }),
+    "POLICY_DENIED",
+  );
+});
+
+void test("rcap2: a SIWS host delegates an attenuated token the gate verifies under the delegate did, and the delegate's caps bind at the gate", (t) => {
+  const r = rig(t, RCAP2_SIWS);
+  const host = ephemeralHostIdentity();
+  const { token: root } = siwsAttach(r, host);
+  const sub = ephemeralHostIdentity();
+  const nowS = Math.floor(r.clock.ms / 1000);
+  const child = delegateToken(root, host, {
+    aud: sub.did,
+    sid: SESSION,
+    host: "claude",
+    kid: "k1",
+    caps: ["fs.read"],
+    nonce: new Uint8Array(16).fill(9),
+    iat: nowS,
+    nbf: nowS,
+    exp: nowS + 600,
+  });
+  const ok = r.gate.check({ tool: { read: { path: "a" } }, token: child, sessionId: SESSION });
+  assert.ok(ok.ok);
+  assert.equal(ok.principal.did, sub.did);
+  assert.equal(ok.principal.host, "claude");
+  assert.equal(r.gate.check({ tool: { write: { path: "a", content: "x" } }, token: child, sessionId: SESSION }).ok, false);
+  // Attenuation binds at mint too: a widening delegation cannot even be made.
+  assert.throws(
+    () =>
+      delegateToken(root, host, {
+        aud: sub.did,
+        sid: SESSION,
+        host: "claude",
+        kid: "k1",
+        caps: ["fs.read", "fs.write"],
+        nonce: new Uint8Array(16).fill(8),
+        iat: nowS,
+        nbf: nowS,
+        exp: nowS + 600,
+      }),
+    (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+  );
 });

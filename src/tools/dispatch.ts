@@ -166,22 +166,27 @@ interface CallScope {
   // The verified attribution of a call made with a capability token (CAPT-07): host and key id on every line of the call.
   readonly host?: string;
   readonly kid?: string;
+  // The final rcap2 token's audience did, when the gate verified one.
+  readonly did?: string;
 }
 
 // The graph id shape (src/audit/log.ts holds the same pattern for the persisted line): a refused context id is
 // rejected here before any audit line, never written and relied on to fail at the log.
 const SAFE_GRAPH_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
-// The verified principal the daemon passes when a capability token authorised the call: exactly host and kid.
+// The verified principal the daemon passes when a capability token authorised the call: exactly host and kid, plus
+// the final rcap2 token's audience did when the gate verified one.
 interface CallPrincipal {
   readonly host: string;
   readonly kid: string;
+  readonly did?: string;
 }
 
 const PRINCIPAL_HOST = /^[a-z][a-z0-9-]{0,31}$/;
 const PRINCIPAL_KID = /^[a-z0-9]{1,16}$/;
+const PRINCIPAL_DID = /^did:key:z[1-9A-HJ-NP-Za-km-z]{32,64}$/;
 
-// Exactly the keys host and kid, both strings of their shapes. Anything else is malformed.
+// Exactly the keys host and kid (and optionally did), each a string of its shape. Anything else is malformed.
 function isPrincipal(value: unknown): value is CallPrincipal {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return false;
@@ -189,12 +194,16 @@ function isPrincipal(value: unknown): value is CallPrincipal {
   const names = Object.keys(value);
   const host: unknown = Reflect.getOwnPropertyDescriptor(value, "host")?.value;
   const kid: unknown = Reflect.getOwnPropertyDescriptor(value, "kid")?.value;
+  const did: unknown = Reflect.getOwnPropertyDescriptor(value, "did")?.value;
   return (
-    names.length === 2 &&
+    (names.length === 2 || (names.length === 3 && names.includes("did"))) &&
+    names.includes("host") &&
+    names.includes("kid") &&
     typeof host === "string" &&
     typeof kid === "string" &&
     PRINCIPAL_HOST.test(host) &&
-    PRINCIPAL_KID.test(kid)
+    PRINCIPAL_KID.test(kid) &&
+    (did === undefined || (typeof did === "string" && PRINCIPAL_DID.test(did)))
   );
 }
 // The tenancy shape (src/audit/log.ts holds the same pattern for the persisted line): exactly
@@ -298,7 +307,9 @@ export class ToolDispatcher {
       ...(upId === undefined ? {} : { upId }),
       ...(graphId === undefined ? {} : { graphId }),
       ...(tenancy === undefined ? {} : { tenancy }),
-      ...(principal === undefined ? {} : { host: principal.host, kid: principal.kid }),
+      ...(principal === undefined
+        ? {}
+        : { host: principal.host, kid: principal.kid, ...(principal.did === undefined ? {} : { did: principal.did }) }),
     };
     // Whether an audit line was written for this call. A refusal after admission is already
     // joined by its audit lines; only a refusal before any line is logged below.

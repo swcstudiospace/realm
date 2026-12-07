@@ -29,6 +29,8 @@ export interface RigOptions {
   // wants the opt-out passes mode off explicitly.
   readonly capabilityTokens?: {
     readonly mode: "off" | "enforce";
+    readonly format?: "rcap1" | "rcap2";
+    readonly auth?: "label" | "siws";
     readonly ttlSeconds?: number;
     readonly profiles?: Readonly<Record<string, readonly string[]>>;
   };

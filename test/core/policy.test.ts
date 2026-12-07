@@ -46,7 +46,7 @@ void test("CORE-03: a missing policy file yields the default policy (fail-closed
       sessionRefresh: "off",
       startupBudgetMs: 200000,
       toolQueueMs: 2000,
-      capabilityTokens: { mode: "enforce", ttlSeconds: 3600, profiles: {} },
+      capabilityTokens: { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} },
     });
   });
 });
@@ -54,7 +54,7 @@ void test("CORE-03: a missing policy file yields the default policy (fail-closed
 void test("D34-1: capabilityTokens loads as enforce for a missing file, an empty object, a bare capabilityTokens object and a partial one; an explicit off loads as off", () => {
   withTempDir((dir) => {
     const load = (document: unknown): unknown => loadPolicyFile(writeJson(join(dir, "policy.json"), document)).capabilityTokens;
-    const enforce = { mode: "enforce", ttlSeconds: 3600, profiles: {} };
+    const enforce = { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} };
     assert.deepEqual(loadPolicyFile(join(dir, "absent.json")).capabilityTokens, enforce);
     assert.deepEqual(load({}), enforce);
     assert.deepEqual(load({ capabilityTokens: {} }), enforce);

@@ -50,6 +50,8 @@
       "additionalProperties": false,
       "properties": {
         "mode": { "type": "string", "enum": ["off", "enforce"], "default": "enforce" },
+        "format": { "type": "string", "enum": ["rcap1", "rcap2"], "default": "rcap1" },
+        "auth": { "type": "string", "enum": ["label", "siws"], "default": "label" },
         "ttlSeconds": { "type": "integer", "minimum": 60, "maximum": 86400, "default": 3600 },
         "profiles": {
           "type": "object",

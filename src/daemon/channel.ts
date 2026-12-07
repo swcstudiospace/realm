@@ -205,8 +205,16 @@ function tenancyOfRecord(value: unknown): Tenancy | undefined {
 // True when the record carries exactly the listed own keys, no more and no fewer.
 // A host label: a lowercase letter, then up to 31 lowercase letters, digits or hyphens.
 const HOST_LABEL = /^[a-z][a-z0-9-]{0,31}$/;
-// The most characters a token member may carry (the token is about 264 bytes at most).
-const MAX_TOKEN_CHARS = 512;
+// The most characters a token member may carry: the rcap2 wire bound (MAX_UCAN_TOKEN_CHARS in
+// src/capability/token-v2.ts), which an rcap1 token and a root rcap2 token both sit far below. Mirrored, not
+// imported: this module keeps its five-import allowlist (P6-D10).
+const MAX_TOKEN_CHARS = 8192;
+// The SIWS attach members (capabilityTokens.auth siws): a Solana address is base58 of 32 bytes (44 characters at
+// most), a challenge request id is the gate's bounded id shape, and a signature is base64url of 64 bytes (86
+// characters). Shapes only: canonicality, the signature and the pin are the gate's checks.
+const SIWS_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const SIWS_REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const SIWS_SIGNATURE = /^[A-Za-z0-9_-]{1,128}$/;
 
 function isHostLabel(value: unknown): boolean {
   return typeof value === "string" && HOST_LABEL.test(value);
@@ -235,8 +243,8 @@ function selectionOfRecord(value: unknown): ControlSelection | undefined {
 
 // The one validator for control selections. The daemon calls it on every request, and the client builds only
 // values it accepts. up carries workspaceRoot plus an optional graphId (R1) and an optional tenancy (R3) and yields no selection; doctor may carry no params at all;
-// host-boot carries exactly { report } and yields no selection. capability-attach carries exactly { selection, host }. tool
-// carries exactly { selection, tool } plus an optional token string and an optional caller correlation id (Phase 64).
+// host-boot carries exactly { report } and yields no selection. capability-attach carries exactly { selection, host },
+// plus, under siws auth, an address (the challenge step) or an address, requestId and signature (the confirm step). tool
 // Every refusal is SCHEMA_INVALID.
 export function parseControlSelection(
   method: ControlMethod,
@@ -287,7 +295,19 @@ export function parseControlSelection(
   // capability-attach names the host that attaches. This module checks the shape of the label only; membership in HOST_IDS
   // is the daemon's check (the channel keeps its five-import allowlist).
   if (method === "capability-attach") {
-    if (!hasExactKeys(params, ["selection", "host"]) || !isHostLabel(params["host"])) {
+    const bare = hasExactKeys(params, ["selection", "host"]);
+    const challenge = hasExactKeys(params, ["selection", "host", "address"]);
+    const confirm = hasExactKeys(params, ["selection", "host", "address", "requestId", "signature"]);
+    if (
+      (!bare && !challenge && !confirm) ||
+      !isHostLabel(params["host"]) ||
+      ((challenge || confirm) && (typeof params["address"] !== "string" || !SIWS_ADDRESS.test(params["address"]))) ||
+      (confirm &&
+        (typeof params["requestId"] !== "string" ||
+          !SIWS_REQUEST_ID.test(params["requestId"]) ||
+          typeof params["signature"] !== "string" ||
+          !SIWS_SIGNATURE.test(params["signature"])))
+    ) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     return { selection };

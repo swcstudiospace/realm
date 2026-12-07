@@ -119,6 +119,8 @@ void test("CAPT-09: Q10 comes after Q9, before the closing sections, and its fir
 void test("CAPT-09: the Q10 policy table equals the schema: defaults, bounds, host ids and capability names", () => {
   const members = schemaMembers();
   const mode = record(members["mode"]);
+  const format = record(members["format"]);
+  const auth = record(members["auth"]);
   const ttl = record(members["ttlSeconds"]);
   const profiles = record(members["profiles"]);
   const hosts = strings(record(profiles["propertyNames"])["enum"]);
@@ -126,11 +128,19 @@ void test("CAPT-09: the Q10 policy table equals the schema: defaults, bounds, ho
 
   const rows = rowsOf(tableOf(q10Section(), POLICY_HEADER));
   const byMember = new Map(rows.map((row) => [(row[0] ?? "").replaceAll("`", ""), row]));
-  assert.deepEqual([...byMember.keys()], ["mode", "ttlSeconds", "profiles", "profiles keys", "profiles values"]);
+  assert.deepEqual([...byMember.keys()], ["mode", "format", "auth", "ttlSeconds", "profiles", "profiles keys", "profiles values"]);
 
   const modeRow = byMember.get("mode") ?? [];
   assert.deepEqual(codeItems(modeRow[1] ?? "").sort(), [...strings(mode["enum"])].sort());
   assert.deepEqual(codeItems(modeRow[2] ?? ""), [String(mode["default"])]);
+
+  const formatRow = byMember.get("format") ?? [];
+  assert.deepEqual(codeItems(formatRow[1] ?? "").sort(), [...strings(format["enum"])].sort());
+  assert.deepEqual(codeItems(formatRow[2] ?? ""), [String(format["default"])]);
+
+  const authRow = byMember.get("auth") ?? [];
+  assert.deepEqual(codeItems(authRow[1] ?? "").sort(), [...strings(auth["enum"])].sort());
+  assert.deepEqual(codeItems(authRow[2] ?? ""), [String(auth["default"])]);
 
   const ttlRow = byMember.get("ttlSeconds") ?? [];
   assert.deepEqual(codeItems(ttlRow[1] ?? ""), [String(ttl["minimum"]), String(ttl["maximum"])]);
@@ -202,7 +212,7 @@ void test("D34-1: the decision record holds D34-1, the policy reference names th
   assert.ok(decision.includes("Superseded on 2026-11-18"), "D32-1's default paragraph points at D34-1");
   const reference = read("docs/policy-reference.md");
   assert.ok(reference.includes("\"capabilityTokens\": { \"mode\": \"off\" }"), "the policy reference names the opt-out value");
-  assert.ok(reference.includes('{ "mode": "enforce", "ttlSeconds": 3600, "profiles": {} }'), "the policy reference states the default");
+  assert.ok(reference.includes('{ "mode": "enforce", "format": "rcap1", "auth": "label", "ttlSeconds": 3600, "profiles": {} }'), "the policy reference states the default");
   const mode = rowsOf(tableOf(q10Section(), POLICY_HEADER)).find((row) => (row[0] ?? "").replaceAll("`", "") === "mode");
   assert.deepEqual(codeItems(mode?.[2] ?? ""), ["enforce"], "the Q10 table states the default");
 });

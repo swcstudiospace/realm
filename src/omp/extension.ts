@@ -25,6 +25,7 @@ import { controlSocketPath } from "../session/paths.js";
 import { ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
 import { createDaemonAttach } from "../host/attach.js";
+import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
 import { resolveBoot } from "../host/boot.js";
 import { createBootObserver } from "../host/boot-observer.js";
 import { defaultManifestFor, parseHostPluginManifest } from "../host/manifest.js";
@@ -101,6 +102,9 @@ export default function realmExtension(pi: OmpExtensionApi): void {
     connect: connectDaemon,
     // Omp is the host id omp: its client attaches with it when the daemon enforces capability tokens (CAPT-06).
     host: "omp",
+    // The SIWS identity loader for omp: its key file at the default path, created on first use. The client
+    // calls it only when an attach carries or answers a challenge.
+    loadSiwsIdentity: () => loadOrCreateHostIdentityFile(defaultHostIdentityPath(process.env, "omp")),
     spawnDaemon: () => {
       // startDetachedDaemon allowlists the child environment (spawn-env.ts). A sentinel does not cross.
       startDetachedDaemon(daemonEntry, stateDir);

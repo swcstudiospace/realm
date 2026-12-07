@@ -1,18 +1,30 @@
 // The capability gate (CAPT-06, CAPT-07, D-32-06, D-32-07, D-32-10): the only daemon-side code that touches the keyring and
-// the token module. The daemon builds it when the policy mode is enforce and calls it from two places: attach, which mints a
+// the token modules. The daemon builds it when the policy mode is enforce and calls it from two places: attach, which mints a
 // token for an admitted session and writes its audit line, and check, which verifies the token of a tool request before the
 // dispatcher runs. Everything here fails closed. A refusal carries an internal class for the daemon log and nothing else:
 // the wire answer is POLICY_DENIED with no cause and no detail, and the class never reaches a client.
 //
+// Two policy choices shape the gate (rcap2 program, capabilityTokens.format / .auth): the wire format (rcap1 HMAC tokens
+// or rcap2 Ed25519 UCAN tokens; a token of the other format never verifies) and the attach proof. Under label auth an
+// attach names its host and is minted at once, as CAPT-06 always did. Under siws auth the attach is two steps: the host
+// names its Solana address and receives a Sign-In With Solana challenge bound to the session; only a valid signature
+// under the address key, pinned for that host (identity-registry.ts, first use pins, a changed key refuses), is minted
+// a token whose audience is the host's did:key. Challenges are daemon-memory only, single-use and short-lived.
+//
 // Privacy rule: no log line, audit line or error built here carries a token, a key or a payload. A log line names the
-// host, the kid, the session id, the tool name and the refusal class only.
+// host, the kid, the session id, the tool name and the refusal class only. The did of a SIWS-verified principal is a
+// public key and rides the audit attribution beside host and kid; the Solana address never reaches a log.
 
+import { Buffer } from "node:buffer";
+import { randomBytes as cryptoRandomBytes } from "node:crypto";
 import { appendAudit as defaultAppendAudit } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
 import { makeRealmError } from "../core/errors.js";
 import { HOST_IDS, type HostId } from "../host/types.js";
 import type { Logger } from "../observe/logger.js";
 import { capabilityPolicyOf, profileFor, requiredCapability } from "./admit.js";
+import { didKeyOf, publicKeyOfSolanaAddress } from "./did-key.js";
+import { pinHostIdentity, type HostIdentityRegistryOptions } from "./identity-registry.js";
 import {
   ensureKeyring,
   keyringIdentity,
@@ -21,7 +33,9 @@ import {
   type KeyringSnapshot,
 } from "./keyring.js";
 import { createLimiter } from "./limiter.js";
+import { buildSiwsMessage, nonceFromBytes, verifySiwsSignature, type SiwsFields } from "./siws.js";
 import { mintToken, verifyToken, type RefusalClass, type TokenPrincipal, type VerifyResult } from "./token.js";
+import { issuerSignerFromKeyringKey, mintRootToken, verifyUcanToken } from "./token-v2.js";
 
 // What a refused call is recorded under: its tool name when it names one of the six tools, `unknown` otherwise. A raw key
 // from the wire is never echoed into the audit file, the log or the metrics.
@@ -38,19 +52,53 @@ export interface CapabilityGateOptions {
   readonly appendAudit?: typeof defaultAppendAudit;
   // Keyring test seams. The keyring clock defaults to the gate clock in whole seconds.
   readonly keyring?: KeyringOptions;
+  // Randomness for rcap2 nonces and SIWS challenges. Defaults to the system CSPRNG; a test injects its own.
+  readonly randomBytes?: (size: number) => Uint8Array;
+  // Host-identity registry test seams (siws auth). The registry clock defaults to the gate clock in whole seconds.
+  readonly registry?: HostIdentityRegistryOptions;
+}
+
+// The verified attribution of a call: the root token's host and kid, plus the final token's audience did when the
+// token is rcap2 (the host's own did for a root token, a delegate's did at the end of a chain).
+export interface CapabilityPrincipal extends TokenPrincipal {
+  readonly did?: string;
 }
 
 export type CapabilityVerdict =
-  | { readonly ok: true; readonly principal: TokenPrincipal }
+  | { readonly ok: true; readonly principal: CapabilityPrincipal }
   | { readonly ok: false; readonly tool: string };
 
+// One attach under siws auth: first the address alone (a challenge comes back), then the address with the
+// challenge's request id and the base64url signature over its exact message bytes (a token comes back).
+export interface SiwsAttachStep {
+  readonly address: string;
+  readonly requestId?: string;
+  readonly signature?: string;
+}
+
+export type CapabilityAttachResult =
+  | { readonly token: string; readonly expiresAt: number }
+  | { readonly challenge: { readonly message: string; readonly requestId: string } };
+
 export interface CapabilityGate {
-  // Mints a token for an admitted session. Throws POLICY_DENIED for a host outside HOST_IDS or an empty audit bound,
+  // Mints a token for an admitted session, or, under siws auth, runs one step of the challenge (see the module
+  // header). Throws POLICY_DENIED for a host outside HOST_IDS, an empty audit bound, or any failed SIWS step;
   // AUDIT_WRITE_FAILED when the attach line cannot be written, and the keyring's refusal when the keyring is unusable.
-  attach(input: { readonly sessionId: string; readonly host: string }): { readonly token: string; readonly expiresAt: number };
+  attach(input: {
+    readonly sessionId: string;
+    readonly host: string;
+    readonly siws?: SiwsAttachStep;
+  }): CapabilityAttachResult;
   // Verifies the token of one tool request. Never throws.
   check(input: { readonly tool: unknown; readonly token: unknown; readonly sessionId: string }): CapabilityVerdict;
 }
+
+// A SIWS challenge lives five minutes, matching the daemon's bounded memory for it.
+const SIWS_CHALLENGE_TTL_SECONDS = 300;
+const SIWS_CLOCK_SKEW_SECONDS = 60;
+// At most this many challenges are outstanding at once; one per (session, host) replaces its predecessor.
+const MAX_PENDING_CHALLENGES = 64;
+const NONCE_BYTES = 16;
 
 // The gate for the policy, or undefined when the mode is off: nothing is minted, checked or logged then. Under enforce
 // it creates the keyring now (see below).
@@ -62,8 +110,12 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
   }
   const write = options.appendAudit ?? defaultAppendAudit;
   const keyringOptions: KeyringOptions = { now: () => Math.floor(now() / 1000), ...options.keyring };
+  const registryOptions: HostIdentityRegistryOptions = { now: () => Math.floor(now() / 1000), ...options.registry };
+  const random = options.randomBytes ?? ((size: number): Uint8Array => cryptoRandomBytes(size));
   const limiter = createLimiter(now);
   const held: { snapshot: KeyringSnapshot | undefined; dropped: number } = { snapshot: undefined, dropped: 0 };
+  // Outstanding SIWS challenges, one per (session, host). Memory only: a daemon restart voids them all.
+  const pending = new Map<string, { readonly fields: SiwsFields; readonly message: string }>();
 
   // The keyring as it is now: the held snapshot while the file identity is unchanged, a fresh read when it changed. The
   // verify path never creates the file (a missing keyring refuses); the mint path creates it.
@@ -100,7 +152,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
 
   // One capability audit line within the bound. A line over the bound is not written and counted; a line that cannot be
   // written is logged and dropped, because a refusal is never turned into a different answer by its own audit failure.
-  const auditRefusal = (sessionId: string, tool: string, principal: TokenPrincipal | undefined): void => {
+  const auditRefusal = (sessionId: string, tool: string, principal: CapabilityPrincipal | undefined): void => {
     if (!limiter.take()) {
       drop();
       return;
@@ -110,7 +162,9 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
         sessionId,
         tool,
         outcome: "POLICY_DENIED",
-        ...(principal === undefined ? {} : { host: principal.host, kid: principal.kid }),
+        ...(principal === undefined
+          ? {}
+          : { host: principal.host, kid: principal.kid, ...(principal.did === undefined ? {} : { did: principal.did }) }),
       });
     } catch {
       logger.warn("capability.audit_failed", { tool });
@@ -121,7 +175,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
     sessionId: string,
     tool: string,
     refusal: RefusalClass | "keyring",
-    principal: TokenPrincipal | undefined,
+    principal: CapabilityPrincipal | undefined,
   ): CapabilityVerdict => {
     logger.warn("capability.refused", { refusal, tool, sessionId });
     auditRefusal(sessionId, tool, principal);
@@ -137,68 +191,154 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
     logger.error("capability.keyring_unavailable");
   }
 
+  // Mints the session token in the policy format and writes the attach line. audienceDid is the SIWS-verified host
+  // did; under label auth an rcap2 root is self-audienced to the issuer did (no host key exists to delegate from),
+  // and no did is audited, because none was proven.
+  const issue = (
+    sessionId: string,
+    hostId: HostId,
+    audienceDid: string | undefined,
+  ): { readonly token: string; readonly expiresAt: number } => {
+    // An attach over the bound is refused: the attach line is the detection trail for a process that attaches as a host
+    // it is not, so an attach that would leave no line is not granted.
+    if (!limiter.take()) {
+      drop();
+      throw makeRealmError("POLICY_DENIED");
+    }
+    const snapshot = keyring(true);
+    const key = snapshot.lookup(snapshot.active);
+    if (key === undefined) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    const iat = Math.floor(now() / 1000);
+    const exp = iat + settings.ttlSeconds;
+    const caps = profileFor(policy, hostId);
+    const token =
+      settings.format === "rcap2"
+        ? mintRootToken(key, {
+            aud: audienceDid ?? issuerSignerFromKeyringKey(key).did,
+            sid: sessionId,
+            host: hostId,
+            kid: snapshot.active,
+            caps,
+            nonce: Uint8Array.from(random(NONCE_BYTES)),
+            iat,
+            nbf: iat,
+            exp,
+          })
+        : mintToken(key, { kid: snapshot.active, sid: sessionId, host: hostId, caps, iat, exp });
+    try {
+      write(stateDir, {
+        sessionId,
+        tool: "capability.attach",
+        outcome: "ok",
+        host: hostId,
+        kid: snapshot.active,
+        ...(audienceDid === undefined ? {} : { did: audienceDid }),
+      });
+    } catch {
+      throw makeRealmError("AUDIT_WRITE_FAILED");
+    }
+    logger.info("capability.attached", { host: hostId, kid: snapshot.active, sessionId });
+    return { token, expiresAt: exp };
+  };
+
+  // One SIWS step. Every failure is the same POLICY_DENIED on the wire; the internal class names the step that
+  // failed for the daemon log and never reaches the client.
+  const siwsStep = (sessionId: string, hostId: HostId, siws: SiwsAttachStep | undefined): CapabilityAttachResult => {
+    const deny = (refusal: string): never => {
+      logger.warn("capability.siws_refused", { refusal, host: hostId, sessionId });
+      throw makeRealmError("POLICY_DENIED");
+    };
+    const step: SiwsAttachStep = siws ?? deny("siws-missing");
+    const verifiedKey: Uint8Array = publicKeyOfSolanaAddress(step.address) ?? deny("siws-address");
+    const pendingKey = `${sessionId}\u0000${hostId}`;
+    const nowSeconds = Math.floor(now() / 1000);
+    if (step.requestId === undefined) {
+      if (step.signature !== undefined) {
+        deny("siws-challenge");
+      }
+      for (const [staleKey, stale] of pending) {
+        if (stale.fields.expirationSeconds < nowSeconds) {
+          pending.delete(staleKey);
+        }
+      }
+      if (pending.size >= MAX_PENDING_CHALLENGES && !pending.has(pendingKey)) {
+        deny("siws-challenge");
+      }
+      const fields: SiwsFields = {
+        address: step.address,
+        nonce: nonceFromBytes(Uint8Array.from(random(NONCE_BYTES))),
+        issuedAtSeconds: nowSeconds,
+        expirationSeconds: nowSeconds + SIWS_CHALLENGE_TTL_SECONDS,
+        notBeforeSeconds: nowSeconds,
+        requestId: Buffer.from(random(NONCE_BYTES)).toString("base64url"),
+        sessionId,
+      };
+      const message = buildSiwsMessage(fields);
+      pending.set(pendingKey, { fields, message });
+      return { challenge: { message, requestId: fields.requestId } };
+    }
+    // Single use: the challenge is spent by this attempt whatever its outcome.
+    const challenge = pending.get(pendingKey);
+    pending.delete(pendingKey);
+    if (
+      challenge === undefined ||
+      challenge.fields.requestId !== step.requestId ||
+      challenge.fields.address !== step.address ||
+      step.signature === undefined ||
+      nowSeconds > challenge.fields.expirationSeconds ||
+      nowSeconds + SIWS_CLOCK_SKEW_SECONDS < challenge.fields.notBeforeSeconds
+    ) {
+      deny("siws-challenge");
+    }
+    const spent = challenge as { readonly fields: SiwsFields; readonly message: string };
+    const signature = step.signature as string;
+    if (!verifySiwsSignature(spent.message, signature, verifiedKey)) {
+      deny("siws-signature");
+    }
+    const did = didKeyOf(verifiedKey);
+    try {
+      pinHostIdentity(stateDir, { host: hostId, address: step.address, did }, registryOptions);
+    } catch {
+      deny("siws-pin");
+    }
+    return issue(sessionId, hostId, did);
+  };
+
   return {
-    attach: ({ sessionId, host }) => {
+    attach: ({ sessionId, host, siws }) => {
       const hostId: HostId | undefined = HOST_IDS.find((known) => known === host);
       if (hostId === undefined) {
         throw makeRealmError("POLICY_DENIED");
       }
-      // An attach over the bound is refused: the attach line is the detection trail for a process that attaches as a host
-      // it is not, so an attach that would leave no line is not granted.
-      if (!limiter.take()) {
-        drop();
-        throw makeRealmError("POLICY_DENIED");
-      }
-      const snapshot = keyring(true);
-      const key = snapshot.lookup(snapshot.active);
-      if (key === undefined) {
-        throw makeRealmError("POLICY_DENIED");
-      }
-      const iat = Math.floor(now() / 1000);
-      const exp = iat + settings.ttlSeconds;
-      const token = mintToken(key, {
-        kid: snapshot.active,
-        sid: sessionId,
-        host: hostId,
-        caps: profileFor(policy, hostId),
-        iat,
-        exp,
-      });
-      try {
-        write(stateDir, {
-          sessionId,
-          tool: "capability.attach",
-          outcome: "ok",
-          host: hostId,
-          kid: snapshot.active,
-        });
-      } catch {
-        throw makeRealmError("AUDIT_WRITE_FAILED");
-      }
-      logger.info("capability.attached", { host: hostId, kid: snapshot.active, sessionId });
-      return { token, expiresAt: exp };
+      return settings.auth === "siws" ? siwsStep(sessionId, hostId, siws) : issue(sessionId, hostId, undefined);
     },
 
     check: ({ tool, token, sessionId }) => {
       const name = toolNameOf(tool);
-      let verdict: VerifyResult;
+      const needed = requiredCapability(tool);
+      const neededCap = needed === "none" || needed === "unmapped" ? null : needed;
       try {
-        const needed = requiredCapability(tool);
-        verdict = verifyToken(
-          token,
-          keyring(false).lookup,
-          sessionId,
-          needed === "none" || needed === "unmapped" ? null : needed,
-          Math.floor(now() / 1000),
-        );
+        if (settings.format === "rcap2") {
+          const verdict = verifyUcanToken(token, keyring(false).lookup, sessionId, neededCap, Math.floor(now() / 1000));
+          if (verdict.ok) {
+            return {
+              ok: true,
+              principal: { host: verdict.principal.host, kid: verdict.principal.kid, did: verdict.principal.did },
+            };
+          }
+          return refuse(sessionId, name, verdict.refusal, verdict.principal);
+        }
+        const verdict: VerifyResult = verifyToken(token, keyring(false).lookup, sessionId, neededCap, Math.floor(now() / 1000));
+        if (verdict.ok) {
+          return { ok: true, principal: { host: verdict.claims.host, kid: verdict.claims.kid } };
+        }
+        return refuse(sessionId, name, verdict.refusal, verdict.principal);
       } catch {
         // An absent, unreadable or unsafe keyring refuses every verification: fail closed.
         return refuse(sessionId, name, "keyring", undefined);
       }
-      if (verdict.ok) {
-        return { ok: true, principal: { host: verdict.claims.host, kid: verdict.claims.kid } };
-      }
-      return refuse(sessionId, name, verdict.refusal, verdict.principal);
     },
   };
 }
