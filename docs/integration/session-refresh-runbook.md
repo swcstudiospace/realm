@@ -60,9 +60,11 @@ session per (session, host) pair (`src/capability/session.ts`, n2-2):
   consults the record: the token authorises only while its lineage is
   the session's current one. A delegated rcap2 token resolves to its
   chain root's fingerprint, so a delegation shares the root's session.
-  A valid token with no record is adopted (the record is daemon memory;
-  this is how a session survives a daemon restart) — log
-  `capability.session_adopted`.
+  A valid token with NO record is refused (fail closed): the record is
+  daemon memory, so a daemon restart requires a fresh attach — which
+  the daemon client's reconnect performs. Adoption was considered and
+  rejected in review: it would resurrect a superseded or closed
+  session whose record the restart voided.
 - **Rekey.** A re-attach for the same pair supersedes the previous
   token at once (log `capability.session_rekeyed`, generation +1); the
   old token then refuses `POLICY_DENIED` for every tool, mutations
