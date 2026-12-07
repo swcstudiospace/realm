@@ -35,7 +35,7 @@ const DEFAULTS = {
   sessionRefresh: "off",
   startupBudgetMs: 200000,
   toolQueueMs: 2000,
-  capabilityTokens: { mode: "enforce", ttlSeconds: 3600, profiles: {} },
+  capabilityTokens: { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} },
 };
 
 void test("an empty object resolves to the D-15 defaults", () => {
@@ -175,18 +175,22 @@ const SENTINEL = "sentinel-zq7";
 
 void test("an empty policy yields capabilityTokens mode enforce, ttlSeconds 3600 and empty profiles", () => {
   const policy = value(validate("policy", {}));
-  assert.deepEqual(policy.capabilityTokens, { mode: "enforce", ttlSeconds: 3600, profiles: {} });
+  assert.deepEqual(policy.capabilityTokens, { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} });
 });
 
 void test("capabilityTokens defaults fill member by member inside a given object", () => {
-  assert.deepEqual(value(validate("policy", { capabilityTokens: {} })).capabilityTokens, { mode: "enforce", ttlSeconds: 3600, profiles: {} });
+  assert.deepEqual(value(validate("policy", { capabilityTokens: {} })).capabilityTokens, { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} });
   assert.deepEqual(value(validate("policy", { capabilityTokens: { mode: "enforce" } })).capabilityTokens, {
     mode: "enforce",
+    format: "rcap1",
+    auth: "label",
     ttlSeconds: 3600,
     profiles: {},
   });
   assert.deepEqual(value(validate("policy", { capabilityTokens: { ttlSeconds: 60 } })).capabilityTokens, {
     mode: "enforce",
+    format: "rcap1",
+    auth: "label",
     ttlSeconds: 60,
     profiles: {},
   });
@@ -195,11 +199,15 @@ void test("capabilityTokens defaults fill member by member inside a given object
 void test("an explicit capabilityTokens mode off is kept, and a profiles-only object keeps the enforce default", () => {
   assert.deepEqual(value(validate("policy", { capabilityTokens: { mode: "off" } })).capabilityTokens, {
     mode: "off",
+    format: "rcap1",
+    auth: "label",
     ttlSeconds: 3600,
     profiles: {},
   });
   assert.deepEqual(value(validate("policy", { capabilityTokens: { profiles: { cursor: ["fs.read"] } } })).capabilityTokens, {
     mode: "enforce",
+    format: "rcap1",
+    auth: "label",
     ttlSeconds: 3600,
     profiles: { cursor: ["fs.read"] },
   });
@@ -215,6 +223,8 @@ void test("a policy with mode enforce and two profiles round-trips", () => {
   const input = {
     capabilityTokens: {
       mode: "enforce",
+      format: "rcap1",
+      auth: "label",
       ttlSeconds: 600,
       profiles: { cursor: ["fs.read", "fs.list"], claude: [] },
     },

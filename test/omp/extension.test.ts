@@ -9,6 +9,7 @@ import realmExtension, { reattachEnabledOf } from "../../src/omp/extension.js";
 import type { OmpExtensionApi, OmpSessionContext } from "../../src/omp/plugin.js";
 import type { HostToolDefinition } from "../../src/omp/tools.js";
 import { controlSocketPath, sessionIdOfWorkspace } from "../../src/session/paths.js";
+import { publicKeyOfSolanaAddress } from "../../src/capability/did-key.js";
 import { RealmError } from "../../src/core/errors.js";
 import { BOOT_BOUNDS, resolveBoot } from "../../src/host/boot.js";
 import { defaultManifestFor, parseHostPluginManifest } from "../../src/host/manifest.js";
@@ -924,7 +925,13 @@ void test("CAPT-06: the Omp extension attaches its capability token as the host 
   const methods = seen.map((request) => request.method).filter((method) => method === "capability-attach" || method === "tool");
   assert.deepEqual(methods, ["capability-attach", "tool"]);
   const attach = seen.find((request) => request.method === "capability-attach");
-  assert.deepEqual(attach?.params, { selection: { workspaceRoot: root, sessionId: sessionIdOfWorkspace(root) }, host: "omp" });
+  const attachParams = attach?.params as { selection: unknown; host: unknown; address: unknown };
+  assert.deepEqual(attachParams.selection, { workspaceRoot: root, sessionId: sessionIdOfWorkspace(root) });
+  assert.equal(attachParams.host, "omp");
+  assert.ok(
+    typeof attachParams.address === "string" && publicKeyOfSolanaAddress(attachParams.address) !== null,
+    "the attach carries the omp host's SIWS address",
+  );
 });
 
 // OMPR-05 (K2): the entry passes the plugin a deferral set to setImmediate, so the attach starts one event-loop turn after the

@@ -173,14 +173,20 @@ void test("CAPT-06: realm mcp and realm acp attach as their --host id, and an un
   labelled.input.write(listTools(1));
   await untilReply(labelled, 1);
   await untilAttached(labelled);
-  assert.deepEqual(adopted(labelled.world).map((client) => client.options), [{ host: "claude" }]);
+  assert.deepEqual(
+    adopted(labelled.world).map((client) => ({ host: client.options?.host, siws: typeof client.options?.loadSiwsIdentity })),
+    [{ host: "claude", siws: "function" }],
+  );
   assert.equal((await finish(labelled)).exitCode, 0);
 
   const acp = start({ argv: ["acp", "--host", "kimi", "--workspace", WORKSPACE] });
   acp.input.write(frame(1, "initialize", { protocolVersion: 1 }));
   acp.input.write(frame(2, "_realm/tool", { tool: { status: {} } }));
   await untilReply(acp, 2);
-  assert.deepEqual(adopted(acp.world).map((client) => client.options), [{ host: "kimi" }]);
+  assert.deepEqual(
+    adopted(acp.world).map((client) => ({ host: client.options?.host, siws: typeof client.options?.loadSiwsIdentity })),
+    [{ host: "kimi", siws: "function" }],
+  );
   await finish(acp);
 
   const unlabelled = start({ argv: ["mcp", "--workspace", WORKSPACE] });

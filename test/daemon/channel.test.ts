@@ -638,7 +638,7 @@ void test("CAPT-06: capability-attach carries exactly { selection, host } with a
   assertRefusesSchemaInvalid(() => parseControlSelection("capability-attach", undefined));
 });
 
-void test("CAPT-06: tool carries exactly { selection, tool } plus an optional token string of at most 512 characters", () => {
+void test("CAPT-06: tool carries exactly { selection, tool } plus an optional token string of at most 8192 characters", () => {
   const call = { read: { path: "a.txt" } };
   assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call }), { selection: SELECTION });
   assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, token: "rcap1.a.b" }), {
@@ -648,11 +648,11 @@ void test("CAPT-06: tool carries exactly { selection, tool } plus an optional to
   assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, token: "" }), {
     selection: SELECTION,
   });
-  assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, token: "x".repeat(512) }), {
+  assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, token: "x".repeat(8192) }), {
     selection: SELECTION,
   });
   assertRefusesSchemaInvalid(() =>
-    parseControlSelection("tool", { selection: SELECTION, tool: call, token: "x".repeat(513) }),
+    parseControlSelection("tool", { selection: SELECTION, tool: call, token: "x".repeat(8193) }),
   );
   assertRefusesSchemaInvalid(() => parseControlSelection("tool", { selection: SELECTION, tool: call, token: 7 }));
   assertRefusesSchemaInvalid(() => parseControlSelection("tool", { selection: SELECTION, tool: call, token: null }));
@@ -760,7 +760,7 @@ void test("Phase 71 U2: desktop-attach refuses host, principal, and extra keys",
 
 void test("Phase 71 U2: desktop-attach refuses malformed tokens and drops malformed correlation ids", () => {
   assertRefusesSchemaInvalid(() =>
-    parseControlSelection("desktop-attach", { selection: SELECTION, token: "x".repeat(513) }),
+    parseControlSelection("desktop-attach", { selection: SELECTION, token: "x".repeat(8193) }),
   );
   assertRefusesSchemaInvalid(() => parseControlSelection("desktop-attach", { selection: SELECTION, token: 7 }));
   assertRefusesSchemaInvalid(() => parseControlSelection("desktop-attach", { selection: SELECTION, token: null }));

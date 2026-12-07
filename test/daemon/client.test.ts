@@ -701,10 +701,11 @@ void test("siws: a challenge reply is answered with a signature over its exact b
   assert.equal(attaches.length, 2);
   assert.deepEqual(attaches[0]?.params, { selection, host: "claude", address: identity.address });
   const confirm = attaches[1]?.params as { address?: unknown; requestId?: unknown; signature?: unknown } | undefined;
-  assert.equal(confirm?.address, identity.address);
-  assert.equal(confirm?.requestId, "req-1");
-  assert.equal(typeof confirm?.signature, "string");
-  assert.ok(verifySiwsSignature(message, confirm?.signature as string, identity.publicKey));
+  assert.ok(confirm !== undefined);
+  assert.equal(confirm.address, identity.address);
+  assert.equal(confirm.requestId, "req-1");
+  assert.equal(typeof confirm.signature, "string");
+  assert.ok(verifySiwsSignature(message, confirm.signature as string, identity.publicKey));
   const tools = framesOf(stub, "tool");
   assert.equal(tools.length, 1);
   assert.equal(tokenMember(tools[0]), TOKEN_ONE);

@@ -390,8 +390,10 @@ void test("siws: the two-step attach pins the host key, mints to the host did, a
   const registry = readHostIdentityRegistry(r.stateDir);
   assert.ok(registry.present);
   assert.equal(registry.pins.length, 1);
-  assert.equal(registry.pins[0]?.host, "claude");
-  assert.equal(registry.pins[0]?.did, identity.did);
+  const pin = registry.pins[0];
+  assert.ok(pin !== undefined);
+  assert.equal(pin.host, "claude");
+  assert.equal(pin.did, identity.did);
   // The same key attaches again against the pin, and no second pin appears.
   siwsAttach(r, identity);
   const again = readHostIdentityRegistry(r.stateDir);

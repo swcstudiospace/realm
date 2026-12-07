@@ -308,8 +308,7 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     `SCHEMA_INVALID`, and the failure names the pointer, never the value. A test
     pins both lists to the host layer, so the schema, the token and the host
     layer cannot drift.
-- **Default:** `{ "mode": "enforce", "format": "rcap1", "auth": "label",
-  "ttlSeconds": 3600, "profiles": {} }` (the
+- **Default:** `{ "mode": "enforce", "format": "rcap1", "auth": "label", "ttlSeconds": 3600, "profiles": {} }` (the
   `capabilityTokens` property of `src/core/policy.schema.json`; decision D34-1,
   2026-11-18). A policy file with no `capabilityTokens` key, a missing policy
   file, an object with no `mode` and an object with only some members (only
