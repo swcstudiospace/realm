@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.13] - 2026-12-07
+
+### Maintenance
+- build(deps): bump @rivet-dev/agentos-core from 0.4.7 to 0.4.9 (#258) (7433f377)
+
 ## [0.12.12] - 2026-12-06
 
 ### Added
