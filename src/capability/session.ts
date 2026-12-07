@@ -83,9 +83,9 @@ export function createVerifiedSessionRegistry(): VerifiedSessionRegistry {
         return { state: "none" };
       }
       // Expiry reports by time for live records and closed tombstones alike; the
-      // expired record is retained so repeated consults report expired
-      // consistently until opportunistic pruning evicts it.
+      // expired record is evicted at once so it never leaks under repeated consults.
       if (nowSeconds >= record.expiresAtSeconds) {
+        records.delete(key);
         return { state: "expired", record };
       }
       if (record.closed) {

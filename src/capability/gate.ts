@@ -14,8 +14,9 @@
 // The verified session (Anda programme n2-2, session.ts): attach establishes the gate's one live record for
 // the (session, host) pair and a re-attach rekeys it, superseding the previous token at once; check consults the
 // record after the token verifies, so a token authorises only while it (or its delegation lineage) is the
-// session's current one. A valid token with no record is refused — the record is
-// daemon memory, so a daemon restart ends sessions until an attach establishes them again. The
+// session's current one. A valid token with no record is adopted — the record is
+// daemon memory, so a daemon restart voids records and the first valid check re-establishes the pair
+// (log capability.session_adopted). The
 // daemon closes the record when it destroys the session.
 //
 // Privacy rule: no log line, audit line or error built here carries a token, a key or a payload. A log line names the
@@ -128,7 +129,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
   // Outstanding SIWS challenges, one per (session, host). Memory only: a daemon restart voids them all.
   const pending = new Map<string, { readonly fields: SiwsFields; readonly message: string }>();
   // The verified sessions (n2-2). Memory only, like the SIWS challenges: a daemon restart voids them all, and
-  // a pair with no record refuses until an attach establishes it again (see the module header).
+  // a pair with no record is adopted on its first valid check (see the module header).
   const sessions = createVerifiedSessionRegistry();
 
   // The keyring as it is now: the held snapshot while the file identity is unchanged, a fresh read when it changed. The
@@ -350,13 +351,36 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
       const neededCap = needed === "none" || needed === "unmapped" ? null : needed;
       const nowSeconds = Math.floor(now() / 1000);
       // The verified session (n2-2): a verified token authorises while its lineage is the session's current
-      // one; a superseded, expired, closed, or missing record refuses with the internal class "session". The consultation is uniform across tools,
+      // one; a superseded, expired, or closed record refuses with the internal class "session", and a missing
+      // record is adopted. The consultation is uniform across tools,
       // so mutations are gated on the live session exactly as reads are. Runs only on a token that verified,
       // so the casts are safe.
-      const consultSession = (principal: CapabilityPrincipal): CapabilityVerdict => {
+      const consultSession = (
+        principal: CapabilityPrincipal,
+        issuedAtSeconds: number,
+        expiresAtSeconds: number,
+      ): CapabilityVerdict => {
         const fingerprint = lineageFingerprintOfToken(token as string);
         const consult = sessions.consult(sessionId, principal.host, fingerprint, nowSeconds);
         if (consult.state === "current") {
+          return { ok: true, principal };
+        }
+        if (consult.state === "none") {
+          const record = sessions.establish({
+            sessionId,
+            host: principal.host,
+            fingerprint,
+            kid: principal.kid,
+            ...(principal.did === undefined ? {} : { did: principal.did }),
+            issuedAtSeconds,
+            expiresAtSeconds,
+          });
+          logger.info("capability.session_adopted", {
+            host: principal.host,
+            kid: principal.kid,
+            sessionId,
+            generation: record.generation,
+          });
           return { ok: true, principal };
         }
         return refuse(sessionId, name, "session", principal);
@@ -367,13 +391,19 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
           if (verdict.ok) {
             return consultSession(
               { host: verdict.principal.host, kid: verdict.principal.kid, did: verdict.principal.did },
+              verdict.claims.iat,
+              verdict.claims.exp,
             );
           }
           return refuse(sessionId, name, verdict.refusal, verdict.principal);
         }
         const verdict: VerifyResult = verifyToken(token, keyring(false).lookup, sessionId, neededCap, nowSeconds);
         if (verdict.ok) {
-          return consultSession({ host: verdict.claims.host, kid: verdict.claims.kid });
+          return consultSession(
+            { host: verdict.claims.host, kid: verdict.claims.kid },
+            verdict.claims.iat,
+            verdict.claims.exp,
+          );
         }
         return refuse(sessionId, name, verdict.refusal, verdict.principal);
       } catch {
