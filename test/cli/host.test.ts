@@ -795,7 +795,7 @@ void test("HOST-07-SETUP: setup with no argument covers every detected host amon
     assert.equal(row.status, "installed", row.id);
     assert.equal(row.verified, "installed", row.id);
     assert.deepEqual(row.actions?.map((action) => [action.path, action.action]), [["settings.json", "create"]], row.id);
-    const firstAction = row.actions?.at(0);
+    const firstAction = row.actions.at(0);
     assert.ok(firstAction !== undefined, row.id);
     assert.deepEqual(Object.keys(firstAction), ["path", "action", "bytes"], row.id);
   }
@@ -841,7 +841,6 @@ void test("HOST-07-SETUP: a recipe-pending host is reported failed with its code
   assert.equal(healthy?.verified, "installed");
   const pending = rows.find((row) => row.id === "windsurf");
   assert.equal(pending?.code, "POLICY_DENIED");
-  assert.ok(pending !== undefined);
   assert.equal(pending.reason, "recipe-pending");
   const status = json(await runCli(["host", "status", "claude"], m.deps)) as { status: string };
   assert.equal(status.status, "installed", "the healthy host still installed and verifies");
