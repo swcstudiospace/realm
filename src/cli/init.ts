@@ -569,9 +569,6 @@ export async function autoInstallHosts(deps: InitHostDeps): Promise<readonly str
   const notes: string[] = [];
   for (const id of INIT_HOST_IDS) {
     const entry = runtimes[id];
-    if (entry === undefined) {
-      continue;
-    }
     try {
       const adapter: RecipeHostAdapter = createHostAdapter(entry, defaultManifestFor(id, packageVersion()), adapterDeps);
       const found = await adapter.detect(env);
