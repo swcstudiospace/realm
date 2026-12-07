@@ -14,8 +14,8 @@
 // The verified session (Anda programme n2-2, session.ts): attach establishes the gate's one live record for
 // the (session, host) pair and a re-attach rekeys it, superseding the previous token at once; check consults the
 // record after the token verifies, so a token authorises only while it (or its delegation lineage) is the
-// session's current one. A valid token with no record is adopted — the record is daemon memory, so this is how a
-// session survives a daemon restart. The daemon closes the record when it destroys the session.
+// session's current one. A valid token with no record is refused — the record is daemon memory, so a restart
+// voids it and a fresh attach must establish the session again. The daemon closes the record when it destroys the session.
 //
 // Privacy rule: no log line, audit line or error built here carries a token, a key or a payload. A log line names the
 // host, the kid, the session id, the tool name and the refusal class only. The did of a SIWS-verified principal is a
@@ -127,7 +127,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
   // Outstanding SIWS challenges, one per (session, host). Memory only: a daemon restart voids them all.
   const pending = new Map<string, { readonly fields: SiwsFields; readonly message: string }>();
   // The verified sessions (n2-2). Memory only, like the SIWS challenges: a daemon restart voids them all, and
-  // check adopts the first valid token it sees for a pair (see the module header).
+  // a pair with no record refuses until a fresh attach establishes it again (see the module header).
   const sessions = createVerifiedSessionRegistry();
 
   // The keyring as it is now: the held snapshot while the file identity is unchanged, a fresh read when it changed. The
@@ -354,25 +354,19 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
       // live session exactly as reads are. Runs only on a token that verified, so the cast is safe.
       const consultSession = (
         principal: CapabilityPrincipal,
-        claims: { readonly iat: number; readonly exp: number },
+        _claims: { readonly iat: number; readonly exp: number },
       ): CapabilityVerdict => {
         const fingerprint = lineageFingerprintOfToken(token as string);
         const consult = sessions.consult(sessionId, principal.host, fingerprint, nowSeconds);
         if (consult.state === "current") {
           return { ok: true, principal };
         }
+        // No record refuses (fail closed): a restart voids the memory-only
+        // records, so a presented token is never adopted — a fresh attach
+        // must establish the session again. Adopting here would let a
+        // superseded pre-restart token become current.
         if (consult.state === "none") {
-          sessions.establish({
-            sessionId,
-            host: principal.host,
-            fingerprint,
-            kid: principal.kid,
-            ...(principal.did === undefined ? {} : { did: principal.did }),
-            issuedAtSeconds: claims.iat,
-            expiresAtSeconds: claims.exp,
-          });
-          logger.info("capability.session_adopted", { host: principal.host, kid: principal.kid, sessionId });
-          return { ok: true, principal };
+          return refuse(sessionId, name, "session", principal);
         }
         return refuse(sessionId, name, "session", principal);
       };

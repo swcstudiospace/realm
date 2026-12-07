@@ -70,15 +70,25 @@ export function createVerifiedSessionRegistry(): VerifiedSessionRegistry {
     },
 
     consult: (sessionId, host, fingerprint, nowSeconds) => {
-      const record = records.get(keyOf(sessionId, host));
+      const key = keyOf(sessionId, host);
+      // Opportunistic pruning: evict every record whose expiry has passed so
+      // expired records and expired closed tombstones never leak.
+      for (const [otherKey, other] of records) {
+        if (otherKey !== key && nowSeconds >= other.expiresAtSeconds) {
+          records.delete(otherKey);
+        }
+      }
+      const record = records.get(key);
       if (record === undefined) {
         return { state: "none" };
       }
+      // Expiry prunes by time for live records and closed tombstones alike.
+      if (nowSeconds >= record.expiresAtSeconds) {
+        records.delete(key);
+        return { state: "expired", record };
+      }
       if (record.closed) {
         return { state: "closed", record };
-      }
-      if (nowSeconds >= record.expiresAtSeconds) {
-        return { state: "expired", record };
       }
       return record.fingerprint === fingerprint
         ? { state: "current", record }
