@@ -71,21 +71,16 @@ export function createVerifiedSessionRegistry(): VerifiedSessionRegistry {
 
     consult: (sessionId, host, fingerprint, nowSeconds) => {
       const key = keyOf(sessionId, host);
-      // Opportunistic pruning: evict every record whose expiry has passed so
-      // expired records and expired closed tombstones never leak.
-      for (const [otherKey, other] of records) {
-        if (otherKey !== key && nowSeconds >= other.expiresAtSeconds) {
-          records.delete(otherKey);
-        }
-      }
       const record = records.get(key);
       if (record === undefined) {
         return { state: "none" };
       }
       // Expiry reports by time for live records and closed tombstones alike; the
-      // expired record is evicted at once so it never leaks under repeated consults.
+      // expired record is retained so repeated consults keep reporting expired.
+      // Deleting it would turn the next consult into "none", which the gate
+      // would adopt as a fresh session and bypass expiry/close. A re-attach
+      // overwrites the pair, so retention stays bounded by live pairs.
       if (nowSeconds >= record.expiresAtSeconds) {
-        records.delete(key);
         return { state: "expired", record };
       }
       if (record.closed) {
