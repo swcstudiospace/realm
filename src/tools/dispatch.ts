@@ -77,6 +77,10 @@ export interface ToolDispatcherDeps {
   // admission line leaves no audit line (D-90), so the refusal is logged here with the call's id
   // instead. Absent: refusals surface only as the returned outcome, as before.
   readonly logger?: Logger;
+  // Optional observer of every audit line the dispatcher appends (n2-3): the
+  // checkpoint ledger's drain trigger, called with the entry after its line is
+  // durable. It must not throw, as the refusal logger must not.
+  readonly onAuditLine?: (entry: AuditEntryInput) => void;
 }
 
 export interface StatusValue {
@@ -346,11 +350,18 @@ export class ToolDispatcher {
     }
   }
 
+  // Appends one audit line and pokes the audit-line observer with the entry as
+  // written, after the line is durable.
+  #append(entry: AuditEntryInput): void {
+    appendAudit(this.deps.stateDir, entry);
+    this.deps.onAuditLine?.(entry);
+  }
+
   #workspace(scope: CallScope, markAudited: () => void): WorkspaceDeps {
     return {
       ...this.workspace,
       audit: (entry) => {
-        appendAudit(this.deps.stateDir, { ...entry, ...scope });
+        this.#append({ ...entry, ...scope });
         markAudited();
       },
     };
@@ -471,18 +482,18 @@ export class ToolDispatcher {
       ...scope,
       ...(execSummary === null ? {} : { execSummary }),
     };
-    appendAudit(this.deps.stateDir, { ...base, phase: "admission" });
+    this.#append({ ...base, phase: "admission" });
     markAudited();
     let value: T;
     try {
       value = await execute();
     } catch (error: unknown) {
       if (error instanceof RealmError) {
-        appendAudit(this.deps.stateDir, { ...base, outcome: error.code, phase: "result" });
+        this.#append({ ...base, outcome: error.code, phase: "result" });
       }
       throw error;
     }
-    appendAudit(this.deps.stateDir, { ...base, phase: "result" });
+    this.#append({ ...base, phase: "result" });
     return value;
   }
 }

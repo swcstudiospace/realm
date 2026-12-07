@@ -7,6 +7,7 @@ import type { TestContext } from "node:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { AuditEntryInput } from "../../src/audit/log.js";
 import type { Policy, ToolName } from "../../src/contract/validate.js";
 import { ERROR_CATALOGUE, type ErrorCode } from "../../src/core/errors.js";
 import { createEventBus, type EventBus } from "../../src/core/events.js";
@@ -77,6 +78,9 @@ export interface HarnessOptions {
   // Replaces the controller's create, which otherwise returns the machine snapshot. A retry in error calls it,
   // so a test can make it raise an error that carries a cause. The harness still records the call in `creates`.
   readonly create?: (workspaceRoot: string) => Promise<StateSnapshot>;
+  // Passed through to the dispatcher's audit-line observer (n2-3), so a test can
+  // watch the checkpoint ledger drain on real calls.
+  readonly onAuditLine?: (entry: AuditEntryInput) => void;
 }
 
 // A lock table that reports each probe of isHeldBy. The workspace write probes twice: once before its
@@ -214,6 +218,7 @@ export function makeHarness(t: TestContext, options: HarnessOptions = {}): Harne
       runs.push({ argv, options: runOptions });
       return slot.runner(argv, runOptions);
     },
+    ...(options.onAuditLine !== undefined ? { onAuditLine: options.onAuditLine } : {}),
   });
 
   return {

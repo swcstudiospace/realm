@@ -5,6 +5,7 @@
 // controller and the dispatcher share one LockTable instance (P5-D15, D-96),
 // so no second table can split lock ownership.
 
+import { CheckpointLedger, type AnchorPublisher } from "../audit/checkpoint-chain.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
 import { loadPolicyFile } from "../core/policy.js";
 import type { ExecutionService } from "../core/ports.js";
@@ -20,6 +21,9 @@ import { ToolDispatcher } from "../tools/dispatch.js";
 export interface RealmHandle {
   readonly controller: LifecycleController;
   readonly dispatcher: ToolDispatcher;
+  // The tool-call checkpoint ledger (n2-3): the chain and anchor queue it derives
+  // from the session's audit log. Read-only for callers; the handle's close flushes it.
+  readonly ledger: CheckpointLedger;
   // The lock table the controller and the dispatcher share. Read-only: a test observes one handle's locks through it.
   readonly locks: LockTable;
   // The policy's mode, read by surfaces that must not load the policy themselves.
@@ -37,6 +41,10 @@ export interface CreateRealmHandleOptions {
   // passes the same value here; when present, policyPath is not read.
   readonly policy?: Policy;
   readonly sessionId: string;
+  // The async anchor publisher for the checkpoint ledger (n2-3), built by an entry
+  // edge that holds the operator's anchor key. Absent, anchor jobs are recorded
+  // and stay pending; the ledger never blocks a tool call either way.
+  readonly anchorPublisher?: AnchorPublisher;
   readonly exec: ExecutionService;
   readonly clock: () => Date;
   readonly runOpenShell: OpenShellRunner;
@@ -79,6 +87,19 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     ...(options.teardownTimeoutMs !== undefined ? { teardownTimeoutMs: options.teardownTimeoutMs } : {}),
     ...(options.bindingWaitMs !== undefined ? { bindingWaitMs: options.bindingWaitMs } : {}),
   });
+  // The checkpoint ledger is always built: its chain and queue are local files,
+  // derived from the audit log the dispatcher is about to write. The first poke
+  // backfills any log the session already has; the worker timer runs only when a
+  // publisher was supplied.
+  const ledger = new CheckpointLedger({
+    stateDir: config.stateDir,
+    sessionId: options.sessionId,
+    now: options.clock,
+    graphIdOf: () => store.load(options.sessionId)?.graphId,
+    ...(options.anchorPublisher !== undefined ? { publisher: options.anchorPublisher } : {}),
+  });
+  ledger.observe();
+  ledger.start();
   const dispatcher = new ToolDispatcher({
     sessionId: options.sessionId,
     boundRoot,
@@ -87,12 +108,24 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     locks,
     stateDir: config.stateDir,
     runOpenShell: options.runOpenShell,
+    onAuditLine: () => {
+      ledger.observe();
+    },
   });
   return {
     controller,
     dispatcher,
+    ledger,
     locks,
     policyMode: policy.mode,
-    close: () => controller.stop(),
+    // Stopping the controller settles every in-flight call; the ledger then stops
+    // its timer and makes its final drain + publish pass, best-effort, so a close
+    // loses no record the audit log already holds.
+    close: async () => {
+      const snapshot = await controller.stop();
+      ledger.stop();
+      await ledger.flush();
+      return snapshot;
+    },
   };
 }

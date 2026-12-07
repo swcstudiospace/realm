@@ -1616,6 +1616,31 @@
       "file": "src/capability/session.ts",
       "name": "fingerprintOfToken",
       "reason": "Anda n2-2 test-only seam: the exact-token fingerprint, pinned by tests against the lineage fingerprint the gate consults; production code recognises tokens by lineage only"
+    },
+    {
+      "file": "src/audit/checkpoint-chain.ts",
+      "name": "AuditPairLine",
+      "reason": "Realm Native Graph Programme n2-3 test-only seam: the structural audit-line shape the distillation consumes; tests state audit pairs in it directly"
+    },
+    {
+      "file": "src/audit/checkpoint-chain.ts",
+      "name": "distillCheckpointDraft",
+      "reason": "Realm Native Graph Programme n2-3 test-only seam: the audit-pair distillation, pinned by tests per tool against canonical payload hashes; the ledger composes it in-module"
+    },
+    {
+      "file": "src/audit/checkpoint-chain.ts",
+      "name": "receiptIdForAnchor",
+      "reason": "Realm Native Graph Programme n2-3 test-only seam: the deterministic anchor receipt id, pinned by tests; the ledger composes it in-module"
+    },
+    {
+      "file": "src/audit/checkpoint-chain.ts",
+      "name": "anchorRetryDelayMs",
+      "reason": "Realm Native Graph Programme n2-3 test-only seam: the anchor publish backoff schedule, pinned by tests; the ledger composes it in-module"
+    },
+    {
+      "file": "src/audit/checkpoint-chain.ts",
+      "name": "verifyCheckpointChain",
+      "reason": "Realm Native Graph Programme n2-3 test-only seam: the strict checkpoint-chain verifier, pinned by tests including the tamper position; its first production caller is the n2-4 rollback gate"
     }
   ]
 }

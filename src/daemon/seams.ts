@@ -4,6 +4,7 @@
 // environment.
 
 import { rmSync } from "node:fs";
+import type { AnchorPublisher } from "../audit/checkpoint-chain.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import type { ExecutionService } from "../core/ports.js";
@@ -67,6 +68,10 @@ export interface BuildDaemonHandleOptions {
   // The cross-process workspace binding wait budget (upLockWaitMs for up). Absent, a held binding
   // refuses with LOCK_CONFLICT, never waits.
   readonly bindingWaitMs?: number;
+  // The async anchor publisher for the tool-call checkpoint ledger (n2-3), built by
+  // the daemon entry from the operator's anchor key. Absent, anchor jobs are
+  // recorded and stay pending.
+  readonly anchorPublisher?: AnchorPublisher;
 }
 
 // The report of status, up and down. `notice` is present only after a startup reap that destroyed something, so a reply with
