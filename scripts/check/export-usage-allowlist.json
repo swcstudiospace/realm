@@ -1611,6 +1611,11 @@
       "file": "src/capability/token-v2.ts",
       "name": "ucanTokenExpiry",
       "reason": "R1 test-only seam (rcap2 UCAN + SIWS): the token expiry reader; tests pin it"
+    },
+    {
+      "file": "src/capability/session.ts",
+      "name": "fingerprintOfToken",
+      "reason": "Anda n2-2 test-only seam: the exact-token fingerprint, pinned by tests against the lineage fingerprint the gate consults; production code recognises tokens by lineage only"
     }
   ]
 }
