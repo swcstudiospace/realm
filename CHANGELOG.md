@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.21] - 2026-12-08
+
+### Added
+- feat(audit): tool-call checkpoint chain + async anchor (Realm Native Graph Programme n2-3) (#315) (6da9740c)
+
 ## [0.12.20] - 2026-12-07
 
 ### Changed
