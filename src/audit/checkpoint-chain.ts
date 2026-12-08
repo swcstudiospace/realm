@@ -817,7 +817,7 @@ export class CheckpointLedger {
           receiptId: job.receiptId,
           at: this.now().toISOString(),
           attempts,
-          lastError: error instanceof AnchorError ? error.code : "SCHEMA_INVALID",
+          lastError: error instanceof AnchorError ? error.code : "AUDIT_WRITE_FAILED",
           nextAttemptAt: new Date(this.now().getTime() + anchorRetryDelayMs(attempts)).toISOString(),
         };
         appendLedgerLine(this.stateDir, queueFileOf(this.stateDir, this.sessionId), JSON.stringify(line));
