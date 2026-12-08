@@ -26,11 +26,13 @@ import {
   constants,
   existsSync,
   fchmodSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -314,6 +316,9 @@ function appendLedgerLine(stateDir: string, file: string, text: string): void {
     fchmodSync(fd, 0o600);
     const needsNewline = !created && lastByteIsNotNewline(file);
     const payload = needsNewline ? Buffer.concat([Buffer.from("\n", "utf8"), line]) : line;
+    if (payload.length > AUDIT_LINE_MAX_BYTES + 1) {
+      throw new Error("ledger line exceeds the chain bound");
+    }
     let written = 0;
     while (written < payload.length) {
       written += writeSync(fd, payload, written, payload.length - written);
@@ -333,8 +338,21 @@ function appendLedgerLine(stateDir: string, file: string, text: string): void {
 }
 
 function lastByteIsNotNewline(file: string): boolean {
-  const bytes = readFileSync(file);
-  return bytes.length > 0 && bytes[bytes.length - 1] !== 0x0a;
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      throw new Error("ledger file is not a regular file");
+    }
+    if (stat.size === 0) {
+      return false;
+    }
+    const tail = Buffer.alloc(1);
+    readSync(fd, tail, 0, 1, stat.size - 1);
+    return tail[0] !== 0x0a;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 // Reads a ledger file's lines. A missing file is no lines; any other read failure
@@ -343,11 +361,16 @@ function readLedgerLines(file: string): string[] {
   if (!existsSync(file)) {
     return [];
   }
-  const stat = lstatSync(file);
-  if (!stat.isFile() || stat.isSymbolicLink()) {
-    throw new Error("ledger file is not a regular file");
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let text: string;
+  try {
+    if (!fstatSync(fd).isFile()) {
+      throw new Error("ledger file is not a regular file");
+    }
+    text = readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
   }
-  const text = readFileSync(file, "utf8");
   if (text.length === 0) {
     return [];
   }
@@ -547,6 +570,9 @@ export class CheckpointLedger {
   // the rescan from duplicating records.
   #offset = 0;
   #lineNo = 0;
+  // sha256 of the consumed audit prefix (bytes[0:#offset]): a replaced log of
+  // equal or greater length is rescanned instead of skipped.
+  #prefixHash = sha256Hex(Buffer.alloc(0));
   #pendingAdmissions = new Map<string, AuditPairLine>();
   #lastAuditSeq: number | undefined;
   #headLine = 0;
@@ -683,11 +709,15 @@ export class CheckpointLedger {
       throw new AnchorError("audit log is not a regular file", "SCHEMA_INVALID");
     }
     const bytes = readFileSync(file);
-    if (bytes.length < this.#offset) {
+    if (
+      bytes.length < this.#offset ||
+      sha256Hex(bytes.subarray(0, Math.min(this.#offset, bytes.length))) !== this.#prefixHash
+    ) {
       // The log was replaced or truncated: rescan from the start. The auditSeq
       // dedupe below keeps the rescan from duplicating records.
       this.#offset = 0;
       this.#lineNo = 0;
+      this.#prefixHash = sha256Hex(Buffer.alloc(0));
       this.#pendingAdmissions.clear();
     }
     let lastAuditSeq = this.#lastAuditSeq;
@@ -751,6 +781,7 @@ export class CheckpointLedger {
       this.#syncPartial = appended;
     }
     this.#offset = cursor;
+    this.#prefixHash = sha256Hex(bytes.subarray(0, cursor));
     if (this.#headLine > 0) {
       this.#ensureAnchorJob(bytes, this.#headLine);
     }

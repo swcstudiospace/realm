@@ -22,7 +22,7 @@ export interface RealmHandle {
   readonly controller: LifecycleController;
   readonly dispatcher: ToolDispatcher;
   // The tool-call checkpoint ledger (n2-3): the chain and anchor queue it derives
-  // from the session's audit log. Read-only for callers; the handle's close flushes it.
+  // from the session's audit log. Read-only for callers.
   readonly ledger: CheckpointLedger;
   // The lock table the controller and the dispatcher share. Read-only: a test observes one handle's locks through it.
   readonly locks: LockTable;
@@ -118,14 +118,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     ledger,
     locks,
     policyMode: policy.mode,
-    // Stopping the controller settles every in-flight call; the ledger then stops
-    // its timer and awaits its final drain + publish pass, so close returns
-    // once the checkpoint chain is flushed.
-    close: async () => {
-      const snapshot = await controller.stop();
-      ledger.stop();
-      await ledger.flush();
-      return snapshot;
-    },
+    // Stopping the controller settles every in-flight call.
+    close: () => controller.stop(),
   };
 }
