@@ -673,12 +673,16 @@ export class CheckpointLedger {
   }
 
   // One publish pass over the due pending jobs. Contained, like syncNow.
+  // Serialized through #enqueue so a concurrent flush/drain cannot publish
+  // the same pending job twice.
   async processAnchorsNow(): Promise<void> {
-    try {
-      await this.#processAnchors();
-    } catch (error: unknown) {
-      this.#lastError = error instanceof AnchorError ? error.code : "AUDIT_WRITE_FAILED";
-    }
+    await this.#enqueue(async () => {
+      try {
+        await this.#processAnchors();
+      } catch (error: unknown) {
+        this.#lastError = error instanceof AnchorError ? error.code : "AUDIT_WRITE_FAILED";
+      }
+    });
   }
 
   #enqueue(step: () => Promise<void>): Promise<void> {
@@ -696,7 +700,11 @@ export class CheckpointLedger {
 
   async #drain(): Promise<void> {
     this.syncNow();
-    await this.processAnchorsNow();
+    try {
+      await this.#processAnchors();
+    } catch (error: unknown) {
+      this.#lastError = error instanceof AnchorError ? error.code : "AUDIT_WRITE_FAILED";
+    }
   }
 
   #sync(): number {
@@ -704,19 +712,27 @@ export class CheckpointLedger {
     if (!existsSync(file)) {
       return 0;
     }
-    const stat = lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink()) {
-      throw new AnchorError("audit log is not a regular file", "SCHEMA_INVALID");
+    const auditFd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    let bytes: Buffer;
+    try {
+      if (!fstatSync(auditFd).isFile()) {
+        throw new AnchorError("audit log is not a regular file", "SCHEMA_INVALID");
+      }
+      bytes = readFileSync(auditFd);
+    } finally {
+      closeSync(auditFd);
     }
-    const bytes = readFileSync(file);
     if (
       bytes.length < this.#offset ||
       sha256Hex(bytes.subarray(0, Math.min(this.#offset, bytes.length))) !== this.#prefixHash
     ) {
       // The log was replaced or truncated: rescan from the start. The auditSeq
-      // dedupe below keeps the rescan from duplicating records.
+      // dedupe below keeps the rescan from duplicating records. The head line
+      // is reset too: the old audit seq may be absent in the new log, and a
+      // stale headLine would slice the anchor prefix to the wrong length.
       this.#offset = 0;
       this.#lineNo = 0;
+      this.#headLine = 0;
       this.#prefixHash = sha256Hex(Buffer.alloc(0));
       this.#pendingAdmissions.clear();
     }

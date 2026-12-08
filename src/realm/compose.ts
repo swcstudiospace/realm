@@ -118,12 +118,12 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     ledger,
     locks,
     policyMode: policy.mode,
-    // Stopping the ledger halts the anchor retry timer, flushing drains the
-    // final audit prefix and publishes it, and stopping the controller
-    // settles every in-flight call.
+    // Stopping the ledger halts the anchor retry timer, and stopping the
+    // controller settles every in-flight call. Close never publishes: the
+    // anchor publish pass stays on the ledger's worker/flush path so shutdown
+    // cannot block on network RPC/backoff.
     close: async () => {
       ledger.stop();
-      await ledger.flush();
       return controller.stop();
     },
   };
