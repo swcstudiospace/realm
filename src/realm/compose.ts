@@ -118,7 +118,13 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     ledger,
     locks,
     policyMode: policy.mode,
-    // Stopping the controller settles every in-flight call.
-    close: () => controller.stop(),
+    // Stopping the ledger halts the anchor retry timer, flushing drains the
+    // final audit prefix and publishes it, and stopping the controller
+    // settles every in-flight call.
+    close: async () => {
+      ledger.stop();
+      await ledger.flush();
+      return controller.stop();
+    },
   };
 }

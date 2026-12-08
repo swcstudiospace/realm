@@ -729,6 +729,8 @@ export class CheckpointLedger {
     }
     let appended = 0;
     let cursor = this.#offset;
+    let lineNo = this.#lineNo;
+    let headLine = this.#headLine;
     while (cursor < bytes.length) {
       const newline = bytes.indexOf(0x0a, cursor);
       if (newline < 0) {
@@ -736,7 +738,7 @@ export class CheckpointLedger {
       }
       const lineBytes = bytes.subarray(cursor, newline);
       cursor = newline + 1;
-      this.#lineNo += 1;
+      lineNo += 1;
       const parsed = parseObjectLine(lineBytes.toString("utf8"));
       if (parsed === undefined) {
         continue;
@@ -745,7 +747,7 @@ export class CheckpointLedger {
       if (typeof line.seq === "number" && line.seq === lastAuditSeq) {
         // The line the chain head already covers: its physical number is the
         // head's anchor prefix length.
-        this.#headLine = this.#lineNo;
+        headLine = lineNo;
       }
       const correlationId = line.correlationId;
       if (correlationId === undefined || typeof line.tool !== "string" || !TOOL_NAMES.includes(line.tool)) {
@@ -776,14 +778,16 @@ export class CheckpointLedger {
       appendCheckpointRecord(this.stateDir, draft);
       lastAuditSeq = draft.auditSeq;
       this.#lastAuditSeq = lastAuditSeq;
-      this.#headLine = this.#lineNo;
+      headLine = lineNo;
       appended += 1;
       this.#syncPartial = appended;
     }
+    this.#lineNo = lineNo;
+    this.#headLine = headLine;
     this.#offset = cursor;
     this.#prefixHash = sha256Hex(bytes.subarray(0, cursor));
-    if (this.#headLine > 0) {
-      this.#ensureAnchorJob(bytes, this.#headLine);
+    if (headLine > 0) {
+      this.#ensureAnchorJob(bytes, headLine);
     }
     return appended;
   }
