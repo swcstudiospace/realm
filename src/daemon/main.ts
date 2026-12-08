@@ -6,6 +6,14 @@
 // on process.exitCode and the event loop drains.
 
 import { join } from "node:path";
+import {
+  AnchorError,
+  createJsonRpc,
+  DEVNET_GENESIS_HASH,
+  loadAnchorKey,
+  publishAnchor,
+} from "../audit/anchor.js";
+import type { AnchorPublisher } from "../audit/checkpoint-chain.js";
 import { readAuditHead } from "../audit/chain.js";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { loadRuntimeConfig, runtimeRootsOf } from "../runtime/config.js";
@@ -56,6 +64,34 @@ const AGENTOS_CALL_TIMEOUT_MS = 30_000;
 // driver restart restarts each adopted sandbox's container, which ends the AgentOS runner, and the re-attach starts it again.
 const HEALTH_REATTACH = { attempts: 3, delayMs: 10_000 } as const;
 
+// The default anchor RPC endpoint: the devnet API the anchor CLI uses
+// (src/cli/anchor.ts holds the same literal). REALM_ANCHOR_RPC_URL overrides it.
+const DEFAULT_ANCHOR_RPC_URL = "https://api.devnet.solana.com";
+
+// The async anchor publisher of the tool-call checkpoint ledger (n2-3). The
+// operator opts in by naming the anchor key file, exactly as `realm anchor
+// --publish` does; this entry is the edge that reads the environment. A key
+// that fails to load disables publishing with one warning (the caller logs
+// it): the daemon still runs, and anchor jobs stay pending.
+function productionAnchorPublisher(
+  env: EnvironmentLike,
+  stateDir: string,
+  onDisabled: (code: ErrorCode) => void,
+): AnchorPublisher | undefined {
+  const keyFile = env["REALM_ANCHOR_KEY_FILE"];
+  if (keyFile === undefined) {
+    return undefined;
+  }
+  try {
+    const signer = loadAnchorKey({ keyFile, stateDir });
+    const rpc = createJsonRpc({ url: env["REALM_ANCHOR_RPC_URL"] ?? DEFAULT_ANCHOR_RPC_URL });
+    return async (record) => publishAnchor({ rpc, signer, record, expectedGenesisHash: DEVNET_GENESIS_HASH });
+  } catch (error: unknown) {
+    onDisabled(error instanceof AnchorError ? error.code : "SCHEMA_INVALID");
+    return undefined;
+  }
+}
+
 function productionAgentOsDriver(env: EnvironmentLike, stateDir: string): AgentOsDriver {
   const driverSocket = env["REALM_DRIVER_SOCKET"];
   return createOpenShellAgentOsDriver({
@@ -97,12 +133,16 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         entryLogger(writeStderr).warn("daemon.log-close", { category: "close" });
       }
     };
+    const anchorPublisher = productionAnchorPublisher(deps.env, stateDir, (code) => {
+      entryLogger(writeStderr).warn("daemon.anchor-disabled", { code });
+    });
     try {
       started = await start({
         stateDir,
         runtimeInput,
         policyPath: defaultPolicyPath(stateDir),
         env: deps.env,
+        ...(anchorPublisher === undefined ? {} : { anchorPublisher }),
         ...(libpodSocketPath === undefined ? {} : { libpodSocketPath }),
         ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
         agentosDriver,

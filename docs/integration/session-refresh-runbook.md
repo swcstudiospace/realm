@@ -74,6 +74,46 @@ session per (session, host) pair (`src/capability/session.ts`, n2-2):
   a `capability.session_end` audit line lands in the session's audit
   file and the pair refuses until a fresh attach establishes it again.
 
+## 1C. The tool-call checkpoint chain and async anchor (no knob)
+
+Every admitted tool call leaves a checkpoint record in a hash-chained
+ledger (`src/audit/checkpoint-chain.ts`, n2-3), distilled from the
+call's admission + result audit pair:
+
+- **Record.** One per completed call, in
+  `<stateDir>/ledger/<sessionId>.chain.jsonl`, chained by `seq`/`prev`
+  exactly as the audit log is. Its payload (`call`) is the SHA-256 of
+  the canonical call facts — tool name, args and the redacted diff: a
+  write contributes its path, byte count and content digest (never the
+  content), an exec its redacted summary, a read its path and result
+  facts, and the non-file tools (status, retry) are metadata-only.
+- **Derivation.** The ledger derives from the audit log, which stays
+  the durable source: the dispatcher pokes it after each audit line
+  and it drains asynchronously, pairing lines by correlation id. The
+  first drain backfills the whole log, and a restart rescans with
+  dedupe by the result line's audit seq, so a crash loses no record.
+  Tool calls never wait on the ledger, and a ledger failure never
+  fails a call.
+- **Anchor queue.** When the chain head advances, a pending anchor job
+  is ensured for the audit prefix the head covers, in
+  `<stateDir>/ledger/<sessionId>.anchors.jsonl`. A job carries the
+  anchor record (Merkle root over that prefix) and a deterministic
+  receipt id, `anc-<sha256(session:lineCount:root)>`; re-ensuring the
+  same head is a no-op. A newer head supersedes a still-pending older
+  job; an anchored job is history and is never superseded.
+- **Publishing.** Off unless the operator names the anchor key for the
+  daemon: `REALM_ANCHOR_KEY_FILE` (the same key file, under the same
+  rules, as `realm anchor --publish`); `REALM_ANCHOR_RPC_URL` overrides
+  the endpoint, whose default is the devnet API. The devnet genesis
+  check runs before any send, and only the record is published, never
+  audit content. A key that fails to load logs `daemon.anchor-disabled`
+  once and the daemon runs unpublished.
+- **Failure behaviour.** A failed publish records the attempt, the
+  error code and the next due time (5s doubling to a 5-minute cap) and
+  the job stays pending; offline simply means pending persists across
+  restarts until a publish succeeds. The two ledger files are the
+  operator's record: a job's receipt id names it across restarts.
+
 ## 2. Enable
 
 1. Edit the host-local policy file (never commit it): the daemon's
