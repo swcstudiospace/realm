@@ -530,6 +530,7 @@ export class CheckpointLedger {
   private readonly retryIntervalMs: number;
 
   #lastError: ErrorCode | undefined;
+  #syncPartial = 0;
   #drainScheduled = false;
   #tail: Promise<void> = Promise.resolve();
   // The audit derivation cursor: bytes and physical lines consumed, the pending
@@ -628,11 +629,12 @@ export class CheckpointLedger {
   // records appended. Contained: a failure sets lastError and returns what was
   // appended before it.
   syncNow(): number {
+    this.#syncPartial = 0;
     try {
       return this.#sync();
     } catch (error: unknown) {
       this.#lastError = error instanceof AnchorError ? error.code : "AUDIT_WRITE_FAILED";
-      return 0;
+      return this.#syncPartial;
     }
   }
 
@@ -735,6 +737,7 @@ export class CheckpointLedger {
       this.#lastAuditSeq = lastAuditSeq;
       this.#headLine = this.#lineNo;
       appended += 1;
+      this.#syncPartial = appended;
     }
     this.#offset = cursor;
     if (this.#headLine > 0) {

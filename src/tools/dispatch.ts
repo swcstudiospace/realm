@@ -354,7 +354,11 @@ export class ToolDispatcher {
   // written, after the line is durable.
   #append(entry: AuditEntryInput): void {
     appendAudit(this.deps.stateDir, entry);
-    this.deps.onAuditLine?.(entry);
+    try {
+      this.deps.onAuditLine?.(entry);
+    } catch {
+      // Contained: a throwing observer (the ledger poke) never fails the call.
+    }
   }
 
   #workspace(scope: CallScope, markAudited: () => void): WorkspaceDeps {
