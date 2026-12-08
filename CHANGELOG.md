@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.20] - 2026-12-07
+
+### Changed
+- sync(caller): template b1ab73b4 - dispatch Resolve fix + REVIEWER_REF 9925625c (gate driver fixes) (#316) (ccbce320)
+
 ## [0.12.19] - 2026-12-07
 
 ### Fixed
