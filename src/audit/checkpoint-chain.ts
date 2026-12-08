@@ -265,11 +265,19 @@ function ledgerDir(stateDir: string): string {
   return join(stateDir, "ledger");
 }
 
+function assertSafeSessionId(sessionId: string): void {
+  if (!SAFE_SESSION_ID.test(sessionId)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+}
+
 function chainFileOf(stateDir: string, sessionId: string): string {
+  assertSafeSessionId(sessionId);
   return join(ledgerDir(stateDir), `${sessionId}.chain.jsonl`);
 }
 
 function queueFileOf(stateDir: string, sessionId: string): string {
+  assertSafeSessionId(sessionId);
   return join(ledgerDir(stateDir), `${sessionId}.anchors.jsonl`);
 }
 
@@ -730,6 +738,9 @@ export class CheckpointLedger {
       }
       const draft = distillCheckpointDraft(admission, line);
       if (draft === undefined) {
+        continue;
+      }
+      if (draft.sessionId !== this.sessionId) {
         continue;
       }
       appendCheckpointRecord(this.stateDir, draft);

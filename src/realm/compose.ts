@@ -119,12 +119,12 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     locks,
     policyMode: policy.mode,
     // Stopping the controller settles every in-flight call; the ledger then stops
-    // its timer and schedules its final drain + publish pass in the background,
-    // best-effort and never awaited, so close returns once the controller stops.
+    // its timer and awaits its final drain + publish pass, so close returns
+    // once the checkpoint chain is flushed.
     close: async () => {
       const snapshot = await controller.stop();
       ledger.stop();
-      void ledger.flush();
+      await ledger.flush();
       return snapshot;
     },
   };
