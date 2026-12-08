@@ -12,6 +12,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AnchorError, buildAnchorRecord, splitAuditLines } from "../../src/audit/anchor.js";
+import { RealmError } from "../../src/core/errors.js";
 import { appendAudit, type AuditEntryInput } from "../../src/audit/log.js";
 import {
   CheckpointLedger,
@@ -180,6 +181,17 @@ void test("n2-3 distill: the payload hash is independent of the lines' key order
     { phase: "result", sessionId: SID, correlationId: "c1", tool: "status", outcome: "ok", at: AT },
   );
   assert.equal(noSeq, undefined);
+});
+
+void test("n2-3 ledger: a session id outside the safe shape is refused at construction", (t) => {
+  const stateDir = makeStateDir(t);
+  for (const sessionId of ["../escape", "a/b", "", "-leading-dash", "has space", "dot.name"]) {
+    assert.throws(
+      () => new CheckpointLedger({ stateDir, sessionId }),
+      (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+      sessionId,
+    );
+  }
 });
 
 void test("n2-3: the anchor retry delay doubles from 5s to a 5-minute cap", () => {
