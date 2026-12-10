@@ -84,7 +84,7 @@ function saveRecord(f: Fixture, containerId: string): void {
     state: "active",
     controlSocketPath: controlSocketPath(f.store.stateDir),
     containerId,
-  });
+  }, f.store.loadWithHash(SESSION).sha256);
 }
 
 // Linux caps pids at 4194304 (2^22), so no process can hold this pid. A record that names it names no live runner.

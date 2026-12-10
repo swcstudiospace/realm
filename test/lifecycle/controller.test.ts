@@ -220,9 +220,10 @@ void test("a raw port failure on probe is refused as OPENSHELL_START_FAILED and 
 void test("a running session with no recorded container yields a RealmError SCHEMA_INVALID whose message is catalogue text only (SCHEMA-01)", async (t) => {
   const { controller, store, workspace } = fixture(t);
   await controller.create(workspace);
-  const record = store.load(SESSION);
+  const loaded = store.loadWithHash(SESSION);
+  const record = loaded.record;
   assert.ok(record);
-  store.save({ ...record, containerId: null });
+  store.save({ ...record, containerId: null }, loaded.sha256);
 
   await assert.rejects(controller.probe(), (error: unknown) => {
     assert.ok(error instanceof RealmError);
@@ -500,11 +501,11 @@ void test("a teardown that fails keeps host attachments, since the session has n
 // Makes every store write of the given state throw. Other writes reach the real store.
 function failWritesOfState(store: SessionStore, state: SessionRecord["state"]): void {
   const save = store.save.bind(store);
-  store.save = (record) => {
+  store.save = (record, expectedPriorSha256) => {
     if (record.state === state) {
       throw new Error("disk full");
     }
-    save(record);
+    save(record, expectedPriorSha256);
   };
 }
 

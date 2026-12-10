@@ -6,6 +6,7 @@ import { join } from "node:path";
 import type { SessionRecord } from "../../src/contract/validate.js";
 import { RealmError } from "../../src/core/errors.js";
 import { recordFileName } from "../../src/session/paths.js";
+import { sha256Hex } from "../../src/fs/atomic-write.js";
 import { SessionStore } from "../../src/session/store.js";
 import { spyOnFsync } from "../support/fsync-spy.js";
 
@@ -54,7 +55,7 @@ void test("a first save writes exactly the frozen fields, with containerId null 
     state: "connecting",
     controlSocketPath: join(stateDir, "run", "control.sock"),
   };
-  store.save(withoutContainer);
+  store.save(withoutContainer, null);
 
   const parsed = JSON.parse(readFileSync(join(sessionsDir, "session-1.json"), "utf8")) as Record<string, unknown>;
   assert.deepEqual(Object.keys(parsed).sort(), FROZEN_FIELDS);
@@ -64,7 +65,7 @@ void test("a first save writes exactly the frozen fields, with containerId null 
 
 void test("the sessions directory is created with mode 0700 and the record file with mode 0600 (D-37)", (t) => {
   const { store, stateDir, sessionsDir } = fixture(t);
-  store.save(recordFor(stateDir, "session-1"));
+  store.save(recordFor(stateDir, "session-1"), null);
   assert.equal(statSync(sessionsDir).mode & 0o777, 0o700);
   assert.equal(statSync(join(sessionsDir, "session-1.json")).mode & 0o777, 0o600);
 });
@@ -73,7 +74,7 @@ void test("a record carrying an extra token-shaped field is refused, the value i
   const { store, stateDir } = fixture(t);
   const leaky = { ...recordFor(stateDir, "session-1"), token: "sk-test-0123456789abcdefghijkl" };
   assert.throws(
-    () => { store.save(leaky); },
+    () => { store.save(leaky, null); },
     (error: unknown) =>
       error instanceof RealmError &&
       error.code === "SCHEMA_INVALID" &&
@@ -84,15 +85,44 @@ void test("a record carrying an extra token-shaped field is refused, the value i
 
 void test("an update replaces the record atomically and leaves no temporary file behind (FS-05, D-37)", (t) => {
   const { store, stateDir, sessionsDir } = fixture(t);
-  store.save(recordFor(stateDir, "session-1"));
+  store.save(recordFor(stateDir, "session-1"), null);
   const updated: SessionRecord = {
     ...recordFor(stateDir, "session-1"),
     state: "active",
     containerId: "fake-container-1",
   };
-  store.save(updated);
+  store.save(updated, store.loadWithHash("session-1").sha256);
 
   assert.deepEqual(store.load("session-1"), updated);
+  assert.deepEqual(readdirSync(sessionsDir), ["session-1.json"]);
+});
+
+void test("a stale save based on an older load fails LOCK_CONFLICT and leaves the first writer intact (SPE-47105)", (t) => {
+  const { store, stateDir, sessionsDir } = fixture(t);
+  store.save(recordFor(stateDir, "session-1"), null);
+
+  const absent = store.loadWithHash("never-saved");
+  assert.equal(absent.record, null);
+  assert.equal(absent.sha256, null);
+
+  const first = store.loadWithHash("session-1");
+  const second = store.loadWithHash("session-1");
+  const firstRecord = first.record;
+  const secondRecord = second.record;
+  assert.ok(firstRecord);
+  assert.ok(secondRecord);
+  assert.equal(second.sha256, first.sha256);
+  // The paired hash names the exact stored bytes the record was read from.
+  assert.equal(first.sha256, sha256Hex(readFileSync(join(sessionsDir, "session-1.json"), "utf8")));
+
+  const firstWriter: SessionRecord = { ...firstRecord, state: "active", containerId: "fake-container-1" };
+  store.save(firstWriter, first.sha256);
+
+  const secondWriter: SessionRecord = { ...secondRecord, state: "error", containerId: "fake-container-2" };
+  assertRejectsWith(() => { store.save(secondWriter, second.sha256); }, "LOCK_CONFLICT");
+  // Expecting no record conflicts with the existing one the same way.
+  assertRejectsWith(() => { store.save(secondWriter, null); }, "LOCK_CONFLICT");
+  assert.deepEqual(store.load("session-1"), firstWriter);
   assert.deepEqual(readdirSync(sessionsDir), ["session-1.json"]);
 });
 
@@ -100,13 +130,13 @@ void test("load returns the stored record and null for a session with no record 
   const { store, stateDir } = fixture(t);
   assert.equal(store.load("never-saved"), null);
   const record = recordFor(stateDir, "session-1");
-  store.save(record);
+  store.save(record, null);
   assert.deepEqual(store.load("session-1"), record);
 });
 
 void test("delete removes the record, and deleting an absent session is a no-op (D-37)", (t) => {
   const { store, stateDir } = fixture(t);
-  store.save(recordFor(stateDir, "session-1"));
+  store.save(recordFor(stateDir, "session-1"), null);
   store.delete("session-1");
   assert.equal(store.load("session-1"), null);
   store.delete("session-1");
@@ -115,7 +145,7 @@ void test("delete removes the record, and deleting an absent session is a no-op 
 
 void test("CRASH-03: delete of an existing record fsyncs the sessions directory after the unlink", (t) => {
   const { store, stateDir, sessionsDir } = fixture(t);
-  store.save(recordFor(stateDir, "session-1"));
+  store.save(recordFor(stateDir, "session-1"), null);
   const recordPath = join(sessionsDir, recordFileName("session-1"));
   assert.equal(existsSync(recordPath), true);
   const absentAtFsync: boolean[] = [];
@@ -134,7 +164,7 @@ void test("CRASH-03: delete of an absent record throws nothing, with and without
   store.delete("never-saved");
   assert.equal(existsSync(sessionsDir), false, "no sessions directory is created");
   assert.deepEqual(spy.calls, [], "an absent sessions directory is not synced");
-  store.save(recordFor(stateDir, "session-1"));
+  store.save(recordFor(stateDir, "session-1"), null);
   store.delete("never-saved");
   assert.deepEqual(store.list(), ["session-1"]);
   assert.deepEqual(store.load("session-1"), recordFor(stateDir, "session-1"));
@@ -142,14 +172,14 @@ void test("CRASH-03: delete of an absent record throws nothing, with and without
 
 void test("CRASH-03: a failing directory fsync on delete is a RealmError WRITE_NOT_ATOMIC", (t) => {
   const { store, stateDir } = fixture(t);
-  store.save(recordFor(stateDir, "session-1"));
+  store.save(recordFor(stateDir, "session-1"), null);
   spyOnFsync(t, new Error("fsync refused"));
   assertRejectsWith(() => { store.delete("session-1"); }, "WRITE_NOT_ATOMIC");
 });
 
 void test("a record file whose stored state is degraded, removed in Phase 28, fails load with SCHEMA_INVALID and is still listed", (t) => {
   const { store, stateDir, sessionsDir } = fixture(t);
-  store.save(recordFor(stateDir, "session-1"));
+  store.save(recordFor(stateDir, "session-1"), null);
   const recordPath = join(sessionsDir, recordFileName("session-1"));
   const stored = JSON.parse(readFileSync(recordPath, "utf8")) as Record<string, unknown>;
   writeFileSync(recordPath, JSON.stringify({ ...stored, state: "degraded" }));
@@ -159,15 +189,15 @@ void test("a record file whose stored state is degraded, removed in Phase 28, fa
 
 void test("a session id that could leave the sessions directory is refused with SCHEMA_INVALID (D-37)", (t) => {
   const { store, stateDir } = fixture(t);
-  assertRejectsWith(() => { store.save(recordFor(stateDir, "../escape")); }, "SCHEMA_INVALID");
+  assertRejectsWith(() => { store.save(recordFor(stateDir, "../escape"), null); }, "SCHEMA_INVALID");
   assertRejectsWith(() => store.load("../escape"), "SCHEMA_INVALID");
   assertRejectsWith(() => { store.delete("nested/id"); }, "SCHEMA_INVALID");
 });
 
 void test("RT-08: list() returns the sorted ids of record files and ignores names that do not match the record pattern (D-85)", (t) => {
   const { store, stateDir, sessionsDir } = fixture(t);
-  store.save(recordFor(stateDir, "session-b"));
-  store.save(recordFor(stateDir, "session-a"));
+  store.save(recordFor(stateDir, "session-b"), null);
+  store.save(recordFor(stateDir, "session-a"), null);
   writeFileSync(join(sessionsDir, "notes.txt"), "not a record");
   writeFileSync(join(sessionsDir, ".hidden.json"), "{}");
   writeFileSync(join(sessionsDir, "has space.json"), "{}");
@@ -195,7 +225,7 @@ void test("RT-08: list() on an absent sessions directory returns an empty array,
 void test("a bound record validates, serializes graphId after sessionId, and round-trips (R1)", (t) => {
   const { store, stateDir, sessionsDir } = fixture(t);
   const bound: SessionRecord = { ...recordFor(stateDir, "session-1"), graphId: "graph-1_A" };
-  store.save(bound);
+  store.save(bound, null);
 
   const parsed = JSON.parse(readFileSync(join(sessionsDir, "session-1.json"), "utf8")) as Record<string, unknown>;
   assert.deepEqual(Object.keys(parsed), [
@@ -215,7 +245,7 @@ void test("an invalid graphId is rejected with SCHEMA_INVALID and nothing is wri
   const { store, stateDir, sessionsDir } = fixture(t);
   for (const graphId of ["", "bad id!", "x".repeat(129)]) {
     const bound: SessionRecord = { ...recordFor(stateDir, "session-1"), graphId };
-    assertRejectsWith(() => { store.save(bound); }, "SCHEMA_INVALID");
+    assertRejectsWith(() => { store.save(bound, null); }, "SCHEMA_INVALID");
   }
   assert.equal(existsSync(join(sessionsDir, "session-1.json")), false);
 });
@@ -227,7 +257,7 @@ void test("a bound record validates, serializes tenancy after graphId, and round
     graphId: "graph-1_A",
     tenancy: { kind: "swarm-lane", work: { claimId: "claim-1", correlation: "corr-1" } },
   };
-  store.save(bound);
+  store.save(bound, null);
 
   const parsed = JSON.parse(readFileSync(join(sessionsDir, "session-1.json"), "utf8")) as Record<string, unknown>;
   assert.deepEqual(Object.keys(parsed), [
@@ -250,7 +280,7 @@ void test("a record with tenancy but no graphId serializes tenancy after session
     ...recordFor(stateDir, "session-1"),
     tenancy: { kind: "autonogrammer-machine", work: { machineId: "machine-1" } },
   };
-  store.save(bound);
+  store.save(bound, null);
 
   const parsed = JSON.parse(readFileSync(join(sessionsDir, "session-1.json"), "utf8")) as Record<string, unknown>;
   assert.deepEqual(Object.keys(parsed), [
@@ -267,7 +297,7 @@ void test("a record with tenancy but no graphId serializes tenancy after session
 
 void test("an unbound record gains no tenancy key in its stored bytes (R3)", (t) => {
   const { store, stateDir, sessionsDir } = fixture(t);
-  store.save(recordFor(stateDir, "session-1"));
+  store.save(recordFor(stateDir, "session-1"), null);
   const text = readFileSync(join(sessionsDir, "session-1.json"), "utf8");
   assert.equal(text.includes("tenancy"), false);
 });
@@ -282,7 +312,7 @@ void test("an invalid tenancy is rejected with SCHEMA_INVALID and nothing is wri
     { ...recordFor(stateDir, "session-1"), tenancy: { kind: "human", work: { machineId: "m1", extra: "x" } as never } },
   ];
   for (const bound of invalid) {
-    assertRejectsWith(() => { store.save(bound); }, "SCHEMA_INVALID");
+    assertRejectsWith(() => { store.save(bound, null); }, "SCHEMA_INVALID");
   }
   assert.equal(existsSync(join(sessionsDir, "session-1.json")), false);
 });

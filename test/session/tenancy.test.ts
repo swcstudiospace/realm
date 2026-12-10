@@ -64,7 +64,7 @@ void test("each tenancy kind round-trips attach to audit to record (R3)", (t) =>
     assert.equal(parsed.selection, null);
     // record: the parsed tenancy persists and reloads unchanged.
     const record = recordFor(stateDir, sessionId, parsed.tenancy);
-    store.save(record);
+    store.save(record, store.loadWithHash(record.sessionId).sha256);
     assert.deepEqual(store.load(sessionId), record);
     // audit: the session-create-adjacent line stamps the same tenancy.
     appendAudit(stateDir, { sessionId, tool: "session.create", outcome: "ok", tenancy: parsed.tenancy });
@@ -85,7 +85,7 @@ void test("an unbound attach, record and audit line gain no tenancy key (R3)", (
     controlSocketPath: join(stateDir, "run", "control.sock"),
     containerId: null,
   };
-  store.save(record);
+  store.save(record, store.loadWithHash(record.sessionId).sha256);
   appendAudit(stateDir, { sessionId: "session-1", tool: "session.create", outcome: "ok" });
   assert.equal("tenancy" in lastAuditLine(stateDir, "session-1"), false);
   const text = readFileSync(join(stateDir, "sessions", "session-1.json"), "utf8");

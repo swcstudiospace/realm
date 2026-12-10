@@ -130,7 +130,7 @@ function flush(): Promise<void> {
 
 void test("D19-1: a conforming container named by its record is adopted, its record is kept, and nothing is removed", async (t) => {
   const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-alpha", "c-adopt"));
+  store.save(recordFor(stateDir, "session-alpha", "c-adopt"), null);
   const events: string[] = [];
   const result = await reapStartupSelective(selectiveDeps({ store, events, candidates: [candidate("c-adopt")] }));
   assert.deepEqual(result, {
@@ -146,7 +146,7 @@ void test("D19-1: a conforming container named by its record is adopted, its rec
 void test("D19-1: a container that fails its verdict is removed with the failing property, after its removal is proven, and its record is deleted", async (t) => {
   for (const property of ["container-id", "running", "cap-drop"]) {
     const { stateDir, store } = await startFixture(t);
-    store.save(recordFor(stateDir, "session-alpha", "c-bad"));
+    store.save(recordFor(stateDir, "session-alpha", "c-bad"), null);
     const events: string[] = [];
     const result = await reapStartupSelective(
       selectiveDeps({ store, events, candidates: [candidate("c-bad")], refuse: { "c-bad": property } }),
@@ -161,7 +161,7 @@ void test("D19-1: a container that fails its verdict is removed with the failing
 
 void test("D19-1: a removal the proof still lists rejects REALM_STOPPING and deletes no record", async (t) => {
   const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-alpha", "c-stuck"));
+  store.save(recordFor(stateDir, "session-alpha", "c-stuck"), null);
   const events: string[] = [];
   await assertCode(
     reapStartupSelective(
@@ -175,7 +175,7 @@ void test("D19-1: a removal the proof still lists rejects REALM_STOPPING and del
 
 void test("D19-1: a removal that rejects and leaves its container listed rejects REALM_STOPPING, and an adopted record is kept", async (t) => {
   const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-kept", "c-kept"));
+  store.save(recordFor(stateDir, "session-kept", "c-kept"), null);
   const events: string[] = [];
   await assertCode(
     reapStartupSelective(selectiveDeps({ store, events, candidates: [candidate("c-kept"), candidate("c-broken")], failRemoval: ["c-broken"] })),
@@ -187,7 +187,7 @@ void test("D19-1: a removal that rejects and leaves its container listed rejects
 
 void test("D19-1: an inspection failure rejects the reap before any container is removed or any record deleted", async (t) => {
   const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-alpha", "c-named"));
+  store.save(recordFor(stateDir, "session-alpha", "c-named"), null);
   const events: string[] = [];
   await assertCode(
     reapStartupSelective(
@@ -215,7 +215,7 @@ void test("D19-1: a container with no record is removed with cause no-record, an
 
 void test("Phase 28 D-28-07: a stored record whose state is degraded is deleted as unreadable and its container is removed as no-record", async (t) => {
   const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-old", "c-old"));
+  store.save(recordFor(stateDir, "session-old", "c-old"), null);
   // A 0.3 daemon that died while degraded left this state in the record, which a 0.4 daemon cannot read.
   const recordPath = join(stateDir, "sessions", recordFileName("session-old"));
   const stored = JSON.parse(readFileSync(recordPath, "utf8")) as Record<string, unknown>;
@@ -240,7 +240,7 @@ void test("D19-1: a removal that throws but is proven gone keeps its code on the
 void test("D19-1: a record whose container is not adopted is deleted only after every removal is proven", async (t) => {
   const { stateDir, store } = await startFixture(t);
   // The record names c-old, which no candidate carries. The live container c-new has no record, so the reap removes it.
-  store.save(recordFor(stateDir, "session-moved", "c-old"));
+  store.save(recordFor(stateDir, "session-moved", "c-old"), null);
   const events: string[] = [];
   const result = await reapStartupSelective(selectiveDeps({ store, events, candidates: [candidate("c-new")] }));
   assert.deepEqual(result.removed, [{ containerId: "c-new", cause: "no-record" }]);
@@ -254,7 +254,7 @@ void test("D19-1: a record whose container is not adopted is deleted only after 
 // reap returns counts and ids only; it writes no audit or log line itself (the daemon reports the result).
 void test("D19-1 D-86: a record with a null containerId and no live container is deleted with cause no-container, with no removal and no proof listing", async (t) => {
   const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-crashed-up", null));
+  store.save(recordFor(stateDir, "session-crashed-up", null), null);
   const events: string[] = [];
   const result = await reapStartupSelective(selectiveDeps({ store, events, candidates: [] }));
   assert.deepEqual(result, {
@@ -269,8 +269,8 @@ void test("D19-1 D-86: a record with a null containerId and no live container is
 
 void test("D19-1 D-86: a null-containerId record never reaches the verdict, and the live labelled container left by the crash is removed as no-record before the record is deleted", async (t) => {
   const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-crashed-up", null));
-  store.save(recordFor(stateDir, "session-healthy", "c-healthy"));
+  store.save(recordFor(stateDir, "session-crashed-up", null), null);
+  store.save(recordFor(stateDir, "session-healthy", "c-healthy"), null);
   const events: string[] = [];
   const judged: string[] = [];
   const deps = selectiveDeps({ store, events, candidates: [candidate("c-healthy"), candidate("c-leftover")] });
@@ -291,7 +291,7 @@ void test("D19-1 D-86: a null-containerId record never reaches the verdict, and 
 
 void test("D19-1: a sweep that misses its bound rejects with PODMAN_MACHINE_DOWN, and its late result starts no removal and deletes no record", async (t) => {
   const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-late", "c-late"));
+  store.save(recordFor(stateDir, "session-late", "c-late"), null);
   const events: string[] = [];
   t.mock.timers.enable({ apis: ["setTimeout"] });
   t.after(() => {
@@ -320,7 +320,7 @@ void test("D19-1: a sweep that misses its bound rejects with PODMAN_MACHINE_DOWN
 
 void test("D19-1: the reap settles only after every removal and the removal proof have finished", async (t) => {
   const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-slow", "c-slow"));
+  store.save(recordFor(stateDir, "session-slow", "c-slow"), null);
   const events: string[] = [];
   let finishRemoval: () => void = () => undefined;
   const removalDone = new Promise<void>((resolve) => {
@@ -356,7 +356,7 @@ void test("D19-1: the reap settles only after every removal and the removal proo
 void test("a session with a live workspace binding is kept, never deleted or removed (CBIND)", async (t) => {
   const { stateDir, store } = await startFixture(t);
   const sessionId = "p0123456789ab";
-  store.save(recordFor(stateDir, sessionId, "c-bound"));
+  store.save(recordFor(stateDir, sessionId, "c-bound"), null);
   const events: string[] = [];
   const lockPath = bindingLockPathOf(stateDir, sessionId);
   mkdirSync(dirname(lockPath), { recursive: true });

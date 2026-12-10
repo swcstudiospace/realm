@@ -43,7 +43,7 @@ void test("D-1409: the startup report carries the code of a sweep failure and th
     state: "unbound",
     controlSocketPath: join(base, "control.sock"),
     containerId: null,
-  });
+  }, null);
   // An aged orphan temp file owned by this process. The sweep considers it, and its audit line is refused, so it is kept.
   const orphan = join(ws, TEMP_NAME);
   writeFileSync(orphan, "partial");

@@ -2117,7 +2117,7 @@ void test("T1 (f): a record persisted for B's id that names A makes up of B SAND
     state: "unbound",
     controlSocketPath: controlSocketPath(fixture.stateDir),
     containerId: null,
-  });
+  }, null);
 
   const reply = await sendRequest(daemon.socketPath, upRequest("uf", b));
   assert.equal(reply.error?.code, "SANDBOX_NAME_IN_USE");
@@ -2802,7 +2802,7 @@ void test("MULTI-03: a startup attributes each orphan removal to the session who
       state: "unbound",
       controlSocketPath: controlSocketPath(fixture.stateDir),
       containerId: null,
-    });
+    }, null);
   }
   const hourAgo = new Date(Date.now() - 3_600_000);
   const orphanA = join(a, ".fa.txt.realm-tmp-0123456789abcdef");
@@ -3026,14 +3026,15 @@ function recordAbsentRunner(stateDir: string, sessionId: string): void {
 async function seedSurvivor(fixture: Fixture, parts: DaemonParts, workspaceRoot: string): Promise<string> {
   const sessionId = selectionOf(workspaceRoot).sessionId;
   const { containerId } = await parts.exec.create({ idempotencyKey: sessionId, workspaceRoot });
-  new SessionStore(fixture.stateDir).save({
+  const store = new SessionStore(fixture.stateDir);
+  store.save({
     realmId: `realm-${sessionId}`,
     sessionId,
     workspaceRoot,
     state: "active",
     controlSocketPath: controlSocketPath(fixture.stateDir),
     containerId,
-  });
+  }, store.loadWithHash(sessionId).sha256);
   writeWorkspaceEntry(fixture.stateDir, bindRoot(workspaceRoot), sessionId);
   recordAbsentRunner(fixture.stateDir, sessionId);
   parts.containers.seed(survivorOf(sandboxRootsOf(fixture, workspaceRoot), sessionId, containerId));
@@ -3122,7 +3123,7 @@ void test("startup with an unverified container: the container is removed, and i
     state: "active",
     controlSocketPath: controlSocketPath(fixture.stateDir),
     containerId,
-  });
+  }, null);
   // The workspace entry holds the pin that the record's workspace resolves to, so the verdict reaches the identity checks.
   writeWorkspaceEntry(fixture.stateDir, bindRoot(fixture.ws), sessionId);
   const reports: StartupReport[] = [];

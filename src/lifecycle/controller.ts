@@ -1227,9 +1227,9 @@ export class LifecycleController {
 
   // Clears the record's containerId when it names the given container.
   private forgetContainer(containerId: string): void {
-    const record = this.deps.store.load(this.deps.sessionId);
-    if (record !== null && record.containerId === containerId) {
-      this.deps.store.save({ ...record, containerId: null });
+    const loaded = this.deps.store.loadWithHash(this.deps.sessionId);
+    if (loaded.record !== null && loaded.record.containerId === containerId) {
+      this.deps.store.save({ ...loaded.record, containerId: null }, loaded.sha256);
     }
   }
 
@@ -1321,9 +1321,9 @@ export class LifecycleController {
   // Writes containerId into the record when the record names no container. A record that already
   // names one is kept as it is.
   private recordContainerIfEmpty(containerId: string): void {
-    const record = this.deps.store.load(this.deps.sessionId);
-    if (record !== null && record.containerId === null) {
-      this.deps.store.save({ ...record, containerId });
+    const loaded = this.deps.store.loadWithHash(this.deps.sessionId);
+    if (loaded.record !== null && loaded.record.containerId === null) {
+      this.deps.store.save({ ...loaded.record, containerId }, loaded.sha256);
     }
   }
 
@@ -1349,11 +1349,11 @@ export class LifecycleController {
   // Writes the record with the current state, keeping its identity and containerId. A
   // session with no record has nothing that survives a restart, so nothing is written.
   private writeState(state: StateSnapshot["state"] = this.machine.snapshot().state): void {
-    const record = this.deps.store.load(this.deps.sessionId);
-    if (record === null) {
+    const loaded = this.deps.store.loadWithHash(this.deps.sessionId);
+    if (loaded.record === null) {
       return;
     }
-    this.deps.store.save({ ...record, state });
+    this.deps.store.save({ ...loaded.record, state }, loaded.sha256);
   }
 
   // Writes the record with the current state. The record is the only place the
@@ -1363,7 +1363,8 @@ export class LifecycleController {
     // paths preserve an already-stored graphId rather than dropping it. The same rule
     // holds for tenancy (R3) and for generation: only a successful refresh passes
     // a generation, so intermediate persists keep the stored count.
-    const stored = this.deps.store.load(this.deps.sessionId);
+    const loaded = this.deps.store.loadWithHash(this.deps.sessionId);
+    const stored = loaded.record;
     const effective = graphId ?? stored?.graphId;
     const effectiveTenancy = tenancy ?? stored?.tenancy;
     const effectiveGeneration = generation ?? stored?.generation;
@@ -1377,7 +1378,7 @@ export class LifecycleController {
       controlSocketPath: controlSocketPath(this.deps.store.stateDir),
       containerId,
       ...(effectiveGeneration === undefined ? {} : { generation: effectiveGeneration }),
-    });
+    }, loaded.sha256);
   }
 
   // The audit lines of the session-refresh lifecycle (session-refresh contract):
