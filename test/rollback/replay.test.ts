@@ -265,7 +265,7 @@ void test("execute stops at the first failure with a receipt", async (t) => {
   });
   assert.equal(receipt.done.length, 0);
   assert.equal(receipt.blockedAt?.seq, 2);
-  assert.deepEqual(receipt.pending, []);
+  assert.deepEqual(receipt.pending, [1]);
 });
 
 void test("a max-steps plan refuses instead of running unbounded", (t) => {

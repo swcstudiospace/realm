@@ -113,6 +113,11 @@ function refusal(error: unknown): CliResult {
   if (error instanceof RealmError) {
     return { exitCode: 1, stdout: `${error.code}\n`, stderr: `realm rollback: ${error.reason}\n` };
   }
+  const code = typeof (error as { code?: unknown })?.code === "string" ? (error as { code: string }).code : undefined;
+  if (code === "ENOENT" || code === "ECONNREFUSED") {
+    const message = error instanceof Error ? error.message : "unknown failure";
+    return { exitCode: 1, stdout: "REALM_NOT_ACTIVE\n", stderr: `realm rollback: ${message}\n` };
+  }
   const message = error instanceof Error ? error.message : "unknown failure";
   return { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: `realm rollback: ${message}\n` };
 }

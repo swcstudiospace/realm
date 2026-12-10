@@ -121,6 +121,14 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   const target = writeTargetOf(deps, params.path);
   precheckLock(deps.locks, target, deps.sessionId);
   const pre = readPreWrite(target);
+  if (pre !== null) {
+    try {
+      deps.preWrite?.({ path: params.path, ...pre });
+    } catch {
+      // A throwing hook never fails the call: the step replays as
+      // unrestorable (no pre-image) instead of blocking the write.
+    }
+  }
   const bytes = Buffer.byteLength(params.content, "utf8");
   // The digest of the input is known before the write, so the admission line names the same bytes as the result line.
   const sha256 = createHash("sha256").update(params.content, "utf8").digest("hex");
@@ -138,14 +146,6 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
     (result) => ({ bytes, sha256: result.sha256 }),
     { sha256 },
   );
-  if (pre !== null) {
-    try {
-      deps.preWrite?.({ path: params.path, ...pre });
-    } catch {
-      // A throwing hook never fails the call: the step replays as
-      // unrestorable (no pre-image) instead of blocking the write.
-    }
-  }
   return {
     sha256: written.sha256,
     bytes,
