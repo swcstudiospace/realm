@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Every job runs on GitHub-hosted runners (ubuntu-24.04). The build and publish jobs run only on main; the PR gate jobs
-# (verify, site, audit) run on every pull request. The omega-ci self-hosted pool was removed from this repository's workflows on 2026-11-16.
+# (verify, site, audit, breaking-guard) run on every pull request. The omega-ci self-hosted pool was removed from this repository's workflows on 2026-11-16.
 jobs:
   verify:
     name: Verify (Node ${{ matrix.node-version }})
@@ -159,10 +159,45 @@ jobs:
           set -euo pipefail
           npm audit --omit=dev --audit-level=high
 
+  # Mirrors breaking-change-guard.yml inside this workflow so the check is visible in the
+  # PR run that also gates the release build. PR-only by design: on push the PR event file
+  # is absent and the guard would pass vacuously, so build below accepts a skipped
+  # breaking-guard. Same-run visibility only, NOT merge- or release-blocking: that needs
+  # owner-held required-check protection (TD-10), which repository files cannot set.
+  breaking-guard:
+    name: Breaking change marker
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source with history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js 22.x
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22.x
+
+      # The script reads the title, the body and the base and head commits from the event file named by GITHUB_EVENT_PATH.
+      # Nothing from the event is interpolated into this shell line. The merge method is not known in a pull request
+      # event, so the landing is unknown and the strict rule applies (a marked title and a marked commit).
+      - name: Check the breaking-change marker
+        run: |
+          set -euo pipefail
+          node scripts/check/breaking-change-guard.mjs --enforce
+
   build:
     name: Build release
-    needs: [verify, site, audit]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [verify, site, audit, breaking-guard]
+    # breaking-guard is skipped on push (PR-only), and a skipped need would skip this job;
+    # always() plus the explicit results keep the verify/site/audit success gate intact
+    # while accepting a skipped (never a failed or cancelled) breaking-guard on push.
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verify.result == 'success' && needs.site.result == 'success' && needs.audit.result == 'success' && needs.breaking-guard.result != 'failure' && needs.breaking-guard.result != 'cancelled'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     # Unprivileged: this job runs dependency and build code, so it holds no write grant. The

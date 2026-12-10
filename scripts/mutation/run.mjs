@@ -8,12 +8,18 @@ import { fileURLToPath } from "node:url";
 // QR-08 fallback (D-1308). Stryker is not installed: research recorded a 188-package
 // tree and an unproven fit with node:test on compiled output. This script mutates
 // TypeScript sources one at a time, compiles with the repo tsc, and runs the tests
-// that cover that file. A survivor is a report row, never a process failure.
+// that cover that file. A survivor is a report row; the process fails only when
+// survivors exceed the budget or the campaign itself is invalid (see budgetExceeded).
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 export const MAX_MUTANTS = 12;
 export const DEFAULT_TIMEOUT_MS = 180_000;
+// Survivor budget pending the first scheduled run's observed count (SPE-47111):
+// defaults to the mutant cap and is ratcheted down to the first observed
+// `survived` count in a follow-up. Override with --max-survived or
+// MUTATION_MAX_SURVIVED. Do not default this to 0 without an observed count.
+export const DEFAULT_MAX_SURVIVED = MAX_MUTANTS;
 
 const RELATIONAL = [
   ["<=", ">="],
@@ -345,10 +351,27 @@ export async function runCampaign(options = {}) {
 }
 
 /**
+ * Whether a campaign report breaches the survivor budget or is itself invalid.
+ * `timedOut` mutants are neither killed nor survived and stay report-only.
+ * @param {{ survived?: number, compileError?: number, baselineFailed?: number, error?: number }} report
+ * @param {number} [maxSurvived]
+ * @returns {boolean}
+ */
+export function budgetExceeded(report, maxSurvived = DEFAULT_MAX_SURVIVED) {
+  const budget = maxSurvived ?? DEFAULT_MAX_SURVIVED;
+  return (
+    (report.survived ?? 0) > budget ||
+    (report.error ?? 0) > 0 ||
+    (report.compileError ?? 0) > 0 ||
+    (report.baselineFailed ?? 0) > 0
+  );
+}
+
+/**
  * @param {string[]} argv
  */
 function parseArgs(argv) {
-  /** @type {{ root?: string, reportPath?: string, cap?: number, timeoutMs?: number }} */
+  /** @type {{ root?: string, reportPath?: string, cap?: number, timeoutMs?: number, maxSurvived?: number }} */
   const options = {};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -365,23 +388,40 @@ function parseArgs(argv) {
     } else if (arg === "--timeout-ms" && next !== undefined) {
       options.timeoutMs = Number(next);
       i += 1;
+    } else if (arg === "--max-survived" && next !== undefined) {
+      options.maxSurvived = Number(next);
+      i += 1;
     }
   }
   return options;
 }
 
 async function main() {
-  const report = await runCampaign(parseArgs(process.argv.slice(2)));
-  console.log(
-    `mutation: killed=${report.killed} survived=${report.survived} timedOut=${report.timedOut} cap=${MAX_MUTANTS}`,
-  );
+  const options = parseArgs(process.argv.slice(2));
+  const budget = options.maxSurvived ?? (process.env.MUTATION_MAX_SURVIVED !== undefined ? Number(process.env.MUTATION_MAX_SURVIVED) : DEFAULT_MAX_SURVIVED);
+  const summary = (report) =>
+    `mutation: killed=${report.killed} survived=${report.survived} timedOut=${report.timedOut} untested=${report.untested} compileError=${report.compileError} baselineFailed=${report.baselineFailed} error=${report.error} cap=${MAX_MUTANTS} budget=${budget}`;
+  if (!Number.isInteger(budget) || !(budget >= 0)) {
+    console.error(`mutation: invalid survivor budget ${budget}; pass --max-survived N or set MUTATION_MAX_SURVIVED`);
+    process.exitCode = 1;
+    return;
+  }
+  const report = await runCampaign(options);
+  if (budgetExceeded(report, budget)) {
+    console.error(summary(report));
+    process.exitCode = 1;
+    return;
+  }
+  console.log(summary(report));
   process.exitCode = 0;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch((error) => {
+    // Infra errors outside runCampaign (no report produced) keep exit 0 with a
+    // summary; campaign failures recorded in the report fail via budgetExceeded.
     const reason = error instanceof Error ? error.message : "unknown failure";
-    console.error(`mutation: ${reason}`);
+    console.error(`mutation: infra error, no report summary: ${reason}`);
     process.exitCode = 0;
   });
 }

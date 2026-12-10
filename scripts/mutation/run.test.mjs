@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { MAX_MUTANTS, findMutations, runCampaign, testsFor } from "./run.mjs";
+import { DEFAULT_MAX_SURVIVED, MAX_MUTANTS, budgetExceeded, findMutations, runCampaign, testsFor } from "./run.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -92,6 +92,11 @@ test("kills a known mutant and writes the report shape from a fixture", async ()
     assert.equal(survivor.status, "survived");
     assert.equal(report.compileError, 0);
     assert.equal(report.error, 0);
+    assert.equal(report.baselineFailed, 0);
+    // Budget semantics (run.mjs main sets exit 1 iff budgetExceeded): the survivor
+    // breaches a zero budget but stays within the default budget.
+    assert.equal(budgetExceeded(report, 0), true);
+    assert.equal(budgetExceeded(report), false);
     assert.equal(killed.file, "src/sample.ts");
     assert.equal(typeof killed.description, "string");
     assert.equal(report.killed, report.mutants.filter((row) => row.status === "killed").length);
@@ -136,7 +141,24 @@ test("a failing unmutated test is a baseline failure, not a kill", async () => {
     assert.equal(report.killed, 0);
     assert.equal(report.baselineFailed, 1);
     assert.equal(report.mutants[0]?.status, "baselineFailed");
+    // Budget semantics (run.mjs main sets exit 1 iff budgetExceeded): a baseline
+    // failure breaches any survivor budget, unlike a merely surviving mutant.
+    assert.equal(budgetExceeded(report), true);
+    assert.equal(budgetExceeded(report, 999), true);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("budgetExceeded flags survivors over budget and invalid campaigns, not timeouts", () => {
+  const base = { killed: 0, survived: 0, timedOut: 0, untested: 0, compileError: 0, baselineFailed: 0, error: 0 };
+  assert.equal(budgetExceeded(base, 2), false);
+  assert.equal(budgetExceeded({ ...base, survived: 2 }, 2), false);
+  assert.equal(budgetExceeded({ ...base, survived: 3 }, 2), true);
+  assert.equal(budgetExceeded({ ...base, error: 1 }, 2), true);
+  assert.equal(budgetExceeded({ ...base, compileError: 1 }, 2), true);
+  assert.equal(budgetExceeded({ ...base, baselineFailed: 1 }, 2), true);
+  assert.equal(budgetExceeded({ ...base, timedOut: 9 }, 2), false);
+  assert.equal(budgetExceeded({ ...base, survived: DEFAULT_MAX_SURVIVED }), false);
+  assert.equal(budgetExceeded({ ...base, survived: DEFAULT_MAX_SURVIVED + 1 }), true);
 });
