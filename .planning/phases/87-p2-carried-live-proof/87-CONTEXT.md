@@ -13,3 +13,12 @@
 
 - RT-01 rootless proof cannot be claimed from a rootful run (`REALM_ALLOW_ROOTFUL_PODMAN=1` opt-in exists; it does not close RT-01).
 - Live windows queue serialized on the shared live lock; CI skips by design.
+
+## Doctor multi-stack guard — accepted spec defaults (2026-12-10)
+
+Spec lane (agent DoctorGuardSpec) designed from `gateway-store`/`omp-plugin` precedents; defaults accepted by orchestrator under tracker rule "guard detection first, retirement owner's call":
+- A: >1 distinct-owner stacks = **warn** (fail would permanently redden doctor on the intended multi-account topology); same-account >1 stacks = **fail** (one-stack-per-account precondition).
+- B: Cross-account `/proc` read-only scan (cmdline + pid-dir owner; fd keys best-effort); detail is **counts-only** (no account names, no keys).
+- C: "Stack" = running processes only (gateway/driver/daemon cmdlines); stale dirs/sockets of dead stacks not counted.
+- E: 0 stacks = pass (gateway-store precedent).
+- Implementation: new `src/doctor/multi-stack-check.ts`, appended last after `gateway-store` in `runChecks`; hermetic tests incl. hung-probe timeout.

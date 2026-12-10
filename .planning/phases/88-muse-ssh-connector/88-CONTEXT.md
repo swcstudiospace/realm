@@ -14,3 +14,12 @@
 - New host id `muse-ssh` (flag `--muse-ssh`, displayName `Muse (SSH)`, tier config-only until live-proven) — not reuse of `muse-code`, so SSH-in Muse sessions get distinct capability-token attribution.
 - D-77 amended in code: exact operator-named 100.64.0.0/10 IP:port literals admitted via `egressAllow`; no CIDR/wildcard; all other refused ranges unchanged. (Supervisor-side connect policy for CGNAT destinations remains a live-verification item, Phase 87 register if unproven.)
 - Per-project-folder activation: `realm host install muse-ssh` registers the launcher; sessions run from the project folder so workspace pinning binds that folder's sandbox.
+## Linear tracking
+
+- Muse connector: **SPE-47276** (created 2026-12-10, team SPE, priority High).
+- Phase 88 merge on green CI skipping review (HITL waiver in PR body).
+## Enforcement plane decision (owner HITL 2026-12-10, uplift Q1/Q2)
+
+- Q1 `session_wide`: build session-wide enforcement for Muse SSH sessions (not detector-only). Design lane: evaluate existing mechanisms (MCP tool plane, SSH forced-command/shell wrapper, driver seccomp) against raw-bypass probe P5; ACTIVE only as conjunction (canonical root + enforcement covering unwrapped children + exec/write operational + audit append).
+- Q2 `blocked`: designated-but-not-activated writes blocked until fixed; no unsandboxed fallback.
+- Egress exception (exact 100.x IP) stands per earlier owner answer; uplift "no egress" default superseded by that explicit answer.
