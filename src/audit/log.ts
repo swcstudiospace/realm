@@ -13,7 +13,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { makeRealmError, type ErrorCode } from "../core/errors.js";
-import { AUDIT_GENESIS_PREV, AUDIT_LINE_MAX_BYTES, readChainHead, type ChainHead } from "./chain.js";
+import { AUDIT_GENESIS_PREV, AUDIT_LINE_MAX_BYTES, MalformedAuditTailError, readChainHead, type ChainHead } from "./chain.js";
 import { redactString, redactValue } from "./redact.js";
 
 export type AuditOutcome = "ok" | ErrorCode;
@@ -230,6 +230,12 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     if (error instanceof Error && error.name === "RealmError") {
       throw error;
     }
+    if (error instanceof MalformedAuditTailError) {
+      // The tail is malformed beyond its last line, so there is nothing to salvage (SPE-47106):
+      // AUDIT_WRITE_FAILED with a SCHEMA_INVALID cause, distinct from the causeless
+      // AUDIT_WRITE_FAILED an open/fsync failure below carries.
+      throw makeRealmError("AUDIT_WRITE_FAILED", "SCHEMA_INVALID");
+    }
     throw makeRealmError("AUDIT_WRITE_FAILED");
   }
 }
@@ -251,7 +257,9 @@ function durableCorrelationId(id: string | undefined): string | undefined {
 }
 
 // Every failure of the write (directory, lstat check, open, chmod, write, fsync, close, tail read) is mapped to
-// AUDIT_WRITE_FAILED by the caller. No raw Node error escapes this function. The failure does not
+// AUDIT_WRITE_FAILED by the caller; a tail malformed beyond its last line (MalformedAuditTailError)
+// additionally carries causeCode SCHEMA_INVALID, so it is distinguishable from an open/fsync
+// failure, which carries no cause. No raw Node error escapes this function. The failure does not
 // say whether the line reached the file: a failed fsync, or a failed directory fsync, after a
 // successful write reports AUDIT_WRITE_FAILED although the line is already in the file, so a caller
 // must not blindly retry the append, because a retry would duplicate the line.
@@ -262,6 +270,12 @@ function durableCorrelationId(id: string | undefined): string | undefined {
 // be glued onto it and neither would parse, so an existing, non-empty file whose last byte is not a
 // newline gets a newline prefix, written in the same call as the line (D-1403). The same tail read
 // recovers seq and prev (D-1702). A line longer than AUDIT_LINE_MAX_BYTES is refused.
+// SPE-47106: a malformed LAST line (torn, garbage, or over the bound) no longer refuses the append
+// and bricks the log. readChainHead salvages it: the newline prefix above terminates it when
+// unterminated, its bytes are preserved verbatim as their own physical line (never deleted or
+// truncated, never glued onto), and the new line commits prev to its hash with the seq after the
+// last chained line before it, so the chain verifies around it (the verifier reports the salvaged
+// line as unparsed). Damage deeper than the last line is not salvaged and refuses (above).
 function writeAuditLine(stateDir: string, sessionId: string, fields: Record<string, unknown>): void {
   const dir = join(stateDir, "audit");
   mkdirSync(dir, { recursive: true, mode: 0o700 });

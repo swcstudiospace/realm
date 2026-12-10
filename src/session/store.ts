@@ -13,7 +13,7 @@ import { validate, type SessionRecord, type Tenancy } from "../contract/validate
 import { makeRealmError, RealmError } from "../core/errors.js";
 import {
   atomicWriteFile,
-  observeSha256,
+  sha256Hex,
   syncDirectory,
   WriteNotAtomicError,
 } from "../fs/atomic-write.js";
@@ -24,6 +24,14 @@ import { isSessionId, recordFileName, sessionsDirOf } from "./paths.js";
 const DIRECTORY_MODE = 0o700;
 const RECORD_SUFFIX = ".json";
 
+// A stored record paired with the hash of the exact bytes it was read from. The hash
+// is the expected prior content for the next save: if another writer lands first, the
+// atomic replace's recheck no longer matches and the save fails instead of clobbering.
+export interface LoadedSessionRecord {
+  readonly record: SessionRecord | null;
+  readonly sha256: string | null;
+}
+
 export class SessionStore {
   readonly stateDir: string;
 
@@ -31,7 +39,12 @@ export class SessionStore {
     this.stateDir = stateDir;
   }
 
-  save(record: SessionRecord): void {
+  // Writes the record only when the target still holds the content the caller observed
+  // at its load: expectedPriorSha256 is that observation (from loadWithHash), or null
+  // when the caller observed no record. A record written since the load fails the
+  // atomic replace's prior-hash recheck as LOCK_CONFLICT; it is never silently
+  // overwritten, and expecting no record likewise conflicts with an existing one.
+  save(record: SessionRecord, expectedPriorSha256: string | null): void {
     const checked = validate("sessionRecord", record);
     if (!checked.ok) {
       throw checked.error;
@@ -42,19 +55,22 @@ export class SessionStore {
     const root = bindRoot(dir);
     const target = join(root.realPath, fileName);
     const text = `${JSON.stringify(orderedFields(checked.value), null, 2)}\n`;
-    atomicWriteFile(target, text, { expectedPriorSha256: observeSha256(target) });
+    atomicWriteFile(target, text, { expectedPriorSha256 });
   }
 
-  // The stored record, or null when the session has no record.
-  load(sessionId: string): SessionRecord | null {
+  // The stored record paired with the hash of the bytes it was read from, or a null
+  // record and a null hash when the session has no record. The hash is taken over the
+  // text just read through the canonical descriptor, not a fresh observation of the
+  // path, so the pair can never name a newer file than the record came from.
+  loadWithHash(sessionId: string): LoadedSessionRecord {
     const fileName = recordFileName(sessionId);
     const dir = sessionsDirOf(this.stateDir);
     if (!existsSync(dir)) {
-      return null;
+      return { record: null, sha256: null };
     }
     const opened = openCanonical(bindRoot(dir), fileName);
     if (opened.status === "absent") {
-      return null;
+      return { record: null, sha256: null };
     }
     let text: string;
     try {
@@ -62,7 +78,12 @@ export class SessionStore {
     } finally {
       closeSync(opened.fd);
     }
-    return parseRecord(text);
+    return { record: parseRecord(text), sha256: sha256Hex(text) };
+  }
+
+  // The stored record, or null when the session has no record.
+  load(sessionId: string): SessionRecord | null {
+    return this.loadWithHash(sessionId).record;
   }
 
   // The session ids of the record files, sorted (D-85). A name is taken only when it is a regular file

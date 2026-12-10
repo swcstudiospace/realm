@@ -56,18 +56,27 @@ void test("OBS-01: each append carries seq and prev, and the first line uses 64 
   });
 });
 
-void test("item 15: an append after a torn tail refuses with AUDIT_WRITE_FAILED and leaves the fragment untouched", () => {
+void test("SPE-47106: an append after a torn tail salvages the fragment as its own line and resumes the chain", () => {
   withStateDir((stateDir) => {
     mkdirSync(join(stateDir, "audit"), { recursive: true });
     const torn = '{"tool":"wri';
     writeFileSync(auditFile(stateDir), torn);
-    assert.throws(
-      () => {
-        appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
-      },
-      (error: unknown) => error instanceof RealmError && error.code === "AUDIT_WRITE_FAILED",
-    );
-    assert.equal(readFileSync(auditFile(stateDir), "utf8"), torn);
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
+    const lines = linesOf(auditFile(stateDir));
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0], torn);
+    const recovered = JSON.parse(lines[1] ?? "") as { seq: number; prev: string };
+    assert.equal(recovered.seq, 1);
+    assert.equal(recovered.prev, sha256(torn));
+    const verified = verifyAuditFile(auditFile(stateDir));
+    assert.equal(verified.ok, true);
+    assert.deepEqual(verified.unparsedLines, [1]);
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
+    const after = linesOf(auditFile(stateDir));
+    const third = JSON.parse(after[2] ?? "") as { seq: number; prev: string };
+    assert.equal(third.seq, 2);
+    assert.equal(third.prev, sha256(after[1] ?? ""));
+    assert.equal(verifyAuditFile(auditFile(stateDir)).ok, true);
   });
 });
 
@@ -88,36 +97,78 @@ void test("OBS-01: a line at the JSON bound can be followed by another append", 
   });
 });
 
-void test("item 15: a torn fragment after a complete seq refuses the append and leaves the file untouched", () => {
+void test("SPE-47106: a torn fragment after a complete seq is salvaged, the valid prefix untouched, and appends resume", () => {
   withStateDir((stateDir) => {
     mkdirSync(join(stateDir, "audit"), { recursive: true });
-    const prefix = `{"seq":4,"prev":"${AUDIT_GENESIS_PREV}","tool":"write","pad":"`;
+    const prefix = `{"seq":1,"prev":"${AUDIT_GENESIS_PREV}","tool":"write","pad":"`;
     const suffix = `"}`;
     const complete = prefix + "y".repeat(2 * 1024 * 1024 - Buffer.byteLength(prefix + suffix)) + suffix;
     const fragment = "z".repeat(3 * 1024 * 1024);
     writeFileSync(auditFile(stateDir), `${complete}\n${fragment}`);
-    assert.throws(
-      () => {
-        appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
-      },
-      (error: unknown) => error instanceof RealmError && error.code === "AUDIT_WRITE_FAILED",
-    );
-    assert.equal(readFileSync(auditFile(stateDir), "utf8"), `${complete}\n${fragment}`);
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
+    const parts = linesOf(auditFile(stateDir));
+    assert.equal(parts.length, 3);
+    assert.equal(parts[0], complete);
+    assert.equal(parts[1], fragment);
+    const recovered = JSON.parse(parts[2] ?? "") as { seq: number; prev: string };
+    assert.equal(recovered.seq, 2);
+    assert.equal(recovered.prev, sha256(fragment));
+    const verified = verifyAuditFile(auditFile(stateDir));
+    assert.equal(verified.ok, true);
+    assert.deepEqual(verified.unparsedLines, [2]);
   });
 });
 
-void test("item 15: an unparsable complete last line refuses the append, even with a chained line before it", () => {
+void test("SPE-47106: an unparsable complete last line is salvaged and appends resume after it, the valid prefix untouched", () => {
   withStateDir((stateDir) => {
     appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "admission", path: "a.txt" });
     const before = readFileSync(auditFile(stateDir), "utf8");
     writeFileSync(auditFile(stateDir), `${before}not json\n`);
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
+    const text = readFileSync(auditFile(stateDir), "utf8");
+    assert.equal(text.startsWith(`${before}not json\n`), true);
+    const lines = linesOf(auditFile(stateDir));
+    assert.equal(lines.length, 3);
+    assert.equal(lines[1], "not json");
+    const recovered = JSON.parse(lines[2] ?? "") as { seq: number; prev: string };
+    assert.equal(recovered.seq, 2);
+    assert.equal(recovered.prev, sha256("not json"));
+    const verified = verifyAuditFile(auditFile(stateDir));
+    assert.equal(verified.ok, true);
+    assert.deepEqual(verified.unparsedLines, [2]);
+  });
+});
+
+void test("SPE-47106: a garbage-only log continues at seq 1 committing to the garbage line", () => {
+  withStateDir((stateDir) => {
+    mkdirSync(join(stateDir, "audit"), { recursive: true });
+    writeFileSync(auditFile(stateDir), "not json\n");
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
+    const lines = linesOf(auditFile(stateDir));
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0], "not json");
+    const recovered = JSON.parse(lines[1] ?? "") as { seq: number; prev: string };
+    assert.equal(recovered.seq, 1);
+    assert.equal(recovered.prev, sha256("not json"));
+    const verified = verifyAuditFile(auditFile(stateDir));
+    assert.equal(verified.ok, true);
+    assert.deepEqual(verified.unparsedLines, [1]);
+  });
+});
+
+void test("SPE-47106: damage deeper than the last line refuses with AUDIT_WRITE_FAILED and a SCHEMA_INVALID cause, file unchanged", () => {
+  withStateDir((stateDir) => {
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "admission", path: "a.txt" });
+    const before = readFileSync(auditFile(stateDir), "utf8");
+    writeFileSync(auditFile(stateDir), `${before}junk one\njunk two\n`);
     assert.throws(
       () => {
         appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
       },
-      (error: unknown) => error instanceof RealmError && error.code === "AUDIT_WRITE_FAILED",
+      (error: unknown) =>
+        error instanceof RealmError && error.code === "AUDIT_WRITE_FAILED" && error.causeCode === "SCHEMA_INVALID",
     );
-    assert.equal(readFileSync(auditFile(stateDir), "utf8"), `${before}not json\n`);
+    assert.equal(readFileSync(auditFile(stateDir), "utf8"), `${before}junk one\njunk two\n`);
   });
 });
 
@@ -572,19 +623,50 @@ void test("OBS-01 checkpoint: format and parse round-trip, and out-of-shape text
   assert.equal(parseAuditCheckpoint(`9:${hash}\n`), undefined);
 });
 
-void test("an over-bound tail fails closed with AUDIT_WRITE_FAILED and leaves the file unchanged (OBS-01)", () => {
+void test("SPE-47106: an over-bound unterminated tail is salvaged, appends resume, and the chain verifies around it (OBS-01)", () => {
   withStateDir((stateDir) => {
     mkdirSync(join(stateDir, "audit"), { recursive: true });
     const first = `{"seq":1,"prev":"${AUDIT_GENESIS_PREV}","tool":"write","outcome":"ok"}`;
-    writeFileSync(auditFile(stateDir), `${first}\n${"x".repeat(AUDIT_LINE_MAX_BYTES + 1)}`);
+    const oversized = "x".repeat(AUDIT_LINE_MAX_BYTES + 1);
+    writeFileSync(auditFile(stateDir), `${first}\n${oversized}`);
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
+    const lines = linesOf(auditFile(stateDir));
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0], first);
+    assert.equal(lines[1], oversized);
+    const recovered = JSON.parse(lines[2] ?? "") as { seq: number; prev: string };
+    assert.equal(recovered.seq, 2);
+    assert.equal(recovered.prev, sha256(oversized));
+    const verified = verifyAuditFile(auditFile(stateDir));
+    assert.equal(verified.ok, true);
+    assert.deepEqual(verified.unparsedLines, [2]);
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
+    const after = linesOf(auditFile(stateDir));
+    const fourth = JSON.parse(after[3] ?? "") as { seq: number; prev: string };
+    assert.equal(fourth.seq, 3);
+    assert.equal(fourth.prev, sha256(after[2] ?? ""));
+    assert.equal(verifyAuditFile(auditFile(stateDir)).ok, true);
+  });
+});
+
+void test("SPE-47106: an over-bound terminated last line is salvaged and the chain verifies around it", () => {
+  withStateDir((stateDir) => {
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "admission", path: "a.txt" });
     const before = readFileSync(auditFile(stateDir), "utf8");
-    assert.throws(
-      () => {
-        appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
-      },
-      (error: unknown) => error instanceof RealmError && error.code === "AUDIT_WRITE_FAILED",
-    );
-    assert.equal(readFileSync(auditFile(stateDir), "utf8"), before);
+    const oversized = "y".repeat(AUDIT_LINE_MAX_BYTES + 100);
+    writeFileSync(auditFile(stateDir), `${before}${oversized}\n`);
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
+    const text = readFileSync(auditFile(stateDir), "utf8");
+    assert.equal(text.startsWith(`${before}${oversized}\n`), true);
+    const lines = linesOf(auditFile(stateDir));
+    assert.equal(lines.length, 3);
+    assert.equal(lines[1], oversized);
+    const recovered = JSON.parse(lines[2] ?? "") as { seq: number; prev: string };
+    assert.equal(recovered.seq, 2);
+    assert.equal(recovered.prev, sha256(oversized));
+    const verified = verifyAuditFile(auditFile(stateDir));
+    assert.equal(verified.ok, true);
+    assert.deepEqual(verified.unparsedLines, [2]);
   });
 });
 

@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -210,5 +210,42 @@ void test(
       () => tryAcquireWorktreeClaim(stateDir, "../escape"),
       (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
     );
+  },
+);
+
+void test(
+  "a waiter prepares its synced temp file once, not once per poll, while a live holder holds the lock",
+  testTimeout(30_000),
+  async (t) => {
+    const stateDir = makeState(t);
+    const first = tryAcquireWorktreeClaim(stateDir, WORKTREE_ID);
+    if (first.status !== "acquired") assert.fail("the first acquirer must win the claim");
+    const claimsDir = claimsDirOf(stateDir);
+    const tempNames = (): string[] =>
+      readdirSync(claimsDir).filter((name) => name.startsWith(".claim.tmp-"));
+    const waiter = acquireWorktreeClaim(stateDir, WORKTREE_ID, { waitMs: 800 });
+    const expired = assert.rejects(
+      waiter,
+      (error: unknown) => error instanceof RealmError && error.code === "LOCK_CONFLICT",
+    );
+    // Real timers are the mechanism under test here: the waiter's poll and backoff run on the
+    // wall clock against the real filesystem, so fake timers cannot drive this. The sleeps only
+    // let wall-clock polls happen; every assertion below reads observed filesystem state.
+    await new Promise<void>((resolve) => { setTimeout(resolve, 60); });
+    const duringFirst = tempNames();
+    assert.equal(duringFirst.length, 1, "the waiter must hold exactly one prepared temp file");
+    const firstName = duringFirst[0];
+    if (firstName === undefined) assert.fail("the waiter must hold a prepared temp file");
+    const firstStat = lstatSync(join(claimsDir, firstName));
+    await new Promise<void>((resolve) => { setTimeout(resolve, 200); });
+    const duringSecond = tempNames();
+    assert.deepEqual(duringSecond, duringFirst);
+    const secondStat = lstatSync(join(claimsDir, firstName));
+    assert.equal(secondStat.ino, firstStat.ino);
+    assert.equal(secondStat.mtimeMs, firstStat.mtimeMs);
+    assert.equal(secondStat.size, firstStat.size);
+    await expired;
+    assert.deepEqual(tempNames(), [], "the prepared temp file is removed when the wait expires");
+    first.handle.release();
   },
 );

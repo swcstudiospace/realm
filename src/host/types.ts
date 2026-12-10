@@ -225,6 +225,8 @@ export interface HostStatusSink {
 export interface HostBootEvent {
   readonly phase: "attached" | "refused" | "failed" | "link-lost" | "reattached" | "closed";
   readonly code?: ErrorCode;
+  // The catalogue cause of `code`, when the failure carried one. Present only beside a coded phase.
+  readonly causeCode?: ErrorCode;
   readonly attempt: number;
   readonly durationMs: number;
   readonly state: State | null;

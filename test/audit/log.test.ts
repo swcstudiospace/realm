@@ -412,22 +412,24 @@ void test("CRASH-02: an append to a file whose last line has no newline yields t
   });
 });
 
-void test("item 15: an append after a line cut short by a crash refuses and leaves the cut line untouched (replaces the D-1403 rewrite)", () => {
+void test("SPE-47106: an append after a line cut short by a crash salvages the cut line verbatim and resumes (replaces the item 15 refusal, which bricked the log)", () => {
   withStateDir((stateDir) => {
     appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "admission", path: "a.txt" });
+    const firstLine = readLines(stateDir)[0] ?? "";
     // A crash mid-append: a valid first line, then a second line cut short with no newline.
     const torn = '{"at":"2026-10-29T00:00:00.000Z","sessionId":"x","tool":"wri';
     fs.appendFileSync(auditFile(stateDir), torn);
 
-    assert.throws(
-      () => {
-        appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
-      },
-      (error: unknown) => isAuditWriteFailed(error),
-    );
+    appendAudit(stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", path: "a.txt" });
     const text = readFileSync(auditFile(stateDir), "utf8");
-    assert.equal(text.endsWith(torn), true);
-    assert.equal(text.split("\n").length, 2);
+    assert.equal(text.startsWith(`${firstLine}\n${torn}\n`), true);
+    const lines = readLines(stateDir);
+    assert.equal(lines.length, 3);
+    assert.equal(lines[0], firstLine);
+    assert.equal(lines[1], torn);
+    const recovered = JSON.parse(lines[2] ?? "") as Record<string, unknown>;
+    assert.equal(recovered["phase"], "result");
+    assert.equal(recovered["seq"], 2);
   });
 });
 

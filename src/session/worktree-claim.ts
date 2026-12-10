@@ -11,9 +11,10 @@
 // A lock is taken over only when its owner is provably gone (the pid is not alive, its
 // start time differs, or the boot differs). A live or unprovable owner keeps the lock.
 // A caller with no wait budget is refused LOCK_CONFLICT immediately when held; a caller
-// with a wait budget polls every 50ms until its own deadline, then is refused
-// LOCK_CONFLICT. No new catalogue codes. A lock file that is not a regular file, empty or
-// malformed is refused (LOCK_CONFLICT), never followed and never taken over.
+// with a wait budget polls with exponential backoff (25ms doubling to a 250ms cap, plus
+// jitter) until its own deadline, then is refused LOCK_CONFLICT. No new catalogue codes.
+// A lock file that is not a regular file, empty or malformed is refused (LOCK_CONFLICT),
+// never followed and never taken over.
 //
 // Modeled on src/session/workspace-binding.ts (same publish protocol, same provably-gone
 // rule, same cap of 3 takeover attempts), not by extending it: the claim lock has the
@@ -47,9 +48,11 @@ const OWNER_FILE_MODE = 0o600;
 const CLAIMS_DIR_MODE = 0o700;
 // A stale lock is taken over at most this many times before the operation is refused.
 const CLAIM_TAKEOVER_ATTEMPTS = 3;
-// Cross-process poll interval while waiting for a held claim. The total wait stays bounded
-// by the caller's own deadline.
-const POLL_INTERVAL_MS = 50;
+// Waiting for a held claim polls with exponential backoff from 25ms to a 250ms cap (plus jitter),
+// bounded by the caller's own deadline. A fixed short poll would mean a synced temp write per
+// iteration against a live holder.
+const POLL_INITIAL_MS = 25;
+const POLL_MAX_MS = 250;
 
 // The owner recorded in the lock file. The start time is kept as its decimal text, as the file stores it.
 interface ClaimOwner {
@@ -126,8 +129,8 @@ export function tryAcquireWorktreeClaim(
 }
 
 // Claims the worktree or refuses. With no wait budget the refusal is immediate
-// LOCK_CONFLICT when held; otherwise polls every 50ms until the deadline, then refuses
-// LOCK_CONFLICT. A malformed lock file throws LOCK_CONFLICT.
+// LOCK_CONFLICT when held; otherwise it stats the lock and polls with backoff until the
+// deadline, then refuses LOCK_CONFLICT. A malformed lock file throws LOCK_CONFLICT.
 export async function acquireWorktreeClaim(
   stateDir: string,
   worktreeId: string,
@@ -138,26 +141,145 @@ export async function acquireWorktreeClaim(
   const claimsDir = claimsDirOf(stateDir);
   mkdirSync(claimsDir, { mode: CLAIMS_DIR_MODE, recursive: true });
   const deadline = Date.now() + waitMs;
-  let takeovers = 0;
-  for (;;) {
-    if (publishClaim(claimsDir, lockPath, worktreeId)) {
-      return makeHandle(lockPath, worktreeId);
-    }
-    if (takeOverIfGone(lockPath)) {
-      takeovers += 1;
-      if (takeovers >= CLAIM_TAKEOVER_ATTEMPTS) {
+  // The synced temp file is prepared once, before the loop, and reused for every link attempt.
+  // While a live owner holds the lock no iteration writes or syncs a temp file; it only stats
+  // the lock (see probeClaimLock) and sleeps with backoff. The temp name is removed on every
+  // exit below, including takeover and refusal paths.
+  const tempPath = join(claimsDir, `${TEMP_PREFIX}${randomBytes(8).toString("hex")}`);
+  let published = false;
+  let failure: unknown;
+  let failed = false;
+  try {
+    writeOwnerFile(tempPath, ownerRecordText(worktreeId));
+    let takeovers = 0;
+    let pollAttempt = 0;
+    const cache: { current: CachedLockProbe | undefined } = { current: undefined };
+    for (;;) {
+      const probe = probeClaimLock(lockPath, cache);
+      if (probe === "gone") {
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          throw makeRealmError("LOCK_CONFLICT");
+        }
+        cache.current = undefined;
+        takeovers += 1;
+        if (takeovers >= CLAIM_TAKEOVER_ATTEMPTS) {
+          throw makeRealmError("LOCK_CONFLICT");
+        }
+        continue;
+      }
+      if (probe === "absent") {
+        if (linkLock(tempPath, lockPath)) {
+          published = true;
+          break;
+        }
+        // Another claimant published between the stat and the link. Re-probe from scratch.
+        cache.current = undefined;
+      }
+      // A live owner holds the lock (or one just appeared): wait within the caller's budget.
+      if (Date.now() >= deadline) {
         throw makeRealmError("LOCK_CONFLICT");
       }
-      continue;
+      const delayMs = Math.min(pollDelayMs(pollAttempt), deadline - Date.now());
+      pollAttempt += 1;
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => { resolve = r; });
+      setTimeout(resolve, delayMs);
+      await promise;
     }
-    if (Date.now() >= deadline) {
-      throw makeRealmError("LOCK_CONFLICT");
-    }
-    let resolve!: () => void;
-    const promise = new Promise<void>((r) => { resolve = r; });
-    setTimeout(resolve, POLL_INTERVAL_MS);
-    await promise;
+  } catch (error) {
+    failure = error;
+    failed = true;
   }
+  const cleanup = removeTempFile(tempPath);
+  if (published) {
+    if (cleanup !== undefined) {
+      releaseWorktreeClaim(lockPath);
+      throw cleanup;
+    }
+    return makeHandle(lockPath, worktreeId);
+  }
+  if (failed) {
+    throw failure;
+  }
+  if (cleanup !== undefined) {
+    throw cleanup;
+  }
+  throw makeRealmError("LOCK_CONFLICT");
+}
+
+// Identity of the lock file as stat'ed: any change means a different holder (or a rewritten
+// record), so the cached probe verdict no longer applies.
+interface LockStatKey {
+  readonly dev: number;
+  readonly ino: number;
+  readonly mtimeMs: number;
+  readonly size: number;
+}
+
+interface CachedLockProbe {
+  readonly key: LockStatKey;
+  readonly gone: boolean;
+}
+
+// Stats the lock first. Only when that stat changes from the cached probe does it re-run the full
+// read (readLockFile) and owner checks (parseOwner, ownerProvablyGone with its proc reads); an
+// unchanged stat reuses the cached verdict, so polling a live holder costs one lstat per poll.
+// "absent" is ENOENT. A lock that is not a regular file is LOCK_CONFLICT, never taken over.
+function probeClaimLock(
+  lockPath: string,
+  cache: { current: CachedLockProbe | undefined },
+): "absent" | "live" | "gone" {
+  let stat;
+  try {
+    stat = lstatSync(lockPath);
+  } catch (error) {
+    if (errnoOf(error) === "ENOENT") {
+      cache.current = undefined;
+      return "absent";
+    }
+    throw makeRealmError("LOCK_CONFLICT");
+  }
+  if (!stat.isFile()) {
+    throw makeRealmError("LOCK_CONFLICT");
+  }
+  const key: LockStatKey = {
+    dev: stat.dev,
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+  };
+  const cached = cache.current;
+  if (
+    cached !== undefined &&
+    cached.key.dev === key.dev &&
+    cached.key.ino === key.ino &&
+    cached.key.mtimeMs === key.mtimeMs &&
+    cached.key.size === key.size
+  ) {
+    return cached.gone ? "gone" : "live";
+  }
+  const text = readLockFile(lockPath);
+  if (text === undefined) {
+    // Removed between the stat and the read: absent, and no verdict to cache.
+    cache.current = undefined;
+    return "absent";
+  }
+  const owner = parseOwner(text);
+  if (owner === undefined) {
+    throw makeRealmError("LOCK_CONFLICT");
+  }
+  const gone = ownerProvablyGone(owner);
+  cache.current = { key, gone };
+  return gone ? "gone" : "live";
+}
+
+// Exponential backoff for waiting on a held claim: 25ms doubling to a 250ms cap, plus up to 20%
+// jitter so concurrent waiters do not poll in lockstep.
+function pollDelayMs(attempt: number): number {
+  const base = Math.min(POLL_MAX_MS, POLL_INITIAL_MS * 2 ** attempt);
+  return base + Math.floor(Math.random() * base * 0.2);
 }
 
 function makeHandle(lockPath: string, worktreeId: string): WorktreeClaimHandle {

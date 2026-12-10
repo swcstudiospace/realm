@@ -4,8 +4,12 @@
 // the file tail on every append, so a restart needs no saved cursor.
 //
 // A pre-chain file has no marker line. The first chained line commits to the last legacy
-// line only. A torn tail (no trailing newline, or a fragment that is not valid JSON) is
-// closed by the writer and stays its own line; the next line hashes that fragment.
+// line only. A malformed LAST line (torn with no trailing newline, garbage, or over the
+// line bound) is salvaged by the writer (SPE-47106): it is closed with a newline when
+// unterminated, preserved verbatim as its own physical line, and the next line commits to
+// its hash with the seq after the last chained line before it, so appends resume and the
+// verifier reports that line as unparsed. Damage deeper than the last line is not salvaged:
+// readChainHead throws MalformedAuditTailError and the append refuses.
 //
 // The chain alone cannot see a log that was cut short or rewritten consistently from some
 // line on. checkAuditFile adds two externally held checks. A head pin, "<seq>:<sha256>" of
@@ -31,6 +35,17 @@ export interface ChainHead {
   readonly nextSeq: number;
   readonly prevHash: string;
   readonly needsNewline: boolean;
+}
+
+// A malformed audit tail beyond salvage (SPE-47106): an unparsable or over-bound line that is not
+// the LAST physical line. src/audit/log.ts maps it to AUDIT_WRITE_FAILED with causeCode
+// SCHEMA_INVALID, distinct from an open/fsync failure, which carries no cause. A malformed last
+// line never throws this: readChainHead salvages it (see there).
+export class MalformedAuditTailError extends Error {
+  constructor() {
+    super("audit tail is malformed beyond the last line");
+    this.name = "MalformedAuditTailError";
+  }
 }
 
 // The newest chained line verified by one pass: its seq, its 1-based physical line number,
@@ -113,77 +128,132 @@ export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-// Reads the chain head from an already-open descriptor. A physical line is the JSON
-// bytes plus its newline, so the tail window is one byte larger than the JSON bound.
-// A second line is included so a torn fragment cannot hide the last complete seq.
-// Throws when the last physical line is longer than the bound, so the caller never
-// hashes a partial tail.
+// The index of the last newline in fd[0:end), or -1. Scans backward in fixed chunks, so memory
+// stays bounded however long the line ending at `end` is.
+function lastNewlineBefore(fd: number, end: number): number {
+  const chunk = Buffer.alloc(READ_CHUNK_BYTES);
+  let cursor = end;
+  while (cursor > 0) {
+    const start = Math.max(0, cursor - READ_CHUNK_BYTES);
+    const length = cursor - start;
+    if (readSync(fd, chunk, 0, length, start) !== length) {
+      throw new Error("audit file tail could not be read");
+    }
+    const boundary = chunk.lastIndexOf(0x0a, length - 1);
+    if (boundary >= 0) {
+      return start + boundary;
+    }
+    cursor = start;
+  }
+  return -1;
+}
+
+// Start of the physical line whose content ends at `end` (its terminating newline's index, or the
+// end of file for a torn line): one past the previous newline, or 0 for the first line.
+function lineStartBefore(fd: number, end: number): number {
+  const boundary = lastNewlineBefore(fd, end);
+  return boundary < 0 ? 0 : boundary + 1;
+}
+
+function readRangeAt(fd: number, start: number, end: number): Buffer {
+  const buf = Buffer.alloc(end - start);
+  if (buf.length > 0 && readSync(fd, buf, 0, buf.length, start) !== buf.length) {
+    throw new Error("audit file tail could not be read");
+  }
+  return buf;
+}
+
+// sha256 of fd[start:end), streamed in fixed chunks: an over-bound tail line is hashed whole
+// without ever being buffered (SPE-47106).
+function hashRange(fd: number, start: number, end: number): string {
+  const hash = createHash("sha256");
+  const chunk = Buffer.alloc(READ_CHUNK_BYTES);
+  let offset = start;
+  while (offset < end) {
+    const length = Math.min(READ_CHUNK_BYTES, end - offset);
+    if (readSync(fd, chunk, 0, length, offset) !== length) {
+      throw new Error("audit file tail could not be read");
+    }
+    hash.update(chunk.subarray(0, length));
+    offset += length;
+  }
+  return hash.digest("hex");
+}
+
+// The newest chained line at or before the line whose content ends at `end`, searching backward
+// over at most SEQ_LOOKBACK_LINES lines. Undefined when none is found, which is how a pre-chain
+// log continues at seq 1 (D-1702). Throws MalformedAuditTailError on an unparsable or over-bound
+// line met before a chained one: only the LAST physical line may be salvaged, and callers skip
+// exactly that line before calling this, so deeper damage still refuses the append.
+function chainedBefore(fd: number, end: number): { readonly seq: number; readonly hash: string } | undefined {
+  for (let seen = 0, lineEnd = end; seen < SEQ_LOOKBACK_LINES && lineEnd >= 0; seen += 1) {
+    const start = lineStartBefore(fd, lineEnd);
+    if (lineEnd - start > AUDIT_LINE_MAX_BYTES) {
+      throw new MalformedAuditTailError();
+    }
+    if (lineEnd === start) {
+      // An empty line carries no seq; the verifier tolerates it as unparsed, so the search
+      // steps over it instead of refusing.
+      if (start === 0) {
+        break;
+      }
+      lineEnd = start - 1;
+      continue;
+    }
+    const bytes = readRangeAt(fd, start, lineEnd);
+    const record = parseObject(bytes);
+    if (record === undefined) {
+      throw new MalformedAuditTailError();
+    }
+    if (isChained(record)) {
+      return { seq: record["seq"] as number, hash: sha256Hex(bytes) };
+    }
+    if (start === 0) {
+      break;
+    }
+    lineEnd = start - 1;
+  }
+  return undefined;
+}
+
+// Reads the chain head from an already-open descriptor, for the next append. `prevHash` is the
+// sha256 of the last physical line's raw bytes (without its newline); `nextSeq` is one past the
+// newest chained seq; `needsNewline` says the file does not end in a newline, so the writer
+// terminates the tail in the same call (D-1403). SPE-47106: a malformed LAST line — torn,
+// garbage, or over the line bound — is salvaged rather than refused: the head commits to its
+// bytes exactly as to a parseable line, with the seq taken from the last chained line before
+// it, and the writer's newline prefix (or its existing terminator) keeps it its own physical
+// line, preserved verbatim, which the verifier reports as unparsed. Before this, any such tail
+// threw and every later append failed with AUDIT_WRITE_FAILED, bricking the log. Damage deeper
+// than the last line still throws MalformedAuditTailError. An over-bound last line is hashed by
+// streaming (hashRange), never buffered whole.
 export function readChainHead(fd: number): ChainHead {
   const size = fstatSync(fd).size;
   if (size === 0) {
     return { nextSeq: 1, prevHash: AUDIT_GENESIS_PREV, needsNewline: false };
   }
-  const physicalMax = AUDIT_LINE_MAX_BYTES + 1;
-  const window = Math.min(size, physicalMax * 2);
-  const start = size - window;
-  const buf = Buffer.alloc(window);
-  if (readSync(fd, buf, 0, window, start) !== window) {
-    throw new Error("audit file tail could not be read");
+  const needsNewline = readRangeAt(fd, size - 1, size)[0] !== 0x0a;
+  const end = needsNewline ? size : size - 1;
+  const start = lineStartBefore(fd, end);
+  if (end - start > AUDIT_LINE_MAX_BYTES) {
+    const before = chainedBefore(fd, start - 1);
+    return { nextSeq: before === undefined ? 1 : before.seq + 1, prevHash: hashRange(fd, start, end), needsNewline };
   }
-  const needsNewline = buf[buf.length - 1] !== 0x0a;
-  const end = needsNewline ? buf.length : buf.length - 1;
-  const boundary = end === 0 ? -1 : buf.lastIndexOf(0x0a, end - 1);
-  if (boundary < 0 && start > 0) {
-    throw new Error("audit line exceeds the chain bound");
+  const bytes = readRangeAt(fd, start, end);
+  const record = parseObject(bytes);
+  if (record !== undefined && isChained(record)) {
+    return { nextSeq: (record["seq"] as number) + 1, prevHash: sha256Hex(bytes), needsNewline };
   }
-  const lineStart = boundary < 0 ? 0 : boundary + 1;
-  const lastLine = buf.subarray(lineStart, end);
-  if (lastLine.length > AUDIT_LINE_MAX_BYTES) {
-    throw new Error("audit line exceeds the chain bound");
-  }
-  return {
-    nextSeq: nextSeqFromTail(buf, end, start === 0),
-    prevHash: sha256Hex(lastLine),
-    needsNewline,
-  };
-}
-
-// The newest chained line within the lookback, searched backward from lineEnd (the index of the newline that ends it, or the
-// end of the window). Undefined when the lookback finds none, which is how a pre-chain log continues (D-1702). An unparsable
-// line throws (runtime-decision item 15): the append refuses rather than chain from a line it cannot read.
-function lastChainedLine(buf: Buffer, lineEnd: number, startsAtFile: boolean): { readonly seq: number; readonly bytes: Buffer } | undefined {
-  let end = lineEnd;
-  for (let seen = 0; seen < SEQ_LOOKBACK_LINES && end > 0; seen += 1) {
-    const boundary = buf.lastIndexOf(0x0a, end - 1);
-    // A window that starts mid-file must not parse the cut prefix as a record.
-    if (boundary < 0 && !startsAtFile) {
-      break;
-    }
-    const start = boundary < 0 ? 0 : boundary + 1;
-    const bytes = buf.subarray(start, end);
-    const record = parseObject(bytes);
-    if (record === undefined) {
-      throw new Error("audit line is not a JSON object");
-    }
-    if (isChained(record)) {
-      return { seq: record["seq"] as number, bytes };
-    }
-    if (boundary < 0) {
-      break;
-    }
-    end = boundary;
-  }
-  return undefined;
-}
-
-function nextSeqFromTail(buf: Buffer, lineEnd: number, startsAtFile: boolean): number {
-  const last = lastChainedLine(buf, lineEnd, startsAtFile);
-  return last === undefined ? 1 : last.seq + 1;
+  // A parseable legacy last line, or a malformed one being salvaged: prev commits to the last
+  // line's bytes either way; the seq continues from the last chained line before it.
+  const before = chainedBefore(fd, start - 1);
+  return { nextSeq: before === undefined ? 1 : before.seq + 1, prevHash: sha256Hex(bytes), needsNewline };
 }
 
 // The head of the chain read from the file tail alone: the newest chained line's seq and the sha256 of its raw bytes, the pair
-// the full verifier reports, without its line count. A torn last line is not a complete line and is never the head. Undefined
-// when the tail window holds no chained line. Throws when that line is longer than the bound.
+// the full verifier reports, without its line count. A torn last line is not a complete line and is never the head. A malformed
+// last COMPLETE line is likewise skipped (the salvaged tail readChainHead commits the next line to), so the head is the chained
+// line before it; deeper damage throws and the caller reports the file unreadable.
 export interface TailHead {
   readonly seq: number;
   readonly hash: string;
@@ -194,25 +264,15 @@ function readTailHead(fd: number): TailHead | undefined {
   if (size === 0) {
     return undefined;
   }
-  const physicalMax = AUDIT_LINE_MAX_BYTES + 1;
-  const window = Math.min(size, physicalMax * 2);
-  const start = size - window;
-  const buf = Buffer.alloc(window);
-  if (readSync(fd, buf, 0, window, start) !== window) {
-    throw new Error("audit file tail could not be read");
-  }
-  const lineEnd = buf.lastIndexOf(0x0a);
+  const lineEnd = lastNewlineBefore(fd, size);
   if (lineEnd < 0) {
     return undefined;
   }
-  const last = lastChainedLine(buf, lineEnd, start === 0);
-  if (last === undefined) {
-    return undefined;
+  const start = lineStartBefore(fd, lineEnd);
+  if (lineEnd - start > AUDIT_LINE_MAX_BYTES || parseObject(readRangeAt(fd, start, lineEnd)) === undefined) {
+    return chainedBefore(fd, start - 1);
   }
-  if (last.bytes.length > AUDIT_LINE_MAX_BYTES) {
-    throw new Error("audit line exceeds the chain bound");
-  }
-  return { seq: last.seq, hash: sha256Hex(last.bytes) };
+  return chainedBefore(fd, lineEnd);
 }
 
 export type AuditHeadOutcome =
@@ -412,6 +472,33 @@ function verifyDescriptor(fd: number, pins: readonly AuditCheckpoint[]): VerifyA
     return resultOf(lines, chainedLines, legacyLines, unparsedLines, tornTail, broken, head);
   };
 
+  // An over-bound line is never buffered whole (bounded memory): once the held pieces pass the
+  // bound the line is hashed as its pieces arrive and discarded. It cannot be a line the writer
+  // produced (the writer refuses over-bound lines), so it is salvaged debris in the same class as
+  // a garbage line: counted unparsed, with prevRaw advanced to its hash so the next chained line
+  // still commits to it (SPE-47106). A parseable over-bound line is demoted the same way; a head
+  // pin on its claimed seq then reports tail-loss, and a tampered successor reports prev-mismatch.
+  let overflowHash: Hash | undefined;
+  const finishOversized = (hashHex: string): void => {
+    lines += 1;
+    unparsedLines.push(lines);
+    prevRaw = hashHex;
+  };
+  const appendPiece = (piece: Buffer): void => {
+    if (overflowHash !== undefined) {
+      overflowHash.update(piece);
+      return;
+    }
+    if (carry.length + piece.length > AUDIT_LINE_MAX_BYTES) {
+      overflowHash = createHash("sha256");
+      overflowHash.update(carry);
+      overflowHash.update(piece);
+      carry = Buffer.alloc(0);
+      return;
+    }
+    carry = carry.length === 0 ? Buffer.from(piece) : Buffer.concat([carry, piece]);
+  };
+
   const chunk = Buffer.alloc(READ_CHUNK_BYTES);
   for (;;) {
     const read = readSync(fd, chunk, 0, READ_CHUNK_BYTES, null);
@@ -423,26 +510,35 @@ function verifyDescriptor(fd: number, pins: readonly AuditCheckpoint[]): VerifyA
       const newlineAt = chunk.indexOf(0x0a, offset);
       const newline = newlineAt >= read ? -1 : newlineAt;
       if (newline < 0) {
-        const piece = chunk.subarray(offset, read);
-        if (carry.length + piece.length > AUDIT_LINE_MAX_BYTES) {
-          lines += 1;
-          chainBreak = { line: lines, reason: "line-too-long" };
-          return done();
-        }
-        carry = Buffer.concat([carry, piece]);
+        appendPiece(chunk.subarray(offset, read));
         break;
       }
       const piece = chunk.subarray(offset, newline);
-      const line = carry.length === 0 ? Buffer.from(piece) : Buffer.concat([carry, piece]);
-      carry = Buffer.alloc(0);
-      finish(line, false);
-      if (chainBreak !== undefined) {
-        return done();
+      if (overflowHash !== undefined) {
+        overflowHash.update(piece);
+        finishOversized(overflowHash.digest("hex"));
+        overflowHash = undefined;
+      } else if (carry.length + piece.length > AUDIT_LINE_MAX_BYTES) {
+        const hash = createHash("sha256");
+        hash.update(carry);
+        hash.update(piece);
+        finishOversized(hash.digest("hex"));
+        carry = Buffer.alloc(0);
+      } else {
+        const line = carry.length === 0 ? Buffer.from(piece) : Buffer.concat([carry, piece]);
+        carry = Buffer.alloc(0);
+        finish(line, false);
+        if (chainBreak !== undefined) {
+          return done();
+        }
       }
       offset = newline + 1;
     }
   }
-  if (carry.length > 0) {
+  if (overflowHash !== undefined) {
+    tornTail = true;
+    finishOversized(overflowHash.digest("hex"));
+  } else if (carry.length > 0) {
     tornTail = true;
     finish(carry, true);
   }

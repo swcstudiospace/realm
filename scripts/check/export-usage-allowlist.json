@@ -38,6 +38,16 @@
       "reason": "R3 test-only seam (Phase 79): tenant usage grouping; kept as a documented seam, referenced only by tests"
     },
     {
+      "file": "src/quotas/inventory.ts",
+      "name": "DirEntry",
+      "reason": "P0 test-only seam (SPE-47116): FsSeams directory-entry shape for quota single-flight tests; kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/quotas/inventory.ts",
+      "name": "FileStat",
+      "reason": "P0 test-only seam (SPE-47116): FsSeams file-stat shape for quota single-flight tests; kept as a documented seam, referenced only by tests"
+    },
+    {
       "file": "src/tools/dispatch.ts",
       "name": "parseRefusal",
       "reason": "R3 test-only seam (Phase 79): refusal envelope parser; kept as a documented seam, referenced only by tests"

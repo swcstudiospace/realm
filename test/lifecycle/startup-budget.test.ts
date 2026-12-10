@@ -51,6 +51,11 @@ function scriptedLoadStore(
       clock.advance(delayMs);
       return load(sessionId);
     };
+    const loadWithHash = store.loadWithHash.bind(store);
+    store.loadWithHash = (sessionId: string) => {
+      clock.advance(delayMs);
+      return loadWithHash(sessionId);
+    };
     return store;
   };
 }

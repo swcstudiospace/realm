@@ -925,7 +925,7 @@ void test("MULTI-03: a startup removes a leftover registry entry and record, and
     state: "unbound",
     controlSocketPath: join(dir, "control.sock"),
     containerId: null,
-  });
+  }, null);
   writeWorkspaceEntry(stateDir, bindRoot(ws), leftoverSession);
   const h = harness(writeConfig(dir, validConfig(dir)), {
     start: (options) => startDaemon({ ...options, libpod: noContainers() }),

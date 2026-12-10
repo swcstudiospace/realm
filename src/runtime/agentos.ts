@@ -19,6 +19,10 @@
 // that does not answer throws OPENSHELL_GATEWAY_LOST. A gateway that answers is asked whether the compute driver behind it
 // answers (driverAnswers): a driver that answers, or whose socket is not configured so is not probed, throws AGENTOS_CRASH_LOOP;
 // a driver that does not answer throws OPENSHELL_GATEWAY_LOST.
+// A typed internal failure of the probe or of either classification probe (a RealmError with its own code, for
+// example a persist WRITE_NOT_ATOMIC carrying its cause) keeps that code and cause instead: it is not a lost
+// gateway, so it is never reclassified. OPENSHELL_GATEWAY_LOST is only a status or socket dial that answers
+// false, rejects untyped, or misses its bound.
 // A healthy check asks nothing extra. Recovery is realm down then realm up, or the
 // retry command: the next stop removes the sandbox and an explicit start() begins again. The ruling applies only after
 // the initial start has finished: a check made while that start is still pending (for example realm doctor during
@@ -79,9 +83,11 @@ export interface AgentOsSupervisorOptions {
 // so the supervisor does not probe.
 type Phase = "idle" | "running" | "held" | "stopped";
 
-// The settled outcome of one call. A rejection with a RealmError keeps that error's cause code, so the caller can attach it.
+// The settled outcome of one call. A rejection with a RealmError keeps that error's own code and cause code,
+// so a typed internal failure (for example a persist WRITE_NOT_ATOMIC with its cause) is never reclassified
+// as a gateway or driver dial failure; an untyped rejection, a missed bound and a cancel carry neither.
 type Settled<T> = { readonly ok: true; readonly value: T } | Failed;
-type Failed = { readonly ok: false; readonly causeCode?: ErrorCode };
+type Failed = { readonly ok: false; readonly code?: ErrorCode; readonly causeCode?: ErrorCode };
 
 // The shared identity-denial literal as a catalogue cause. It is carried as the cause only, never as the primary code,
 // so no catalogue lookup runs on it. The exec boundary (src/runtime/session-execution.ts) carries the same twin.
@@ -187,6 +193,7 @@ export class AgentOsSupervisor {
     }
     const epoch = this.epoch;
     let healthy = false;
+    let probeFailure: Failed | undefined;
     if (!this.driver.runnerExited(this.sessionId)) {
       const probe = await this.race(() => this.driver.alive(this.sessionId));
       const late = this.lateOutcome(epoch);
@@ -195,9 +202,12 @@ export class AgentOsSupervisor {
       }
       // The runner may have exited while the probe was in flight, whatever the probe answered.
       healthy = probe.ok && probe.value && !this.driver.runnerExited(this.sessionId);
+      if (!probe.ok) {
+        probeFailure = probe;
+      }
     }
     if (!healthy) {
-      return this.hold(epoch);
+      return this.hold(epoch, probeFailure);
     }
     this.observeAlive();
     return true;
@@ -326,12 +336,12 @@ export class AgentOsSupervisor {
   // stop the driver or back off: the session moves to error, and the next stop removes the sandbox. The phase is held
   // before the first await, so a concurrent check sees the hold. Returns false when stop() or a newer start() overtook the
   // classification: that check no longer has a session to report on.
-  private async hold(epoch: number): Promise<boolean> {
+  private async hold(epoch: number, probeFailure?: Failed): Promise<boolean> {
     this.aliveSince = null;
     this.phase = "held";
     this.heldCode = null;
     this.heldCause = null;
-    const classification = this.classify(epoch);
+    const classification = this.classify(epoch, probeFailure);
     this.classifying = classification;
     const code = await classification;
     if (code === null) {
@@ -340,15 +350,46 @@ export class AgentOsSupervisor {
     return this.throwHeld();
   }
 
-  // Asks the driver whether the gateway answers and, when it does, whether the compute driver behind it answers. Only a hold
-  // that is still this epoch's records the code.
-  private async classify(epoch: number): Promise<ErrorCode | null> {
+  // Records the held code and cause for a hold that is still this epoch's: a stop or a newer start that
+  // overtook the hold reads null and records nothing.
+  private record(epoch: number, code: ErrorCode, cause: ErrorCode | null): ErrorCode | null {
+    if (this.phase !== "held" || this.epoch !== epoch) {
+      return null;
+    }
+    this.heldCode = code;
+    this.heldCause = cause;
+    return code;
+  }
+
+  // Classifies a failed check. A typed failure of the probe itself, or of either classification probe below,
+  // keeps its own code and cause: an internal persist or driver error is not a lost gateway, so it is never
+  // reclassified OPENSHELL_GATEWAY_LOST (the session lands in error under its own code, with the catalogue
+  // remedy for that code). OPENSHELL_GATEWAY_LOST is reserved for a dial that actually fails: the gateway
+  // status or the compute-driver socket answers false, rejects without a typed code, or misses its bound.
+  // Otherwise the gateway and driver answers split a runner crash (AGENTOS_CRASH_LOOP) from a lost gateway.
+  private async classify(epoch: number, probeFailure?: Failed): Promise<ErrorCode | null> {
+    const probeCode = probeFailure?.code;
+    if (probeCode !== undefined) {
+      return this.record(epoch, probeCode, probeFailure?.causeCode ?? null);
+    }
     const gateway = await this.race(() => this.driver.gatewayAnswers());
+    if (!gateway.ok) {
+      const { code: gatewayCode, causeCode: gatewayCause } = gateway;
+      if (gatewayCode !== undefined) {
+        return this.record(epoch, gatewayCode, gatewayCause ?? null);
+      }
+    }
     // The driver is asked only when the gateway answers. A stop() cancels the race, so a probe that stop() overtakes reads
     // as not answering; the trailing phase check then returns null.
     const driver = gateway.ok && gateway.value ? await this.race(() => this.driver.driverAnswers()) : null;
+    if (driver !== null && !driver.ok) {
+      const { code: driverCode, causeCode: driverCause } = driver;
+      if (driverCode !== undefined) {
+        return this.record(epoch, driverCode, driverCause ?? null);
+      }
+    }
     // Only a driver that answers, or one with no socket to probe (null), leaves the runner's crash as the cause. A driver that
-    // answers false, or whose probe failed or timed out, is the driver the gateway lost.
+    // answers false, or whose probe failed untyped or timed out, is the driver the gateway lost.
     const driverAnswers = driver?.ok === true && driver.value !== false;
     const code: ErrorCode = driverAnswers ? "AGENTOS_CRASH_LOOP" : "OPENSHELL_GATEWAY_LOST";
     // A hold the gateway and the driver both answer may still be a sandbox the gateway no longer holds: status answers while
@@ -356,20 +397,15 @@ export class AgentOsSupervisor {
     // healthy check. Absent or unreadable reads as a denied identity and travels as the denial cause on the crash-loop code,
     // so the refresh dispatch admits it; a still-listed sandbox, or a driver without the listing signal, keeps today's
     // causeless shape.
+    let cause: ErrorCode | null = null;
     if (driverAnswers) {
       const holdsSandbox = this.driver.gatewayHoldsSandbox?.bind(this.driver);
       if (holdsSandbox !== undefined) {
         const identity = await this.race(() => holdsSandbox(realmSandboxName(this.sessionId)));
-        this.heldCause = identity.ok && identity.value === true ? null : IDENTITY_DENIED_CAUSE;
+        cause = identity.ok && identity.value === true ? null : IDENTITY_DENIED_CAUSE;
       }
     }
-    // Only a hold that is still this epoch's records the code and the cause: a stop or a newer start that overtook the
-    // hold reads null.
-    if (this.phase !== "held" || this.epoch !== epoch) {
-      return null;
-    }
-    this.heldCode = code;
-    return code;
+    return this.record(epoch, code, cause);
   }
 
   // A check made while held: throws the held code and its denial cause, waiting for the classification when it is still in flight.
@@ -412,10 +448,11 @@ function settle<T>(
   });
 }
 
-// The failed outcome of a call that rejected. A RealmError keeps its cause code; any other rejection carries none.
+// The failed outcome of a call that rejected. A RealmError keeps its own code and its cause code; any other
+// rejection, a missed bound and a cancel carry neither, so classify reads them as a dial that did not answer.
 function failureOf(error: unknown): Failed {
-  if (error instanceof RealmError && error.causeCode !== undefined) {
-    return { ok: false, causeCode: error.causeCode };
+  if (error instanceof RealmError) {
+    return error.causeCode === undefined ? { ok: false, code: error.code } : { ok: false, code: error.code, causeCode: error.causeCode };
   }
   return { ok: false };
 }

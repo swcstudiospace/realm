@@ -90,6 +90,7 @@ import {
 import { stopSessions } from "./teardown.js";
 import {
   catalogueCode,
+  catalogueCauseOf,
   codeOf,
   DAEMON_REPLY_ALLOWANCE_MS,
   downLockWaitMs,
@@ -435,7 +436,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     return { sessionId, pinned, handle, health };
   };
 
-  const finishUp = (correlationId: string, startedAt: number, state: string | undefined, code: ErrorCode | undefined, binder?: { readonly sessionId: string; readonly pid: number; readonly bootId: string }): void => {
+  const finishUp = (
+    correlationId: string,
+    startedAt: number,
+    state: string | undefined,
+    code: ErrorCode | undefined,
+    binder?: { readonly sessionId: string; readonly pid: number; readonly bootId: string },
+    causeCode?: ErrorCode,
+  ): void => {
     const durationMs = Math.round(performance.now() - startedAt);
     metrics.recordAttach(durationMs);
     logger.info("up.end", {
@@ -444,6 +452,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       durationMs,
       ...(state === undefined ? {} : { state }),
       ...(code === undefined ? {} : { code }),
+      ...(causeCode === undefined ? {} : { causeCode }),
       // Binding identity (CBIND, S6): additive and optional. A line written before this change still parses.
       ...(binder === undefined ? {} : { binderSessionId: binder.sessionId, binderPid: binder.pid, binderBootId: binder.bootId }),
     });
@@ -695,7 +704,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
             upWaitMs,
           );
         } catch (error: unknown) {
-          finishUp(correlationId, startedAt, undefined, codeOf(error));
+          finishUp(correlationId, startedAt, undefined, codeOf(error), undefined, catalogueCauseOf(error));
           throw error;
         }
         const code = result.snapshot.state === "error" ? catalogueCode(result.snapshot.reason) : undefined;
@@ -755,6 +764,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           const elapsed = Math.round(performance.now() - startedAt);
           const toolName = outcome.tool ?? "unknown";
           if (outcome.outcome === "refused") {
+            const refusedCause = outcome.causeCode === undefined ? undefined : catalogueCode(outcome.causeCode);
             metrics.recordTool(toolName, "refused", elapsed, outcome.code);
             logger.info("tool.result", {
               correlationId,
@@ -765,6 +775,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
               tool: toolName,
               outcome: "refused",
               code: outcome.code,
+              ...(refusedCause === undefined ? {} : { causeCode: refusedCause }),
               durationMs: elapsed,
             });
             return {
@@ -789,6 +800,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           return { id, result: outcome };
         } catch (error: unknown) {
           const elapsed = Math.round(performance.now() - startedAt);
+          const errorCause = catalogueCauseOf(error);
           metrics.recordTool("unknown", "failed", elapsed, codeOf(error));
           logger.info("tool.result", {
             correlationId,
@@ -799,6 +811,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
             tool: "unknown",
             outcome: "error",
             code: codeOf(error),
+            ...(errorCause === undefined ? {} : { causeCode: errorCause }),
             durationMs: elapsed,
           });
           return refusalReply(id, error);

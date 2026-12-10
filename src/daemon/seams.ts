@@ -11,7 +11,7 @@ import type { ExecutionService } from "../core/ports.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { displayStatus, type DisplayStatus } from "../core/status.js";
 import { dialWithin, sleep, withTimeout } from "../core/timeout.js";
-import { duBytes, listCheckpointRecords } from "../quotas/inventory.js";
+import { duBytes, listCheckpointRecords, nodeFsSeams, type CheckpointRecord, type FsSeams } from "../quotas/inventory.js";
 import {
   projectCheckpointExhaustion,
   resolveQuotaLimits,
@@ -106,21 +106,67 @@ export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: 
 // hold the status reply open.
 const STATUS_USAGE_TIMEOUT_MS = 5_000;
 
+// How long one raw usage walk is reused, in milliseconds. Status polls arrive far more often than
+// checkpoint trees change, and a walk over a large tree can outlive the per-caller bound below: without
+// sharing, every poll launched a fresh unbounded recursive walk and overlapping walks saturated the
+// daemon. Callers within the cooldown share the in-flight or completed walk instead of starting another.
+const USAGE_WALK_COOLDOWN_MS = 60_000;
+
+// The raw result of one usage walk: the records and the session checkpoint bytes, before any
+// per-caller limits or projection. Only this raw shape is cached, never a projected usage,
+// so each caller still applies its own quotas and nowMs to the shared walk.
+interface RawSessionUsageWalk {
+  readonly records: readonly CheckpointRecord[];
+  readonly checkpointBytes: number;
+}
+
+interface UsageWalkEntry {
+  readonly startedAtMs: number;
+  readonly promise: Promise<RawSessionUsageWalk>;
+}
+
+// In-flight and recently completed raw walks, keyed by stateDir and sessionId. An entry past the
+// cooldown is replaced on the next call for its key and pruned opportunistically when a new walk
+// starts, so the map stays bounded by the sessions walked within one cooldown window.
+const usageWalks = new Map<string, UsageWalkEntry>();
+
 // Best-effort per-session quota usage for the status reply (Phase 62). Never throws and never
 // fails the status: an unreadable inventory or an overlong walk omits the usage. nowMs is a
-// parameter so tests stay hermetic.
+// parameter so tests stay hermetic. The raw walk is single-flight per session: concurrent polls
+// and polls within USAGE_WALK_COOLDOWN_MS of a walk start share that walk, while each caller
+// still computes its own limits and projection from the shared raw result with its own nowMs.
+// The per-caller bound is unchanged: a caller that times out omits the usage while the shared
+// walk continues for the next caller.
 export async function sessionQuotaUsage(
   stateDir: string,
   quotas: QuotaInput,
   sessionId: string,
   nowMs: number,
+  seams: FsSeams = nodeFsSeams,
 ): Promise<SessionQuotaUsage | undefined> {
   try {
-    const [records, checkpointBytes] = await withTimeout(
-      Promise.all([
-        listCheckpointRecords(stateDir, sessionId),
-        duBytes(checkpointSessionDirOf(stateDir, sessionId)),
-      ]),
+    const key = `${stateDir}\0${sessionId}`;
+    let entry = usageWalks.get(key);
+    if (entry === undefined || nowMs - entry.startedAtMs >= USAGE_WALK_COOLDOWN_MS) {
+      for (const [otherKey, other] of usageWalks) {
+        if (nowMs - other.startedAtMs >= USAGE_WALK_COOLDOWN_MS) {
+          usageWalks.delete(otherKey);
+        }
+      }
+      const promise = Promise.all([
+        listCheckpointRecords(stateDir, sessionId, seams),
+        duBytes(checkpointSessionDirOf(stateDir, sessionId), seams),
+      ]).then(([records, checkpointBytes]): RawSessionUsageWalk => ({ records, checkpointBytes }));
+      entry = { startedAtMs: nowMs, promise };
+      usageWalks.set(key, entry);
+      promise.catch(() => {
+        if (usageWalks.get(key) === entry) {
+          usageWalks.delete(key);
+        }
+      });
+    }
+    const { records, checkpointBytes } = await withTimeout(
+      entry.promise,
       STATUS_USAGE_TIMEOUT_MS,
       "TOOL_TIMEOUT",
     );

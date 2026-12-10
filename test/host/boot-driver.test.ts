@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { RealmError } from "../../src/core/errors.js";
+import { makeRealmError, type RealmError } from "../../src/core/errors.js";
 import type { DaemonClient } from "../../src/daemon/client.js";
 import { resolveBoot, type ResolvedBoot } from "../../src/host/boot.js";
 import { bootHookOf, createBootDriver, STDIO_TOOLS, systemTimers, type BootDriver } from "../../src/host/boot-driver.js";
@@ -117,6 +117,30 @@ void test("outcome: refused when the up was refused and the readback confirmed t
   assert.equal(driver.status().code, "PODMAN_MISSING");
   assert.deepEqual(events.map((event) => [event.phase, event.code, event.state]), [["refused", "PODMAN_MISSING", "error"]]);
   await driver.shutdown();
+});
+
+void test("SPE-47108: a rejected attach carrying a cause reaches the failed event and the outcome, and a causeless one omits it", async () => {
+  const caused = buildWith(
+    () => Promise.reject(makeRealmError("WRITE_NOT_ATOMIC", "LOCK_CONFLICT")),
+    false,
+  );
+  await caused.driver.start(ROOT);
+  const causedOutcome = caused.driver.outcome();
+  assert.equal(causedOutcome.kind, "failed");
+  assert.equal(causedOutcome.code, "WRITE_NOT_ATOMIC");
+  assert.equal(causedOutcome.causeCode, "LOCK_CONFLICT");
+  assert.deepEqual(
+    caused.events.map((event) => [event.phase, event.code, event.causeCode]),
+    [["failed", "WRITE_NOT_ATOMIC", "LOCK_CONFLICT"]],
+  );
+  await caused.driver.shutdown();
+
+  const causeless = build([fail("POLICY_DENIED")]);
+  await causeless.driver.start(ROOT);
+  assert.equal(causeless.driver.outcome().causeCode, undefined);
+  assert.equal(causeless.events[0]?.causeCode, undefined);
+  assert.equal(causeless.events[0] !== undefined && "causeCode" in causeless.events[0], false, "an absent cause stays absent");
+  await causeless.driver.shutdown();
 });
 
 void test("outcome: a refusal whose readback is rejected is failed, daemonAnswered, and its client is closed", async () => {

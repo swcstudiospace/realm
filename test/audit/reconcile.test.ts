@@ -265,20 +265,25 @@ void test("CRASH-02: a log over the size cap is skipped and counted, not read", 
   });
 });
 
-void test("item 15: a log with a torn last line is not reconciled: the append refuses, and the torn line is counted too", () => {
+void test("SPE-47106: a log with a torn last line is reconciled after salvaging the torn line: counted once, reconciliation appends after it", () => {
   withStateDir((stateDir) => {
     admit(stateDir, "write", { path: "a.txt" });
     const torn = '{"phase":"result","tool":"wri';
     writeFileSync(auditFile(stateDir), `${readFileSync(auditFile(stateDir), "utf8")}${torn}`);
 
     const outcome = reconcileAuditLogs(stateDir);
-    assert.equal(outcome.appended, 0);
-    assert.equal(outcome.failed, 2);
-    assert.deepEqual(outcome.failures, [
-      { file: `${SESSION}.jsonl`, code: "SCHEMA_INVALID" },
-      { file: `${SESSION}.jsonl`, code: "AUDIT_WRITE_FAILED" },
-    ]);
-    assert.equal(readFileSync(auditFile(stateDir), "utf8").endsWith(torn), true);
+    assert.equal(outcome.appended, 1);
+    assert.equal(outcome.failed, 1);
+    assert.deepEqual(outcome.failures, [{ file: `${SESSION}.jsonl`, code: "SCHEMA_INVALID" }]);
+    const text = readFileSync(auditFile(stateDir), "utf8");
+    assert.equal(text.includes(`${torn}\n`), true);
+    assert.equal(text.endsWith("\n"), true);
+    const lines = text.slice(0, -1).split("\n");
+    assert.equal(lines[1], torn);
+    const reconciliation = JSON.parse(lines[2] ?? "") as Record<string, unknown>;
+    assert.equal(reconciliation["phase"], "reconciliation");
+    assert.equal(reconciliation["outcome"], "AUDIT_OUTCOME_UNKNOWN");
+    assert.equal(reconciliation["seq"], 2);
   });
 });
 
