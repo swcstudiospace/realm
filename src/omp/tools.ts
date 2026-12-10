@@ -3,8 +3,8 @@
 // validates the input, takes the lock, writes the audit lines and applies the state gate, so none of that
 // is repeated here. The Omp parameter schemas are hints for the model; the daemon schema is the authority.
 //
-// Names. The five names are the frozen ToolCall keys a model needs. Omp gives an extension tool that
-// shares a built-in's name the built-in's place (spike S1), so the Realm read and write replace the
+// Names. The ten names are the frozen ToolCall keys a model needs (retry stays command-only). Omp gives an extension tool that
+// shares a built-in's name the built-in's place (spike S1), so the Realm read, write and edit replace the
 // built-ins of the same name. There is no glob tool, and retry is the realm-retry command, not a tool.
 
 import type { PolicyMode, ToolCall, ToolName } from "../contract/validate.js";
@@ -13,7 +13,7 @@ import type { ToolOutcome } from "../tools/dispatch.js";
 
 export type RealmToolName = Exclude<ToolName, "retry">;
 
-export const REALM_TOOL_NAMES: readonly RealmToolName[] = Object.freeze(["exec", "read", "write", "list", "status"] as const);
+export const REALM_TOOL_NAMES: readonly RealmToolName[] = Object.freeze(["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"] as const);
 
 // Built-in tools that only read (spike rule 1): none writes a workspace file or runs a command by its own
 // description. read is also a Realm tool name and appears once in the allowlist.
@@ -50,6 +50,14 @@ export function sameToolNames(left: readonly string[], right: readonly string[])
 // The name of the Realm write. Omp's built-in write shares it, and the Realm write replaces that built-in (spike S1), so the
 // Realm write is the one Omp runs in every mode and state. The daemon decides each call (B1 to B3).
 export const REALM_WRITE_NAME = "write";
+
+// The name of the Realm rollback (Phase 91). Like the write, it is destructive-capable, so the plugin's
+// tool_call guard treats it exactly like the write: never hidden in fail-closed mode, decided by the daemon.
+export const REALM_ROLLBACK_NAME = "rollback";
+
+// The name of the Realm edit (Phase 91). It shares the built-in edit's name, so the Realm edit replaces
+// that built-in (spike S1); like the write, the guard lets the daemon decide every edit.
+export const REALM_EDIT_NAME = "edit";
 
 // The tool set the host should hold, and the tools this plugin removed and has not put back.
 export interface HostToolPlan {
@@ -205,9 +213,78 @@ const SPECS: readonly ToolSpec[] = [
     parameters: { type: "object", additionalProperties: false, properties: {} },
     toCall: () => callOf("status", {}),
   },
+  {
+    name: "edit",
+    description:
+      "Edit a workspace file through the realm: replace the single occurrence of find with replace. ifMatchSha256 (64 lowercase hex characters) makes the edit conditional on the current content.",
+    approval: "write",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["path", "find", "replace"],
+      properties: {
+        path: WORKSPACE_PATH,
+        find: { type: "string", minLength: 1 },
+        replace: { type: "string" },
+        ifMatchSha256: { type: "string", pattern: "^[0-9a-f]{64}$" },
+      },
+    },
+    toCall: (input) => callOf("edit", input),
+  },
+  {
+    name: "checkpoint_create",
+    description: "Snapshot the workspace to a checkpoint id through the realm. Requires a stopped sandbox.",
+    approval: "write",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id"],
+      properties: {
+        id: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+      },
+    },
+    toCall: (input) => callOf("checkpoint_create", input),
+  },
+  {
+    name: "checkpoint_restore",
+    description: "Restore a checkpoint over the workspace through the realm. Requires a stopped sandbox.",
+    approval: "write",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id"],
+      properties: {
+        id: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" },
+      },
+    },
+    toCall: (input) => callOf("checkpoint_restore", input),
+  },
+  {
+    name: "checkpoint_list",
+    description: "List the bound session's checkpoints through the realm.",
+    approval: "read",
+    parameters: { type: "object", additionalProperties: false, properties: {} },
+    toCall: () => callOf("checkpoint_list", {}),
+  },
+  {
+    name: "rollback",
+    description:
+      "Roll back earlier writes through the realm by reverse-order replay. Give exactly one of seq or correlationId; dryRun returns the plan and mutates nothing.",
+    approval: "write",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        seq: { type: "integer", minimum: 0 },
+        correlationId: { type: "string", minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_-]{1,64}$" },
+        dryRun: { type: "boolean" },
+      },
+    },
+    toCall: (input) => callOf("rollback", input),
+  },
 ];
 
-// The five Realm tools, bound to one daemon call. The plugin registers each with pi.registerTool.
+// The ten Realm tools, bound to one daemon call. The plugin registers each with pi.registerTool.
 export function realmToolDefinitions(call: DaemonCall): readonly HostToolDefinition[] {
   return SPECS.map((spec) => definitionOf(spec, call));
 }

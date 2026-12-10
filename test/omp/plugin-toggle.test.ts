@@ -84,8 +84,8 @@ void test("pluginEnabledOf is explicit opt-in: 1 on, unset/0 off, else SCHEMA_IN
   assert.equal(BOOT_BOUNDS.reattach.enabled, false);
 });
 
-void test("toggle text line states: on names 5 tools, off names 0 tools and hidden status", () => {
-  assert.equal(pluginToggleLine(true), "Realm plugin on — 5 tools registered");
+void test("toggle text line states: on names 10 tools, off names 0 tools and hidden status", () => {
+  assert.equal(pluginToggleLine(true), "Realm plugin on — 10 tools registered");
   assert.equal(pluginToggleLine(false), "Realm plugin off — 0 tools registered, status hidden");
 });
 
@@ -93,7 +93,7 @@ void test("toggle switch target measures 48x28 px (WCAG 2.2 SC 2.5.8)", () => {
   assert.deepEqual(PLUGIN_TOGGLE_TARGET, { widthPx: 48, heightPx: 28 });
 });
 
-void test("toggle on (explicit 1): 5 tools registered, widget paints, 0 under-bar paints", async () => {
+void test("toggle on (explicit 1): 10 tools registered, widget paints, 0 under-bar paints", async () => {
   const pi = new RecordingPi();
   const ui = new WidgetUi();
   const snapshot: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK };
@@ -111,7 +111,7 @@ void test("toggle on (explicit 1): 5 tools registered, widget paints, 0 under-ba
       });
     },
   });
-  assert.equal(pi.registrations.length, 5, "on registers all 5 Realm tools");
+  assert.equal(pi.registrations.length, 10, "on registers all 10 Realm tools");
   assert.deepEqual(pi.commands, ["realm-retry"]);
   // renderRealmStatus is the paint funnel: widget only, compact label text, 0 under-bar.
   renderRealmStatus(ui, snapshot, "fail-closed", true);

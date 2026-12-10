@@ -11,7 +11,7 @@
 //   - ctx.cwd selects the workspace; ctx.ui.setWidget paints the status in the additional-UI region
 //     (ADR-0002, US-113): the under-bar ctx.ui.setStatus surface is never used after the merge.
 //   - Managed timers are cleared by the host at shutdown and by the plugin when it ends the session.
-//   - pi.registerCommand registers retry; pi.registerTool registers the five Realm tools. When the
+//   - pi.registerCommand registers retry; pi.registerTool registers the ten Realm tools. When the
 //     persisted toggle (bounds.enabled, ADR-0001) is off, the plugin registers 0 tools and paints 0 times.
 //   - getAllTools/getActiveTools/setActiveTools maintain the fail-closed allowlist.
 // bash remains on the allowlist and the tool_call backstop refuses it. Neither removal nor
@@ -29,6 +29,9 @@ import type { StateSnapshot } from "../core/state-machine.js";
 import {
   PASS_THROUGH_HOST_TOOLS,
   REALM_WRITE_NAME,
+  REALM_EDIT_NAME,
+  REALM_ROLLBACK_NAME,
+  REALM_TOOL_NAMES,
   realmToolDefinitions,
   type DaemonCall,
   type HostToolDefinition,
@@ -186,20 +189,20 @@ export interface ActiveSession {
 
 export const REALM_RETRY_COMMAND = "realm-retry";
 
-// The Omp plugin toggle text line (SCR-OmpPluginToggle, AC-36/AC-37). State is always a text line,
-// never position or color alone: exactly two states exist. The switch target is 48x28 px (WCAG 2.2
-// SC 2.5.8, a11y sheet). The plugin never paints this line; it is the contract text a host
-// renders under PLUGIN_TOGGLE_WIDGET_KEY, separate from the status paints under
-// REALM_WIDGET_KEY. Only the on state can be reached from the plugin, because bounds.enabled
-// false returns before any handler exists (AC-37: 0 handlers, 0 paints); the off line stays
-// the contract text for hosts that render it.
+// The Omp plugin toggle text line (SCR-OmpPluginToggle, AC-36/AC-37): exactly two states, text never
+// position/color alone; switch target 48x28 px (WCAG 2.2 SC 2.5.8). The plugin never paints this line;
+// it is host-rendered contract text under PLUGIN_TOGGLE_WIDGET_KEY. Only the on state is reachable from
+// the plugin (bounds.enabled false returns before any handler exists, AC-37); the off line stays as-is.
 export const PLUGIN_TOGGLE_TARGET = Object.freeze({ widthPx: 48, heightPx: 28 });
 export function pluginToggleLine(enabled: boolean): string {
-  return enabled ? "Realm plugin on — 5 tools registered" : "Realm plugin off — 0 tools registered, status hidden";
+  return enabled ? `Realm plugin on — ${String(REALM_TOOL_NAMES.length)} tools registered` : "Realm plugin off — 0 tools registered, status hidden";
 }
 
-// Host tools the tool_call guard checks against the daemon status: edit, the built-in that writes outside the realm. The Realm
-// write is never hidden: it replaces the built-in write (spike S1), reaches the daemon in every state, and the daemon decides it
+// The guarded host-tool name: edit. Since Phase 91 the Realm edit shares that name and, registered as an extension
+// tool, replaces the built-in edit (spike S1), so a model edit call is the Realm edit: the guard below treats it like
+// the Realm write (never hidden, daemon decides) once a session exists. This list therefore only bites on the
+// no-session path, where an edit call is refused before any daemon exists. The Realm write likewise replaces the
+// built-in write (spike S1), reaches the daemon in every state, and the daemon decides it
 // (advisory: the write lands with its warning; fail-closed: refused). The names in PASS_THROUGH_HOST_TOOLS pass the guard; in
 // fail-closed mode the backstop refuses every other tool name.
 export const GUARDED_HOST_TOOLS: readonly string[] = Object.freeze(["edit"]);
@@ -762,13 +765,13 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
     const outcome = await client.call(call).catch((error: unknown) => {
-      // A lost link is reported to the re-attach wait while re-attach is on. A write or exec whose request was delivered and
+      // A lost link is reported to the re-attach wait while re-attach is on. A write, edit, rollback or exec whose request was delivered and
       // whose reply was then lost or undecodable may have taken effect: it is reported as unknown and is never dispatched again. A daemon
       // refusal and a request that never reached the socket keep their code. A read keeps the code it failed with.
       if (session.onLinkLost !== null && isLinkLostCode(codeOfError(error))) {
         reportLinkLoss(session, codeOfError(error), () => live === session && session.client === client);
       }
-      if (("write" in call || "exec" in call) && error instanceof SentRequestError) {
+      if (("write" in call || "edit" in call || "rollback" in call || "exec" in call) && error instanceof SentRequestError) {
         throw makeRealmError("AUDIT_OUTCOME_UNKNOWN");
       }
       throw error;
@@ -847,7 +850,7 @@ export async function guardHostToolCall(
     }
     return backstopVerdict(toolName, null, PASS_THROUGH_HOST_TOOLS);
   }
-  if (PASS_THROUGH_HOST_TOOLS.includes(toolName) && toolName !== REALM_WRITE_NAME) {
+  if (PASS_THROUGH_HOST_TOOLS.includes(toolName) && toolName !== REALM_WRITE_NAME && toolName !== REALM_EDIT_NAME && toolName !== REALM_ROLLBACK_NAME) {
     return undefined;
   }
   // Any other host tool is decided by the mode the daemon reports now, so the status is read here, not taken from an earlier read.
@@ -878,11 +881,11 @@ export async function guardHostToolCall(
       paintRefusal(session, codeOfError(error));
     }
     reportLinkLoss(session, codeOfError(error), isCurrent);
-    if (toolName === REALM_WRITE_NAME && session.mode !== "advisory") {
+    if ((toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME) && session.mode !== "advisory") {
       // Fail-closed never hides the Realm write, so the daemon decides it. With no client the daemon call is refused there (B2).
       return undefined;
     }
-    if (toolName === REALM_WRITE_NAME || GUARDED_HOST_TOOLS.includes(toolName)) {
+    if (toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME || GUARDED_HOST_TOOLS.includes(toolName)) {
       // Advisory is the exception: its allowance needs a reachable daemon, which an unreadable status does not confirm.
       return unreadableVerdict(error);
     }
@@ -907,7 +910,7 @@ export async function guardHostToolCall(
   // The mode is published only once the tool set has taken it (P16 b): a refused change leaves the last published mode in place.
   session.mode = status.mode;
   paintStatusRead(session, status.snapshot);
-  if (toolName === REALM_WRITE_NAME) {
+  if (toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME) {
     return undefined;
   }
   if (GUARDED_HOST_TOOLS.includes(toolName)) {

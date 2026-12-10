@@ -36,7 +36,7 @@ import {
 // The dispatcher surface this module may touch: `call` only (P5-D11, D-88).
 export type McpDispatcher = Pick<ToolDispatcher, "call">;
 
-const TOOL_NAMES: readonly ToolName[] = ["exec", "read", "write", "list", "status", "retry"];
+const TOOL_NAMES: readonly ToolName[] = ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"];
 
 function isToolName(value: string): value is ToolName {
   return (TOOL_NAMES as readonly string[]).includes(value);
@@ -86,6 +86,45 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
       ifMatchSha256: { type: "string", pattern: "^[0-9a-f]{64}$", description: "64 lowercase hex chars" },
     },
   },
+  edit: {
+    type: "object",
+    additionalProperties: false,
+    required: ["path", "find", "replace"],
+    properties: {
+      path: WORKSPACE_PATH,
+      find: { type: "string", minLength: 1, description: "Text to find; it must occur exactly once in the file." },
+      replace: { type: "string", description: "Text spliced in place of the single occurrence." },
+      ifMatchSha256: { type: "string", pattern: "^[0-9a-f]{64}$", description: "64 lowercase hex chars" },
+    },
+  },
+  checkpoint_create: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id"],
+    properties: {
+      id: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", description: "Checkpoint id to reserve." },
+    },
+  },
+  checkpoint_restore: {
+    type: "object",
+    additionalProperties: false,
+    required: ["id"],
+    properties: {
+      id: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$", description: "Checkpoint id to restore." },
+    },
+  },
+  checkpoint_list: { type: "object", additionalProperties: false, properties: {} },
+  rollback: {
+    type: "object",
+    description:
+      "Roll back earlier writes by reverse-order replay. Give exactly one of seq or correlationId: seq is the checkpoint-chain sequence to roll back to (that call is kept), correlationId addresses a call by its audit correlation id and undoes that call too. dryRun returns the plan and mutates nothing.",
+    additionalProperties: false,
+    properties: {
+      seq: { type: "integer", minimum: 0, description: "Chain sequence to roll back to; records above it are undone." },
+      correlationId: { type: "string", minLength: 1, maxLength: 64, pattern: "^[A-Za-z0-9_-]{1,64}$", description: "Correlation id of the call to undo, and every call after it." },
+      dryRun: { type: "boolean", description: "Plan only: mutate nothing." },
+    },
+  },
   list: {
     type: "object",
     additionalProperties: false,
@@ -106,6 +145,11 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   list: "List a workspace directory to the given depth.",
   status: "Return the lifecycle state with its shared display mapping.",
   retry: "Retry session creation from error state.",
+  edit: "Replace the single occurrence of find in a workspace file, through the write path.",
+  checkpoint_create: "Snapshot the workspace to a checkpoint id (requires a stopped sandbox).",
+  checkpoint_restore: "Restore a checkpoint over the workspace (requires a stopped sandbox).",
+  checkpoint_list: "List the bound session's checkpoints.",
+  rollback: "Undo writes back to a checkpoint-chain seq or a call's correlation id; dryRun plans only.",
 };
 
 // Tool annotations (MCPA-01). These are hints for a host that chooses to use them (MCP specification: "all properties
@@ -124,6 +168,15 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
 //   status: returns the controller snapshot, no effect.
 //   retry:  not read-only (from error it starts the session sandbox) but it acts only on Realm's own session
 //           container and never on workspace content, so not destructive; a repeat after success does nothing.
+//   edit:   replaces one anchored occurrence through the write path (overwrite is destructive); a repeat
+//           finds nothing to replace, so not idempotent; closed domain.
+//   checkpoint_create: copies the workspace into Realm state without changing it, so not destructive; the id
+//           is reserved once, so a repeat refuses rather than re-stating the same state.
+//   checkpoint_restore: replaces the whole workspace tree (destructive); restoring the same checkpoint again
+//           leaves the same tree, so idempotent.
+//   checkpoint_list: as read.
+//   rollback: restores or deletes workspace files by replay (destructive); a repeat re-plans against a new
+//           head, so not idempotent. The dryRun form only plans, but the broader value asks once for both.
 const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
   exec: Object.freeze({
     title: "Run command",
@@ -165,6 +218,41 @@ const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
     readOnlyHint: false,
     destructiveHint: false,
     idempotentHint: true,
+    openWorldHint: false,
+  }),
+  edit: Object.freeze({
+    title: "Edit file",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: false,
+  }),
+  checkpoint_create: Object.freeze({
+    title: "Create checkpoint",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  }),
+  checkpoint_restore: Object.freeze({
+    title: "Restore checkpoint",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  }),
+  checkpoint_list: Object.freeze({
+    title: "List checkpoints",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  }),
+  rollback: Object.freeze({
+    title: "Roll back writes",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
     openWorldHint: false,
   }),
 };

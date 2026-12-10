@@ -61,7 +61,7 @@
           "additionalProperties": {
             "type": "array",
             "uniqueItems": true,
-            "items": { "type": "string", "enum": ["daemon.attach", "fs.read", "fs.write", "fs.list", "exec.argv", "exec.shell"] }
+            "items": { "type": "string", "enum": ["daemon.attach", "fs.read", "fs.write", "fs.destructive", "fs.list", "exec.argv", "exec.shell"] }
           },
           "default": {}
         }

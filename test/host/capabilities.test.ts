@@ -26,9 +26,9 @@ function code(request: HostCapabilityRequest, p: Policy): string | null {
 
 void test("catalog and ceilings", () => {
   assert.deepEqual([...HOST_CAPABILITIES], [
-    "daemon.attach", "fs.read", "fs.write", "fs.list", "exec.argv", "exec.shell", "net.egress", "credential.read", "host.tools.restrict",
+    "daemon.attach", "fs.read", "fs.write", "fs.destructive", "fs.list", "exec.argv", "exec.shell", "net.egress", "credential.read", "host.tools.restrict",
   ]);
-  assert.deepEqual([...integrationCeiling("mcp-config")], ["daemon.attach", "fs.read", "fs.write", "fs.list", "exec.argv", "exec.shell"]);
+  assert.deepEqual([...integrationCeiling("mcp-config")], ["daemon.attach", "fs.read", "fs.write", "fs.destructive", "fs.list", "exec.argv", "exec.shell"]);
   assert.deepEqual([...integrationCeiling("extension")], [...HOST_CAPABILITIES]);
   assert.equal(isWithinCeiling("mcp-config", req("net.egress", "a:1")), false);
   assert.equal(isWithinCeiling("extension", req("net.egress", "a:1")), true);

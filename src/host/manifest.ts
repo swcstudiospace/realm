@@ -214,7 +214,7 @@ export function parseHostPluginManifest(input: unknown): HostPluginManifest {
   );
 }
 
-const MCP_CAPABILITIES: readonly HostCapability[] = ["daemon.attach", "fs.read", "fs.write", "fs.list", "exec.argv", "exec.shell"];
+const MCP_CAPABILITIES: readonly HostCapability[] = ["daemon.attach", "fs.read", "fs.write", "fs.destructive", "fs.list", "exec.argv", "exec.shell"];
 const OMP_CAPABILITIES: readonly HostCapability[] = [...MCP_CAPABILITIES, "host.tools.restrict"];
 // The value package.json already declares in omp.extensions, without the leading "./".
 const OMP_ENTRY = "dist/src/omp/extension.js";

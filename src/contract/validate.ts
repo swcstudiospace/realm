@@ -42,7 +42,7 @@ export type CapabilityAttachAuth = "label" | "siws";
 
 // The capabilityTokens policy key (CAPT-04): whether the daemon mints and checks capability tokens, in which wire
 // format and under which attach proof, how long one lives, and which capabilities each host's token carries. A host
-// with no entry in profiles gets all six.
+// with no entry in profiles gets all seven.
 export interface CapabilityTokenPolicy {
   readonly mode: CapabilityTokenMode;
   readonly format: CapabilityTokenFormat;
@@ -93,6 +93,26 @@ export interface ListParams {
   readonly depth: number;
 }
 
+// The arguments of an edit call: a capped read, a single-occurrence anchored replace, then the write path.
+export interface EditParams {
+  readonly path: string;
+  readonly find: string;
+  readonly replace: string;
+  readonly ifMatchSha256?: string;
+}
+
+// The arguments of a checkpoint create or restore call: the checkpoint id to reserve or to restore.
+export interface CheckpointIdParams {
+  readonly id: string;
+}
+
+// The arguments of a rollback call: exactly one of seq or correlationId (enforced by the dispatcher), and dryRun for plan-only.
+export interface RollbackParams {
+  readonly seq?: number;
+  readonly correlationId?: string;
+  readonly dryRun?: boolean;
+}
+
 // The arguments of a call that takes none.
 export type NoParams = Readonly<Record<string, never>>;
 
@@ -101,9 +121,14 @@ export interface ToolParams {
   readonly exec: ExecParams;
   readonly read: ReadParams;
   readonly write: WriteParams;
+  readonly edit: EditParams;
   readonly list: ListParams;
   readonly status: NoParams;
   readonly retry: NoParams;
+  readonly checkpoint_create: CheckpointIdParams;
+  readonly checkpoint_restore: CheckpointIdParams;
+  readonly checkpoint_list: NoParams;
+  readonly rollback: RollbackParams;
 }
 
 // The name of a tool, one of the keys of ToolParams.

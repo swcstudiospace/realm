@@ -81,7 +81,7 @@ void test("a manifest reattach block bounds the plugin's re-attach streak and it
   await hook.shutdown();
 });
 
-void test("the five Realm tools and the retry command register once, and a second start does not register them again", () => {
+void test("the ten Realm tools and the retry command register once, and a second start does not register them again", () => {
   const rig = rigOf([]);
   const pi = new MemoryOmpHost();
   createRealmPlugin(pi, { attachDaemon: (root) => rig.deps.attachDaemon(root) });

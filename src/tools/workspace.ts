@@ -1,4 +1,4 @@
-// Workspace file handlers (D-88, D-98, TOOL-03). These are the read, list, and write handlers
+// Workspace file handlers (D-88, D-98, TOOL-03). These are the read, list, write, and edit handlers
 // the dispatcher calls for the file tools. This is the only module under src/tools/ that
 // imports lockedWrite, readFileCapped, or listDir (D-88).
 //
@@ -34,7 +34,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { AuditEntryInput } from "../audit/log.js";
-import type { ListParams, ReadParams, WriteParams } from "../contract/validate.js";
+import type { EditParams, ListParams, ReadParams, WriteParams } from "../contract/validate.js";
 import { RealmError, makeRealmError } from "../core/errors.js";
 import { canonicalize } from "../fs/canonicalize.js";
 import { assertCredentialAccess, relPathOf } from "../fs/credentials.js";
@@ -176,6 +176,47 @@ export function listWorkspaceDir(deps: WorkspaceDeps, params: Pick<ListParams, "
     () => listDir(deps.boundRoot, params.path, { credentialAllow: deps.credentialAllow }),
     () => ({}),
   );
+}
+
+// The byte cap of the read an edit makes before it replaces: the read tool's maximum (the frozen schema's
+// read maxBytes ceiling), restated here so an edit never reads more than a read call may return.
+const EDIT_MAX_BYTES = 1_048_576;
+
+// Anchored edit (Phase 91): read the target capped, require exactly one occurrence of find, splice replace
+// in its place, then write through writeWorkspaceFile, so the mutation gate, lock probe, pre-write capture,
+// audit pair and returned digest are exactly a write's. The read runs before the write lock, so a concurrent
+// writer can stale the copy between the two; ifMatchSha256, when given, is enforced again by lockedWrite
+// under the lock, which is what makes the anchored replace safe to retry. A target that is absent, binary,
+// or does not hold find exactly once is SCHEMA_INVALID; a target past the read cap is POLICY_DENIED.
+export function editWorkspaceFile(deps: WorkspaceDeps, params: EditParams): WriteOutcome {
+  const gate = deps.mutationGate();
+  if (gate.outcome === "refused") {
+    throw makeRealmError(gate.code);
+  }
+  const read = readFileCapped(deps.boundRoot, params.path, {
+    maxBytes: EDIT_MAX_BYTES,
+    credentialAllow: deps.credentialAllow,
+  });
+  if (read.status === "absent") {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  if (read.truncated) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const content = Buffer.from(read.content).toString("utf8");
+  if (!Buffer.from(content, "utf8").equals(read.content)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  const first = content.indexOf(params.find);
+  if (first < 0 || content.indexOf(params.find, first + 1) >= 0) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  const edited = content.slice(0, first) + params.replace + content.slice(first + params.find.length);
+  return writeWorkspaceFile(deps, {
+    path: params.path,
+    content: edited,
+    ...(params.ifMatchSha256 === undefined ? {} : { ifMatchSha256: params.ifMatchSha256 }),
+  });
 }
 
 // Runs one file call between its admission and result lines. The admission line is written

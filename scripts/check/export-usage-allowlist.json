@@ -629,11 +629,6 @@
     },
     {
       "file": "src/omp/tools.ts",
-      "name": "REALM_TOOL_NAMES",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/tools.ts",
       "name": "failClosedToolNames",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
@@ -1666,11 +1661,6 @@
       "file": "src/rollback/replay.ts",
       "name": "ROLLBACK_EXECUTE_MAX_STEPS",
       "reason": "Rollback n2-4 test-only seam: the per-replay step cap pinned by plan tests; the daemon bound covers it"
-    },
-    {
-      "file": "src/rollback/replay.ts",
-      "name": "ReplayDeps",
-      "reason": "Rollback n2-4 test-only seam: the replay dependency seam implemented by test doubles"
     },
     {
       "file": "src/tools/workspace.ts",

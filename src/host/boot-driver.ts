@@ -45,8 +45,8 @@ import type {
   HostTimers,
 } from "./types.js";
 
-// The six Realm tools. The guard passes these on the link state alone; any other name is classified by the daemon's mode.
-export const STDIO_TOOLS: readonly ToolName[] = Object.freeze(["exec", "read", "write", "list", "status", "retry"] as const);
+// The eleven Realm tools. The guard passes these on the link state alone; any other name is classified by the daemon's mode.
+export const STDIO_TOOLS: readonly ToolName[] = Object.freeze(["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"] as const);
 
 // What an entry point decides exit and exposure on.
 export interface BootDriverOutcome {

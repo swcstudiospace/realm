@@ -43,7 +43,7 @@ function sorted(value: unknown): string[] {
 // too. A bound only the frozen side names must also be on the descriptor.
 const SHARED_KEYWORDS = ["type", "const", "minimum", "maximum", "minLength", "minItems", "items", "pattern"] as const;
 
-void test("TOOL-05: the descriptors list exactly the six tools the frozen schema defines", () => {
+void test("TOOL-05: the descriptors list exactly the eleven tools the frozen schema defines", () => {
   assert.deepEqual(MCP_TOOL_DESCRIPTORS.map((descriptor) => descriptor.name).sort(), Object.keys(rootProperties).sort());
   for (const descriptor of MCP_TOOL_DESCRIPTORS) {
     assert.equal(typeof descriptor.description, "string");

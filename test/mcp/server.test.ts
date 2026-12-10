@@ -176,7 +176,7 @@ void test("TOOL-05: closing stdin shuts the server down without hanging", async 
 
 const MODERN_META = { [META_PROTOCOL_VERSION]: MCP_MODERN_VERSION };
 const CLIENT = { name: "test-client", version: "0" };
-const TOOL_NAMES = ["exec", "read", "write", "list", "status", "retry"];
+const TOOL_NAMES = ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"];
 
 // The version the manifest declares, read here independently of the code under test (the release job rewrites it).
 function manifestVersion(): string {

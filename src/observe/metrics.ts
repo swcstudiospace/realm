@@ -18,7 +18,7 @@ import {
 
 const METRICS_SCHEMA = 1;
 export const BUCKET_UPPER_BOUNDS_MS = [5, 25, 100, 500, 2_000, 10_000, 60_000, 300_000] as const;
-const TOOL_CALL_NAMES = ["exec", "read", "write", "list", "status", "retry", "unknown"] as const;
+const TOOL_CALL_NAMES = ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "unknown"] as const;
 const TOOL_CALL_OUTCOMES = ["done", "refused", "failed"] as const;
 
 export type LoggedToolName = (typeof TOOL_CALL_NAMES)[number];

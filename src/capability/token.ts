@@ -19,7 +19,7 @@ import { HOST_IDS, type HostCapability, type HostId } from "../host/types.js";
 
 export const TOKEN_PREFIX = "rcap1";
 
-// The six capabilities of the mcp-config ceiling. The runtime list is read from the host layer, so the token, the
+// The seven capabilities of the mcp-config ceiling. The runtime list is read from the host layer, so the token, the
 // policy schema and the host layer cannot drift; the type excludes the three capabilities outside that ceiling.
 export type TokenCapability = Exclude<HostCapability, "net.egress" | "credential.read" | "host.tools.restrict">;
 
@@ -112,7 +112,7 @@ function decodeStrict(text: string): Buffer | null {
   return bytes.toString("base64url") === text ? bytes : null;
 }
 
-// Sorted and unique, every member inside the six.
+// Sorted and unique, every member inside the seven.
 function capsOf(value: unknown): readonly TokenCapability[] | null {
   if (!Array.isArray(value)) {
     return null;

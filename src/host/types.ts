@@ -143,6 +143,7 @@ export type HostCapability =
   | "daemon.attach"
   | "fs.read"
   | "fs.write"
+  | "fs.destructive"
   | "fs.list"
   | "exec.argv"
   | "exec.shell"

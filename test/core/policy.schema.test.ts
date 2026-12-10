@@ -271,7 +271,7 @@ void test("the capabilityTokens schema: host ids equal HOST_IDS and capabilities
   assert.deepEqual(new Set(schema.properties.profiles.propertyNames.enum), new Set<string>(HOST_IDS));
   assert.equal(schema.properties.profiles.propertyNames.enum.length, HOST_IDS.length);
   const capabilities = schema.properties.profiles.additionalProperties.items.enum;
-  assert.equal(capabilities.length, 6);
+  assert.equal(capabilities.length, 7);
   assert.deepEqual(new Set(capabilities), new Set<string>(integrationCeiling("mcp-config")));
 });
 
