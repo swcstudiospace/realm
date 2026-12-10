@@ -122,6 +122,8 @@ void test("realm mcp spawns the detached daemon when none answers, claims the wo
       return Promise.resolve({ outcome: "refused", tool: null, code: "REALM_NOT_ACTIVE", retryable: false });
     },
     metrics: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+    rollbackPlan: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+    rollbackExecute: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
     close: () => undefined,
   });
   const spawn: SpawnDaemon = (_file, args) => {
@@ -182,6 +184,8 @@ void test("realm mcp waits for a daemon that holds its socket but has not answer
       up: () => Promise.resolve(statusFor(selection)),
       call: () => Promise.resolve({ outcome: "refused", tool: null, code: "REALM_NOT_ACTIVE", retryable: false }),
       metrics: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+      rollbackPlan: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+      rollbackExecute: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
       close: () => undefined,
     });
     const spawn: SpawnDaemon = (_file, args) => {
@@ -221,6 +225,8 @@ void test("realm mcp with no daemon that ever answers serves, writes DAEMON_STAR
     up: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
     call: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
     metrics: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+    rollbackPlan: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+    rollbackExecute: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
     close: () => undefined,
   });
   const spawn: SpawnDaemon = (_file, args) => {
@@ -262,6 +268,8 @@ void test("realm mcp --workspace attaches its client to the selection of that wo
       },
       call: () => Promise.resolve({ outcome: "refused", tool: null, code: "REALM_NOT_ACTIVE", retryable: false }),
       metrics: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+      rollbackPlan: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+      rollbackExecute: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
       close: () => undefined,
     };
   };
@@ -304,6 +312,8 @@ void test("realm acp --workspace attaches its client to the selection of that wo
       },
       call: () => Promise.resolve({ outcome: "refused", tool: null, code: "REALM_NOT_ACTIVE", retryable: false }),
       metrics: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+      rollbackPlan: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+      rollbackExecute: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
       close: () => undefined,
     };
   };
@@ -333,6 +343,8 @@ void test("realm acp --workspace refuses an up whose reply names another session
     up: () => Promise.reject(makeRealmError("SCHEMA_INVALID")),
     call: () => Promise.resolve({ outcome: "refused", tool: null, code: "REALM_NOT_ACTIVE", retryable: false }),
     metrics: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+    rollbackPlan: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+    rollbackExecute: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
     close: () => undefined,
   });
   const input = new PassThrough();

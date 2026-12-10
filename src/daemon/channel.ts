@@ -24,6 +24,8 @@ export const CONTROL_METHODS = [
   "host-boot",
   "capability-attach",
   "desktop-attach",
+  "rollback-plan",
+  "rollback-execute",
 ] as const;
 export type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -73,6 +75,13 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // Phase 71 U2 (WS2): the attach probe runs inside the daemon under the
   // transport bound, so the client bound only covers the socket round trip.
   "desktop-attach": SOCKET_TIMEOUT_MS,
+  // Rollback (n2-4 SPE-45731): the plan reads one chain (fast); the replay runs
+  // at most ROLLBACK_EXECUTE_MAX_STEPS steps of at most REPLAY_STEP_TIMEOUT_MS each,
+  // so the execute bound covers the worst case (100 * 60 s) with margin. Both
+  // constants are mirrored, not imported: this module keeps its five-import
+  // allowlist (P6-D10). The channel test pins this bound above their product.
+  "rollback-plan": 30_000,
+  "rollback-execute": 6_300_000,
 });
 
 // The socket is chmod to this mode after listen (P6-D3).
@@ -254,7 +263,13 @@ function selectionOfRecord(value: unknown): ControlSelection | undefined {
 export function parseControlSelection(
   method: ControlMethod,
   params: unknown,
-): { readonly selection: ControlSelection | null; readonly correlationId?: string; readonly graphId?: string; readonly tenancy?: Tenancy } {
+): {
+  readonly selection: ControlSelection | null;
+  readonly correlationId?: string;
+  readonly graphId?: string;
+  readonly tenancy?: Tenancy;
+  readonly rollback?: { readonly toSeq: number; readonly planDigest?: string };
+} {
   if (method === "up") {
     if (!isRecord(params) || !isWorkspaceRoot(params["workspaceRoot"])) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -364,11 +379,38 @@ export function parseControlSelection(
     }
     return { selection, correlationId: caller };
   }
+  // Rollback (n2-4 SPE-45731): plan carries selection + toSeq; execute adds the
+  // plan digest the operator confirmed. Values are shape-checked here; the
+  // daemon re-derives the plan and refuses on digest mismatch.
+  if (method === "rollback-plan") {
+    if (!isRecord(params) || !hasExactKeys(params, ["selection", "toSeq"])) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection, rollback: { toSeq: rollbackToSeq(params["toSeq"]) } };
+  }
+  if (method === "rollback-execute") {
+    if (!isRecord(params) || !hasExactKeys(params, ["selection", "toSeq", "planDigest"])) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const digest = params["planDigest"];
+    if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection, rollback: { toSeq: rollbackToSeq(params["toSeq"]), planDigest: digest } };
+  }
   // Every other method carries the selection alone.
   if (!hasExactKeys(params, ["selection"])) {
     throw makeRealmError("SCHEMA_INVALID");
   }
   return { selection };
+}
+
+// The rollback toSeq: a non-negative integer; anything else is SCHEMA_INVALID.
+function rollbackToSeq(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return value;
 }
 
 // The params every selected request sends. Only the two fields are copied, so nothing else crosses the wire.

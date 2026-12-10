@@ -69,6 +69,8 @@ void test("realm up with a stale configured workspaceRoot: exit 1, POLICY_DENIED
         up: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
         call: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
         metrics: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+        rollbackPlan: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+        rollbackExecute: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
         close: () => undefined,
       };
     };
@@ -141,6 +143,8 @@ void test("realm up with an existing configured workspaceRoot and a healthy daem
         }),
       call: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
       metrics: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+      rollbackPlan: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+      rollbackExecute: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
       close: () => undefined,
     });
     const send: SendControlRequest = (_socketPath, request) =>

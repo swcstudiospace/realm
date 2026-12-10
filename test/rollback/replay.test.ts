@@ -1,0 +1,282 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { RealmError } from "../../src/core/errors.js";
+import type { AuditEntryInput } from "../../src/audit/log.js";
+import type { LockTable } from "../../src/fs/locks.js";
+import { LockTable as RealLocks } from "../../src/fs/locks.js";
+import { bindRoot } from "../../src/fs/root.js";
+import type { PinnedRoot } from "../../src/fs/root.js";
+import type { ToolOutcome } from "../../src/tools/dispatch.js";
+import type { GateOutcome } from "../../src/lifecycle/mutation-gate.js";
+import { capturePreImage } from "../../src/rollback/store.js";
+import {
+  executeRollback,
+  planRollback,
+  type ReplayDeps,
+  ROLLBACK_EXECUTE_MAX_STEPS,
+} from "../../src/rollback/replay.js";
+
+const SESSION = "sess-rollback";
+const GENESIS = "0".repeat(64);
+
+function sha256Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+interface Fixture {
+  readonly base: string;
+  readonly stateDir: string;
+  readonly ws: string;
+  readonly pinned: PinnedRoot;
+  readonly locks: LockTable;
+  readonly audit: AuditEntryInput[];
+}
+
+function makeFixture(t: { after: (fn: () => void) => void }): Fixture {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-rollback-")));
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+  const ws = join(base, "ws");
+  mkdirSync(ws, { recursive: true });
+  return {
+    base,
+    stateDir: join(base, "state"),
+    ws,
+    pinned: bindRoot(ws),
+    locks: new RealLocks(),
+    audit: [],
+  };
+}
+
+interface ChainEntry {
+  readonly tool: string;
+  readonly correlationId: string;
+}
+
+// Writes a valid hash-chained ledger for the session. Records are seq 1..N in
+// array order; prev links each raw line to the last.
+function writeChain(f: Fixture, entries: readonly ChainEntry[]): void {
+  const dir = join(f.stateDir, "ledger");
+  mkdirSync(dir, { recursive: true });
+  let prev = GENESIS;
+  const lines: string[] = [];
+  entries.forEach((entry, index) => {
+    const record = {
+      at: "2026-01-01T00:00:00.000Z",
+      sessionId: SESSION,
+      correlationId: entry.correlationId,
+      tool: entry.tool,
+      outcome: "ok",
+      call: sha256Hex(entry.correlationId),
+      auditSeq: index + 1,
+      seq: index + 1,
+      prev,
+    };
+    const text = JSON.stringify(record);
+    lines.push(text);
+    prev = sha256Hex(text);
+  });
+  writeFileSync(join(dir, `${SESSION}.chain.jsonl`), lines.map((line) => `${line}\n`).join(""), "utf8");
+}
+
+function depsFor(f: Fixture, writes: Map<string, string>, calls: string[]): ReplayDeps {
+  return {
+    pinned: f.pinned,
+    locks: f.locks,
+    credentialAllow: [],
+    audit: (entry) => {
+      f.audit.push(entry);
+    },
+    mutationGate: (): GateOutcome => ({ outcome: "proceed" }),
+    dispatcherCall: (tool: unknown, correlationId: string) => {
+      calls.push(correlationId);
+      if (typeof tool !== "object" || tool === null || !("write" in tool)) {
+        return Promise.reject(new Error("replay test double handles writes only"));
+      }
+      const params = tool.write;
+      if (typeof params !== "object" || params === null || !("path" in params) || !("content" in params)) {
+        return Promise.reject(new Error("replay test double handles writes only"));
+      }
+      const path = params.path;
+      const content = params.content;
+      if (typeof path !== "string" || typeof content !== "string") {
+        return Promise.reject(new Error("replay test double handles writes only"));
+      }
+      writes.set(path, content);
+      writeFileSync(join(f.ws, path), content, "utf8");
+      return Promise.resolve({ outcome: "done", tool: "write", value: { sha256: "x", bytes: 1, warning: null } } satisfies ToolOutcome);
+    },
+  };
+}
+
+function captureWrite(
+  f: Fixture,
+  correlationId: string,
+  path: string,
+  preImage: Buffer | null,
+  existed: boolean,
+  tooLarge = false,
+): void {
+  capturePreImage({ stateDir: f.stateDir, sessionId: SESSION, correlationId, path, preImage, existed, tooLarge });
+}
+
+function assertRefuses(action: () => unknown, code: string): void {
+  assert.throws(
+    action,
+    (error: unknown) => error instanceof RealmError && error.code === code,
+  );
+}
+
+void test("plan refuses a broken chain", (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  writeFileSync(join(f.stateDir, "ledger", `${SESSION}.chain.jsonl`), "not-json\n", "utf8");
+  assertRefuses(() => planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 }), "ROLLBACK_REFUSED");
+});
+
+void test("plan refuses an empty range", (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  captureWrite(f, "c1", "doc.txt", Buffer.from("old"), true);
+  assertRefuses(() => planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 1 }), "ROLLBACK_REFUSED");
+});
+
+void test("plan restores newest first, then stops at exec with the rest pending", (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [
+    { tool: "write", correlationId: "c1" },
+    { tool: "write", correlationId: "c2" },
+    { tool: "exec", correlationId: "c3" },
+    { tool: "write", correlationId: "c4" },
+  ]);
+  captureWrite(f, "c1", "a.txt", Buffer.from("a-old"), true);
+  captureWrite(f, "c2", "b.txt", null, false);
+  captureWrite(f, "c4", "d.txt", Buffer.from("d-old"), true);
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  // Newest first: c4 restore, then c3 stops the walk; c2 and c1 are pending.
+  assert.deepEqual(
+    plan.steps.map((step) => [step.seq, step.kind]),
+    [[4, "restore"]],
+  );
+  assert.equal(plan.steps[0]?.path, "d.txt");
+  assert.ok(plan.blockedAt);
+  assert.equal(plan.blockedAt.seq, 3);
+  assert.equal(plan.blockedAt.tool, "exec");
+  assert.deepEqual(plan.pending, [2, 1]);
+  assert.equal(typeof plan.digest, "string");
+  assert.equal(plan.digest.length, 64);
+});
+
+void test("execute restores bytes and emits a receipt with an audit line", async (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  captureWrite(f, "c1", "doc.txt", Buffer.from("original"), true);
+  writeFileSync(join(f.ws, "doc.txt"), "changed", "utf8");
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  const writes = new Map<string, string>();
+  const calls: string[] = [];
+  const receipt = await executeRollback({
+    stateDir: f.stateDir,
+    sessionId: SESSION,
+    toSeq: 0,
+    planDigest: plan.digest,
+    deps: depsFor(f, writes, calls),
+  });
+  assert.equal(receipt.done.length, 1);
+  assert.equal(receipt.done[0]?.seq, 1);
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "original");
+  assert.equal(calls.length, 1);
+  // The receipt itself is audited.
+  assert.ok(f.audit.some((line) => line.tool === "rollback"));
+});
+
+void test("execute refuses a stale digest", async (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  captureWrite(f, "c1", "doc.txt", Buffer.from("original"), true);
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  const first = plan.digest[0] === "0" ? "1" : "0";
+  const stale = `${first}${plan.digest.slice(1)}`;
+  const writes = new Map<string, string>();
+  await assert.rejects(
+    executeRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0, planDigest: stale, deps: depsFor(f, writes, []) }),
+    (error: unknown) => error instanceof RealmError && error.code === "ROLLBACK_REFUSED",
+  );
+  assert.equal(writes.size, 0);
+});
+
+void test("execute deletes a created file and treats an absent target as done", async (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [
+    { tool: "write", correlationId: "c1" },
+    { tool: "write", correlationId: "c2" },
+  ]);
+  captureWrite(f, "c1", "gone.txt", null, false);
+  captureWrite(f, "c2", "also-gone.txt", null, false);
+  writeFileSync(join(f.ws, "gone.txt"), "created", "utf8");
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  assert.deepEqual(
+    plan.steps.map((step) => step.kind),
+    ["delete-created", "delete-created"],
+  );
+  const receipt = await executeRollback({
+    stateDir: f.stateDir,
+    sessionId: SESSION,
+    toSeq: 0,
+    planDigest: plan.digest,
+    deps: depsFor(f, new Map(), []),
+  });
+  assert.equal(receipt.done.length, 2);
+  assert.equal(existsSync(join(f.ws, "gone.txt")), false);
+});
+
+void test("execute stops at the first failure with a receipt", async (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [
+    { tool: "write", correlationId: "c1" },
+    { tool: "write", correlationId: "c2" },
+  ]);
+  captureWrite(f, "c1", "a.txt", Buffer.from("a-old"), true);
+  captureWrite(f, "c2", "b.txt", Buffer.from("b-old"), true);
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  let calls = 0;
+  const deps = depsFor(f, new Map(), []);
+  const failing: ReplayDeps = {
+    ...deps,
+    dispatcherCall: () => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve({ outcome: "refused", tool: "write", code: "LOCK_CONFLICT", retryable: true } satisfies ToolOutcome);
+      }
+      return Promise.reject(new Error("must not run past the first failure"));
+    },
+  };
+  const receipt = await executeRollback({
+    stateDir: f.stateDir,
+    sessionId: SESSION,
+    toSeq: 0,
+    planDigest: plan.digest,
+    deps: failing,
+  });
+  assert.equal(receipt.done.length, 0);
+  assert.equal(receipt.blockedAt?.seq, 2);
+  assert.deepEqual(receipt.pending, [1]);
+});
+
+void test("a max-steps plan refuses instead of running unbounded", (t) => {
+  const f = makeFixture(t);
+  const entries = Array.from({ length: ROLLBACK_EXECUTE_MAX_STEPS + 1 }, (_, index) => ({
+    tool: "write" as const,
+    correlationId: `c${String(index + 1)}`,
+  }));
+  writeChain(f, entries);
+  for (const entry of entries) {
+    captureWrite(f, entry.correlationId, `${entry.correlationId}.txt`, Buffer.from("old"), true);
+  }
+  assertRefuses(() => planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 }), "ROLLBACK_REFUSED");
+});

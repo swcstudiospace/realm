@@ -31,6 +31,7 @@
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { AuditEntryInput } from "../audit/log.js";
 import type { ListParams, ReadParams, WriteParams } from "../contract/validate.js";
@@ -43,9 +44,49 @@ import { readFileCapped, type ReadResult } from "../fs/read.js";
 import type { PinnedRoot } from "../fs/root.js";
 import { lockedWrite } from "../fs/write.js";
 import type { GateOutcome } from "../lifecycle/mutation-gate.js";
+import { ROLLBACK_FILE_MAX_BYTES } from "../rollback/store.js";
+
+// Reads the target's current bytes for the pre-write hook: null when the write
+// would create the file, or when the file exceeds the capture cap (tooLarge).
+// Runs after the lock probe and credential check, so the path is verified.
+// Returns null when the target is unreadable, so the caller captures nothing.
+function readPreWrite(target: string): Omit<PreWriteObservation, "path"> | null {
+  try {
+    const stat = statSync(target, { throwIfNoEntry: false });
+    if (stat === undefined) {
+      return { preImage: null, existed: false, tooLarge: false };
+    }
+    if (!stat.isFile() || stat.size > ROLLBACK_FILE_MAX_BYTES) {
+      return { preImage: null, existed: true, tooLarge: true };
+    }
+    const preImage = readFileSync(target);
+    if (preImage.length > ROLLBACK_FILE_MAX_BYTES) {
+      return { preImage: null, existed: true, tooLarge: true };
+    }
+    return { preImage, existed: true, tooLarge: false };
+  } catch {
+    // An unreadable target captures nothing: the step replays as unrestorable
+    // (no pre-image) instead of blocking the write.
+    return null;
+  }
+}
 
 // Writes one audit line. The dispatcher wires this to appendAudit with the session's state dir.
 export type AuditSink = (entry: AuditEntryInput) => void;
+
+// Observes a write before it executes, with the bytes the target holds now (or
+// null when the write would create the file). The dispatcher wires this to the
+// rollback pre-image capture with the call's correlation id; it never fails the
+// call. The target is already lock-probed and credential-checked when the hook runs.
+export interface PreWriteObservation {
+  readonly path: string;
+  readonly preImage: Buffer | null;
+  readonly existed: boolean;
+  readonly tooLarge: boolean;
+}
+
+export type PreWriteHook = (observation: PreWriteObservation) => void;
+
 
 export interface WorkspaceDeps {
   readonly sessionId: string;
@@ -55,6 +96,8 @@ export interface WorkspaceDeps {
   readonly audit: AuditSink;
   // Returns the mutation gate decision for the session's state at call time (D-63).
   readonly mutationGate: () => GateOutcome;
+  // Runs before the write executes, when present. A throwing hook never fails the call.
+  readonly preWrite?: PreWriteHook;
 }
 
 // D-98: the byte count and sha256 of the write, and the advisory warning when the gate allowed
@@ -77,7 +120,15 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   }
   const target = writeTargetOf(deps, params.path);
   precheckLock(deps.locks, target, deps.sessionId);
-
+  const pre = readPreWrite(target);
+  if (pre !== null) {
+    try {
+      deps.preWrite?.({ path: params.path, ...pre });
+    } catch {
+      // A throwing hook never fails the call: the step replays as
+      // unrestorable (no pre-image) instead of blocking the write.
+    }
+  }
   const bytes = Buffer.byteLength(params.content, "utf8");
   // The digest of the input is known before the write, so the admission line names the same bytes as the result line.
   const sha256 = createHash("sha256").update(params.content, "utf8").digest("hex");

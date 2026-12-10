@@ -1638,9 +1638,24 @@
       "reason": "Realm Native Graph Programme n2-3 test-only seam: the anchor publish backoff schedule, pinned by tests; the ledger composes it in-module"
     },
     {
-      "file": "src/audit/checkpoint-chain.ts",
-      "name": "verifyCheckpointChain",
-      "reason": "Realm Native Graph Programme n2-3 test-only seam: the strict checkpoint-chain verifier, pinned by tests including the tamper position; its first production caller is the n2-4 rollback gate"
+      "file": "src/cli/rollback.ts",
+      "name": "ROLLBACK_USAGE",
+      "reason": "Rollback n2-4 test-only seam: the CLI usage string pinned by CLI contract tests"
+    },
+    {
+      "file": "src/rollback/replay.ts",
+      "name": "ROLLBACK_EXECUTE_MAX_STEPS",
+      "reason": "Rollback n2-4 test-only seam: the per-replay step cap pinned by plan tests; the daemon bound covers it"
+    },
+    {
+      "file": "src/rollback/replay.ts",
+      "name": "ReplayDeps",
+      "reason": "Rollback n2-4 test-only seam: the replay dependency seam implemented by test doubles"
+    },
+    {
+      "file": "src/tools/workspace.ts",
+      "name": "PreWriteObservation",
+      "reason": "Rollback n2-4 test-only seam: the pre-write hook payload recorded by hook tests"
     }
   ]
 }

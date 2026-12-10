@@ -41,6 +41,7 @@ import type { LockTable } from "../fs/locks.js";
 import type { ReadResult } from "../fs/read.js";
 import type { PinnedRoot } from "../fs/root.js";
 import type { LifecycleController } from "../lifecycle/controller.js";
+import { capturePreImage } from "../rollback/store.js";
 import { buildExecArgv, type OpenShellRunner, type OpenShellRunOutcome } from "../runtime/openshell.js";
 import { runSandboxExec } from "../runtime/session-execution.js";
 import {
@@ -367,6 +368,20 @@ export class ToolDispatcher {
       audit: (entry) => {
         this.#append({ ...entry, ...scope });
         markAudited();
+      },
+      // Always-on pre-image capture (rollback, n2-4 SPE-45731). The hook runs
+      // inside workspace.ts, which contains a throwing hook or capture so the
+      // call never fails; the step replays as unrestorable instead.
+      preWrite: (observation) => {
+        capturePreImage({
+          stateDir: this.deps.stateDir,
+          sessionId: this.deps.sessionId,
+          correlationId: scope.correlationId,
+          path: observation.path,
+          preImage: observation.preImage,
+          existed: observation.existed,
+          tooLarge: observation.tooLarge,
+        });
       },
     };
   }

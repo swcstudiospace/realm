@@ -168,6 +168,8 @@ function fakeDaemon(options: FakeDaemonOptions): FakeDaemon {
       },
       call: async (tool: unknown) => (options.call === undefined ? REFUSED_STATUS : options.call(tool)),
       metrics: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+      rollbackPlan: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+      rollbackExecute: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
       close: () => {
         record.closes += 1;
       },
@@ -1730,6 +1732,8 @@ function checkpointFixture(t: TestContext): CheckpointFixture {
         up: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
         call: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
         metrics: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+        rollbackPlan: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+        rollbackExecute: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
         close: () => undefined,
       };
     },

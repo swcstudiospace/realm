@@ -35,6 +35,8 @@ export const DRIVER_STATUS: Readonly<Record<ErrorCode, status>> = Object.freeze(
   CLEANUP_FAILED: status.INTERNAL,
   AUDIT_OUTCOME_UNKNOWN: status.INTERNAL,
   OPENSHELL_GATEWAY_LOST: status.UNAVAILABLE,
+  ROLLBACK_REFUSED: status.FAILED_PRECONDITION,
+  ROLLBACK_STORE_FAILED: status.INTERNAL,
 });
 
 // A failure as the driver reports it on the wire: a gRPC code and the human-readable details.

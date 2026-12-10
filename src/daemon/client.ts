@@ -36,9 +36,9 @@ import type { StatusValue, ToolOutcome } from "../tools/dispatch.js";
 import type { PolicyMode } from "../contract/validate.js";
 import type { HostId } from "../host/types.js";
 import type { HostIdentity } from "../capability/host-identity.js";
+import type { BlockedStep, RollbackPlan, RollbackReceipt, ReplayDone } from "../rollback/replay.js";
 import { isSessionId, sessionIdOfWorkspace } from "../session/paths.js";
 import type { SessionQuotaUsage } from "../quotas/quotas.js";
-
 // The status value plus the policy mode the daemon reports (src/contract/validate.ts PolicyMode).
 // notice is present only when the daemon's startup reap destroyed a previous sandbox; it is user-facing text.
 export interface DaemonStatus extends StatusValue {
@@ -64,6 +64,13 @@ export interface DaemonClient {
   // The optional context carries the caller's correlation id (Phase 64): a valid id is sent as the
   // channel field, anything else (absent or malformed) sends no field and the daemon mints over it.
   call(tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome>;
+  // Derives a rollback plan for the session: the replayable prefix of the chain
+  // above toSeq, the first unrestorable step, and the plan digest. Refuses with
+  // ROLLBACK_REFUSED when the chain is broken or the range is empty.
+  rollbackPlan(toSeq: number): Promise<RollbackPlan>;
+  // Executes a confirmed plan: the digest must match the re-derived plan or the
+  // call refuses. Returns the stop-with-receipt outcome, never a partial throw.
+  rollbackExecute(toSeq: number, planDigest: string): Promise<RollbackReceipt>;
   // Reads the in-memory counters. Absent daemon is REALM_NOT_ACTIVE; there is no local report.
   metrics(): Promise<MetricsSnapshot>;
   // Ends the client. Idempotent. Later requests refuse with REALM_NOT_ACTIVE.
@@ -142,6 +149,78 @@ function isToolOutcome(value: unknown): value is ToolOutcome {
     return typeof value["tool"] === "string" && "value" in value;
   }
   return false;
+}
+
+function isReplayStep(value: unknown): value is { kind: string; seq: number; correlationId: string; path: string } {
+  return (
+    isRecord(value) &&
+    (value["kind"] === "restore" || value["kind"] === "delete-created") &&
+    typeof value["seq"] === "number" &&
+    Number.isInteger(value["seq"]) &&
+    typeof value["correlationId"] === "string" &&
+    typeof value["path"] === "string"
+  );
+}
+
+function isBlockedStep(value: unknown): value is BlockedStep {
+  return (
+    isRecord(value) &&
+    typeof value["seq"] === "number" &&
+    Number.isInteger(value["seq"]) &&
+    typeof value["correlationId"] === "string" &&
+    typeof value["tool"] === "string" &&
+    typeof value["reason"] === "string"
+  );
+}
+
+function isRollbackPlan(value: unknown): value is RollbackPlan {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const steps = value["steps"];
+  const blockedAt = value["blockedAt"];
+  const pending = value["pending"];
+  return (
+    typeof value["sessionId"] === "string" &&
+    typeof value["toSeq"] === "number" &&
+    typeof value["headSeq"] === "number" &&
+    Array.isArray(steps) &&
+    steps.every(isReplayStep) &&
+    (blockedAt === null || isBlockedStep(blockedAt)) &&
+    Array.isArray(pending) &&
+    pending.every((seq) => typeof seq === "number") &&
+    typeof value["sessionFields"] === "string" &&
+    typeof value["digest"] === "string" &&
+    /^[0-9a-f]{64}$/.test(value["digest"])
+  );
+}
+
+function isReplayDone(value: unknown): value is ReplayDone {
+  return (
+    isRecord(value) &&
+    (value["kind"] === "restore" || value["kind"] === "delete-created") &&
+    typeof value["seq"] === "number" &&
+    Number.isInteger(value["seq"])
+  );
+}
+
+function isRollbackReceipt(value: unknown): value is RollbackReceipt {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const done = value["done"];
+  const blockedAt = value["blockedAt"];
+  const pending = value["pending"];
+  return (
+    typeof value["planDigest"] === "string" &&
+    /^[0-9a-f]{64}$/.test(value["planDigest"]) &&
+    Array.isArray(done) &&
+    done.every(isReplayDone) &&
+    (blockedAt === null || isBlockedStep(blockedAt)) &&
+    Array.isArray(pending) &&
+    pending.every((seq) => typeof seq === "number") &&
+    typeof value["completedAt"] === "string"
+  );
 }
 
 // The one derivation of a selection in src/: the realpath of the workspace root and the session id that root maps to.
@@ -382,6 +461,24 @@ export function connectDaemon(
     async metrics(): Promise<MetricsSnapshot> {
       const result = await request("metrics", selected);
       if (!isMetricsSnapshot(result)) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+      return result;
+    },
+    async rollbackPlan(toSeq: number): Promise<RollbackPlan> {
+      const params = { selection: selected.selection, toSeq };
+      parseControlSelection("rollback-plan", params);
+      const result = await request("rollback-plan", params);
+      if (!isRollbackPlan(result)) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+      return result;
+    },
+    async rollbackExecute(toSeq: number, planDigest: string): Promise<RollbackReceipt> {
+      const params = { selection: selected.selection, toSeq, planDigest };
+      parseControlSelection("rollback-execute", params);
+      const result = await request("rollback-execute", params);
+      if (!isRollbackReceipt(result)) {
         throw makeRealmError("SCHEMA_INVALID");
       }
       return result;

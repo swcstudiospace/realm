@@ -102,6 +102,8 @@ function fixture(t: TestContext): Fixture {
     up: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
     call: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
     metrics: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+    rollbackPlan: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+    rollbackExecute: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
     close: () => undefined,
   };
   const deps: CheckpointDeps = {

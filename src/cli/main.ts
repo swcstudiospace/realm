@@ -51,15 +51,16 @@ import { controlSocketPath, type EnvironmentLike } from "../session/paths.js";
 import { parseAnchorArgs, runAnchor } from "./anchor.js";
 import { runAuditCommand } from "./audit.js";
 import { runCheckpointCommand } from "./checkpoint.js";
+import { runRollbackCommand } from "./rollback.js";
 import { runHostCommand } from "./host.js";
 import { runStdioHost, type StdioHostFormat, type StdioSignal, type StdioSignals } from "./stdio-host.js";
 import { INIT_USAGE, InitRefusal, parseInitArgs, runInitWithHosts } from "./init.js";
 
-export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "mcp", "acp", "anchor", "audit", "metrics", "checkpoint", "host"] as const;
+export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "mcp", "acp", "anchor", "audit", "metrics", "checkpoint", "host", "rollback"] as const;
 export type CliCommand = (typeof CLI_COMMANDS)[number];
 
 const USAGE =
-  "Usage: realm <init|up|down|status|doctor|mcp|acp|anchor|audit|metrics|checkpoint|host> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|status|down|metrics [--workspace <absolute path>]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm anchor --session <id> [--publish] [--rpc <url>]; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>]; realm host token <status|rotate> [--revoke-previous])";
+  "Usage: realm <init|up|down|status|doctor|mcp|acp|anchor|audit|metrics|checkpoint|host|rollback> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|status|down|metrics [--workspace <absolute path>]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm anchor --session <id> [--publish] [--rpc <url>]; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>])";
 const RETRY_INTERVAL_MS = 25;
 const MCP_POLL_INTERVAL_MS = 100;
 
@@ -83,7 +84,7 @@ function isCliCommand(value: string): value is CliCommand {
 interface ParsedArgv {
   readonly command: CliCommand;
   readonly workspace: string | undefined;
-  // The words after `init`, `doctor`, `anchor`, `audit`, `checkpoint` or `host`; empty for every other command.
+  // The words after `init`, `doctor`, `anchor`, `audit`, `checkpoint`, `host` or `rollback`; empty for every other command.
   readonly words: readonly string[];
   // realm mcp and realm acp only: the canonical mcp-config host id of --host, and whether --reattach was given.
   readonly host: HostId | undefined;
@@ -130,14 +131,14 @@ function parseStdioArgv(command: "mcp" | "acp", rest: readonly string[]): Parsed
 }
 
 // `up`, `status`, `down` and `metrics` take no arguments or `--workspace <path>`. `mcp` and `acp` also take `--host <id>` and
-// `--reattach`. `init`, `anchor`, `audit`, `checkpoint` and `host` take their own words. `doctor` takes --workspace <path>,
+// `--reattach`. `init`, `anchor`, `audit`, `checkpoint`, `host` and `rollback` take their own words. `doctor` takes --workspace <path>,
 // --fix [--dry-run], or no flags.
 function parseArgv(argv: readonly string[]): ParsedArgv | undefined {
   const [command, ...rest] = argv;
   if (command === undefined || !isCliCommand(command)) {
     return undefined;
   }
-  if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host") {
+  if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback") {
     return { command, workspace: undefined, words: rest, host: undefined, reattach: false };
   }
   if (command === "mcp" || command === "acp") {
@@ -819,6 +820,8 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
         : runDoctorFix(resolved, runtimeConfig, parsed.words[1] === "--dry-run");
     case "anchor":
       return runAnchorCommand(parsed.words, deps, stateDir);
+    case "rollback":
+      return runRollbackCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
   }
 }
 
