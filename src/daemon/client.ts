@@ -21,6 +21,7 @@ import type { StateSnapshot } from "../core/state-machine.js";
 import type { DisplayStatus } from "../core/status.js";
 import {
   CONTROL_TIMEOUT_MS,
+  isControlErrorDetail,
   parseControlSelection,
   selectionParams,
   sendRequest,
@@ -319,8 +320,9 @@ export function connectDaemon(
   };
 
   // One request over the channel. The reply's error becomes a RealmError with the daemon's code and causeCode.
-  // Its message is the catalogue reason for that code, the same text the daemon's own RealmError carries.
-  // Channel failures already arrive as RealmError; any other throw can only come from encoding the
+  // A reply detail that passes the wire bound attaches as an own enumerable property and extends the message
+  // past the catalogue reason, the same text the daemon's own refused error carries; an invalid detail is
+  // SCHEMA_INVALID. Channel failures already arrive as RealmError; any other throw can only come from encoding the
   // request body (a value JSON cannot serialize), so it maps to SCHEMA_INVALID.
   const request = async (method: ControlMethod, params?: unknown): Promise<unknown> => {
     if (closed) {
@@ -339,7 +341,21 @@ export function connectDaemon(
       throw makeRealmError("SCHEMA_INVALID");
     }
     if (reply.error !== undefined) {
-      throw makeRealmError(reply.error.code, reply.error.causeCode);
+      const { code, causeCode, detail } = reply.error;
+      if (detail !== undefined && !isControlErrorDetail(detail)) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+      const refused = makeRealmError(code, causeCode);
+      if (detail !== undefined) {
+        Object.defineProperty(refused, "detail", {
+          value: detail,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        refused.message = `${refused.reason} ${detail}`;
+      }
+      throw refused;
     }
     return reply.result;
   };

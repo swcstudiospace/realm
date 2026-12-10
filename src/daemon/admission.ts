@@ -12,12 +12,17 @@ export interface AdmissionLedgerOptions {
 }
 
 // A POLICY_DENIED refusal that names the counts. The code, retryable and reason
-// come unchanged from the catalogue entry; only the message carries the naming,
-// so the catalogue reason stays the single source of the reason text.
+// come unchanged from the catalogue entry; the counts ride on the message and on
+// the detail field, so the catalogue reason stays the single source of the reason
+// text and the detail can cross the control socket to the operator (seams.ts).
 class AdmissionRefusedError extends RealmError {
+  // The counts naming, parenthesised, generated from the numbers only.
+  readonly detail: string;
+
   constructor(activeCount: number, maxSessions: number) {
     super("POLICY_DENIED");
-    this.message = `${this.reason} (${String(activeCount)} of ${String(maxSessions)} sandboxes active)`;
+    this.detail = `(${String(activeCount)} of ${String(maxSessions)} sandboxes active)`;
+    this.message = `${this.reason} ${this.detail}`;
   }
 }
 

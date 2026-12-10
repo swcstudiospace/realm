@@ -9,7 +9,7 @@ import { inspect } from "node:util";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RealmError } from "../../src/core/errors.js";
+import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
 import type { StatusValue, ToolOutcome } from "../../src/tools/dispatch.js";
 import { connectDaemon, selectionOf, type DaemonStatus } from "../../src/daemon/client.js";
 import { decodeRequest, encodeReply, type ControlRequest, type ControlSelection } from "../../src/daemon/channel.js";
@@ -269,6 +269,25 @@ void test("a reply carrying an error throws a RealmError with that catalogue cod
   const client = connectDaemon(stub.socketPath, projectSelection(t));
   await assert.rejects(client.status(), assertRealmError("REALM_UNBOUND"));
   await assert.rejects(client.call({ status: {} }), assertRealmError("REALM_UNBOUND"));
+});
+
+void test("a reply error detail attaches to the thrown RealmError as an own enumerable property and extends its message", async (t) => {
+  const stub = await startStub(t, (request) =>
+    encodeReply({ id: request.id, error: { code: "POLICY_DENIED", detail: "(2 of 2 sandboxes active)" } }),
+  );
+  const client = connectDaemon(stub.socketPath, projectSelection(t));
+  await assert.rejects(client.status(), (error: unknown) => {
+    if (!(error instanceof RealmError)) {
+      return false;
+    }
+    return (
+      error.code === "POLICY_DENIED" &&
+      error.message === `${ERROR_CATALOGUE.POLICY_DENIED.reason} (2 of 2 sandboxes active)` &&
+      "detail" in error &&
+      error.detail === "(2 of 2 sandboxes active)" &&
+      Object.prototype.propertyIsEnumerable.call(error, "detail")
+    );
+  });
 });
 
 void test("status accepts a reply whose display has no degraded key, and one from a 0.3 daemon that still carries degraded: false", async (t) => {

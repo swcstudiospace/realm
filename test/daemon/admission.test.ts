@@ -29,6 +29,7 @@ void test("a third distinct reservation in one synchronous turn is refused with 
   assert.equal(refused.retryable, false);
   assert.equal(refused.reason, ERROR_CATALOGUE.POLICY_DENIED.reason);
   assert.equal(refused.message, `${ERROR_CATALOGUE.POLICY_DENIED.reason} (2 of 2 sandboxes active)`);
+  assert.equal("detail" in refused ? refused.detail : undefined, "(2 of 2 sandboxes active)");
   assert.equal(ledger.committedCount(), 2);
   assert.equal(ledger.isCommitted("p-c"), false);
   // Re-reserving an already committed id at the bound is still a no-op admit.

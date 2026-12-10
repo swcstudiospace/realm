@@ -266,6 +266,32 @@ void test("RT-06: an error reply carries a catalogue causeCode when it has one, 
   });
 });
 
+void test("RT-06: an error reply carries a bounded printable detail, and an unbounded or non-printable one is refused (P6-D2)", () => {
+  const withDetail = encodeReply({
+    id: 1,
+    error: { code: "POLICY_DENIED", detail: "(2 of 2 sandboxes active)" },
+  });
+  assert.deepEqual(decodeReply(withDetail), {
+    id: 1,
+    error: { code: "POLICY_DENIED", detail: "(2 of 2 sandboxes active)" },
+  });
+  const withoutDetail = decodeReply(encodeReply({ id: 2, error: { code: "TOOL_TIMEOUT" } }));
+  assert.ok(withoutDetail.error);
+  assert.equal(Object.hasOwn(withoutDetail.error, "detail"), false);
+  assertRefusesSchemaInvalid(() => {
+    encodeReply({ id: 3, error: { code: "POLICY_DENIED", detail: "line\nbreak" } });
+  });
+  assertRefusesSchemaInvalid(() => {
+    encodeReply({ id: 3, error: { code: "POLICY_DENIED", detail: "x".repeat(201) } });
+  });
+  assertRefusesSchemaInvalid(() => {
+    decodeReply('{"id":4,"error":{"code":"POLICY_DENIED","detail":"\\u2603"}}\n');
+  });
+  assertRefusesSchemaInvalid(() => {
+    decodeReply('{"id":5,"error":{"code":"POLICY_DENIED","detail":7}}\n');
+  });
+});
+
 void test("RT-06: a malformed line is rejected with fixed text and never throws a raw error across the boundary (P6-D2)", () => {
   const fixed = ERROR_CATALOGUE["SCHEMA_INVALID"].reason;
   for (const line of [`not json {{{ ${SECRET}`, `["an", "array"]`, `{"method":"status"}`, ""]) {

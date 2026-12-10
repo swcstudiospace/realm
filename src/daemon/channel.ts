@@ -109,6 +109,18 @@ export interface ControlError {
   readonly code: ErrorCode;
   // Present only when the refusal carries a cause code, such as a libpod code under OPENSHELL_START_FAILED.
   readonly causeCode?: ErrorCode;
+  // Present only when the refusal names what it refused (for example the admission
+  // counts): bounded printable ASCII, validated by encodeReply and decodeReply.
+  readonly detail?: string;
+}
+
+// The detail bound: at most 200 printable-ASCII characters, so no control character,
+// non-ASCII text or unbounded string can ride a refusal across the socket.
+const MAX_ERROR_DETAIL_CHARS = 200;
+const ERROR_DETAIL_PATTERN = /^[\x20-\x7E]+$/;
+
+export function isControlErrorDetail(value: unknown): value is string {
+  return typeof value === "string" && value.length <= MAX_ERROR_DETAIL_CHARS && ERROR_DETAIL_PATTERN.test(value);
 }
 
 export interface ControlReply {
@@ -503,11 +515,23 @@ export function encodeReply(reply: ControlReply): string {
     throw makeRealmError("SCHEMA_INVALID");
   }
   if (reply.error !== undefined) {
-    const { code, causeCode } = reply.error;
-    if (reply.result !== undefined || !isErrorCode(code) || (causeCode !== undefined && !isErrorCode(causeCode))) {
+    const { code, causeCode, detail } = reply.error;
+    if (
+      reply.result !== undefined ||
+      !isErrorCode(code) ||
+      (causeCode !== undefined && !isErrorCode(causeCode)) ||
+      (detail !== undefined && !isControlErrorDetail(detail))
+    ) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    return `${JSON.stringify({ id: reply.id, error: causeCode === undefined ? { code } : { code, causeCode } })}\n`;
+    const wireError: { code: ErrorCode; causeCode?: ErrorCode; detail?: string } = { code };
+    if (causeCode !== undefined) {
+      wireError.causeCode = causeCode;
+    }
+    if (detail !== undefined) {
+      wireError.detail = detail;
+    }
+    return `${JSON.stringify({ id: reply.id, error: wireError })}\n`;
   }
   if (reply.result === undefined) {
     throw makeRealmError("SCHEMA_INVALID");
@@ -539,18 +563,26 @@ export function decodeReply(line: string): ControlReply {
     if (
       !isRecord(error) ||
       !isErrorCode(error["code"]) ||
-      !Object.keys(error).every((key) => key === "code" || key === "causeCode")
+      !Object.keys(error).every((key) => key === "code" || key === "causeCode" || key === "detail")
     ) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const causeCode: unknown = error["causeCode"];
-    if (causeCode === undefined) {
-      return { id, error: { code: error["code"] } };
-    }
-    if (!isErrorCode(causeCode)) {
+    if (causeCode !== undefined && !isErrorCode(causeCode)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    return { id, error: { code: error["code"], causeCode } };
+    const detail: unknown = error["detail"];
+    if (detail !== undefined && !isControlErrorDetail(detail)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const wireError: { code: ErrorCode; causeCode?: ErrorCode; detail?: string } = { code: error["code"] };
+    if (causeCode !== undefined) {
+      wireError.causeCode = causeCode;
+    }
+    if (detail !== undefined) {
+      wireError.detail = detail;
+    }
+    return { id, error: wireError };
   }
   return { id, result: parsed["result"] };
 }
