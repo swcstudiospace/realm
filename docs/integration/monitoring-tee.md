@@ -116,6 +116,60 @@ record:
   (detects tail truncation; without a pinned head or anchor the chain
   alone cannot see truncation or a recomputed chain — see H2).
 
+## Production wiring status: the ten anchor features
+
+The ten Phase 93 anchor kinds (`ANCHOR_JOB_KINDS` in
+`src/audit/anchor-digests.ts`) after the completion wiring. "Daemon-keypair
+mode" below means `loadDaemonAnchorKey` succeeds at daemon startup (the
+daemon keypair created by `realm anchor key --pubkey`): only then does the
+daemon entry enable the cadence timer, at `ANCHOR_CADENCE_INTERVAL_MS`
+(300,000 ms, five minutes) in `src/daemon/main.ts`, with the pseudonym
+resolver it already built. In `REALM_ANCHOR_KEY_FILE` mode a publisher exists
+but no pseudonym resolver, so cadence enqueues nothing (fail-closed; a
+sessionId-bearing cadence record is never minted) while audit jobs publish
+as before. With no key at all, no cadence runs.
+
+| Feature (kind) | Production path today | Status |
+| --- | --- | --- |
+| Audit segment anchoring (`audit`) | CheckpointLedger segment jobs on the Phase 92 queue; publish when a publisher is configured, otherwise pending locally | Production-live (Phase 92) |
+| Heartbeat (`heartbeat`) | Cadence tick in `startAnchorCadence` (seams.ts): audit head seq, hash and pseudonym of each admitted session | Production-live in daemon-keypair mode |
+| Head pin (`head-pin`) | Same cadence tick: the pinned head seq and hash | Production-live in daemon-keypair mode |
+| Metrics (`metrics`) | Same cadence tick, first admitted session's ledger only, so one tick mints one job | Production-live in daemon-keypair mode |
+| Doctor attestation (`doctor`) | `sources.doctorChecksOf` seam plus the `doctorDigest` builder | Seam-only: Tier B deferred below |
+| Host-boot head (`host-boot`) | Same cadence tick: head hash of the host-boot chain | Production-live in daemon-keypair mode |
+| Binary digests (`binary-digests`) | Cadence source `binaryDigestsOf`, supplied by the daemon entry from `hostBinaryDigests` (doctor/checks-host.ts): full sha256 of supervisor, openshell, openshell-gateway and podman, bounded by `HOST_BINARY_HASH_TIMEOUT_MS`, computed once at startup. A missing or unhashable binary is omitted; an empty snapshot skips the kind. Snapshots refresh on daemon restart, not per tick | Production-live in daemon-keypair mode |
+| Rollback receipt (`rollback`) | Event-driven, not cadence-polled: a successful daemon `rollback-execute` enqueues `rollbackReceiptDigest` on the session ledger via `enqueueRollbackReceiptDigest` (seams.ts). An enqueue failure logs one warn line and never fails the rollback; without a pseudonym the enqueue is skipped | Production-live |
+| Principal batch (`principal-batch`) | `sources.principalBatchOf` seam plus the `principalBatchDigest` builder | Seam-only: Tier B deferred below |
+| Equivocation evidence (`equivocation`) | `buildEquivocationEvidence` and `equivocationDigest` through the offline `realm audit verify` path | Builder and CLI live offline; no daemon enqueue path, so seam-only in the daemon |
+
+In short: seven of the ten are production-live after this wiring (audit,
+heartbeat, head-pin, metrics, host-boot, binary-digests, rollback), two are
+seam-only Tier B deferrals (doctor, principal-batch), and equivocation is
+live offline only. The seam and hook tests are
+`test/doctor/host-binaries.test.ts` (binary digests), `test/daemon/main.test.ts`
+(cadence enablement) and `test/daemon/anchor-cadence.test.ts` (rollback
+enqueue).
+
+### Tier B deferrals: doctor and principal-batch sources
+
+These two cadence sources are deliberately not wired in production yet. The
+seams are ready (`AnchorCadenceSources` in seams.ts, with validating
+builders in anchor-digests.ts), so wiring them is supplying a source, not
+new queue machinery.
+
+- **Doctor (`doctorChecksOf`).** A full doctor run per cadence tick would
+  rerun subprocess version probes, hash every host binary under a 30 s bound,
+  and re-read filesystem and kernel facts every five minutes: real host cost
+  and perturbation for rows that change rarely. Wiring it needs a snapshot
+  design first: run doctor at startup or on demand, cache the redacted rows
+  with a TTL, and have the tick enqueue the cached rows.
+- **Principal batch (`principalBatchOf`).** Attesting a batch needs audit
+  lines grouped by principal (the did:key stamped per line) and each
+  principal's segment Merkle root retained across ticks and sessions, with
+  bounded retention and eviction and a defined reset point. That retention
+  design does not exist yet; the builder already validates the resulting
+  principal-to-root map fail-closed.
+
 ## Residuals (verbatim limits)
 
 The following are residuals, not solved properties. The minimal view and

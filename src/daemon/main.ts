@@ -19,6 +19,7 @@ import {
   pseudonymForSession,
 } from "../audit/anchor-key.js";
 import type { AnchorPublisher } from "../audit/checkpoint-chain.js";
+import type { BinaryDigestPair } from "../audit/anchor-digests.js";
 import { readAuditHead } from "../audit/chain.js";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { loadRuntimeConfig, runtimeRootsOf } from "../runtime/config.js";
@@ -29,6 +30,7 @@ import type { AgentOsDriver } from "../runtime/agentos.js";
 import { productionOpenShellRunner } from "../runtime/session-execution.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { createLogger, parseLogLevel, type Logger } from "../observe/logger.js";
+import { hostBinaryDigests, HOST_BINARY_HASH_TIMEOUT_MS } from "../doctor/checks-host.js";
 import { createFileSink, type FileSinkOptions } from "../observe/log-file.js";
 import { FAILURE_EVENT, daemonLogPath, requestLogPath } from "./ensure.js";
 import { refuseWhenConfined } from "./confinement.js";
@@ -76,6 +78,11 @@ const HEALTH_REATTACH = { attempts: 3, delayMs: 10_000 } as const;
 // (src/cli/anchor.ts holds the same literal). REALM_ANCHOR_RPC_URL overrides it.
 const DEFAULT_ANCHOR_RPC_URL = "https://api.devnet.solana.com";
 
+// The Phase 93 publish cadence interval (5 minutes): each tick enqueues redacted
+// digests on the Phase 92 queue through startAnchorCadence (seams.ts); publishing
+// itself stays on each ledger's drain, so a tick never blocks a tool call.
+export const ANCHOR_CADENCE_INTERVAL_MS = 300_000;
+
 // The async anchor publisher of the tool-call checkpoint ledger (n2-3; Phase 92 keypair). The
 // operator opts in with the anchor key file (REALM_ANCHOR_KEY_FILE, exactly as
 // `realm anchor --publish` does) or by creating the daemon keypair with
@@ -87,6 +94,11 @@ const DEFAULT_ANCHOR_RPC_URL = "https://api.devnet.solana.com";
 // are enqueued by the ledger whenever its head advances — a checkpoint_create call's audit
 // pair advances the head like any other distilled tool — and publish on the ledger's worker
 // with its bounded retry, never blocking tool calls.
+// The daemon-keypair branch is also the Phase 93 cadence gate: runDaemon enables
+// the cadence (through startDaemon's anchorCadence option) only when this
+// function returned a pseudonymOf, i.e. only when loadDaemonAnchorKey succeeded.
+// The REALM_ANCHOR_KEY_FILE branch has a publisher but no pseudonym resolver, so
+// cadence enqueues nothing there (fail-closed) while audit jobs publish as before.
 function productionAnchorPublisher(
   env: EnvironmentLike,
   stateDir: string,
@@ -116,6 +128,22 @@ function productionAnchorPublisher(
     };
   } catch (error: unknown) {
     onDisabled(error instanceof AnchorError ? error.code : "SCHEMA_INVALID");
+    return undefined;
+  }
+}
+
+// The one-shot startup snapshot of the host binaries' full digests (Phase 93
+// feature 8), taken only in daemon-keypair mode. Bounded per binary by
+// HOST_BINARY_HASH_TIMEOUT_MS; any failure, or no binary found, yields undefined
+// and the cadence simply skips the binary-digests kind. The snapshot is not
+// refreshed while the daemon runs: a binary swap is attested after a restart,
+// which is also when doctor would re-read it.
+async function productionBinaryDigests(env: EnvironmentLike, writeStderr: (line: string) => void) {
+  try {
+    const pairs = await hostBinaryDigests(env, { hashTimeoutMs: HOST_BINARY_HASH_TIMEOUT_MS });
+    return pairs.length > 0 ? pairs : undefined;
+  } catch (error: unknown) {
+    entryLogger(writeStderr).warn("daemon.anchor-binaries-unavailable", { code: codeOf(error) });
     return undefined;
   }
 }
@@ -167,6 +195,10 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
     const anchor = productionAnchorPublisher(deps.env, stateDir, (code) => {
       entryLogger(writeStderr).warn("daemon.anchor-disabled", { code });
     });
+    // Phase 93 cadence gate: enabled only when the anchor carries a pseudonym
+    // resolver, i.e. only in daemon-keypair mode (loadDaemonAnchorKey succeeded).
+    const binaryDigests: readonly BinaryDigestPair[] | undefined =
+      anchor?.pseudonymOf === undefined ? undefined : await productionBinaryDigests(deps.env, writeStderr);
     try {
       started = await start({
         stateDir,
@@ -175,6 +207,15 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         env: deps.env,
         ...(anchor?.publisher === undefined ? {} : { anchorPublisher: anchor.publisher }),
         ...(anchor?.pseudonymOf === undefined ? {} : { anchorPseudonymOf: anchor.pseudonymOf }),
+        ...(anchor?.pseudonymOf === undefined
+          ? {}
+          : {
+              anchorCadence: {
+                intervalMs: ANCHOR_CADENCE_INTERVAL_MS,
+                pseudonymOf: anchor.pseudonymOf,
+                ...(binaryDigests === undefined ? {} : { sources: { binaryDigestsOf: () => binaryDigests } }),
+              },
+            }),
         ...(libpodSocketPath === undefined ? {} : { libpodSocketPath }),
         ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
         agentosDriver,

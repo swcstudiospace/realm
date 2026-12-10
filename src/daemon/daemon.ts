@@ -82,6 +82,7 @@ import {
   sessionQuotaUsage,
   statusResult,
   supervisorsOver,
+  enqueueRollbackReceiptDigest,
   startAnchorCadence,
   workspaceRootOf,
   type BuildDaemonHandleOptions,
@@ -900,6 +901,20 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
               dispatcherCall: (tool, callId) => entry.handle.dispatcher.call(tool, { correlationId: callId }),
             },
           });
+          // Feature 9 (event-driven, not cadence-polled): a returned receipt
+          // enqueues its digest on this session's ledger. Enqueue failure never
+          // fails the rollback: the receipt still returns and the failure logs
+          // one warn line. Without a pseudonym resolver the enqueue is skipped
+          // fail-closed (a sessionId-bearing cadence record is never minted).
+          const rollbackEnqueue = enqueueRollbackReceiptDigest({
+            ledger: entry.handle.ledger,
+            sessionId: resolved.sessionId,
+            receipt,
+            pseudonymOf: options.anchorCadence?.pseudonymOf ?? options.anchorPseudonymOf,
+          });
+          if (rollbackEnqueue.outcome === "failed") {
+            logger.warn("rollback.anchor-enqueue-failed", { code: rollbackEnqueue.code, sessionId: resolved.sessionId });
+          }
           logger.info("rollback.result", {
             correlationId,
             sessionId: resolved.sessionId,

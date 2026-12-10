@@ -7,7 +7,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import type { AnchorPublisher, CheckpointLedger } from "../audit/checkpoint-chain.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
-import { makeRealmError, RealmError } from "../core/errors.js";
+import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { ExecutionService } from "../core/ports.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { displayStatus, type DisplayStatus } from "../core/status.js";
@@ -28,6 +28,7 @@ import { checkpointSessionDirOf, type EnvironmentLike } from "../session/paths.j
 import type { ControlId, ControlReply, ControlSelection } from "./channel.js";
 import { codeOf, type SessionEntry } from "./sessions.js";
 import { readAuditHead } from "../audit/chain.js";
+import { AnchorError } from "../audit/anchor.js";
 import {
   binaryDigestsDigest,
   doctorDigest,
@@ -362,10 +363,13 @@ export function probeSocketAlive(
 
 // Phase 93 cadence sources the daemon does not own. Each returns redacted facts
 // only (doctor rows, binary name+sha256 pairs, rollback receipt facts, principal
-// segment roots); absent, that digest is simply not enqueued. The daemon entry
-// (main.ts) does not supply these yet: doctor-binary full digests are computed
-// inside checks-host.ts and not exposed, so binary attestation stays seam-only
-// until that seam is widened (flagged in the Phase 93 report).
+// segment roots); absent, that digest is simply not enqueued. Production wiring
+// (daemon/main.ts supplies only binaryDigestsOf, a startup snapshot from
+// doctor/checks-host.ts hostBinaryDigests, and enables the cadence only in
+// daemon-keypair mode) and the doctor/principal Tier B deferrals are recorded in
+// docs/integration/monitoring-tee.md, "Production wiring status". Rollback
+// receipts are not polled through a cadence source: they are enqueued
+// event-driven by enqueueRollbackReceiptDigest below on rollback-execute success.
 export interface AnchorCadenceSources {
   readonly doctorChecksOf?: () => readonly DoctorDigestEntry[];
   readonly binaryDigestsOf?: () => readonly BinaryDigestPair[];
@@ -402,6 +406,39 @@ function enqueueDigest(
   } catch {
     // The ledger contains its own failures; this guard keeps one bad digest from
     // stopping the rest of the tick. No error text reaches a sink.
+  }
+}
+
+export type RollbackReceiptEnqueue =
+  | { readonly outcome: "enqueued"; readonly receiptId: string }
+  | { readonly outcome: "skipped" }
+  | { readonly outcome: "failed"; readonly code: ErrorCode };
+
+// Feature 9, event-driven (not cadence-polled): enqueue one successful rollback
+// receipt's digest on its session ledger. Never throws. Without a pseudonym the
+// enqueue is skipped fail-closed (a sessionId-bearing cadence record is never
+// minted); a malformed receipt or a contained ledger failure is "failed" with
+// the catalogue code, so the caller can warn without failing the rollback.
+export function enqueueRollbackReceiptDigest(input: {
+  readonly ledger: CheckpointLedger;
+  readonly sessionId: string;
+  readonly receipt: RollbackReceiptDigestInput;
+  readonly pseudonymOf?: ((sessionId: string) => string | undefined) | undefined;
+}): RollbackReceiptEnqueue {
+  try {
+    const pseudonym = input.pseudonymOf?.(input.sessionId);
+    if (pseudonym === undefined) {
+      return { outcome: "skipped" };
+    }
+    const digestSha256 = rollbackReceiptDigest(input.receipt);
+    const receiptId = input.ledger.enqueueAnchorDigest({ kind: "rollback", digestSha256, pseudonym });
+    if (receiptId === undefined) {
+      return { outcome: "failed", code: input.ledger.lastError ?? "AUDIT_WRITE_FAILED" };
+    }
+    return { outcome: "enqueued", receiptId };
+  } catch (error: unknown) {
+    const code = error instanceof AnchorError ? error.code : "AUDIT_WRITE_FAILED";
+    return { outcome: "failed", code };
   }
 }
 
