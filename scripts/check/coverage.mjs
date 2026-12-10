@@ -1,8 +1,8 @@
 // Per-directory coverage ratchet (QR-04, decision D-1304).
 //
 // Runs the compiled test suite under the Node test runner's coverage support with the lcov reporter, sums lines, branches and
-// functions per source directory (src/fs, src/core, src/tools, read from the floors file), compares each sum with the floors in
-// scripts/check/coverage-floors.json and checks the current sources (src/<dir>/**/*.ts) against the report: a source whose
+// functions per source directory named in the floors file, compares each sum with the floors in
+// scripts/check/coverage-floors.json and checks the current sources against the report: a source whose
 // compiled file exists but has no lcov record is listed as unloaded (a file nobody imports is absent from the lcov report, so
 // the totals alone overstate coverage), a source without a compiled file is listed as not built (run tsc first), a type-only
 // module with no runtime code is counted separately, and compiled files whose source is gone (stale output) are ignored and
@@ -195,6 +195,62 @@ export function validateConfig(config) {
       const value = floor[metric];
       if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 100) {
         throw new Error(`floors file: floors["${directory}"].${metric} must be a number from 0 to 100`);
+      }
+    }
+  }
+  // Waived directories carry a reason, an owner and an expiry instead of floors; an expired waiver fails validation so a waived directory cannot lapse silently.
+  if (config.waived !== undefined) {
+    if (!isPlainObject(config.waived)) {
+      throw new Error('floors file: "waived" must be an object');
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    for (const [directory, waiver] of Object.entries(config.waived)) {
+      if (!/^src(\/[\w.-]+)+$/.test(directory)) {
+        throw new Error(`floors file: waived directory key ${JSON.stringify(directory)} must look like a floored directory key`);
+      }
+      if (Object.hasOwn(config.floors, directory)) {
+        throw new Error(`floors file: "${directory}" is both floored and waived`);
+      }
+      if (!isPlainObject(waiver)) {
+        throw new Error(`floors file: waived["${directory}"] must be an object`);
+      }
+      for (const field of ["reason", "owner"]) {
+        if (typeof waiver[field] !== "string" || waiver[field].trim() === "") {
+          throw new Error(`floors file: waived["${directory}"].${field} must be a non-empty string`);
+        }
+      }
+      const expires = waiver.expires;
+      const expiresValid =
+        typeof expires === "string" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(expires) &&
+        !Number.isNaN(Date.parse(`${expires}T00:00:00Z`)) &&
+        new Date(`${expires}T00:00:00Z`).toISOString().slice(0, 10) === expires;
+      if (!expiresValid) {
+        throw new Error(`floors file: waived["${directory}"].expires must be an ISO date (YYYY-MM-DD)`);
+      }
+      if (expires.localeCompare(today) === -1) {
+        throw new Error(
+          `floors file: waived["${directory}"] expired on ${expires} (today ${today}); floor the directory or renew the waiver`,
+        );
+      }
+    }
+  }
+  // excludedFiles names standalone entrypoint sources under floored directories that run as processes and are never imported by a test, so they can have no lcov record.
+  if (config.excludedFiles !== undefined) {
+    if (!Array.isArray(config.excludedFiles)) {
+      throw new Error('floors file: "excludedFiles" must be an array');
+    }
+    const seen = new Set();
+    for (const file of config.excludedFiles) {
+      if (typeof file !== "string" || !/^src(\/[\w.-]+)+\.ts$/.test(file)) {
+        throw new Error(`floors file: excludedFiles entry ${JSON.stringify(file)} must look like a src .ts path`);
+      }
+      if (seen.has(file)) {
+        throw new Error(`floors file: excludedFiles entry ${JSON.stringify(file)} is listed twice`);
+      }
+      seen.add(file);
+      if (!directories.some((directory) => file.startsWith(`${directory}/`))) {
+        throw new Error(`floors file: excludedFiles entry ${JSON.stringify(file)} is not under a floored directory`);
       }
     }
   }
@@ -471,12 +527,17 @@ export async function runCheck(argv, overrides = {}) {
     directories,
   );
   // A module whose compiled JavaScript has no statements (types and interfaces only) can never have an lcov record.
+  // Files named in excludedFiles are standalone entrypoints that run as processes, never imported modules, so no test can load them.
+  const excludedDist = new Set((config.excludedFiles ?? []).map((file) => `dist/${file.replace(/\.ts$/, ".js")}`));
   const unloaded = {};
   let typeOnlyCount = 0;
+  let excludedCount = 0;
   for (const directory of directories) {
     unloaded[directory] = [];
     for (const file of plan.unrecorded[directory]) {
-      if (isTypeOnlyModule(await readFile(resolve(root, file)))) {
+      if (excludedDist.has(file)) {
+        excludedCount += 1;
+      } else if (isTypeOnlyModule(await readFile(resolve(root, file)))) {
         typeOnlyCount += 1;
       } else {
         unloaded[directory].push(file);
@@ -495,6 +556,9 @@ export async function runCheck(argv, overrides = {}) {
   }
   if (typeOnlyCount > 0) {
     out.push(`type-only modules without runtime code: ${typeOnlyCount}`);
+  }
+  if (excludedCount > 0) {
+    out.push(`excluded entrypoint files not imported by any test: ${excludedCount}`);
   }
   if (plan.stale.length > 0) {
     out.push(`stale compiled files ignored: ${plan.stale.length}`);

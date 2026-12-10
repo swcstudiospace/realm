@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   aggregateLcov,
   compareToFloors,
@@ -614,7 +615,7 @@ test("runCheck returns 2 for usage, floors file and lcov errors", async () => {
 test("the committed floors file is valid and every floor is a number", () => {
   const committed = JSON.parse(readFileSync(new URL("./coverage-floors.json", import.meta.url), "utf8"));
   validateConfig(committed);
-  assert.deepEqual(Object.keys(committed.floors), [...DIRECTORIES, "src/host"]);
+  assert.deepEqual(Object.keys(committed.floors), [...DIRECTORIES, "src/host", "src/daemon", "src/runtime", "src/session", "src/lifecycle"]);
 });
 
 test("the coverage child runs without source maps even when NODE_OPTIONS enables them", () => {
@@ -676,6 +677,101 @@ test("runCheck ignores stale compiled output when every current source is covere
     });
     assert.equal(result.code, 0);
     assert.match(result.output, /stale compiled files ignored: 1\n/);
+    assert.match(result.output, /coverage: ok/);
+  });
+});
+
+const SHIPPED_FLOORS = join(dirname(fileURLToPath(import.meta.url)), "coverage-floors.json");
+
+function shippedConfig() {
+  return JSON.parse(readFileSync(SHIPPED_FLOORS, "utf8"));
+}
+
+test("the shipped floors file stays enforced: reportOnly false, gateNode 22.x, tolerance 1 and the pinned floors", () => {
+  const config = shippedConfig();
+  assert.equal(config.reportOnly, false);
+  assert.equal(config.gateNode, "22.x");
+  assert.equal(config.tolerance, 1);
+  assert.deepEqual(config.floors, {
+    "src/fs": { lines: 91, branches: 87, functions: 99 },
+    "src/core": { lines: 97, branches: 95, functions: 96 },
+    "src/tools": { lines: 96, branches: 93, functions: 99 },
+    "src/host": { lines: 95, branches: 93, functions: 98 },
+    "src/daemon": { lines: 85, branches: 90, functions: 84 },
+    "src/runtime": { lines: 94, branches: 91, functions: 95 },
+    "src/session": { lines: 88, branches: 83, functions: 96 },
+    "src/lifecycle": { lines: 91, branches: 90, functions: 97 },
+  });
+  assert.deepEqual(config.excludedFiles, ["src/runtime/agentos-probe.ts", "src/runtime/agentos-runner.ts"]);
+  assert.doesNotThrow(() => validateConfig(config));
+});
+
+test("the shipped floors and waivers name every top-level src directory exactly once and no waiver has expired", () => {
+  const config = shippedConfig();
+  const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const onDisk = readdirSync(join(root, "src"), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => `src/${entry.name}`)
+    .sort();
+  const covered = [...Object.keys(config.floors), ...Object.keys(config.waived)].sort();
+  assert.deepEqual(covered, onDisk);
+  const today = new Date().toISOString().slice(0, 10);
+  for (const waiver of Object.values(config.waived)) {
+    assert.notEqual(waiver.expires.localeCompare(today), -1, `waiver expired on ${waiver.expires}`);
+  }
+});
+
+test("validateConfig rejects an expired waiver and malformed waiver or excludedFiles entries", () => {
+  const waiver = { reason: "deferred", owner: "SPE-47110", expires: "2999-01-01" };
+  assert.doesNotThrow(() => validateConfig(floorsConfig({ waived: { "src/cli": waiver } })));
+  const bad = [
+    [floorsConfig({ waived: { "src/cli": { ...waiver, expires: "2000-01-01" } } }), /expired on 2000-01-01/],
+    [floorsConfig({ waived: { "src/cli": { ...waiver, reason: "" } } }), /waived\["src\/cli"\]\.reason must be a non-empty string/],
+    [floorsConfig({ waived: { "src/cli": { ...waiver, owner: "  " } } }), /waived\["src\/cli"\]\.owner must be a non-empty string/],
+    [floorsConfig({ waived: { "src/cli": { ...waiver, expires: "2999-13-01" } } }), /expires must be an ISO date/],
+    [floorsConfig({ waived: { "src/cli": { ...waiver, expires: "01/01/2999" } } }), /expires must be an ISO date/],
+    [floorsConfig({ waived: { "src/fs": waiver } }), /"src\/fs" is both floored and waived/],
+    [floorsConfig({ waived: [] }), /"waived" must be an object/],
+    [floorsConfig({ excludedFiles: "src/fs/a.ts" }), /"excludedFiles" must be an array/],
+    [floorsConfig({ excludedFiles: ["src/fs/a.js"] }), /must look like a src \.ts path/],
+    [floorsConfig({ excludedFiles: ["src/cli/main.ts"] }), /is not under a floored directory/],
+    [floorsConfig({ excludedFiles: ["src/fs/a.ts", "src/fs/a.ts"] }), /is listed twice/],
+  ];
+  for (const [config, pattern] of bad) {
+    assert.throws(() => validateConfig(config), pattern);
+  }
+});
+
+test("a floor raised above the measured value fails compareToFloors", () => {
+  const totals = aggregateLcov(LCOV, DIRECTORIES);
+  const raised = floorsConfig({
+    floors: {
+      "src/fs": { lines: 91, branches: 0, functions: 0 },
+      "src/core": { lines: 0, branches: 0, functions: 0 },
+    },
+  });
+  const result = compareToFloors(totals, raised);
+  assert.equal(result.ok, false);
+  assert.deepEqual(
+    result.rows.filter((row) => row.status === "below").map((row) => `${row.directory} ${row.metric}`),
+    ["src/fs lines"],
+  );
+});
+
+test("runCheck does not fail on an unloaded file named in excludedFiles", async () => {
+  await withTempDir(async (dir) => {
+    const floors = join(dir, "floors.json");
+    const lcov = join(dir, "report.info");
+    writeText(floors, JSON.stringify(floorsConfig({ excludedFiles: ["src/fs/entry.ts"] })));
+    writeText(lcov, LCOV);
+    const result = await runCheck(["--floors", floors, "--lcov", lcov], {
+      root: dir,
+      listSourceFiles: () => ["src/fs/a.ts", "src/fs/deep/b.ts", "src/fs/entry.ts", "src/core/a.ts"],
+      listDistFiles: () => ["dist/src/fs/a.js", "dist/src/fs/deep/b.js", "dist/src/fs/entry.js", "dist/src/core/a.js"],
+      readFile: () => assert.fail("an excluded file is not read for the type-only check"),
+    });
+    assert.equal(result.code, 0);
+    assert.match(result.output, /excluded entrypoint files not imported by any test: 1\n/);
     assert.match(result.output, /coverage: ok/);
   });
 });
