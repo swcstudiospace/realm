@@ -745,6 +745,9 @@ token expiry, but a second OpenShell gateway sharing Realm's gateway store.
   longer uses it). `realm doctor` now has a `gateway-store` item that
   fails when two gateway processes open one store, so a host that drifts
   back into sharing is named before sessions start dying.
+  `realm doctor`'s `multi-stack` item, appended after `gateway-store`, reports running
+  Realm stacks by count only: stacks under distinct accounts warn, two stacks under
+  one account fail, and it signals no process and retires nothing.
 - **Session refresh.** The refresh-on-identity-loss mitigation stays in
   place as defense in depth. With an isolated store it is no longer the
   mechanism keeping sessions alive, and a refresh cadence of minutes is

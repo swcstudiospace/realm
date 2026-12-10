@@ -9,7 +9,8 @@
 // P6-D14); the list is a costly change under D-44. Phase 9.7 appends host-binaries and
 // kernel-hardening after agentos for the same reason. Phase 21 appends host-plugins, Phase 32 appends
 // capability-tokens after it, Phase 55 appends omp-plugin after capability-tokens, and Phase 62
-// appends disk-quotas after omp-plugin; gateway-store is appended after desktop.
+// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, and
+// multi-stack is appended after gateway-store.
 //
 // Details and fixes name paths, rules, and schema pointers. They never carry a value read
 // from the policy file (the privacy rule in src/contract/validate.ts).
@@ -52,6 +53,7 @@ import {
 } from "./checks-host.js";
 import { hostPluginsCheck } from "./host-checks.js";
 import { gatewayStoreCheck } from "./gateway-store-check.js";
+import { multiStackCheck, type MultiStackProbe } from "./multi-stack-check.js";
 import { latencySloCheck } from "./latency-slo-check.js";
 import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
@@ -95,7 +97,8 @@ export type CheckId =
   | "disk-quotas"
   | "attach-latency-slo"
   | "desktop"
-  | "gateway-store";
+  | "gateway-store"
+  | "multi-stack";
 export type CheckStatus = "pass" | "warn" | "fail";
 
 export interface CheckResult {
@@ -141,6 +144,9 @@ export interface DoctorOptions {
   // target and the omp presence markers through the host adapter, and reads the Omp version
   // through runCommand. Tests inject a fake so no file is read and no process runs.
   readonly probeOmpPlugin?: OmpPluginProbe;
+  // Multi-stack seam (SPE-47115). Absent, the check scans /proc itself (see multi-stack-check.ts).
+  // Tests inject a fake so no process is read. The item is appended last, after gateway-store.
+  readonly probeMultiStack?: MultiStackProbe;
 }
 
 // What the Omp plugin probe reports (Phase 55, HEALTH-01). installed false: no omp receipt.
@@ -246,7 +252,12 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
   const attachLatencySlo = await latencySloCheck({ stateDir: options.stateDir });
   const desktop = desktopCheck(options);
   const gatewayStore = await gatewayStoreCheck({ readTimeoutMs: probeTimeoutOf(options) });
-  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore];
+  const multiStack = await multiStackCheck({
+    ...(options.probeMultiStack === undefined ? {} : { probe: options.probeMultiStack }),
+    probeTimeoutMs: probeTimeoutOf(options),
+    readTimeoutMs: probeTimeoutOf(options),
+  });
+  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.

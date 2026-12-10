@@ -25,6 +25,7 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "attach-latency-slo",
   "desktop",
   "gateway-store",
+  "multi-stack",
 ];
 
 // The explicit host environment each doctor run receives in these tests. The doctor reads no process environment. PATH names an

@@ -53,6 +53,9 @@ runtime account needs:
   rows. `realm doctor`'s `gateway-store` item fails on a shared store; see
   the root-cause record in
   [OpenShell integration](docs/integration/openshell.md).
+  `realm doctor`'s `multi-stack` item, appended after `gateway-store`, only reports
+  running stacks by count: stacks under distinct accounts warn, and two stacks under
+  one account fail; it signals no process and retires nothing.
 - A locally available, digest-pinned AgentOS image matching the driver's
   `REALM_DRIVER_SANDBOX_IMAGE`. The observed reference below names an image
   in local Podman storage; it is not a registry download URL.

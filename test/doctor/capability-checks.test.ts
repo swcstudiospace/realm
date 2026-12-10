@@ -290,7 +290,7 @@ void test("CAPT-08: a policy that cannot be loaded is a warn that names the poli
   assert.equal(check(s).status, "warn", "a schema failure is a warn too");
 });
 
-void test("CAPT-08: runChecks appends the item after host-plugins, with gateway-store last and every earlier position unchanged", async (t) => {
+void test("CAPT-08: runChecks appends the item after host-plugins, with multi-stack last and every earlier position unchanged", async (t) => {
   const s = enforcing(t);
   const emptyPath = join(s.base, "empty-path");
   mkdirSync(emptyPath);
@@ -301,13 +301,14 @@ void test("CAPT-08: runChecks appends the item after host-plugins, with gateway-
     runCommand: () => Promise.reject(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" })),
     connectSocket: () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
   });
-  assert.equal(results.at(-1)?.id, "gateway-store");
-  assert.equal(results.at(-2)?.id, "desktop");
-  assert.equal(results.at(-3)?.id, "attach-latency-slo");
-  assert.equal(results.at(-4)?.id, "disk-quotas");
-  assert.equal(results.at(-5)?.id, "omp-plugin");
-  assert.equal(results.at(-6)?.id, "capability-tokens");
-  const last = results.at(-6);
+  assert.equal(results.at(-1)?.id, "multi-stack");
+  assert.equal(results.at(-2)?.id, "gateway-store");
+  assert.equal(results.at(-3)?.id, "desktop");
+  assert.equal(results.at(-4)?.id, "attach-latency-slo");
+  assert.equal(results.at(-5)?.id, "disk-quotas");
+  assert.equal(results.at(-6)?.id, "omp-plugin");
+  assert.equal(results.at(-7)?.id, "capability-tokens");
+  const last = results.at(-7);
   assert.equal(last?.status, "warn", "enforce with no keyring yet is a warn through runChecks");
   produced.push(last);
 });

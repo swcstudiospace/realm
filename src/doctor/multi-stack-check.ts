@@ -1,0 +1,302 @@
+// The multi-stack doctor item (SPE-47115). A Realm "stack" is the running gateway, compute
+// driver and daemon of one account: the deliberate root/realmdev/realmlive stacks on a host are
+// distinct owners and keep running, but two stacks under one account fight (one gateway
+// reconciling another's rows away, as in the gateway-store item), so same-account duplication
+// fails while distinct-owner coexistence only warns. This item looks for running stacks through
+// /proc: it names gateway, driver and daemon processes by their command lines and groups them by
+// the store/socket identities their open file descriptors point at. Unlike gateway-store it
+// counts foreign accounts too, because the coexistence verdict needs them; a foreign process
+// whose descriptors cannot be read falls back to a per-process key, so distinct stacks are never
+// merged into a false pass. A detail names counts only, never a path, username or file content,
+// and the check never throws: every failure is a `fail` result carrying a catalogue code. It
+// signals no process, dials no socket and retires nothing. A process that exits, or cannot be
+// read, while it is being scanned is skipped; only a process directory that cannot be listed at
+// all fails the item. Stale state from a dead stack is not a running stack and is not counted.
+
+import { readdir, readFile, readlink } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import { withTimeout } from "../core/timeout.js";
+import { lstatIfPresent } from "../fs/canonicalize.js";
+import { DEFAULT_READ_TIMEOUT_MS } from "../host/receipt.js";
+
+export interface MultiStackObservation {
+  // The account that owns this stack. Internal only: a detail never names it.
+  readonly ownerUid: number;
+  // Canonical store/socket identities grouping the stack's processes. Internal only.
+  readonly keys: readonly string[];
+}
+
+export type MultiStackReading = { readonly stacks: readonly MultiStackObservation[] };
+export type MultiStackProbe = () => Promise<MultiStackReading>;
+
+export interface MultiStackCheckResult {
+  readonly id: "multi-stack";
+  readonly status: "pass" | "warn" | "fail";
+  readonly detail: string;
+  readonly fix: string | null;
+}
+
+export interface MultiStackCheckOptions {
+  // DoctorOptions passthrough. Absent, the default read-only /proc probe runs.
+  readonly probe?: MultiStackProbe;
+  // The bound on the whole probe, in milliseconds (default 5000, the omp-plugin bound).
+  readonly probeTimeoutMs?: number;
+  // The process directory to scan (default "/proc").
+  readonly procDir?: string;
+  // The bound on each directory listing, command-line read and link read, in milliseconds (default 10000).
+  readonly readTimeoutMs?: number;
+  // Test seam: lists a directory (default fs/promises readdir).
+  readonly readDir?: (path: string) => Promise<readonly string[]>;
+  // Test seam: reads a file as text, for a process command line (default fs/promises readFile as utf8).
+  readonly readFile?: (path: string) => Promise<string>;
+  // Test seam: reads a symbolic link target (default fs/promises readlink).
+  readonly readLink?: (path: string) => Promise<string>;
+  // Test seam: stats a pid directory for its owner (default lstatIfPresent).
+  readonly statOwner?: (path: string) => { readonly uid: number } | null;
+  // The checking account, used only as the owner when a pid directory owner cannot be statted
+  // (default: the current process uid, if any). Foreign owners are still counted.
+  readonly uid?: number;
+}
+
+const GATEWAY_ARGV0 = "openshell-gateway";
+const DRIVER_TOKEN_SUFFIX = "/runtime/driver/main.js";
+const DAEMON_TOKEN_SUFFIX = "/daemon/main.js";
+const STORE_NAME = "openshell.db";
+const STORE_NAMES: ReadonlySet<string> = new Set([STORE_NAME, `${STORE_NAME}-wal`, `${STORE_NAME}-shm`]);
+const DRIVER_SOCKET_NAME = "driver.sock";
+const CONTROL_SOCKET_NAME = "control.sock";
+const PID_NAME = /^\d+$/;
+const DELETED_SUFFIX = " (deleted)";
+const DEFAULT_PROBE_TIMEOUT_MS = 5000;
+
+const FIX_MULTI_OWNER =
+  "Confirm each Realm stack is intended by its account owner. Doctor only reports stacks: it signals no process and retires nothing; retirement is the owner's call. Rerun doctor after any change.";
+const FIX_SAME_ACCOUNT =
+  "Run only one Realm stack per account: stop the extra stack yourself — its gateway, compute driver and daemon share one account — then rerun doctor. Doctor signals no process and stops nothing.";
+const FIX_INSPECT_PROC =
+  "Inspect the process filesystem without following symlinks and rerun doctor where it is readable. Doctor signals no process.";
+
+function codeOf(error: unknown): ErrorCode {
+  return error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+}
+
+function readDirOf(options: MultiStackCheckOptions): (path: string) => Promise<readonly string[]> {
+  return options.readDir ?? ((path: string): Promise<readonly string[]> => readdir(path));
+}
+
+function readLinkOf(options: MultiStackCheckOptions): (path: string) => Promise<string> {
+  return options.readLink ?? ((path: string): Promise<string> => readlink(path));
+}
+
+function readFileOf(options: MultiStackCheckOptions): (path: string) => Promise<string> {
+  return options.readFile ?? ((path: string): Promise<string> => readFile(path, "utf8"));
+}
+
+// The pid directory names under procDir. A symlinked, absent or non-directory procDir is PATH_ESCAPE;
+// a listing that fails or does not finish in time is a catalogue error.
+async function listPidNames(options: MultiStackCheckOptions, procDir: string, readTimeoutMs: number): Promise<readonly string[]> {
+  const stats = lstatIfPresent(procDir);
+  if (stats === null || stats.isSymbolicLink() || !stats.isDirectory()) {
+    throw makeRealmError("PATH_ESCAPE");
+  }
+  let names: readonly string[];
+  try {
+    names = await withTimeout(readDirOf(options)(procDir), readTimeoutMs, "TOOL_TIMEOUT");
+  } catch (error: unknown) {
+    if (error instanceof RealmError) {
+      throw error;
+    }
+    throw makeRealmError("PATH_ESCAPE");
+  }
+  return names.filter((name) => PID_NAME.test(name));
+}
+
+// The canonical key a descriptor target names, or null when it names no stack identity. The -wal and
+// -shm sidecars belong to the same store as the bare database file beside them; driver.sock and
+// control.sock are keys in their own right.
+function keyOf(target: string): string | null {
+  const path = target.endsWith(DELETED_SUFFIX) ? target.slice(0, -DELETED_SUFFIX.length) : target;
+  const name = basename(path);
+  if (STORE_NAMES.has(name)) {
+    return `store:${join(dirname(path), STORE_NAME)}`;
+  }
+  if (name === DRIVER_SOCKET_NAME) {
+    return `driver:${path}`;
+  }
+  if (name === CONTROL_SOCKET_NAME) {
+    return `control:${path}`;
+  }
+  return null;
+}
+
+// Whether a NUL-separated command line is a stack process: a gateway by the basename of argv0, a
+// driver or a daemon by a token naming its entry point. All other processes are ignored.
+function isStackProcess(tokens: readonly string[]): boolean {
+  const [argv0] = tokens;
+  if (argv0 !== undefined && argv0 !== "" && basename(argv0) === GATEWAY_ARGV0) {
+    return true;
+  }
+  return tokens.some((token) => token.endsWith(DRIVER_TOKEN_SUFFIX) || token.endsWith(DAEMON_TOKEN_SUFFIX));
+}
+
+// The owner uid of one pid directory, or null when the pid is skipped: an owner stat that throws
+// skips the process, and a missing owner falls back to the checking account, if one is known.
+function ownerUidOf(options: MultiStackCheckOptions, procDir: string, pid: string): number | null {
+  let stats: { readonly uid: number } | null;
+  try {
+    stats = (options.statOwner ?? lstatIfPresent)(join(procDir, pid));
+  } catch {
+    return null;
+  }
+  if (stats !== null) {
+    return stats.uid;
+  }
+  return options.uid ?? process.getuid?.() ?? null;
+}
+
+// The distinct stack keys one process holds open. A descriptor directory or link that cannot be
+// read contributes nothing; the caller then falls back to a per-process key.
+async function keysOf(options: MultiStackCheckOptions, procDir: string, pid: string, readTimeoutMs: number): Promise<readonly string[]> {
+  const fdDir = join(procDir, pid, "fd");
+  let fds: readonly string[];
+  try {
+    fds = await withTimeout(readDirOf(options)(fdDir), readTimeoutMs, "TOOL_TIMEOUT");
+  } catch {
+    return [];
+  }
+  const keys = new Set<string>();
+  for (const fd of fds) {
+    let target: string;
+    try {
+      target = await withTimeout(readLinkOf(options)(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
+    } catch {
+      continue;
+    }
+    const key = keyOf(target);
+    if (key !== null) {
+      keys.add(key);
+    }
+  }
+  return [...keys];
+}
+
+// Groups processes sharing any key into one stack (union by key). A group formed across accounts
+// keeps the first process's owner; grouping alone then decides the count, as the sharing damage
+// itself is the gateway-store item's verdict.
+function groupStacks(processes: readonly MultiStackObservation[]): readonly MultiStackObservation[] {
+  const parent = processes.map((_, index) => index);
+  const find = (index: number): number => {
+    let root = index;
+    while (parent[root] !== root) {
+      const next = parent[root];
+      if (next === undefined) {
+        break;
+      }
+      root = next;
+    }
+    return root;
+  };
+  const byKey = new Map<string, number>();
+  processes.forEach((process, index) => {
+    for (const key of process.keys) {
+      const seen = byKey.get(key);
+      if (seen === undefined) {
+        byKey.set(key, index);
+        continue;
+      }
+      const a = find(seen);
+      const b = find(index);
+      if (a !== b) {
+        parent[Math.max(a, b)] = Math.min(a, b);
+      }
+    }
+  });
+  const groups = new Map<number, MultiStackObservation[]>();
+  processes.forEach((process, index) => {
+    const root = find(index);
+    const group = groups.get(root) ?? [];
+    group.push(process);
+    groups.set(root, group);
+  });
+  return [...groups.values()].map((group) => {
+    const first = group[0];
+    const keys = [...new Set(group.flatMap((entry) => [...entry.keys]))];
+    return { ownerUid: first?.ownerUid ?? 0, keys };
+  });
+}
+
+// The default probe: a read-only /proc scan. A per-pid read failure skips that pid; a process with
+// no readable descriptor key (typical across accounts) is its own stack by a (ownerUid, pid) key.
+async function defaultProbe(options: MultiStackCheckOptions, procDir: string, readTimeoutMs: number): Promise<MultiStackReading> {
+  const pids = await listPidNames(options, procDir, readTimeoutMs);
+  const processes: MultiStackObservation[] = [];
+  for (const pid of pids) {
+    let cmdline: string;
+    try {
+      cmdline = await withTimeout(readFileOf(options)(join(procDir, pid, "cmdline")), readTimeoutMs, "TOOL_TIMEOUT");
+    } catch {
+      continue;
+    }
+    const tokens = cmdline.split("\0").filter((token) => token !== "");
+    if (!isStackProcess(tokens)) {
+      continue;
+    }
+    const ownerUid = ownerUidOf(options, procDir, pid);
+    if (ownerUid === null) {
+      continue;
+    }
+    const keys = await keysOf(options, procDir, pid, readTimeoutMs);
+    processes.push({ ownerUid, keys: keys.length > 0 ? keys : [`pid:${String(ownerUid)}:${pid}`] });
+  }
+  return { stacks: groupStacks(processes) };
+}
+
+// The verdict over one reading. Counts only: a detail never names an owner, a path or a process.
+function verdict(reading: MultiStackReading): MultiStackCheckResult {
+  const stacks = reading.stacks;
+  if (stacks.length === 0) {
+    return { id: "multi-stack", status: "pass", detail: "no Realm stack found", fix: null };
+  }
+  if (stacks.length === 1) {
+    return { id: "multi-stack", status: "pass", detail: "1 Realm stack found", fix: null };
+  }
+  const perOwner = new Map<number, number>();
+  for (const stack of stacks) {
+    perOwner.set(stack.ownerUid, (perOwner.get(stack.ownerUid) ?? 0) + 1);
+  }
+  const largestSameOwner = Math.max(...perOwner.values());
+  if (largestSameOwner >= 2) {
+    return {
+      id: "multi-stack",
+      status: "fail",
+      detail: `${String(stacks.length)} Realm stacks found, ${String(largestSameOwner)} of them share one account`,
+      fix: FIX_SAME_ACCOUNT,
+    };
+  }
+  return {
+    id: "multi-stack",
+    status: "warn",
+    detail: `${String(stacks.length)} Realm stacks found across ${String(perOwner.size)} accounts`,
+    fix: FIX_MULTI_OWNER,
+  };
+}
+
+export async function multiStackCheck(options: MultiStackCheckOptions = {}): Promise<MultiStackCheckResult> {
+  const procDir = options.procDir ?? "/proc";
+  const readTimeoutMs = options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
+  const probeTimeoutMs = options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const probe: MultiStackProbe = options.probe ?? ((): Promise<MultiStackReading> => defaultProbe(options, procDir, readTimeoutMs));
+  let reading: MultiStackReading;
+  try {
+    reading = await withTimeout(probe(), probeTimeoutMs, "TOOL_TIMEOUT");
+  } catch (error: unknown) {
+    return {
+      id: "multi-stack",
+      status: "fail",
+      detail: `multi-stack state could not be read (${codeOf(error)})`,
+      fix: FIX_INSPECT_PROC,
+    };
+  }
+  return verdict(reading);
+}
