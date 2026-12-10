@@ -131,7 +131,7 @@ bounds. Observable checks:
 - Given any control method or machine operation When it runs Then it
   completes or fails within its named bound and never waits past it,
   automated: true, check: timeout-test (n1 AC-10). Bounds in force
-  (ms): socket 5000; status 5000, up 230000, down 85000, doctor 60000,
+  (ms): socket 5000; status 5000, up 230000, down 110000, doctor 60000,
   tool 40000, metrics 5000, host-boot 5000, capability-attach 5000,
   desktop-attach 5000; teardown stages AgentOS stop 15000, container
   stop grace 2000, sandbox delete 15000, container-end confirmation

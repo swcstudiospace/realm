@@ -141,8 +141,10 @@ void test("RT-06: the up request outlasts the policy startup budget by a positiv
     "an up request must not time out inside the default startup budget",
   );
   assert.equal(CONTROL_TIMEOUT_MS.status, 5_000);
-  // The down bound follows the teardown bound: the bound, the reply allowance twice (the waiter check in releaseSession), and 5 s of queue wait.
-  assert.equal(CONTROL_TIMEOUT_MS.down, TEARDOWN_TIMEOUT_MS + 2 * DAEMON_REPLY_ALLOWANCE_MS + 5_000);
+  // The down bound follows the teardown bound: the bound, the reply allowance twice (the waiter check in releaseSession), and DOWN_QUEUE_WAIT_MS of queue wait (58 evidence: 5 s blew under load).
+  // Mirrors DOWN_QUEUE_WAIT_MS in src/daemon/channel.ts (not exported there).
+  const DOWN_QUEUE_WAIT_MS = 30_000;
+  assert.equal(CONTROL_TIMEOUT_MS.down, TEARDOWN_TIMEOUT_MS + 2 * DAEMON_REPLY_ALLOWANCE_MS + DOWN_QUEUE_WAIT_MS);
   assert.equal(CONTROL_TIMEOUT_MS.doctor, 60_000);
   assert.equal(CONTROL_TIMEOUT_MS.tool, TOOL_CALL_TIMEOUT_MS + 10_000);
   assert.equal(CONTROL_TIMEOUT_MS["host-boot"], 5_000);
@@ -312,7 +314,34 @@ void test("RT-06: a peer that never answers rejects with TOOL_TIMEOUT inside the
     sendRequest(socketPath, { id: 1, method: "status" }, { timeoutMs: 50 }),
     (error: unknown) => error instanceof RealmError && error.code === "TOOL_TIMEOUT",
   );
+
   assert.ok(Date.now() - start < 2000, "the bounded wait must return promptly, never hang");
+});
+void test("58-cleanup: a down reply delayed within the bound succeeds, past a smaller bound it is TOOL_TIMEOUT (P6-D2)", async (t) => {
+  // The 58 failure mode was the bound value, not the wait: the CLI must honor the full allotted wait.
+  // Genuine 30 ms delay (exception to no-real-timers): the client timeout races a real-socket reply,
+  // which fake timers cannot drive; margins are wide (30 ms vs 10/5000 ms bounds).
+  const socketPath = await listenUnix(
+    t,
+    createServer((socket) => {
+      let buf = "";
+      socket.on("data", (chunk: Buffer) => {
+        buf += chunk.toString("utf8");
+        const line = buf.split("\n")[0];
+        if (!line) return;
+        const req = decodeRequest(line);
+        setTimeout(() => {
+          socket.write(encodeReply({ id: req.id, result: { ok: true } }) + "\n");
+        }, 30);
+      });
+    }),
+  );
+  await assert.rejects(
+    sendRequest(socketPath, { id: 1, method: "down" }, { timeoutMs: 10 }),
+    (error: unknown) => error instanceof RealmError && error.code === "TOOL_TIMEOUT",
+  );
+  const reply = await sendRequest(socketPath, { id: 2, method: "down" }, { timeoutMs: 5_000 });
+  assert.deepEqual(reply, { id: 2, result: { ok: true } });
 });
 
 void test("RT-04: a missing socket path and a path that refuses the connection are DaemonAbsentError, still REALM_NOT_ACTIVE", async (t) => {
