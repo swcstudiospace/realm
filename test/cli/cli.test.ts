@@ -476,7 +476,9 @@ void test("unknown argv exits 2 with usage on stderr (CLI-01)", async () => {
   for (const argv of [["frobnicate"], [], ["up", "extra"]]) {
     const result = await runCli(argv, { env: ENV });
     assert.equal(result.exitCode, 2);
-    const words = new Set(result.stderr.split(/[^A-Za-z]+/));
+    // Hyphen is a word character here: a hyphenated command (ssh-session) must match whole, or the split
+    // would break it into ssh and session and no usage text could ever name it.
+    const words = new Set(result.stderr.split(/[^A-Za-z-]+/));
     for (const command of CLI_COMMANDS) {
       assert.ok(words.has(command), `usage on stderr must name the ${command} command`);
     }

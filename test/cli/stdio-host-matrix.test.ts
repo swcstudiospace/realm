@@ -276,6 +276,20 @@ async function acpDoesNotRetry(id: HostId): Promise<void> {
 }
 
 // ---- M3: the failure paths ----------------------------------------------------------------------------------------------------
+// Phase 89: a muse-ssh boot that never became active writes its designated-not-active hint line first (the
+// boot observer's onReport offers each validated report to the refusal hint; see museSshDesignatedHint in
+// src/host/boot-report.ts). On mcp that line lands on the same diagnostics stream as the settle diagnostic,
+// ahead of it, so the refusal assertion reads the text after the hint. Every other host writes only the
+// diagnostic. The ACP paths never see the hint in result.stderr: they assert on the returned stderr, which
+// the hint never touches, so they keep their shape unchanged.
+function afterMuseSshHint(id: HostId, text: string): string {
+  if (id !== "muse-ssh") {
+    return text;
+  }
+  const hint = /^realm: host muse-ssh is designated but not active \(boot [a-z-]+(?: \([A-Z0-9_]+\))?\); writes stay blocked until the session is active; run realm doctor; see docs\/integration\/hosts\.md, Muse \(SSH\)\.\n/.exec(text);
+  assert.ok(hint !== null, `muse-ssh: the designated-not-active hint precedes the diagnostic: ${text}`);
+  return text.slice(hint[0].length);
+}
 
 async function refusedUpServes(id: HostId): Promise<void> {
   const label = tagOf(id, "mcp");
@@ -286,7 +300,7 @@ async function refusedUpServes(id: HostId): Promise<void> {
   session.input.write(callStatus(2));
   await untilReply(session, 2);
   assert.deepEqual(world.tools, [{ status: {} }], `${label}: the call reached the daemon fake`);
-  assert.ok(session.diagnostics.text().startsWith("PODMAN_MISSING: "), `${label}: ${session.diagnostics.text()}`);
+  assert.ok(afterMuseSshHint(id, session.diagnostics.text()).startsWith("PODMAN_MISSING: "), `${label}: ${session.diagnostics.text()}`);
   assert.equal((await finish(session)).exitCode, 0, label);
 }
 
@@ -314,7 +328,7 @@ async function foreignReadbackRefusesLocally(id: HostId): Promise<void> {
   const reply = await untilReply(session, 2);
   assert.equal(toolOutcomeOf(reply)["outcome"], "refused", label);
   assert.deepEqual(world.tools, [], `${label}: the call was refused locally`);
-  assert.ok(session.diagnostics.text().startsWith("PODMAN_MISSING: "), `${label}: the refusal is on stderr`);
+  assert.ok(afterMuseSshHint(id, session.diagnostics.text()).startsWith("PODMAN_MISSING: "), `${label}: the refusal is on stderr`);
   assert.equal((await finish(session)).exitCode, 0, label);
 }
 
@@ -347,7 +361,7 @@ async function silentDaemonExits(id: HostId, transport: Transport): Promise<void
   const result = await boundedWait(session.result, `${label}: the ensure failure`, 10_000);
   assert.equal(result.exitCode, 1, label);
   assert.equal(result.stdout, "", label);
-  assert.match(transport === "mcp" ? session.diagnostics.text() : result.stderr, /^DAEMON_START_TIMEOUT: /, label);
+  assert.match(transport === "mcp" ? afterMuseSshHint(id, session.diagnostics.text()) : result.stderr, /^DAEMON_START_TIMEOUT: /, label);
   assert.equal(framesOf(session.output.text()).length, transport === "mcp" ? 1 : 0, `${label}: no frame beyond the handshake reply`);
   assert.equal(world.log.includes("up"), false, `${label}: up was never requested`);
   assert.equal(session.spawns.length > 0, true, `${label}: the daemon was started`);

@@ -1,5 +1,6 @@
 {
   "src/lifecycle/controller.ts": 1407,
   "src/daemon/daemon.ts": 1222,
-  "src/runtime/driver/compute-driver.ts": 1068
+  "src/runtime/driver/compute-driver.ts": 1068,
+  "src/host/recipe.ts": 1165
 }
