@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { closeSync, fchmodSync, mkdirSync, openSync } from "node:fs";
 import { makeRealmError } from "../core/errors.js";
 import type { EnvironmentLike } from "../session/paths.js";
+import { refuseWhenConfined } from "./confinement.js";
 import { daemonLogPath } from "./ensure.js";
 import { findNodeBinary } from "./node-runtime.js";
 import { daemonSpawnEnv } from "./spawn-env.js";
@@ -57,13 +58,17 @@ function withDaemonLog(stateDir: string, launch: (log: number) => void): void {
 
 // Starts the daemon entry detached with the allowlisted environment (D-1505). The CLI spawn and
 // startDetachedDaemon both go through here, so a sentinel variable reaches neither child.
+// A launcher under seccomp confinement refuses first (DAEMON_CONFINED): the child would inherit the filter, and a
+// USER_NOTIF filter whose supervisor exits fails every file-mutation syscall with ENOSYS (2026-12-10 live incident).
 export function launchFilteredDaemon(
   entry: string,
   stateDir: string,
   source: EnvironmentLike,
   spawnImpl: SpawnDaemon = defaultSpawnDaemon,
   findNode: (pathValue: string | undefined) => string | null = findNodeBinary,
+  refuseConfined: () => void = refuseWhenConfined,
 ): void {
+  refuseConfined();
   // Under a Bun host process.execPath is the Omp binary, which would read the entry as a prompt and run an unsupervised
   // agent session, so it is never used there. The daemon runs on the Node found in an absolute directory of the handed-in
   // PATH; with none, the attach refuses with REALM_NOT_ACTIVE and no child exists.

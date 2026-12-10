@@ -137,6 +137,30 @@ void test("a missing config returns 1 and reports SCHEMA_INVALID without startin
   assert.deepEqual(h.lines.map(entryOf), [failed("SCHEMA_INVALID")]);
 });
 
+void test("a confined daemon returns 1 with one DAEMON_CONFINED failure line before any config is read or start called", async (t) => {
+  const dir = tempDir(t);
+  let starts = 0;
+  let configReads = 0;
+  const h = harness(writeConfig(dir, validConfig(dir)), {
+    refuseConfined: () => {
+      throw makeRealmError("DAEMON_CONFINED");
+    },
+    readConfig: () => {
+      configReads += 1;
+      return {};
+    },
+    start: () => {
+      starts += 1;
+      return Promise.reject(makeRealmError("SCHEMA_INVALID"));
+    },
+  });
+
+  assert.equal(await runDaemon(h.deps), 1);
+  assert.equal(starts, 0);
+  assert.equal(configReads, 0);
+  assert.deepEqual(h.lines.map(entryOf), [failed("DAEMON_CONFINED")]);
+});
+
 void test("D-28-02: a config that carries the retired andaUrl key returns 1 with one failure line that holds only the catalogue code", async (t) => {
   const dir = tempDir(t);
   const env = writeConfig(dir, { ...validConfig(dir), andaUrl: "http://127.0.0.1:7777/" });

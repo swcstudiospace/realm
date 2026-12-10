@@ -132,6 +132,14 @@ are refused with `POLICY_DENIED` from outside the workspace. With
 `--workspace "$WORKSPACE"` both succeed from another directory (checked
 2026-11-13).
 
+Launch the daemon from an unconfined context: a plain shell or a service unit
+without a syscall filter. A daemon started from inside a supervised agent exec
+(for example an exec sandbox that intercepts file writes with a seccomp
+user-notification filter) inherits that filter; while the supervisor lives the
+writes are approved, and when it exits every file-mutation syscall fails with
+`ENOSYS` and the sessions drop. The launcher and the daemon entry both refuse
+this with `DAEMON_CONFINED` (added 2026-12-10 after a live incident).
+
 ### Captured lifecycle transcript
 
 Actual capture, 2026-11-13: Realm **0.3.29** built from `origin/main` at

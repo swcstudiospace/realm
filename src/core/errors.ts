@@ -1,9 +1,11 @@
-// Typed error catalogue (D-10, spec n6). Exactly these 31 codes; no others.
+// Typed error catalogue (D-10, spec n6). Exactly these 32 codes; no others.
 // The 20 spec n6 codes plus PODMAN_UNSUPPORTED_VERSION (plan 01-06, explicit override), AUDIT_WRITE_FAILED,
 // and three codes from the 2026-10-22 closure: AGENTOS_NOT_CONFIGURED, AGENTOS_STOP_FAILED, OPENSHELL_LABEL_AMBIGUOUS.
 // MCP_INPUT_FAILED and CLEANUP_FAILED are catalogued after the closure codes, then DAEMON_START_TIMEOUT and SANDBOX_NAME_IN_USE,
 // then AUDIT_OUTCOME_UNKNOWN (phase 14, D-1403), then OPENSHELL_GATEWAY_LOST (phase 17, D5),
-// then ROLLBACK_REFUSED and ROLLBACK_STORE_FAILED (rollback replay, n2-4 SPE-45731).
+// then ROLLBACK_REFUSED and ROLLBACK_STORE_FAILED (rollback replay, n2-4 SPE-45731),
+// then DAEMON_CONFINED (2026-12-10 live incident: a daemon launched under an inherited seccomp
+// USER_NOTIF filter loses every file-mutation syscall to ENOSYS when the external supervisor exits).
 // Only this file defines retryable values or reasons. Every code surfaces to
 // MCP and ACP hosts, so renaming one is a costly change.
 
@@ -39,6 +41,7 @@ export const ERROR_CODES = Object.freeze([
   "OPENSHELL_GATEWAY_LOST",
   "ROLLBACK_REFUSED",
   "ROLLBACK_STORE_FAILED",
+  "DAEMON_CONFINED",
 ] as const);
 
 // One of the catalogue codes listed in ERROR_CODES.
@@ -191,6 +194,11 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
     },
     ROLLBACK_STORE_FAILED: {
       reason: "The rollback pre-image store could not be read or written; the file call itself was not affected.",
+      retryable: false,
+    },
+    DAEMON_CONFINED: {
+      reason:
+        "The daemon process runs under seccomp confinement, so its file writes cannot be guaranteed; launch the daemon from an unconfined context (a plain shell or a service unit without a syscall filter), not from inside a supervised agent exec.",
       retryable: false,
     },
   });

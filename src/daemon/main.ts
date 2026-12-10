@@ -26,6 +26,7 @@ import type { EnvironmentLike } from "../session/paths.js";
 import { createLogger, parseLogLevel, type Logger } from "../observe/logger.js";
 import { createFileSink, type FileSinkOptions } from "../observe/log-file.js";
 import { FAILURE_EVENT, daemonLogPath, requestLogPath } from "./ensure.js";
+import { refuseWhenConfined } from "./confinement.js";
 import { startDaemon, type StartDaemonOptions, type StartedDaemon } from "./daemon.js";
 import type { StartupReport } from "./startup.js";
 
@@ -45,6 +46,8 @@ export interface DaemonDeps {
   readonly onSignal?: (signal: DaemonSignal, handler: () => void) => () => void;
   // The file system the two log sinks write through. Tests inject one whose calls fail; production leaves it unset.
   readonly logFs?: FileSinkOptions["fs"];
+  // The seccomp confinement guard (2026-12-10 live incident). Tests inject one; production reads /proc/self/status.
+  readonly refuseConfined?: () => void;
 }
 
 interface StopWiring {
@@ -113,6 +116,9 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
   const writeStderr = deps.writeStderr ?? writeLine;
   let started: StartedDaemon;
   try {
+    // A daemon under an inherited seccomp filter cannot guarantee its writes once the filter's external supervisor
+    // exits; refuse before any state is read or served. The outer catch logs daemon.failed with the code and exits 1.
+    (deps.refuseConfined ?? refuseWhenConfined)();
     const { runtimeInput, stateDir } = readHostRuntime(deps.env, deps.readConfig);
     const roots = runtimeRootsOf(loadRuntimeConfig(runtimeInput));
     const libpodSocketPath = podmanSocketPath(deps.env);
