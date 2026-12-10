@@ -5,6 +5,10 @@ status: human_needed
 score: 5/5 must-haves verified
 reverified: 2026-11-17
 reverify_open: 1
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  status: human_needed
 ---
 
 # Phase 5: Omp Plugin, MCP, and ACP Surfaces — Verification Report

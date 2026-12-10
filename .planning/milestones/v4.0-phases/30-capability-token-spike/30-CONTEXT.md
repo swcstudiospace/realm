@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 12f817c4cd32f71d8fc1ac20e88fce2401b08862251b5b62c3cb680264b34fec
+---
+
 # Phase 30: Capability token spike - Context
 
 **Gathered:** 2026-11-17, from the Phase 27 to 31 blocks of `.planning/ROADMAP.md`, the v4.0 section of `.planning/REQUIREMENTS.md` (CAPT-01), `docs/integration/anda-replacement-research.md` (section 5.1 table row "Capability tokens", section 5.6 peer credentials, section 5.7 "Capability tokens: Macaroons and Biscuit"), `src/host/{capabilities,manifest,types,host-audit,runtimes}.ts`, `src/daemon/{channel,client,daemon,host-boot,spawn-env}.ts`, `src/cli/stdio-host.ts`, `src/audit/{log,chain,redact}.ts`, `src/tools/dispatch.ts`, `src/contract/validate.ts`, `src/runtime/hardening.ts`, `src/session/paths.ts`, `AGENTS.md`, `package.json`, `scripts/spike/workspace-snapshot.mjs` (the one earlier spike script) and `docs/integration/workspace-snapshot-spike.md` (the one earlier spike note), all in the `v4` worktree at the start of milestone v4.0. Nothing was run while gathering.
 **Status:** Planned (two plans, nothing executed). Requirement CAPT-01 is already registered in `.planning/REQUIREMENTS.md` and mapped to Phase 30 in the traceability table; the orchestrator closes it after verification. `.planning/ROADMAP.md` still shows Phase 30 with `Plans: 0 plans`; the orchestrator updates it.
 
 <domain>
+
 ## Phase Boundary
 
 Milestone v4.0 decisions fixed by the owner on 2026-11-17 and not reopened here: the Anda bridge is dropped entirely as a breaking change with no shim (Phase 28); MCP over stdio stays the transport for agent hosts; Realm is local and single-user only; the release line is 0.4.x; and this spike exists. The research note (section 1, item 4 and section 5.7) already concluded that no alternative beats a 0600 socket against a same-user attacker, that capability tokens have "real utility, little security", and gave the verdict "Spike, optional".
@@ -25,9 +33,11 @@ Out of scope, stated so no task drifts into it:
 - No in-process (`extension`) host. Omp loads Realm inside its own process (`integration: "extension"`), so a token held by the same process that holds everything else protects nothing; the note says so and the experiments cover `mcp-config` hosts only.
 - No change to the 0600 control socket, the sandbox mount set, or the Anda removal.
 - No per-model or per-prompt identity. A token names a host install, not the model operating it.
+
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every fact below: source, read date 2026-11-17, tier)
@@ -195,6 +205,7 @@ The parent runs, after the plans land: `node scripts/spike/capability-token/run.
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `.planning/ROADMAP.md` Phase 30 (goal, dependency on Phase 29, requirement CAPT-01) and Phases 27 to 31; `.planning/REQUIREMENTS.md` v4.0 section (CAPT-01) and its traceability row.
@@ -205,9 +216,11 @@ The parent runs, after the plans land: `node scripts/spike/capability-token/run.
 - `docs/integration/{host-plugin-contract,mcp,hosts,workspace-snapshot-spike,runtime-decision}.md`; `scripts/spike/workspace-snapshot.mjs`; `scripts/check/host-paths.mjs`; `AGENTS.md` (control socket and settled decisions).
 - Phase 29's landed annotation table (found by searching `src/mcp` for `readOnlyHint`); its location is not assumed here.
 - Style precedent: `.planning/milestones/v3.0-phases/25-host-adapters-wave-2-remaining-gsd-core-runtimes/25-CONTEXT.md` and `25-03-PLAN.md`.
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - The host id is a boot-time label only. `defaultManifestFor(id, version)` builds the launch line; `createBootObserver({ hostId, ... })` reports it through the `host-boot` control method; `createHostBootRecorder` writes one metrics update, one log line and one audit line on a separate `host-boot` chain, and computes `capabilitiesDenied` from `resolveCapabilities(defaultManifestFor(hostId).capabilities, policy)`. That is the whole existing use of "host" and of the capability catalog.
@@ -216,9 +229,11 @@ The parent runs, after the plans land: `node scripts/spike/capability-token/run.
 - `SECRET_VALUE_PATTERNS` and `SENSITIVE_KEY_PATTERN` are the redaction layers; a token needs a value pattern (a fixed `rcap1.` prefix makes that one anchored expression).
 - `daemonSpawnEnv` is an allowlist: a key could not reach the daemon through the environment without changing it, and should not.
 - `test/support/host-live.ts` and the recipe suites show how hosts are rehearsed in an isolated `HOME`; the spike does not use them (no host CLI, no real configuration is touched).
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | What |
@@ -249,9 +264,11 @@ Wave 2 depends on wave 1 only through files it produces. The plans modify disjoi
 2. `scripts/spike/capability-token/run.mjs --work SCRATCH` exits 0 and prints the nine experiments, with no token, key or host path in its output.
 3. The decision is derived from the criteria table by the stated rule and approved by the owner; `D30-1` is registered.
 4. `git diff --name-only` lists no file under `src/`, `test/`, `adapters/`, `package.json` or a lockfile.
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - The token itself (production module, channel frame key, dispatcher check, audit field, install provisioning, doctor check, policy key): a follow-up phase, only on a BUILD decision.
@@ -260,4 +277,5 @@ Wave 2 depends on wave 1 only through files it produces. The plans modify disjoi
 - Peer credentials (`SO_PEERCRED`), file-descriptor passing, SPIFFE: no Node API, rejected by the research.
 - Per-model or per-prompt identity; holder attenuation (C3) and third-party caveats.
 - A token for `extension` hosts (Omp).
+
 </deferred>

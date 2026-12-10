@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 0596834f57470ebfaa28c60a27e50d88f753d141061e1b0d63d3308f7bdf5612
+---
+
 # Phase 39: Timed-out exec kill proof - Context
 
 **Gathered:** 2026-11-18, from the Phase 39 block of `.planning/ROADMAP.md`, EXEC-01 to EXEC-03 in `.planning/REQUIREMENTS.md`, decision D-v6-3 in `.planning/MILESTONE-CONTEXT.md`, finding F-3 in `.planning/milestones/v5.0-phases/36-live-re-verification-of-v1-0-open-items/36-DISPOSITIONS.md` (line 108, and OI-10 at line 24) and in `36-03-SUMMARY.md` (line 56), the exec path in `src/tools/dispatch.ts`, `src/runtime/session-execution.ts`, `src/runtime/openshell.ts`, `src/runtime/agentos-workload.ts` and `src/runtime/driver/`, the live tests `test/integration/live-closeout.test.ts` (scenario C) and `test/integration/production-driver.test.ts` (production live 7), the docs `docs/integration/openshell.md`, `docs/integration/agentos.md` and `docs/integration/runtime-decision.md`, the sandbox image recipe `sandbox/Dockerfile`, and the upstream OpenShell issues named under the evidence list.
 **Status:** Planned (three plans, nothing executed). EXEC-01 to EXEC-03 are registered in `.planning/REQUIREMENTS.md` and mapped to Phase 39; the orchestrator updates the ROADMAP plan list and closes the requirements after verification.
 
 <domain>
+
 ## Phase Boundary
 
 Decisions fixed elsewhere and not reopened here: D-v6-3 (a live closeout test where a sleeper outlives the timeout window must show the sleeper dead, not merely finished, within a bound, with a proof independent of the sleeper's own run time; if the sleeper survives, the kill path is fixed), the owner authorization of 2026-11-18 that live windows are authorized when a phase needs them under the same rules as before (shared live lock, `realmlive` account, residue checks before and after, evidence outside the repository, a person runs every production-stack step), the pinned OpenShell exec form (D-92, D-93: `openshell sandbox exec --name realm-SESSION --workdir /workspace --no-tty --no-login-shell -- WORKLOAD`), the per-call bound (`TOOL_CALL_TIMEOUT_MS` 30 s, runner deadline 28 s; D-91, D-101), and the error catalogue (29 codes, no new code).
@@ -16,6 +24,7 @@ Out of scope: any change to the `TOOL_TIMEOUT` reply, its `retryable` flag, the 
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (each fact: source, read or observed date 2026-11-18, tier)
@@ -98,4 +107,5 @@ EXEC-01 (Plans 39-01 and 39-03), EXEC-02 (Plans 39-02 and 39-03), EXEC-03 (Plans
 - A flag in the exec result saying the call was killed by the watchdog (a contract change, so a new decision).
 - A doctor check that the sandbox image has `/usr/bin/timeout` (needs a sandbox exec in the doctor, which it does not have).
 - A per-call timeout parameter (D-101 keeps the bound a constant).
+
 </decisions>

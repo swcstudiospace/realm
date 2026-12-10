@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 9b91b860ec2c7273bc82526eac7d057378eddd3a2af01ac64c69f71f06309965
+---
+
 # Phase 37: Spec update - Context
 
 **Gathered:** 2026-11-18, from a full read of `docs/specs/realm-spec.xml` (513 lines, 79289 bytes, at the v5.0 milestone start commit 2159258), the v5.0 section of `.planning/REQUIREMENTS.md` (SPEC-01), the Phase 37 block of `.planning/ROADMAP.md`, `.planning/MILESTONE-CONTEXT.md` (D-v5-6), `AGENTS.md` (the spec rule), `docs/integration/runtime-decision.md` (the Phase 27 section "Anda bridge removal"), `docs/integration/anda-replacement-research.md`, the v4.0 records `.planning/milestones/v4.0-phases/27-anda-disposition-and-v4-0-requirement-closure/27-CONTEXT.md` (E-27-09, OQ-27-02, R-27-02) and `.planning/milestones/v4.0-phases/28-remove-the-anda-bridge/28-CONTEXT.md` (D-28-10, OQ-28-01), the git history of the spec file, and the code that the spec's contract lines describe (`src/core/states.ts`, `src/core/errors.ts`, `src/runtime/config.ts`).
@@ -5,6 +12,7 @@
 **Precondition:** none from Phases 33 to 36 (the roadmap says 36 and 37 are independent of 33 to 35 and of each other). The Phase 28 removal is on the branch (it is: `src/anda/` is gone, `src/core/states.ts` has five states). Phase 37 depends on Phase 32 only through the roadmap order.
 
 <domain>
+
 ## Phase Boundary
 
 `docs/specs/realm-spec.xml` stops describing the Anda bridge. The statements that require the bridge for `active`, require the `degraded` state, list the two `ANDA_` error codes, or define a bridge section are removed or rewritten. The planning-history content of the spec (the Graph of Thought nodes and the issue list) that discusses the bridge is kept as history and marked retired. Everything else in the spec stays byte-identical.
@@ -24,9 +32,11 @@ Of the 60 lines that name Anda (101 mentions), 1 line stays verbatim (the owner'
 - No new repository test or check script that parses the spec (D-37-09).
 - No live window. This phase is documentation only; the owner's authorization of 2026-11-18 for live windows is not used.
 - No edit of `docs/policy-reference.md` line 78 (it concerns the D4 default-mode line, which this phase leaves alone), `AGENTS.md` (its line 113 already records the removal) or `docs/integration/anda-decision.md` (its notice does not mention the spec).
+
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every fact below: source, read date 2026-11-18, tier)
@@ -362,9 +372,11 @@ Expected output of script 2 after the edit: an empty list, `0`, `0`, `0`, `161`,
 - Nothing in `src` or `test` reads the spec, so the edit cannot break a build or a test by content. The docs gates that run are `check:docs` (host paths, agents sync, default mode) and `test:scripts`.
 - The two documents edited are scanned by `default-mode.mjs` (`docs/integration`): the new text states no advisory default.
 - `docs/integration/runtime-decision.md` is pinned by `test/docs/capability-token-doc.test.ts` only for the D32-1 entry; the edit does not touch that entry.
+
 </decisions>
 
 <specifics>
+
 ## Wave Structure
 
 One plan, one wave. Plan 37-01 does the spec edit, the two document edits, the verification, and the pull request record. There is no second plan: the work is one coherent diff of three files with one acceptance run, and splitting it would separate the spec edit from the note that records it.
@@ -393,12 +405,15 @@ SPEC-01 (already registered): satisfied when the spec edit is merged, the script
 3. The pull request body records the owner's instruction of 2026-11-18 (D-v5-6, HITL) and the reason (the bridge was removed in v4.0 under D-27-01; the spec was the record still requiring it).
 4. The spec is well formed: `xmllint --noout` exits 0 and the `ElementTree` parse succeeds.
 5. The two quoting documents carry the dated markers and the D-37-1 entry; `npm run check:docs` and `npm run test:scripts` pass.
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - A permanent guard that the spec stays well-formed XML (needs an XML parser dependency and its justification, or a vendored line scanner); not worth it for an owner-controlled file that changes about once a milestone.
 - Deleting the retired planning history from the spec and the matching tracker issues (OQ-37-01); needs the owner and the tracker.
 - Regenerating the Graph of Thought and the issue list from a fresh planning run; out of scope.
+
 </deferred>

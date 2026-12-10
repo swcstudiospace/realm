@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: e274ca346e056207085861a4425cb6ca011966e889aadd8196428eb2318902b1
+---
+
 # Phase 41: Daemon teardown flake - Context
 
 **Gathered:** 2026-11-18, from the Phase 41 block of `.planning/ROADMAP.md`, TEAR-01 and TEAR-02 in `.planning/REQUIREMENTS.md`, decision D-v6-5 in `.planning/MILESTONE-CONTEXT.md`, the Phase 34 run history (`.planning/milestones/v5.0-phases/34-capability-tokens-enforce-by-default/34-03-SUMMARY.md` and `34-VERIFICATION.md`, limitation 5), and a read of the code on base commit `2e59bab` (the v6.0 start commit): `src/daemon/daemon.ts`, `src/daemon/main.ts`, `src/daemon/channel.ts`, `src/daemon/sessions.ts`, `src/daemon/seams.ts`, `src/lifecycle/controller.ts`, `src/lifecycle/bounds.ts`, `src/runtime/session-execution.ts`, `src/runtime/libpod-client.ts`, `src/runtime/agentos-driver.ts`, `src/runtime/agentos.ts`, `src/runtime/driver/lifecycle.ts`, `src/runtime/driver/compute-driver.ts`, `src/runtime/driver/supervisor.ts`, `src/realm/compose.ts`, the daemon, lifecycle and runtime tests named below, and `docs/integration/runtime-decision.md`.
 **Status:** Planned (two plans, nothing executed). TEAR-01 and TEAR-02 are registered in `.planning/REQUIREMENTS.md` and mapped to Phase 41; the orchestrator updates the ROADMAP plan list and closes the requirements after verification. No measurement was taken in this planning pass: every number below is read from code or from a recorded run, and each inference is marked [INFERENCE].
 
 <domain>
+
 ## Phase Boundary
 
 The owner's decision D-v6-5 (2026-11-18): reproduce `daemon.stopped code=REALM_STOPPING failedTeardowns=1` after about 30 s in a stop with a sandbox container, find the cause, fix or bound it, and prove it with a hermetic test and a live run.
@@ -18,9 +26,11 @@ Out of scope, stated so no task drifts into it:
 - The startup reap, the compute driver's own stop grace (`STOP_GRACE_MS` in `src/runtime/driver/lifecycle.ts`) and its supervisor bounds, the OpenShell CLI or gateway, and the AgentOS runner stop (`src/runtime/agentos-driver.ts`). They are read as evidence; a finding about them is recorded, not patched here.
 - Stopping the sessions of one daemon in parallel (see Deferred Ideas), and any change to how a `down` sequences its two teardown calls (OQ-41-05).
 - The Phase 38 to 40 and 42 to 43 topics. The phases are independent; only the shared live lock couples them.
+
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (each fact: source, read or observed date 2026-11-18, tier)
@@ -118,6 +128,7 @@ Plan 41-01 is verified by the hermetic suites it adds and the existing daemon, l
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `.planning/MILESTONE-CONTEXT.md` (D-v6-5), `.planning/REQUIREMENTS.md` (TEAR-01, TEAR-02), `.planning/ROADMAP.md` (Phase 41).
@@ -128,9 +139,11 @@ Plan 41-01 is verified by the hermetic suites it adds and the existing daemon, l
 - Code: `src/daemon/daemon.ts` (`closeEverything`, `drainOthers`, `releaseSession`, `admitUp`, `buildDaemonHandle`, the reap seams and `gatewaySandboxDeadlineMs`), `src/daemon/main.ts` (`awaitStop`), `src/daemon/channel.ts` (`CONTROL_TIMEOUT_MS`), `src/daemon/sessions.ts` (`downLockWaitMs`, `DAEMON_REPLY_ALLOWANCE_MS`), `src/daemon/seams.ts` (`BuildDaemonHandleOptions`), `src/realm/compose.ts` (`createRealmHandle`), `src/lifecycle/bounds.ts`, `src/lifecycle/controller.ts` (`stop`, `destroy`, `teardownContainer`, `teardownCall`, `reclaimPendingCreate`, `reclaimPendingStart`, `stopStarted`), `src/runtime/session-execution.ts` (`endSession`, `settleCreatesFor`, `containerStep`, `stopAgentOs`, `deleteNamedSandbox`), `src/runtime/libpod-client.ts` (`stopContainer`, `removeContainer`, `FORCE_REMOVE_STOP_GRACE_SECONDS`), `src/runtime/driver/lifecycle.ts` (`delete`, `STOP_GRACE_MS`), `src/runtime/driver/compute-driver.ts` (`deleteSandbox`), `src/runtime/driver/supervisor.ts`.
 - Tests and support: `test/lifecycle/controller.test.ts`, `test/lifecycle/teardown-failures.test.ts`, `test/lifecycle/create-interrupt.test.ts` (mocked timers), `test/runtime/session-execution.test.ts` (the N5 and F5 stop cases, `armableLibpod`), `test/daemon/daemon.test.ts` (`daemonParts`, `cleanupDaemon`, the OBS-02 lifecycle test), `test/daemon/main.test.ts`, `test/daemon/channel.test.ts`, `test/daemon/up-disconnect.test.ts`, `test/support/capability-harness.ts` (`startRig`), `test/support/fake-execution.ts`, `test/support/timing.ts`, `test/support/production-live.ts`, `test/integration/production-driver.test.ts`.
 - Gates: `scripts/check/gate-closure.mjs`, `scripts/check/module-size.mjs` and its allowlist, `scripts/check/export-usage-gate.mjs`, `scripts/check/default-mode.mjs`, `scripts/check/host-paths.mjs`.
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - The stop of one session is three layers deep and each layer has its own timer: the daemon's `withTimeout` around `controller.stop()`, the controller's `teardownCall` around `exec.stop(...)`, and the stage timers inside `SessionExecution.endSession`. Only the inner ones know the stage; only the outer ones know the session. The fix keeps all three and orders them (inner sum below the two equal outer ones).
@@ -139,9 +152,11 @@ Plan 41-01 is verified by the hermetic suites it adds and the existing daemon, l
 - `startRig` (`test/support/capability-harness.ts`) gives a real daemon on a real socket with the fake execution service, the log lines, `up(workspace)` and `exec.holdNext("create")`; it needs one added option, `teardownTimeoutMs`.
 - `findDaemonPids`, `createScenarioEnvironment`, `realmCli`, `pollUntil` and the residue helpers in `test/support/production-live.ts` and `test/integration/production-driver.test.ts` carry the live test; the daemon log is `daemon.log` in the scenario's state directory (read the same way the crash-recovery scenario reads it).
 - No file under `src/contract` or `src/capability` is touched; the gate closure and the host-id lists are unaffected.
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | What | Autonomous |
@@ -172,9 +187,11 @@ Plan 41-01 is verified by the hermetic suites it adds and the existing daemon, l
 2. The hermetic cases of D-41-07 fail on the unchanged code and pass after the fix.
 3. A live run on the production stack, repeated N times after a scratch session, reports `daemon.stopped` with `failedTeardowns` 0 and no `code`, the container gone, zero residue.
 4. The `daemon.stopped` contract is unchanged and pinned by a test.
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - Share one deadline across the stages (rejected for this phase in D-41-02; revisit if a quiet-host timeline shows the sum of typical stages near the bound).
@@ -182,4 +199,5 @@ Plan 41-01 is verified by the hermetic suites it adds and the existing daemon, l
 - Give the controller one deadline per teardown operation instead of one bound per call, so the mid-up chain of E-41-11 and the two calls of `down` stay inside one budget. It needs edits in `src/lifecycle/controller.ts`, which is at its size ratchet, so it would start by moving teardown code out of that file.
 - Cut the driver's own `STOP_GRACE_MS` (10 s) in `src/runtime/driver/lifecycle.ts` for the same SIGTERM reason; it acts on a container the stop has already exited on this path, so it only matters for a gateway-initiated delete of a running container.
 - An additive `session.stopped` event with duration and code (OQ-41-03).
+
 </deferred>

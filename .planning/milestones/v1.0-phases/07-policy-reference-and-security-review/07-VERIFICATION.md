@@ -5,6 +5,10 @@ status: human_needed
 score: 9/9 must-haves verified
 reverified: 2026-11-17
 reverify_open: 3
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  status: human_needed
 ---
 
 # Phase 7: Policy Reference and Security Review — Verification Report

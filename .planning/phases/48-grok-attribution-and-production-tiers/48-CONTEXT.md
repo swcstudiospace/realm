@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 8bc95f5b285eeb18a43bf2b72d14179d522fdce0246d82b50898f036bbbaa033
+---
+
 # Phase 48: Grok Build attribution and production tiers for Muse Code, Prime Agent and Grok Build - Context
 
 **Gathered:** 2026-11-19, from the Phase 48 block of `.planning/ROADMAP.md`, HTIER-01 to HTIER-05 in `.planning/REQUIREMENTS.md`, `.planning/MILESTONE-CONTEXT.md` (D-v7-5), `.planning/PROJECT.md`, `AGENTS.md`, the Phase 40 records (`.planning/milestones/v6.0-phases/40-host-ids-for-muse-code-prime-agent-and-grok-build/`: `40-CONTEXT.md` D-40-06 and D-40-09 and E-40-02 to E-40-09, `40-VERIFICATION.md`, `40-03-SUMMARY.md`), the Phase 43 and 44 records as the format and live-window precedents, the row `GAP-40-01` of `docs/integration/host-plugin-gaps.md`, `docs/integration/host-plugin-contract.md`, `docs/integration/host-support-matrix.md`, `docs/integration/wave1-boot-matrix.md`, the three host pages under `docs/hosts/snippets/`, the evidence registry `test/support/host-registry.ts`, the live harness (`test/support/host-live.ts`, `host-live-session.ts`, `host-live-wave2.ts`, `host-live-muse.ts`, `production-live.ts`), and read-only probes of the three installed host CLIs in throwaway homes on 2026-11-19 (E-48-01 to E-48-05).
 **Status:** Planned (four plans, nothing executed). HTIER-01 to HTIER-05 are registered in `.planning/REQUIREMENTS.md` and mapped to Phase 48; the orchestrator registers the plans in the ROADMAP and closes the requirements after verification.
 
 <domain>
+
 ## Phase Boundary
 
 Decisions fixed elsewhere and not reopened here: D-v7-5 (this phase exists; Linear SPE-34733), D-v7-7 (Notion skipped), D-25-08 and OQ-25-09 (a config-only host has no production tier unless it is shown to have one), D-33-01 (cold attach: `realm mcp` answers the handshake before the realm is ready), D-34-01 (capability tokens enforce by default, so every shipped launcher carries a host label), D-40-01 to D-40-13 (the three ids, their recipes and goldens, the validator tier), D-43-05 (the credential hard rule: no credential, no login, no model turn), and the Phase 43 and 44 live-window pattern (a person runs the window as the `realmlive` account under the shared live lock, serially, with before and after residue snapshots and evidence kept outside the repository).
@@ -19,6 +27,7 @@ The three hosts' CLIs are installed on the planning host at the Phase 40 version
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (each fact: source, date, tier)
@@ -153,13 +162,16 @@ HTIER-01 (48-01, 48-03, 48-04), HTIER-02 (48-02, 48-03, 48-04), HTIER-03 (48-01,
 - **OQ-48-2.** Does a Muse Code cold run under the real realm stay alive long enough for the recorder to see `tools/list` (Phase 40 saw it in 26 s with a stub that answered at once)? A host that leaves first is judged from the wire, as codex is.
 - **OQ-48-3.** Does a Prime Agent command exist that starts its MCP servers without a credential? (Plan 48-01 Task 1; B-48-02 if not.)
 - **OQ-48-4.** Does Grok write a leader process or socket that survives a doctor run in an isolated home? The window checks it either way.
+
 </decisions>
 
 <specifics>
+
 ## Deferred Ideas
 
 - A model-driven tool call through any of the three hosts (a scripted provider seam in each): GAP-31-02, and the residual half of the old `GAP-40-01`, carried by the new row `GAP-48-01` (plan 48-04).
 - Measuring the three CLIs' own network use: recorded as `GAP-48-02`, not measured here.
 - A second version of any host (GAP-31-03).
 - A Muse Code plugin bundle or Prime Agent skill package as Realm shipments (they change user configuration beyond the MCP server).
+
 </specifics>

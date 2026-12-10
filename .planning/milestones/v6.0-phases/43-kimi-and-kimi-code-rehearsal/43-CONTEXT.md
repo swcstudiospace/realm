@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 5ef565e8bb8aa6447931586607cdaa12150cba3663d49486817304cb9b624c9f
+---
+
 # Phase 43: Kimi and kimi-code rehearsal - Context
 
 **Gathered:** 2026-11-18, from the Phase 43 block of `.planning/ROADMAP.md`, KIMI-01 and KIMI-02 in `.planning/REQUIREMENTS.md`, `.planning/MILESTONE-CONTEXT.md` (the owner authorization of 2026-11-18 for live windows and scratch installs), the row `GAP-24-02` of `docs/integration/host-plugin-gaps.md`, `docs/integration/wave1-boot-matrix.md`, `docs/integration/host-support-matrix.md`, `docs/hosts/snippets/kimi.md`, the evidence registry `test/support/host-registry.ts`, the live harness `test/support/host-live.ts`, `test/support/host-live-session.ts`, `test/integration/host-live-kimi.test.ts`, `test/integration/host-live-opencode.test.ts`, `test/integration/host-live-codex.test.ts`, the v4.0 Phase 31 context and the v5.0 Phase 33 and 36 plans (as the format and depth model), official Kimi documentation and package registries read on 2026-11-18, and a planning-time probe of both CLIs in a throwaway scratch directory that was removed.
 **Status:** Planned (two plans, nothing executed). KIMI-01 and KIMI-02 are registered in `.planning/REQUIREMENTS.md` and mapped to Phase 43; the orchestrator updates the ROADMAP plan list and closes the requirements after verification.
 
 <domain>
+
 ## Phase Boundary
 
 Decisions fixed elsewhere and not reopened here: D-v6-1 (milestone v6.0 starts, Phase 43 continues the numbering), the owner authorization of 2026-11-18 (live windows are authorized for this milestone on the `realmlive` account under the shared live lock, with residue checks and evidence outside the repository; scratch installs of host CLIs outside the repository are pre-authorized, as for opencode), D-31-01 (kimi and kimi-code were named gaps in Phase 31), D-33-01 (cold attach: `realm mcp` answers the handshake before the realm is ready), D-34-01 (capability tokens enforce by default, so a live MCP session needs `--host LABEL`; both Kimi rows are labelled), and the no-model-turn rule (GAP-31-02: a session against a refusing provider lists tools and nothing more).
@@ -14,6 +22,7 @@ Out of scope: a model-driven tool call through either host, a scripted provider 
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (each fact: source, read or observed date 2026-11-18 unless stated, tier)
@@ -100,6 +109,7 @@ Plan 43-01 is hermetic: it builds, runs its new and changed helper tests and the
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `.planning/ROADMAP.md`: the Phase 43 block (goal, success criteria 1 to 4).
@@ -109,9 +119,11 @@ Plan 43-01 is hermetic: it builds, runs its new and changed helper tests and the
 - `docs/integration/wave1-boot-matrix.md`, `docs/integration/host-support-matrix.md`, `docs/integration/host-plugin-contract.md`, `docs/hosts/snippets/kimi.md`.
 - `.planning/milestones/v4.0-phases/31-production-stack-boot-rehearsals-for-wave-1-hosts/31-CONTEXT.md` (D-31-01, D-31-02, E-31-9) and `.planning/milestones/v5.0-phases/33-cold-attach/33-CONTEXT.md`, `.planning/milestones/v5.0-phases/36-live-re-verification-of-v1-0-open-items/36-03-PLAN.md` (the window task format).
 - Official sources of E-43-04 to E-43-07 (URLs there, read 2026-11-18).
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - `test/support/host-live.ts`: `HOST_LIVE`, `LIVE_HOST_IDS`, `PRODUCT_WORDS`, `HOST_OVERRIDE_VARIABLES`, `hostLiveSkipReason`, `collectHostLiveGate`, `createHostRig`, `runHostProduction` (host union, the two drives, the Authorization assertion at the end of the session branch), `downAcceptable`, `bootPhaseCountsOf`. The override block of `runHostProduction` branches on claude, codex and an `else` for opencode: a kimi host must not fall into that `else`.
@@ -121,9 +133,11 @@ Plan 43-01 is hermetic: it builds, runs its new and changed helper tests and the
 - `test/integration/host-live-helpers.test.ts` (809 lines) and `test/integration/host-live-session-helpers.test.ts` (362 lines): the hermetic tests that pin the table, the gate and the recorder; they change with the code.
 - `test/support/host-registry.ts` records of `kimi` and `kimi-code`, and `test/host/host-registry.test.ts` (`live` equals the id, both directions).
 - `test/docs/wave1-boot-matrix.test.ts` (eight cells per row, disposition equals the registry T3, a date and version for a rehearsed row, every gap on the gaps page, no host-local path), `test/docs/host-support-matrix.test.ts` (generated block), `test/docs/host-gaps.test.ts` (closed lists of classes and statuses; a closed or narrowed row cites existing repository paths; a source cites an existing planning file).
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | Contents | Autonomous |
@@ -152,9 +166,11 @@ KIMI-01 (Plans 43-01 and 43-02: installs, tiers run, results with version and da
 - A rehearsal of `kimi acp` as an ACP host of `realm acp`.
 - A second version of either CLI and a Kimi Code `--version` floor in the gate (GAP-31-03).
 - The project-level `.kimi-code/mcp.json` shadow guard (OQ-24-03).
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 See Deferred Ideas under the specifics block above.

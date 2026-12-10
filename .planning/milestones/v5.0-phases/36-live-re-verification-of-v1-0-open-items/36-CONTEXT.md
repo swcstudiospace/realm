@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: b7a9f6f84fa44f460d1cb39633e07e5ee0a52c9413e27332675be275b544e30d
+---
+
 # Phase 36: Live re-verification of the v1.0 open items - Context
 
 **Gathered:** 2026-11-18, from the Phase 36 block of `.planning/ROADMAP.md`, V1LIVE-01 and V1LIVE-02 in `.planning/REQUIREMENTS.md`, decision D-v5-5 in `.planning/MILESTONE-CONTEXT.md`, the re-verification sections of the archived v1.0 reports (`.planning/milestones/v1.0-phases/03-container-runtime-and-bridges/03-VERIFICATION.md`, `04-reaper-egress-guard-and-shared-dispatcher/04-VERIFICATION.md`, `05-omp-plugin-mcp-and-acp-surfaces/05-VERIFICATION.md`, `06-cli-daemon-and-host-packaging/06-VERIFICATION.md`, `07-policy-reference-and-security-review/07-VERIFICATION.md`), the v3.0 audit (`.planning/milestones/v3.0-MILESTONE-AUDIT.md`, line 39), the Phase 27 dispositions (`.planning/milestones/v4.0-phases/27-anda-disposition-and-v4-0-requirement-closure/27-DISPOSITIONS.md`), the Phase 31 window plan (`.planning/milestones/v4.0-phases/31-production-stack-boot-rehearsals-for-wave-1-hosts/31-02-PLAN.md`), the live tests named below, and a measurement pass on this host on 2026-11-18 (isolated homes, a fake MCP server, no production stack touched).
 **Status:** Planned (three plans, nothing executed). V1LIVE-01 and V1LIVE-02 are registered in `.planning/REQUIREMENTS.md` and mapped to Phase 36; the orchestrator updates the ROADMAP plan list and closes the requirements after verification.
 
 <domain>
+
 ## Phase Boundary
 
 Decisions fixed elsewhere and not reopened here: D-v5-5 (re-verify what this host can run, with dated evidence kept outside the repository, or carry with a named reason), D-27-01 (the Anda bridge is dropped, so the Anda live handshake and licence items are closed, not run), and the owner authorization of 2026-11-18 that live windows are authorized when a phase needs them, under the same rules as before (shared live lock, `realmlive` account, residue checks, evidence outside the repository, a person runs every production-stack step).
@@ -14,6 +22,7 @@ Out of scope: the Anda live handshake and licence (dropped), FS-02 and UI-01 as 
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (each fact: source, read or observed date 2026-11-18, tier)
@@ -129,6 +138,7 @@ Plan 36-01: typecheck, lint, build, the hermetic tests, the validator-tier runs 
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `.planning/MILESTONE-CONTEXT.md` (D-v5-5), `.planning/REQUIREMENTS.md` (V1LIVE-01, V1LIVE-02), `.planning/ROADMAP.md` (Phase 36 block).
@@ -138,18 +148,22 @@ Plan 36-01: typecheck, lint, build, the hermetic tests, the validator-tier runs 
 - `.planning/milestones/v3.0-phases/18-per-project-sandboxes/18-14-PLAN.md` (window rules, stop rule).
 - `docs/integration/openshell.md` ("Running the production live suite"), `docs/integration/runtime-decision.md` (C5 down rule, Directory modes, reaper decision), `docs/integration/omp.md` ("UI-01 detail"), `docs/integration/hosts.md` (Muse Code, Hermes Agent), `docs/hosts/snippets/muse-code.md`, `docs/hosts/snippets/hermes-agent.md`, `docs/integration/host-plugin-gaps.md` (GAP-25-01, GAP-25-04, GAP-25-05), `docs/integration/mcp.md` (Q7, Q10).
 - Code and tests: `test/integration/live-closeout.test.ts`, `test/integration/production-driver.test.ts`, `test/integration/host-live-wave2.test.ts`, `test/integration/omp-boot-install.test.ts`, `test/support/host-live.ts`, `test/support/host-live-wave2.ts`, `test/support/host-live-session.ts`, `test/support/production-live.ts`, `test/support/omp-rpc.ts`, `test/support/omp-profile.ts`, `test/support/omp-live.ts`, `src/doctor/checks.ts`, `src/daemon/daemon.ts`, `src/mcp/server.ts`.
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - `writeWireRecorder`, `writeFakeMcpServer`, `readWireLog`, `wireSummary`, `REALM_TOOL_NAMES` (`test/support/host-live-session.ts`) are the building blocks of the Muse test; `runHost`, `resolveExecutable`, `fileSha256`, `describeRun`, `stripAnsi`, `requireReturned`, `VALIDATOR_TIMEOUT_MS` come from `test/support/host-live.ts`. The recorder is a `realm` shim, so the snippet entry stays byte-identical (command `realm`).
 - `startOmp`, `OmpSession` (`send`, `waitFor`, `status`, `frames`, `close`), `createOmpProfile`, `ScriptedProvider`, `EXTENSION_PATH`, `ompSkipReason`, `collectOmpGateInputs`, `writeEvidence`, `createCleanups` carry the Omp test; the boot rehearsal in `omp-boot-install.test.ts` (scenario environment merge near line 357, `waitFor` on `realm active`) is the model for the production environment and the teardown (`cleanupScenario`-style: `realm down`, `restoreSharedPolicy`, `removeSharedStateCreatedBy`, `waitForNoResidue`).
 - Test file names: the taxonomy test forbids a basename containing mcp or acp except `cli/mcp-attach.test.ts`; the new names (`host-live-muse`, `omp-responsiveness`, `responsiveness`) pass. Test support imports no `src` module that reaches `node:child_process` in a way the gate closure checks (the gate covers `src`).
 - No `src` file changes: the module-size ratchet (`src/daemon/daemon.ts` 986, `src/cli/main.ts` 922) and the export-usage gate are untouched.
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | Contents | Autonomous |
@@ -177,9 +191,11 @@ V1LIVE-01 (Plans 36-01, 36-03 and, for OI-12, OI-13, OI-14, Plan 36-02), V1LIVE-
 - A Muse Code production-stack boot rehearsal (after Phase 33 and a measurement of Muse's environment forwarding for stdio servers).
 - A model-driven tool call through Muse or Hermes (needs a model credential; out of scope for all hosts).
 - Wiring the supply-chain re-hash into `npm run check:gates` (PR 132 kept it out on purpose; would need network in CI).
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 See Deferred Ideas under the specifics block above.

@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: db8285a4b0c2cfbcefa8f7cb71a38ba76f35eeec47508eeb958ce079c8d946a5
+---
+
 # Phase 28: Remove the Anda bridge - Context
 
 **Gathered:** 2026-11-17, from a worktree of branch `gsd/v4-start` at commit `3b19bee` (release line 0.3.54, `release/milestone.json` already at minor 4), by case-sensitive and case-insensitive text search of `src/`, `test/`, `scripts/`, `docs/`, `site/`, `adapters/`, `.github/`, `AGENTS.md`, `README.md` and `package.json`; the owner decisions of 2026-11-17 for milestone v4.0; `docs/integration/anda-replacement-research.md` (sections 2, 7.3 and 9); `.planning/ROADMAP.md` phase blocks 27 to 31; `.planning/REQUIREMENTS.md` (v4.0 section); and the Phase 25 context and plans as the style model.
 **Status:** Planned (three plans, nothing executed). Requirement IDs ANDAX-03, ANDAX-04 and ANDAX-05 are the ones registered in `.planning/REQUIREMENTS.md`. `.planning/ROADMAP.md` still shows Phase 28 as "TBD"; the orchestrator updates it. Nothing in `.planning/ROADMAP.md`, `.planning/STATE.md` or `.planning/REQUIREMENTS.md` is edited by these plans.
 
 <domain>
+
 ## Phase Boundary
 
 Phase 28 deletes the Anda bridge, and everything that existed only because of it, as one breaking change with a clean cutover and no shim. The owner decisions of 2026-11-17 that bind this phase:
@@ -23,6 +31,7 @@ Out of scope (not claimed, and not done here): the decision record, the requirem
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every fact below was observed in the worktree on 2026-11-17 unless a row says otherwise)
@@ -258,9 +267,11 @@ Phase 28 removes code. Its risks are regressions in what remains, not new surfac
 - Every task names its own build and test command and an observable outcome; no task asserts on module text (AGENTS.md: no source-text tests). The final closure search in 28-03 is a one-time acceptance command, not a committed test.
 - Nothing here needs Podman, OpenShell or a live engine. The gated live suites (`npm run test:integration`) are unaffected; the doctor item they exercised is gone, and a run on the production stack is Phase 31's rehearsal.
 - What is **not** verified by these plans: behaviour of a 0.3.x daemon against a 0.4 client (T-28-07), and any third-party host's reading of the status reply (T-28-05).
+
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `docs/integration/anda-replacement-research.md` sections 2, 7.1, 7.3, 9 (the rationale, the minimal change list and the open questions the owner answered).
@@ -269,9 +280,11 @@ Phase 28 removes code. Its risks are regressions in what remains, not new surfac
 - `scripts/release/changelog.mjs` (subjects only, `!` keeps a commit, `Removes:` semantics).
 - `scripts/check/export-usage-gate.mjs`, `scripts/check/module-size.mjs`, `scripts/check/gate-closure.mjs`, `scripts/check/coverage.mjs`.
 - `.planning/milestones/v3.0-phases/25-host-adapters-wave-2-remaining-gsd-core-runtimes/` (style model).
+
 </canonical_refs>
 
 <code_context>
+
 ## Code Context
 
 - `createRealm` in `src/realm/compose.ts` validates `runtimeInput` with `loadRuntimeConfig` and then, only when `andaBridgeRequired(config)` holds, insists on an injected bridge. `startDaemon` in `src/daemon/daemon.ts` builds the production seams through `src/daemon/seams.ts` (`defaultBridge`, `defaultExec`, the doctor options).
@@ -280,9 +293,11 @@ Phase 28 removes code. Its risks are regressions in what remains, not new surfac
 - `displayStatus` in `src/core/status.ts` is the single mapping from state to label; `STATUS_LABELS` is imported by the CLI, the Omp plugin and the tests.
 - The doctor registry in `src/doctor/checks.ts` is an ordered array of check functions (`REGISTERED`); order is a documented, costly contract (header comment) and tests pin it.
 - Tests build on `test/support/*`: `fake-bridge.ts` (to be deleted), `fake-tools.ts` (a per-state table), `stdio-world.ts` and `realm-daemon-fixture.ts` (status and daemon fixtures).
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | Requirements | Depends on |
@@ -314,6 +329,7 @@ Six source-removal commits (28-01: four, 28-02: two), one documents commit, one 
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - A permanent documentation lint that fails when a removed name reappears in published docs (a new `scripts/check` script). The closure search in 28-03 is run once; a permanent check is a new gate and is not required by ANDAX-04.
@@ -321,4 +337,5 @@ Six source-removal commits (28-01: four, 28-02: two), one documents commit, one 
 - A forward-compatible "retired keys" registry beyond `andaUrl`. The table has one entry; a second retired key adds a row.
 - Updating the `SECURITY.md` supported-line sentence and the AGENTS.md "current milestone" line to 0.4.x (milestone bookkeeping).
 - A skew test between a 0.3 daemon and a 0.4 client (T-28-07).
+
 </deferred>

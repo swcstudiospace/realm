@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: f0334cc269b77b11a3dc0d9d2c105ee83339741bdeb6c9e6b289d198754409a6
+---
+
 # Phase 27: Anda disposition and v4.0 requirement closure - Context
 
 **Gathered:** 2026-11-17, from the worktree at branch `gsd/v4-start` (tip: commit 3b19bee, "docs(milestone): start v4.0 (phases 27 to 31), release line 0.4.x, Anda replacement research"), `docs/integration/anda-replacement-research.md`, `docs/integration/{anda-decision,anda,runtime-decision,omp,hardening-plan}.md`, `.planning/{REQUIREMENTS,ROADMAP,PROJECT,STATE}.md` (v4.0 blocks and traceability), the archived v1.0, v2.0 and v3.0 milestone files (`.planning/milestones/`), and a repository search (word-bounded, case-sensitive) of `src`, `test`, `scripts`, `docs`, `AGENTS.md`, `README.md`, `.github`. Nothing was built, run or tested for this file.
 **Status:** Planned (two plans, nothing executed). Requirement IDs ANDAX-01 and ANDAX-02 already exist in `.planning/REQUIREMENTS.md` (v4.0 section) and in its traceability table as "Planned". The orchestrator updates REQUIREMENTS, ROADMAP, STATE and PROJECT through GSD commands after the plans land; the plans never edit them (hand-off list in `27-02-PLAN.md`, Task 3).
 
 <domain>
+
 ## Phase Boundary
 
 Phase 27 is a **records and documentation phase. It changes no code and no test.** It does three things, in this order:
@@ -16,6 +24,7 @@ Out of scope (not claimed, not done here): removing any Anda code, the `andaUrl`
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every fact below: source, read date 2026-11-17, tier)
@@ -121,6 +130,7 @@ Docs only. Offline acceptance is `npm run check:docs` (host-paths, agents-sync, 
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `.planning/ROADMAP.md` Phases 27 to 31 and the v4.0 milestone line; `.planning/REQUIREMENTS.md` section "v4.0 Anda removal, MCP hardening and production boot proof", "Carried from v2.0", the traceability rows for ANDAX-01..05, FS-02, ANDA-01..04, OMP-05, PRD-DRV-01, UI-01; `.planning/PROJECT.md` lines 37 and 77; `.planning/MILESTONE-CONTEXT.md` (v3.0 owner decisions, out-of-scope list).
@@ -128,9 +138,11 @@ Docs only. Offline acceptance is `npm run check:docs` (host-paths, agents-sync, 
 - `.planning/milestones/v1.0-phases/03-container-runtime-and-bridges/{03-CONTEXT,03-VERIFICATION}.md`; `.planning/milestones/v1.0-phases/05-omp-plugin-mcp-and-acp-surfaces/05-CONTEXT.md`; `.planning/milestones/v1.0-MILESTONE-AUDIT.md`, `v2.0-MILESTONE-AUDIT.md`, `v3.0-MILESTONE-AUDIT.md`; `.planning/milestones/v2.0-phases/09.6-integration-live-proof/09.6-VERIFICATION.md`; `.planning/milestones/v3.0-phases/12-scripted-provider-harness-and-omp-enforcement-spike/12-VERIFICATION.md`; `.planning/milestones/v3.0-phases/{16-omp-runs-in-the-sandbox/16-CONTEXT,18-per-project-sandboxes/18-VERIFICATION}.md`; `.planning/phases/RECOVERY-2026-10-31.md`; `.planning/baseline/final-report.md`; `.planning/STATE.md` line 673.
 - `AGENTS.md` (Conventions: settled runtime decisions; Documentation and site; Progressive updates; Planning artifacts), `CLAUDE.md`, `scripts/check/{host-paths,agents-sync,default-mode}.mjs`.
 - Style models: `.planning/milestones/v3.0-phases/25-host-adapters-wave-2-remaining-gsd-core-runtimes/25-CONTEXT.md` and its plans.
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 No file under `src` or `test` is edited by this phase. The inventory below is the word-bounded, case-sensitive search of 2026-11-17 (the pattern avoids "standard"); it is the starting list for Phase 28, which must re-run it. Counts are match counts, not line counts.
@@ -147,6 +159,7 @@ No file under `src` or `test` is edited by this phase. The inventory below is th
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | Requirements | Depends on |
@@ -171,9 +184,11 @@ No file under `src` or `test` is edited by this phase. The inventory below is th
 - **OQ-27-04.** Do the owner's five answers match D-27-01 to D-27-05 exactly? The task statement gives drop, MCP stdio stays, include the spike, local single-user, release line 0.4.x, and "remove the degraded state"; the mapping of those to the research questions (1 no capability, 2 remove, 3 no, 4 yes as a spike, 5 breaking signal) is the planner's reading and is recorded as such in the research note's section 10.
 - **OQ-27-05.** [INFERENCE] No operator outside the audited hosts has `andaUrl` set. The repository cannot show it. Mitigation is Phase 28's refusal and release note (R-27-01).
 - **OQ-27-06.** Phases 27 and 28 as two pull requests (research 7.5) leave the F4 window. Default: separate pull requests with the transitional wording; the owner may ask to ship them together.
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - Re-adding a scoped client for a named Anda capability (memory, a TEE-backed tool), under a new decision, if one is ever named (D-27-01 revisit trigger).
@@ -182,4 +197,5 @@ No file under `src` or `test` is edited by this phase. The inventory below is th
 - An owner-directed edit of the product spec (OQ-27-02).
 - Remote or multi-user Realm, MCP Streamable HTTP, OAuth, A2A (D-27-04).
 - Everything in Phases 28 to 31.
+
 </deferred>

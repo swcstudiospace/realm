@@ -5,6 +5,10 @@ status: gaps_found
 score: gaps_found (live criterion met 2026-11-27 per 58-VERIFICATION-UPDATE-20261127.md; cleanup-down TOOL_TIMEOUT under load remains open)
 head: 404da2b
 date: 2026-11-25
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  status: gaps_found
 ---
 
 # Phase 58: KIMV-02 recorder fix and rerun — Verification Record
@@ -45,11 +49,16 @@ Bringing the stack up (gateway registration, unit installation, image pull, driv
 On a host with the production stack up (or after bringing it up: `openshell gateway add <endpoint>`; install/activate the realm gateway and compute-driver user units; ensure the digest-pinned image is present; set the production tier's gate variables — image digest, driver config, driver socket, runtime directory):
 
 ```bash
+
 # acquire the shared live lock, then run the gated legacy kimi production tier
+
 # with the fixed recorder, keeping the wire log and full output outside the repository
+
 npm run build   # hermetic ordering test run:
 node --test dist/test/support/host-live-recorder.test.js
+
 # live rerun (gated; records version, date, wire log, full `kimi mcp test realm` output):
+
 node --test dist/test/integration/host-live-kimi.test.ts
 ```
 

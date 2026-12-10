@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 008cc157567d5b212f031363d14e571f2a18f00b2769010ef13515b0309e9c41
+---
+
 # Phase 26: Plugin contract tests, boot tests and author docs - Context
 
 **Gathered:** 2026-11-17, from `main` at 2540115 (v0.3.48): `src/host/*.ts`, `src/cli/{main,stdio-host,host}.ts`, `test/host/*`, `test/cli/stdio-host.test.ts`, `test/integration/host-boot-isolation.test.ts`, `test/support/{host-boot-conformance,reference-boot-hook,omp-boot-hook,host-recipe-suite,host-config-goldens,fixture-host,fake-host-daemon,realm-daemon-fixture,stdio-host-harness,host-live}.ts`, `docs/integration/{host-plugin-contract,hosts}.md`, `docs/hosts/snippets/*`, `scripts/docs/sync-site.mjs`, `scripts/check/*`, `.github/workflows/{ci,pages,mutation}.yml`, and the Phase 21 to 25 planning files (CONTEXT, VERIFICATION, SUMMARY, PLAN). Phase 25's own VERIFICATION is not in the repository yet (its closer is running); Phase 25's gap list is therefore taken from `25-CONTEXT.md` and the "Evidence limits" section of the contract doc, and plan 26-03 reconciles it with `25-VERIFICATION.md` if that file exists when 26-03 runs.
 **Status:** Planned (three plans, nothing executed). Requirement IDs TEST-HOST-01..TEST-HOST-08 are defined in this file's `<specifics>` block and are not yet in `.planning/REQUIREMENTS.md`; the orchestrator registers them with gsd-tools. `.planning/ROADMAP.md` still shows Phase 26 as "To be planned"; the orchestrator updates it.
 
 <domain>
+
 ## Phase Boundary
 
 Phases 21 to 25 built the host plugin contract (a 19-row runtime table, a strict manifest, a capability catalogue, the boot-hook port and its conformance harness, an installer engine with five recipe kinds, ownership receipts, an audit chain, the `realm host` command), the boot path (`realm mcp|acp --host ID` through one attach, one observer and one driver), and 16 recipes (3 hosts are owner-approved deferrals). The direction is fixed by the owner and is not reopened: the plugin loads into each CLI agent; the agent is the host process and Realm is the sandbox it attaches to; Enterprise baseline only (the structured logger, redaction, least privilege and the hash-chained audit trail); merge when CI is green.
@@ -18,6 +26,7 @@ Out of scope (not claimed): a new host, recipe, recipe kind or engine behavior; 
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### What already exists (verified in the repository, 2026-11-17)
@@ -232,6 +241,7 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `.planning/ROADMAP.md` Phase 26; `.planning/phases/21-host-plugin-contract-and-installer/21-{CONTEXT,VERIFICATION}.md`, `22-omp-plugin-on-boot/22-{CONTEXT,VERIFICATION}.md`, `23-boot-integration-for-host-plugins/23-{CONTEXT,VERIFICATION}.md`, `24-host-adapters-wave-1-claude-code-opencode-codex-kimi-cli/24-{CONTEXT,VERIFICATION}.md`, `25-host-adapters-wave-2-remaining-gsd-core-runtimes/25-CONTEXT.md` (the evidence ids E-*, decisions D-24-* and D-25-*, open questions OQ-*, residuals R-*).
@@ -240,9 +250,11 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 - `test/support/{host-boot-conformance,reference-boot-hook,omp-boot-hook,host-recipe-suite,host-config-goldens,host-yaml-cases,fixture-host,fake-host-daemon,realm-daemon-fixture,stdio-host-harness,host-live,timing}.ts`.
 - `docs/integration/{host-plugin-contract,hosts,mcp}.md`, `docs/hosts/snippets/*`, `README.md` ("Host integrations" paragraph near line 251), `scripts/docs/sync-site.mjs`, `scripts/check/{host-paths,agents-sync,default-mode,gate-closure,module-size,export-usage-gate,coverage,pack-smoke,mcp-smoke}.mjs`, `scripts/check/coverage-floors.json`, `.github/workflows/{ci,pages}.yml`.
 - Lessons carried: static source checks must strip comments before matching; run host tests from the built output; every rehearsal uses an isolated `HOME`; no host-local path in committed docs.
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - `HOST_IDS` has 19 ids; `HOST_RUNTIMES` is a record over it; `recipePending(id)` is `recipe === null`; `bootHookOf(entry)` returns the production driver for an `mcp-config` row and null for `omp`; `parseStdioHost` accepts `--host` only for a canonical `mcp-config` id (`src/cli/main.ts` lines 93 to 130).
@@ -253,9 +265,11 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 - `test/integration/host-boot-isolation.test.ts` is the template for the real-daemon matrix (`before` starts the fixture and an anchor session; `bootHost(argv, options)` runs `runCli` with injected streams, signals and an optional `connect`; `serveStatus`, `sandboxState`, `downCount`, `metrics`, `hangingUp`).
 - `test/cli/stdio-host.test.ts` is the template for the scripted matrix (the `World`, `ScriptedClient`, `start`, `finish` helpers and `FakeTimers` from `test/support/fake-host-daemon.ts`).
 - `test/support/host-live.ts` exports `HOST_LIVE`, `LIVE_HOST_IDS`, `LiveHostId`, `hostLiveSkipReason`, `isolatedHostEnv`; the 13 live ids are claude, codex, opencode, kimi, qwen, pi, hermes, cursor, kilo, copilot, augment, codebuddy, cline.
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | Requirements | Depends on |
@@ -286,11 +300,14 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 - **OQ-26-03.** Is the generated matrix block written by a test (opt-in, refused in CI) acceptable, or should it be a script under `scripts/docs`? Default: the test, because the renderer reads the compiled table and registry and a `.mjs` script would need to import `dist`. Owner may prefer a script.
 - **OQ-26-04.** [INFERENCE] A real row might violate one of the D-26-03 rules today (for example a `claude` entry carries `env: {}` in the value; the `launch-unsafe` rule reads only argv and is not expected to trip). The first run decides; a violation is a finding, not a silent narrowing.
 - **OQ-26-05.** [INFERENCE] Running 36 real-daemon sessions in one file may exceed the integration job's time budget on a slow runner. Mitigation: sequential sessions, `REALM_TEST_TIMEOUT_SCALE`, and a split of the file by transport if the parent measures more than 60 s.
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - A published conformance and row-check package (OQ-26-01); extending the mutation campaign to `src/host` (OQ-26-02); a generated, signed support matrix on the docs site that reads live results (needs a result store); a `realm host doctor` that runs a gated validator on the operator's machine; live rehearsals of any host (every GAP row marked open); a stdio boot smoke for hosts other than `claude` in `scripts/check/mcp-smoke.mjs`; Windows.
 - Raising the other `src` coverage floors; this phase raises `src/host` only.
+
 </deferred>

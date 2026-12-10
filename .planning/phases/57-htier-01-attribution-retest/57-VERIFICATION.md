@@ -4,6 +4,10 @@ verified: 2026-11-25
 head: 404da2b
 status: gaps_found
 score: 2/3 criteria verified, 1 carried (gate-blocked)
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  status: gaps_found
 ---
 
 # Phase 57 Verification — HTIER-01 attribution retest

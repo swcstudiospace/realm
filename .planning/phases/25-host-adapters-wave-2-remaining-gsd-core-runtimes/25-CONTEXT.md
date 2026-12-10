@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 577db607b136802a29a0b6520fb63ac10f82cc44ece7d491982287ad9750116b
+---
+
 # Phase 25: Host adapters wave 2 (the remaining GSD Core runtimes) - Context
 
 **Gathered:** 2026-11-17, from the merged Phase 21 to 24 code on `main` (`src/host/*.ts` including `toml-owned.ts`, `src/cli/host.ts`, `src/doctor/host-checks.ts`, commit c157149 "own the Codex mcp table by header"), the Phase 21 to 24 planning files, `docs/integration/{host-plugin-contract,hosts,mcp}.md`, `docs/hosts/snippets/*`, `adapters/hermes-agent`, `test/support/{host-recipe-suite,host-config-goldens,host-live,fixture-host}.ts`, and a research pass on 2026-11-17 that read each host's official documentation, read the open-gsd/gsd-core installer source on `next`, and ran every host CLI that exists on this machine or could be fetched into a scratch directory, always with an isolated `HOME` (never the real one) and a stub `realm` on `PATH` that records the argv it is started with.
 **Status:** Planned (four plans, nothing executed). Requirement IDs WAVE2-01..WAVE2-08 are defined in this file's `<specifics>` block and are not yet in `.planning/REQUIREMENTS.md`; the orchestrator registers them with gsd-tools. `.planning/ROADMAP.md` still shows Phase 25 as "To be planned"; the orchestrator updates it.
 
 <domain>
+
 ## Phase Boundary
 
 Phases 21 to 24 built the contract, the installer engine and six recipes (`omp`, `claude`, `opencode`, `codex`, `kimi`, `kimi-code`). Thirteen table rows still have `recipe: null` and refuse `realm host install` as `recipe-pending`: `kilo`, `copilot`, `antigravity`, `cursor`, `windsurf`, `augment`, `trae`, `qwen`, `hermes`, `codebuddy`, `cline`, `zcode`, `pi`. The direction is fixed by the owner (carried from Phase 21, not reopened): the plugin loads into each CLI agent; the agent is the host process and Realm is the sandbox it attaches to; Omp plus Claude Code, OpenCode, Codex and Kimi CLI are proven end to end and every other runtime is **config-only**; Enterprise baseline only (the structured logger, redaction, least privilege and the hash-chained audit that already exist); merge on green CI.
@@ -19,6 +27,7 @@ Out of scope (not claimed): any live registration in the owner's real host confi
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every host fact below: source, read date 2026-11-17, tier)
@@ -224,6 +233,7 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `.planning/ROADMAP.md` Phase 25 and 26; `.planning/phases/21-host-plugin-contract-and-installer/{21-CONTEXT,21-DISCOVERY}.md` (the GSD Core runtime list and homes); `.planning/phases/22-omp-plugin-on-boot/22-CONTEXT.md`; `.planning/phases/23-boot-integration-for-host-plugins/23-CONTEXT.md`; `.planning/phases/24-host-adapters-wave-1-claude-code-opencode-codex-kimi-cli/{24-CONTEXT,24-01-PLAN..24-04-PLAN}.md` (engine, recipe, live-rehearsal and docs plan formats; the Codex ownership lesson was recorded after those plans, see `src/host/toml-owned.ts`).
@@ -232,9 +242,11 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 - `docs/integration/{host-plugin-contract,hosts,mcp}.md`, `docs/hosts/snippets/{claude-code,codex,opencode,kimi,hermes-agent,omp}.md`, `adapters/hermes-agent`.
 - `scripts/check/{export-usage-gate,module-size,host-paths,agents-sync}.mjs`, `scripts/check/export-usage-allowlist.json`.
 - Evidence sources, all read 2026-11-17: https://cursor.com/docs/mcp, https://cursor.com/docs/cli/reference/configuration; https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers; https://docs.augmentcode.com/cli/integrations; https://www.codebuddy.ai/docs/cli/mcp; https://kilo.ai/docs/automate/mcp/using-in-kilo-code, https://kilo.ai/docs/code-with-ai/platforms/cli; https://antigravity.google/docs/mcp/, https://antigravity.google/docs/cli/gcli-migration, https://antigravity.google/docs/settings; https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp, NousResearch/hermes-agent v0.23.2; https://docs.cline.bot/mcp/mcp-overview.md, https://docs.cline.bot/getting-started/config.md; https://zcode.z.ai/en/docs/mcp-services, https://zcode.z.ai/en/docs/install; https://pi.dev/docs/latest/mcp, github.com/earendil-works/pi; https://docs.devin.ai/desktop/devin-desktop-faq.md, https://docs.devin.ai/desktop/changelog.md, https://docs.devin.ai/cli/extensibility/mcp/configuration.md, https://docs.devin.ai/desktop/devin-local/customizations.md, https://docs.devin.ai/cli/reference/configuration/read-config-from.md; https://docs.trae.ai/ide/add-mcp-servers and the third-party https://github.com/vshulcz/deja-vu/issues/4731; github.com/QwenLM/qwen-code (docs bundled in the npm package); github.com/open-gsd/gsd-core `next` (`bin/install.js`, `docs/how-to/{connect-gsd-mcp-server,install-on-your-runtime}.md`, `docs/reference/host-integration-capability-matrix.md`); local observation of qwen 0.22.0, kilo 7.8.27, copilot 1.0.112, auggie 1.2.1, codebuddy 2.185.0, cline 3.0.74, pi 1.5.2 and 0.84.3, cursor-agent 2026.11.13, Devin CLI 3000.13.4.
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - `HOST_RUNTIMES` (`src/host/runtimes.ts`, 255 lines) is a full `Record<HostId, HostRuntimeEntry>`; `entry()` freezes the entry and deep-freezes the recipe; `resolveHomeSpecs` gives each home a role and applies `envOverride` (moves `config` and `mcp` homes, never `skills`) or `envBase` (`<value>/<sub>` for `config` homes); `resolveHomes` is the detection list (everything but `mcp` homes). Six rows have recipes; `recipePending(id)` is `recipe === null`.
@@ -243,9 +255,11 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 - `json-merge` preserves indent, line endings and trailing newline, creates missing parent objects and records them, refuses a non-object parent, a differing unowned value, lossy numbers and non-JSON, removes the key on uninstall, and removes a file it created when it ends empty.
 - Tests: `defineHostRecipeSuite(d: JsonSuiteDescriptor)` and `defineHostTomlSuite(d: TomlSuiteDescriptor)` in `test/support/host-recipe-suite.ts` register the whole lifecycle, drift, concurrency, mode, doctor, override, symlink, hostile-content and format suite at module level (`void test(...)`) against the REAL table row of a host; `buildRig`, `refusedWith`, `nothingWritten`, `parseDoc`, `render`, `withEntry` are exported. Goldens are string constants in `test/support/host-config-goldens.ts` (no fixture files: `tsc` copies none). `test/host/{claude,opencode,kimi,codex}-recipe.test.ts` are the per-host models.
 - `test/support/host-live.ts` + `test/integration/host-live-*.test.ts` are the gated live tier; `host-live-helpers.test.ts` is the hermetic test that always runs.
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | Requirements | Depends on |
@@ -284,12 +298,15 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 - **OQ-25-10.** [INFERENCE] Whether Hermes adds `enabled: true` to Realm's entry on a later rewrite (a different parsed value would be drift), and whether a host version newer than the observed one (qwen 0.27.4 versus 0.22.0, kilo, copilot, codebuddy) normalizes Realm's entry differently; the T2 run on a newer scratch install would show it. A changed form shows as drift and uninstall refuses; the docs give the recovery.
 - **OQ-25-11.** [INFERENCE] `CODEBUDDY_CONFIG_DIR` and the home of the legacy `~/.codebuddy.json`: when the variable is set, is the legacy file still read from the user's home? The guard checks the user's home regardless (conservative).
 - **OQ-25-12.** [INFERENCE] Which of `kilo.json` and `kilo.jsonc` wins for a same-named server in one directory (E-KL2 shows both load and merge).
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - Project-scope install for any host; a JSONC-aware merge (OQ-25-06); a `--launch-path` option that writes an absolute command; a workspace-mount overlay that hides host-config names from the workload (Phase 19; R-25-01); a version probe so `pi` can refuse below 1.3 (OQ-25-07); Hermes profiles and `HERMES_DATA_DIR_SUFFIX`; the Cline IDE extension; a TRAE CLI TOML recipe (OQ-25-02).
 - The published conformance package and author docs (Phase 26).
 - Raising `src/host` coverage floors in `scripts/check/coverage-floors.json` (the orchestrator runs `node scripts/check/coverage.mjs --write` after the parent test run, as in Phases 21, 22 and 24).
+
 </deferred>
