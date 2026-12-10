@@ -21,8 +21,9 @@ const DEFINE_SUITE_CALL = /\bdefineHost(?:Recipe|Toml|Yaml)Suite\s*\(/;
 const QUOTES = ["'", '"', "`"];
 // Suite files that hold hand-written tests instead of a define call: they are checked for existence and for the host id as a literal only.
 // omp-recipe.test.ts is the Omp recipe's own tests (the bundle-copy kind has no shared suite); shadows.test.ts covers the CodeBuddy shadow guard
-// on fixture rows, next to the real-row suite of codebuddy-recipe.test.ts.
-const HAND_WRITTEN_SUITES: readonly string[] = ["test/host/omp-recipe.test.ts", "test/host/shadows.test.ts"];
+// on fixture rows, next to the real-row suite of codebuddy-recipe.test.ts; muse-ssh-recipe.test.ts is the purpose-built suite of the
+// ssh-forced-command kind, which has no shared defineHost...Suite either.
+const HAND_WRITTEN_SUITES: readonly string[] = ["test/host/omp-recipe.test.ts", "test/host/shadows.test.ts", "test/host/muse-ssh-recipe.test.ts"];
 
 type RegistryLike = Readonly<Record<string, RegistryRecord | undefined>>;
 

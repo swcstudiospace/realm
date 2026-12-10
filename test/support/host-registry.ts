@@ -281,11 +281,11 @@ export const HOST_REGISTRY: Readonly<Record<HostId, RegistryRecord>> = Object.fr
     },
     deferral: null,
   }),
-  // Source: Phase 88 (HITL 2026-12-10). The muse.ai SSH profile as a config-only host: unproven tier, no live run claimed, so
-  // T2 is null (not run) and T3 is the wave-2 `none-defined` cell. Suites: the recipe suite for the row cloned from muse-code.
+  // Source: Phase 88 (HITL 2026-12-10) as amended by the session-wide lane. The muse.ai SSH profile as a config-only host: unproven tier, no live run claimed, so
+  // T2 is null (not run) and T3 is the wave-2 `none-defined` cell. Suites: the purpose-built ssh-forced-command suite for the row.
   "muse-ssh": record({
     id: "muse-ssh",
-    family: "json-merge",
+    family: "ssh-forced-command",
     suites: ["test/host/muse-ssh-recipe.test.ts"],
     snippet: "muse-ssh.md",
     live: null,

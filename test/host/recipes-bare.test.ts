@@ -1,6 +1,7 @@
 // CAPT-09, D-32-02, D-32-13 item 8: the recipes and the default manifests stay bare. The capability token reaches a host process
 // through the daemon at attach, never through a host-owned file, so the 22 default mcp-config manifests launch `realm mcp --host ID`
-// with no env member, the 19 install recipes register that same bare value, and nothing an install writes or records carries an
+// with no env member, the 19 install recipes register that same bare value (muse-ssh excepted: its ssh-forced-command recipe registers
+// no launcher argv, only the one authorized_keys line its purpose-built suite covers), and nothing an install writes or records carries an
 // env, token or key member. Adding an environment delivery later fails here first. Rows come from the real tables at run time.
 
 import { test } from "node:test";
@@ -30,6 +31,10 @@ interface Allowed {
 const ALLOWED: readonly Allowed[] = [
   { text: '"keyPath":', hosts: "json-merge", reason: "the structural member that names where the entry lives in the document; it holds no value of Realm's" },
   { text: '"env":{}', hosts: ["claude"], reason: "the golden `claude mcp add` entry carries an empty env object; empty means no variable is delivered" },
+  // ssh-forced-command (muse-ssh): the member names the operator's public key line, whose table value is the empty placeholder the
+  // install replaces; it holds no Realm secret, token or env value. The filename is likewise the file Realm owns one line in.
+  { text: '"keyLine":', hosts: ["muse-ssh"], reason: "the structural member naming the public key line the forced command binds; the table value is empty and no Realm secret rides it" },
+  { text: "authorized_keys", hosts: ["muse-ssh"], reason: "the filename of the one line the ssh-forced-command recipe owns; a name, not key material" },
 ];
 
 const MCP_CONFIG: readonly HostId[] = HOST_IDS.filter((id) => HOST_RUNTIMES[id].integration === "mcp-config");
@@ -83,8 +88,12 @@ void test("CAPT-09: the table holds exactly 19 mcp-config recipes, 3 recipe-pend
   assert.deepEqual(extensions, ["omp"]);
 });
 
-void test("CAPT-09: each of the 19 recipes registers the bare launcher for its own host id", () => {
-  for (const id of WITH_RECIPE) {
+void test("CAPT-09: each of the 18 recipes that registers a launcher registers the bare launcher for its own host id", () => {
+  // muse-ssh excluded: its ssh-forced-command recipe registers no argv (registeredArgvOf is null); the purpose-built
+  // muse-ssh-recipe suite covers the one authorized_keys line it writes instead.
+  const bare = WITH_RECIPE.filter((id) => id !== "muse-ssh");
+  assert.equal(bare.length, 18, `bare-launcher recipes: ${bare.join(",")}`);
+  for (const id of bare) {
     assert.deepEqual(registeredArgvOf(HOST_RUNTIMES[id]), ["realm", "mcp", "--host", id], `${id}: the registered launch`);
   }
 });
@@ -115,7 +124,9 @@ void test("CAPT-09: no recipe text carries env, token, rcap1, secret, key or REA
   assert.deepEqual(Reflect.get(claude.value, "env"), {}, "claude's env object is empty");
 });
 
-// Applies every one of the 19 recipes to a fixture config home and reads back what was written and recorded.
+// Applies every one of the 19 recipes to a fixture config home and reads back what was written and recorded. The
+// ssh-forced-command recipe (muse-ssh) is threaded its fixture workspace and public key line, the install-time values
+// its table carries empty; every other recipe takes no such options.
 for (const id of WITH_RECIPE) {
   void test(`CAPT-09 ${id}: an applied recipe writes no rcap1 or REALM_ text and records a receipt with no env member`, async (t) => {
     const host = makeFixtureHost(t, { createConfigHome: false });
@@ -128,7 +139,11 @@ for (const id of WITH_RECIPE) {
     });
     const configHome = join(host.root, "config-home");
     mkdirSync(configHome);
-    const result = await adapter.install(host.env, { dryRun: false, configHome });
+    const sshValues =
+      entry.recipe?.kind === "ssh-forced-command"
+        ? { workspace: "/workspace", keyLine: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyMaterial0000 fixture-host" }
+        : {};
+    const result = await adapter.install(host.env, { dryRun: false, configHome, ...sshValues });
     assert.equal(result.outcome, "installed", id);
     const written = filesUnder(configHome);
     assert.ok(written.length > 0, `${id}: the install wrote at least one file`);

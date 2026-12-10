@@ -268,6 +268,30 @@ Q4 (ACP). Not documented in the pages read for the local agent, and no app-side 
 
 Q5 (capability gaps, egress and writes). Tier for this host is `config-only` and unproven live: no dated validator (T2) or live (T3) result is recorded (the support matrix reads T2 `not run`, T3 `none-defined` under OQ-25-09), and nothing here claims an app SSH session, a Tailscale transport, or a live Realm session through either has been observed. Sandbox egress stays deny-all by default; an operator may admit a tailnet service with an exact `egressAllow` rule whose host is the exact tailnet IPv4 literal in the shared address space (100.64.0.0/10) and whose port is exact — no CIDR and no wildcard (owner decision, HITL 2026-12-10). DNS name rules are unchanged: a tailnet address is admitted only as the named literal IP:port, never resolved from a name. A Realm write returns and logs the SHA-256 post-write hash of what landed; rollback of one write uses the pre-image store (the content the write replaced), while whole-workspace checkpoint and restore remains CLI-only (`realm checkpoint`, `docs/checkpoint.md`), not an MCP tool call. See [the snippet](../hosts/snippets/muse-ssh.md).
 
+### Session-wide enforcement: SSH forced command and pre-exec Landlock
+
+The MCP tool plane alone cannot enforce a Muse SSH session: the app's native tools run in the local agent process on this host and never traverse `realm mcp`. Session-wide enforcement therefore gates launch. A per-key SSH forced command runs the session wrapper (`realm ssh-session`) first; only when the full activation conjunction holds (canonical project root and readback, fail-closed policy, sandbox exec and Realm write operational, audit append operational) does the wrapper exec the agent, through a small native launcher that applies a Landlock ruleset pre-exec. The Landlock restriction is inherited by every descendant, including children that escape the wrapper's ancestry. Designated-but-not-activated writes are blocked by construction: on any conjunction failure the wrapper exits nonzero and the agent binary is not spawned at all, so there is no session in which a native write could run unconfined.
+
+Forced-command setup is per key, in the user's `authorized_keys`. The owner edits `authorized_keys` themselves: Realm's install recipe writes only the snippet/key line for the Muse key (built with the absolute `realm` path resolved at install time), and never writes `/etc/ssh`, `sshd_config`, or a global `ForceCommand`. The line shape is:
+
+```
+command="/absolute/path/to/realm ssh-session --project /absolute/project/dir",no-port-forwarding,no-pty,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... muse-ssh
+```
+
+Anything else the key is used for (scp, SFTP, port forwarding, an arbitrary remote command) is refused by the forced command. `[UNKNOWN]` whether the Muse app needs any of those — see the open questions below.
+
+What this cannot enforce, stated plainly (Phase 88 design residuals):
+
+- **Raw host egress by the agent tree.** Landlock has no network rules; the agent needs provider egress. Sandbox egress policy covers sandbox exec only. A compromised agent can exfiltrate over its legitimate provider channel or any host route. Closing this needs a seccomp connect-filter + provider endpoint allowlist — `[UNKNOWN]` endpoints, future work, not claimed here.
+- **Same-uid processes outside the SSH tree** (other shells/logins not using the forced key) are unaffected.
+- **Writes inside the bound project root** are allowed by design (including committing a secret that lives there). Credential-path denial applies to Realm `write` only, not raw confined-child reads inside the root.
+- **Audit tamper by a same-uid process outside the confined tree** remains possible; inside the tree Landlock denies write to the audit dir. Chain verification detects, never prevents.
+- **Availability:** the tree can kill its own `realm mcp` child; that fails closed (`REALM_NOT_ACTIVE`) but is a DoS on itself only.
+
+Status honesty: doctor surfacing for this host reports designated-not-active until a live presence marker exists; an install receipt alone never reads as active. The decisive raw-bypass probe (P5: confined writes outside the root, under `setsid`/`env -i` and double-fork escapes, audit tamper, with an in-root positive control) has **not yet run**: its hermetic leg (launcher/ABI absent means refusal) and its live kernel leg are both pending, and no live pass is claimed for this mechanism.
+
+Open questions for this subsection (`[UNKNOWN]`, owner/live-session items): how the Muse app connects — key type, `SSH_ORIGINAL_COMMAND` shape, whether it needs scp/SFTP/port-forwarding (a forced command breaks all three), one session per key or multiplexed; whether a dedicated Unix user for Muse SSH is acceptable (cleaner than per-key forced command; changes home/state-dir ownership); the host kernel Landlock ABI and whether unix-socket CONNECT (ABI 5 or later) is available for the daemon socket grant; the real `muse` binary's native tool set on this host, which determines the live probe surface; policy `roots` coverage for arbitrary per-project folders.
+
 Open questions: the app-side SSH/Tailscale setup and its official documentation (none read, no URL asserted); how the per-project cwd binding is chosen with several folders open and whether it can change mid-session; whether the SSH transport forwards stdio unchanged to the local agent; and a dated live result for `muse-ssh`, which the config-only tier does not yet define (OQ-25-09).
 
 ## Node requirement recorded for plan 01-03 (D-09)

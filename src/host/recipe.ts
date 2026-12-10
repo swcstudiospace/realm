@@ -1,4 +1,4 @@
-// Pure planning for the five install recipes (json-merge, text-block, toml-table, yaml-map, bundle-copy). Nothing in
+// Pure planning for the six install recipes (json-merge, text-block, toml-table, yaml-map, bundle-copy, ssh-forced-command). Nothing in
 // this module touches the file system: the caller reads the current content of every file the
 // recipe names and passes it in as PlanState, so the same inputs always give the same plan and
 // the same hashes. The installer (install.ts) does every read and every write.
@@ -11,6 +11,7 @@ import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { ReceiptEntry } from "./receipt.js";
 import { ownedTomlTablePart, planTomlTableInstall, planTomlTableUninstall } from "./toml-owned.js";
 import { ownedYamlMapPart, planYamlMapInstall, planYamlMapUninstall } from "./yaml-owned.js";
+import { ownedSshForcedPart, planSshInstall, planSshUninstall } from "./ssh-forced-command.js";
 import type { InstallRecipe } from "./types.js";
 
 export type HostRefusalReason =
@@ -633,7 +634,7 @@ interface BlockLocation {
   readonly text: string;
 }
 
-function stripCr(line: string): string {
+export function stripCr(line: string): string {
   return line.endsWith("\r") ? line.slice(0, -1) : line;
 }
 
@@ -940,6 +941,8 @@ export function planRecipe(recipe: InstallRecipe, state: PlanState): RecipePlan 
       return install ? planYamlMapInstall(recipe, state) : planYamlMapUninstall(recipe, state);
     case "bundle-copy":
       return install ? planBundleInstall(recipe, state) : planBundleUninstall(state);
+    case "ssh-forced-command":
+      return install ? planSshInstall(recipe, state) : planSshUninstall(recipe, state);
   }
 }
 
@@ -960,6 +963,9 @@ export function ownedPart(recipe: InstallRecipe, content: string): { readonly pa
     if (recipe.kind === "text-block") {
       const location = locateBlock(content);
       return { parsed: true, sha256: location === null ? null : sha256Text(location.text) };
+    }
+    if (recipe.kind === "ssh-forced-command") {
+      return ownedSshForcedPart(recipe, content);
     }
     const found = lookup(parseJsonObject(content), recipe.keyPath);
     return { parsed: true, sha256: found.found ? sha256Text(canonicalJson(found.value)) : null };

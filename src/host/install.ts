@@ -155,6 +155,11 @@ export interface HostOperationRequest {
   readonly home: string;
   // The files of a bundle-copy install; [] for the other kinds.
   readonly bundle: readonly BundleFile[];
+  // Install-time values of an ssh-forced-command recipe: the planner context that binds the
+  // forced command to this workspace and key. Absent, the recipe's own (table) values stand,
+  // which the shipped table leaves empty, so planning then refuses SCHEMA_INVALID.
+  readonly workspace?: string;
+  readonly keyLine?: string;
 }
 
 export interface HostPlan {
@@ -290,7 +295,13 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
   if (uninstall && prior === null) {
     return emptyPlan(request, null);
   }
-  const recipe = request.recipe;
+  // The planner context for an ssh-forced-command install: the operator's workspace and key
+  // line replace the table's empty placeholders; every other recipe is untouched.
+  const declared = request.recipe;
+  const recipe =
+    declared?.kind === "ssh-forced-command" && (request.workspace !== undefined || request.keyLine !== undefined)
+      ? { ...declared, workspace: request.workspace ?? declared.workspace, keyLine: request.keyLine ?? declared.keyLine }
+      : declared;
   if (recipe === null) {
     throw new HostRefusal("recipe-pending");
   }

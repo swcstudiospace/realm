@@ -192,3 +192,23 @@ export function parseHostBootReport(input: unknown): HostBootReport {
   };
   return Object.freeze(report);
 }
+
+// The plain-text hint for a designated muse-ssh session that is not active (Phase 88). A report for
+// another host, or an attached report whose state is active, carries no hint. Every other muse-ssh
+// report is designated-not-active: the session never became active, so its writes stay blocked.
+// The text is built only from the closed phase and code vocabulary of the report: no path, session
+// id or free string can cross into it.
+export function museSshDesignatedHint(report: HostBootReport): string | null {
+  if (report.hostId !== "muse-ssh") {
+    return null;
+  }
+  if (report.phase === "attached" && report.state === "active") {
+    return null;
+  }
+  const codeText = report.code === null ? "" : ` (${report.code})`;
+  return (
+    `realm: host muse-ssh is designated but not active (boot ${report.phase}${codeText}); ` +
+    "writes stay blocked until the session is active; run realm doctor; " +
+    "see docs/integration/hosts.md, Muse (SSH).\n"
+  );
+}

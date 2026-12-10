@@ -1,0 +1,174 @@
+// realm ssh-session (Phase 88): the forced-command entry refuses before spawning on every
+// failed check, and spawns exactly once, confined and env-scrubbed, when they all pass.
+// Hermetic: temp directories, a scripted FakeDaemon attach and a recording spawn fake; no
+// daemon, no socket, no agent binary runs.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runSshSession, type SpawnConfinedRequest } from "../../src/cli/ssh-session.js";
+import { makeRealmError } from "../../src/core/errors.js";
+import { selectionOf } from "../../src/daemon/client.js";
+import { defaultPolicyPath } from "../../src/runtime/host-paths.js";
+import { FakeDaemon } from "../support/fake-host-daemon.js";
+
+interface Fixture {
+  readonly workspace: string;
+  readonly stateDir: string;
+  readonly home: string;
+  readonly launcherPath: string;
+  readonly socketPath: string;
+  readonly sessionId: string;
+}
+
+function fixture(): Fixture {
+  const base = mkdtempSync(join(tmpdir(), "realm-ssh-session-"));
+  const workspaceDir = join(base, "ws");
+  mkdirSync(workspaceDir);
+  const workspace = realpathSync(workspaceDir);
+  const stateDir = join(base, "state");
+  mkdirSync(stateDir);
+  const home = join(base, "home");
+  mkdirSync(home);
+  const launcherPath = join(base, "landlock-launch");
+  writeFileSync(launcherPath, "#!/bin/sh\n");
+  chmodSync(launcherPath, 0o755);
+  return {
+    workspace,
+    stateDir,
+    home,
+    launcherPath,
+    socketPath: join(stateDir, "run", "control.sock"),
+    sessionId: selectionOf(workspace).sessionId,
+  };
+}
+
+function recorder() {
+  const calls: SpawnConfinedRequest[] = [];
+  const spawnConfined = (request: SpawnConfinedRequest) => {
+    calls.push(request);
+    return Promise.resolve(0);
+  };
+  return { calls, spawnConfined };
+}
+
+const availableRules = (() => ({ available: true, rules: { root: "ws" } })) as never;
+
+void test("ssh-session spawns the agent once, confined and env-scrubbed, after every check", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    {
+      env: { HOME: fx.home, PATH: "/usr/bin:/bin", REALM_STATE_DIR: "/evil", REALM_DRIVER_SOCKET: "/evil.sock" },
+      stateDir: fx.stateDir,
+      socketPath: fx.socketPath,
+    },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  assert.deepEqual([...call.agent], ["muse"]);
+  assert.equal(call.cwd, fx.workspace);
+  assert.equal(call.launcherPath, fx.launcherPath);
+  assert.deepEqual(Object.keys(call.env).filter((key) => key.startsWith("REALM_")), []);
+  assert.equal(call.env["PATH"], "/usr/bin:/bin");
+  assert.equal(daemon.closeCalls, 1);
+  const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
+  assert.match(audit, /"tool":"status"/);
+  assert.match(audit, /"host":"muse-ssh"/);
+});
+
+void test("ssh-session refuses an advisory policy without attaching or spawning", async () => {
+  const fx = fixture();
+  writeFileSync(defaultPolicyPath(fx.stateDir), JSON.stringify({ mode: "advisory" }) + "\n");
+  const rec = recorder();
+  let attachCalls = 0;
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => {
+        attachCalls += 1;
+        return { client: new FakeDaemon({ root: fx.workspace }), refusal: null };
+      },
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /POLICY_DENIED/);
+  assert.equal(attachCalls, 0);
+  assert.equal(rec.calls.length, 0);
+  assert.equal(existsSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl")), false);
+});
+
+void test("ssh-session refuses a readback naming another root and spawns nothing", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace, boundRoot: "/elsewhere" });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /SCHEMA_INVALID/);
+  assert.equal(daemon.closeCalls, 1);
+  assert.equal(rec.calls.length, 0);
+});
+
+void test("ssh-session refuses when the launcher binary is absent and spawns nothing", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      launcherPath: join(fx.stateDir, "no-such-launcher"),
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /POLICY_DENIED/);
+  assert.equal(rec.calls.length, 0);
+});
+
+void test("ssh-session refuses an attach refusal and a usage error without spawning", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const input = { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath };
+  const options = {
+    attach: () => ({ client: daemon, refusal: makeRealmError("POLICY_DENIED") }),
+    spawnConfined: rec.spawnConfined,
+    buildRules: availableRules,
+    launcherPath: fx.launcherPath,
+  };
+  const refused = await runSshSession(["--workspace", fx.workspace, "--", "muse"], input, options);
+  assert.equal(refused.exitCode, 1);
+  assert.match(refused.stderr, /POLICY_DENIED/);
+  const usage = await runSshSession(["--workspace", fx.workspace], input, options);
+  assert.equal(usage.exitCode, 2);
+  assert.match(usage.stderr, /usage: realm ssh-session/);
+  assert.equal(rec.calls.length, 0);
+});

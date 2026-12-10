@@ -304,6 +304,7 @@ void test("doctor through the CLI against the fake-backed daemon lists every ite
     "desktop",
     "gateway-store",
     "multi-stack",
+    "muse-ssh",
   ];
   for (const expected of expectedIds) {
     assert.ok(ids.includes(expected), `doctor report must list ${expected}`);
@@ -320,11 +321,12 @@ void test("doctor through the CLI against the fake-backed daemon lists every ite
     ids.indexOf("host-binaries") > ids.indexOf("agentos") && ids.indexOf("kernel-hardening") > ids.indexOf("host-binaries"),
     "host-binaries and kernel-hardening must be appended after agentos, in that order",
   );
-  assert.equal(ids.at(-1), "multi-stack", "multi-stack is the last item of the daemon report");
-  assert.equal(ids.at(-2), "gateway-store", "gateway-store stays directly before multi-stack");
-  assert.equal(ids.at(-3), "desktop", "desktop stays directly before gateway-store");
-  assert.equal(ids.at(-4), "attach-latency-slo", "attach-latency-slo stays directly before desktop");
-  assert.equal(ids.at(-5), "disk-quotas", "disk-quotas stays directly before attach-latency-slo");
+  assert.equal(ids.at(-1), "muse-ssh", "muse-ssh is the last item of the daemon report");
+  assert.equal(ids.at(-2), "multi-stack", "multi-stack stays directly before muse-ssh");
+  assert.equal(ids.at(-3), "gateway-store", "gateway-store stays directly before multi-stack");
+  assert.equal(ids.at(-4), "desktop", "desktop stays directly before gateway-store");
+  assert.equal(ids.at(-5), "attach-latency-slo", "attach-latency-slo stays directly before desktop");
+  assert.equal(ids.at(-6), "disk-quotas", "disk-quotas stays directly before attach-latency-slo");
 
   for (const item of report) {
     assert.ok(typeof item.id === "string");

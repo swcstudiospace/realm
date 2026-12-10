@@ -42,6 +42,9 @@ interface BootObserverOptions {
   // The session id of the workspace the last attach selected; null until one resolves. No marker is written while null.
   readonly sessionId: () => string | null;
   readonly isAlive?: (pid: number) => boolean;
+  // Optional listener for each validated report, called with the parsed report itself after it parses and before it is
+  // sent. A throwing listener changes nothing, like every other side effect here.
+  readonly onReport?: (report: HostBootReport) => void;
 }
 
 export interface BootObserver {
@@ -155,6 +158,11 @@ export function createBootObserver(options: BootObserverOptions): BootObserver {
       // A report that fails its own validation is a programming error: dropped, never sent.
       debugLine("host.boot.report_invalid");
       return;
+    }
+    try {
+      options.onReport?.(parsed);
+    } catch {
+      // A throwing listener changes nothing.
     }
     if (inFlight.size >= MAX_IN_FLIGHT) {
       dropped += 1;

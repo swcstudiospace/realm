@@ -143,6 +143,11 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
   const logger = createLogger({ sink: createStderrSink(input.diagnostics), level, now: input.now });
   const bootId = newCorrelationId();
   let sessionId: string | null = selection.sessionId;
+  // The one-time diagnostic (refusal-hint.ts): created before the observer so each validated boot report can be offered
+  // to it (the designated muse-ssh hint), and reused for the tool outcomes below.
+  const hint = createRefusalHint(input.hostId, (text) => {
+    input.diagnostics.write(text);
+  });
   const observer: BootObserver = createBootObserver({
     hostId: input.hostId ?? "unlabelled",
     transport: input.transport,
@@ -155,6 +160,9 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
     pid: input.pid,
     startedAt: input.now().toISOString(),
     sessionId: () => sessionId,
+    onReport: (report) => {
+      hint.observeReport(report);
+    },
   });
 
   let noticeWritten = false;
@@ -228,11 +236,9 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
     return fail(format.diagnosticFor(error));
   }
 
-  // The call seam of both transports: the driver's outcome, unchanged, seen once by the refusal hint (D-34-05). The hint writes
-  // on the first POLICY_DENIED only; a pending-boot REALM_NOT_ACTIVE refusal is another code and writes nothing.
-  const hint = createRefusalHint(input.hostId, (text) => {
-    input.diagnostics.write(text);
-  });
+  // The call seam of both transports: the driver's outcome, unchanged, seen once by the refusal hint created above
+  // (D-34-05). The hint writes on the first POLICY_DENIED only; a pending-boot REALM_NOT_ACTIVE refusal is another
+  // code and writes nothing.
   const observedCall = async (tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome> => {
     const outcome = await driver.call(tool, context);
     hint.observe(outcome);

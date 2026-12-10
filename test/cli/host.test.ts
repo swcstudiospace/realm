@@ -156,6 +156,40 @@ void test("HOST-07: an unknown host is a usage error; gemini and vscode are unkn
   assert.equal(r.reads.count, 0);
 });
 
+void test("HOST-07: muse-ssh install requires --workspace and --key-line as a usage error naming both flags before any config is read, and threads them into the forced-command line", async (t) => {
+  const r = rig(t, { recipe: fixtureRecipe("ssh-forced-command"), as: "muse-ssh" });
+  const keyLine = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test";
+  const bad: string[][] = [
+    ["install", "muse-ssh"],
+    ["install", "muse-ssh", "--workspace", "/srv/ws"],
+    ["install", "muse-ssh", "--key-line", keyLine],
+    ["install", "muse-ssh", "--workspace", "relative/ws", "--key-line", keyLine],
+    ["install", "muse-ssh", "--workspace", "/srv/ws", "--workspace", "/srv/ws2", "--key-line", keyLine],
+    ["install", "claude", "--workspace", "/srv/ws", "--key-line", keyLine],
+    ["uninstall", "muse-ssh", "--workspace", "/srv/ws", "--key-line", keyLine],
+  ];
+  for (const words of bad) {
+    const result = await realmHost(r, ...words);
+    assert.equal(result.exitCode, 2, words.join(" "));
+    assert.equal(result.stdout, "", words.join(" "));
+    assert.ok(result.stderr.startsWith(USAGE_PREFIX), `${words.join(" ")}: ${result.stderr}`);
+    assert.ok(result.stderr.includes("--workspace"), `${words.join(" ")}: ${result.stderr}`);
+    assert.ok(result.stderr.includes("--key-line"), `${words.join(" ")}: ${result.stderr}`);
+  }
+  assert.equal(r.reads.count, 0, "no config was read");
+  const keyFile = join(r.host.configHome, "authorized_keys");
+  assert.equal(existsSync(keyFile), false);
+  const installed = await realmHost(r, "install", "muse-ssh", "--workspace", "/srv/ws", "--key-line", keyLine);
+  const row = json(installed) as { id: string; status: string; dryRun: boolean; actions: unknown[] };
+  assert.equal(row.id, "muse-ssh");
+  assert.equal(row.status, "installed");
+  assert.equal(row.dryRun, false);
+  assert.equal(
+    readFileSync(keyFile, "utf8"),
+    `command="realm ssh-session --workspace /srv/ws -- fixture-host",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${keyLine}\n`,
+  );
+});
+
 // ---- list -------------------------------------------------------------------------------------------------------------------
 
 void test("HOST-07: list needs no config, no HOME and no file system, and names the 23 hosts, recipe ready for the 20 hosts with a recipe and pending for windsurf, trae and zcode", async () => {

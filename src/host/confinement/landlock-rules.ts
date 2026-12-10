@@ -1,0 +1,163 @@
+// Pure construction of the host-side Landlock ruleset for a designated (session-wide) Muse SSH
+// session (design section 3, C2). Nothing here reads the filesystem or the environment: the caller
+// probes the kernel Landlock ABI and passes canonical absolute paths (the root from selectionOf's
+// realpath, the control socket from controlSocketPath). The native launcher in landlock-launch/
+// applies the rendered rules and execs the agent under them, so every descendant inherits the
+// restrictions, including children the agent spawns itself.
+//
+// The grant shape is deliberately narrow: read-write only on the bound project root and /tmp;
+// read-only on the system paths an agent binary needs, plus the Muse config directory; CONNECT
+// (unix socket, Landlock ABI >= 5) only to the daemon control socket; REFER on the ancestors of
+// those paths (traversal and cross-directory links into them), never read or write there. There
+// is no rule granting write anywhere under stateDir, so the audit chain and daemon state stay
+// writable only by processes outside the confined tree. If the writable root would swallow
+// stateDir or the Muse config, the confinement cannot be honoured and the result is unavailable
+// rather than a weaker ruleset.
+
+import { isAbsolute, posix } from "node:path";
+import { SchemaInvalidError } from "../../contract/validate.js";
+
+// The filesystem/network rules for one confined session, as absolute paths. Each array is frozen.
+export interface ConfinementRules {
+  readonly readWrite: readonly string[];
+  readonly readOnly: readonly string[];
+  readonly connect: readonly string[];
+  readonly refer: readonly string[];
+}
+
+// Inputs to buildConfinementRules. landlockAbi is the highest Landlock ABI the host kernel reports
+// (sys_landlock_create_ruleset with LANDLOCK_CREATE_RULESET_VERSION); unix-socket CONNECT needs
+// ABI >= 5. museConfigDir defaults to the .config/muse directory under home when omitted.
+export interface ConfinementInput {
+  readonly root: string;
+  readonly stateDir: string;
+  readonly controlSocket: string;
+  readonly home: string;
+  readonly museConfigDir?: string;
+  readonly landlockAbi: number;
+}
+
+// Whether confinement can be applied on this host, and with which rules. Unavailable is a
+// fail-closed outcome: the caller must not launch the agent unconfined.
+export type ConfinementAvailability =
+  | { readonly available: true; readonly rules: ConfinementRules }
+  | { readonly available: false; readonly reason: string };
+
+// The first Landlock ABI with unix-socket CONNECT (kernel 6.10).
+export const LANDLOCK_ABI_UNIX_CONNECT_MIN = 5;
+
+// System paths a confined agent binary reads and executes. Missing entries are skipped by the
+// launcher; a present one is never writable.
+const SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
+  "/usr",
+  "/bin",
+  "/lib",
+  "/lib64",
+  "/etc",
+  "/opt",
+]);
+
+// Validates and normalizes one absolute path input. Newlines and NUL are rejected because the
+// rules file is line-based: a path containing one would inject extra rules.
+function normalizeAbsolutePath(value: string, field: string): string {
+  if (value === "" || value.includes("\0") || value.includes("\n") || value.includes("\r")) {
+    throw new SchemaInvalidError(`${field} must be a non-empty path without control characters`);
+  }
+  if (!isAbsolute(value)) {
+    throw new SchemaInvalidError(`${field} must be an absolute path: ${value}`);
+  }
+  const normalized = posix.normalize(value);
+  return normalized.length > 1 && normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
+}
+
+// True when child is parent itself or sits beneath it. Both inputs are normalized absolute paths.
+function isWithinOrEqual(parent: string, child: string): boolean {
+  return child === parent || child.startsWith(parent === "/" ? "/" : `${parent}/`);
+}
+
+// Every ancestor directory of a normalized absolute path, top-down, ending at the parent.
+function ancestorDirs(path: string): readonly string[] {
+  const segments = path.split("/").filter((segment) => segment !== "");
+  const ancestors: string[] = ["/"];
+  let current = "";
+  for (const segment of segments.slice(0, -1)) {
+    current = `${current}/${segment}`;
+    ancestors.push(current);
+  }
+  return ancestors;
+}
+
+function freezeDeduped(paths: readonly string[]): readonly string[] {
+  return Object.freeze([...new Set(paths)]);
+}
+
+// Builds the confinement rules for one designated session, or reports why confinement is
+// unavailable on this host. Malformed inputs (relative paths, control characters, a bogus ABI)
+// throw SchemaInvalidError; a host or layout that cannot honour the rules returns unavailable.
+export function buildConfinementRules(input: ConfinementInput): ConfinementAvailability {
+  const root = normalizeAbsolutePath(input.root, "root");
+  const stateDir = normalizeAbsolutePath(input.stateDir, "stateDir");
+  const controlSocket = normalizeAbsolutePath(input.controlSocket, "controlSocket");
+  const home = normalizeAbsolutePath(input.home, "home");
+  const museConfigDir = normalizeAbsolutePath(
+    input.museConfigDir ?? posix.join(home, ".config", "muse"),
+    "museConfigDir",
+  );
+  if (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0)) {
+    throw new SchemaInvalidError("landlockAbi must be a non-negative integer");
+  }
+  if (LANDLOCK_ABI_UNIX_CONNECT_MIN > input.landlockAbi) {
+    return {
+      available: false,
+      reason: `Landlock ABI ${String(input.landlockAbi)} does not support unix-socket CONNECT (requires ABI >= ${String(LANDLOCK_ABI_UNIX_CONNECT_MIN)})`,
+    };
+  }
+  if (isWithinOrEqual(root, stateDir) || isWithinOrEqual(stateDir, root)) {
+    return {
+      available: false,
+      reason: "the state directory overlaps the writable root; daemon state cannot stay unwritable",
+    };
+  }
+  if (isWithinOrEqual(root, museConfigDir) || isWithinOrEqual(museConfigDir, root)) {
+    return {
+      available: false,
+      reason: "the Muse config directory overlaps the writable root; it cannot stay read-only",
+    };
+  }
+  if (isWithinOrEqual(root, controlSocket)) {
+    return {
+      available: false,
+      reason: "the control socket is inside the writable root; refusing filesystem write to it",
+    };
+  }
+  const rules: ConfinementRules = {
+    readWrite: freezeDeduped([root, "/tmp"]),
+    readOnly: freezeDeduped([...SYSTEM_READ_ONLY_PATHS, museConfigDir]),
+    connect: Object.freeze([controlSocket]),
+    refer: freezeDeduped([
+      ...ancestorDirs(root),
+      ...ancestorDirs(museConfigDir),
+      ...ancestorDirs(controlSocket),
+    ]),
+  };
+  return { available: true, rules };
+}
+
+// Renders rules in the line format the native launcher reads: one "KIND absolute-path" line per
+// grant, kinds RW, RO, REFER and CONNECT, each line newline-terminated.
+export function renderConfinementRulesFile(rules: ConfinementRules): string {
+  const lines: string[] = [];
+  for (const path of rules.readWrite) {
+    lines.push(`RW ${path}`);
+  }
+  for (const path of rules.readOnly) {
+    lines.push(`RO ${path}`);
+  }
+  for (const path of rules.refer) {
+    lines.push(`REFER ${path}`);
+  }
+  for (const path of rules.connect) {
+    lines.push(`CONNECT ${path}`);
+  }
+  return lines.length === 0 ? "" : `${lines.join("\n")}\n`;
+}

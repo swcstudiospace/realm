@@ -34,7 +34,7 @@ import type { EnvironmentLike } from "../session/paths.js";
 import type { CliResult } from "./main.js";
 
 const HOST_USAGE =
-  "realm host: usage: realm host list | detect [<host>] | status [<host>] | install <host> [--dry-run] [--config-home <absolute path>] | uninstall <host> [--dry-run] [--config-home <absolute path>] | setup [<host> ...] | token status | token rotate [--revoke-previous]";
+  "realm host: usage: realm host list | detect [<host>] | status [<host>] | install <host> [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>] | uninstall <host> [--dry-run] [--config-home <absolute path>] | setup [<host> ...] | token status | token rotate [--revoke-previous]";
 
 // A user-supplied host name is echoed only when it is short and made of these characters.
 const ECHOABLE_NAME = /^[A-Za-z0-9._-]{1,32}$/;
@@ -64,6 +64,10 @@ interface MutateArgs {
   readonly host: HostId;
   readonly dryRun: boolean;
   readonly configHome: string | undefined;
+  // The install-time values of an ssh-forced-command host (install only; runHostCommand
+  // requires both when that host's recipe is ssh-forced-command, and refuses them otherwise).
+  readonly workspace: string | undefined;
+  readonly keyLine: string | undefined;
 }
 
 interface StatusArgs {
@@ -114,6 +118,8 @@ function mutatingArgs(op: MutateArgs["op"], rest: readonly string[]): HostArgs {
   let name: string | undefined;
   let dryRun = false;
   let configHome: string | undefined;
+  let workspace: string | undefined;
+  let keyLine: string | undefined;
   for (let index = 0; index < rest.length; index += 1) {
     const word = rest[index];
     if (word === undefined) {
@@ -131,6 +137,24 @@ function mutatingArgs(op: MutateArgs["op"], rest: readonly string[]): HostArgs {
       }
       configHome = value;
       index += 1;
+    } else if (word === "--workspace" || word === "--key-line") {
+      // Install-time values of an ssh-forced-command host; an uninstall takes neither.
+      const value = rest[index + 1];
+      if (op !== "install" || value === undefined || value.startsWith("--")) {
+        return USAGE_ERROR;
+      }
+      if (word === "--workspace") {
+        if (workspace !== undefined || !isAbsolute(value)) {
+          return USAGE_ERROR;
+        }
+        workspace = value;
+      } else {
+        if (keyLine !== undefined || value === "") {
+          return USAGE_ERROR;
+        }
+        keyLine = value;
+      }
+      index += 1;
     } else if (isFlag(word) || name !== undefined) {
       return USAGE_ERROR;
     } else {
@@ -141,7 +165,7 @@ function mutatingArgs(op: MutateArgs["op"], rest: readonly string[]): HostArgs {
     return USAGE_ERROR;
   }
   const host = resolveHostId(name);
-  return host === undefined ? { kind: "usage", unknownHost: name } : { kind: "mutate", op, host, dryRun, configHome };
+  return host === undefined ? { kind: "usage", unknownHost: name } : { kind: "mutate", op, host, dryRun, configHome, workspace, keyLine };
 }
 
 // token status takes no argument; token rotate takes the optional --revoke-previous flag at most once.
@@ -203,10 +227,14 @@ function success(value: unknown): CliResult {
   return { exitCode: 0, stdout: `${JSON.stringify(value)}\n`, stderr: "" };
 }
 
-function usageResult(unknownHost: string | undefined): CliResult {
+function usageResult(unknownHost: string | undefined, sshRequiredHost?: HostId): CliResult {
   const named =
     unknownHost === undefined ? "" : `realm host: unknown host: ${ECHOABLE_NAME.test(unknownHost) ? unknownHost : "<invalid>"}\n`;
-  return { exitCode: 2, stdout: "", stderr: `${HOST_USAGE}\n${named}` };
+  const required =
+    sshRequiredHost === undefined
+      ? ""
+      : `realm host: install ${sshRequiredHost} requires --workspace <absolute path> and --key-line <key line>\n`;
+  return { exitCode: 2, stdout: "", stderr: `${HOST_USAGE}\n${named}${required}` };
 }
 
 // The catalogue code on stdout and a fixed reason on stderr. A HostRefusal names its reason id and carries its own fixed
@@ -340,7 +368,12 @@ async function runStatus(host: HostId | undefined, ports: Ports): Promise<CliRes
 
 async function runMutation(args: MutateArgs, ports: Ports): Promise<CliResult> {
   const adapter = adapterOf(args.host, ports);
-  const options: HostOperationOptions = args.configHome === undefined ? { dryRun: args.dryRun } : { dryRun: args.dryRun, configHome: args.configHome };
+  const options: HostOperationOptions = {
+    dryRun: args.dryRun,
+    ...(args.configHome === undefined ? {} : { configHome: args.configHome }),
+    ...(args.workspace === undefined ? {} : { workspace: args.workspace }),
+    ...(args.keyLine === undefined ? {} : { keyLine: args.keyLine }),
+  };
   const result = args.op === "install" ? await adapter.install(ports.env, options) : await adapter.uninstall(ports.env, options);
   return success({
     id: result.id,
@@ -491,6 +524,15 @@ export async function runHostCommand(words: readonly string[], deps: HostCliDeps
     return usageResult(args.unknownHost);
   }
   const runtimes = deps.hostRuntimes ?? HOST_RUNTIMES;
+  if (args.kind === "mutate") {
+    const sshForced = runtimes[args.host].recipe?.kind === "ssh-forced-command";
+    if (sshForced && args.op === "install" && (args.workspace === undefined || args.keyLine === undefined)) {
+      return usageResult(undefined, args.host);
+    }
+    if (!sshForced && (args.workspace !== undefined || args.keyLine !== undefined)) {
+      return usageResult(undefined);
+    }
+  }
   if (args.kind === "token") {
     return runToken(args, deps);
   }

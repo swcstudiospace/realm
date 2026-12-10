@@ -290,3 +290,33 @@ export async function readOmpPresence(stateDir: string, timeoutMs: number): Prom
   const presence = await readPresence(stateDir, "omp", { readTimeoutMs: timeoutMs });
   return { live: presence.live, unreadable: presence.unreadable };
 }
+
+// The muse-ssh presence counts the muse-ssh doctor surfacing reads (Phase 88). Same seam as the omp
+// helper above: this module owns the readPresence import for the per-host presence readers, and this
+// helper writes nothing.
+export interface MuseSshPresenceCounts {
+  readonly live: number;
+  readonly unreadable: number;
+}
+
+export async function readMuseSshPresence(stateDir: string, timeoutMs: number): Promise<MuseSshPresenceCounts> {
+  const presence = await readPresence(stateDir, "muse-ssh", { readTimeoutMs: timeoutMs });
+  return { live: presence.live, unreadable: presence.unreadable };
+}
+
+// The muse-ssh session status the doctor surface reports, derived only from facts: whether the host
+// is installed (the caller's receipt fact) and the live presence count above. `active` rests only on
+// a live presence marker — a process of this host that loaded and settled an attach — never on the
+// install receipt alone, and a marker is not proof the sandbox is healthy. No live marker while
+// installed is designated-not-active: writes for such a session stay blocked.
+export type MuseSshSessionStatus = "active" | "designated-not-active" | "not-installed";
+
+export function museSshSessionStatus(input: {
+  readonly installed: boolean;
+  readonly live: number;
+}): MuseSshSessionStatus {
+  if (!input.installed) {
+    return "not-installed";
+  }
+  return input.live > 0 ? "active" : "designated-not-active";
+}
