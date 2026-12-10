@@ -31,17 +31,19 @@ void test("TEST-HOST-01: the table has a row for every host id and no other key,
   for (const id of HOST_IDS) {
     const row = HOST_RUNTIMES[id];
     const argv = registeredArgvOf(row);
-    if (row.integration === "mcp-config" && row.recipe !== null) {
+    // muse-ssh excluded: its ssh-forced-command recipe registers no argv (registeredArgvOf is null, mirroring the
+    // launch-unsafe/launch-mismatch exemption in checkHostRowContract); it falls in the else branch with omp.
+    if (row.integration === "mcp-config" && row.recipe !== null && row.recipe.kind !== "ssh-forced-command") {
       assert.equal(argv?.join(" "), `realm mcp --host ${id}`, id);
       withArgv.push(id);
     } else {
-      assert.equal(argv, null, `${id}: omp and every recipe-null row have no registered argv`);
+      assert.equal(argv, null, `${id}: omp, muse-ssh and every recipe-null row have no registered argv`);
     }
   }
   assert.equal(withArgv.includes("omp"), false);
   assert.equal(
     withArgv.length,
-    HOST_IDS.filter((id) => HOST_RUNTIMES[id].integration === "mcp-config" && HOST_RUNTIMES[id].recipe !== null).length,
+    HOST_IDS.filter((id) => HOST_RUNTIMES[id].integration === "mcp-config" && HOST_RUNTIMES[id].recipe !== null && HOST_RUNTIMES[id].recipe.kind !== "ssh-forced-command").length,
   );
 });
 

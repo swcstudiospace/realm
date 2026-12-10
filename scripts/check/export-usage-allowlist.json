@@ -413,6 +413,11 @@
       "reason": "T8580 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
+      "file": "src/host/confinement/landlock-rules.ts",
+      "name": "ConfinementInput",
+      "reason": "Phase 89 test-only seam: confinement builder input shape; kept as a documented seam, referenced only by tests (ssh-session passes an object literal)"
+    },
+    {
       "file": "src/host/boot-diagnose.ts",
       "name": "guardLifted",
       "reason": "T8580 test-only seam: kept as a documented seam, referenced only by tests"

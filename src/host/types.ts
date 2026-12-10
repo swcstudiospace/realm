@@ -94,7 +94,18 @@ export type InstallRecipe =
       readonly value: { readonly [key: string]: string | readonly string[] };
       readonly homeRole?: HostHomeSpec["role"];
     }
-  | { readonly kind: "bundle-copy"; readonly source: string; readonly dest: string; readonly homeRole?: HostHomeSpec["role"] };
+  | { readonly kind: "bundle-copy"; readonly source: string; readonly dest: string; readonly homeRole?: HostHomeSpec["role"] }
+  | {
+      readonly kind: "ssh-forced-command";
+      readonly file: string;
+      // The absolute project folder the forced command binds.
+      readonly workspace: string;
+      // The agent argv after the separator; the first word is the agent binary.
+      readonly agent: readonly string[];
+      // The public key line whose key the forced command binds.
+      readonly keyLine: string;
+      readonly homeRole?: HostHomeSpec["role"];
+    };
 
 // A path whose presence means a new recipe file would hide older host content: below the user's home ("home") or below the
 // resolved install home ("config").
@@ -188,6 +199,11 @@ export interface HostDetection {
 export interface HostOperationOptions {
   readonly dryRun: boolean;
   readonly configHome?: string;
+  // Install-time values of an ssh-forced-command recipe (muse-ssh): the absolute workspace the
+  // forced command binds and the public key line whose key it binds. Required by the CLI for
+  // such an install; ignored by every other recipe.
+  readonly workspace?: string;
+  readonly keyLine?: string;
 }
 
 export interface HostOperationResult {

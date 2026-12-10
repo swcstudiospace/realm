@@ -22,7 +22,7 @@ interface EntryInit {
   readonly aliases?: readonly string[];
   readonly displayName: string;
   readonly tier: HostTier;
-  readonly homes: readonly string[] | readonly HostHomeSpec[];
+  readonly homes: readonly (string | HostHomeSpec)[];
   readonly homeVerified?: boolean;
   readonly envOverride?: string;
   readonly envBase?: { readonly name: string; readonly sub: string };
@@ -325,22 +325,27 @@ export const HOST_RUNTIMES: Readonly<Record<HostId, HostRuntimeEntry>> = Object.
     },
   }),
   // Phase 88 (HITL 2026-12-10): Muse over SSH (the muse.ai SSH profile) as its own host id, so a session started that way is
-  // labelled `muse-ssh` rather than `muse-code`. Config-only and unproven: no live run is claimed. The row clones the
-  // muse-code row above (same muse binary, same XDG_CONFIG_HOME/muse settings.json, seed and rival key) at tier `config-only`.
+  // labelled `muse-ssh` rather than `muse-code`. Config-only and unproven: no live run is claimed. Session-wide enforcement
+  // for this host is the per-key forced command in ~/.ssh/authorized_keys (the .ssh home below, role mcp so it is never a
+  // detection home): sshd runs `realm ssh-session` for the Muse key only, which refuses to launch the agent unless the
+  // session is active under fail-closed policy, and launches it confined. The workspace folder and the Muse public key
+  // are per-deployment values: `realm host install muse-ssh --workspace <absolute path> --key-line <key>` supplies them
+  // (a usage error when either is absent), and the installer threads them into the planner, overriding the empty
+  // placeholders below; planning without them refuses SCHEMA_INVALID rather than write a wrong line.
   "muse-ssh": entry("muse-ssh", {
     flag: "--muse-ssh",
     displayName: "Muse (SSH)",
     tier: "config-only",
-    homes: [".config/muse"],
+    homes: [{ rel: ".config/muse", role: "config" }, { rel: ".ssh", role: "mcp" }],
     envBase: { name: "XDG_CONFIG_HOME", sub: "muse" },
     binaries: ["muse"],
     recipe: {
-      kind: "json-merge",
-      file: "settings.json",
-      keyPath: ["mcpServers", "realm"],
-      value: { type: "stdio", command: "realm", args: ["mcp", "--host", "muse-ssh"], required: true },
-      seed: { schema_version: 1 },
-      refuseIfPresent: ["mcp_servers"],
+      kind: "ssh-forced-command",
+      file: "authorized_keys",
+      homeRole: "mcp",
+      workspace: "",
+      agent: ["muse"],
+      keyLine: "",
     },
   }),
   // Evidence E-40-06: `prime-agent mcp add` writes settings.json of the agent directory (PRIME_AGENT_CODING_AGENT_DIR is that directory itself).

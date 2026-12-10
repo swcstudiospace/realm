@@ -29,6 +29,7 @@ export interface ReceiptEntry {
   readonly afterSha256: string;
   // json-merge: hash of the canonical value Realm owns. text-block: hash of the block text. toml-table: hash of the table text.
   // yaml-map: hash of the canonical JSON of the parsed entry.
+  // ssh-forced-command: hash of the one authorized_keys line Realm owns.
   readonly ownedSha256?: string;
   readonly createdFile?: boolean;
   // json-merge: key paths of parent objects Realm created. yaml-map: the parent key path when Realm added the parent.
@@ -61,7 +62,7 @@ const MAX_DIR_LISTS = 64;
 const MAX_DIR_DEPTH = 16;
 const HASH = /^[0-9a-f]{64}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
-const RECIPE_KINDS: readonly string[] = ["json-merge", "text-block", "toml-table", "yaml-map", "bundle-copy"];
+const RECIPE_KINDS: readonly string[] = ["json-merge", "text-block", "toml-table", "yaml-map", "bundle-copy", "ssh-forced-command"];
 const ENTRY_KEYS = ["path", "kind", "beforeSha256", "afterSha256", "ownedSha256", "createdFile", "createdParents", "createdDirs", "separatorAdded"];
 const RECEIPT_KEYS = ["schemaVersion", "hostId", "recipeKind", "state", "configHome", "createdAt", "entries"];
 

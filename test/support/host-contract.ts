@@ -73,7 +73,7 @@ const TIERS: readonly string[] = ["reference", "proven", "config-only"];
 const INTEGRATIONS: readonly string[] = ["extension", "mcp-config"];
 const ROLES: readonly string[] = ["config", "skills", "mcp"];
 const SHADOW_BASES: readonly string[] = ["home", "config"];
-const RECIPE_KINDS: readonly string[] = ["json-merge", "text-block", "toml-table", "yaml-map", "bundle-copy"];
+const RECIPE_KINDS: readonly string[] = ["json-merge", "text-block", "toml-table", "yaml-map", "bundle-copy", "ssh-forced-command"];
 // 25-CONTEXT E-G2: GSD Core's own environment names for these hosts. A recipe uses the host's own variable or none.
 const GSD_ONLY_NAMES: readonly string[] = [
   "COPILOT_CONFIG_DIR",
@@ -233,6 +233,8 @@ function recipeKindViolation(row: HostRuntimeEntry): boolean {
       return !isSafeRelPath(recipe.file) || !recipe.path.every(key);
     case "bundle-copy":
       return !isSafeRelPath(recipe.source) || !isSafeRelPath(recipe.dest);
+    case "ssh-forced-command":
+      return !isSafeRelPath(recipe.file);
   }
 }
 
@@ -304,6 +306,7 @@ export function registeredArgvOf(row: HostRuntimeEntry): readonly string[] | nul
     }
     case "text-block":
     case "bundle-copy":
+    case "ssh-forced-command":
       return null;
   }
 }
@@ -422,7 +425,10 @@ export function checkHostRowContract(id: string, row: HostRuntimeEntry, deps: Ro
   flag("shadow-shape", shadowShapeViolation(row));
   flag("pending-inert", pendingInertViolation(id, row));
   const argv = registeredArgvOf(row);
-  const hasLaunch = row.integration === "mcp-config" && row.recipe !== null;
+  // An ssh-forced-command recipe registers no launcher argv (registeredArgvOf is null for it by construction): its launch is the
+  // SSH forced command bound to the operator's key, not `realm mcp --host ID`, so the launch-unsafe and launch-mismatch rules do not
+  // apply to it. The purpose-built muse-ssh-recipe suite covers that recipe kind instead.
+  const hasLaunch = row.integration === "mcp-config" && row.recipe !== null && row.recipe.kind !== "ssh-forced-command";
   flag("launch-unsafe", hasLaunch && launchUnsafe(argv));
   if (isHostId(id)) {
     const manifestFor = deps.manifestFor ?? defaultManifestFor;
@@ -593,6 +599,21 @@ function bundleSeed(recipe: Extract<InstallRecipe, { kind: "bundle-copy" }>, ins
   };
 }
 
+// The one authorized_keys line an ssh-forced-command recipe renders, in the planner's form (src/host/recipe.ts).
+function sshForcedLineOf(recipe: Extract<InstallRecipe, { kind: "ssh-forced-command" }>): string {
+  return `command="realm ssh-session --workspace ${recipe.workspace} -- ${recipe.agent.join(" ")}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${recipe.keyLine}`;
+}
+
+function sshSeed(recipe: Extract<InstallRecipe, { kind: "ssh-forced-command" }>, installHome: string): Seed {
+  const path = join(installHome, recipe.file);
+  return {
+    files: [{ path, content: `# ${MARKER}\nssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIotherHostNeighborKey0000 neighbor\n` }],
+    addLater: () => {
+      writeFileSync(path, `${readFileSync(path, "utf8")}# ${LATER_NEIGHBOR}\n`);
+    },
+  };
+}
+
 // The seed a recipe kind gets: an unrelated neighbor holding the planted secret, in the recipe's own format. No per-host knowledge.
 function seedFor(recipe: InstallRecipe, installHome: string): Seed {
   switch (recipe.kind) {
@@ -606,6 +627,8 @@ function seedFor(recipe: InstallRecipe, installHome: string): Seed {
       return textSeed(recipe, installHome);
     case "bundle-copy":
       return bundleSeed(recipe, installHome);
+    case "ssh-forced-command":
+      return sshSeed(recipe, installHome);
   }
 }
 
@@ -637,6 +660,8 @@ function ownedPresent(recipe: InstallRecipe, target: string): boolean {
       return readFileSync(target, "utf8").includes(recipe.block);
     case "yaml-map":
       return readFileSync(target, "utf8").split("\n").some((line) => line.trim() === `${recipe.path[1]}:`);
+    case "ssh-forced-command":
+      return readFileSync(target, "utf8").includes(sshForcedLineOf(recipe));
   }
 }
 
@@ -650,6 +675,8 @@ function recipeTexts(recipe: InstallRecipe): readonly string[] {
       return [recipe.text];
     case "text-block":
       return [recipe.block];
+    case "ssh-forced-command":
+      return [sshForcedLineOf(recipe)];
     case "bundle-copy":
       return [];
   }

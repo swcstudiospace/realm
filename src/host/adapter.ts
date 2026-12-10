@@ -462,7 +462,19 @@ export function createHostAdapter(
       }
       bundle = await readBundle(recipe, options.dryRun);
     }
-    const outcome = await runHostOperation({ op, hostId: entry.id, recipe, home, bundle }, ctx, { dryRun: options.dryRun });
+    const outcome = await runHostOperation(
+      {
+        op,
+        hostId: entry.id,
+        recipe,
+        home,
+        bundle,
+        ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
+        ...(options.keyLine === undefined ? {} : { keyLine: options.keyLine }),
+      },
+      ctx,
+      { dryRun: options.dryRun },
+    );
     const changed = outcome.status === "installed" || outcome.status === "removed";
     const installedAfter = op === "install" ? outcome.status !== "planned" : outcome.status === "planned";
     const files = outcome.actions.filter((action) => action.action !== "noop").length;

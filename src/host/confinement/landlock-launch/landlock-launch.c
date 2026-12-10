@@ -1,0 +1,332 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/*
+ * landlock-launch - apply a Landlock ruleset, then exec a command under it.
+ *
+ * Usage: landlock-launch RULES_FILE COMMAND [ARGS...]
+ *
+ * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, REFER or
+ * CONNECT), a space, then an absolute path. It creates a Landlock ruleset
+ * (deny-by-default for every handled filesystem right, plus unix-socket
+ * CONNECT when CONNECT lines are present), adds one rule per line, calls
+ * landlock_restrict_self, and execvp(3)s the remaining arguments. The
+ * restrictions are inherited by every descendant of the wrapped command.
+ *
+ * Fail-closed: any error (bad usage, unreadable or malformed rules file,
+ * ruleset creation or rule failure, a CONNECT line on a kernel below
+ * Landlock ABI 5, restrict_self failure, execvp failure) prints the reason
+ * to stderr and exits 97. The command is never exec'd unconfined. The one
+ * tolerated miss is an RO or REFER path that does not exist: granting
+ * nothing for a missing system path is safe, and minimal hosts lack some.
+ */
+
+#define _GNU_SOURCE 1
+#define _POSIX_C_SOURCE 200809L
+
+#include "errno.h"
+#include "fcntl.h"
+#include "linux/landlock.h"
+#include "stdbool.h"
+#include "stdint.h"
+#include "stdio.h"
+#include "stdlib.h"
+#include "string.h"
+#include "sys/socket.h"
+#include "sys/stat.h"
+#include "sys/syscall.h"
+#include "sys/types.h"
+#include "sys/un.h"
+#include "unistd.h"
+
+/* Exit status for every confinement failure (never an exec failure alias). */
+#define EXIT_CONFINEMENT_FAILURE 97
+
+/* Rule kinds, as they appear at the start of a rules-file line. */
+#define KIND_RW 0
+#define KIND_RO 1
+#define KIND_REFER 2
+#define KIND_CONNECT 3
+
+/* enum landlock_rule_type values, spelled as literals so older headers work. */
+#define REALM_RULE_PATH_BENEATH 1
+#define REALM_RULE_NET_PORT 2
+
+/* Fallbacks for headers older than the rights used below (bit values are the
+ * stable kernel ABI assignments). */
+#ifndef LANDLOCK_ACCESS_FS_MAKE_SYM
+#define LANDLOCK_ACCESS_FS_MAKE_SYM 0x1000ULL
+#endif
+#ifndef LANDLOCK_ACCESS_FS_REFER
+#define LANDLOCK_ACCESS_FS_REFER 0x2000ULL
+#endif
+#ifndef LANDLOCK_ACCESS_FS_TRUNCATE
+#define LANDLOCK_ACCESS_FS_TRUNCATE 0x4000ULL
+#endif
+#ifndef LANDLOCK_ACCESS_NET_CONNECT_UNIX
+#define LANDLOCK_ACCESS_NET_CONNECT_UNIX 0x4ULL
+#endif
+
+/*
+ * Landlock ABI 5 network rule attribute for a unix-socket path, mirroring the
+ * kernel uapi layout (allowed_access, then the address union, then flags).
+ * Defined locally so this file also builds against headers that predate
+ * unix-socket support; the ABI probe in main refuses CONNECT rules when the
+ * running kernel is older than ABI 5, so this layout is only ever handed to
+ * a kernel that expects it.
+ */
+struct realm_net_unix_attr {
+	uint64_t allowed_access;
+	union {
+		uint64_t port;
+		struct sockaddr_un unix_addr;
+	};
+	uint64_t flags;
+};
+
+/* flags bit: unix_addr.sun_path is an absolute filesystem path. */
+#define REALM_ATTR_NET_PORT_ABS_PATH 0x1ULL
+
+/* Every failure path ends here: reason on stderr, exit 97, no exec. */
+static _Noreturn void fail(const char *message) {
+	fprintf(stderr, "landlock-launch: %s\n", message);
+	exit(EXIT_CONFINEMENT_FAILURE);
+}
+
+static _Noreturn void fail_with_errno(const char *what) {
+	fprintf(stderr, "landlock-launch: %s: %s\n", what, strerror(errno));
+	exit(EXIT_CONFINEMENT_FAILURE);
+}
+
+struct realm_rule {
+	int kind;
+	char *path;
+};
+
+static int kind_from_token(const char *token) {
+	if (strcmp(token, "RW") == 0) {
+		return KIND_RW;
+	}
+	if (strcmp(token, "RO") == 0) {
+		return KIND_RO;
+	}
+	if (strcmp(token, "REFER") == 0) {
+		return KIND_REFER;
+	}
+	if (strcmp(token, "CONNECT") == 0) {
+		return KIND_CONNECT;
+	}
+	return -1;
+}
+
+/*
+ * Parses the rules file. Blank lines are skipped; every other line must be
+ * a known kind token, one space, and an absolute path. Anything else is a
+ * hard failure: a rules file this launcher cannot read exactly is not a
+ * rules file to guess at.
+ */
+static struct realm_rule *read_rules(const char *path, size_t *count_out) {
+	FILE *file = fopen(path, "r");
+	if (file == NULL) {
+		fail_with_errno("cannot open rules file");
+	}
+	struct realm_rule *rules = NULL;
+	size_t count = 0;
+	size_t capacity = 0;
+	char *line = NULL;
+	size_t line_cap = 0;
+	ssize_t len;
+	while ((len = getline(&line, &line_cap, file)) != -1) {
+		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
+			line[len - 1] = '\0';
+			len--;
+		}
+		if (len == 0) {
+			continue;
+		}
+		char *space = strchr(line, ' ');
+		if (space == NULL) {
+			fail("malformed rules line (expected KIND then absolute path)");
+		}
+		*space = '\0';
+		const char *rule_path = space + 1;
+		if (rule_path[0] != '/') {
+			fail("rules line path must be absolute");
+		}
+		int kind = kind_from_token(line);
+		if (kind == -1) {
+			fail("unknown rule kind in rules file");
+		}
+		if (count == capacity) {
+			size_t next = capacity == 0 ? 16 : capacity * 2;
+			struct realm_rule *grown = realloc(rules, next * sizeof(*grown));
+			if (grown == NULL) {
+				fail("out of memory reading rules file");
+			}
+			rules = grown;
+			capacity = next;
+		}
+		rules[count].kind = kind;
+		rules[count].path = strdup(rule_path);
+		if (rules[count].path == NULL) {
+			fail("out of memory reading rules file");
+		}
+		count++;
+	}
+	if (ferror(file)) {
+		fail_with_errno("cannot read rules file");
+	}
+	free(line);
+	fclose(file);
+	*count_out = count;
+	return rules;
+}
+
+/*
+ * Filesystem rights granted per rule kind. REFER also carries EXECUTE so the
+ * confined process can traverse ancestor directories to reach granted paths;
+ * it never carries read or write. REFER and TRUNCATE rights are only added
+ * on ABIs that know them (ABI 2 and 3 respectively): naming a right the
+ * kernel does not know makes landlock_add_rule fail with EINVAL.
+ */
+static uint64_t fs_access_for(const struct realm_rule *rule, int abi) {
+	switch (rule->kind) {
+	case KIND_RW: {
+		uint64_t access = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE |
+			LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_EXECUTE |
+			LANDLOCK_ACCESS_FS_REMOVE_DIR |
+			LANDLOCK_ACCESS_FS_REMOVE_FILE | LANDLOCK_ACCESS_FS_MAKE_CHAR |
+			LANDLOCK_ACCESS_FS_MAKE_DIR | LANDLOCK_ACCESS_FS_MAKE_REG |
+			LANDLOCK_ACCESS_FS_MAKE_SOCK | LANDLOCK_ACCESS_FS_MAKE_FIFO |
+			LANDLOCK_ACCESS_FS_MAKE_BLOCK | LANDLOCK_ACCESS_FS_MAKE_SYM;
+		if (abi > 1) {
+			access |= LANDLOCK_ACCESS_FS_REFER;
+		}
+		if (abi > 2) {
+			access |= LANDLOCK_ACCESS_FS_TRUNCATE;
+		}
+		return access;
+	}
+	case KIND_RO:
+		return LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR |
+			LANDLOCK_ACCESS_FS_EXECUTE;
+	case KIND_REFER: {
+		uint64_t access = LANDLOCK_ACCESS_FS_EXECUTE;
+		if (abi > 1) {
+			access |= LANDLOCK_ACCESS_FS_REFER;
+		}
+		return access;
+	}
+	default:
+		fail("internal error: bad rule kind");
+	}
+}
+
+/*
+ * Every filesystem right this kernel's ABI knows, as the handled set:
+ * deny-by-default for all of them, then re-grant per path through rules.
+ * REFER is omitted on ABI 1, where the kernel handles it implicitly anyway.
+ */
+static uint64_t handled_fs_access(int abi) {
+	uint64_t handled = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE |
+		LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_EXECUTE |
+		LANDLOCK_ACCESS_FS_REMOVE_DIR | LANDLOCK_ACCESS_FS_REMOVE_FILE |
+		LANDLOCK_ACCESS_FS_MAKE_CHAR | LANDLOCK_ACCESS_FS_MAKE_DIR |
+		LANDLOCK_ACCESS_FS_MAKE_REG | LANDLOCK_ACCESS_FS_MAKE_SOCK |
+		LANDLOCK_ACCESS_FS_MAKE_FIFO | LANDLOCK_ACCESS_FS_MAKE_BLOCK |
+		LANDLOCK_ACCESS_FS_MAKE_SYM;
+	if (abi > 1) {
+		handled |= LANDLOCK_ACCESS_FS_REFER;
+	}
+	if (abi > 2) {
+		handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
+	}
+	return handled;
+}
+
+static void add_path_rule(int ruleset_fd, const struct realm_rule *rule, int abi) {
+	int fd = open(rule->path, O_PATH | O_CLOEXEC);
+	if (fd == -1) {
+		if (errno == ENOENT && rule->kind != KIND_RW) {
+			/* Missing RO or REFER path: granting nothing is the safe outcome. */
+			return;
+		}
+		fail_with_errno("cannot open path named in rules file");
+	}
+	struct landlock_path_beneath_attr attr = {
+		.allowed_access = fs_access_for(rule, abi),
+		.parent_fd = fd,
+	};
+	if (syscall(SYS_landlock_add_rule, ruleset_fd, REALM_RULE_PATH_BENEATH, &attr, 0) == -1) {
+		fail_with_errno("landlock_add_rule (path) failed");
+	}
+	close(fd);
+}
+
+/*
+ * Grants unix-socket CONNECT to one socket path. The caller has already
+ * refused CONNECT rules on kernels below ABI 5, so the ABI 5 attribute
+ * layout (struct realm_net_unix_attr) is what the kernel expects here.
+ */
+static void add_connect_rule(int ruleset_fd, const char *path) {
+	struct stat st;
+	if (stat(path, &st) == -1) {
+		fail_with_errno("connect path in rules file does not exist");
+	}
+	size_t path_len = strlen(path);
+	struct realm_net_unix_attr attr;
+	memset(&attr, 0, sizeof(attr));
+	if (path_len >= sizeof(attr.unix_addr.sun_path)) {
+		fail("connect path too long for a unix socket rule");
+	}
+	attr.allowed_access = LANDLOCK_ACCESS_NET_CONNECT_UNIX;
+	attr.unix_addr.sun_family = AF_UNIX;
+	memcpy(attr.unix_addr.sun_path, path, path_len + 1);
+	attr.flags = REALM_ATTR_NET_PORT_ABS_PATH;
+	if (syscall(SYS_landlock_add_rule, ruleset_fd, REALM_RULE_NET_PORT, &attr, 0) == -1) {
+		fail_with_errno("landlock_add_rule (unix connect) failed");
+	}
+}
+
+int main(int argc, char **argv) {
+	if (3 > argc) {
+		fail("usage: landlock-launch RULES_FILE COMMAND [ARGS...]");
+	}
+	long abi_long = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
+	if (abi_long == -1) {
+		fail_with_errno("Landlock version probe failed (Landlock unavailable on this kernel?)");
+	}
+	int abi = (int)abi_long;
+	size_t count = 0;
+	struct realm_rule *rules = read_rules(argv[1], &count);
+	bool has_connect = false;
+	for (size_t i = 0; count > i; i++) {
+		if (rules[i].kind == KIND_CONNECT) {
+			has_connect = true;
+		}
+	}
+	if (has_connect && 5 > abi) {
+		char reason[160];
+		snprintf(reason, sizeof(reason), "rules require unix CONNECT (Landlock ABI >= 5), host ABI is %d", abi);
+		fail(reason);
+	}
+	struct landlock_ruleset_attr attr = {
+		.handled_access_fs = handled_fs_access(abi),
+		.handled_access_net = has_connect ? LANDLOCK_ACCESS_NET_CONNECT_UNIX : 0,
+	};
+	int ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0);
+	if (ruleset_fd == -1) {
+		fail_with_errno("landlock_create_ruleset failed");
+	}
+	for (size_t i = 0; count > i; i++) {
+		if (rules[i].kind == KIND_CONNECT) {
+			add_connect_rule(ruleset_fd, rules[i].path);
+		} else {
+			add_path_rule(ruleset_fd, &rules[i], abi);
+		}
+	}
+	if (syscall(SYS_landlock_restrict_self, ruleset_fd, 0) == -1) {
+		fail_with_errno("landlock_restrict_self failed");
+	}
+	close(ruleset_fd);
+	execvp(argv[2], &argv[2]);
+	fail_with_errno("execvp failed");
+}

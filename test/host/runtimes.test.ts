@@ -50,7 +50,7 @@ const EXPECTED_HOMES: Record<HostId, readonly (readonly [string, "config" | "ski
   zcode: [[".zcode", "config"]],
   pi: [[".pi/agent", "config"]],
   "muse-code": [[".config/muse", "config"]],
-  "muse-ssh": [[".config/muse", "config"]],
+  "muse-ssh": [[".config/muse", "config"], [".ssh", "mcp"]],
   "prime-agent": [[".prime/agent", "config"]],
   "grok-build": [[".grok", "config"]],
 };
@@ -417,6 +417,12 @@ function registeredArgv(id: HostId): readonly string[] {
     assert.ok(typeof command === "string", id);
     return [command, ...strings(recipe.value["args"])];
   }
+  if (recipe.kind === "ssh-forced-command") {
+    // muse-ssh registers no MCP launch in a host config file: its recipe writes the SSH forced command
+    // (`realm ssh-session --workspace <folder> -- muse`) into ~/.ssh/authorized_keys instead. The agent
+    // argv after the separator is what that forced command launches.
+    return [...recipe.agent];
+  }
   assert.ok(recipe.kind === "json-merge", id);
   assert.ok(typeof recipe.value === "object" && recipe.value !== null, id);
   const command: unknown = Reflect.get(recipe.value, "command");
@@ -428,7 +434,8 @@ function registeredArgv(id: HostId): readonly string[] {
 }
 
 void test("Phase 24: every recipe registers exactly defaultManifestFor(id).launch, a bare command with no path", () => {
-  for (const id of WITH_RECIPE.filter((host) => host !== "omp")) {
+  // muse-ssh (ssh-forced-command) registers no MCP argv, and omp is the extension host.
+  for (const id of WITH_RECIPE.filter((host) => host !== "omp" && host !== "muse-ssh")) {
     const launch = defaultManifestFor(id, "0.0.0").launch;
     assert.ok(launch !== undefined, id);
     assert.deepEqual(registeredArgv(id), [launch.command, ...launch.args], id);
@@ -665,7 +672,7 @@ void test("Phase 25: the codebuddy and hermes rows hold exactly the recipes of 2
   assert.equal(HOST_IDS.filter((id) => HOST_RUNTIMES[id].recipe !== null).length, 20);
 });
 
-void test("Phases 40 and 88: the four Realm-only rows are frozen, register exactly realm mcp --host ID, and join their homes as decided (D-40-02)", () => {
+void test("Phases 40 and 88: the four Realm-only rows are frozen, register exactly realm mcp --host ID (muse-ssh excepted: it registers the SSH forced command), and join their homes as decided (D-40-02)", () => {
   for (const id of REALM_ONLY_IDS) {
     const entry = HOST_RUNTIMES[id];
     assert.ok(Object.isFrozen(entry) && Object.isFrozen(entry.recipe), id);
@@ -673,8 +680,16 @@ void test("Phases 40 and 88: the four Realm-only rows are frozen, register exact
     assert.deepEqual(entry.aliases, [], id);
     assert.equal(entry.conflicts, undefined, id);
     assert.equal(entry.shadows, undefined, id);
-    assert.deepEqual(registeredArgv(id), ["realm", "mcp", "--host", id], id);
-    assert.deepEqual(defaultManifestFor(id, "0.0.0").launch, { command: "realm", args: ["mcp", "--host", id] }, id);
+    if (id === "muse-ssh") {
+      const recipe = entry.recipe;
+      assert.ok(recipe !== null && recipe.kind === "ssh-forced-command", id);
+      assert.equal(recipe.file, "authorized_keys", id);
+      assert.equal(recipe.homeRole, "mcp", id);
+      assert.deepEqual([...recipe.agent], ["muse"], id);
+    } else {
+      assert.deepEqual(registeredArgv(id), ["realm", "mcp", "--host", id], id);
+      assert.deepEqual(defaultManifestFor(id, "0.0.0").launch, { command: "realm", args: ["mcp", "--host", id] }, id);
+    }
   }
   const home = "/home/u";
   assert.deepEqual(resolveHomes(HOST_RUNTIMES["muse-code"], env({}, home)), ["/home/u/.config/muse"]);
@@ -687,14 +702,14 @@ void test("Phases 40 and 88: the four Realm-only rows are frozen, register exact
   assert.deepEqual(resolveHomes(HOST_RUNTIMES["grok-build"], env({ HOME: "/x/h", XDG_CONFIG_HOME: "/x/cfg" }, home)), ["/home/u/.grok"], "Grok documents no relocation variable");
 });
 
-void test("Phases 40 and 88: the Muse rows carry the seed and the rival key, and no other row carries either", () => {
+void test("Phases 40 and 88: the muse-code row carries the seed and the rival key, and no other row carries either", () => {
   for (const id of HOST_IDS) {
     const recipe = HOST_RUNTIMES[id].recipe;
     if (recipe === null || recipe.kind !== "json-merge") {
       continue;
     }
-    assert.deepEqual(recipe.seed, id === "muse-code" || id === "muse-ssh" ? { schema_version: 1 } : undefined, id);
-    assert.deepEqual(recipe.refuseIfPresent, id === "muse-code" || id === "muse-ssh" ? ["mcp_servers"] : undefined, id);
+    assert.deepEqual(recipe.seed, id === "muse-code" ? { schema_version: 1 } : undefined, id);
+    assert.deepEqual(recipe.refuseIfPresent, id === "muse-code" ? ["mcp_servers"] : undefined, id);
   }
   const muse = HOST_RUNTIMES["muse-code"].recipe;
   assert.ok(muse !== null && muse.kind === "json-merge");

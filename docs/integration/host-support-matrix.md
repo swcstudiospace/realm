@@ -39,7 +39,7 @@ The Support table reads the table: tier, integration kind, recipe kind (a host w
 | `zcode` | ZCode | config-only | mcp-config | pending (deferred) | `~/.zcode` | - | - | [deferred-hosts.md](../hosts/snippets/deferred-hosts.md) |
 | `pi` | Pi | config-only | mcp-config | json-merge | `~/.pi/agent`; override `PI_CODING_AGENT_DIR` | `mcp.json` | `pi` | [pi.md](../hosts/snippets/pi.md) |
 | `muse-code` | Muse Code | proven | mcp-config | json-merge | `~/.config/muse`; base `XDG_CONFIG_HOME/muse` | `settings.json` | `muse` | [muse-code.md](../hosts/snippets/muse-code.md) |
-| `muse-ssh` | Muse (SSH) | config-only | mcp-config | json-merge | `~/.config/muse`; base `XDG_CONFIG_HOME/muse` | `settings.json` | `muse` | [muse-ssh.md](../hosts/snippets/muse-ssh.md) |
+| `muse-ssh` | Muse (SSH) | config-only | mcp-config | ssh-forced-command | `~/.config/muse`, `~/.ssh`; base `XDG_CONFIG_HOME/muse` | `authorized_keys` | `muse` | [muse-ssh.md](../hosts/snippets/muse-ssh.md) |
 | `prime-agent` | Prime Agent | config-only | mcp-config | json-merge | `~/.prime/agent`; override `PRIME_AGENT_CODING_AGENT_DIR` | `settings.json` | `prime-agent` | [prime-agent.md](../hosts/snippets/prime-agent.md) |
 | `grok-build` | Grok Build | config-only | mcp-config | toml-table | `~/.grok` | `config.toml` | `grok` | [grok-build.md](../hosts/snippets/grok-build.md) |
 

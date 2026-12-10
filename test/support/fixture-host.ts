@@ -23,6 +23,9 @@ export const FIXTURE_BUNDLE_FILES: Readonly<Record<string, string>> = Object.fre
 
 export const FIXTURE_JSON_VALUE = Object.freeze({ type: "stdio", command: "realm", args: Object.freeze(["mcp"]) });
 export const FIXTURE_TEXT_BLOCK = '[mcp_servers.realm]\ncommand = "realm"\nargs = ["mcp"]';
+export const FIXTURE_SSH_WORKSPACE = "/workspace";
+export const FIXTURE_SSH_KEY_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyMaterial0000 fixture-host";
+export const FIXTURE_SSH_AGENT = Object.freeze(["fixture-host"]);
 
 export interface FixtureHost {
   // Real path of the temporary root; removed when the test ends.
@@ -64,6 +67,8 @@ export function fixtureRecipe(kind: FixtureRecipeKind): InstallRecipe {
       return { kind, file: "config.toml", block: FIXTURE_TEXT_BLOCK };
     case "bundle-copy":
       return { kind, source: FIXTURE_BUNDLE_SOURCE, dest: "plugins/realm" };
+    case "ssh-forced-command":
+      return { kind, file: "authorized_keys", workspace: FIXTURE_SSH_WORKSPACE, agent: FIXTURE_SSH_AGENT, keyLine: FIXTURE_SSH_KEY_LINE };
   }
 }
 

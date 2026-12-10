@@ -49,8 +49,10 @@ void test("only the observer, the doctor host checks and realm host import the p
   assert.deepEqual(importersOf("presence"), ["src/cli/host.ts", "src/doctor/checks-host.ts", "src/doctor/host-checks.ts", "src/host/boot-observer.ts"]);
 });
 
-void test("only the daemon recorder, the metrics registry and the observer import the boot report vocabulary", () => {
-  assert.deepEqual(importersOf("boot-report"), ["src/daemon/host-boot.ts", "src/host/boot-observer.ts", "src/observe/metrics.ts"]);
+// Phase 89: src/host/refusal-hint.ts is a fourth legitimate importer. Its observeReport renders
+// museSshDesignatedHint (src/host/boot-report.ts) for a designated muse-ssh boot that never became active.
+void test("only the daemon recorder, the metrics registry, the observer and the refusal hint import the boot report vocabulary", () => {
+  assert.deepEqual(importersOf("boot-report"), ["src/daemon/host-boot.ts", "src/host/boot-observer.ts", "src/host/refusal-hint.ts", "src/observe/metrics.ts"]);
 });
 
 void test("no policy, gate, lifecycle, runtime or core module imports the boot driver, the observer or presence", () => {

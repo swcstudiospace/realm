@@ -64,6 +64,32 @@ the audit names that host. If an older `mcp_servers` realm entry exists,
 remove it first; the installer refuses with `foreign-content` while it is
 present.
 
+## Forced-command setup (session-wide)
+
+An SSH session for this host is designated, not merely configured: a per-key forced command in the user's `authorized_keys` runs the session wrapper (`realm ssh-session`) before the agent starts. The wrapper checks the full activation conjunction (canonical project root and readback, fail-closed policy, sandbox exec and Realm write operational, audit append operational) and execs the agent only through a small native launcher that applies a pre-exec Landlock ruleset, inherited by every descendant. On any failure the wrapper refuses to launch and the agent binary is not spawned, so designated-but-not-activated writes are blocked by construction — there is no live session to write from.
+
+The owner edits `authorized_keys` for the Muse key themselves. Realm's install recipe writes only the snippet/key line for that key (with the absolute `realm` path resolved at install time) into the user's `authorized_keys`; it never writes `/etc/ssh`, `sshd_config`, or a global `ForceCommand`, and it does not break the owner's other shells. The line shape is:
+
+```
+command="/absolute/path/to/realm ssh-session --project /absolute/project/dir",no-port-forwarding,no-pty,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... muse-ssh
+```
+
+The forced command refuses anything else presented on that key (scp, SFTP, port forwarding, an arbitrary remote command). `[UNKNOWN]` whether the Muse app needs any of those, which key type it presents, and whether sessions are per-key or multiplexed.
+
+Residuals of this mechanism, stated plainly (Phase 88 design):
+
+- **Raw host egress by the agent tree.** Landlock has no network rules; the agent needs provider egress. Sandbox egress policy covers sandbox exec only. A compromised agent can exfiltrate over its legitimate provider channel or any host route. Closing this needs a seccomp connect-filter + provider endpoint allowlist — `[UNKNOWN]` endpoints, future work, not claimed here.
+- **Same-uid processes outside the SSH tree** (other shells/logins not using the forced key) are unaffected.
+- **Writes inside the bound project root** are allowed by design (including committing a secret that lives there). Credential-path denial applies to Realm `write` only, not raw confined-child reads inside the root.
+- **Audit tamper by a same-uid process outside the confined tree** remains possible; inside the tree Landlock denies write to the audit dir. Chain verification detects, never prevents.
+- **Availability:** the tree can kill its own `realm mcp` child; that fails closed (`REALM_NOT_ACTIVE`) but is a DoS on itself only.
+
+Probe status: P5, the decisive raw-bypass probe (confined writes outside the root, `setsid`/`env -i` and double-fork escapes, audit tamper, in-root positive control), has not yet run. Its hermetic leg (launcher or kernel ABI absent means the wrapper refuses) and its live kernel leg are both pending and live-gated; no live pass is claimed here.
+
+Status honesty: doctor surfacing reports this host designated-not-active until a live presence marker exists. An install receipt alone never reads as active.
+
+Open questions (`[UNKNOWN]`): whether a dedicated Unix user for Muse SSH is acceptable in place of the per-key forced command (cleaner; changes home/state-dir ownership); the host kernel Landlock ABI and whether unix-socket CONNECT (ABI 5 or later) is available for the daemon socket grant; the real `muse` binary's native tool set on this host, which determines the live probe surface; policy `roots` coverage for arbitrary per-project folders.
+
 ## Sandbox egress to the tailnet
 
 The sandbox denies egress by default. To reach a service on this host's
