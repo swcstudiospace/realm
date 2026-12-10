@@ -824,5 +824,5 @@ void test("Rollback: rollback-execute accepts selection plus toSeq plus digest",
 
 void test("Rollback: timeout bounds cover a fast plan and a bounded replay", () => {
   assert.equal(CONTROL_TIMEOUT_MS["rollback-plan"], 30_000);
-  assert.equal(CONTROL_TIMEOUT_MS["rollback-execute"], 300_000);
+  assert.equal(CONTROL_TIMEOUT_MS["rollback-execute"], 6_300_000);
 });

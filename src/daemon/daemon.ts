@@ -857,6 +857,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
               audit: (entry) => {
                 appendAudit(stateDir, entry);
               },
+              mutationGate: () => entry.handle.controller.mutationGate(),
               dispatcherCall: (tool, callId) => entry.handle.dispatcher.call(tool, { correlationId: callId }),
             },
           });

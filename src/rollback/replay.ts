@@ -26,6 +26,7 @@ import { assertCredentialAccess, relPathOf } from "../fs/credentials.js";
 import type { LockTable } from "../fs/locks.js";
 import type { PinnedRoot } from "../fs/root.js";
 import { makeRealmError } from "../core/errors.js";
+import type { GateOutcome } from "../lifecycle/mutation-gate.js";
 import { withTimeout } from "../core/timeout.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
@@ -94,6 +95,7 @@ export interface ReplayDeps {
   readonly locks: LockTable;
   readonly credentialAllow: readonly string[];
   readonly audit: (entry: AuditEntryInput) => void;
+  readonly mutationGate: () => GateOutcome;
   readonly dispatcherCall: (tool: unknown, correlationId: string) => Promise<ToolOutcome>;
 }
 
@@ -150,12 +152,15 @@ export function planRollback(input: PlanInput): RollbackPlan {
       pending.push(record.seq);
       continue;
     }
-    if (record.tool !== "write") {
+    if (record.tool !== "write" || record.outcome !== "ok") {
       blockedAt = {
         seq: record.seq,
         correlationId: record.correlationId,
         tool: record.tool,
-        reason: `tool ${record.tool} has no inverse: replay stops here`,
+        reason:
+          record.tool !== "write"
+            ? `tool ${record.tool} has no inverse: replay stops here`
+            : `write outcome ${record.outcome}: replay stops here`,
       };
       continue;
     }
@@ -206,6 +211,10 @@ export function planRollback(input: PlanInput): RollbackPlan {
 // credential check, session lock, unlink, release. An already-absent target is
 // done (idempotent replay). Every failure throws a RealmError.
 function deleteCreated(deps: ReplayDeps, sessionId: string, path: string): void {
+  const gate = deps.mutationGate();
+  if (gate.outcome === "refused") {
+    throw makeRealmError(gate.code);
+  }
   const resolved = canonicalize(deps.pinned, path, { mode: "write" });
   if (resolved.status === "absent") {
     return;

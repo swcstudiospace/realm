@@ -11,6 +11,7 @@ import { LockTable as RealLocks } from "../../src/fs/locks.js";
 import { bindRoot } from "../../src/fs/root.js";
 import type { PinnedRoot } from "../../src/fs/root.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
+import type { GateOutcome } from "../../src/lifecycle/mutation-gate.js";
 import { capturePreImage } from "../../src/rollback/store.js";
 import {
   executeRollback,
@@ -91,6 +92,7 @@ function depsFor(f: Fixture, writes: Map<string, string>, calls: string[]): Repl
     audit: (entry) => {
       f.audit.push(entry);
     },
+    mutationGate: () => ({ outcome: "proceed" }) as never,
     dispatcherCall: (tool: unknown, correlationId: string) => {
       calls.push(correlationId);
       if (typeof tool !== "object" || tool === null || !("write" in tool)) {

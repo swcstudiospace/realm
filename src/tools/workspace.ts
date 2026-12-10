@@ -49,25 +49,21 @@ import { ROLLBACK_FILE_MAX_BYTES } from "../rollback/store.js";
 // Reads the target's current bytes for the pre-write hook: null when the write
 // would create the file, or when the file exceeds the capture cap (tooLarge).
 // Runs after the lock probe and credential check, so the path is verified.
-function observePreWrite(deps: WorkspaceDeps, relPath: string, target: string): void {
-  const hook = deps.preWrite;
-  if (hook === undefined) {
-    return;
-  }
+// Returns null when the target is unreadable, so the caller captures nothing.
+function readPreWrite(target: string): Omit<PreWriteObservation, "path"> | null {
   try {
     const stat = statSync(target, { throwIfNoEntry: false });
     if (stat === undefined) {
-      hook({ path: relPath, preImage: null, existed: false, tooLarge: false });
-      return;
+      return { preImage: null, existed: false, tooLarge: false };
     }
     if (!stat.isFile() || stat.size > ROLLBACK_FILE_MAX_BYTES) {
-      hook({ path: relPath, preImage: null, existed: true, tooLarge: true });
-      return;
+      return { preImage: null, existed: true, tooLarge: true };
     }
-    hook({ path: relPath, preImage: readFileSync(target), existed: true, tooLarge: false });
+    return { preImage: readFileSync(target), existed: true, tooLarge: false };
   } catch {
-    // A throwing hook or an unreadable target never fails the call: the step
-    // replays as unrestorable (no pre-image) instead of blocking the write.
+    // An unreadable target captures nothing: the step replays as unrestorable
+    // (no pre-image) instead of blocking the write.
+    return null;
   }
 }
 
@@ -120,7 +116,7 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   }
   const target = writeTargetOf(deps, params.path);
   precheckLock(deps.locks, target, deps.sessionId);
-  observePreWrite(deps, params.path, target);
+  const pre = readPreWrite(target);
   const bytes = Buffer.byteLength(params.content, "utf8");
   // The digest of the input is known before the write, so the admission line names the same bytes as the result line.
   const sha256 = createHash("sha256").update(params.content, "utf8").digest("hex");
@@ -138,6 +134,14 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
     (result) => ({ bytes, sha256: result.sha256 }),
     { sha256 },
   );
+  if (pre !== null) {
+    try {
+      deps.preWrite?.({ path: params.path, ...pre });
+    } catch {
+      // A throwing hook never fails the call: the step replays as
+      // unrestorable (no pre-image) instead of blocking the write.
+    }
+  }
   return {
     sha256: written.sha256,
     bytes,

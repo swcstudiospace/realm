@@ -18,11 +18,12 @@
 // directories, 0600 files, symlinks refused, atomic write + fsync); this module
 // reads no process.env.
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   mkdirSync,
   openSync,
   closeSync,
+  constants,
   fsyncSync,
   readFileSync,
   readdirSync,
@@ -100,19 +101,19 @@ function bytesPath(dir: string, correlationId: string): string {
 }
 
 // Refuses a symlinked path without following it, so a store file is never
-// written through a link (the ledger reader's rule).
+// written through a link (the ledger reader's rule). lstat (not stat) sees a
+// dangling symlink instead of reporting it absent.
 function assertNotSymlink(path: PathLike): void {
   let st;
   try {
-    st = statSync(path, { throwIfNoEntry: false });
+    st = lstatSync(path, { throwIfNoEntry: false });
   } catch {
     return;
   }
   if (st === undefined) {
     return;
   }
-  // lstat follows nothing: a symlink at the path is refused instead of written through.
-  if (lstatSync(path).isSymbolicLink()) {
+  if (st.isSymbolicLink()) {
     throw makeRealmError("ROLLBACK_STORE_FAILED");
   }
 }
@@ -125,8 +126,8 @@ function writeFileAtomic(path: string, data: string | Buffer): void {
   // Write-then-rename is atomic to readers; the temp name stays in the same
   // directory so the rename never crosses filesystems. fsync before close, as
   // the ledger writer does, so a crash cannot leave a torn record.
-  const tmp = `${path}.${String(process.pid)}.tmp`;
-  const fd = openSync(tmp, "w", STORE_FILE_MODE);
+  const tmp = `${path}.${String(process.pid)}.${randomBytes(8).toString("hex")}.tmp`;
+  const fd = openSync(tmp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, STORE_FILE_MODE);
   try {
     if (typeof data === "string") {
       writeFileSync(fd, data, "utf8");
