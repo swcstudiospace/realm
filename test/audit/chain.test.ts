@@ -680,3 +680,38 @@ void test("Q0-011: a typed error from the anchor check is not reported as an unr
     assert.equal(check.code, "SCHEMA_INVALID");
   });
 });
+
+void test("93 equivocation: realm audit verify names a prev-mismatch as possible equivocation with both prev hashes", async () => {
+  await withFile(async (file) => {
+    writeFileSync(file, "");
+    appendOnto(file);
+    const lines = linesOf(file);
+    const changed = JSON.parse(lines[0] ?? "") as Record<string, unknown>;
+    changed["tool"] = "read";
+    const tamperedFirst = JSON.stringify(changed);
+    writeFileSync(file, `${tamperedFirst}\n${lines[1] ?? ""}\n`);
+    const result = await runCli(["audit", "verify", "--file", file], { env: {} });
+    assert.equal(result.exitCode, 1);
+    assert.match(result.stderr, /line 2 does not chain to line 1 \(prev-mismatch\); possible equivocation/);
+    const report = JSON.parse(result.stdout) as {
+      files: {
+        broken?: { line: number; reason: string };
+        equivocation?: {
+          evidence: { kind: string; seq: number; a: { prev: string; lineSha256: string }; b: { prev: string; lineSha256: string } };
+          digest: string;
+        };
+      }[];
+    };
+    const equivocation = report.files[0]?.equivocation;
+    assert.ok(equivocation);
+    assert.equal(report.files[0]?.broken?.reason, "prev-mismatch");
+    // Both competing prev hashes are published: the hash of the tampered
+    // predecessor (what line 2 should chain to) and line 2's claimed prev
+    // (the hash of the original first line).
+    const prevs = [equivocation.evidence.a.prev, equivocation.evidence.b.prev];
+    assert.ok(prevs.includes(sha256(tamperedFirst)));
+    assert.ok(prevs.includes(sha256(lines[0] ?? "")));
+    assert.equal(equivocation.evidence.seq, 2);
+    assert.match(equivocation.digest, /^[0-9a-f]{64}$/);
+  });
+});

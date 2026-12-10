@@ -28,6 +28,7 @@ import {
   type AuditCheckOptions,
   type AuditCheckReason,
   type ChainBreakReason,
+  sha256Hex,
 } from "../audit/chain.js";
 import {
   buildMerkleInclusionProof,
@@ -38,6 +39,11 @@ import {
   type AnchorRecord,
 } from "../audit/anchor.js";
 import { anchorJobsOf, type AnchorJob } from "../audit/checkpoint-chain.js";
+import {
+  buildEquivocationEvidence,
+  equivocationDigest,
+  type EquivocationEvidence,
+} from "../audit/anchor-digests.js";
 import { ERROR_CATALOGUE, type ErrorCode } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { isSessionId } from "../session/paths.js";
@@ -127,6 +133,8 @@ interface FileReport {
   readonly head?: { readonly seq: number; readonly lineSha256: string };
   readonly broken?: { readonly line: number; readonly reason: ChainBreakReason };
   readonly anchor?: AnchorCheck;
+  // Phase 93: present on a prev-mismatch break, naming the competing prev hashes.
+  readonly equivocation?: { readonly evidence: EquivocationEvidence; readonly digest: string };
 }
 
 interface FileOutcome {
@@ -312,7 +320,11 @@ function verifyOne(target: Target, pins: AuditCheckOptions): FileOutcome {
     ...(check.anchor === undefined ? {} : { anchor: check.anchor }),
   };
   if (broken !== undefined) {
-    return { report, stderr: `${label}${BREAK_TEXT[broken.reason](broken.line)}\n` };
+    const equivocation = broken.reason === "prev-mismatch" ? equivocationOf(target.file, broken.line) : undefined;
+    return {
+      report: equivocation === undefined ? report : { ...report, equivocation },
+      stderr: `${label}${BREAK_TEXT[broken.reason](broken.line)}${equivocation === undefined ? "" : "; possible equivocation (competing prev hashes in report)"}\n`,
+    };
   }
   if (check.anchor !== undefined && !check.anchor.ok) {
     return { report, stderr: `${label}${ANCHOR_TEXT[check.anchor.reason](check.anchor)}\n` };
@@ -321,6 +333,35 @@ function verifyOne(target: Target, pins: AuditCheckOptions): FileOutcome {
     return { report, stderr: `${label}${String(check.unprotected)} legacy line(s) are unprotected\n` };
   }
   return { report, stderr: "" };
+}
+
+// Phase 93 equivocation evidence for a prev-mismatch at `line` (1-based): the
+// predecessor line's hash is the prev the successor should carry, and the successor's
+// own prev is the competing claim. Undefined when either line cannot be read or
+// parsed, or the two line hashes coincide (then there is nothing to publish).
+function equivocationOf(file: string, line: number): { readonly evidence: EquivocationEvidence; readonly digest: string } | undefined {
+  try {
+    const lines = splitAuditLines(readFileSync(file)).map((bytes) => Buffer.from(bytes));
+    const previous = lines[line - 2];
+    const successor = lines[line - 1];
+    if (previous === undefined || successor === undefined) {
+      return undefined;
+    }
+    const parsed = JSON.parse(successor.toString("utf8")) as Record<string, unknown>;
+    const seq = parsed["seq"];
+    const prev = parsed["prev"];
+    if (typeof seq !== "number" || typeof prev !== "string") {
+      return undefined;
+    }
+    const evidence = buildEquivocationEvidence({
+      seq,
+      a: { prev: sha256Hex(previous), lineSha256: sha256Hex(previous) },
+      b: { prev, lineSha256: sha256Hex(successor) },
+    });
+    return { evidence, digest: equivocationDigest(evidence) };
+  } catch {
+    return undefined;
+  }
 }
 
 // Classifies the path without following a symbolic link. A missing file is a failure, not an empty log.

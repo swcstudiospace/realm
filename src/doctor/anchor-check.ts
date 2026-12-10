@@ -24,6 +24,9 @@ export interface AnchorReading {
   readonly pending: number;
   readonly failed: number;
   readonly anchored: number;
+  // Phase 93 pending cadence-digest jobs (kind !== "audit"). Optional so older
+  // probes stay valid; absent or zero adds nothing to the detail.
+  readonly cadencePending?: number;
   readonly publicKey: string | undefined;
   readonly corrupt: boolean;
 }
@@ -42,6 +45,7 @@ function defaultProbe(stateDir: string, keyOptions: AnchorKeyOptions | undefined
   return () => {
     let pending = 0;
     let failed = 0;
+    let cadencePending = 0;
     let anchored = 0;
     let names: string[];
     try {
@@ -65,6 +69,9 @@ function defaultProbe(stateDir: string, keyOptions: AnchorKeyOptions | undefined
           anchored += 1;
         } else if (job.state === "pending") {
           pending += 1;
+          if (job.kind !== "audit") {
+            cadencePending += 1;
+          }
           if (job.attempts > 0) {
             failed += 1;
           }
@@ -82,7 +89,7 @@ function defaultProbe(stateDir: string, keyOptions: AnchorKeyOptions | undefined
         throw error;
       }
     }
-    return { pending, failed, anchored, publicKey, corrupt };
+    return { pending, failed, anchored, cadencePending, publicKey, corrupt };
   };
 }
 
@@ -99,7 +106,11 @@ export function anchorCheck(options: AnchorCheckOptions): CheckResult {
       fix: "re-run realm doctor; if the state directory is unreadable, repair its permissions",
     };
   }
-  const counts = `${String(reading.pending)} pending, ${String(reading.failed)} failed, ${String(reading.anchored)} anchored anchor job(s)`;
+  const baseCounts = `${String(reading.pending)} pending, ${String(reading.failed)} failed, ${String(reading.anchored)} anchored anchor job(s)`;
+  const counts =
+    reading.cadencePending === undefined || reading.cadencePending === 0
+      ? baseCounts
+      : `${baseCounts}; ${String(reading.cadencePending)} pending cadence digest job(s)`;
   if (reading.corrupt) {
     return {
       id: ID,

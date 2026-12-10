@@ -52,6 +52,7 @@ import {
   type ChainHead,
 } from "./chain.js";
 import type { ExecSummary } from "./log.js";
+import { isAnchorJobKind, type AnchorJobKind } from "./anchor-digests.js";
 
 // The session id names the ledger files, so it must be a safe file-name component.
 // The same set src/audit/log.ts accepts, duplicated because that module's pattern is
@@ -131,6 +132,8 @@ export type AnchorJobState = "pending" | "anchored" | "superseded";
 // it persists until a publish succeeds or a newer head supersedes it.
 export interface AnchorJob {
   readonly receiptId: string;
+  // The queue-local discriminator: "audit" for a checkpoint job, else the Phase 93 cadence kind whose digest the record's rootSha256 commits to.
+  readonly kind: AnchorJobKind;
   readonly state: AnchorJobState;
   readonly record: AnchorRecord;
   readonly createdAt: string;
@@ -280,6 +283,17 @@ export function distillCheckpointDraft(
 // one job, never two.
 export function receiptIdForAnchor(sessionId: string, record: AnchorRecord): string {
   const digest = sha256Hex(Buffer.from(`${sessionId}:${String(record.lineCount)}:${record.rootSha256}`, "utf8"));
+  return `anc-${digest.slice(0, 32)}`;
+}
+
+// The receipt id of one cadence job: deterministic in (session, kind, digest), so
+// ensuring the same digest twice is one job, and kinds never collide.
+export function receiptIdForCadenceAnchor(
+  sessionId: string,
+  kind: Exclude<AnchorJobKind, "audit">,
+  digestSha256: string,
+): string {
+  const digest = sha256Hex(Buffer.from(`${sessionId}:${kind}:${digestSha256}`, "utf8"));
   return `anc-${digest.slice(0, 32)}`;
 }
 
@@ -510,7 +524,14 @@ function chainHeadOf(file: string): ChainHead {
 }
 
 type QueueLine =
-  | { readonly kind: "created"; readonly receiptId: string; readonly at: string; readonly record: AnchorRecord }
+  | {
+      readonly kind: "created";
+      readonly receiptId: string;
+      readonly at: string;
+      readonly record: AnchorRecord;
+      // Phase 93 cadence kind; absent on audit jobs and on lines written before it existed.
+      readonly jobKind?: AnchorJobKind;
+    }
   | {
       readonly kind: "attempt";
       readonly receiptId: string;
@@ -537,7 +558,14 @@ function foldQueue(stateDir: string, sessionId: string): AnchorJob[] {
     if (line["kind"] === "created") {
       const record = parseAnchorRecord(line["record"]);
       if (record !== undefined && !jobs.has(receiptId)) {
-        jobs.set(receiptId, { receiptId, state: "pending", record, createdAt: at, attempts: 0 });
+        jobs.set(receiptId, {
+          receiptId,
+          state: "pending",
+          kind: isAnchorJobKind(line["jobKind"]) ? line["jobKind"] : "audit",
+          record,
+          createdAt: at,
+          attempts: 0,
+        });
       }
       continue;
     }
@@ -569,6 +597,16 @@ function foldQueue(stateDir: string, sessionId: string): AnchorJob[] {
 // this, so the queue fold lives in exactly one place.
 export function anchorJobsOf(stateDir: string, sessionId: string): AnchorJob[] {
   return foldQueue(stateDir, sessionId);
+}
+
+// Every anchor job of one cadence kind for one session (Phase 93), folded by the
+// same fold anchorJobsOf uses. Throws on an unreadable queue, like anchorJobsOf.
+export function anchorJobsOfKind(
+  stateDir: string,
+  sessionId: string,
+  kind: AnchorJobKind,
+): AnchorJob[] {
+  return foldQueue(stateDir, sessionId).filter((job) => job.kind === kind);
 }
 
 export interface CheckpointLedgerOptions {
@@ -700,6 +738,51 @@ export class CheckpointLedger {
   // rollback consults.
   pendingJobs(): AnchorJob[] {
     return this.jobs().filter((job) => job.state === "pending");
+  }
+
+  // Phase 93 cadence: ensures a pending job whose record root commits to one
+  // redacted digest (anchor-digests.ts), superseding a still-pending job of the
+  // same kind. The record is version 3 (pseudonym only, never a session id); a
+  // malformed digest or pseudonym is contained like every ledger failure, and a
+  // publish is scheduled on the ledger's drain, never awaited by the caller.
+  // With no publisher the job simply stays pending, exactly like an audit job.
+  // Returns the receipt id, or undefined when the enqueue was contained.
+  enqueueAnchorDigest(input: {
+    readonly kind: Exclude<AnchorJobKind, "audit">;
+    readonly digestSha256: string;
+    readonly pseudonym: string;
+  }): string | undefined {
+    try {
+      if (!HEX64.test(input.digestSha256) || !/^[0-9a-f]{16}$/.test(input.pseudonym)) {
+        throw new AnchorError("cadence digest or pseudonym is malformed", "SCHEMA_INVALID");
+      }
+      const receiptId = receiptIdForCadenceAnchor(this.sessionId, input.kind, input.digestSha256);
+      const jobs = foldQueue(this.stateDir, this.sessionId);
+      if (jobs.some((job) => job.receiptId === receiptId)) {
+        return receiptId;
+      }
+      const at = this.now().toISOString();
+      for (const job of jobs) {
+        if (job.state === "pending" && job.kind === input.kind) {
+          const line: QueueLine = { kind: "superseded", receiptId: job.receiptId, at, by: receiptId };
+          appendLedgerLine(this.stateDir, queueFileOf(this.stateDir, this.sessionId), JSON.stringify(line));
+        }
+      }
+      const record: AnchorRecord = {
+        version: 3,
+        pseudonym: input.pseudonym,
+        lineCount: 1,
+        rootSha256: input.digestSha256,
+        createdAt: at,
+      };
+      const created: QueueLine = { kind: "created", receiptId, at, record, jobKind: input.kind };
+      appendLedgerLine(this.stateDir, queueFileOf(this.stateDir, this.sessionId), JSON.stringify(created));
+      void this.#enqueue(() => this.#drain());
+      return receiptId;
+    } catch (error: unknown) {
+      this.#lastError = error instanceof AnchorError ? error.code : "AUDIT_WRITE_FAILED";
+      return undefined;
+    }
   }
 
   // One derivation pass over the audit log: appends the records of every pair
@@ -881,7 +964,7 @@ export class CheckpointLedger {
     }
     const at = this.now().toISOString();
     for (const job of jobs) {
-      if (job.state === "pending") {
+      if (job.state === "pending" && job.kind === "audit") {
         const line: QueueLine = { kind: "superseded", receiptId: job.receiptId, at, by: receiptId };
         appendLedgerLine(this.stateDir, queueFileOf(this.stateDir, this.sessionId), JSON.stringify(line));
       }

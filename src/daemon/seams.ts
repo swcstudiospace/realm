@@ -4,7 +4,8 @@
 // environment.
 
 import { rmSync } from "node:fs";
-import type { AnchorPublisher } from "../audit/checkpoint-chain.js";
+import { join } from "node:path";
+import type { AnchorPublisher, CheckpointLedger } from "../audit/checkpoint-chain.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import type { ExecutionService } from "../core/ports.js";
@@ -25,7 +26,24 @@ import type { OpenShellRunner } from "../runtime/openshell.js";
 import { SessionExecution, type SessionContainers, type SupervisorFor } from "../runtime/session-execution.js";
 import { checkpointSessionDirOf, type EnvironmentLike } from "../session/paths.js";
 import type { ControlId, ControlReply, ControlSelection } from "./channel.js";
-import { codeOf } from "./sessions.js";
+import { codeOf, type SessionEntry } from "./sessions.js";
+import { readAuditHead } from "../audit/chain.js";
+import {
+  binaryDigestsDigest,
+  doctorDigest,
+  headPinDigest,
+  heartbeatDigest,
+  hostBootHeadDigest,
+  metricsDigest,
+  principalBatchDigest,
+  rollbackReceiptDigest,
+  type BinaryDigestPair,
+  type DoctorDigestEntry,
+  type PrincipalBatchEntry,
+  type RollbackReceiptDigestInput,
+  type AnchorJobKind,
+} from "../audit/anchor-digests.js";
+import type { MetricsSnapshot } from "../observe/metrics.js";
 
 // Default bound for one AgentOS driver call in the production supervisor. The
 // only purpose is to keep a hung driver from hanging daemon startup; the
@@ -340,4 +358,123 @@ export function probeSocketAlive(
       return code === "ECONNREFUSED" || code === "ENOENT" ? "absent" : "unknown";
     },
   );
+}
+
+// Phase 93 cadence sources the daemon does not own. Each returns redacted facts
+// only (doctor rows, binary name+sha256 pairs, rollback receipt facts, principal
+// segment roots); absent, that digest is simply not enqueued. The daemon entry
+// (main.ts) does not supply these yet: doctor-binary full digests are computed
+// inside checks-host.ts and not exposed, so binary attestation stays seam-only
+// until that seam is widened (flagged in the Phase 93 report).
+export interface AnchorCadenceSources {
+  readonly doctorChecksOf?: () => readonly DoctorDigestEntry[];
+  readonly binaryDigestsOf?: () => readonly BinaryDigestPair[];
+  readonly rollbackReceiptsOf?: (sessionId: string) => readonly RollbackReceiptDigestInput[];
+  readonly principalBatchOf?: (sessionId: string) => readonly PrincipalBatchEntry[];
+}
+
+// The publish cadence (Phase 93): a daemon-level timer that enqueues each tick's
+// redacted digests through the Phase 92 queue. Per-session facts (heartbeat,
+// head-pin, principal batch, rollback receipts) go to that session's ledger;
+// daemon-global facts (metrics, host-boot head, doctor, binary digests) go to the
+// first admitted session's ledger only, so one tick mints one job per kind.
+// Every enqueue is fail-closed: no pseudonym means no cadence job for that session
+// (a sessionId-bearing cadence record is never minted), no publisher means the
+// job stays pending, and a throwing source or builder is contained per digest so
+// the timer never surfaces into a tool call or the control dispatch.
+export interface AnchorCadenceOptions {
+  readonly intervalMs: number;
+  readonly stateDir: string;
+  readonly pseudonymOf: (sessionId: string) => string | undefined;
+  readonly metricsOf: () => MetricsSnapshot;
+  readonly entriesOf: () => Iterable<SessionEntry>;
+  readonly sources?: AnchorCadenceSources;
+}
+
+function enqueueDigest(
+  ledger: CheckpointLedger,
+  kind: Exclude<AnchorJobKind, "audit">,
+  digestSha256: string,
+  pseudonym: string,
+): void {
+  try {
+    ledger.enqueueAnchorDigest({ kind, digestSha256, pseudonym });
+  } catch {
+    // The ledger contains its own failures; this guard keeps one bad digest from
+    // stopping the rest of the tick. No error text reaches a sink.
+  }
+}
+
+// Starts the cadence timer and returns its stop. The first tick runs after one
+// interval, never synchronously at start, so boot is unchanged.
+export function startAnchorCadence(options: AnchorCadenceOptions): () => void {
+  const tick = (): void => {
+    let first = true;
+    for (const entry of options.entriesOf()) {
+      const pseudonym = options.pseudonymOf(entry.sessionId);
+      if (pseudonym === undefined) {
+        continue;
+      }
+      const enqueue = entry.handle.ledger;
+      const head = readAuditHead(join(options.stateDir, "audit", `${entry.sessionId}.jsonl`));
+      if (head.state === "head") {
+        try {
+          enqueueDigest(enqueue, "heartbeat", heartbeatDigest({ seq: head.head.seq, headSha256: head.head.hash, pseudonym }), pseudonym);
+          enqueueDigest(enqueue, "head-pin", headPinDigest({ seq: head.head.seq, hash: head.head.hash }), pseudonym);
+        } catch {
+          // A malformed head shape enqueues nothing this tick.
+        }
+      }
+      const principals = options.sources?.principalBatchOf?.(entry.sessionId) ?? [];
+      if (principals.length > 0) {
+        try {
+          enqueueDigest(enqueue, "principal-batch", principalBatchDigest(principals), pseudonym);
+        } catch {
+          // Contained per digest, as above.
+        }
+      }
+      for (const receipt of options.sources?.rollbackReceiptsOf?.(entry.sessionId) ?? []) {
+        try {
+          enqueueDigest(enqueue, "rollback", rollbackReceiptDigest(receipt), pseudonym);
+        } catch {
+          // Contained per digest, as above.
+        }
+      }
+      if (first) {
+        first = false;
+        try {
+          enqueueDigest(enqueue, "metrics", metricsDigest(options.metricsOf()), pseudonym);
+        } catch {
+          // Contained per digest, as above.
+        }
+        const bootHead = readAuditHead(join(options.stateDir, "audit", "host-boot.jsonl"));
+        if (bootHead.state === "head") {
+          try {
+            enqueueDigest(enqueue, "host-boot", hostBootHeadDigest(bootHead.head.hash), pseudonym);
+          } catch {
+            // Contained per digest, as above.
+          }
+        }
+        const doctor = options.sources?.doctorChecksOf?.() ?? [];
+        if (doctor.length > 0) {
+          try {
+            enqueueDigest(enqueue, "doctor", doctorDigest(doctor), pseudonym);
+          } catch {
+            // Contained per digest, as above.
+          }
+        }
+        const binaries = options.sources?.binaryDigestsOf?.() ?? [];
+        if (binaries.length > 0) {
+          try {
+            enqueueDigest(enqueue, "binary-digests", binaryDigestsDigest(binaries), pseudonym);
+          } catch {
+            // Contained per digest, as above.
+          }
+        }
+      }
+    }
+  };
+  const timer = setInterval(tick, options.intervalMs);
+  timer.unref();
+  return () => { clearInterval(timer); };
 }

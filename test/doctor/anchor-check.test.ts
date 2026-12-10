@@ -47,6 +47,13 @@ void test("failed jobs warn with counts; a corrupt keypair fails", () => {
   assert.match(corrupt.fix ?? "", /0600/);
 });
 
+void test("93 cadence detail: pending cadence jobs are counted only when present", () => {
+  const plain = anchorCheck({ stateDir: "/unused", probe: () => reading({ pending: 1 }) });
+  assert.doesNotMatch(plain.detail, /cadence/);
+  const cadence = anchorCheck({ stateDir: "/unused", probe: () => reading({ pending: 2, cadencePending: 1 }) });
+  assert.match(cadence.detail, /2 pending, 0 failed, 0 anchored anchor job\(s\); 1 pending cadence digest job\(s\)/);
+});
+
 void test("the default probe folds real queue files and reads the daemon pubkey", (t) => {
   const stateDir = makeStateDir(t);
   const material = loadOrGenerateAnchorKey(stateDir);
