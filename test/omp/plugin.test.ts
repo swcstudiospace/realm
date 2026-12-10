@@ -248,6 +248,14 @@ class FakeDaemon implements DaemonClient {
     return Promise.reject(new Error("the plugin never reads metrics"));
   }
 
+  rollbackPlan(): Promise<never> {
+    return Promise.reject(new Error("the plugin never plans rollbacks"));
+  }
+
+  rollbackExecute(): Promise<never> {
+    return Promise.reject(new Error("the plugin never executes rollbacks"));
+  }
+
   close(): void {
     this.calls.push("close");
   }

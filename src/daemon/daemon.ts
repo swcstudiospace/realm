@@ -27,6 +27,7 @@ import { bindRoot, type PinnedRoot } from "../fs/root.js";
 import { TEARDOWN_TIMEOUT_MS } from "../lifecycle/bounds.js";
 import { isLiveState, storedPinOf } from "../lifecycle/session-state.js";
 import { createRealmHandle, type RealmHandle } from "../realm/compose.js";
+import { executeRollback, planRollback } from "../rollback/replay.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import { runDesktopAttachRoute } from "../runtime/desktop-transport.js";
 import { MAX_CONCURRENT_SESSIONS } from "../runtime/hardening.js";
@@ -669,6 +670,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     callerCorrelationId?: string,
     graphId?: string,
     tenancy?: Tenancy,
+    rollback?: { readonly toSeq: number; readonly planDigest?: string },
   ): Promise<ControlReply> => {
     switch (method) {
       case "status": {
@@ -802,6 +804,74 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           return refusalReply(id, error);
         }
       }
+      case "rollback-plan": {
+        const resolved = resolveTarget(requireSelection(selection));
+        if (resolved.entry === null) {
+          throw makeRealmError("REALM_NOT_ACTIVE");
+        }
+        try {
+          // parseControlSelection validated the frame; the dispatch carries the
+          // values, so the case lifts them without re-reading params.
+          const toSeq = rollback?.toSeq;
+          if (toSeq === undefined) {
+            throw makeRealmError("SCHEMA_INVALID");
+          }
+          const plan = planRollback({
+            stateDir,
+            sessionId: resolved.sessionId,
+            toSeq,
+          });
+          logger.info("rollback.plan", {
+            sessionId: resolved.sessionId,
+            toSeq: plan.toSeq,
+            headSeq: plan.headSeq,
+            steps: plan.steps.length,
+          });
+          return { id, result: plan };
+        } catch (error: unknown) {
+          return refusalReply(id, error);
+        }
+      }
+      case "rollback-execute": {
+        const resolved = resolveTarget(requireSelection(selection));
+        const entry = resolved.entry;
+        if (entry === null) {
+          throw makeRealmError("REALM_NOT_ACTIVE");
+        }
+        const toSeq = rollback?.toSeq;
+        const planDigest = rollback?.planDigest;
+        if (toSeq === undefined || planDigest === undefined) {
+          throw makeRealmError("SCHEMA_INVALID");
+        }
+        const correlationId = newCorrelationId();
+        try {
+          const receipt = await executeRollback({
+            stateDir,
+            sessionId: resolved.sessionId,
+            toSeq,
+            planDigest,
+            deps: {
+              pinned: resolved.pinned,
+              locks: entry.handle.locks,
+              credentialAllow: policy.credentialAllow,
+              audit: (entry) => {
+                appendAudit(stateDir, entry);
+              },
+              dispatcherCall: (tool, callId) => entry.handle.dispatcher.call(tool, { correlationId: callId }),
+            },
+          });
+          logger.info("rollback.result", {
+            correlationId,
+            sessionId: resolved.sessionId,
+            toSeq,
+            done: receipt.done.length,
+            blockedAt: receipt.blockedAt?.seq ?? null,
+          });
+          return { id, result: receipt };
+        } catch (error: unknown) {
+          return refusalReply(id, error);
+        }
+      }
       case "capability-attach": {
         const resolved = resolveTarget(requireSelection(selection));
         if (resolved.entry === null) {
@@ -913,7 +983,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const dispatchRequest = async (method: ControlMethod, id: ControlId, params: unknown): Promise<ControlReply> => {
     try {
       const parsed = parseControlSelection(method, params);
-      return await dispatch(method, id, parsed.selection, params, parsed.correlationId, parsed.graphId, parsed.tenancy);
+      return await dispatch(method, id, parsed.selection, params, parsed.correlationId, parsed.graphId, parsed.tenancy, parsed.rollback);
     } catch (error: unknown) {
       return refusalReply(id, error);
     }

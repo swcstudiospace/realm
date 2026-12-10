@@ -244,6 +244,8 @@ export async function startMatrixRig(index: number, id: string): Promise<MatrixR
         up: () => new Promise<DaemonStatus>(() => undefined),
         call: (tool) => real.call(tool),
         metrics: () => real.metrics(),
+        rollbackPlan: (toSeq: number) => real.rollbackPlan(toSeq),
+        rollbackExecute: (toSeq: number, planDigest: string) => real.rollbackExecute(toSeq, planDigest),
         close: () => {
           real.close();
         },
@@ -256,7 +258,7 @@ export async function startMatrixRig(index: number, id: string): Promise<MatrixR
         if (failed < failures) {
           failed += 1;
           const reject = (): Promise<never> => Promise.reject(new RealmError("DAEMON_START_TIMEOUT"));
-          return { status: reject, up: reject, call: reject, metrics: reject, close: () => undefined };
+          return { status: reject, up: reject, call: reject, metrics: reject, rollbackPlan: reject, rollbackExecute: reject, close: () => undefined };
         }
         const real = connectDaemon(socketPath, selection, options);
         return {
@@ -267,6 +269,8 @@ export async function startMatrixRig(index: number, id: string): Promise<MatrixR
           },
           call: (tool) => real.call(tool),
           metrics: () => real.metrics(),
+          rollbackPlan: (toSeq: number) => real.rollbackPlan(toSeq),
+          rollbackExecute: (toSeq: number, planDigest: string) => real.rollbackExecute(toSeq, planDigest),
           close: () => {
             real.close();
           },

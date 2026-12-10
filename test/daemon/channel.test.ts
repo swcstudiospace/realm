@@ -122,10 +122,10 @@ void test("RT-06: requests and replies round-trip over a live socket with matchi
   }
 });
 
-void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, host-boot, capability-attach and desktop-attach, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
+void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, host-boot, capability-attach, desktop-attach, rollback-plan and rollback-execute, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
   assert.deepEqual(
     [...CONTROL_METHODS].sort(),
-    ["capability-attach", "desktop-attach", "doctor", "down", "host-boot", "metrics", "status", "tool", "up"],
+    ["capability-attach", "desktop-attach", "doctor", "down", "host-boot", "metrics", "rollback-execute", "rollback-plan", "status", "tool", "up"],
   );
   assert.ok(
     CONTROL_TIMEOUT_MS.tool > TOOL_CALL_TIMEOUT_MS,
@@ -783,4 +783,46 @@ void test("Phase 71 U2: desktop-attach refuses malformed tokens and drops malfor
 void test("Phase 71 U2: desktop-attach timeout is the socket round-trip bound", () => {
   assert.equal(SOCKET_TIMEOUT_MS, 5_000);
   assert.equal(CONTROL_TIMEOUT_MS["desktop-attach"], SOCKET_TIMEOUT_MS);
+});
+
+// Rollback (n2-4 SPE-45731) pins: rollback-plan carries exactly selection +
+// toSeq; rollback-execute adds the 64-hex plan digest. Anything else is refused,
+// so a replay cannot be scoped or confirmed by an unexpected shape.
+void test("Rollback: rollback-plan accepts selection plus toSeq", () => {
+  assert.deepEqual(parseControlSelection("rollback-plan", { selection: SELECTION, toSeq: 3 }), {
+    selection: SELECTION,
+    rollback: { toSeq: 3 },
+  });
+  assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", { selection: SELECTION }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", { selection: SELECTION, toSeq: -1 }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", { selection: SELECTION, toSeq: 1.5 }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", { selection: SELECTION, toSeq: "3" }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", { selection: SELECTION, toSeq: 3, extra: 1 }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", undefined));
+});
+
+void test("Rollback: rollback-execute accepts selection plus toSeq plus digest", () => {
+  const digest = "a".repeat(64);
+  assert.deepEqual(
+    parseControlSelection("rollback-execute", { selection: SELECTION, toSeq: 3, planDigest: digest }),
+    { selection: SELECTION, rollback: { toSeq: 3, planDigest: digest } },
+  );
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("rollback-execute", { selection: SELECTION, toSeq: 3 }),
+  );
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("rollback-execute", { selection: SELECTION, toSeq: 3, planDigest: "short" }),
+  );
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("rollback-execute", { selection: SELECTION, toSeq: 3, planDigest: "Z".repeat(64) }),
+  );
+  assertRefusesSchemaInvalid(() =>
+    parseControlSelection("rollback-execute", { selection: SELECTION, toSeq: 3, planDigest: digest, extra: 1 }),
+  );
+  assertRefusesSchemaInvalid(() => parseControlSelection("rollback-execute", undefined));
+});
+
+void test("Rollback: timeout bounds cover a fast plan and a bounded replay", () => {
+  assert.equal(CONTROL_TIMEOUT_MS["rollback-plan"], 30_000);
+  assert.equal(CONTROL_TIMEOUT_MS["rollback-execute"], 300_000);
 });

@@ -127,6 +127,14 @@ export class ScriptedClient implements DaemonClient {
     return Promise.reject(new RealmError("REALM_NOT_ACTIVE"));
   }
 
+  rollbackPlan(): Promise<never> {
+    return Promise.reject(new RealmError("REALM_NOT_ACTIVE"));
+  }
+
+  rollbackExecute(): Promise<never> {
+    return Promise.reject(new RealmError("REALM_NOT_ACTIVE"));
+  }
+
   close(): void {
     this.closeCalls += 1;
   }

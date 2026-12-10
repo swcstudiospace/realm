@@ -412,7 +412,9 @@ function isRecordShape(value: Record<string, unknown>): value is Record<string, 
 
 // The chain's records, leniently: lines that do not parse or do not carry the
 // record shape are skipped. verifyCheckpointChain is the strict reader.
-function readCheckpointRecords(stateDir: string, sessionId: string): CheckpointRecord[] {
+// Exported for rollback planning (n2-4 SPE-45731): the plan walks records, but
+// only a verifyCheckpointChain pass authorizes execution.
+export function readCheckpointRecords(stateDir: string, sessionId: string): CheckpointRecord[] {
   const records: CheckpointRecord[] = [];
   for (const text of readLedgerLines(chainFileOf(stateDir, sessionId))) {
     const parsed = parseObjectLine(text);

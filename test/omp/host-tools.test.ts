@@ -176,6 +176,14 @@ class StatusDaemon implements DaemonClient {
     return Promise.reject(makeRealmError("REALM_NOT_ACTIVE"));
   }
 
+  rollbackPlan(): Promise<never> {
+    return Promise.reject(makeRealmError("REALM_NOT_ACTIVE"));
+  }
+
+  rollbackExecute(): Promise<never> {
+    return Promise.reject(makeRealmError("REALM_NOT_ACTIVE"));
+  }
+
   close(): void {
     // Nothing is held open.
   }

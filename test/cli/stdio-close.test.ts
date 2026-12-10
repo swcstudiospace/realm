@@ -162,6 +162,8 @@ function launch(options: { readonly up: Gate | undefined; readonly output: Writa
     },
     call: () => Promise.resolve({ outcome: "refused", tool: null, code: "REALM_NOT_ACTIVE", retryable: false }),
     metrics: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+    rollbackPlan: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+    rollbackExecute: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
     close: () => undefined,
   });
   const pending = runCli(["mcp", "--workspace", WORKSPACE], {

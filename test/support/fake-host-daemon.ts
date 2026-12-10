@@ -14,7 +14,7 @@ import type { ToolOutcome } from "../../src/tools/dispatch.js";
 
 const TRANSITION_STAMP = "2026-01-01T00:00:00.000Z";
 
-export type DaemonMethod = "status" | "up" | "call" | "metrics" | "close";
+export type DaemonMethod = "status" | "up" | "call" | "metrics" | "rollback-plan" | "rollback-execute" | "close";
 
 // One recorded call. `arg` is the call's argument, or undefined for a method that takes none.
 export interface DaemonLogEntry {
@@ -111,6 +111,16 @@ export class FakeDaemon implements DaemonClient {
 
   metrics(): Promise<MetricsSnapshot> {
     this.log.push({ method: "metrics", arg: undefined });
+    return Promise.reject(makeRealmError("REALM_NOT_ACTIVE"));
+  }
+
+  rollbackPlan(toSeq: number): Promise<never> {
+    this.log.push({ method: "rollback-plan", arg: toSeq });
+    return Promise.reject(makeRealmError("REALM_NOT_ACTIVE"));
+  }
+
+  rollbackExecute(toSeq: number, planDigest: string): Promise<never> {
+    this.log.push({ method: "rollback-execute", arg: { toSeq, planDigest } });
     return Promise.reject(makeRealmError("REALM_NOT_ACTIVE"));
   }
 

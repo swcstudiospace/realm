@@ -218,6 +218,8 @@ function hangingUp(): ConnectDaemon {
       up: () => new Promise<DaemonStatus>(() => undefined),
       call: (tool) => real.call(tool),
       metrics: () => real.metrics(),
+      rollbackPlan: (toSeq: number) => real.rollbackPlan(toSeq),
+      rollbackExecute: (toSeq: number, planDigest: string) => real.rollbackExecute(toSeq, planDigest),
       close: () => {
         real.close();
       },
@@ -356,6 +358,8 @@ function passThrough(): ConnectDaemon {
       up: () => real.up(),
       call: (tool) => real.call(tool),
       metrics: () => real.metrics(),
+      rollbackPlan: (toSeq: number) => real.rollbackPlan(toSeq),
+      rollbackExecute: (toSeq: number, planDigest: string) => real.rollbackExecute(toSeq, planDigest),
       close: () => {
         real.close();
       },

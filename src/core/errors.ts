@@ -1,8 +1,9 @@
-// Typed error catalogue (D-10, spec n6). Exactly these 29 codes; no others.
+// Typed error catalogue (D-10, spec n6). Exactly these 31 codes; no others.
 // The 20 spec n6 codes plus PODMAN_UNSUPPORTED_VERSION (plan 01-06, explicit override), AUDIT_WRITE_FAILED,
 // and three codes from the 2026-10-22 closure: AGENTOS_NOT_CONFIGURED, AGENTOS_STOP_FAILED, OPENSHELL_LABEL_AMBIGUOUS.
 // MCP_INPUT_FAILED and CLEANUP_FAILED are catalogued after the closure codes, then DAEMON_START_TIMEOUT and SANDBOX_NAME_IN_USE,
-// then AUDIT_OUTCOME_UNKNOWN (phase 14, D-1403), then OPENSHELL_GATEWAY_LOST (phase 17, D5).
+// then AUDIT_OUTCOME_UNKNOWN (phase 14, D-1403), then OPENSHELL_GATEWAY_LOST (phase 17, D5),
+// then ROLLBACK_REFUSED and ROLLBACK_STORE_FAILED (rollback replay, n2-4 SPE-45731).
 // Only this file defines retryable values or reasons. Every code surfaces to
 // MCP and ACP hosts, so renaming one is a costly change.
 
@@ -36,6 +37,8 @@ export const ERROR_CODES = Object.freeze([
   "CLEANUP_FAILED",
   "AUDIT_OUTCOME_UNKNOWN",
   "OPENSHELL_GATEWAY_LOST",
+  "ROLLBACK_REFUSED",
+  "ROLLBACK_STORE_FAILED",
 ] as const);
 
 // One of the catalogue codes listed in ERROR_CODES.
@@ -181,6 +184,14 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
       reason:
         "The OpenShell gateway, or the compute driver behind it, did not answer, so the sandbox cannot be reached; restore the gateway, then retry.",
       retryable: true,
+    },
+    ROLLBACK_REFUSED: {
+      reason: "The rollback plan was refused: the chain is broken, a step in range is unrestorable, or the confirmation does not match the plan.",
+      retryable: false,
+    },
+    ROLLBACK_STORE_FAILED: {
+      reason: "The rollback pre-image store could not be read or written; the file call itself was not affected.",
+      retryable: false,
     },
   });
 

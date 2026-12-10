@@ -212,6 +212,8 @@ void test("ONB-07: a real daemon started by runCli up with the default spawn see
     up: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
     call: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
     metrics: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+    rollbackPlan: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
+    rollbackExecute: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
     close: () => undefined,
   });
   const result = await runCli(["up", "--workspace", dir], {
