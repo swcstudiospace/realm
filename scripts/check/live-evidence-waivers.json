@@ -1,0 +1,103 @@
+{
+  "waivers": [
+    {
+      "id": "W-2026-12-10-01",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): live-debt phase 71 display-transport proof carried to P2 schedule SPE-47112; hermetic evidence complete, live window pending.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "live-debt",
+      "phase": "71"
+    },
+    {
+      "id": "W-2026-12-10-02",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): live-debt phase 72 input-path proof carried to P2 schedule SPE-47112; hermetic evidence complete, live window pending.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "live-debt",
+      "phase": "72"
+    },
+    {
+      "id": "W-2026-12-10-03",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): live-debt phase 73 autonogrammer-interface proof carried to P2 schedule SPE-47112; hermetic evidence complete, live window pending.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "live-debt",
+      "phase": "73"
+    },
+    {
+      "id": "W-2026-12-10-04",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): v12.0 audit passed_with_accepted_limitations stands; live halves tracked SPE-47112..47115 with receipt-shaped acceptance, expiry forces re-review.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "audit-status",
+      "file": ".planning/v12.0-MILESTONE-AUDIT.md"
+    },
+    {
+      "id": "W-2026-12-10-05",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): archived v1.0 verification gaps_found carried as historical record; waived until milestone archive refresh, tracked under SPE-47102.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "verification-status",
+      "file": ".planning/milestones/v1.0-phases/03-container-runtime-and-bridges/03-VERIFICATION.md"
+    },
+    {
+      "id": "W-2026-12-10-06",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): archived v1.0 verification human_needed carried as historical record; waived until milestone archive refresh, tracked under SPE-47102.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "verification-status",
+      "file": ".planning/milestones/v1.0-phases/04-reaper-egress-guard-and-shared-dispatcher/04-VERIFICATION.md"
+    },
+    {
+      "id": "W-2026-12-10-07",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): archived v1.0 verification human_needed carried as historical record; waived until milestone archive refresh, tracked under SPE-47102.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "verification-status",
+      "file": ".planning/milestones/v1.0-phases/05-omp-plugin-mcp-and-acp-surfaces/05-VERIFICATION.md"
+    },
+    {
+      "id": "W-2026-12-10-08",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): archived v1.0 verification gaps_found carried as historical record; waived until milestone archive refresh, tracked under SPE-47102.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "verification-status",
+      "file": ".planning/milestones/v1.0-phases/06-cli-daemon-and-host-packaging/06-VERIFICATION.md"
+    },
+    {
+      "id": "W-2026-12-10-09",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): archived v1.0 verification human_needed carried as historical record; waived until milestone archive refresh, tracked under SPE-47102.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "verification-status",
+      "file": ".planning/milestones/v1.0-phases/07-policy-reference-and-security-review/07-VERIFICATION.md"
+    },
+    {
+      "id": "W-2026-12-10-10",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): phase 57 verification gaps_found acknowledged at v12.0 closeout, carried not fixed; re-review at waiver expiry under SPE-47102.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "verification-status",
+      "file": ".planning/phases/57-htier-01-attribution-retest/57-VERIFICATION.md"
+    },
+    {
+      "id": "W-2026-12-10-11",
+      "owner": "SomeRandmGuyy",
+      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): phase 58 verification gaps_found acknowledged at v12.0 closeout, carried not fixed; re-review at waiver expiry under SPE-47102.",
+      "granted": "2026-12-10",
+      "expires": "2027-03-10",
+      "condition": "verification-status",
+      "file": ".planning/phases/58-kimi-recorder-fix-and-rerun/58-VERIFICATION.md"
+    }
+  ]
+}
