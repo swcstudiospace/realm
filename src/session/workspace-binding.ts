@@ -14,6 +14,11 @@
 // catalogue code. A lock file that is not a regular file, empty or malformed is refused (LOCK_CONFLICT),
 // never followed and never taken over.
 //
+// While waiting, the lock is stat'ed first each iteration and its synced temp file is prepared once
+// before the loop and reused for every link attempt; a live holder therefore costs one stat per poll
+// (full read and owner checks only when the lock file's stat changes) plus the backoff sleep, never a
+// fresh synced temp file per iteration.
+//
 // Modeled on checkpoint-lock.ts (same publish protocol, same provably-gone rule, same cap of 3 takeover
 // attempts), not by extending it: the binding lock has the wait discipline and the workspace identity that
 // the checkpoint lock does not.
@@ -44,8 +49,11 @@ const OWNER_FILE_MODE = 0o600;
 const BINDINGS_DIR_MODE = 0o700;
 // A stale lock is taken over at most this many times before the operation is refused.
 const LOCK_TAKEOVER_ATTEMPTS = 3;
-// FIFO poll interval while waiting for a held binding. The total wait stays bounded by the caller.
-const POLL_INTERVAL_MS = 5;
+// Waiting for a held binding polls with exponential backoff from 25ms to a 250ms cap (plus jitter),
+// bounded by the caller's own wait budget. A fixed short poll would mean hundreds of synced cycles
+// per second against a live holder and starve the daemon event loop.
+const POLL_INITIAL_MS = 25;
+const POLL_MAX_MS = 250;
 // Test seam: removes a lock file. A test replaces unlink to make a release fail, and restores unlinkSync afterwards.
 export const bindingRemoval: { unlink: (path: string) => void } = { unlink: unlinkSync };
 
@@ -167,28 +175,146 @@ async function acquireInner(
   const bindingsDir = bindingsDirOf(stateDir);
   mkdirSync(bindingsDir, { mode: BINDINGS_DIR_MODE, recursive: true });
   const deadline = Date.now() + Math.max(0, options.waitMs);
-  let takeovers = 0;
-  for (;;) {
-    if (publishBinding(bindingsDir, lockPath, sessionId, options)) {
-      return;
-    }
-    if (takeOverProvablyGone(lockPath)) {
-      takeovers += 1;
-      if (takeovers >= LOCK_TAKEOVER_ATTEMPTS) {
+  // The synced temp file is prepared once, before the loop, and reused for every link attempt.
+  // While a live owner holds the lock no iteration writes or syncs a temp file; it only stats
+  // the lock (see probeBindingLock) and sleeps with backoff. The temp name is removed on every
+  // exit below, including takeover and refusal paths.
+  const tempPath = join(bindingsDir, `${TEMP_PREFIX}${randomBytes(8).toString("hex")}`);
+  let published = false;
+  let failure: unknown;
+  let failed = false;
+  try {
+    writeOwnerFile(tempPath, ownerRecordText(sessionId, options));
+    let takeovers = 0;
+    let pollAttempt = 0;
+    const cache: { current: CachedLockProbe | undefined } = { current: undefined };
+    for (;;) {
+      const probe = probeBindingLock(lockPath, cache);
+      if (probe === "gone") {
+        try {
+          unlinkSync(lockPath);
+        } catch {
+          throw makeRealmError("LOCK_CONFLICT");
+        }
+        cache.current = undefined;
+        takeovers += 1;
+        if (takeovers >= LOCK_TAKEOVER_ATTEMPTS) {
+          throw makeRealmError("LOCK_CONFLICT");
+        }
+        continue;
+      }
+      if (probe === "absent") {
+        if (linkLock(tempPath, lockPath)) {
+          published = true;
+          break;
+        }
+        // Another binder published between the stat and the link. Re-probe from scratch.
+        cache.current = undefined;
+      }
+      // A live owner holds the lock (or one just appeared): wait within the caller's budget.
+      if (Date.now() >= deadline) {
+        if (options.waitMs > 0) {
+          throw makeRealmError("TOOL_TIMEOUT");
+        }
         throw makeRealmError("LOCK_CONFLICT");
       }
-      continue;
+      const delayMs = Math.min(pollDelayMs(pollAttempt), deadline - Date.now());
+      pollAttempt += 1;
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, delayMs);
+      });
     }
-    if (Date.now() >= deadline) {
-      if (options.waitMs > 0) {
-        throw makeRealmError("TOOL_TIMEOUT");
-      }
-      throw makeRealmError("LOCK_CONFLICT");
-    }
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, POLL_INTERVAL_MS);
-    });
+  } catch (error) {
+    failure = error;
+    failed = true;
   }
+  const cleanup = removeTempFile(tempPath);
+  if (published) {
+    if (cleanup !== undefined) {
+      releaseBinding(lockPath);
+      throw cleanup;
+    }
+    return;
+  }
+  if (failed) {
+    throw failure;
+  }
+  if (cleanup !== undefined) {
+    throw cleanup;
+  }
+}
+
+// Identity of the lock file as stat'ed: any change means a different holder (or a rewritten
+// record), so the cached probe verdict no longer applies.
+interface LockStatKey {
+  readonly dev: number;
+  readonly ino: number;
+  readonly mtimeMs: number;
+  readonly size: number;
+}
+
+interface CachedLockProbe {
+  readonly key: LockStatKey;
+  readonly gone: boolean;
+}
+
+// Stats the lock first. Only when that stat changes from the cached probe does it re-run the full
+// read (readLockFile) and owner checks (parseOwner, ownerProvablyGone with its proc reads); an
+// unchanged stat reuses the cached verdict, so polling a live holder costs one lstat per poll.
+// "absent" is ENOENT. A lock that is not a regular file is LOCK_CONFLICT, never taken over.
+function probeBindingLock(
+  lockPath: string,
+  cache: { current: CachedLockProbe | undefined },
+): "absent" | "live" | "gone" {
+  let stat;
+  try {
+    stat = lstatSync(lockPath);
+  } catch (error) {
+    if (errnoOf(error) === "ENOENT") {
+      cache.current = undefined;
+      return "absent";
+    }
+    throw makeRealmError("LOCK_CONFLICT");
+  }
+  if (!stat.isFile()) {
+    throw makeRealmError("LOCK_CONFLICT");
+  }
+  const key: LockStatKey = {
+    dev: stat.dev,
+    ino: stat.ino,
+    mtimeMs: stat.mtimeMs,
+    size: stat.size,
+  };
+  const cached = cache.current;
+  if (
+    cached !== undefined &&
+    cached.key.dev === key.dev &&
+    cached.key.ino === key.ino &&
+    cached.key.mtimeMs === key.mtimeMs &&
+    cached.key.size === key.size
+  ) {
+    return cached.gone ? "gone" : "live";
+  }
+  const text = readLockFile(lockPath);
+  if (text === undefined) {
+    // Removed between the stat and the read: absent, and no verdict to cache.
+    cache.current = undefined;
+    return "absent";
+  }
+  const owner = parseOwner(text);
+  if (owner === undefined) {
+    throw makeRealmError("LOCK_CONFLICT");
+  }
+  const gone = ownerProvablyGone(owner);
+  cache.current = { key, gone };
+  return gone ? "gone" : "live";
+}
+
+// Exponential backoff for waiting on a held lock: 25ms doubling to a 250ms cap, plus up to 20%
+// jitter so concurrent waiters do not poll in lockstep.
+function pollDelayMs(attempt: number): number {
+  const base = Math.min(POLL_MAX_MS, POLL_INITIAL_MS * 2 ** attempt);
+  return base + Math.floor(Math.random() * base * 0.2);
 }
 
 // Publishes the owner record at lockPath. Returns false when a lock already exists. The temporary name is
