@@ -11,7 +11,7 @@
 
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { selectionOf } from "../daemon/client.js";
-import { makeRealmError } from "../core/errors.js";
+import { RealmError, makeRealmError } from "../core/errors.js";
 import type { BlockedStep, RollbackPlan, RollbackReceipt, ReplayStep } from "../rollback/replay.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
@@ -37,9 +37,15 @@ function parseRollbackArgs(words: readonly string[]): RollbackArgs | undefined {
   for (let index = 0; index < words.length; index += 1) {
     const word = words[index];
     if (word === "--workspace") {
+      if (workspace !== undefined) {
+        return undefined;
+      }
       workspace = words[index + 1];
       index += 1;
     } else if (word === "--to") {
+      if (toSeq !== undefined) {
+        return undefined;
+      }
       const raw = words[index + 1];
       index += 1;
       if (raw === undefined || !/^[0-9]+$/.test(raw)) {
@@ -47,6 +53,9 @@ function parseRollbackArgs(words: readonly string[]): RollbackArgs | undefined {
       }
       toSeq = Number.parseInt(raw, 10);
     } else if (word === "--yes") {
+      if (yes !== undefined) {
+        return undefined;
+      }
       yes = words[index + 1];
       index += 1;
       if (yes === undefined || !/^[0-9a-f]{64}$/.test(yes)) {
@@ -100,6 +109,14 @@ function formatReceipt(receipt: RollbackReceipt): string {
   return `${lines.join("\n")}\n`;
 }
 
+function refusal(error: unknown): CliResult {
+  if (error instanceof RealmError) {
+    return { exitCode: 1, stdout: `${error.code}\n`, stderr: `realm rollback: ${error.reason}\n` };
+  }
+  const message = error instanceof Error ? error.message : "unknown failure";
+  return { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: `realm rollback: ${message}\n` };
+}
+
 export async function runRollbackCommand(words: readonly string[], deps: RollbackDeps): Promise<CliResult> {
   const args = parseRollbackArgs(words);
   if (args === undefined) {
@@ -109,7 +126,7 @@ export async function runRollbackCommand(words: readonly string[], deps: Rollbac
   try {
     selection = selectionOf(args.workspace);
   } catch (error: unknown) {
-    return { exitCode: 1, stdout: "", stderr: `realm rollback: ${(error as Error).message}\n` };
+    return refusal(error);
   }
   const timeoutMs = deps.timeoutMs ?? CONTROL_TIMEOUT_MS["rollback-plan"];
   try {
@@ -135,7 +152,6 @@ export async function runRollbackCommand(words: readonly string[], deps: Rollbac
     }
     return { exitCode: 0, stdout: formatReceipt(reply.result as RollbackReceipt), stderr: "" };
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "unknown failure";
-    return { exitCode: 1, stdout: "", stderr: `realm rollback: ${message}\n` };
+    return refusal(error);
   }
 }

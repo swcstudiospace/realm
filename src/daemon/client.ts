@@ -466,7 +466,7 @@ export function connectDaemon(
       return result;
     },
     async rollbackPlan(toSeq: number): Promise<RollbackPlan> {
-      const params = { ...selected, toSeq };
+      const params = { selection: selected.selection, toSeq };
       parseControlSelection("rollback-plan", params);
       const result = await request("rollback-plan", params);
       if (!isRollbackPlan(result)) {
@@ -475,7 +475,7 @@ export function connectDaemon(
       return result;
     },
     async rollbackExecute(toSeq: number, planDigest: string): Promise<RollbackReceipt> {
-      const params = { ...selected, toSeq, planDigest };
+      const params = { selection: selected.selection, toSeq, planDigest };
       parseControlSelection("rollback-execute", params);
       const result = await request("rollback-execute", params);
       if (!isRollbackReceipt(result)) {

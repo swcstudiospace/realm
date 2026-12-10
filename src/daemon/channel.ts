@@ -71,10 +71,12 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // transport bound, so the client bound only covers the socket round trip.
   "desktop-attach": SOCKET_TIMEOUT_MS,
   // Rollback (n2-4 SPE-45731): the plan reads one chain (fast); the replay runs
-  // at most ROLLBACK_EXECUTE_MAX_STEPS steps of at most one dispatcher call each,
-  // so the execute bound covers the worst case with margin.
+  // at most ROLLBACK_EXECUTE_MAX_STEPS steps of at most REPLAY_STEP_TIMEOUT_MS each,
+  // so the execute bound covers the worst case (100 * 60 s) with margin. Both
+  // constants are mirrored, not imported: this module keeps its five-import
+  // allowlist (P6-D10). The channel test pins this bound above their product.
   "rollback-plan": 30_000,
-  "rollback-execute": 300_000,
+  "rollback-execute": 6_300_000,
 });
 
 // The socket is chmod to this mode after listen (P6-D3).

@@ -32,7 +32,7 @@ import type { ToolOutcome } from "../tools/dispatch.js";
 import { readPreImage, readPreImageBytes } from "./store.js";
 
 // call bound; this is the replay's backstop so a wedged step cannot stall the run.
-const REPLAY_STEP_TIMEOUT_MS = 60_000;
+export const REPLAY_STEP_TIMEOUT_MS = 60_000;
 
 // The most executable steps one confirmed replay runs. Past it the plan refuses
 // with ROLLBACK_REFUSED and names the cap, so the operator narrows toSeq: an
@@ -274,7 +274,12 @@ export async function executeRollback(input: ExecuteInput): Promise<RollbackRece
   }
   const done: ReplayDone[] = [];
   const fail = (blockedAt: BlockedStep): RollbackReceipt =>
-    emitReceipt(input, plan, { planDigest: plan.digest, done, blockedAt, pending: plan.pending });
+    emitReceipt(input, plan, {
+      planDigest: plan.digest,
+      done,
+      blockedAt,
+      pending: [...plan.steps.slice(done.length + 1).map((step) => step.seq), ...plan.pending],
+    });
   for (const step of plan.steps) {
     try {
       if (step.kind === "restore") {
