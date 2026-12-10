@@ -196,8 +196,8 @@ async function multiStackResult(
   });
   const found = results.find((result) => result.id === "multi-stack");
   assert.ok(found, "expected a result for multi-stack");
-  assert.equal(results.at(-1)?.id, "multi-stack", "multi-stack is the last item");
-  assert.equal(results.at(-2)?.id, "gateway-store", "gateway-store stays directly before multi-stack");
+  assert.equal(results.at(-2)?.id, "multi-stack", "multi-stack is second to last, before muse-ssh");
+  assert.equal(results.at(-3)?.id, "gateway-store", "gateway-store stays directly before multi-stack");
   return found;
 }
 
@@ -205,7 +205,7 @@ function readingOf(stacks: MultiStackReading["stacks"]): MultiStackProbe {
   return () => Promise.resolve({ stacks });
 }
 
-void test("multi-stack: runChecks reports a distinct-owner reading last, as a warn", async (t) => {
+void test("multi-stack: runChecks reports a distinct-owner reading, as a warn", async (t) => {
   const result = await multiStackResult(
     t,
     readingOf([
