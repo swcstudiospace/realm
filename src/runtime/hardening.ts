@@ -69,11 +69,12 @@ export const HARDENING_PROFILE = Object.freeze({
   pidsLimit: PIDS_LIMIT,
   memoryBytes: 1024 * 1024 * 1024,
   nanoCpus: 2_000_000_000,
-  // Aggregate budget of all concurrent sessions (C7): 5 GiB of memory. The per-container memoryBytes above stays as it is.
-  aggregateMemoryBytes: 5 * 1024 * 1024 * 1024,
-  // Aggregate budget of all concurrent sessions (C7): 10e9 nanoCpus (oversubscribed against 8 host CPUs; safe for interactive dev sandboxes, which time-slice). The per-container nanoCpus above stays as it is.
+  // Aggregate budget of all concurrent sessions (C7): 10 GiB of memory. The per-container memoryBytes above stays as it is.
+  aggregateMemoryBytes: 10 * 1024 * 1024 * 1024,
+  // Aggregate budget of all concurrent sessions (C7): 20e9 nanoCpus (oversubscribed against 8 host CPUs; safe for interactive dev sandboxes, which time-slice). The per-container nanoCpus above stays as it is.
   // Capacity tuning 2026-12-06: 5th session approved; 31GiB host (18GiB available), worst-case 5x1GiB=5GiB fits headroom; per-sandbox 2-CPU/1GiB caps unchanged, new cap min(5,5)=5.
-  aggregateNanoCpus: 10_000_000_000,
+  // Capacity tuning 2026-12-10: owner-approved raise to 10 sessions on the same host measurements (31GiB total, 18GiB available, 8 CPUs); worst-case 10x1GiB=10GiB fits available RAM with headroom, CPU 20e9 oversubscribes 2.5x and time-slices; per-sandbox 2-CPU/1GiB caps unchanged, new cap min(10,10)=10.
+  aggregateNanoCpus: 20_000_000_000,
   networkMode: "none",
   socketNames: Object.freeze(["docker.sock", "podman.sock"]),
   // Mount destinations inside the container (R1, D-51). The workspace path is the in-sandbox path that the
