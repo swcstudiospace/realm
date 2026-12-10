@@ -4,6 +4,24 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-10
+
+### Added
+- feat(gates): add live-evidence gate to check:gates (SPE-47109) (488545b4)
+
+### Fixed
+- fix(gates): skip audit-missing for in-progress milestone; drop stale W-04 (9c44cf31)
+- fix(gates): allowlist quota FsSeams test-only exports (SPE-47116) (ac8bdf33)
+- fix(daemon): single-flight quota walks for status replies (SPE-47116) (a9552fc4)
+- fix(daemon): honest probe classification and causeCode on failure lines (SPE-47107, SPE-47108) (e1fcd89d)
+- fix(audit): salvage malformed last line instead of bricking appends (SPE-47106) (b0b5590e)
+- fix(session): thread load-time sha through SessionStore.save (SPE-47105) (11547c20)
+- fix(session): poll bindings check-first with write-once temp and backoff (843ab8c9)
+
+### Maintenance
+- chore(gates): sign live-evidence waivers W-2026-12-10-01..11 (owner SomeRandmGuyy) (628d5a02)
+- chore(gates): re-measure module-size ceilings on merged v13 tree (5c048ce3)
+
 ## [0.12.26] - 2026-12-10
 
 ### Fixed
