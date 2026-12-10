@@ -1,13 +1,13 @@
 ---
 gsd_state_version: "1.0"
-milestone: v12.0
-milestone_name: The sandbox joins the loop
-current_phase: 84
-status: completed
-stopped_at: Phase 84 complete — all phases complete
-last_updated: "2026-12-04T15:12:55.140Z"
-last_activity: 2026-12-04
-last_activity_desc: Phase 84 complete
+milestone: v13.0
+milestone_name: Hardening, live proof and the Muse connector
+current_phase: 85
+status: in_progress
+stopped_at: v13 kickoff 2026-12-10 — HITL recorded, phases 85-88 created
+last_updated: "2026-12-10T17:40:00.000Z"
+last_activity: 2026-12-10
+last_activity_desc: Milestone v13.0 created (phases 85-88); PR #325 gate fix, PR #326 ready
 closeout_type: override_closeout
 state_head: 04887f41f8fed970d1bb7fe577946df9db78f110
 progress:

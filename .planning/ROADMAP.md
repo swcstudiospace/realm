@@ -34,6 +34,7 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v10.0 Prove containment, bound footprint, template gates** — Phases 60 to 66 (shipped 2026-11-29, release line 0.10.x; audit `.planning/v10.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - ✅ **v11.0 Linux desktop in the sandbox** — Phases 70 to 76 (phases complete 2026-12-04, release line 0.11.x; audit `.planning/v11.0-MILESTONE-AUDIT.md`, hermetic passed with live windows carried)
 - ✅ **v12.0 The sandbox joins the loop** — Phases 77 to 84 (phases complete 2026-12-04, release line 0.12.x; audit `.planning/v12.0-MILESTONE-AUDIT.md`, hermetic passed with live halves carried)
+- 🚧 **v13.0 Hardening, live proof and the Muse connector** — Phases 85 to 88 (in progress from 2026-12-10; release line 0.13.x; Linear SPE-47101…47116, Notion tracker `432bc1a0-c7ae-8132-ad9b-d554ca064df1`)
 
 ## Phases
 
@@ -321,6 +322,14 @@ Plans:
 - [x] **Phase 82: Containment: proof or a narrower claim** - Escape suite extended (f-egress, g-resource, h-desktop), README claim narrowed, scheduled lane (#293).
 - [x] **Phase 83: Capacity economics for the desktop era** - Capacity record v1 measured on host, orphan reaping with grace window, admission payload; image costs carried (#294).
 - [x] **Phase 84: The verification template, exported as a kit** - Kit v1.0.0 with conformance check dogfooded here; cross-repo adoption is the other repo's program (#295).
+### 🚧 v13.0 Hardening, live proof and the Muse connector (In progress, release line 0.13.x)
+
+**Milestone Goal:** Close the 2026-12-10 daemon hot-path P0 incident (SPE-47101), close green-by-skip quality gates (SPE-47102), pay carried live proof or carry it with signed waivers (SPE-47103, Phase 78 register), and connect Realm to a Muse app that SSHes over Tailscale into this host and programs per-project folders (`muse-ssh` host id, exact tailnet-IP egress). HITL 2026-12-10: merge on green CI skipping Muse Review/429 quota (resets 2026-12-14) with waiver recorded; daemon restart once after Phase 85 merges.
+
+- [ ] **Phase 85: P0 daemon hot-path incident** - Binding poll check-first+backoff, SessionStore load-time sha, audit torn-tail salvage, honest probe/causeCode, quota single-flight (SPE-47104…47108, SPE-47116; PR #325)
+- [ ] **Phase 86: P1 quality gates, close green-by-skip** - Live-evidence gate on release path (SPE-47109; PR #326), coverage floors expanded + reportOnly pinned (SPE-47110), mutation + breaking-guard enforcement (SPE-47111)
+- [ ] **Phase 87: P2 carried live proof** - Phase 78 register receipts or signed waivers: RT-01 rootless proof + SLO drill (SPE-47112), devnet anchor/tenancy/checkpoint pair (SPE-47113), containment lane/image costs/dispatcher wiring (SPE-47114), multi-stack isolation guard in doctor (SPE-47115)
+- [ ] **Phase 88: Muse SSH connector** - New `muse-ssh` host id + recipe, exact 100.x tailnet-IP egress exception (D-77 amendment), per-project-folder activation for a Muse app SSHed over Tailscale into this host
 
 
 ## Phase Details
