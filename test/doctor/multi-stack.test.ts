@@ -1,0 +1,252 @@
+// multi-stack (SPE-47115): running Realm stacks are grouped through /proc by the store/socket
+// identities their descriptors name. Distinct-owner stacks warn, two stacks under one account
+// fail, and a detail names counts only. The process tree here is a fixture (pid directories with
+// a NUL cmdline and fd symlinks whose targets need not exist); the runChecks cases inject a fake
+// probe, omp-plugin style, so no real process is read for this item.
+
+import { after, test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { RealmError } from "../../src/core/errors.js";
+import { runChecks as runDoctor, type CheckResult, type DoctorOptions } from "../../src/doctor/checks.js";
+import { multiStackCheck, type MultiStackProbe, type MultiStackReading } from "../../src/doctor/multi-stack-check.js";
+
+interface Fixture {
+  readonly root: string;
+  readonly procDir: string;
+}
+
+function fixture(t: TestContext): Fixture {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-multi-stack-")));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  const procDir = join(root, "proc");
+  mkdirSync(procDir);
+  return { root, procDir };
+}
+
+// One process directory: a NUL-separated cmdline from argv, and one fd symlink per target.
+function addProcess(procDir: string, pid: string, argv: readonly string[], targets: readonly string[]): void {
+  const pidDir = join(procDir, pid);
+  const fdDir = join(pidDir, "fd");
+  mkdirSync(fdDir, { recursive: true });
+  writeFileSync(join(pidDir, "cmdline"), `${argv.join("\0")}\0`);
+  targets.forEach((target, index) => {
+    symlinkSync(target, join(fdDir, String(index + 3)));
+  });
+}
+
+// A statOwner seam answering from a pid-to-uid table; unlisted pids answer with `fallback`.
+function statOwnerOf(uids: ReadonlyMap<string, number>, fallback: number): (path: string) => { readonly uid: number } {
+  return (path: string) => ({ uid: uids.get(basename(path)) ?? fallback });
+}
+
+const GATEWAY_ARGV: readonly string[] = ["/usr/lib/openshell/openshell-gateway"];
+const DRIVER_ARGV: readonly string[] = ["/usr/bin/node", "/opt/realm/dist/src/runtime/driver/main.js"];
+const DAEMON_ARGV: readonly string[] = ["/usr/bin/node", "/opt/realm/dist/src/daemon/main.js"];
+
+void test("multi-stack: an empty process directory passes saying no Realm stack was found", async (t) => {
+  const { procDir } = fixture(t);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.id, "multi-stack");
+  assert.equal(result.status, "pass");
+  assert.equal(result.fix, null);
+  assert.equal(result.detail, "no Realm stack found");
+});
+
+void test("multi-stack: one account's gateway, driver and daemon sharing keys are one stack and pass", async (t) => {
+  const { root, procDir } = fixture(t);
+  const store = join(root, "state", "gateway", "openshell.db");
+  const driverSock = join(root, "state", "run", "driver.sock");
+  const controlSock = join(root, "state", "run", "control.sock");
+  addProcess(procDir, "101", GATEWAY_ARGV, [store]);
+  addProcess(procDir, "102", DRIVER_ARGV, [store, driverSock]);
+  addProcess(procDir, "103", DAEMON_ARGV, [driverSock, controlSock]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.fix, null);
+  assert.equal(result.detail, "1 Realm stack found");
+});
+
+void test("multi-stack: two stacks of distinct owners warn, naming counts only, never a path", async (t) => {
+  const { root, procDir } = fixture(t);
+  const own = process.getuid?.() ?? 1000;
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(root, "a", "openshell.db")]);
+  // The foreign stack's descriptors are unreadable (no fd entries), so it falls back to a
+  // per-process key and still counts as its own stack.
+  addProcess(procDir, "202", GATEWAY_ARGV, []);
+  const result = await multiStackCheck({ procDir, statOwner: statOwnerOf(new Map([["202", own + 99999]]), own) });
+  assert.equal(result.status, "warn");
+  assert.equal(result.detail, "2 Realm stacks found across 2 accounts");
+  assert.match(result.fix ?? "", /owner/);
+  assert.match(result.fix ?? "", /signals no process/);
+  assert.ok(!result.detail.includes(root), "the detail names no path");
+  assert.ok(!(result.fix ?? "").includes(root), "the fix names no path");
+});
+
+void test("multi-stack: a stack beside a scratch gateway under one account fails", async (t) => {
+  const { root, procDir } = fixture(t);
+  const storeA = join(root, "a", "openshell.db");
+  const driverSockA = join(root, "a", "driver.sock");
+  const controlSockA = join(root, "a", "control.sock");
+  addProcess(procDir, "101", GATEWAY_ARGV, [storeA]);
+  addProcess(procDir, "102", DRIVER_ARGV, [storeA, driverSockA]);
+  addProcess(procDir, "103", DAEMON_ARGV, [driverSockA, controlSockA]);
+  addProcess(procDir, "201", GATEWAY_ARGV, [join(root, "scratch", "openshell.db")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+  assert.match(result.fix ?? "", /only one Realm stack per account/);
+  assert.match(result.fix ?? "", /signals no process/);
+});
+
+void test("multi-stack: two gateways of different owners sharing one store group as one stack and pass", async (t) => {
+  const { root, procDir } = fixture(t);
+  const own = process.getuid?.() ?? 1000;
+  const store = join(root, "shared", "openshell.db");
+  addProcess(procDir, "101", GATEWAY_ARGV, [store]);
+  addProcess(procDir, "202", GATEWAY_ARGV, [store]);
+  const result = await multiStackCheck({ procDir, statOwner: statOwnerOf(new Map([["202", own + 99999]]), own) });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});
+
+void test("multi-stack: an unreadable process directory fails with a catalogue code instead of throwing", async (t) => {
+  const { root, procDir } = fixture(t);
+  const asFile = join(root, "not-a-directory");
+  writeFileSync(asFile, "not a directory");
+  for (const bad of [join(procDir, "does-not-exist"), asFile]) {
+    const result = await multiStackCheck({ procDir: bad });
+    assert.equal(result.status, "fail");
+    assert.match(result.detail, /could not be read \(PATH_ESCAPE\)/);
+    assert.ok(!result.detail.includes(root), "the detail names no path");
+    assert.match(result.fix ?? "", /signals no process/);
+    assert.ok(!(result.fix ?? "").includes(root), "the fix names no path");
+  }
+});
+
+void test("multi-stack: non-stack processes, non-pid entries and an unreadable cmdline are skipped", async (t) => {
+  const { root, procDir } = fixture(t);
+  const store = join(root, "shared", "openshell.db");
+  addProcess(procDir, "101", GATEWAY_ARGV, [store]);
+  addProcess(procDir, "202", ["/usr/bin/some-other-daemon"], [store]);
+  addProcess(procDir, "notapid", GATEWAY_ARGV, [store]);
+  addProcess(procDir, "303", GATEWAY_ARGV, [store]);
+  const result = await multiStackCheck({
+    procDir,
+    readFile: (path: string) => {
+      if (path.endsWith("303/cmdline")) {
+        return Promise.reject(new Error("EIO"));
+      }
+      return import("node:fs/promises").then((fs) => fs.readFile(path, "utf8"));
+    },
+  });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});
+
+void test("multi-stack: an owner stat that throws skips that pid instead of failing the check", async (t) => {
+  const { root, procDir } = fixture(t);
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(root, "one", "openshell.db")]);
+  addProcess(procDir, "202", GATEWAY_ARGV, [join(root, "two", "openshell.db")]);
+  const result = await multiStackCheck({
+    procDir,
+    statOwner: (path: string) => {
+      if (path.endsWith("202")) {
+        throw new Error("EIO");
+      }
+      return { uid: process.getuid?.() ?? 0 };
+    },
+  });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});
+
+// ---- runChecks level (omp-plugin style): a fake probe, the other items under standard fakes ----
+
+const EMPTY_PATH_DIR = realpathSync(mkdtempSync(join(tmpdir(), "realm-multi-stack-empty-path-")));
+after(() => {
+  rmSync(EMPTY_PATH_DIR, { recursive: true, force: true });
+});
+const DOCTOR_ENV = { PATH: EMPTY_PATH_DIR, HOME: "/root" };
+
+async function multiStackResult(
+  t: TestContext,
+  probeMultiStack: MultiStackProbe,
+  extra: Partial<DoctorOptions> = {},
+): Promise<CheckResult> {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-doctor-multi-stack-")));
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+  const stateDir = join(base, "state");
+  mkdirSync(stateDir);
+  chmodSync(stateDir, 0o700);
+  const results = await runDoctor({
+    policyPath: join(base, "policy.json"),
+    stateDir,
+    env: DOCTOR_ENV,
+    runCommand: () => Promise.reject(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" })),
+    connectSocket: () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
+    probeMultiStack,
+    ...extra,
+  });
+  const found = results.find((result) => result.id === "multi-stack");
+  assert.ok(found, "expected a result for multi-stack");
+  assert.equal(results.at(-1)?.id, "multi-stack", "multi-stack is the last item");
+  assert.equal(results.at(-2)?.id, "gateway-store", "gateway-store stays directly before multi-stack");
+  return found;
+}
+
+function readingOf(stacks: MultiStackReading["stacks"]): MultiStackProbe {
+  return () => Promise.resolve({ stacks });
+}
+
+void test("multi-stack: runChecks reports a distinct-owner reading last, as a warn", async (t) => {
+  const result = await multiStackResult(
+    t,
+    readingOf([
+      { ownerUid: 1000, keys: ["store:/one/openshell.db"] },
+      { ownerUid: 2000, keys: ["pid:2000:202"] },
+    ]),
+  );
+  assert.equal(result.status, "warn");
+  assert.equal(result.detail, "2 Realm stacks found across 2 accounts");
+  assert.match(result.fix ?? "", /signals no process/);
+});
+
+void test("multi-stack: runChecks fails a same-account reading, and a rejecting probe fails with its code", async (t) => {
+  const same = await multiStackResult(
+    t,
+    readingOf([
+      { ownerUid: 1000, keys: ["store:/one/openshell.db"] },
+      { ownerUid: 1000, keys: ["store:/scratch/openshell.db"] },
+    ]),
+  );
+  assert.equal(same.status, "fail");
+  assert.match(same.fix ?? "", /only one Realm stack per account/);
+  const rejected = await multiStackResult(t, () => Promise.reject(new RealmError("SCHEMA_INVALID")));
+  assert.equal(rejected.status, "fail");
+  assert.match(rejected.detail, /could not be read \(SCHEMA_INVALID\)/);
+});
+
+void test("multi-stack: a hung probe is bounded by probeTimeoutMs and fails TOOL_TIMEOUT through runChecks", async (t) => {
+  const hung: MultiStackProbe = () => new Promise<MultiStackReading>(() => {});
+  const result = await multiStackResult(t, hung, { probeTimeoutMs: 20 });
+  assert.equal(result.status, "fail");
+  assert.match(result.detail, /could not be read \(TOOL_TIMEOUT\)/);
+});
+
+void test("multi-stack: runChecks passes zero-stack and one-stack readings", async (t) => {
+  const none = await multiStackResult(t, readingOf([]));
+  assert.equal(none.status, "pass");
+  assert.equal(none.detail, "no Realm stack found");
+  assert.equal(none.fix, null);
+  const one = await multiStackResult(t, readingOf([{ ownerUid: 1000, keys: ["store:/one/openshell.db"] }]));
+  assert.equal(one.status, "pass");
+  assert.equal(one.detail, "1 Realm stack found");
+  assert.equal(one.fix, null);
+});

@@ -41,6 +41,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "attach-latency-slo",
   "desktop",
   "gateway-store",
+  "multi-stack",
 ];
 
 interface Layout {
