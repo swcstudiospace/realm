@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   LiveEvidenceError,
   evaluate,
@@ -252,4 +255,89 @@ test("usage errors are named LIVE_EVIDENCE_ARGS/BAD_DATE refusals, never silent 
     () => parseArgs(["--skip-live"]),
     (error) => error instanceof LiveEvidenceError && error.code === "LIVE_EVIDENCE_ARGS",
   );
+});
+
+function stateText(status) {
+  return ["---", "milestone: v13.0", `status: ${status}`, "---", "", "# state", ""].join("\n");
+}
+
+// A minimal repo root for runGate's file-backed path: release/milestone.json
+// pins v13.0, STATE.md is written only when state is given, and no
+// v13.0 milestone audit exists.
+function milestoneRoot(state) {
+  const root = mkdtempSync(join(tmpdir(), "live-evidence-gate-"));
+  mkdirSync(join(root, "release"), { recursive: true });
+  mkdirSync(join(root, ".planning"), { recursive: true });
+  writeFileSync(join(root, "release", "milestone.json"), `${JSON.stringify({ milestone: "v13.0", minor: 13 })}\n`);
+  if (state !== undefined) {
+    writeFileSync(join(root, ".planning", "STATE.md"), state);
+  }
+  return root;
+}
+
+function gateOnRoot(root, overrides = {}) {
+  return runGate({
+    root,
+    now: NOW,
+    register: { entries: [] },
+    verifications: {},
+    receipt: null,
+    waivers: [],
+    ...overrides,
+  });
+}
+
+test("a missing current audit is skipped while STATE.md status is not completed, and other checks still fail", () => {
+  const root = milestoneRoot(stateText("in_progress"));
+  try {
+    const passing = gateOnRoot(root);
+    assert.equal(passing.code, 0);
+    assert.deepEqual(passing.failures, []);
+    assert.match(
+      passing.output,
+      /INFO audit-status skipped: \.planning\/v13\.0-MILESTONE-AUDIT\.md not found for milestone v13\.0 while \.planning\/STATE\.md status is in_progress/,
+    );
+    assert.doesNotMatch(passing.output, /FAIL audit-status/);
+    const failing = gateOnRoot(root, { register: { entries: [openEntry()] } });
+    assert.equal(failing.code, 1);
+    assert.deepEqual(
+      failing.failures.map((finding) => finding.condition),
+      ["live-debt"],
+    );
+    assert.match(failing.output, /FAIL live-debt /);
+    assert.match(failing.output, /INFO audit-status skipped: .*v13\.0.*in_progress/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a missing current audit stays strict when STATE.md status is completed", () => {
+  const root = milestoneRoot(stateText("completed"));
+  try {
+    assert.throws(
+      () => gateOnRoot(root),
+      (error) =>
+        error instanceof LiveEvidenceError &&
+        error.code === "LIVE_EVIDENCE_AUDIT_MISSING" &&
+        /v13\.0-MILESTONE-AUDIT\.md/.test(error.message),
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a missing current audit stays strict when STATE.md is missing or unparseable", () => {
+  const cases = [undefined, "# no frontmatter\nstatus: in_progress\n", "---\nmilestone: v13.0\n---\n"];
+  for (const state of cases) {
+    const root = milestoneRoot(state);
+    try {
+      assert.throws(
+        () => gateOnRoot(root),
+        (error) => error instanceof LiveEvidenceError && error.code === "LIVE_EVIDENCE_AUDIT_MISSING",
+        String(state),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
 });
