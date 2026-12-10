@@ -41,6 +41,7 @@ const EXPECTED_CODES: readonly ErrorCode[] = [
   "OPENSHELL_GATEWAY_LOST",
   "ROLLBACK_REFUSED",
   "ROLLBACK_STORE_FAILED",
+  "DAEMON_CONFINED",
 ];
 
 // D-10: retryable true for these codes. AUDIT_WRITE_FAILED is retryable because the tool call did not run.
@@ -81,14 +82,15 @@ const RETRYABLE_FALSE: readonly ErrorCode[] = [
   "SANDBOX_NAME_IN_USE",
   "ROLLBACK_REFUSED",
   "ROLLBACK_STORE_FAILED",
+  "DAEMON_CONFINED",
 ];
 
 const sorted = (xs: readonly string[]): string[] => [...xs].sort();
 
 // The size of the catalogue. Adding a code is a one-line edit here plus one entry in EXPECTED_CODES.
-const CATALOGUE_SIZE = 31;
+const CATALOGUE_SIZE = 32;
 
-void test("the catalogue holds exactly the expected codes: the 20 D-10 codes, PODMAN_UNSUPPORTED_VERSION, AUDIT_WRITE_FAILED, the three 2026-10-22 closure codes, MCP_INPUT_FAILED, CLEANUP_FAILED, DAEMON_START_TIMEOUT, SANDBOX_NAME_IN_USE, AUDIT_OUTCOME_UNKNOWN, OPENSHELL_GATEWAY_LOST, ROLLBACK_REFUSED, and ROLLBACK_STORE_FAILED", () => {
+void test("the catalogue holds exactly the expected codes: the 20 D-10 codes, PODMAN_UNSUPPORTED_VERSION, AUDIT_WRITE_FAILED, the three 2026-10-22 closure codes, MCP_INPUT_FAILED, CLEANUP_FAILED, DAEMON_START_TIMEOUT, SANDBOX_NAME_IN_USE, AUDIT_OUTCOME_UNKNOWN, OPENSHELL_GATEWAY_LOST, ROLLBACK_REFUSED, ROLLBACK_STORE_FAILED, and DAEMON_CONFINED", () => {
   assert.equal(EXPECTED_CODES.length, CATALOGUE_SIZE);
   assert.equal(ERROR_CODES.length, CATALOGUE_SIZE);
   assert.deepEqual(sorted(ERROR_CODES), sorted(EXPECTED_CODES));

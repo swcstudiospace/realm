@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
 import { launchFilteredDaemon, startDetachedDaemon, type SpawnDaemon } from "../../src/daemon/launch.js";
-import { RealmError } from "../../src/core/errors.js";
+import { daemonLogPath } from "../../src/daemon/ensure.js";
+import { makeRealmError, RealmError } from "../../src/core/errors.js";
 import { pollUntil } from "../support/timing.js";
 
 const ENTRY = join("dist", "src", "daemon", "main.js");
@@ -33,6 +34,22 @@ void test("a Node host spawns the daemon with its own runtime", () => {
     const spawns: string[] = [];
     launchFilteredDaemon(ENTRY, stateDir, {}, recordingSpawn(spawns));
     assert.deepEqual(spawns, [process.execPath]);
+  });
+});
+
+void test("a confined launcher refuses with DAEMON_CONFINED and spawns nothing", () => {
+  withStateDir((stateDir) => {
+    const spawns: string[] = [];
+    assert.throws(
+      () => {
+        launchFilteredDaemon(ENTRY, stateDir, {}, recordingSpawn(spawns), () => null, () => {
+          throw makeRealmError("DAEMON_CONFINED");
+        });
+      },
+      (error: unknown) => error instanceof RealmError && error.code === "DAEMON_CONFINED" && !error.retryable,
+    );
+    assert.deepEqual(spawns, []);
+    assert.equal(existsSync(daemonLogPath(stateDir)), false);
   });
 });
 
