@@ -1,13 +1,13 @@
 ---
 gsd_state_version: "1.0"
-milestone: v13.0
-milestone_name: Hardening, live proof and the Muse connector
-current_phase: 89
-status: completed
-stopped_at: Milestone v13.0 complete — override closeout 2026-12-10 (owner HITL complete_now)
-last_updated: "2026-12-10T19:10:00.000Z"
+milestone: v14.0
+milestone_name: Capacity, command suite, WEB3 checkpointing and TEE hardening
+current_phase: 90
+status: in_progress
+stopped_at: v14 kickoff 2026-12-10 — HITL recorded (capacity keep10/prove8, daemon keypair, batched Merkle, anchor-verified rollback, pseudonym memos)
+last_updated: "2026-12-10T20:05:00.000Z"
 last_activity: 2026-12-10
-last_activity_desc: Milestone v13.0 completed (phases 85-89, audit passed_with_accepted_limitations)
+last_activity_desc: Milestone v14.0 created (phases 90-93); discovery + HITL complete
 closeout_type: override_closeout
 state_head: 04887f41f8fed970d1bb7fe577946df9db78f110
 progress:
