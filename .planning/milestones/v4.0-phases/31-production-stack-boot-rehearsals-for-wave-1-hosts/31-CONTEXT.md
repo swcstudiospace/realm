@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: d995ec9d79e04e72c44e6be57031870e769691f9f9d5bc0dee9420fecd0736b0
+---
+
 # Phase 31: Production-stack boot rehearsals for wave 1 hosts - Context
 
 **Gathered:** 2026-11-17, from the Phase 27 to 31 blocks of `.planning/ROADMAP.md`, the v4.0 section of `.planning/REQUIREMENTS.md` (BOOTP-01, BOOTP-02), `test/support/host-live.ts`, `test/support/production-live.ts`, the four gated wave 1 files `test/integration/host-live-{claude,codex,opencode,kimi}.test.ts`, `test/integration/host-live-helpers.test.ts`, `test/support/host-registry.ts`, `docs/integration/{host-plugin-gaps,host-support-matrix,host-plugin-contract,openshell}.md`, the live-window records of Phases 14, 17, 18 and 22 (`.planning/milestones/v3.0-phases/`), `.planning/STATE.md`, and a research pass on 2026-11-17 that ran the installed `claude` 2.1.322 and `codex` 0.154.0 against throwaway stub servers in isolated homes (nothing in a real host configuration, no Podman, no network model call) and read the vendor documentation named under Evidence.
 **Status:** Planned (two plans, nothing executed). BOOTP-01 and BOOTP-02 are registered in `.planning/REQUIREMENTS.md` and mapped to Phase 31 as Planned; the orchestrator closes them after verification. `.planning/ROADMAP.md` still shows Phase 31 with `Plans: 0 plans`; the orchestrator updates it.
 
 <domain>
+
 ## Phase Boundary
 
 Milestone v4.0 decisions fixed by the owner on 2026-11-17 and not reopened here: the Anda bridge is removed as a breaking change with no shim (Phase 28); MCP over stdio stays the transport for agent hosts; Realm is local and single-user only; the release line is 0.4.x. This phase depends on Phase 28: the commit under test is a build that no longer has the Anda bridge, so the production stack the hosts boot is the stack v4.0 ships.
@@ -26,9 +34,11 @@ Out of scope, stated so no task drifts into it:
 - No second live run of the 17-scenario production suite; this phase runs only the host production tests named below.
 - No Kimi Code, OpenCode or other host install on the owner's machine without the owner's decision (OQ-31-01); the default is a named gap.
 - No change to Windows or macOS claims: Linux only (GAP-23-05).
+
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every fact below: source, read or observed date 2026-11-17, tier)
@@ -153,6 +163,7 @@ Plan 31-01 is verified by its own hermetic tests, by the typecheck and lint of t
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `test/support/host-live.ts` (gate order header, `HOST_LIVE`, `runHost`, `runHostProduction`, `collectHostLiveGate`), `test/support/production-live.ts` (`productionSkipReason`, `readLiveInputs`, `createScenarioEnvironment`, `waitForNoResidue`)
@@ -163,9 +174,11 @@ Plan 31-01 is verified by its own hermetic tests, by the typecheck and lint of t
 - `.planning/milestones/v3.0-phases/18-per-project-sandboxes/18-14-PLAN.md` (the live-window checkpoint model), `17-observability-and-tamper-evident-audit/17-05-PLAN.md`, `22-omp-plugin-on-boot/22-VERIFICATION.md` ("Live rehearsal, 2026-11-17"), `24-host-adapters-wave-1-claude-code-opencode-codex-kimi-cli/24-VERIFICATION.md`
 - `docs/integration/anda-replacement-research.md` (the v4.0 rationale; this phase uses only its decisions as stated above)
 - Vendor documentation read 2026-11-17: https://learn.chatgpt.com/docs/config-file/config-reference (Codex configuration reference), https://learn.chatgpt.com/docs/extend/mcp (Codex MCP), https://github.com/openai/codex/releases/tag/rust-v0.154.0, https://www.npmjs.com/package/opencode-ai, https://opencode.ai/docs/mcp-servers/, https://github.com/MoonshotAI/kimi-cli, https://github.com/MoonshotAI/kimi-code, https://moonshotai.github.io/kimi-code/en/reference/kimi-command
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - `hostLiveSkipReason` (`test/support/host-live.ts`) returns `spec.productionGap` as the production skip for a host that has one: that is how codex and kimi skip today; setting `productionGap: null` and `productionTier: true` opens the production gate for codex with no other change to the order.
@@ -178,9 +191,11 @@ Plan 31-01 is verified by its own hermetic tests, by the typecheck and lint of t
 - `test/docs/host-docs.test.ts` holds the page list for the shared docs checks (one level-one heading, code-span paths exist, relative links resolve, no raw angle token) and the link requirements (contract page, `hosts.md`, README link each page in the list).
 - The Realm MCP server answers `server/discover` (modern era) and `initialize` (legacy era) and lists six tools (`src/mcp/server.ts`); Claude 2.1.322 sends both `server/discover` and `initialize`.
 - Evidence directories and the live lock are operator-owned and outside the repository; no repository file records their locations.
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | Requirements | Depends on |
@@ -205,9 +220,11 @@ Plan 31-01 is verified by its own hermetic tests, by the typecheck and lint of t
 - **OQ-31-04.** Is "listed" enough for BOOTP-01's "listed or called" for codex and claude? Default: yes, the requirement text says "or"; a scripted tool call is the deferred idea D-31-07.
 - **OQ-31-05.** [INFERENCE] Whether Claude Code's `claude mcp list` health check finishes within its connection timeout when a cold Realm boot takes up to 230 s (GAP-23-02). The window runs warm; a failure there (not connected) is evidence, not a defect to patch.
 - **OQ-31-06.** [INFERENCE] Whether Kimi Code's MCP surface has a non-interactive validator; plan 31-01 reads the official MCP page and corrects E-31-9.
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - A scripted Responses-API provider so a Codex session calls a Realm tool end to end (D-31-07), and the same idea for Claude Code (`ANTHROPIC_BASE_URL` to a loopback stub), OpenCode and Kimi Code.
@@ -216,4 +233,5 @@ Plan 31-01 is verified by its own hermetic tests, by the typecheck and lint of t
 - Adding `env_vars` to the Codex recipe (OQ-31-03).
 - A T3 tier for the wave 2 config-only hosts (OQ-25-09, GAP-25-07).
 - A CI image that carries `claude`, `codex` and `opencode` so the validator and session tiers run on every pull request.
+
 </deferred>

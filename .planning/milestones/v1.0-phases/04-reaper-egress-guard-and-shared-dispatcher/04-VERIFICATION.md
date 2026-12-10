@@ -5,6 +5,10 @@ status: human_needed
 score: 21/21 must-haves verified
 reverified: 2026-11-17
 reverify_open: 2
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  status: human_needed
 ---
 
 # Phase 4: Reaper, Egress Guard, and Shared Dispatcher — Verification Report

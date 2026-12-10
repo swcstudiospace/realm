@@ -5,6 +5,10 @@ status: gaps_found
 reverified: 2026-11-17
 reverify_open: 4
 score: 10/10 must-haves unit-verified, 5/10 with live-gated parts
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  status: gaps_found
 ---
 
 # Phase 3: Container Runtime and Bridges — Verification Report

@@ -8,6 +8,7 @@ stopped_at: Phase 84 complete — all phases complete
 last_updated: "2026-12-04T15:12:55.140Z"
 last_activity: 2026-12-04
 last_activity_desc: Phase 84 complete
+closeout_type: override_closeout
 state_head: 04887f41f8fed970d1bb7fe577946df9db78f110
 progress:
   total_phases: 0
@@ -223,6 +224,35 @@ Items acknowledged and deferred at milestone close, most recent first:
 
 | Category | Item | Status | Deferred At | Milestone |
 |----------|------|--------|-------------|-----------|
+| Verification gap | Phase 57: 57-VERIFICATION.md [gaps_found] | Acknowledged at v12.0 closeout; carried, not fixed | 2026-12-10 | v12.0 |
+| Verification gap | Phase 58: 58-VERIFICATION.md [gaps_found] | Acknowledged at v12.0 closeout; carried, not fixed | 2026-12-10 | v12.0 |
+| Verification gap | Phase 03: 03-VERIFICATION.md [gaps_found] (archived v1.0) | Acknowledged at v12.0 closeout; carried, not fixed | 2026-12-10 | v12.0 |
+| Verification gap | Phase 04: 04-VERIFICATION.md [human_needed] (archived v1.0) | Acknowledged at v12.0 closeout; carried, not fixed | 2026-12-10 | v12.0 |
+| Verification gap | Phase 05: 05-VERIFICATION.md [human_needed] (archived v1.0) | Acknowledged at v12.0 closeout; carried, not fixed | 2026-12-10 | v12.0 |
+| Verification gap | Phase 06: 06-VERIFICATION.md [gaps_found] (archived v1.0) | Acknowledged at v12.0 closeout; carried, not fixed | 2026-12-10 | v12.0 |
+| Verification gap | Phase 07: 07-VERIFICATION.md [human_needed] (archived v1.0) | Acknowledged at v12.0 closeout; carried, not fixed | 2026-12-10 | v12.0 |
+| Context question | Phase 25: 25-CONTEXT.md | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 45: 45-CONTEXT.md | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 46: 46-CONTEXT.md | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 47: 47-CONTEXT.md | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 48: 48-CONTEXT.md | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 38: 38-CONTEXT.md (archived v6.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 39: 39-CONTEXT.md (archived v6.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 41: 41-CONTEXT.md (archived v6.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 43: 43-CONTEXT.md (archived v6.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 44: 44-CONTEXT.md (archived v6.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 33: 33-CONTEXT.md (archived v5.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 36: 36-CONTEXT.md (archived v5.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 37: 37-CONTEXT.md (archived v5.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 27: 27-CONTEXT.md (archived v4.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 28: 28-CONTEXT.md (archived v4.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 29: 29-CONTEXT.md (archived v4.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 30: 30-CONTEXT.md (archived v4.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 31: 31-CONTEXT.md (archived v4.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 32: 32-CONTEXT.md (archived v4.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 24: 24-CONTEXT.md (archived v3.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 25: 25-CONTEXT.md (archived v3.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
+| Context question | Phase 26: 26-CONTEXT.md (archived v3.0) | Acknowledged at v12.0 closeout; open questions remain in artifact | 2026-12-10 | v12.0 |
 | Requirement | RT-04: in-sandbox AgentOS runner | Deferred by user decision; spike says no-go as designed | 2026-10-22 | follow-up milestone |
 | Requirement | CLI-01: realm up reaches active | Deferred by user decision; fails closed with AGENTOS_NOT_CONFIGURED | 2026-10-22 | follow-up milestone |
 

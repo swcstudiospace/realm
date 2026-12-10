@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 23905953b6059704579200a6f32baaa8ded881db3667581bbaf58095da52fae6
+---
+
 # Phase 47: Legacy kimi production tier and environment forwarding - Context
 
 **Gathered:** 2026-11-19, from the Phase 47 block of `.planning/ROADMAP.md`, KIMV-01 to KIMV-04 in `.planning/REQUIREMENTS.md`, `.planning/MILESTONE-CONTEXT.md` (D-v7-4, the owner decision of 2026-11-19, and the ordering note for Phases 47 and 48), `.planning/PROJECT.md`, `AGENTS.md`, the Phase 43 records (`.planning/milestones/v6.0-phases/43-kimi-and-kimi-code-rehearsal/43-CONTEXT.md`, `43-02-PLAN.md`, `43-02-SUMMARY.md`, `43-VERIFICATION.md`), the rows `GAP-24-02`, `GAP-24-03`, `GAP-43-01`, `GAP-43-02` and `GAP-43-03` of `docs/integration/host-plugin-gaps.md`, `docs/integration/wave1-boot-matrix.md`, `docs/hosts/snippets/kimi.md`, the evidence registry `test/support/host-registry.ts`, the wire recorder and the production runner (`test/support/host-live-session.ts`, `test/support/host-live.ts`, `test/support/host-live-kimi.ts`, `test/integration/host-live-kimi.test.ts`), the MCP server and the stdio session (`src/mcp/server.ts`, `src/cli/stdio-host.ts`, `src/cli/stdio-settle.ts`, `src/daemon/spawn-env.ts`, `src/daemon/main.ts`, `src/runtime/host-paths.ts`), the recipe table (`src/host/runtimes.ts`) and the cross-host contract checks (`test/host/recipes-bare.test.ts`, `test/support/host-contract.ts`). The v6.0 phases are the format precedent (CONTEXT with decisions and open questions, plans with frontmatter, a threat model per plan, blocking-human live windows on the `realmlive` account with the owner authorization carried by the milestone).
 **Status:** Planned (four plans, nothing executed). This phase does not edit ROADMAP, STATE or REQUIREMENTS; the orchestrator registers the plans from the section "Text for the orchestrator" below. The Linear ticket is SPE-34732.
 
 <domain>
+
 ## Phase Boundary
 
 Decisions fixed elsewhere and not reopened here: D-v7-4 (root-cause the legacy kimi-cli 1.51.0 production-tier failure, GAP-43-03, and the environment forwarding of GAP-43-01), D-v7-6 (the release line is 0.7.x), the owner authorization carried since 2026-11-18 (live windows on the `realmlive` account under the shared live lock, with residue checks and evidence outside the repository; scratch installs of host CLIs outside the repository are pre-authorized), D-33-01 (cold attach: `realm mcp` answers the handshake and `tools/list` before the realm is ready), D-34-01 (capability tokens enforce by default, so a live session needs `--host LABEL`), the no-model-turn rule (GAP-31-02) and CAPT-09 (recipes and manifests stay bare: no `env`, token or key member; `test/host/recipes-bare.test.ts`).
@@ -14,6 +22,7 @@ Out of scope, stated so no task drifts into it: a model turn or tool call throug
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (each fact: source, date, tier)
@@ -169,6 +178,7 @@ Tampering: a window run that edits the operator's real Kimi configuration (hash 
 - A network capture of the two Kimi products in a production run (GAP-43-02).
 - An install-time environment capture capability for recipes in general (the shared class of GAP-31-01 for Codex and GAP-43-01), if the owner chooses OD-47-1 (a).
 - A second version of the legacy CLI (GAP-31-03).
+
 </decisions>
 
 ## Text for the orchestrator

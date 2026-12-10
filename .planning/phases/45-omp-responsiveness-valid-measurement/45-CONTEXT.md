@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 78961074c187b0c7440c0abf675b9e5b5c55c10503ecca3314660f40af0f14d7
+---
+
 # Phase 45: Omp responsiveness, a measurement that can yield a valid verdict - Context
 
 **Gathered:** 2026-11-19, from the owner decision of 2026-11-19 (D-v7-2, HITL), `.planning/MILESTONE-CONTEXT.md` (the "Measurement design" proposal), the v6.0 audit (`.planning/milestones/v6.0-MILESTONE-AUDIT.md`: OMPR-01 carried, OMPR-06 partial, finding F-44-01), the Phase 38 and Phase 44 records under `.planning/milestones/v6.0-phases/` (`38-MEASUREMENT.md`, `44-CONTEXT.md`, `44-MEASUREMENT.md`, `44-03-PLAN.md`), `.planning/REQUIREMENTS.md` (OMPV-01 to OMPV-06), `docs/integration/omp.md`, and a fresh read of the tree at `fae4c27` (v0.6.8 plus the v7.0 start): `src/omp/extension.ts` (166 lines), `src/omp/plugin.ts` (1000 lines, at the module-size ceiling), `src/daemon/launch.ts`, `test/omp/extension.test.ts` (the scripted control socket rig), `test/omp/attach-window.test.ts`, `test/integration/omp-responsiveness.test.ts` (779 lines, four tests), `test/support/responsiveness.ts`, `test/support/responsiveness-decision.ts`, `test/support/paired-ab.ts`, `test/support/omp-rpc.ts`.
@@ -6,6 +13,7 @@
 **Linear:** SPE-34730.
 
 <domain>
+
 ## Phase Boundary
 
 Two things went wrong in v6.0 and one thing stayed unproven. The Omp cold-attach responsiveness (OI-11, OMPR-01) never produced a valid verdict, because the harness decided validity from the host one-minute load average (which does not describe what the Omp process saw: finding F-44-01), because the no-extension baseline bound was too tight for a shared host (five of nine baselines missed 500 ms at 0.17 to 0.36 load per CPU), because the control always ran before the cold attach (position and load drift were confounded: the cold attach answered before its own control in all 20 loaded runs of Phase 44), and because the validity of a run was a property of the whole host and not of the measured process tree. The change of Phase 44 (K1 and K2) was therefore never re-proved (OMPR-06: three valid pairs of five, outcome VOID).
@@ -26,9 +34,11 @@ This phase builds a measurement that can yield a valid verdict on this host and 
 - A model-driven tool call, FS-02, TD-06, TD-10, the product spec, `CHANGELOG.md`, version fields, `release/milestone.json`, Phases 46 to 48.
 - The status of UI-01: it stays the owner's call (Phase 27 D-27-08); this phase supplies evidence only.
 - Host changes that need root and affect other users of the shared host (a CPU reservation, cpuset delegation): not done here; only listed as an owner decision (OD-45-1).
+
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (each fact: source, read date, tier)
@@ -258,6 +268,7 @@ No row closes on VOID or on the hermetic probe alone. If the finding names the e
 - The root-assisted isolated tier (OD-45-1) with `cpuset` partitions.
 - A keystroke-echo probe beside `get_state`; a K1-only arm (OQ-44-01); lowering the daemon priority during a cold attach (all deferred in Phases 38 and 44).
 - A quiet-host window under the Phase 38 rule, if the host is ever quiet.
+
 </decisions>
 
 ## Text for the orchestrator
@@ -276,6 +287,7 @@ Plans:
 - [ ] 45-02-PLAN.md: the hermetic in-process stall probe, red first on a seeded blocking attach and load invariant (wave 1)
 - [ ] 45-03-PLAN.md: the harness: scoped runs, contention validity, stall attribution, alternating order, calibration derivation, the verdict table and the paired validity cutover, as code with hermetic tests (wave 2)
 - [ ] 45-04-PLAN.md: the calibration and its freeze, the live verdict window (blocking human), the record, the resolution of OMPR-01, OMPR-06 and OI-11, and the conditional fix (wave 3)
+
 ```
 
 ### REQUIREMENTS.md

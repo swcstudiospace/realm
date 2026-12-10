@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: bf18222818dab3bcd699ea0928eafa223697af8099312764c42d02c943194e45
+---
+
 # Phase 38: Omp responsiveness during cold attach - Context
 
 **Gathered:** 2026-11-18, from `.planning/MILESTONE-CONTEXT.md` (D-v6-2), the v6.0 section of `.planning/REQUIREMENTS.md` (OMPR-01 to OMPR-03), the Phase 38 block of `.planning/ROADMAP.md`, the Phase 36 evidence (`.planning/milestones/v5.0-phases/36-live-re-verification-of-v1-0-open-items/36-DISPOSITIONS.md`, OI-11, F-4 and F-5; `36-CONTEXT.md` D-36-06), `docs/integration/omp.md` (UI-01 detail), and a fresh read of the branch `gsd/v6-plan`: `src/omp/extension.ts`, `src/omp/plugin.ts`, `src/omp/reattach.ts`, `src/omp/host-tools.ts`, `src/host/attach.ts`, `src/host/boot-observer.ts`, `src/daemon/ensure.ts`, `src/daemon/client.ts`, `src/cli/main.ts` (the daemon launch), `src/daemon/node-runtime.ts`, `test/integration/omp-responsiveness.test.ts`, `test/support/responsiveness.ts`, `test/support/omp-rpc.ts`, `test/omp/plugin.test.ts`, `test/omp/extension.test.ts`.
@@ -5,6 +12,7 @@
 **Format and depth:** the v5.0 phases under `.planning/milestones/v5.0-phases/` (CONTEXT with decisions and open questions, plans with frontmatter, threat model per plan, blocking-human live window with the owner authorization of 2026-11-18).
 
 <domain>
+
 ## Phase Boundary
 
 The Omp cold attach is measured on a quiet host and, only if the measurement exceeds the harness thresholds, fixed and measured again. The measurement is the existing harness `test/integration/omp-responsiveness.test.ts` with its verdict (`responsivenessProblems`, `test/support/responsiveness.ts`) unchanged: `get_state` every 250 ms from Omp process start until the status item reads `realm active`; all probes answered, maximum at most 1000 ms, 95th percentile at most 500 ms, at least 40 probes, a window of at least 10 s, `realm active` reached, one-minute load per CPU below 0.5.
@@ -22,9 +30,11 @@ What this phase adds beyond a bare re-run, because the code read below shows the
 - Weakening fail closed: the order "mode applied, then client adopted, then painted" in `attach` (`src/omp/plugin.ts`), the `tool_call` guard, the `REALM_NOT_ACTIVE` refusal of every Realm tool with no client.
 - Any model-driven tool call through Omp, FS-02, TD-06, TD-10, the product spec, `CHANGELOG.md`, version fields, `release/milestone.json`.
 - Phases 39 to 43.
+
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every fact below: source, read date 2026-11-18, tier)
@@ -206,4 +216,5 @@ The numbers and host facts go in `38-MEASUREMENT.md` (this phase) and in `docs/i
 - Lowering the priority of the daemon and its children during a cold attach on a loaded host (a mitigation, not a fix; needs its own measurement).
 - A progress channel from the daemon to the Omp status item during `up` (a product feature).
 - A keystroke-echo probe (a UI-level measure) beside `get_state`; UI-01 is the owner's call.
+
 </decisions>

@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 912c575df7e05f84d1daf9307269c94804ea04f5585a63c0a6afcb656031f202
+---
+
 # Phase 29: MCP tool annotations - Context
 
 **Gathered:** 2026-11-17, from the v4.0 worktree (`src/mcp/server.ts`, `src/mcp/protocol.ts`, `src/contract/tools.schema.json`, `src/tools/dispatch.ts`, `src/lifecycle/controller.ts`, `src/runtime/hardening.ts`, `test/mcp/*`, `test/support/fake-tools.ts`, `scripts/check/mcp-smoke.mjs`, `docs/integration/mcp.md`, `docs/integration/anda-replacement-research.md`), the MCP specification pages named in E-01 to E-07, and the milestone decisions of the owner (2026-11-17).
 **Status:** Planned (two plans, nothing executed). Requirement ids MCPA-01 and MCPA-02 are in `.planning/REQUIREMENTS.md` (v4.0 section); this phase does not edit ROADMAP, STATE or REQUIREMENTS.
 
 <domain>
+
 ## Phase Boundary
 
 `realm mcp` lists six tools (`exec`, `read`, `write`, `list`, `status`, `retry`) from one static table (`MCP_TOOL_DESCRIPTORS` in `src/mcp/server.ts`). Each descriptor has `name`, `description` and `inputSchema` and nothing else. Today a host that applies the specification's defaults to an unannotated tool must assume the worst for every one of them: not read-only, destructive, not idempotent, open world (E-03). A host that wants to skip a prompt for `read`, `list` and `status` has no signal to do so (`docs/integration/anda-replacement-research.md`, "No tool annotations").
@@ -23,9 +31,11 @@ Out of scope (not claimed):
 - **No host-behaviour claim.** What a given host does with the hints (auto-approve, prompt, plan mode, ignore) is host-dependent and was not observed on this machine; the docs say so (D-29-08). No host is driven in this phase except an optional connectivity recheck (plan 29-02, verification).
 - **No `outputSchema`, `icons` or `_meta`** on descriptors, no `execution` field, no new MCP method, no change to the Anda removal (Phase 28) or to the capability-token spike (Phase 30; it may cite the hints as a consumer-side signal only).
 - **No CHANGELOG edit** (release-owned, generated from commits) and no version change. The release line is 0.4.x and this change is additive.
+
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (specification facts: source, read date 2026-11-17)
@@ -134,6 +144,7 @@ Offline: `npm run build`, the named test files, `npm run test:scripts`, `npm run
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `src/mcp/server.ts`, `src/mcp/protocol.ts` (descriptor table, `toolListResult`, era handling).
@@ -143,9 +154,11 @@ Offline: `npm run build`, the named test files, `npm run test:scripts`, `npm run
 - `docs/integration/mcp.md` (Q3, Q6), `docs/integration/anda-replacement-research.md` (section 3.1, S4, S19, phase table row 29), `AGENTS.md` and `CONTRIBUTING.md` (gate descriptions).
 - The MCP pages of E-01 to E-05.
 - `.planning/ROADMAP.md` Phase 29 and `.planning/REQUIREMENTS.md` MCPA-01, MCPA-02.
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - `TOOL_NAMES` in `src/mcp/server.ts` is the single ordered list; `TOOL_INPUT_SCHEMAS` and `TOOL_DESCRIPTIONS` are `Record` over `ToolName`, so adding a third `Record` for annotations follows the file's own pattern and gets exhaustiveness from the compiler.
@@ -153,9 +166,11 @@ Offline: `npm run build`, the named test files, `npm run test:scripts`, `npm run
 - `test/mcp/descriptors.test.ts` loads the frozen schema with `readFileSync("src/contract/tools.schema.json")` relative to the repository root, the same pattern the pins use.
 - `scripts/check/mcp-smoke.mjs` exports its pure checkers (`checkEras`, `compareStatus`, `frameFor`, `parseReplies`) so `mcp-smoke.test.mjs` can feed them replies; the new table and check follow that.
 - The docs site and `check:docs` read published markdown; the Q9 table is plain GFM.
+
 </code_context>
 
 <specifics>
+
 ## Requirement IDs
 
 | Id | Meaning in this phase |
@@ -175,13 +190,16 @@ Offline: `npm run build`, the named test files, `npm run test:scripts`, `npm run
 - **OQ-29-03.** `title` is emitted at the top level and in `annotations` (D-29-02). Default: both, equal.
 - **OQ-29-04.** `write` is destructive and idempotent. A host that prompts on destructive writes will prompt on every write, including creating a new file, because the descriptor cannot tell the cases apart. Default: accept (never understate); a create-only variant would be a contract change.
 - **OQ-29-05.** [INFERENCE] How Claude Code 2.1.x, Grok Build 1.0.x, Omp and the other hosts use the hints is not verified. Default: documented as host-dependent. A later live rehearsal could observe a prompt change; it is not required for MCPA-01 or MCPA-02.
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - Policy-derived or per-project annotations (needs the policy at `tools/list` time and a cache story).
 - A create-only `write` mode so a host can tell creation from overwrite (changes the frozen contract).
 - Observing real host behaviour with the hints (a prompt-versus-no-prompt rehearsal per host).
 - `outputSchema` for the tool outcomes, descriptor `icons`, and a CI check that fails when a future tool is added without a pinned row (the compile-time `Record` already forces the source side; the test side is the exact-tool-set pin).
+
 </deferred>

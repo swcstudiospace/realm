@@ -5,6 +5,10 @@ status: gaps_found
 score: 5/5 must-haves verified (unit evidence on disk; live-client checks remain)
 reverified: 2026-11-17
 reverify_open: 4
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  status: gaps_found
 ---
 
 # Phase 6: CLI, Daemon, and Host Packaging — Verification Report

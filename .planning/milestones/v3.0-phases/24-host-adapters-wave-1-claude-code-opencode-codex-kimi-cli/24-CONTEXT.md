@@ -1,9 +1,17 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 46ed76ab43daa78960c04fdee8ce5f534a3df25a8e5dbb30e6c50c07136fde24
+---
+
 # Phase 24: Host adapters wave 1 (Claude Code, OpenCode, Codex, Kimi CLI) - Context
 
 **Gathered:** 2026-11-17, from the merged Phase 21 to 23 code (`src/host/*.ts`, `src/cli/host.ts`, `src/doctor/host-checks.ts`, commit 82928b6), the Phase 21 to 23 planning files, `docs/integration/{host-plugin-contract,hosts,mcp}.md`, `docs/hosts/snippets/claude-code.md`, `adapters/claude-plugin`, and a research pass on 2026-11-17 that read the official documentation of each host, read the open-gsd/gsd-core installer source at commit 69d604e (`bin/install.js`, `src/runtime-homes.cts`, `src/runtime-name-policy.cts`), and ran the host CLIs that exist on this machine or could be fetched into a scratch directory, always with an isolated `HOME` (never the real one).
 **Status:** Planned (four plans, nothing executed). Requirement IDs ADPT-01..ADPT-09 are defined in this file's `<specifics>` block and are not yet in `.planning/REQUIREMENTS.md`; the orchestrator registers them with gsd-tools. `.planning/ROADMAP.md` still shows Phase 24 as "To be planned"; the orchestrator updates it.
 
 <domain>
+
 ## Phase Boundary
 
 Phases 21 to 23 made the contract, the installer engine, the Omp recipe and the boot path. Phase 24 gives the four other proven hosts a real installer recipe, so that `realm host install <host>` registers `realm mcp --host <host>` in the host's own user-level MCP configuration, and `realm host status`, `realm doctor`, `realm host uninstall` work for them on fixture hosts. The direction is fixed by the owner (carried from Phase 21, not reopened): the plugin loads into each CLI agent; the agent is the host process and Realm is the sandbox it attaches to. Omp plus Claude Code, OpenCode, Codex and Kimi CLI are proven end to end; every other runtime is config-only (Phase 25). Enterprise baseline only: the structured logger (`src/observe/logger.ts`), redaction (`src/audit/redact.ts`), least privilege through the existing policy gates, the hash-chained audit (`src/audit/log.ts`). No second logging, redaction or audit mechanism, no new npm dependency. Merge on green CI (GitHub-hosted runners).
@@ -19,6 +27,7 @@ Out of scope (planned elsewhere or not claimed): the 13 other runtimes (Phase 25
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every host fact below: source, read date 2026-11-17, tier)
@@ -152,6 +161,7 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `.planning/ROADMAP.md` Phase 24 to 26; `.planning/phases/21-host-plugin-contract-and-installer/21-CONTEXT.md`, `.planning/phases/22-omp-plugin-on-boot/22-CONTEXT.md` (recipe, live rehearsal and plan format), `.planning/phases/23-boot-integration-for-host-plugins/23-CONTEXT.md` (the `--host` boot path, presence, metrics).
@@ -160,9 +170,11 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 - `docs/integration/{host-plugin-contract,hosts,mcp}.md`, `docs/hosts/snippets/{claude-code,omp}.md`, `adapters/claude-plugin`.
 - Evidence sources (all read 2026-11-17): https://code.claude.com/docs/en/mcp.md; https://developers.openai.com/codex/mcp; https://opencode.ai/docs/config.md, https://opencode.ai/docs/mcp-servers.md, https://opencode.ai/docs/migrate-v1.md; https://github.com/MoonshotAI/kimi-cli; https://moonshotai.github.io/kimi-cli/en/customization/mcp.html and .../configuration/{data-locations,env-vars}.html; https://www.kimi.com/code/docs/en/kimi-code-cli/customization/mcp.html and .../configuration/{data-locations,env-vars}.html; open-gsd/gsd-core at commit 69d604e (`bin/install.js`, `src/runtime-homes.cts`, `src/runtime-name-policy.cts`); local observation of `claude` 2.1.322, `codex-cli` 0.154.0, opencode-ai 1.19.5, kimi-cli 1.52.0 and 1.51.0.
 - `scripts/check/{export-usage-gate,module-size,host-paths}.mjs`, `scripts/check/export-usage-allowlist.json`.
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - `HOST_RUNTIMES` (`src/host/runtimes.ts`) is a full `Record<HostId, HostRuntimeEntry>`; only `omp` has a recipe. `entry()` freezes the top level, a copy of the recipe and `conflicts`; `resolveHomes` joins `env.home` and replaces the whole list with an absolute override.
@@ -171,9 +183,11 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 - `json-merge` (`src/host/recipe.ts`) preserves indent, line endings and trailing newline, creates missing parent objects and records them for removal, refuses a non-object parent (`foreign-content`), an unowned different value (`foreign-content`), lossy numbers and non-JSON (`unparseable`); uninstall removes the key, empties created parents and removes a file it created when it ends empty.
 - `defaultManifestFor(id)` already launches `realm mcp --host <id>` for the 18 `mcp-config` hosts; `realm mcp --host` accepts only those ids; presence markers, per-host boot counters and the `host-boot` audit chain exist (Phase 23).
 - Tests: `test/host/omp-recipe.test.ts` is the model for a recipe suite (fixture host, golden bytes, hostile cases, a real import of the shim); `test/support/fixture-host.ts` builds temp homes and entries and has `treeHash`; `test/cli/host.test.ts` injects a runtime table and pins "recipe ready for omp, pending for the other 18" on the real table and "ready for 2" on an injected table; both counts change here; `test/host/runtimes.test.ts` pins homes, tiers, overrides and binaries per host; live tests follow `test/integration/omp-boot-install.test.ts` and `test/support/omp-live.ts`.
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | Requirements | Depends on |
@@ -208,12 +222,15 @@ Offline acceptance is `node:test` from compiled output (`npm run build`, then th
 - **OQ-24-05.** [INFERENCE] Whether Codex rewrites `config.toml` in a way that keeps the marker comments and the block bytes, and what `codex mcp remove realm` leaves behind (R-24-04). T2 records both on 0.154.0: it runs `codex mcp add other -- other-cmd` after the install and re-checks the block and status, then runs the remover and records the effect. If Codex does not keep the markers, the Codex recipe needs another ownership strategy before it can be called proven, and that finding goes back into plan 24-02.
 - **OQ-24-06.** [INFERENCE] Real MCP start timeouts versus a cold first boot of up to 230 s (carried from Phase 23 OQ-23-01): Codex documents a per-server `startup_timeout_sec` (E-X4); Kimi Code is reported to default to 30 s (search summary, not read directly); no value was found for Claude Code or OpenCode. No recipe writes a timeout; T3 on a cold stack would show it.
 - **OQ-24-07.** Which of `opencode.json` and `opencode.jsonc` wins for a same-named server in one directory (E-O3 shows both load).
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - Project-scope install (`.mcp.json`, `.codex/config.toml`, `opencode.json`, `.kimi-code/mcp.json`) and a Claude plugin-registry install of `adapters/claude-plugin`; a `--launch-path` option that writes an absolute command; a workspace-mount overlay that hides host-config names from the workload (OQ-24-03); a JSONC-aware merge for OpenCode.
 - The 13 other runtimes (Phase 25); the published conformance package and author docs (Phase 26).
 - Raising `src/host` coverage floors in `scripts/check/coverage-floors.json` (the orchestrator runs `node scripts/check/coverage.mjs --write` after the parent test run, as in Phases 21 and 22).
+
 </deferred>

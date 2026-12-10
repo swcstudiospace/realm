@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 4023f645dd86dac3805f509f7c58221c31786c507dbb26a391d06d03b391e8ee
+---
+
 # Phase 32: Capability tokens for stdio hosts - Context
 
 **Gathered:** 2026-11-17, from the Phase 30 spike (its note `docs/integration/capability-token-spike.md`, its prototype `scripts/spike/capability-token/` and `30-01-SUMMARY.md`, read read-only from the Phase 30 worktree, where they are still uncommitted), `.planning/phases/30-capability-token-spike/30-CONTEXT.md`, and a fresh read of `origin/main` at commit 29d2f2f (release v0.4.3): `src/daemon/{channel,client,daemon,host-boot,spawn-env,ensure}.ts`, `src/cli/{main,stdio-host,host}.ts`, `src/host/{attach,boot-driver,capabilities,manifest,runtimes,types}.ts`, `src/tools/dispatch.ts`, `src/audit/{log,redact,reconcile}.ts`, `src/core/{policy,errors}.ts`, `src/core/policy.schema.json`, `src/contract/validate.ts`, `src/doctor/{checks,host-checks}.ts`, `src/omp/extension.ts`, `docs/policy-reference.md`, `AGENTS.md`, `package.json`, and the module-size and export-usage gates under `scripts/check/`.
@@ -5,6 +12,7 @@
 **Precondition:** Phase 30's spike note must be on the branch before plan 32-03 runs (it appends a section to it). Phase 32 depends on Phase 30 only for that note and for the recorded measurements E1 to E9; no Phase 32 code imports anything from the spike prototype.
 
 <domain>
+
 ## Phase Boundary
 
 Build the C2 design of the Phase 30 spike into `src`, minimally: a per-session, per-host HMAC capability token that the Realm daemon mints, the stdio host (`realm mcp --host ID`, `realm acp --host ID`) carries in its control requests, and the daemon verifies before the dispatcher runs. Verification fails closed and works together with policy: the token can only narrow what the policy already grants. A verified token names the host and the key id, and both are written on the audit lines of the call. The build also contains the redaction pattern for the token shape, key rotation, a doctor check, and the policy and config surface that selects the per-host profile.
@@ -38,9 +46,11 @@ The Phase 30 spike ran its frozen decision rule. Criterion M1 was **not demonstr
 - No change to the 0600 control socket, the sandbox mount set, the Anda removal, or the 18 host recipes (D-32-02).
 - No token in any recipe, host config, environment variable, argv, daemon spawn environment or file other than the daemon's key file.
 - No change to `docs/specs/realm-spec.xml` (read as the product spec; not edited, as for Phase 28) and no CHANGELOG or version edit (release-owned).
+
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every fact below: source, read date 2026-11-17, tier)
@@ -246,6 +256,7 @@ Assets: the ability to call `read`, `write`, `exec`, `list`, `retry` through the
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `docs/integration/capability-token-spike.md` (Phase 30, sections 1 to 4 and the experiment record) and `.planning/phases/30-capability-token-spike/30-01-SUMMARY.md`, `30-CONTEXT.md`.
@@ -254,9 +265,11 @@ Assets: the ability to call `read`, `write`, `exec`, `list`, `retry` through the
 - `docs/policy-reference.md`, `docs/integration/{mcp,hosts,host-plugin-contract,runtime-decision}.md`, `AGENTS.md` (line 176: the control socket is user-only).
 - `scripts/check/{module-size,export-usage-gate,host-paths}.mjs` and the coverage floors.
 - Style precedent: `.planning/phases/29-mcp-tool-annotations/29-01-PLAN.md`, `29-02-PLAN.md`.
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - The attach sequence is shared (`src/host/attach.ts`); the only thing that differs per host is the `connect` seam. Adding an optional third argument there reaches MCP, ACP and Omp with one change.
@@ -265,9 +278,11 @@ Assets: the ability to call `read`, `write`, `exec`, `list`, `retry` through the
 - `CallScope` is spread into every audit line, so the attribution change is one optional pair of fields plus their validation in `appendAudit`.
 - The doctor and `realm host` follow fixed patterns (a result-shaped item appended last; a verb parser with a usage constant), so the operator surface adds one module and one verb.
 - The policy schema and its property tests read their defaults and bounds from the schema file, so the new key is pinned by changing the schema and the test key lists together.
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | What |
@@ -297,11 +312,13 @@ Milestone list line (add after the Phase 31 line):
 
 ```
 - [ ] **Phase 32: Capability tokens for stdio hosts** - Per-session, per-host HMAC capability tokens minted by the daemon and carried by stdio hosts, verified before dispatch and fail-closed together with policy, with per-host profiles, audit attribution, key rotation and a doctor check, and an honest record of what they do not stop (owner override of the Phase 30 outcome, 2026-11-17).
+
 ```
 
 Detail block (add after the Phase 31 block; the `gsd-tools phase add` command writes a stub there, and this worktree's ROADMAP.md and state.json were restored to origin/main after that command ran, so the orchestrator applies the block):
 
 ```
+
 ### Phase 32: Capability tokens for stdio hosts
 
 **Goal:** A per-session, per-host capability token minted by the daemon and carried by stdio hosts gives per-host least privilege and verified audit attribution, fails closed together with policy, and is documented with the limits the Phase 30 spike measured (no defence against a same-uid reader of the token); built on the owner's override of 2026-11-17.
@@ -313,6 +330,7 @@ Plans:
 - [ ] 32-01-PLAN.md: token, keyring and rotation, mapping and profiles, policy key, redaction (wave 1)
 - [ ] 32-02-PLAN.md: control frame, gate, audit attribution, client, stdio and Omp hosts, seeded wire matrix (wave 2)
 - [ ] 32-03-PLAN.md: realm host token, doctor item, recipe guard, docs and decision record (wave 3)
+
 ```
 
 ## Requirement rows for the orchestrator (REQUIREMENTS.md, v4.0 section, after CAPT-01)
@@ -326,6 +344,7 @@ Plans:
 - [ ] **CAPT-07**: The verified host and key id are recorded on the audit lines of every tokened call; attaches and refusals are audited within a bound; the chain covers the fields
 - [ ] **CAPT-08**: realm host token status and rotate work without a daemon; a doctor item capability-tokens reports mode, keyring and misconfiguration
 - [ ] **CAPT-09**: The delivery decision, the limits (no defence against a same-uid reader) and the owner override are documented and tested; the 18 default manifests and 15 recipes are unchanged
+
 ```
 
 Traceability table rows (after the CAPT-01 row):
@@ -361,9 +380,11 @@ Also for Phase 30's own block: the orchestrator may note that Phase 30's recorde
 5. The token appears nowhere outside the process memory of the attached host and the wire of one socket request: not in any log, audit file, doctor or CLI output, environment, argv, recipe or state file.
 6. `realm host token rotate` changes the active kid with no hosts disturbed; `--revoke-previous` refuses old tokens at once; the doctor item reports the state.
 7. The docs state, in the first paragraph of the new section, that a same-uid reader is not stopped.
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - An optional per-host enrollment secret presented at attach (the only way to authenticate the attach against a same-uid reader that cannot read the state directory); costs an install step and re-opens the file-at-rest problem.
@@ -372,4 +393,5 @@ Also for Phase 30's own block: the orchestrator may note that Phase 30's recorde
 - A control-level distinction between an expired and a denied token (would need a catalogue code) so that clients could re-attach automatically after a revocation.
 - Per-workspace opt-in (the policy is one document per daemon).
 - Streamable HTTP with OAuth for remote hosts; peer credentials; per-model identity.
+
 </deferred>

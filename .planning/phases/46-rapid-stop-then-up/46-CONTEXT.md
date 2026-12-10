@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: c2865be8d070f905c85a21f725214a91654e39c1de9656c47d7175b9c9f5b2b1
+---
+
 # Phase 46: Rapid stop then up (F-41-1) - Context
 
 **Gathered:** 2026-11-19, from `.planning/MILESTONE-CONTEXT.md` (D-v7-3), the STOP-01 to STOP-04 text of `.planning/REQUIREMENTS.md` (v7.0), the Phase 46 block of `.planning/ROADMAP.md`, `.planning/milestones/v6.0-phases/41-daemon-teardown-flake/41-VERIFICATION.md`, `41-02-SUMMARY.md` and `41-CONTEXT.md`, `.planning/milestones/v6.0-MILESTONE-AUDIT.md` (finding F-41-1), the F-41-1 paragraph of `docs/integration/runtime-decision.md`, the Phase 41 live test (`test/integration/daemon-stop-live.test.ts`, `test/support/daemon-stop-live.ts`), the production live helpers (`test/support/production-live.ts`, `test/integration/production-driver.test.ts` settle step), and a fresh read of the code named in the evidence table, at the branch head of this worktree.

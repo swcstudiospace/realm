@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 4384bf8ec6f7e540acbc9d7f19966318502cbcd6fe372732fd189c3f938850ee
+---
+
 # Phase 33: Cold attach - Context
 
 **Gathered:** 2026-11-18, from `.planning/MILESTONE-CONTEXT.md` (D-v5-2), the v5.0 section of `.planning/REQUIREMENTS.md` (COLD-01 to COLD-04), the Phase 33 block of `.planning/ROADMAP.md`, the v4.0 audit, and a fresh read of the branch `gsd/v5-plan`: `src/cli/stdio-host.ts`, `src/cli/main.ts` (the `runStdio` call site), `src/mcp/server.ts`, `src/mcp/protocol.ts`, `src/host/{boot-driver,attach,boot,boot-observer}.ts`, `src/daemon/{daemon,client}.ts`, `src/core/{errors,states,status}.ts`, `docs/integration/{mcp,acp,host-plugin-contract,host-plugin-gaps,wave1-boot-matrix}.md`, `test/support/{host-live,stdio-world,stdio-host-harness,capability-harness}.ts`, `test/cli/stdio-host.test.ts`, `scripts/check/mcp-smoke.mjs`.
@@ -5,6 +12,7 @@
 **Format and depth:** the v4.0 phases 28, 29, 31 and 32 under `.planning/milestones/v4.0-phases/` (CONTEXT, three PLAN files, threat model per plan, blocking-human live window).
 
 <domain>
+
 ## Phase Boundary
 
 `realm mcp` (`src/cli/stdio-host.ts`) answers the MCP handshake (`initialize`, `server/discover`) and `tools/list` before `ensure` and `up` complete. Until the session is ready the realm is not active: every tool call is refused with the existing not-active refusal (`REALM_NOT_ACTIVE`, a catalogue code, retryable) and never reaches the daemon or the sandbox. When the session becomes ready, the same stdio connection serves tool calls with no reconnect. The warm path, the status vocabulary, the audit lines and the error catalogue do not change.
@@ -23,9 +31,11 @@ D-v5-2 (2026-11-18, HITL): serve the MCP handshake before `ensure` and `up` comp
 - Any change to the retryable flag a refusal carries after the first attempt has settled (see D-33-06).
 - kimi and kimi-code (named gaps), UI-01, FS-02, TD-06, TD-10.
 - `CHANGELOG.md`, version fields, `release/milestone.json`: the release job owns them.
+
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every fact below: source, read date 2026-11-18, tier)
@@ -162,6 +172,7 @@ Plan 33-02 writes the behaviour into `docs/integration/mcp.md` (Q7), `docs/integ
 </decisions>
 
 <canonical_refs>
+
 ## Canonical References
 
 - `.planning/MILESTONE-CONTEXT.md` (D-v5-2), `.planning/REQUIREMENTS.md` (COLD-01 to COLD-04), `.planning/ROADMAP.md` (Phase 33 block).
@@ -169,9 +180,11 @@ Plan 33-02 writes the behaviour into `docs/integration/mcp.md` (Q7), `docs/integ
 - `docs/integration/mcp.md` (Q6 eras, Q7 boot sequence), `docs/integration/acp.md` (Q6), `docs/integration/host-plugin-contract.md` (Boot integration), `docs/integration/host-plugin-gaps.md` (GAP-23-02, GAP-31-03, GAP-31-04), `docs/integration/wave1-boot-matrix.md`, `docs/integration/host-support-matrix.md`, `docs/hosts/snippets/{claude-code,codex,opencode}.md`.
 - `test/support/{host-live,stdio-world,stdio-host-harness,capability-harness,fake-execution,production-live,host-registry}.ts`, `test/cli/stdio-host.test.ts`, `test/host/boot-driver.test.ts`, `test/docs/{host-gaps,wave1-boot-matrix,host-docs}.test.ts`, `scripts/check/mcp-smoke.mjs`.
 - v4.0 precedents: `.planning/milestones/v4.0-phases/31-production-stack-boot-rehearsals-for-wave-1-hosts/` (the live window protocol) and `32-capability-tokens-for-stdio-hosts/` (plan format, threat model, `untilReplyOn` and rig helpers).
+
 </canonical_refs>
 
 <code_context>
+
 ## Existing Code Insights
 
 - The boot driver already models the state this phase needs: `client` null plus `link` `off` or `attaching` is "not active yet", and its `call` already refuses locally with a catalogue code. The phase moves when the server starts, and fixes the two places where the in-flight attempt was not treated as a pending state (the retryable flag, the `retry` tool).
@@ -179,9 +192,11 @@ Plan 33-02 writes the behaviour into `docs/integration/mcp.md` (Q7), `docs/integ
 - `createMcpServer` is already independent of the driver: it takes `{ call }`. Nothing in `src/mcp` changes.
 - `runStdioHost` keeps its closure-object pattern (`attachSeen`) for values written inside callbacks and read after awaits; the new settle state follows it.
 - The observer writes the marker and the `attached` report only after a client is adopted, so they double as the exact readiness signal for tests.
+
 </code_context>
 
 <specifics>
+
 ## Wave Structure
 
 | Wave | Plan | Autonomous | What |
@@ -211,9 +226,11 @@ Plan 33-02 writes the behaviour into `docs/integration/mcp.md` (Q7), `docs/integ
 2. After the held `up` is released, the same connection forwards a call, with no reconnect. A refused-up, a failed boot and a signal in the window each behave as the D-33-05 table says.
 3. The warm path, the status labels and the audit lines are unchanged: the existing contract, equivalence and smoke tests pass (with the readiness wait added where a test raced the boot), the error catalogue still has 29 codes, and the end-to-end audit lines carry the host and the kid.
 4. The claude, opencode and codex production tiers pass from a cold start on the live stack with the warm-up removed, the direct probe shows the early handshake and the transition on one connection, and `GAP-31-04` and `GAP-23-02` are closed with that dated evidence.
+
 </specifics>
 
 <deferred>
+
 ## Deferred Ideas
 
 - A progress or readiness signal to the host (a `notifications/message` log notice, or `listChanged` with a state-dependent list): not needed for the goal and it changes a pinned protocol surface.
@@ -221,4 +238,5 @@ Plan 33-02 writes the behaviour into `docs/integration/mcp.md` (Q7), `docs/integ
 - Making `retryable` true after a failed first attempt when the code is retryable and the `retry` tool exists (D-33-06): a contract change for a separate decision.
 - Pre-warming the session at `realm host install` time or from a host hook: a different product feature.
 - Measuring each host's real connect timeout (GAP-23-02's original ask): the live window records what the three hosts do cold, not their configured limits.
+
 </deferred>

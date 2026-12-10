@@ -1,3 +1,10 @@
+---
+audit_acknowledged:
+  milestone: v12.0
+  at: 2026-12-10
+  questions_digest: 4cb8b4477cd86a350daa0c447683a9ce3a78efe8407b1d377c5182399ad15789
+---
+
 # Phase 44: Omp non-blocking cold attach (owner-directed from loaded-host evidence) - Context
 
 **Gathered:** 2026-11-19, from the owner decision relayed by Main (HITL 2026-11-18/19), `.planning/phases/38-omp-responsiveness-during-cold-attach/38-MEASUREMENT.md` and `38-VERIFICATION.md` (the quiet-host window of 2026-11-18 23:32 UTC to 2026-11-19 01:18 UTC, outcome VOID), the conditional plans `38-02-PLAN.md` and `38-03-PLAN.md` (never executed), `38-CONTEXT.md` (D-38-01 to D-38-10, E-38-01 to E-38-12), `.planning/MILESTONE-CONTEXT.md` (D-v6-2), and a fresh read of the branch `gsd/phase-44-plan` at origin/main `d2edfe7` (v0.6.4): `src/omp/extension.ts` (159 lines), `src/omp/plugin.ts` (991 lines), `src/cli/main.ts` (923 lines), `src/daemon/ensure.ts`, `src/daemon/node-runtime.ts`, `src/daemon/spawn-env.ts`, `src/host/attach.ts`, `eslint.config.js`, `scripts/check/gate-closure.mjs`, `test/integration/omp-responsiveness.test.ts` (530 lines), `test/support/responsiveness.ts`, `test/support/responsiveness-decision.ts`, `test/support/omp-rpc.ts`, `test/omp/plugin.test.ts`, `test/omp/extension.test.ts`, `docs/integration/omp.md`.
@@ -5,6 +12,7 @@
 **Format and depth:** the v5.0 and v6.0 phases (CONTEXT with decisions and open questions, plans with frontmatter, threat model per plan, blocking-human live window with the owner authorization of 2026-11-18).
 
 <domain>
+
 ## Phase Boundary
 
 The Omp extension path is changed so that Omp's event loop is free for as much of the cold attach as the extension controls, the harness that measures it is corrected where the Phase 38 evidence supports a correction, and the effect of the change is measured by a paired before/after comparison on the loaded host that is all this machine offers, labelled `loaded, paired` and never cited as a quiet-host measurement.
@@ -24,9 +32,11 @@ Three changes and one proof:
 - Reordering `setHostMode`, lowering process priority of the daemon or its children, a worker thread or second process for the attach, a dynamic `import()` of the CLI at spawn time (all rejected in `38-CONTEXT.md` D-38-05; unchanged).
 - Anything that runs before a session is ready (no mutation, no tool call reaches the daemon before a client is adopted).
 - A third arm (K1 only), a quiet-host window, any model-driven tool call, FS-02, TD-06, TD-10, the product spec, `CHANGELOG.md`, version fields, `release/milestone.json`, Phases 39 to 43.
+
 </domain>
 
 <decisions>
+
 ## Implementation Decisions
 
 ### Evidence (every fact below: source, read date 2026-11-19, tier)
@@ -222,6 +232,7 @@ OI-11's label after Phase 44 is `Carried (no quiet slot; owner override D-44-01;
 - A quiet-host window under the Phase 38 rule with the corrected window, if the host is ever quiet (closes OI-11 on a `PASS`).
 - A K1-only arm (OQ-44-01); a keystroke-echo probe beside `get_state`; lowering the priority of the daemon during a cold attach (all as in Phase 38).
 - Isolating the baseline instability (F-44-01) with a dedicated CPU-pinned run, if PSI shows it is host contention.
+
 </decisions>
 
 ## Text for the orchestrator
@@ -234,11 +245,13 @@ Milestone list line (add after the Phase 43 line, in the v6.0 list):
 
 ```
 - [ ] **Phase 44: Omp non-blocking cold attach (owner-directed from loaded-host evidence)** - The Omp extension path is made lighter and later at the start of the attach (the daemon-launch module split so the extension no longer loads the CLI graph, the attach started one turn after the session handler), the responsiveness harness reads its verdict from the Omp ready frame with a labelled control-relative secondary measure, and the change is re-proved by a paired before/after comparison on the loaded host, labelled loaded and paired, on the owner's override of the VOID outcome of Phase 38 (D-44-01, 2026-11-18/19).
+
 ```
 
 Detail block (add after the Phase 43 block):
 
 ```
+
 ### Phase 44: Omp non-blocking cold attach (owner-directed from loaded-host evidence)
 
 **Goal:** The Omp extension answers `get_state` as early in the cold attach as the extension controls (it loads about 42 modules instead of about 98 and starts the attach one event-loop turn after the session handler, fail closed kept), the harness verdict window starts at Omp ready, and the effect is measured by a paired before/after comparison on the loaded host (at least five valid pairs, interleaved, each against its own no-extension control), labelled loaded and paired and never cited as a quiet-host measurement; built on the owner's override of the Phase 38 VOID outcome (2026-11-18/19). OI-11 stays Carried.
@@ -249,12 +262,14 @@ Detail block (add after the Phase 43 block):
   2. The static import closure of the Omp extension reaches no CLI, doctor, MCP or ACP module and reaches `node:child_process` only through `src/daemon/launch.ts`; the attach starts through an injected deferral that skips an ended or superseded session; no mutation runs before the session is ready, shown by an attach-window test and the unedited Omp, boot and contract suites.
   3. The paired decision rule exists as code with a passing hermetic test before the first paired run; the window records at least five valid pairs (or the outcome VOID), every number labelled loaded and paired, and the outcome (EFFECT, NO-EFFECT, REGRESSION, NOT-REPRODUCED or VOID) follows the rule.
   4. The records and the OI-11 row state the owner override of the VOID outcome and read Carried with the paired outcome; no document says OI-11 is closed, OMPR-01 is met, or a quiet-host measurement was made.
+
 **Plans:** 3 plans
 
 Plans:
 - [ ] 44-01-PLAN.md: supersede 38-02 and 38-03, attribution, harness correction (ready window, control-relative secondary, CPU pressure), the paired arm test and the frozen paired rule as code (wave 1)
 - [ ] 44-02-PLAN.md: K1 launch module split with full cutover and lint and gate swap, K2 injected deferral, attach-window test, docs (wave 2)
 - [ ] 44-03-PLAN.md: the paired loaded window (blocking human), the record, the outcome, docs, ledger line and label (wave 3)
+
 ```
 
 Progress table row (add after the Phase 43 row):
@@ -273,6 +288,7 @@ Rows (add in the v6.0 section after OMPR-03):
 - [ ] **OMPR-04**: The responsiveness harness reads the cold-attach verdict over the window that starts at Omp's ready frame (probes before it are recorded as boot samples), with every threshold and the Phase 38 decision constants unchanged; a control-relative comparison and the host CPU pressure are recorded as a labelled secondary measure that is never a verdict; the baseline instability (five of nine no-extension baselines missed their 500 ms bound at 0.17 to 0.36 load per CPU) is recorded as a finding with its cause unestablished; the attribution of the one valid quiet-host run is written down with evidence tiers (owner override of the VOID outcome, D-44-01)
 - [ ] **OMPR-05**: The Omp extension path is changed on the owner's override of the VOID outcome: the daemon-launch functions move to src/daemon/launch.ts with every importer migrated and no re-export, so the extension's static import closure reaches no CLI, doctor, MCP or ACP module; the attach starts through an injected deferral, one event-loop turn after the session handler, skipping an ended or superseded session; fail closed is kept (no mutation or tool call reaches the daemon before the session is ready), shown by an attach-window test and the unedited Omp suites; the lint and gate allowlists name the new module in place of the old one without widening
 - [ ] **OMPR-06**: The change is measured by a paired before/after comparison on the loaded host (at least five valid pairs, interleaved, each arm against its own no-extension control in the same test) under a decision rule fixed as code before the first run; the outcome (EFFECT, NO-EFFECT, REGRESSION, NOT-REPRODUCED or VOID), the per-pair numbers and the host facts are recorded in the phase and in docs/integration/omp.md, labelled loaded and paired and never cited as a quiet-host measurement; OI-11 is recorded Carried with the owner override and the paired outcome
+
 ```
 
 Count line (replace the v6.0 line in the Traceability section):
