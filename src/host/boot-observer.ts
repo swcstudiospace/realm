@@ -88,6 +88,7 @@ export function createBootObserver(options: BootObserverOptions): BootObserver {
         attempt: event.attempt,
         durationMs: event.durationMs,
         ...(event.code === undefined ? {} : { code: event.code }),
+        ...(event.causeCode === undefined ? {} : { causeCode: event.causeCode }),
         ...(event.state === null ? {} : { state: event.state }),
       });
     } catch {
@@ -145,6 +146,7 @@ export function createBootObserver(options: BootObserverOptions): BootObserver {
         transport,
         phase: event.phase,
         code: event.code ?? null,
+        ...(event.causeCode === undefined ? {} : { causeCode: event.causeCode }),
         attempt: event.attempt,
         durationMs: event.durationMs,
         state: event.state,

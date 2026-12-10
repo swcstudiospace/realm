@@ -153,6 +153,18 @@ void test("BOOT-06: the host.boot line has exactly the documented keys and the l
   }
 });
 
+void test("SPE-47108: the host.boot line carries causeCode when the report has one and omits it when it does not", (t) => {
+  const h = harness(t, { recordAudits: true });
+  h.recorder.record(report({ phase: "failed", bootId: "caused-boot", causeCode: "LOCK_CONFLICT" }));
+  h.recorder.record(report({ phase: "failed", bootId: "causeless-boot" }));
+  const [caused, causeless] = logged(h);
+  assert.ok(caused !== undefined && causeless !== undefined);
+  assert.equal(caused["code"], "POLICY_DENIED");
+  assert.equal(caused["causeCode"], "LOCK_CONFLICT");
+  assert.equal(caused["level"], "warn");
+  assert.equal("causeCode" in causeless, false, "an absent cause stays absent on the line");
+});
+
 void test("BOOT-07: the capability posture names what the loaded policy denies, per host, and only for attached and refused", (t) => {
   const denying = harness(t, { recordAudits: true, policy: policy({ shellEnabled: false, mode: "advisory" }) });
   denying.recorder.record(report());

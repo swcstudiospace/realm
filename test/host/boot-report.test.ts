@@ -189,3 +189,29 @@ void test("BOOT-06: a refusal never echoes the offending input", () => {
     }
   }
 });
+
+void test("SPE-47108: a v1 report without causeCode still parses and carries no cause", () => {
+  const parsed = parseHostBootReport(report({ phase: "failed" }));
+  assert.equal(parsed.code, "POLICY_DENIED");
+  assert.equal(parsed.causeCode, undefined);
+  assert.equal("causeCode" in parsed, false);
+});
+
+void test("SPE-47108: a coded report with a catalogue causeCode parses and carries it", () => {
+  for (const phase of CODED) {
+    const parsed = parseHostBootReport(report({ phase, causeCode: "LOCK_CONFLICT" }));
+    assert.equal(parsed.causeCode, "LOCK_CONFLICT", phase);
+  }
+});
+
+void test("SPE-47108: a causeCode off a coded phase, a null cause and a non-catalogue cause are SCHEMA_INVALID", () => {
+  for (const phase of ["attached", "reattached", "closed"]) {
+    assertRefused(report({ phase, causeCode: "LOCK_CONFLICT" }), `causeCode on ${phase}`);
+  }
+  assertRefused(report({ phase: "failed", causeCode: null }), "causeCode null");
+  assertRefused(report({ phase: "failed", causeCode: "NOPE" }), "causeCode outside the catalogue");
+  assertRefused(report({ phase: "failed", causeCode: 7 }), "causeCode number");
+  const replacing = report({ phase: "failed", causeCode: "LOCK_CONFLICT" });
+  Reflect.deleteProperty(replacing, "state");
+  assertRefused(replacing, "causeCode in place of a required key");
+});

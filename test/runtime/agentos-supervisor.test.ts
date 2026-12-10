@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { RealmError } from "../../src/core/errors.js";
+import { ERROR_CATALOGUE, makeRealmError, RealmError } from "../../src/core/errors.js";
 import { IDENTITY_DENIED } from "../../src/lifecycle/refresh-classify.js";
 import {
   AGENTOS_BACKOFF_BASE_MS,
@@ -565,6 +565,63 @@ void test("OBS-04: a gateway status that rejects or never answers counts as a ga
     await assertGatewayLost(supervisor.check());
     assert.equal(driver.gatewayCheckCount(), 1);
   }
+});
+
+void test("SPE-47107: a typed persist failure of the probe keeps its own code and cause on a healthy gateway, never OPENSHELL_GATEWAY_LOST", async () => {
+  const { driver, supervisor } = harness();
+  await supervisor.start();
+  driver.alive = () => Promise.reject(makeRealmError("WRITE_NOT_ATOMIC", "LOCK_CONFLICT"));
+  await assert.rejects(supervisor.check(), (error: unknown) => {
+    assert.ok(error instanceof RealmError);
+    assert.equal(error.code, "WRITE_NOT_ATOMIC");
+    assert.equal(error.causeCode, "LOCK_CONFLICT");
+    // The remedy a user is shown for this state is the catalogue reason of its own code.
+    assert.equal(error.reason, ERROR_CATALOGUE.WRITE_NOT_ATOMIC.reason);
+    return true;
+  });
+  assert.equal(driver.gatewayCheckCount(), 0, "a typed probe failure is not reclassified by asking the gateway");
+  await assert.rejects(
+    supervisor.check(),
+    (error: unknown) => error instanceof RealmError && error.code === "WRITE_NOT_ATOMIC" && error.causeCode === "LOCK_CONFLICT",
+    "the hold keeps the typed code and cause",
+  );
+});
+
+void test("SPE-47107: a typed failure of the gateway status probe keeps its own code and cause, not OPENSHELL_GATEWAY_LOST", async () => {
+  const { driver, supervisor } = harness();
+  await supervisor.start();
+  driver.exitRunner();
+  driver.gatewayAnswers = () => Promise.reject(makeRealmError("WRITE_NOT_ATOMIC", "LOCK_CONFLICT"));
+  await assert.rejects(
+    supervisor.check(),
+    (error: unknown) =>
+      error instanceof RealmError && error.code === "WRITE_NOT_ATOMIC" && error.causeCode === "LOCK_CONFLICT",
+  );
+  assert.equal(driver.driverCheckCount(), 0, "the driver is not asked after a typed gateway failure");
+});
+
+void test("SPE-47107: a typed failure of the driver socket probe keeps its own code and cause, not OPENSHELL_GATEWAY_LOST", async () => {
+  const { driver, supervisor } = harness();
+  await supervisor.start();
+  driver.exitRunner();
+  driver.driverAnswers = () => Promise.reject(makeRealmError("WRITE_NOT_ATOMIC", "LOCK_CONFLICT"));
+  await assert.rejects(
+    supervisor.check(),
+    (error: unknown) =>
+      error instanceof RealmError && error.code === "WRITE_NOT_ATOMIC" && error.causeCode === "LOCK_CONFLICT",
+  );
+});
+
+void test("SPE-47107: a gateway dial that answers false is still OPENSHELL_GATEWAY_LOST with no cause", async () => {
+  const { driver, supervisor } = harness();
+  await supervisor.start();
+  driver.exitRunner();
+  driver.gatewayDown();
+  await assert.rejects(
+    supervisor.check(),
+    (error: unknown) =>
+      error instanceof RealmError && error.code === "OPENSHELL_GATEWAY_LOST" && error.causeCode === undefined && error.retryable,
+  );
 });
 
 void test("OBS-04: a healthy check never asks the gateway", async () => {

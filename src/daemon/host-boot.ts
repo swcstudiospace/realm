@@ -21,7 +21,7 @@
 
 import { appendAudit } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
-import { makeRealmError, RealmError } from "../core/errors.js";
+import { ERROR_CODES, makeRealmError, RealmError } from "../core/errors.js";
 import { parseHostBootReport, type HostBootReport } from "../host/boot-report.js";
 import { resolveCapabilities } from "../host/capabilities.js";
 import type { HostAuditFn } from "../host/host-audit.js";
@@ -129,6 +129,7 @@ export function createHostBootRecorder(options: HostBootRecorderOptions): HostBo
       durationMs: report.durationMs,
       ...(report.state === null ? {} : { state: report.state }),
       ...(report.code === null ? {} : { code: report.code }),
+      ...(report.causeCode === undefined ? {} : { causeCode: report.causeCode }),
     };
     if (report.hostId !== "unlabelled" && (report.phase === "attached" || report.phase === "refused")) {
       const denied = deniedCapabilities(report.hostId);
@@ -155,7 +156,13 @@ export function createHostBootRecorder(options: HostBootRecorderOptions): HostBo
       });
     } catch (error: unknown) {
       const failure = error instanceof RealmError ? error : makeRealmError("AUDIT_WRITE_FAILED");
-      logger.error("host.boot.audit_failed", { correlationId: report.bootId, code: failure.code });
+      const causeCode =
+        failure.causeCode !== undefined && ERROR_CODES.some((code) => code === failure.causeCode) ? failure.causeCode : undefined;
+      logger.error("host.boot.audit_failed", {
+        correlationId: report.bootId,
+        code: failure.code,
+        ...(causeCode === undefined ? {} : { causeCode }),
+      });
       throw failure;
     }
   };

@@ -13,7 +13,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { makeRealmError, type ErrorCode } from "../../src/core/errors.js";
+import { makeRealmError, RealmError, type ErrorCode } from "../../src/core/errors.js";
 import type { StateSnapshot } from "../../src/core/state-machine.js";
 import type { AuditEntryInput } from "../../src/audit/log.js";
 import { HEARTBEAT_PROBE_CADENCE, SessionHealth, type SessionReattachPolicy } from "../../src/daemon/sessions.js";
@@ -31,7 +31,7 @@ function snapshotOf(state: StateName, reason: string): StateSnapshot {
 
 // One scripted probe outcome: a state the probe leaves the session in, "stale-error" (the probe
 // reports error while the session record already left error), or a code the probe throws with.
-type ProbeStep = StateName | "stale-error" | ErrorCode;
+type ProbeStep = StateName | "stale-error" | ErrorCode | RealmError;
 
 // One scripted restart outcome: a state it leaves the session in, a code it refuses with, or
 // "hang" — a promise the arrangement holds until releaseStart settles it.
@@ -90,6 +90,10 @@ function arrange(
       if (outcome === "active" || outcome === "error") {
         state = outcome;
         return Promise.resolve(snapshotOf(outcome, outcome === "error" ? "probe failed" : "ok"));
+      }
+      if (outcome instanceof RealmError) {
+        state = "error";
+        return Promise.reject(outcome);
       }
       state = "error";
       return Promise.reject(makeRealmError(outcome as ErrorCode));
@@ -310,4 +314,27 @@ void test("revive: while a revive is in flight the loop starts no second revive"
   assert.ok(end !== undefined);
   assert.equal(end.outcome, "ok");
   assert.deepEqual(run.metrics.snapshot().revive, { attempts: 1, success: 1, failures: 0 });
+});
+
+void test("SPE-47108: a probe that throws a typed cause logs it on health.probe_failed", async (t) => {
+  const run = arrange(t, POLICY, [makeRealmError("WRITE_NOT_ATOMIC", "LOCK_CONFLICT")]);
+  await run.tick();
+  const line = run.logged.find(([event]) => event === "health.probe_failed");
+  assert.ok(line !== undefined);
+  const fields = line[1];
+  assert.ok(fields !== undefined);
+  assert.equal(fields["code"], "WRITE_NOT_ATOMIC");
+  assert.equal(fields["causeCode"], "LOCK_CONFLICT");
+  assert.equal(run.stateNow(), "error");
+});
+
+void test("SPE-47108: a probe that throws without a cause omits causeCode on health.probe_failed", async (t) => {
+  const run = arrange(t, POLICY, ["WRITE_NOT_ATOMIC"]);
+  await run.tick();
+  const line = run.logged.find(([event]) => event === "health.probe_failed");
+  assert.ok(line !== undefined);
+  const fields = line[1];
+  assert.ok(fields !== undefined);
+  assert.equal(fields["code"], "WRITE_NOT_ATOMIC");
+  assert.equal(Object.hasOwn(fields, "causeCode"), false, "an absent cause stays absent");
 });

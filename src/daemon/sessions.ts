@@ -211,6 +211,15 @@ export function unboundSnapshot(clock: () => Date): StateSnapshot {
 export function codeOf(error: unknown): ErrorCode {
   return error instanceof RealmError ? error.code : "SCHEMA_INVALID";
 }
+// The catalogue cause code of an error, when it carried one. A non-catalogue cause (the identity-denial
+// literal) is omitted, so no free string can reach a log line: only catalogue codes are logged.
+export function catalogueCauseOf(error: unknown): ErrorCode | undefined {
+  if (!(error instanceof RealmError)) {
+    return undefined;
+  }
+  const cause: unknown = error.causeCode;
+  return typeof cause === "string" ? catalogueCode(cause) : undefined;
+}
 
 // The reason as a catalogue code, when it is one.
 export function catalogueCode(reason: string): ErrorCode | undefined {
@@ -392,8 +401,9 @@ export class SessionHealth {
     } catch (error: unknown) {
       this.#healthyProbes = 0;
       const code = codeOf(error);
+      const causeCode = catalogueCauseOf(error);
       metrics.recordHealthProbeFailure(code);
-      logger.warn("health.probe_failed", { code, sessionId });
+      logger.warn("health.probe_failed", { code, ...(causeCode === undefined ? {} : { causeCode }), sessionId });
       this.#options.onProbeFailure?.(code);
       if (this.#refreshEnabled) {
         await this.#dispatchThrown(error);

@@ -54,6 +54,7 @@ export interface BootDriverOutcome {
   // this root and session. failed: no adopted client.
   readonly kind: "ready" | "refused" | "failed";
   readonly code?: ErrorCode;
+  readonly causeCode?: ErrorCode;
   // The last readback, or null.
   readonly status: DaemonStatus | null;
   // True while a re-attach wait or attempt is pending.
@@ -77,8 +78,8 @@ type Adopted = { readonly daemon: DaemonClient; readonly refusal: RealmError | n
 type Outcome =
   | { readonly kind: "attached" }
   | { readonly kind: "superseded" }
-  | { readonly kind: "refused"; readonly code: ErrorCode; readonly retryable: boolean }
-  | { readonly kind: "failed"; readonly code: ErrorCode; readonly retryable: boolean };
+  | { readonly kind: "refused"; readonly code: ErrorCode; readonly causeCode?: ErrorCode; readonly retryable: boolean }
+  | { readonly kind: "failed"; readonly code: ErrorCode; readonly causeCode?: ErrorCode; readonly retryable: boolean };
 
 // One attach attempt. It is dead once it is superseded, shut down or out of budget; a client it still holds then is closed.
 interface Attempt {
@@ -94,6 +95,10 @@ const MAX_DURATION_MS = 600_000;
 const isDead = (attempt: Attempt): boolean => attempt.dead;
 const codeOf = (error: unknown): ErrorCode => (error instanceof RealmError ? error.code : "REALM_NOT_ACTIVE");
 const isErrorCode = (value: string): value is ErrorCode => ERROR_CODES.some((code) => code === value);
+// The catalogue cause of an error, when it carried one. A non-catalogue cause (the identity-denial literal)
+// is omitted, so no free string can reach a boot report, a status line or an outcome.
+const causeOf = (error: unknown): ErrorCode | undefined =>
+  error instanceof RealmError && error.causeCode !== undefined && isErrorCode(error.causeCode) ? error.causeCode : undefined;
 const isRealmTool = (name: string): name is ToolName => STDIO_TOOLS.some((tool) => tool === name);
 const block = (reason: string): HostGuardVerdict => ({ block: true, reason });
 
@@ -130,7 +135,8 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
   let state: State = "unbound";
   let mode: PolicyMode | null = null;
   let lastCode: ErrorCode | undefined;
-  let refusal: { readonly code: ErrorCode; readonly state: State } | null = null;
+  let lastCause: ErrorCode | undefined;
+  let refusal: { readonly code: ErrorCode; readonly causeCode?: ErrorCode; readonly state: State } | null = null;
   let lastStatus: DaemonStatus | null = null;
   let daemonAnswered = false;
   let lost = false;
@@ -146,7 +152,14 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
 
   const sinceMs = (from: number): number => Math.min(MAX_DURATION_MS, Math.max(0, Math.trunc(deps.now().getTime() - from)));
   const readbackState = (): State | null => lastStatus?.snapshot.state ?? null;
-  const emit = (phase: HostBootEvent["phase"], attempt: number, from: number, code: ErrorCode | undefined, at: State | null): void => {
+  const emit = (
+    phase: HostBootEvent["phase"],
+    attempt: number,
+    from: number,
+    code: ErrorCode | undefined,
+    at: State | null,
+    causeCode?: ErrorCode,
+  ): void => {
     if (deps.observe === undefined) {
       return;
     }
@@ -156,6 +169,7 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
       durationMs: sinceMs(from),
       state: at,
       ...(code === undefined ? {} : { code }),
+      ...(causeCode === undefined ? {} : { causeCode }),
     };
     try {
       deps.observe(event);
@@ -164,9 +178,10 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     }
   };
 
-  const show = (next: State, why: ErrorCode | undefined): void => {
+  const show = (next: State, why: ErrorCode | undefined, causeCode?: ErrorCode): void => {
     state = next;
     lastCode = why;
+    lastCause = causeCode;
     const text = `realm ${state}${why === undefined ? "" : ` (${why})`} mode: ${mode ?? "unknown"}`;
     if (text !== lastText) {
       lastText = text;
@@ -258,9 +273,12 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
               resolve(value);
             });
           },
+          // A RealmError passes through unchanged: it keeps its cause code for the caller, instead
+          // of being rewrapped as a causeless copy that destroys it before failed() can read it. Any
+          // other rejection is wrapped with codeOf's catalogue code, so the reason is always an Error.
           (error: unknown) => {
             finish(() => {
-              reject(makeRealmError(codeOf(error)));
+              reject(error instanceof RealmError ? error : makeRealmError(codeOf(error)));
             });
           },
         );
@@ -268,8 +286,14 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
 
   const failed = (error: unknown): Outcome => {
     const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
-    show("error", code);
-    return { kind: "failed", code, retryable: attachFailureDisposition(error) === "retryable" };
+    const causeCode = causeOf(error);
+    show("error", code, causeCode);
+    return {
+      kind: "failed",
+      code,
+      ...(causeCode === undefined ? {} : { causeCode }),
+      retryable: attachFailureDisposition(error) === "retryable",
+    };
   };
 
   // Attach and the first status read, together under the startup budget. A client is kept only when the readback confirms it.
@@ -338,18 +362,28 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     client = daemon;
     mode = status.mode;
     lastStatus = status;
+    const refusalCause = attachRefusal === null ? undefined : causeOf(attachRefusal);
     if (attachRefusal === null) {
       show(status.snapshot.state, undefined);
     } else {
-      refusal = { code: attachRefusal.code, state: status.snapshot.state };
-      show("error", attachRefusal.code);
+      refusal = {
+        code: attachRefusal.code,
+        ...(refusalCause === undefined ? {} : { causeCode: refusalCause }),
+        state: status.snapshot.state,
+      };
+      show("error", attachRefusal.code, refusalCause);
     }
     poll = deps.timers.setInterval(() => {
       void tick();
     }, boot.statusPollMs);
     return attachRefusal === null
       ? { kind: "attached" }
-      : { kind: "refused", code: attachRefusal.code, retryable: attachFailureDisposition(attachRefusal) === "retryable" };
+      : {
+          kind: "refused",
+          code: attachRefusal.code,
+          ...(refusalCause === undefined ? {} : { causeCode: refusalCause }),
+          retryable: attachFailureDisposition(attachRefusal) === "retryable",
+        };
   };
 
   const scheduleWait = (why: ErrorCode): void => {
@@ -405,18 +439,18 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     if (outcome.kind === "attached") {
       emit(wasLost ? "reattached" : "attached", attemptNo, startedAt, undefined, readback);
     } else if (outcome.kind === "refused") {
-      emit("refused", attemptNo, startedAt, outcome.code, readback);
+      emit("refused", attemptNo, startedAt, outcome.code, readback, outcome.causeCode);
     } else {
-      emit("failed", attemptNo, startedAt, outcome.code, null);
+      emit("failed", attemptNo, startedAt, outcome.code, null, outcome.causeCode);
     }
     settle(outcome);
   };
 
   // A lost link. Reported once per loss; with re-attach on and the link up, the client is released and one wait is armed.
-  const loseLink = (why: ErrorCode): void => {
+  const loseLink = (why: ErrorCode, causeCode?: ErrorCode): void => {
     if (!lost) {
       lost = true;
-      emit("link-lost", streak + 1, sessionStart, why, readbackState());
+      emit("link-lost", streak + 1, sessionStart, why, readbackState(), causeCode);
     }
     if (enabled && link === "linked") {
       stopPoll();
@@ -424,7 +458,7 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
       go("reconnecting");
       scheduleWait(why);
     } else {
-      show("error", why);
+      show("error", why, causeCode);
     }
   };
 
@@ -436,23 +470,31 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     }
     reading = true;
     try {
-      const status = await readStatus(daemon).catch((error: unknown) => codeOf(error));
-      if (client !== daemon) {
+      // The rejection is read, not rewrapped: its code drives the link decision and its catalogue cause
+      // rides the link-lost report and the painted error.
+      let status: DaemonStatus;
+      try {
+        status = await readStatus(daemon);
+      } catch (error: unknown) {
+        if (client !== daemon) {
+          return;
+        }
+        const code = codeOf(error);
+        if (isLinkLostCode(code)) {
+          loseLink(code, causeOf(error));
+        } else {
+          show("error", code, causeOf(error));
+        }
         return;
       }
-      if (typeof status === "string") {
-        if (isLinkLostCode(status)) {
-          loseLink(status);
-        } else {
-          show("error", status);
-        }
+      if (client !== daemon) {
         return;
       }
       lost = false;
       mode = status.mode;
       lastStatus = status;
       if (refusal !== null && refusal.state === status.snapshot.state) {
-        show("error", refusal.code);
+        show("error", refusal.code, refusal.causeCode);
       } else {
         refusal = null;
         show(status.snapshot.state, undefined);
@@ -518,10 +560,11 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     }
   };
 
-  const refused = (name: string | null, code: ErrorCode, retryable: boolean): ToolOutcome => ({
+  const refused = (name: string | null, code: ErrorCode, retryable: boolean, causeCode?: ErrorCode): ToolOutcome => ({
     outcome: "refused",
     tool: name !== null && isRealmTool(name) ? name : null,
     code,
+    ...(causeCode === undefined ? {} : { causeCode }),
     retryable,
     state: "refused",
     reason: ERROR_CATALOGUE[code].reason,
@@ -551,11 +594,12 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
       return await daemon.call(tool, context);
     } catch (error: unknown) {
       const code = codeOf(error);
+      const causeCode = causeOf(error);
       const lostLink = isLinkLostCode(code);
       if (lostLink && client === daemon) {
-        loseLink(code);
+        loseLink(code, causeCode);
       }
-      return refused(name, code, lostLink);
+      return refused(name, code, lostLink, causeCode);
     }
   };
 
@@ -584,9 +628,21 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
       const retrying = live && enabled && (link === "reconnecting" || link === "attaching");
       const common = { status: lastStatus, retrying, daemonAnswered };
       if (!shut && client !== null) {
-        return refusal === null ? { kind: "ready", ...common } : { kind: "refused", code: refusal.code, ...common };
+        return refusal === null
+          ? { kind: "ready", ...common }
+          : {
+              kind: "refused",
+              code: refusal.code,
+              ...(refusal.causeCode === undefined ? {} : { causeCode: refusal.causeCode }),
+              ...common,
+            };
       }
-      return { kind: "failed", code: shut ? "REALM_NOT_ACTIVE" : (lastCode ?? "REALM_NOT_ACTIVE"), ...common };
+      return {
+        kind: "failed",
+        code: shut ? "REALM_NOT_ACTIVE" : (lastCode ?? "REALM_NOT_ACTIVE"),
+        ...(shut || lastCause === undefined ? {} : { causeCode: lastCause }),
+        ...common,
+      };
     },
   };
 }

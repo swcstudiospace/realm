@@ -28,6 +28,9 @@ export interface HostBootReport {
   readonly phase: HostBootPhase;
   // Non-null exactly for refused, failed and link-lost.
   readonly code: ErrorCode | null;
+  // Present only when a cause was given for `code` (a catalogue code). Absent on every v1 report written
+  // before this field existed, and absent whenever the failure carried no cause.
+  readonly causeCode?: ErrorCode;
   readonly attempt: number;
   readonly durationMs: number;
   readonly state: State | null;
@@ -44,6 +47,9 @@ const REPORT_KEYS: readonly string[] = [
   "durationMs",
   "state",
 ];
+// The one additive key: a v1 report without it still parses, and a report carrying it must still carry
+// every required key above.
+const OPTIONAL_KEYS: readonly string[] = ["causeCode"];
 const PHASES: readonly string[] = HOST_BOOT_PHASES;
 const TRANSPORTS: readonly string[] = HOST_BOOT_TRANSPORTS;
 const HOSTS: readonly string[] = BOOT_REPORT_HOSTS;
@@ -87,18 +93,19 @@ function isPlainObject(value: unknown): value is object {
   return prototype === Object.prototype || prototype === null;
 }
 
-// Own data properties only: exactly the nine report keys, no symbol, no accessor, no prototype key.
+// Own data properties only: exactly the nine required report keys, plus the optional causeCode, no symbol,
+// no accessor, no prototype key. A report carrying causeCode in place of a required key is refused below.
 function ownFields(input: unknown): Map<string, unknown> {
   if (!isPlainObject(input)) {
     return reject();
   }
   const keys = Reflect.ownKeys(input);
-  if (keys.length !== REPORT_KEYS.length) {
+  if (keys.length !== REPORT_KEYS.length && keys.length !== REPORT_KEYS.length + OPTIONAL_KEYS.length) {
     return reject();
   }
   const fields = new Map<string, unknown>();
   for (const key of keys) {
-    if (typeof key !== "string" || !REPORT_KEYS.includes(key)) {
+    if (typeof key !== "string" || (!REPORT_KEYS.includes(key) && !OPTIONAL_KEYS.includes(key))) {
       return reject();
     }
     const descriptor = Object.getOwnPropertyDescriptor(input, key);
@@ -106,6 +113,11 @@ function ownFields(input: unknown): Map<string, unknown> {
       return reject();
     }
     fields.set(key, descriptor.value);
+  }
+  for (const key of REPORT_KEYS) {
+    if (!fields.has(key)) {
+      return reject();
+    }
   }
   return fields;
 }
@@ -156,6 +168,16 @@ export function parseHostBootReport(input: unknown): HostBootReport {
     }
     reportedState = state;
   }
+  // The cause rides only beside a coded phase, as a catalogue code: a host can name the typed cause of its
+  // failure, never free text. Absent stays absent, so a v1 report parses exactly as before.
+  let reportedCause: ErrorCode | undefined;
+  if (fields.has("causeCode")) {
+    const causeCode = fields.get("causeCode");
+    if (reportedCode === null || !isErrorCodeValue(causeCode)) {
+      return reject();
+    }
+    reportedCause = causeCode;
+  }
   const report: HostBootReport = {
     schemaVersion: 1,
     bootId,
@@ -163,6 +185,7 @@ export function parseHostBootReport(input: unknown): HostBootReport {
     transport,
     phase,
     code: reportedCode,
+    ...(reportedCause === undefined ? {} : { causeCode: reportedCause }),
     attempt: integerIn(fields.get("attempt"), 1, MAX_ATTEMPT),
     durationMs: integerIn(fields.get("durationMs"), 0, MAX_DURATION_MS),
     state: reportedState,
