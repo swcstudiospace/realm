@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.25] - 2026-12-10
+
+### Added
+- feat(capacity): raise concurrent sessions 5 to 10 on approved overcommit (45d1a9bf)
+
 ## [0.12.24] - 2026-12-10
 
 ### Changed
