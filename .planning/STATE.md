@@ -25,7 +25,7 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** Every file mutation by an agent either lands inside the realm under policy or fails closed, and the user can always see whether the realm is active or disconnected.
-**Current focus:** Milestone v12.0 closeout reconciled 2026-12-10 (branch `docs/v11-v12-closeout`): v11.0/v12.0 ROADMAP summaries added, milestone list flipped to shipped-with-limitations, audits flipped to `passed_with_accepted_limitations` with addenda; carried live items remain owner-blocked in the Phase 78 register (rootful opt-in `REALM_ALLOW_ROOTFUL_PODMAN=1` landed Dec 5 does not close RT-01 rootless proof). Next: complete-milestone archival per v7-v10 precedent is docs-only; no new milestone started.
+**Current focus:** Milestone v13.0 phases 85-89 code complete and merged 2026-12-10 (PRs #325/#326/#329/#330/#331/#332/#334/#335; daemon restarted on P0-fixed build, realm active). Carried with signed waivers (live-evidence gate green): Phase 87 live halves (register SPE-47112..47114, RT-01 rootless), Muse live SSH probe + Landlock CONNECT ABI≥5 leg, native launcher release shipping. Milestone completion decision pending owner HITL.
 
 ## Current Position
 

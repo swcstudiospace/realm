@@ -330,7 +330,7 @@ Plans:
 - [x] **Phase 86: P1 quality gates, close green-by-skip** - Live-evidence gate on release path (SPE-47109; PR #326), coverage floors expanded + reportOnly pinned (SPE-47110; PR #331), mutation budget + breaking-guard job (SPE-47111; PR #330), in-progress audit-skip fix (PR #334)
 - [x] **Phase 87: P2 carried live proof** - Doctor multi-stack guard implemented (SPE-47115; PR #332); live halves (SPE-47112…47114, Phase 78 register, RT-01) carried under signed waivers expiring 2027-03-10, none claimed
 - [x] **Phase 88: Muse SSH connector** - New `muse-ssh` host id + recipe, exact 100.x tailnet-IP egress exception (D-77 amendment), per-project-folder activation for a Muse app SSHed over Tailscale into this host (PR #329; live probe carried)
-- [ ] **Phase 89: Muse session-wide enforcement** - SSH forced-command wrapper (`realm ssh-session`) gating launch on the ACTIVE conjunction + pre-exec Landlock launcher (per-key forced command); designated-not-activated writes blocked; P5 raw-bypass probe as ship gate (SPE-47276 extension, uplift SPE-47281/SPE-47282; owner HITL session_wide 2026-12-10)
+- [x] **Phase 89: Muse session-wide enforcement** - SSH forced-command wrapper (`realm ssh-session`) gating launch on the ACTIVE conjunction + pre-exec Landlock launcher (per-key forced command); designated-not-activated writes blocked; P5 fs-leg proven by launcher smoke, CONNECT leg ABI≥5-gated (PR #335 merged 2026-12-10; live Muse probe carried)
 
 
 ## Phase Details
