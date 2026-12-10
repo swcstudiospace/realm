@@ -139,7 +139,7 @@ operation waits on an unbounded default.
 
 Bounds in force (all milliseconds): socket operations 5000
 (src/daemon/channel.ts:33-34); control methods status 5000, up 230000
-(200000 startup budget plus 30000 reply margin), down 85000, doctor 60000,
+(200000 startup budget plus 30000 reply margin), down 110000, doctor 60000,
 tool 40000, metrics 5000, host-boot 5000, capability-attach 5000,
 desktop-attach 5000 (src/daemon/channel.ts:51-71); session-end stages
 AgentOS stop 15000, container stop grace 2000, sandbox delete 15000,

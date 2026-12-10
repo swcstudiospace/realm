@@ -35,7 +35,7 @@ export const SOCKET_TIMEOUT_MS = 5000;
 
 // Bound for one control request, per method. down must outlast the controller teardown bound
 // (TEARDOWN_TIMEOUT_MS in lifecycle/bounds.ts, 70 s) plus the reply allowance twice (the waiter check in releaseSession) plus
-// 5 s of queue wait, or the CLI gives up while the daemon is still tearing down. The value is mirrored, not imported (P6-D10),
+// DOWN_QUEUE_WAIT_MS of queue wait, or the CLI gives up while the daemon is still tearing down. The value is mirrored, not imported (P6-D10),
 // and the channel test pins it to that formula over the real constants. up must outlast the policy startup budget plus a margin for the reply, or the
 // caller reports TOOL_TIMEOUT while the daemon is still inside its own budget. doctor runs the registered items plus the
 // runtime checks; probes run together, each bounded at 5 s, so it gets 60 s. tool runs one dispatcher call under its
@@ -56,10 +56,15 @@ const UP_REPLY_MARGIN_MS = 30_000;
 // would load the tool and lifecycle graph into every channel consumer. The channel test asserts
 // that the tool bound exceeds the dispatcher constant, so drift fails the suite.
 const TOOL_CALL_BOUND_MS = 30_000;
+// Allowance for one down request to wait in the daemon-side control queue under sustained host load.
+// 58 evidence (58-WINDOW.md 2026-11-27 final live run): the 5 s allowance blew under load 20-46 and the
+// CLI reported TOOL_TIMEOUT while the daemon was still inside its teardown budget (teardown itself
+// completed). 30 s keeps the down bound (70 + 2x5 + 30 = 110 s) inside the harness 120 s down bound.
+const DOWN_QUEUE_WAIT_MS = 30_000;
 export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Object.freeze({
   status: 5_000,
   up: STARTUP_BUDGET_DEFAULT_MS + UP_REPLY_MARGIN_MS,
-  down: 85_000,
+  down: 70_000 + 2 * 5_000 + DOWN_QUEUE_WAIT_MS,
   doctor: 60_000,
   tool: TOOL_CALL_BOUND_MS + 10_000,
   metrics: 5_000,
