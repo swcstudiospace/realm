@@ -148,7 +148,13 @@ function parseLine(bytes: Uint8Array): { readonly phase: string; readonly pendin
   try {
     value = JSON.parse(Buffer.from(bytes).toString("utf8"));
   } catch {
-    // Not JSON. A torn last line also makes this log's append refuse (runtime-decision item 15), and that refusal is counted too.
+    // Not JSON. A torn or otherwise malformed LAST line does not refuse this log's appends
+    // (SPE-47106; see readChainHead in chain.ts): the writer newline-terminates it when
+    // unterminated, preserves its bytes verbatim as its own physical line, and commits the
+    // next line's prev to its hash with the seq after the last chained line before it, so
+    // the verifier reports it as unparsed. Damage deeper than the last line still refuses
+    // the append (AUDIT_WRITE_FAILED with causeCode SCHEMA_INVALID). Either way this
+    // unparsable line is counted here.
     return "unparsable";
   }
   if (!isRecord(value)) {
