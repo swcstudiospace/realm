@@ -2,7 +2,10 @@ name: Mutation
 
 # Owner decision D6 (2026-10-29): the scheduled mutation workflow is in the signed-off set.
 # Stryker was not installed (D-1308 fallback): research recorded a 188-package tree and an
-# unproven fit with node:test on compiled output. Survivors are reported, never a failure.
+# unproven fit with node:test on compiled output. Survivors over the budget, or an invalid
+# campaign (error/compileError/baselineFailed), fail this scheduled run visibly. This is
+# NOT release-blocking: schedule/dispatch only, contents: read, and no receipt reaches
+# ci.yml's build/publish (SPE-47111 option (a); receipt-gating would be a follow-up).
 
 on:
   schedule:
@@ -38,11 +41,30 @@ jobs:
           set -euo pipefail
           npm ci
 
+      # MUTATION_MAX_SURVIVED is the survivor budget pending the first observed count:
+      # 12 is MAX_MUTANTS in scripts/mutation/run.mjs. Ratchet it down to the first
+      # observed survived count once a scheduled run reports one.
       - name: Run mutation
-        continue-on-error: true
+        env:
+          MUTATION_MAX_SURVIVED: "12"
         run: |
           set -euo pipefail
           node scripts/mutation/run.mjs --report mutation-report.json
+
+      - name: Mutation summary
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ -f mutation-report.json ]; then
+            {
+              echo "## Mutation report"
+              echo '```json'
+              cat mutation-report.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "## Mutation report unavailable (infra error before report write)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Upload mutation report
         if: always()
@@ -51,4 +73,4 @@ jobs:
         with:
           name: mutation-report
           path: mutation-report.json
-          if-no-files-found: ignore
+          if-no-files-found: warn
