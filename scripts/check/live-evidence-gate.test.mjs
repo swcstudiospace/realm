@@ -341,3 +341,26 @@ test("a missing current audit stays strict when STATE.md is missing or unparseab
     }
   }
 });
+
+test("an audit-status waiver is not stale while the audit branch is skipped for an in-progress milestone", () => {
+  const root = milestoneRoot(stateText("in_progress"));
+  try {
+    const auditWaiver = validWaiver({
+      id: "W-2026-12-10-12",
+      condition: "audit-status",
+      phase: undefined,
+      file: ".planning/v13.0-MILESTONE-AUDIT.md",
+    });
+    const passing = gateOnRoot(root, { waivers: [auditWaiver] });
+    assert.equal(passing.code, 0);
+    assert.deepEqual(passing.waiverFailures, []);
+    assert.doesNotMatch(passing.output, /stale waiver W-2026-12-10-12/);
+    assert.match(passing.output, /INFO audit-status skipped: .*v13\.0.*in_progress/);
+    const staleOther = gateOnRoot(root, { waivers: [auditWaiver, validWaiver({ phase: "72" })] });
+    assert.equal(staleOther.code, 1);
+    assert.match(staleOther.waiverFailures.join("\n"), /stale waiver W-1/);
+    assert.doesNotMatch(staleOther.waiverFailures.join("\n"), /stale waiver W-2026-12-10-12/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
