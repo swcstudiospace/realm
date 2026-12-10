@@ -21,6 +21,11 @@
 //                     "completed", or STATE.md is missing, unreadable or
 //                     unparseable, a missing audit fails closed as
 //                     LIVE_EVIDENCE_AUDIT_MISSING (exit 2) as before.
+//                     While skipped, waivers with condition
+//                     "audit-status" count as matched for that run and
+//                     are never stale; the stale rule for every other
+//                     condition, and for audit-status once a current
+//                     audit exists, is unchanged.
 //   (c) verification-status — a *-VERIFICATION.md under .planning/phases/ or
 //                     .planning/milestones/ (the in-scope trees) has a
 //                     frontmatter `status:` of gaps_found or human_needed.
@@ -339,6 +344,9 @@ function waiverFailureLine(waiver, kind, detail) {
 // register, verifications:{path:text}, receipt:{path,line,data}|null,
 // waivers:[...]}. Returns {failures, waived, waiverFailures} where failures
 // are the unwaived findings and waiverFailures are ready-to-print lines.
+// `auditSkipped: true` (set by runGate only when the audit branch was
+// skipped for an in-progress milestone) makes audit-status waivers
+// count as matched for that run, so they are not stale.
 export function evaluate(input = {}) {
   const now = parseDay(input.now ?? utcToday(), "--now");
   const all = [
@@ -386,7 +394,8 @@ export function evaluate(input = {}) {
     }
   }
   for (const waiver of validWaivers) {
-    if (!usedIds.has(waiver.id)) {
+    const auditSkippedMatch = input.auditSkipped === true && waiver.condition === "audit-status";
+    if (!usedIds.has(waiver.id) && !auditSkippedMatch) {
       waiverFailures.push(
         waiverFailureLine(
           waiver,
@@ -666,6 +675,7 @@ export function runGate(options = {}) {
     verifications,
     receipt,
     waivers,
+    auditSkipped: auditSkip !== null,
   });
   const lines = [];
   for (const finding of failures) {

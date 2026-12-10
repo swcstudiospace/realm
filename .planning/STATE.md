@@ -8,11 +8,10 @@ stopped_at: v14 kickoff 2026-12-10 — HITL recorded (capacity keep10/prove8, da
 last_updated: "2026-12-10T20:05:00.000Z"
 last_activity: 2026-12-10
 last_activity_desc: Milestone v14.0 created (phases 90-93); discovery + HITL complete
-closeout_type: override_closeout
-state_head: 04887f41f8fed970d1bb7fe577946df9db78f110
+state_head: 89454eaf42a05107c901044d046349f460016e57
 progress:
   total_phases: 0
-  completed_phases: 66
+  completed_phases: 71
   total_plans: 0
   completed_plans: 0
   percent: 100
