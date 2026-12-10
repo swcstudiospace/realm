@@ -16,6 +16,7 @@ import { dialWithin } from "../core/timeout.js";
 import { ERROR_CATALOGUE, ERROR_CODES, RealmError, type ErrorCode } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
 import {
+  isControlErrorDetail,
   sendRequest,
   CONTROL_TIMEOUT_MS,
   SOCKET_TIMEOUT_MS,
@@ -276,10 +277,15 @@ function defaultDaemonEntry(): string {
   return decodeURIComponent(new URL("../daemon/main.js", import.meta.url).pathname);
 }
 
-// The catalogue code and reason for any failure; a non-RealmError maps to SCHEMA_INVALID.
+// The catalogue code and reason for any failure; a non-RealmError maps to SCHEMA_INVALID. A refusal detail that
+// passes the wire bound follows the reason: the detail is already parenthesised where it carries one, so no
+// second pair of parentheses is added here.
 function refusalOf(error: unknown): { readonly code: ErrorCode; readonly reason: string } {
   const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
-  return { code, reason: ERROR_CATALOGUE[code].reason };
+  const catalogueReason = ERROR_CATALOGUE[code].reason;
+  const detail: unknown = error instanceof RealmError && "detail" in error ? error.detail : undefined;
+  const reason = isControlErrorDetail(detail) ? `${catalogueReason} ${detail}` : catalogueReason;
+  return { code, reason };
 }
 
 function failureFor(error: unknown): CliResult {
@@ -296,7 +302,10 @@ function diagnosticFor(error: unknown): string {
 function replyToResult(reply: ControlReply): CliResult {
   if (reply.error !== undefined) {
     const code = reply.error.code;
-    return { exitCode: 1, stdout: `${code}\n`, stderr: `${ERROR_CATALOGUE[code].reason}\n` };
+    const catalogueReason = ERROR_CATALOGUE[code].reason;
+    const detail = reply.error.detail;
+    const reason = isControlErrorDetail(detail) ? `${catalogueReason} ${detail}` : catalogueReason;
+    return { exitCode: 1, stdout: `${code}\n`, stderr: `${reason}\n` };
   }
   return { exitCode: 0, stdout: `${renderResult(reply.result)}\n`, stderr: "" };
 }

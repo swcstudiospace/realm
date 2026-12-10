@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RealmError } from "../../src/core/errors.js";
+import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
 import { AdmissionLedger } from "../../src/daemon/admission.js";
 
 function ledgerOf(maxSessions: number, recorded: readonly string[] = []): AdmissionLedger {
@@ -14,13 +14,27 @@ function refusedWith(code: string): (error: unknown) => boolean {
   return (error: unknown): boolean => error instanceof RealmError && error.code === code;
 }
 
-void test("a third distinct reservation in one synchronous turn is refused with POLICY_DENIED and the count stays 2 (MULTI-06)", () => {
+void test("a third distinct reservation in one synchronous turn is refused with POLICY_DENIED naming the counts and the count stays 2 (MULTI-06)", () => {
   const ledger = ledgerOf(2);
   ledger.reserve("p-a");
   ledger.reserve("p-b");
-  assert.throws(() => { ledger.reserve("p-c"); }, refusedWith("POLICY_DENIED"));
+  let refused: unknown;
+  try {
+    ledger.reserve("p-c");
+  } catch (error) {
+    refused = error;
+  }
+  assert.ok(refused instanceof RealmError, String(refused));
+  assert.equal(refused.code, "POLICY_DENIED");
+  assert.equal(refused.retryable, false);
+  assert.equal(refused.reason, ERROR_CATALOGUE.POLICY_DENIED.reason);
+  assert.equal(refused.message, `${ERROR_CATALOGUE.POLICY_DENIED.reason} (2 of 2 sandboxes active)`);
+  assert.equal("detail" in refused ? refused.detail : undefined, "(2 of 2 sandboxes active)");
   assert.equal(ledger.committedCount(), 2);
   assert.equal(ledger.isCommitted("p-c"), false);
+  // Re-reserving an already committed id at the bound is still a no-op admit.
+  ledger.reserve("p-a");
+  assert.equal(ledger.committedCount(), 2);
 });
 
 void test("reserve is synchronous: it returns undefined, never a promise (MULTI-06)", () => {
