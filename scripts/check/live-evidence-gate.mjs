@@ -11,9 +11,16 @@
 //                     current audit's Accepted limitations and STATE.md, so
 //                     the gate fails on every open entry the register emits.
 //   (b) audit-status — the current milestone audit frontmatter `status:`
-//                     (.planning/<milestone>-MILESTONE-AUDIT.md, milestone
+//                     (the current milestone audit file, milestone
 //                     from release/milestone.json) contains
 //                     "accepted_limitations" or "incomplete".
+//                     Missing audit: while .planning/STATE.md frontmatter
+//                     status is not "completed" (e.g. in_progress), the
+//                     audit is skipped with an INFO line naming the
+//                     milestone and STATE status. When STATE status is
+//                     "completed", or STATE.md is missing, unreadable or
+//                     unparseable, a missing audit fails closed as
+//                     LIVE_EVIDENCE_AUDIT_MISSING (exit 2) as before.
 //   (c) verification-status — a *-VERIFICATION.md under .planning/phases/ or
 //                     .planning/milestones/ (the in-scope trees) has a
 //                     frontmatter `status:` of gaps_found or human_needed.
@@ -433,6 +440,20 @@ function readInput(path, missingCode, label) {
   }
 }
 
+// STATE.md frontmatter status, or null when STATE.md is missing,
+// unreadable, or has no top-level status line. Null is fail-closed:
+// the caller treats it exactly like "completed".
+function readStateStatus(root) {
+  let text;
+  try {
+    text = readFileSync(join(root, ".planning", "STATE.md"), "utf8");
+  } catch {
+    return null;
+  }
+  const parsed = parseFrontmatterStatus(text);
+  return parsed !== null && parsed.status !== "" ? parsed.status : null;
+}
+
 function readMilestone(root) {
   const path = join(root, "release", "milestone.json");
   const text = readInput(path, "LIVE_EVIDENCE_MILESTONE_MISSING", "release milestone file");
@@ -612,12 +633,27 @@ export function runGate(options = {}) {
   const root = options.root ?? ROOT;
   const now = parseDay(options.now ?? utcToday(), "--now");
   const milestone = options.milestone ?? (options.audit === undefined ? readMilestone(root) : null);
-  const audit =
-    options.audit ??
-    (() => {
-      const path = `.planning/${milestone}-MILESTONE-AUDIT.md`;
-      return { path, text: readInput(join(root, path), "LIVE_EVIDENCE_AUDIT_MISSING", "milestone audit") };
-    })();
+  let audit = options.audit;
+  let auditSkip = null;
+  if (audit === undefined) {
+    const path = `.planning/${milestone}-MILESTONE-AUDIT.md`;
+    try {
+      audit = {
+        path,
+        text: readInput(join(root, path), "LIVE_EVIDENCE_AUDIT_MISSING", "milestone audit"),
+      };
+    } catch (error) {
+      if (!(error instanceof LiveEvidenceError) || error.code !== "LIVE_EVIDENCE_AUDIT_MISSING") {
+        throw error;
+      }
+      const stateStatus = readStateStatus(root);
+      if (stateStatus === null || stateStatus.toLowerCase() === "completed") {
+        throw error;
+      }
+      audit = null;
+      auditSkip = { milestone, path, status: stateStatus };
+    }
+  }
   const register = options.register ?? buildRegister(root, now);
   const verifications = options.verifications ?? discoverVerifications(root);
   const waivers = options.waivers ?? readWaivers(root, options.waiversPath);
@@ -642,6 +678,11 @@ export function runGate(options = {}) {
   }
   for (const line of waiverFailures) {
     lines.push(line);
+  }
+  if (auditSkip !== null) {
+    lines.push(
+      `live-evidence gate: INFO audit-status skipped: ${auditSkip.path} not found for milestone ${auditSkip.milestone} while .planning/STATE.md status is ${auditSkip.status} (milestone in progress)`,
+    );
   }
   lines.push(
     `live-evidence gate: ${failures.length} failing condition(s), ${waived.length} waived, ${waiverFailures.length} waiver failure(s)`,

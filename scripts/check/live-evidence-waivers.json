@@ -28,15 +28,6 @@
       "phase": "73"
     },
     {
-      "id": "W-2026-12-10-04",
-      "owner": "SomeRandmGuyy",
-      "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): v12.0 audit passed_with_accepted_limitations stands; live halves tracked SPE-47112..47115 with receipt-shaped acceptance, expiry forces re-review.",
-      "granted": "2026-12-10",
-      "expires": "2027-03-10",
-      "condition": "audit-status",
-      "file": ".planning/v12.0-MILESTONE-AUDIT.md"
-    },
-    {
       "id": "W-2026-12-10-05",
       "owner": "SomeRandmGuyy",
       "reason": "Owner approved 2026-12-10 (gsd-poteto HITL): archived v1.0 verification gaps_found carried as historical record; waived until milestone archive refresh, tracked under SPE-47102.",
