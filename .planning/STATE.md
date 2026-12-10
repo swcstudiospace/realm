@@ -217,6 +217,7 @@ Open follow-ups: the AgentOS sandbox runner in the follow-up milestone (RT-04, C
 | 261109-6ta | Verify exact release repair tarball before artifact publication | 2026-11-09 | 75631f4 | [261109-6ta-verify-exact-release-repair-tarball-befo](./quick/261109-6ta-verify-exact-release-repair-tarball-befo/) |
 | 261109-7lk | Fail closed on name or label match in daemonless checkpoint proof | 2026-11-09 | dd568c6 | [261109-7lk-fail-closed-on-name-or-label-match-in-da](./quick/261109-7lk-fail-closed-on-name-or-label-match-in-da/) |
 | 261109-7ll | Diagnose two-project startup refusal with offline evidence | 2026-11-09 | 315b4fd | [261109-7ll-diagnose-two-project-startup-refusal-wit](./quick/261109-7ll-diagnose-two-project-startup-refusal-wit/) |
+| 261210-lpz | Fail-closed seccomp confinement refusal (DAEMON_CONFINED) at daemon launch and entry: 2026-12-10 live incident, inherited USER_NOTIF filter orphaned by its supervisor's death | 2026-12-10 | 1a5b2289 | [261210-lpz-fail-closed-seccomp-confinement-detectio](./quick/261210-lpz-fail-closed-seccomp-confinement-detectio/) |
 
 ## Deferred Items
 
