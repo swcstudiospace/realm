@@ -407,12 +407,12 @@ void test("E4: the commands that use the control socket without a token still wo
   const checks: unknown = JSON.parse(doctor.stdout);
   assert.ok(Array.isArray(checks), "the daemon's doctor reply is the list of checks");
   const last: unknown = checks[checks.length - 1];
-  const eighthLast: unknown = checks[checks.length - 8];
+  const ninthLast: unknown = checks[checks.length - 9];
   assert.ok(typeof last === "object" && last !== null && "id" in last && "status" in last);
-  assert.ok(typeof eighthLast === "object" && eighthLast !== null && "id" in eighthLast && "status" in eighthLast);
-  assert.equal(last.id, "muse-ssh");
-  assert.equal(eighthLast.id, "capability-tokens", "capability-tokens stays directly before omp-plugin");
-  assert.equal(eighthLast.status, "pass", "a daemon with its keyring passes the capability-tokens item");
+  assert.ok(typeof ninthLast === "object" && ninthLast !== null && "id" in ninthLast && "status" in ninthLast);
+  assert.equal(last.id, "anchor");
+  assert.equal(ninthLast.id, "capability-tokens", "capability-tokens stays directly before omp-plugin");
+  assert.equal(ninthLast.status, "pass", "a daemon with its keyring passes the capability-tokens item");
 
   // The status call that realm checkpoint and the liveness probe make: a client built without a host, no token.
   const probe = connectDaemon(world.fixture.socketPath, world.fixture.selectionFor(project));
@@ -547,11 +547,11 @@ void test("E9: with no policy file at all the daemon enforces: its keyring exist
   const checks: unknown = doctor.result;
   assert.ok(Array.isArray(checks));
   const last: unknown = checks[checks.length - 1];
-  const eighthLast: unknown = checks[checks.length - 8];
+  const ninthLast: unknown = checks[checks.length - 9];
   assert.ok(typeof last === "object" && last !== null && "id" in last && "status" in last);
-  assert.ok(typeof eighthLast === "object" && eighthLast !== null && "id" in eighthLast && "status" in eighthLast);
-  assert.equal(last.id, "muse-ssh");
-  assert.equal(eighthLast.id, "capability-tokens");
-  assert.equal(eighthLast.status, "pass");
+  assert.ok(typeof ninthLast === "object" && ninthLast !== null && "id" in ninthLast && "status" in ninthLast);
+  assert.equal(last.id, "anchor");
+  assert.equal(ninthLast.id, "capability-tokens");
+  assert.equal(ninthLast.status, "pass");
   assert.equal(attachLinesOf(auditLinesOf(world, project)).length, 0, "no attach was needed to create the keyring");
 });

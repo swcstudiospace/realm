@@ -228,6 +228,7 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     ...(options.teardownTimeoutMs !== undefined ? { teardownTimeoutMs: options.teardownTimeoutMs } : {}),
     ...(options.bindingWaitMs !== undefined ? { bindingWaitMs: options.bindingWaitMs } : {}),
     ...(options.anchorPublisher !== undefined ? { anchorPublisher: options.anchorPublisher } : {}),
+    ...(options.anchorPseudonymOf !== undefined ? { anchorPseudonymOf: options.anchorPseudonymOf } : {}),
   });
 }
 

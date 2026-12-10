@@ -43,6 +43,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "gateway-store",
   "multi-stack",
   "muse-ssh",
+  "anchor",
 ];
 
 interface Layout {

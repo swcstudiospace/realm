@@ -89,11 +89,6 @@
     },
     {
       "file": "src/audit/anchor.ts",
-      "name": "Ed25519Signer",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/audit/anchor.ts",
       "name": "MEMO_MAX_BYTES",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
@@ -124,8 +119,8 @@
     },
     {
       "file": "src/audit/anchor.ts",
-      "name": "verifyAnchorRecord",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+      "name": "MerkleInclusionProof",
+      "reason": "Phase 92 test-only seam: inclusion proof shape returned by buildMerkleInclusionProof; referenced only by tests"
     },
     {
       "file": "src/audit/chain.ts",
@@ -296,6 +291,11 @@
       "file": "src/doctor/multi-stack-check.ts",
       "name": "MultiStackReading",
       "reason": "D-1306 test-only seam: SPE-47115 spec §2 seam shape probe reading type, referenced by probe type/tests"
+    },
+    {
+      "file": "src/doctor/anchor-check.ts",
+      "name": "AnchorReading",
+      "reason": "Phase 92 test-only seam: anchor probe reading type (spec §2 seam shape), referenced by probe type/tests"
     },
     {
       "file": "src/doctor/runtime-checks.ts",
@@ -1661,6 +1661,21 @@
       "file": "src/rollback/replay.ts",
       "name": "ROLLBACK_EXECUTE_MAX_STEPS",
       "reason": "Rollback n2-4 test-only seam: the per-replay step cap pinned by plan tests; the daemon bound covers it"
+    },
+    {
+      "file": "src/rollback/replay.ts",
+      "name": "assertRollbackAuditVerified",
+      "reason": "Phase 92 test-only seam: the verify-before-execute gate pinned directly by replay gate tests; executeRollback composes it in-module"
+    },
+    {
+      "file": "src/audit/anchor-key.ts",
+      "name": "anchorKeypairPathOf",
+      "reason": "Phase 92 test-only seam: the keypair path rule; tests pin its location, modes and corruption handling under the state directory"
+    },
+    {
+      "file": "src/audit/anchor-key.ts",
+      "name": "anchorPseudonymsPathOf",
+      "reason": "Phase 92 test-only seam: the pseudonym mapping path rule; tests pin its location and corruption handling"
     },
     {
       "file": "src/tools/workspace.ts",

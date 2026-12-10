@@ -15,13 +15,17 @@
 // head, so the confirmation the operator typed no longer describes the replay.
 // Session-record fields need no restore: tool calls mutate no session-record
 // field, which the plan states explicitly rather than silently assuming.
+// Execution is anchor-verified (Phase 92): assertRollbackAuditVerified re-checks the audit
+// hash chain and every covering anchor root before the first mutation (see its note below).
 // This module reads no process.env; every dependency arrives in ReplayDeps.
-
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { unlinkSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
 import type { AuditEntryInput } from "../audit/log.js";
-import { readCheckpointRecords, verifyCheckpointChain } from "../audit/checkpoint-chain.js";
+import { verifyAnchorRecord } from "../audit/anchor.js";
+import { checkAuditFile } from "../audit/chain.js";
+import { anchorJobsOf, readCheckpointRecords, verifyCheckpointChain, type AnchorJob } from "../audit/checkpoint-chain.js";
 import { canonicalize } from "../fs/canonicalize.js";
 import { assertCredentialAccess, relPathOf } from "../fs/credentials.js";
 import type { LockTable } from "../fs/locks.js";
@@ -290,6 +294,59 @@ function emitReceipt(input: ExecuteInput, plan: RollbackPlan, receipt: Omit<Roll
   });
   return { ...receipt, completedAt };
 }
+// Anchor-verified execution gate (Phase 92, V14-WEB3). Before any file is
+// touched, execution re-verifies the session's audit hash chain
+// (checkAuditFile) and, for every anchor record in the session's queue whose
+// lineCount covers the target prefix (the auditSeq of checkpoint record
+// toSeq, or 0 for a rollback to the start), the anchored Merkle root over
+// that record's prefix. Any mismatch — a broken chain, an unreadable queue,
+// or an anchor root the current log no longer hashes to — is SCHEMA_INVALID
+// and zero files have been touched. Planning (planRollback, the dry run) is
+// deliberately unaffected: it verifies the checkpoint chain only.
+//
+// A session with no audit file and no anchored job has nothing anchored to
+// verify against (the checkpoint chain planRollback already verified is the
+// authority); an anchored job with a missing audit file is a mismatch and
+// refuses. Superseded jobs' records are verified too: a superseded pending
+// record was never published, but its root still commits to its prefix, and
+// tampering anywhere it covers must refuse either way.
+export function assertRollbackAuditVerified(input: PlanInput): void {
+  let jobs: AnchorJob[];
+  try {
+    jobs = anchorJobsOf(input.stateDir, input.sessionId);
+  } catch {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  const file = join(input.stateDir, "audit", `${input.sessionId}.jsonl`);
+  if (!existsSync(file)) {
+    if (jobs.some((job) => job.state === "anchored")) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return;
+  }
+  const check = checkAuditFile(file);
+  if (!check.ok || check.exitCode !== 0) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  const records = readCheckpointRecords(input.stateDir, input.sessionId);
+  const target = records.find((record) => record.seq === input.toSeq);
+  const prefixLines = target?.auditSeq ?? 0;
+  const covering = jobs.filter((job) => job.record.lineCount >= prefixLines);
+  if (covering.length === 0) {
+    return;
+  }
+  let content: Buffer;
+  try {
+    content = readFileSync(file);
+  } catch {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  for (const job of covering) {
+    if (!verifyAnchorRecord(content, job.record).ok) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+  }
+}
 
 // Executes a confirmed plan: re-derives it, refuses on digest mismatch, then
 // replays the executable prefix in order. Stops at the first failure and emits
@@ -302,6 +359,9 @@ export async function executeRollback(input: ExecuteInput): Promise<RollbackRece
   if (plan.digest !== input.planDigest) {
     throw makeRealmError("ROLLBACK_REFUSED");
   }
+  // Verify-before-execute (Phase 92): audit chain + covering anchor roots,
+  // before any step mutates a file. A mismatch refuses with SCHEMA_INVALID.
+  assertRollbackAuditVerified({ stateDir: input.stateDir, sessionId: input.sessionId, toSeq: input.toSeq });
   const done: ReplayDone[] = [];
   const fail = (blockedAt: BlockedStep): RollbackReceipt =>
     emitReceipt(input, plan, {

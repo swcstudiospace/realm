@@ -3,6 +3,7 @@
 // the log:
 //
 //   realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>]
+//   realm audit proof --session <id> --seq <n> [--anchor <record.json>]
 //
 // --head names a line that must still exist, so a truncated tail is caught. --anchor reads a realm anchor record
 // (the record itself, or a realm anchor output whose `record` field holds it) and checks that the log's first
@@ -11,6 +12,12 @@
 // missing, a symbolic link, not a regular file or unreadable, or there is no file to verify. 2: usage (a
 // conflicting or malformed selector or pin, including a record that is not an anchor record). Paths are never
 // printed; each failure names the session and the line, or the anchor's line count.
+//
+// proof (Phase 92) emits a Merkle inclusion proof for one audit seq against an anchored root:
+// the --anchor record when given, else the session's newest anchored queue record covering the
+// seq (then its newest pending record). Output is one JSON line
+// {sessionId, seq, record:{version,lineCount,rootSha256}, proof}; the proof is self-verified
+// against the line before printing. Exit 1 when no record covers the seq or the line is absent.
 
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -22,15 +29,25 @@ import {
   type AuditCheckReason,
   type ChainBreakReason,
 } from "../audit/chain.js";
-import { parseAnchorRecord, type AnchorMismatch, type AnchorRecord } from "../audit/anchor.js";
+import {
+  buildMerkleInclusionProof,
+  parseAnchorRecord,
+  splitAuditLines,
+  verifyMerkleInclusionProof,
+  type AnchorMismatch,
+  type AnchorRecord,
+} from "../audit/anchor.js";
+import { anchorJobsOf, type AnchorJob } from "../audit/checkpoint-chain.js";
 import { ERROR_CATALOGUE, type ErrorCode } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { isSessionId } from "../session/paths.js";
 
 const USAGE =
   "realm audit verify: usage: realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>]";
+const PROOF_USAGE =
+  "realm audit proof: usage: realm audit proof --session <id> --seq <n> [--anchor <record.json>]";
 const ANCHOR_USAGE =
-  "realm audit verify: bad-anchor: --anchor expects a realm anchor record {version, sessionId, lineCount, rootSha256, createdAt}, or a realm anchor output whose record field is one";
+  "realm audit verify: bad-anchor: --anchor expects a realm anchor record {version, sessionId|pseudonym, lineCount, rootSha256, createdAt}, or a realm anchor output whose record field is one";
 const NO_STATE_DIR =
   "realm audit verify: cannot resolve a state directory (the realm config file under an absolute XDG_CONFIG_HOME or HOME must be present and valid)";
 const NO_FILE = "realm audit verify: no audit file to verify";
@@ -125,6 +142,9 @@ export function runAuditCommand(
   words: readonly string[],
   resolveStateDir: () => { readonly stateDir: string } | { readonly code: ErrorCode },
 ): AuditCommandResult {
+  if (words[0] === "proof") {
+    return runAuditProof(words, resolveStateDir);
+  }
   const args = parseAuditVerifyArgs(words);
   if (args === undefined) {
     return { exitCode: 2, stdout: "", stderr: `${USAGE}\n` };
@@ -319,4 +339,139 @@ function pathFailure(file: string): FileFailure | undefined {
 
 function isChainBreak(reason: AuditCheckReason): reason is ChainBreakReason {
   return reason !== "bad-checkpoint" && reason !== "unreadable";
+}
+
+interface AuditProofArgs {
+  readonly sessionId: string;
+  readonly seq: number;
+  readonly anchorFile: string | undefined;
+}
+
+// Accepts --session and --seq (both required, each at most once) plus --anchor, nothing else.
+// Undefined for any other shape.
+function parseAuditProofArgs(words: readonly string[]): AuditProofArgs | undefined {
+  let sessionId: string | undefined;
+  let seq: number | undefined;
+  let anchorFile: string | undefined;
+  for (let index = 1; index < words.length; index += 2) {
+    const flag = words[index];
+    const value = words[index + 1];
+    if (value === undefined || value.length === 0) {
+      return undefined;
+    }
+    if (flag === "--session" && sessionId === undefined) {
+      sessionId = value;
+    } else if (flag === "--seq" && seq === undefined) {
+      if (!/^[1-9][0-9]*$/.test(value)) {
+        return undefined;
+      }
+      const parsed = Number(value);
+      if (!Number.isSafeInteger(parsed)) {
+        return undefined;
+      }
+      seq = parsed;
+    } else if (flag === "--anchor" && anchorFile === undefined) {
+      anchorFile = value;
+    } else {
+      return undefined;
+    }
+  }
+  if (sessionId === undefined || seq === undefined || !isSessionId(sessionId)) {
+    return undefined;
+  }
+  return { sessionId, seq, anchorFile };
+}
+
+// The record a proof is built against: the --anchor record when given, else the session's
+// queue records — the covering anchored job with the largest lineCount, then the covering
+// pending one. Undefined when nothing covers the seq's physical position.
+function proofRecordOf(stateDir: string, sessionId: string, position: number, anchorFile: string | undefined): AnchorRecord | { readonly refusal: AuditCommandResult } | undefined {
+  if (anchorFile !== undefined) {
+    const loaded = loadAnchor(anchorFile);
+    return "refusal" in loaded ? loaded : loaded.value;
+  }
+  let jobs: AnchorJob[];
+  try {
+    jobs = anchorJobsOf(stateDir, sessionId);
+  } catch {
+    return undefined;
+  }
+  const covering = jobs
+    .filter((job) => job.record.lineCount >= position)
+    .sort((a, b) => b.record.lineCount - a.record.lineCount);
+  return covering.find((job) => job.state === "anchored")?.record ?? covering[0]?.record;
+}
+
+// realm audit proof (Phase 92): emit the inclusion proof for one seq against its anchored root.
+function runAuditProof(
+  words: readonly string[],
+  resolveStateDir: () => { readonly stateDir: string } | { readonly code: ErrorCode },
+): AuditCommandResult {
+  const args = parseAuditProofArgs(words);
+  if (args === undefined) {
+    return { exitCode: 2, stdout: "", stderr: `${PROOF_USAGE}\n` };
+  }
+  const resolved = resolveStateDir();
+  if (!("stateDir" in resolved)) {
+    return { exitCode: 2, stdout: "", stderr: `realm audit proof: cannot resolve a state directory (the realm config file under an absolute XDG_CONFIG_HOME or HOME must be present and valid) (${resolved.code})\n` };
+  }
+  const label = `realm audit proof: session ${args.sessionId}: `;
+  const file = join(resolved.stateDir, "audit", `${args.sessionId}${AUDIT_SUFFIX}`);
+  const failure = pathFailure(file);
+  if (failure !== undefined) {
+    return { exitCode: 1, stdout: "", stderr: `${label}${FAILURE_TEXT[failure]}\n` };
+  }
+  let content: Buffer;
+  try {
+    content = readFileSync(file);
+  } catch {
+    return { exitCode: 1, stdout: "", stderr: `${label}${FAILURE_TEXT.unreadable}\n` };
+  }
+  const lines = splitAuditLines(content);
+  // The audit seq is stamped per appended line from 1, so position usually equals seq; map by
+  // the stamped seq when lines carry one, and fall back to the physical position otherwise.
+  let index = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    try {
+      const parsed: unknown = JSON.parse(Buffer.from(lines[i] as Uint8Array).toString("utf8"));
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && (parsed as Record<string, unknown>)["seq"] === args.seq) {
+        index = i;
+        break;
+      }
+    } catch {
+      // An unparsed line carries no seq; the physical fallback below covers seq-less logs.
+    }
+  }
+  if (index < 0 && args.seq <= lines.length) {
+    index = args.seq - 1;
+  }
+  if (index < 0) {
+    return { exitCode: 1, stdout: "", stderr: `${label}no line with seq ${String(args.seq)}\n` };
+  }
+  const recordOrRefusal = proofRecordOf(resolved.stateDir, args.sessionId, index + 1, args.anchorFile);
+  if (recordOrRefusal === undefined) {
+    return {
+      exitCode: 1,
+      stdout: "",
+      stderr: `${label}no anchor record covers seq ${String(args.seq)}; run realm anchor key --pubkey, airdrop devnet SOL, then realm anchor --publish (or pass --anchor <record.json>)\n`,
+    };
+  }
+  if ("refusal" in recordOrRefusal) {
+    return recordOrRefusal.refusal;
+  }
+  const record = recordOrRefusal;
+  if (record.lineCount < index + 1 || record.lineCount > lines.length) {
+    return { exitCode: 1, stdout: "", stderr: `${label}the anchor covers ${String(record.lineCount)} line(s) but the log has ${String(lines.length)} (proof prefix unavailable)\n` };
+  }
+  const proof = buildMerkleInclusionProof(lines.slice(0, record.lineCount), index + 1);
+  if (proof.rootSha256 !== record.rootSha256 || !verifyMerkleInclusionProof(proof, lines[index] as Uint8Array)) {
+    return { exitCode: 1, stdout: "", stderr: `${label}the anchored prefix of ${String(record.lineCount)} line(s) changed (prefix-changed)\n` };
+  }
+  const out = {
+    sessionId: args.sessionId,
+    seq: args.seq,
+    record: { version: record.version, lineCount: record.lineCount, rootSha256: record.rootSha256 },
+    proof,
+  };
+  return { exitCode: 0, stdout: `${JSON.stringify(out)}\n`, stderr: "" };
 }

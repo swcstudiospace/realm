@@ -27,6 +27,9 @@ export const MEMO_MAX_BYTES = 566;
 const ROOT_HEX = /^[0-9a-f]{64}$/;
 // The SAFE_ID shape a graph id must have (same shape as a session id): 1 to 128 safe characters.
 const GRAPH_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+// Version 3 pseudonym: 16 lowercase hex characters (8 random bytes), minted and stored locally
+// (src/audit/anchor-key.ts). It replaces sessionId and graphId on-chain.
+const PSEUDONYM = /^[0-9a-f]{16}$/;
 
 const DEFAULT_RPC_TIMEOUT_MS = 15_000;
 const LEAF_PREFIX = Buffer.from([0x00]);
@@ -61,7 +64,20 @@ interface AnchorRecordV2 {
   readonly graphId: string;
 }
 
-export type AnchorRecord = AnchorRecordV1 | AnchorRecordV2;
+// Version 3 (Phase 92) drops sessionId and graphId from the published record in favour of a
+// rotating pseudonym kept only in the local mapping. The Merkle commitment is unchanged: the
+// same first lineCount lines, so verifyAnchorRecord treats every version alike.
+interface AnchorRecordV3 {
+  readonly version: 3;
+  readonly pseudonym: string;
+  readonly lineCount: number;
+  // 64 lowercase hex characters.
+  readonly rootSha256: string;
+  // ISO-8601 UTC.
+  readonly createdAt: string;
+}
+
+export type AnchorRecord = AnchorRecordV1 | AnchorRecordV2 | AnchorRecordV3;
 
 export interface Ed25519Signer {
   readonly publicKey: Uint8Array;
@@ -140,6 +156,9 @@ export function buildAnchorRecord(input: {
   readonly lines: readonly Uint8Array[];
   readonly createdAt: Date;
   readonly graphId?: string | undefined;
+  // When supplied (16 lowercase hex), the record is version 3: no sessionId and no graphId are
+  // published. A supplied graphId is still shape-checked, then dropped.
+  readonly pseudonym?: string | undefined;
 }): AnchorRecord {
   if (Number.isNaN(input.createdAt.getTime())) {
     throw new AnchorError("anchor time is not a valid date", "SCHEMA_INVALID");
@@ -147,11 +166,19 @@ export function buildAnchorRecord(input: {
   if (input.graphId !== undefined && !GRAPH_ID.test(input.graphId)) {
     throw new AnchorError("anchor graph id is not a safe id", "SCHEMA_INVALID");
   }
+  if (input.pseudonym !== undefined && !PSEUDONYM.test(input.pseudonym)) {
+    throw new AnchorError("anchor pseudonym must be 16 lowercase hex characters", "SCHEMA_INVALID");
+  }
+  const rootSha256 = Buffer.from(merkleRoot(input.lines)).toString("hex");
+  const createdAt = input.createdAt.toISOString();
+  if (input.pseudonym !== undefined) {
+    return { version: 3, pseudonym: input.pseudonym, lineCount: input.lines.length, rootSha256, createdAt };
+  }
   const base = {
     sessionId: input.sessionId,
     lineCount: input.lines.length,
-    rootSha256: Buffer.from(merkleRoot(input.lines)).toString("hex"),
-    createdAt: input.createdAt.toISOString(),
+    rootSha256,
+    createdAt,
   };
   if (input.graphId !== undefined) {
     return { version: 2, ...base, graphId: input.graphId };
@@ -192,10 +219,9 @@ export function parseAnchorRecord(value: unknown): AnchorRecord | undefined {
   if (fields === undefined) {
     return undefined;
   }
-  const { version, sessionId, lineCount, rootSha256, createdAt, graphId } = fields;
+  const { version, sessionId, lineCount, rootSha256, createdAt, graphId, pseudonym } = fields;
   if (
-    (version !== ANCHOR_RECORD_VERSION && version !== 2) ||
-    typeof sessionId !== "string" ||
+    (version !== ANCHOR_RECORD_VERSION && version !== 2 && version !== 3) ||
     typeof lineCount !== "number" ||
     !Number.isSafeInteger(lineCount) ||
     lineCount < 1 ||
@@ -203,6 +229,15 @@ export function parseAnchorRecord(value: unknown): AnchorRecord | undefined {
     !ROOT_HEX.test(rootSha256) ||
     typeof createdAt !== "string"
   ) {
+    return undefined;
+  }
+  if (version === 3) {
+    if (typeof pseudonym !== "string" || !PSEUDONYM.test(pseudonym)) {
+      return undefined;
+    }
+    return { version: 3, pseudonym, lineCount, rootSha256, createdAt };
+  }
+  if (typeof sessionId !== "string") {
     return undefined;
   }
   if (version === 2) {
@@ -222,19 +257,131 @@ function fieldsOf(value: unknown): Record<string, unknown> | undefined {
 }
 
 // Canonical single-line JSON with a fixed key order. Over MEMO_MAX_BYTES is an error.
+// Versions 1 and 2 keep their exact byte shapes; version 3 substitutes pseudonym for sessionId.
 export function encodeMemo(record: AnchorRecord): string {
-  const memo = JSON.stringify({
-    version: record.version,
-    sessionId: record.sessionId,
-    lineCount: record.lineCount,
-    rootSha256: record.rootSha256,
-    createdAt: record.createdAt,
-    ...(record.version === 2 ? { graphId: record.graphId } : {}),
-  });
+  const memo =
+    record.version === 3
+      ? JSON.stringify({
+          version: record.version,
+          pseudonym: record.pseudonym,
+          lineCount: record.lineCount,
+          rootSha256: record.rootSha256,
+          createdAt: record.createdAt,
+        })
+      : JSON.stringify({
+          version: record.version,
+          sessionId: record.sessionId,
+          lineCount: record.lineCount,
+          rootSha256: record.rootSha256,
+          createdAt: record.createdAt,
+          ...(record.version === 2 ? { graphId: record.graphId } : {}),
+        });
   if (Buffer.byteLength(memo, "utf8") > MEMO_MAX_BYTES) {
     throw new AnchorError(`anchor memo exceeds ${String(MEMO_MAX_BYTES)} bytes`, "SCHEMA_INVALID");
   }
   return memo;
+}
+
+// One Merkle step: the sibling hash and which side of its pair it sits on. An unpaired node at
+// the right edge is promoted unchanged (the root fold's rule), so it contributes no step.
+export interface MerkleProofStep {
+  readonly siblingSha256: string;
+  readonly side: "left" | "right";
+}
+
+// An inclusion proof for one line (1-based `seq` within the anchored prefix) against an anchored
+// root. `path` folds bottom-up: current = nodeHash(sibling, current) for a left sibling,
+// nodeHash(current, sibling) for a right one, starting from leafSha256.
+export interface MerkleInclusionProof {
+  readonly version: 1;
+  readonly rootSha256: string;
+  readonly lineCount: number;
+  readonly seq: number;
+  readonly leafSha256: string;
+  readonly path: readonly MerkleProofStep[];
+}
+
+// Builds the inclusion proof for the line at 1-based position `seq` in `lines` (the anchored
+// prefix). Throws AnchorError SCHEMA_INVALID for an empty prefix or an out-of-range seq.
+export function buildMerkleInclusionProof(
+  lines: readonly Uint8Array[],
+  seq: number,
+): MerkleInclusionProof {
+  if (lines.length === 0 || !Number.isSafeInteger(seq) || seq < 1 || seq > lines.length) {
+    throw new AnchorError("merkle inclusion proof seq is outside the anchored prefix", "SCHEMA_INVALID");
+  }
+  let level: Uint8Array[] = lines.map((line) => newLeafHash().update(line).digest());
+  const leafSha256 = Buffer.from(level[seq - 1] as Uint8Array).toString("hex");
+  const path: MerkleProofStep[] = [];
+  let index = seq - 1;
+  while (level.length > 1) {
+    const siblingIndex = index % 2 === 0 ? index + 1 : index - 1;
+    const sibling = level[siblingIndex];
+    if (sibling !== undefined) {
+      path.push({
+        siblingSha256: Buffer.from(sibling).toString("hex"),
+        side: index % 2 === 0 ? "right" : "left",
+      });
+    }
+    level = parentLevel(level);
+    index = Math.floor(index / 2);
+  }
+  const root = level[0];
+  if (root === undefined) {
+    throw new AnchorError("merkle root computation produced no node", "SCHEMA_INVALID");
+  }
+  return {
+    version: 1,
+    rootSha256: Buffer.from(root).toString("hex"),
+    lineCount: lines.length,
+    seq,
+    leafSha256,
+    path,
+  };
+}
+
+// Verifies a proof against one candidate line's bytes: recomputes the leaf, folds the path, and
+// compares to the proof's root in constant time. Any malformed proof field is a false, never a
+// throw, so callers can use it directly as a gate.
+export function verifyMerkleInclusionProof(proof: MerkleInclusionProof, line: Uint8Array): boolean {
+  const version: unknown = proof.version;
+  if (
+    version !== 1 ||
+    !ROOT_HEX.test(proof.rootSha256) ||
+    !ROOT_HEX.test(proof.leafSha256) ||
+    !Number.isSafeInteger(proof.lineCount) ||
+    proof.lineCount < 1 ||
+    !Number.isSafeInteger(proof.seq) ||
+    proof.seq < 1 ||
+    proof.seq > proof.lineCount ||
+    !Array.isArray(proof.path)
+  ) {
+    return false;
+  }
+  let current: Uint8Array = newLeafHash().update(line).digest();
+  if (Buffer.from(current).toString("hex") !== proof.leafSha256) {
+    return false;
+  }
+  for (const step of proof.path) {
+    const fields = fieldsOf(step);
+    if (fields === undefined) {
+      return false;
+    }
+    const siblingSha256 = fields["siblingSha256"];
+    const side = fields["side"];
+    if (
+      typeof siblingSha256 !== "string" ||
+      !ROOT_HEX.test(siblingSha256) ||
+      (side !== "left" && side !== "right")
+    ) {
+      return false;
+    }
+    const sibling = Buffer.from(siblingSha256, "hex");
+    current = side === "left" ? nodeHash(sibling, current) : nodeHash(current, sibling);
+  }
+  const expected = Buffer.from(proof.rootSha256, "hex");
+  const actual = Buffer.from(current);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
 export function base58Encode(bytes: Uint8Array): string {

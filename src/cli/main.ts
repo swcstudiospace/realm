@@ -48,7 +48,7 @@ import {
   type RunCommand,
 } from "../runtime/podman-probe.js";
 import { controlSocketPath, type EnvironmentLike } from "../session/paths.js";
-import { parseAnchorArgs, runAnchor } from "./anchor.js";
+import { parseAnchorArgs, parseAnchorKeyArgs, runAnchor, runAnchorKey } from "./anchor.js";
 import { runAuditCommand } from "./audit.js";
 import { runCheckpointCommand } from "./checkpoint.js";
 import { runRollbackCommand } from "./rollback.js";
@@ -61,7 +61,7 @@ export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "mcp", "a
 export type CliCommand = (typeof CLI_COMMANDS)[number];
 
 const USAGE =
-  "Usage: realm <init|up|down|status|doctor|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|status|down|metrics [--workspace <absolute path>]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm anchor --session <id> [--publish] [--rpc <url>]; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>])";
+  "Usage: realm <init|up|down|status|doctor|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|status|down|metrics [--workspace <absolute path>]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>])";
 const RETRY_INTERVAL_MS = 25;
 const MCP_POLL_INTERVAL_MS = 100;
 
@@ -655,12 +655,15 @@ function runStdio(
 // realm anchor: parseAnchorArgs refuses malformed flags with usage (exit 2); runAnchor refuses every other
 // bad input with exit 1 and makes no network call unless --publish passed its checks.
 async function runAnchorCommand(words: readonly string[], deps: CliDeps, stateDir: string): Promise<CliResult> {
+  if (parseAnchorKeyArgs(words) !== undefined) {
+    return runAnchorKey({ stateDir });
+  }
   const args = parseAnchorArgs(words);
   if (args === undefined) {
     return {
       exitCode: 2,
       stdout: "",
-      stderr: "realm anchor: usage: realm anchor --session <id> [--publish] [--rpc <url>]\n",
+      stderr: "realm anchor: usage: realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey\n",
     };
   }
   return runAnchor(args, {

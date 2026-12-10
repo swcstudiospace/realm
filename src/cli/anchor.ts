@@ -1,6 +1,10 @@
-// realm anchor (H1): prints, or with --publish sends, the Merkle root of one session's audit log. The default is a
-// dry run that makes no network call. Publishing needs the key file (the CLI entry edge passes it in), refuses
-// any endpoint whose genesis hash is not devnet's, and sends only the anchor record: never audit content.
+// realm anchor (H1; Phase 92 keypair): prints, or with --publish sends, the Merkle root of one
+// session's audit log. The default is a dry run that makes no network call. Publishing signs with
+// the operator key file when the entry edge names one (REALM_ANCHOR_KEY_FILE), and otherwise
+// with the daemon-generated keypair under <stateDir>/anchor (src/audit/anchor-key.ts), whose
+// records are pseudonymized v3. `realm anchor key --pubkey` load-or-generates that keypair and
+// prints its public key (the devnet airdrop source); key material is never printed. Publishing
+// refuses any endpoint whose genesis hash is not devnet's, and sends only the record.
 
 import { Buffer } from "node:buffer";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
@@ -15,7 +19,14 @@ import {
   splitAuditLines,
   type AnchorRecord,
   type AnchorRpc,
+  type Ed25519Signer,
 } from "../audit/anchor.js";
+import {
+  anchorKeypairExists,
+  loadDaemonAnchorKey,
+  loadOrGenerateAnchorKey,
+  pseudonymForSession,
+} from "../audit/anchor-key.js";
 import { isSessionId } from "../session/paths.js";
 
 const DEFAULT_ANCHOR_RPC_URL = "https://api.devnet.solana.com";
@@ -103,6 +114,8 @@ function recordOfAuditLog(
   stateDir: string,
   now: Date,
   readAuditFile: (path: string) => Uint8Array,
+  // When supplied, the record is v3 (pseudonym, no sessionId/graphId on-chain).
+  pseudonym?: string,
 ): { record: AnchorRecord; memo: string } {
   const file = join(stateDir, "audit", `${sessionId}.jsonl`);
   if (!existsSync(file)) {
@@ -127,27 +140,41 @@ function recordOfAuditLog(
   if (lines.length === 0) {
     throw new AnchorError(`audit log for session ${sessionId} has no lines`, "SCHEMA_INVALID");
   }
-  const graphId = graphIdOfSession(stateDir, sessionId);
-  const record = buildAnchorRecord({ sessionId, lines, createdAt: now, graphId });
+  const graphId = pseudonym === undefined ? graphIdOfSession(stateDir, sessionId) : undefined;
+  const record = buildAnchorRecord({ sessionId, lines, createdAt: now, graphId, pseudonym });
   return { record, memo: encodeMemo(record) };
 }
 
 export async function runAnchor(args: AnchorArgs, deps: AnchorRunDeps): Promise<AnchorRunResult> {
   try {
+    // Signer source, decided before the record is built so a dry run previews the exact memo a
+    // publish would send: an operator key file (deps.keyFile, the entry edge's
+    // REALM_ANCHOR_KEY_FILE) keeps the legacy v1/v2 record; otherwise the daemon keypair under
+    // the state directory, when one exists, signs a pseudonymized v3 record.
+    const daemonKey = deps.keyFile === undefined && anchorKeypairExists(deps.stateDir);
+    const pseudonym = daemonKey ? pseudonymForSession(deps.stateDir, args.sessionId) : undefined;
     const { record, memo } = recordOfAuditLog(
       args.sessionId,
       deps.stateDir,
       deps.now(),
       deps.readAuditFile ?? ((path) => readFileSync(path)),
+      pseudonym,
     );
     if (!args.publish) {
       const out = { mode: "dry-run", record, memo, memoBytes: Buffer.byteLength(memo, "utf8") };
       return { exitCode: 0, stdout: `${JSON.stringify(out)}\n`, stderr: "" };
     }
-    if (deps.keyFile === undefined) {
-      throw new AnchorError("REALM_ANCHOR_KEY_FILE is not set; --publish needs the anchor key file", "POLICY_DENIED");
+    let signer: Ed25519Signer;
+    if (deps.keyFile !== undefined) {
+      signer = loadAnchorKey({ keyFile: deps.keyFile, stateDir: deps.stateDir });
+    } else if (daemonKey) {
+      signer = loadDaemonAnchorKey(deps.stateDir).signer;
+    } else {
+      throw new AnchorError(
+        "no anchor key is configured; run realm anchor key --pubkey to create the daemon keypair and fund its pubkey with devnet SOL, or set REALM_ANCHOR_KEY_FILE",
+        "POLICY_DENIED",
+      );
     }
-    const signer = loadAnchorKey({ keyFile: deps.keyFile, stateDir: deps.stateDir });
     const rpc = deps.createRpc(args.rpcUrl ?? DEFAULT_ANCHOR_RPC_URL);
     const { signature } = await publishAnchor({
       rpc,
@@ -166,6 +193,28 @@ export async function runAnchor(args: AnchorArgs, deps: AnchorRunDeps): Promise<
   } catch (error) {
     if (error instanceof AnchorError) {
       return { exitCode: 1, stdout: "", stderr: `realm anchor: ${error.message} (${error.code})\n` };
+    }
+    throw error;
+  }
+}
+
+// Accepts exactly `key --pubkey`. Undefined for any other shape (usage, exit 2 at the caller).
+export function parseAnchorKeyArgs(words: readonly string[]): { readonly pubkey: true } | undefined {
+  return words.length === 2 && words[0] === "key" && words[1] === "--pubkey" ? { pubkey: true } : undefined;
+}
+
+// `realm anchor key --pubkey`: load-or-generate the daemon keypair under the state directory
+// and print its public key — the airdrop source. `generated` says whether this call created
+// the keypair. Output shape: one JSON line {mode:"key", publicKey, keyFile, generated}. The
+// private key is never printed. A corrupt or perm-wrong existing keypair refuses (exit 1).
+export function runAnchorKey(deps: { readonly stateDir: string }): AnchorRunResult {
+  try {
+    const material = loadOrGenerateAnchorKey(deps.stateDir);
+    const out = { mode: "key", publicKey: material.publicKey, keyFile: material.keyFile, generated: material.generated };
+    return { exitCode: 0, stdout: `${JSON.stringify(out)}\n`, stderr: "" };
+  } catch (error) {
+    if (error instanceof AnchorError) {
+      return { exitCode: 1, stdout: "", stderr: `realm anchor key: ${error.message} (${error.code})\n` };
     }
     throw error;
   }

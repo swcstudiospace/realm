@@ -266,6 +266,7 @@ void test("RT-02: the three runtime items follow the three Phase 2 items, and th
       "gateway-store",
       "multi-stack",
       "muse-ssh",
+      "anchor",
     ],
   );
 });

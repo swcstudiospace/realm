@@ -45,6 +45,9 @@ export interface CreateRealmHandleOptions {
   // edge that holds the operator's anchor key. Absent, anchor jobs are recorded
   // and stay pending; the ledger never blocks a tool call either way.
   readonly anchorPublisher?: AnchorPublisher;
+  // The session's anchor pseudonym resolver (Phase 92). When supplied, the ledger builds
+  // v3 jobs only and skips job creation while the resolver returns undefined.
+  readonly anchorPseudonymOf?: (sessionId: string) => string | undefined;
   readonly exec: ExecutionService;
   readonly clock: () => Date;
   readonly runOpenShell: OpenShellRunner;
@@ -97,6 +100,9 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     now: options.clock,
     graphIdOf: () => store.load(options.sessionId)?.graphId,
     ...(options.anchorPublisher !== undefined ? { publisher: options.anchorPublisher } : {}),
+    ...(options.anchorPseudonymOf === undefined
+      ? {}
+      : { pseudonymOf: () => options.anchorPseudonymOf?.(options.sessionId) }),
   });
   ledger.observe();
   ledger.start();

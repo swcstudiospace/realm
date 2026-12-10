@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
 import type { AuditEntryInput } from "../../src/audit/log.js";
+import { appendAudit } from "../../src/audit/log.js";
+import { buildAnchorRecord, splitAuditLines } from "../../src/audit/anchor.js";
 import type { LockTable } from "../../src/fs/locks.js";
 import { LockTable as RealLocks } from "../../src/fs/locks.js";
 import { bindRoot } from "../../src/fs/root.js";
@@ -14,6 +16,7 @@ import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import type { GateOutcome } from "../../src/lifecycle/mutation-gate.js";
 import { capturePreImage } from "../../src/rollback/store.js";
 import {
+  assertRollbackAuditVerified,
   executeRollback,
   planRollback,
   type ReplayDeps,
@@ -279,4 +282,103 @@ void test("a max-steps plan refuses instead of running unbounded", (t) => {
     captureWrite(f, entry.correlationId, `${entry.correlationId}.txt`, Buffer.from("old"), true);
   }
   assertRefuses(() => planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 }), "ROLLBACK_REFUSED");
+});
+
+// --- Anchor-verified execution gate (Phase 92) -------------------------------------------
+
+function writeAuditLines(f: Fixture): string {
+  appendAudit(f.stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "admission", correlationId: "c1", path: "doc.txt" });
+  appendAudit(f.stateDir, { sessionId: SESSION, tool: "write", outcome: "ok", phase: "result", correlationId: "c1", path: "doc.txt" });
+  return join(f.stateDir, "audit", `${SESSION}.jsonl`);
+}
+
+function writeAnchorQueue(f: Fixture, record: unknown, state: "pending" | "anchored" = "pending"): void {
+  const dir = join(f.stateDir, "ledger");
+  mkdirSync(dir, { recursive: true });
+  const lines = [
+    JSON.stringify({ kind: "created", receiptId: "anc-gate", at: "2026-01-01T00:00:00.000Z", record }),
+  ];
+  if (state === "anchored") {
+    lines.push(JSON.stringify({ kind: "anchored", receiptId: "anc-gate", at: "2026-01-01T00:01:00.000Z", signature: "sig-1" }));
+  }
+  writeFileSync(join(dir, `${SESSION}.anchors.jsonl`), `${lines.join("\n")}\n`, "utf8");
+}
+
+function anchorRecordOver(file: string, tamperRoot = false): unknown {
+  const lines = splitAuditLines(readFileSync(file));
+  const record = buildAnchorRecord({ sessionId: SESSION, lines, createdAt: new Date("2026-01-01T00:00:00.000Z") });
+  return tamperRoot ? { ...record, rootSha256: "0".repeat(64) } : record;
+}
+
+void test("execute passes the gate with a valid chain and a matching anchor, then restores", async (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  captureWrite(f, "c1", "doc.txt", Buffer.from("original"), true);
+  writeFileSync(join(f.ws, "doc.txt"), "changed", "utf8");
+  const file = writeAuditLines(f);
+  writeAnchorQueue(f, anchorRecordOver(file), "anchored");
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  const writes = new Map<string, string>();
+  const receipt = await executeRollback({
+    stateDir: f.stateDir,
+    sessionId: SESSION,
+    toSeq: 0,
+    planDigest: plan.digest,
+    deps: depsFor(f, writes, []),
+  });
+  assert.equal(receipt.done.length, 1);
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "original");
+});
+
+void test("execute refuses a tampered anchor root before touching any file; the plan is unaffected", async (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  captureWrite(f, "c1", "doc.txt", Buffer.from("original"), true);
+  writeFileSync(join(f.ws, "doc.txt"), "changed", "utf8");
+  const file = writeAuditLines(f);
+  writeAnchorQueue(f, anchorRecordOver(file, true), "anchored");
+  // Dry-run planning does not consult the anchor: it still produces the plan.
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  const writes = new Map<string, string>();
+  const calls: string[] = [];
+  await assert.rejects(
+    executeRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0, planDigest: plan.digest, deps: depsFor(f, writes, calls) }),
+    (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+  );
+  assert.equal(writes.size, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "changed");
+});
+
+void test("execute refuses a tampered audit line (broken chain) before touching any file", async (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  captureWrite(f, "c1", "doc.txt", Buffer.from("original"), true);
+  writeFileSync(join(f.ws, "doc.txt"), "changed", "utf8");
+  const file = writeAuditLines(f);
+  writeAnchorQueue(f, anchorRecordOver(file), "anchored");
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  // Flip one character inside the first line's path value: the chain link to line 2 breaks.
+  const tampered = readFileSync(file, "utf8").replace("doc.txt", "poc.txt");
+  writeFileSync(file, tampered, "utf8");
+  const writes = new Map<string, string>();
+  await assert.rejects(
+    executeRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0, planDigest: plan.digest, deps: depsFor(f, writes, []) }),
+    (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+  );
+  assert.equal(writes.size, 0);
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "changed");
+});
+
+void test("the gate passes with no audit file and no jobs, and refuses an anchored job with a missing audit file", (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  assert.doesNotThrow(() => {
+    assertRollbackAuditVerified({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  });
+  writeAnchorQueue(f, anchorRecordOver(writeAuditLines(f)), "anchored");
+  rmSync(join(f.stateDir, "audit", `${SESSION}.jsonl`), { force: true });
+  assertRefuses(() => {
+    assertRollbackAuditVerified({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  }, "SCHEMA_INVALID");
 });
