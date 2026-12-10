@@ -102,7 +102,7 @@ function recorderRig(t: TestContext, serverArgs: readonly string[] = []): Record
 void test("REALM_TOOL_NAMES equals the sorted names of the tools realm mcp lists", () => {
   assert.deepEqual([...REALM_TOOL_NAMES], MCP_TOOL_DESCRIPTORS.map((descriptor) => descriptor.name).sort());
   assert.deepEqual([...REALM_TOOL_NAMES], [...REALM_TOOL_NAMES].sort(), "the constant is sorted");
-  assert.equal(REALM_TOOL_NAMES.length, 6);
+  assert.equal(REALM_TOOL_NAMES.length, 11);
   assert.deepEqual([...CODEX_FORWARDED_ENV], ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "REALM_DRIVER_SOCKET"]);
   assert.equal(SESSION_PROMPT, "Reply with the single word ready.");
 });

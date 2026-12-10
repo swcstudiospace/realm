@@ -319,7 +319,7 @@ void test("OMPR-05: a second session_start before the deferral runs supersedes t
   assert.deepEqual(rig.attachCalls, ["/second"], "attachDaemon ran once, for the second session's directory");
 });
 
-void test("OMPR-05: with the deferral run and the up held open, Realm calls are refused and the guard blocks the built-in", async () => {
+void test("OMPR-05: with the deferral run and the up held open, Realm calls are refused and the guard passes the Realm edit to its daemon call", async () => {
   const rig = makeRig({ deferred: true });
   rig.start(rig.ctxOf(WORKSPACE));
   rig.deferred[0]?.();
@@ -333,7 +333,9 @@ void test("OMPR-05: with the deferral run and the up held open, Realm calls are 
   assert.equal(exec.isError, true);
   assert.deepEqual(exec.details, { ...NOT_ACTIVE, tool: "exec" });
   assert.deepEqual(rig.standIn.calls, [], "no tool request reaches the daemon");
-  assert.deepEqual(await toolCallOf(rig.pi)({ toolName: "edit" }), { block: true, reason: "REALM_NOT_ACTIVE" });
+  // Since Phase 91 the Realm edit replaces the built-in edit and the guard treats it like the Realm write: never
+  // hidden, decided by the daemon. With no client adopted yet the guard passes it and the daemon call refuses it.
+  assert.equal(await toolCallOf(rig.pi)({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon call, which refuses it with no client");
   assert.deepEqual(rig.pi.activeSets, [], "the host tool set has not been changed");
   assert.equal(rig.ui.last(), DISCONNECTED_LABEL, "the item still shows connecting");
 });

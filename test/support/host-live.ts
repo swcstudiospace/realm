@@ -1515,13 +1515,13 @@ export async function runHostProduction(t: TestContext, options: HostProductionO
     const session = await runHostUntil(options.bin, drive.args, { ...env, ...drive.env }, projectDir, { ready: bootSeen, timeoutMs: scaledMs(REAL_HOST_TIMEOUT_MS), pollMs: POLL_INTERVAL_MS });
     if (session.endedBy === "exit") {
       // The host ended on its own, typically before the realm was ready: a health-check style exit must not need a started sandbox, so
-      // this is a boot attach when the wire shows the handshake and tools/list with the six names. Readiness is not asserted (the
+      // this is a boot attach when the wire shows the handshake and tools/list with the eleven names. Readiness is not asserted (the
       // bring-up may have been cut with the host); the attached boot report is asserted only for a host that was still alive.
       const exited = wireSummary(readWireLog(wireLog));
       const handshook = exited.hostMethods.includes("initialize") || exited.hostMethods.includes("server/discover");
       const sixTools = exited.answered && [...exited.toolNames].join(",") === [...REALM_TOOL_NAMES].join(",");
       assert.ok(handshook && sixTools, `${host} session ended by exit before the boot was observed; wire: ${wireText()}; ${describeRun(session)}`);
-      t.diagnostic(`${host} session ended by exit after the handshake and the six tools (readiness is proved by the cold attach probe)`);
+      t.diagnostic(`${host} session ended by exit after the handshake and the eleven tools (readiness is proved by the cold attach probe)`);
     } else {
       assert.equal(session.endedBy, "ready", `${host} session ended by ${session.endedBy} before the boot was observed; wire: ${wireText()}; ${describeRun(session)}`);
     }
@@ -1531,7 +1531,7 @@ export async function runHostProduction(t: TestContext, options: HostProductionO
   const summary = wireSummary(readWireLog(wireLog));
   t.diagnostic(`${host} wire: ${wireText()}; the host command took ${String(elapsedMs)} ms`);
   // The handshake differs by MCP era: a legacy-era host sends `initialize`, a modern-era host (claude 2.1.322, observed 2026-11-18) sends
-  // `server/discover` and no initialize. Either is the host's own connect; tools/list and the six tools are still required below.
+  // `server/discover` and no initialize. Either is the host's own connect; tools/list and the eleven tools are still required below.
   assert.ok(
     summary.hostMethods.includes("initialize") || summary.hostMethods.includes("server/discover"),
     `the host must have sent initialize or server/discover to realm mcp; methods seen: [${summary.hostMethods.join(", ")}]; ${wireText()}`,
@@ -1545,7 +1545,7 @@ export async function runHostProduction(t: TestContext, options: HostProductionO
   // handshake-only wire (a drive that sends no tools/list) asserts none of it and requires the attach to be counted instead.
   if (wireMode === "full") {
     assert.equal(summary.answered, true, `the host must have listed the Realm tools through the recorder: ${wireText()}`);
-    assert.deepEqual([...summary.toolNames], [...REALM_TOOL_NAMES], `the listed tools must be the six Realm tools: ${wireText()}`);
+    assert.deepEqual([...summary.toolNames], [...REALM_TOOL_NAMES], `the listed tools must be the eleven Realm tools: ${wireText()}`);
   }
   if (attribution !== undefined) {
     await checkAttribution(t, inputs, scenario, projectDir, wireMode === "handshake-only" ? { ...attribution, audit: "required" } : attribution, before);
