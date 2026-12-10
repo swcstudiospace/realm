@@ -5,7 +5,35 @@
   "floors": {
     "src/fs": { "lines": 91, "branches": 87, "functions": 99 },
     "src/core": { "lines": 97, "branches": 95, "functions": 96 },
-    "src/tools": { "lines": 96, "branches": 92, "functions": 99 },
-    "src/host": { "lines": 95, "branches": 93, "functions": 98 }
+    "src/tools": { "lines": 96, "branches": 93, "functions": 99 },
+    "src/host": { "lines": 95, "branches": 93, "functions": 98 },
+    "src/daemon": { "lines": 85, "branches": 90, "functions": 84 },
+    "src/runtime": { "lines": 94, "branches": 91, "functions": 95 },
+    "src/session": { "lines": 88, "branches": 83, "functions": 96 },
+    "src/lifecycle": { "lines": 91, "branches": 90, "functions": 97 }
+  },
+  "excludedFiles": ["src/runtime/agentos-probe.ts","src/runtime/agentos-runner.ts"],
+  "waived": {
+    "src/acp": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/audit": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/autonogrammer": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/capability": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/cli": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/contract": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/desktop": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/doctor": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/harden": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/host-context": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/input": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/machine": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/mcp": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/observe": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/omp": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/quotas": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/realm": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/rollback": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/status": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/validate": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" },
+    "src/viewer": { "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry", "owner": "SPE-47110", "expires": "2027-06-30" }
   }
 }
