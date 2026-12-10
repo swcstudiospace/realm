@@ -4,6 +4,22 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.22] - 2026-12-10
+
+### Added
+- feat(rollback): reverse-order replay from the checkpoint chain (SPE-45731) (248d4a75)
+
+### Changed
+- ship: address muse review findings (round 4) (9d0208f6)
+- ship: address muse review findings (round 3) (a3d07e91)
+- ship: address muse review findings (round 2) (ffb360e2)
+- ship: address muse review findings (round 1) (c149efdf)
+
+### Fixed
+- fix(rollback): keep step timeout module-private (export-usage gate) (cfe3e869)
+- fix(rollback): type gate seam and narrow refusal code access (10158226)
+- fix(realm): raise down queue-wait allowance 5s to 30s for cleanup under load (#321) (385d7ccf)
+
 ## [0.12.21] - 2026-12-08
 
 ### Added
