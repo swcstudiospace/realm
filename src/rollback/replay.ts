@@ -17,6 +17,7 @@
 // field, which the plan states explicitly rather than silently assuming.
 // This module reads no process.env; every dependency arrives in ReplayDeps.
 
+import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import type { AuditEntryInput } from "../audit/log.js";
@@ -184,6 +185,26 @@ export function planRollback(input: PlanInput): RollbackPlan {
         correlationId: record.correlationId,
         tool: record.tool,
         reason: `pre-image ${pre.status}: bytes unavailable`,
+      };
+      continue;
+    }
+    const preBytes = readPreImageBytes(input.stateDir, input.sessionId, record.correlationId);
+    if (preBytes === null) {
+      blockedAt = {
+        seq: record.seq,
+        correlationId: record.correlationId,
+        tool: record.tool,
+        reason: "pre-image unreadable: bytes unavailable",
+      };
+      continue;
+    }
+    const preText = preBytes.toString("utf8");
+    if (!Buffer.from(preText, "utf8").equals(preBytes)) {
+      blockedAt = {
+        seq: record.seq,
+        correlationId: record.correlationId,
+        tool: record.tool,
+        reason: "pre-image binary: bytes not representable as UTF-8",
       };
       continue;
     }

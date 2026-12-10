@@ -59,7 +59,11 @@ function readPreWrite(target: string): Omit<PreWriteObservation, "path"> | null 
     if (!stat.isFile() || stat.size > ROLLBACK_FILE_MAX_BYTES) {
       return { preImage: null, existed: true, tooLarge: true };
     }
-    return { preImage: readFileSync(target), existed: true, tooLarge: false };
+    const preImage = readFileSync(target);
+    if (preImage.length > ROLLBACK_FILE_MAX_BYTES) {
+      return { preImage: null, existed: true, tooLarge: true };
+    }
+    return { preImage, existed: true, tooLarge: false };
   } catch {
     // An unreadable target captures nothing: the step replays as unrestorable
     // (no pre-image) instead of blocking the write.

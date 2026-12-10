@@ -173,6 +173,12 @@ function storedBytes(dir: string): number {
     if (!name.endsWith(".bytes")) {
       continue;
     }
+    // A crash between the .bytes and .json writes leaves an orphan .bytes
+    // file with no tracked stored record; it must not count against quota.
+    const record = readRecord(join(dir, `${name.slice(0, -".bytes".length)}.json`));
+    if (record === undefined || record.status !== "stored") {
+      continue;
+    }
     try {
       total += statSync(join(dir, name)).size;
     } catch {
@@ -200,6 +206,26 @@ function evictFor(dir: string, needed: number, quota: number): void {
     }
   }
   records.sort((a, b) => (a.record.capturedAt < b.record.capturedAt ? -1 : 1));
+  // Orphan .bytes files (crash between the .bytes and .json writes) have no
+  // tracked stored record, so the eviction loop below would never reach them.
+  // Remove them here so they are evictable instead of lingering forever.
+  const tracked = new Set(records.map(({ record }) => `${record.correlationId}.bytes`));
+  let orphanNames: string[];
+  try {
+    orphanNames = readdirSync(dir);
+  } catch {
+    orphanNames = [];
+  }
+  for (const name of orphanNames) {
+    if (!name.endsWith(".bytes") || tracked.has(name)) {
+      continue;
+    }
+    try {
+      unlinkSync(join(dir, name));
+    } catch {
+      continue;
+    }
+  }
   let usage = storedBytes(dir);
   for (const { file, record } of records) {
     if (usage + needed <= quota) {
@@ -257,7 +283,7 @@ export function capturePreImage(input: CaptureInput, now: string = new Date().to
     writeFileAtomic(file, JSON.stringify(created));
     return created;
   }
-  if (input.tooLarge || input.preImage === null) {
+  if (input.tooLarge || input.preImage === null || input.preImage.length > ROLLBACK_FILE_MAX_BYTES) {
     const skipped: PreImageRecord = {
       sessionId: input.sessionId,
       correlationId: input.correlationId,
