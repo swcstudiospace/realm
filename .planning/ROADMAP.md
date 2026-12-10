@@ -34,7 +34,7 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v10.0 Prove containment, bound footprint, template gates** — Phases 60 to 66 (shipped 2026-11-29, release line 0.10.x; audit `.planning/v10.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - ✅ **v11.0 Linux desktop in the sandbox** — Phases 70 to 76 (phases complete 2026-12-04, release line 0.11.x; audit `.planning/v11.0-MILESTONE-AUDIT.md`, hermetic passed with live windows carried)
 - ✅ **v12.0 The sandbox joins the loop** — Phases 77 to 84 (phases complete 2026-12-04, release line 0.12.x; audit `.planning/v12.0-MILESTONE-AUDIT.md`, hermetic passed with live halves carried)
-- 🚧 **v13.0 Hardening, live proof and the Muse connector** — Phases 85 to 88 (in progress from 2026-12-10; release line 0.13.x; Linear SPE-47101…47116, Notion tracker `432bc1a0-c7ae-8132-ad9b-d554ca064df1`)
+- ✅ **v13.0 Hardening, live proof and the Muse connector** — Phases 85 to 89 (shipped 2026-12-10 with accepted limitations, release line 0.13.x; audit `.planning/v13.0-MILESTONE-AUDIT.md`)
 
 ## Phases
 
@@ -322,7 +322,7 @@ Plans:
 - [x] **Phase 82: Containment: proof or a narrower claim** - Escape suite extended (f-egress, g-resource, h-desktop), README claim narrowed, scheduled lane (#293).
 - [x] **Phase 83: Capacity economics for the desktop era** - Capacity record v1 measured on host, orphan reaping with grace window, admission payload; image costs carried (#294).
 - [x] **Phase 84: The verification template, exported as a kit** - Kit v1.0.0 with conformance check dogfooded here; cross-repo adoption is the other repo's program (#295).
-### 🚧 v13.0 Hardening, live proof and the Muse connector (In progress, release line 0.13.x)
+### ✅ v13.0 Hardening, live proof and the Muse connector (Shipped 2026-12-10, release line 0.13.x)
 
 **Milestone Goal:** Close the 2026-12-10 daemon hot-path P0 incident (SPE-47101), close green-by-skip quality gates (SPE-47102), pay carried live proof or carry it with signed waivers (SPE-47103, Phase 78 register), and connect Realm to a Muse app that SSHes over Tailscale into this host and programs per-project folders (`muse-ssh` host id, exact tailnet-IP egress). HITL 2026-12-10: merge on green CI skipping Muse Review/429 quota (resets 2026-12-14) with waiver recorded; daemon restart once after Phase 85 merges.
 

@@ -2,12 +2,12 @@
 gsd_state_version: "1.0"
 milestone: v13.0
 milestone_name: Hardening, live proof and the Muse connector
-current_phase: 85
-status: in_progress
-stopped_at: v13 kickoff 2026-12-10 — HITL recorded, phases 85-88 created
-last_updated: "2026-12-10T17:40:00.000Z"
+current_phase: 89
+status: completed
+stopped_at: Milestone v13.0 complete — override closeout 2026-12-10 (owner HITL complete_now)
+last_updated: "2026-12-10T19:10:00.000Z"
 last_activity: 2026-12-10
-last_activity_desc: Milestone v13.0 created (phases 85-88); PR #325 gate fix, PR #326 ready
+last_activity_desc: Milestone v13.0 completed (phases 85-89, audit passed_with_accepted_limitations)
 closeout_type: override_closeout
 state_head: 04887f41f8fed970d1bb7fe577946df9db78f110
 progress:
