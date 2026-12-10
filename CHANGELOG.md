@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.12.26] - 2026-12-10
+
+### Fixed
+- fix(daemon): refuse to launch or serve under seccomp confinement (#327) (edb779ff)
+
 ## [0.12.25] - 2026-12-10
 
 ### Added
