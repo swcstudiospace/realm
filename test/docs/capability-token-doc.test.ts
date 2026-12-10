@@ -151,7 +151,7 @@ void test("CAPT-09: the Q10 policy table equals the schema: defaults, bounds, ho
 
   assert.deepEqual(codeItems((byMember.get("profiles keys") ?? [])[1] ?? "").sort(), [...hosts].sort());
   assert.deepEqual(codeItems((byMember.get("profiles values") ?? [])[1] ?? "").sort(), [...capabilities].sort());
-  assert.equal(hosts.length, 22);
+  assert.equal(hosts.length, 23);
   assert.equal(capabilities.length, 6);
 });
 
@@ -262,7 +262,7 @@ void test("ENF-04: Q10 has the migration subsection between the unlabelled hosts
     "a missing policy file all enforce",
     "Who is affected",
     "Who is not affected",
-    "the 21 default manifests and the 18 install recipes",
+    "the 22 default manifests and the 19 install recipes",
     "No CLI command issues a tool call",
     "The stale-daemon note",
     "`capability.refused`",

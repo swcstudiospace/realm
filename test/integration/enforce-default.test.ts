@@ -2,7 +2,7 @@
 // driven against the real daemon in this process over the existing fakes (startRealmDaemon), over a real Unix socket, with a
 // policy file that has no capabilityTokens key (and once with no policy file at all).
 //
-//   E1  the 21 mcp-config hosts: realm mcp --host ID answers a status call; the session audit file has one capability.attach line
+//   E1  the 22 mcp-config hosts: realm mcp --host ID answers a status call; the session audit file has one capability.attach line
 //       per id and every call line carries that host and a kid; the chain verifies. E1b runs muse-code, prime-agent and grok-build
 //       with the argument list their install recipe registers; E1c shows each of them has its own profile.
 //   E2  realm acp --host ID completes one tool call over ACP stdio, with the same audit fields.
@@ -43,7 +43,7 @@ import { boundedWait, testTimeout } from "../support/timing.js";
 const IMAGE = `registry.example.com/realm/workload@sha256:${"0".repeat(64)}`;
 const BOUND_MS = 5000;
 const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: "/run/user/0" };
-// The 21 ids a stdio session may name with --host, from the runtime table, so a new host id is covered automatically.
+// The 22 ids a stdio session may name with --host, from the runtime table, so a new host id is covered automatically.
 const MCP_HOSTS: readonly HostId[] = HOST_IDS.filter((id) => HOST_RUNTIMES[id].integration === "mcp-config");
 const WRITE_CALL = (id: number): string => frame(id, "tools/call", { name: "write", arguments: { path: "from-unlabelled.txt", content: "x" } });
 
@@ -222,8 +222,8 @@ const hasKeyring = (world: World): boolean => existsSync(keyringPathOf(world.sta
 
 // ---- E1 to E4: the default ----------------------------------------------------------------------------------------------------
 
-void test("E1: each of the 21 mcp-config hosts attaches under the default and answers a status call; the audit lines carry its id and a kid", testTimeout(120_000), async (t) => {
-  assert.equal(MCP_HOSTS.length, 21, "the runtime table names 21 mcp-config hosts");
+void test("E1: each of the 22 mcp-config hosts attaches under the default and answers a status call; the audit lines carry its id and a kid", testTimeout(120_000), async (t) => {
+  assert.equal(MCP_HOSTS.length, 22, "the runtime table names 22 mcp-config hosts");
   const world = await startWorld(t, "default");
   await world.fixture.up(world.project("anchor"));
   const project = world.project("e1");

@@ -1,11 +1,13 @@
 // Egress allowlist validation and OpenShell network-policy rendering (RT-05, D-77, D-78).
 // validateEgressAllow admits only an exact DNS hostname of at least two labels or an IPv4
 // literal, with an integer port from 1 to 65535. It refuses wildcards, IPv6 literals, localhost,
-// and IPv4 literals in these ranges: 0.0.0.0/8 (this network), 10.0.0.0/8, 100.64.0.0/10 (shared
-// address space), 127.0.0.0/8 (loopback), 169.254.0.0/16 (link-local), 172.16.0.0/12,
-// 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15 (the sandbox resolver hands out synthetic answers
-// there, so a literal would collide with them), 224.0.0.0/4 (multicast) and 240.0.0.0/4
-// (reserved, including 255.255.255.255) (D-77). Hex, octal-looking and short notations such as
+// and IPv4 literals in these ranges: 0.0.0.0/8 (this network), 10.0.0.0/8, 127.0.0.0/8 (loopback),
+// 169.254.0.0/16 (link-local), 172.16.0.0/12, 192.0.0.0/24, 192.168.0.0/16, 198.18.0.0/15 (the sandbox
+// resolver hands out synthetic answers there, so a literal would collide with them),
+// 224.0.0.0/4 (multicast) and 240.0.0.0/4 (reserved, including 255.255.255.255) (D-77). Exact IPv4
+// literals in 100.64.0.0/10 (shared address space) are admitted (HITL 2026-12-10: an
+// operator-named exact tailnet IP:port only, no CIDR or wildcard). Hex, octal-looking and short
+// notations such as
 // 0x7f.0.0.0x1, 010.0.0.1 and 127.1 are refused: a host whose last label is decimal or 0x-hex must
 // be a canonical dotted quad. The check is otherwise lexical: a hostname that resolves
 // to a private address cannot be refused here, and the supervisor resolves hostnames.
@@ -128,7 +130,7 @@ function isRoutableIpv4(octets: readonly number[]): boolean {
     case 127:
       return false;
     case 100:
-      return second < 64 || second > 127;
+      return true;
     case 169:
       return second !== 254;
     case 172:

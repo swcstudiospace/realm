@@ -96,7 +96,6 @@ void test("RT-05: loopback 127.0.0.0/8, link-local 169.254.0.0/16, and unspecifi
 const REFUSED_RANGES: readonly { readonly name: string; readonly first: string; readonly last: string; readonly below: string | undefined; readonly above: string | undefined }[] = [
   { name: "0.0.0.0/8", first: "0.0.0.0", last: "0.255.255.255", below: undefined, above: "1.0.0.0" },
   { name: "10.0.0.0/8", first: "10.0.0.0", last: "10.255.255.255", below: "9.255.255.255", above: "11.0.0.0" },
-  { name: "100.64.0.0/10", first: "100.64.0.0", last: "100.127.255.255", below: "100.63.255.255", above: "100.128.0.0" },
   { name: "127.0.0.0/8", first: "127.0.0.0", last: "127.255.255.255", below: "126.255.255.255", above: "128.0.0.0" },
   { name: "169.254.0.0/16", first: "169.254.0.0", last: "169.254.255.255", below: "169.253.255.255", above: "169.255.0.0" },
   { name: "172.16.0.0/12", first: "172.16.0.0", last: "172.31.255.255", below: "172.15.255.255", above: "172.32.0.0" },
@@ -115,7 +114,7 @@ void test("RT-05: the first and last address of every non-public IPv4 range are 
 });
 
 void test("RT-05: an address inside a non-public range, away from its edges, is refused with SCHEMA_INVALID", () => {
-  for (const host of ["10.1.2.3", "100.100.100.100", "172.20.5.5", "192.0.0.8", "192.168.1.1", "198.18.0.2", "224.0.0.251", "239.255.255.250", "240.0.0.1", "255.255.255.254"]) {
+  for (const host of ["10.1.2.3", "172.20.5.5", "192.0.0.8", "192.168.1.1", "198.18.0.2", "224.0.0.251", "239.255.255.250", "240.0.0.1", "255.255.255.254"]) {
     assert.equal(rejectionCode(() => validateEgressAllow([{ host, port: 443 }])), "SCHEMA_INVALID", host);
   }
 });
@@ -128,6 +127,12 @@ void test("RT-05: the address just outside every non-public IPv4 range is accept
       }
       assert.deepEqual(validateEgressAllow([{ host, port: 443 }]), [{ host, port: 443 }], `${range.name}: ${host}`);
     }
+  }
+});
+
+void test("RT-05: exact IPv4 literals in 100.64.0.0/10 are accepted, including its first and last address, an interior address, and the addresses just outside it", () => {
+  for (const host of ["100.64.0.0", "100.127.255.255", "100.100.100.100", "100.63.255.255", "100.128.0.0"]) {
+    assert.deepEqual(validateEgressAllow([{ host, port: 443 }]), [{ host, port: 443 }], host);
   }
 });
 
