@@ -24,7 +24,7 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** Every file mutation by an agent either lands inside the realm under policy or fails closed, and the user can always see whether the realm is active or disconnected.
-**Current focus:** Milestone v11.0, Linux desktop in the sandbox (phases 70 to 76, release line 0.11.x). New work: RDP desktop image proof with headless-screenshot receipt (Phase 70), display transport with live attach (71), capability-gated input path (72), Autonogrammer MCP interface contract (73, consumer out of scope), human viewer with named credential flow (74), hardening with audit redaction (75), docs + verification export (76). Scope and owner decisions of 2026-11-30: `.planning/MILESTONE-CONTEXT.md`.
+**Current focus:** Milestone v12.0 closeout reconciled 2026-12-10 (branch `docs/v11-v12-closeout`): v11.0/v12.0 ROADMAP summaries added, milestone list flipped to shipped-with-limitations, audits flipped to `passed_with_accepted_limitations` with addenda; carried live items remain owner-blocked in the Phase 78 register (rootful opt-in `REALM_ALLOW_ROOTFUL_PODMAN=1` landed Dec 5 does not close RT-01 rootless proof). Next: complete-milestone archival per v7-v10 precedent is docs-only; no new milestone started.
 
 ## Current Position
 

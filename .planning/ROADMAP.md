@@ -32,8 +32,8 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v8.0 Shared sandboxes and durable recovery** — Phases 49 to 54 (shipped 2026-11-19, release line 0.8.x; audit `.planning/v8.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - ✅ **v9.0 Doctor health and concurrent binding** — Phases 55 to 59 (shipped 2026-11-28, release line 0.9.x; audit `.planning/v9.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
 - ✅ **v10.0 Prove containment, bound footprint, template gates** — Phases 60 to 66 (shipped 2026-11-29, release line 0.10.x; audit `.planning/v10.0-MILESTONE-AUDIT.md`, passed with accepted limitations)
-- 🚧 **v11.0 Linux desktop in the sandbox** — Phases 70 to 76 (in progress, release line 0.11.x; RDP desktop on Ubuntu LTS, session-API drive, persistent volumes)
-- 🚧 **v12.0 The sandbox joins the loop** — Phases 77 to 84 (in progress, release line 0.12.x; graph dialect published, live proof scheduled, tenants in the records, three-FSM conformance, coordinated checkpoints, containment proof, capacity economics, verification kit)
+- ✅ **v11.0 Linux desktop in the sandbox** — Phases 70 to 76 (phases complete 2026-12-04, release line 0.11.x; audit `.planning/v11.0-MILESTONE-AUDIT.md`, hermetic passed with live windows carried)
+- ✅ **v12.0 The sandbox joins the loop** — Phases 77 to 84 (phases complete 2026-12-04, release line 0.12.x; audit `.planning/v12.0-MILESTONE-AUDIT.md`, hermetic passed with live halves carried)
 
 ## Phases
 
@@ -274,6 +274,53 @@ Plans:
 - [x] **Phase 52: Legacy kimi cause (GAP-43-03)** - The narrowed cause is established or narrowed further with a tested reason from live or hermetic evidence (KIMV-02). (completed 2026-11-19; NOT-ESTABLISHED narrowed, GAP-43-03 stays open — see `52-VERIFICATION.md`)
 - [x] **Phase 53: Concurrent binding design (HITL, owner-approved scope)** - A frozen design for concurrent binding of sandboxes, with HITL owner decisions settled before any code (CBIND-01 to CBIND-02). (completed 2026-11-19; design frozen D-53-H1…H6, HITL ratification pending so CBIND-01..02 stay open — see `53-VERIFICATION.md`)
 - [x] **Phase 54: Snapshots design (HITL, owner-approved scope)** - A frozen design for durable workspace snapshots built on the RES-04 checkpoint mechanism, with HITL owner decisions settled before any code (SNAP-01 to SNAP-02). (completed 2026-11-19; SNAP-01..02 met on the frozen design D-54-H1…H5 — see `54-VERIFICATION.md`)
+
+### ✅ v9.0 Doctor health and concurrent binding (Shipped 2026-11-28, release line 0.9.x)
+
+**Milestone Goal:** Omp plugin health in `realm doctor`, the F-51-1 dirty-stop cause bounded, the two carried host-evidence items retested, and concurrent binding implemented on the frozen Phase 53 design (`.planning/v9.0-MILESTONE-AUDIT.md`, passed with accepted limitations).
+
+- [x] **Phase 55: Omp plugin health check** - Doctor `omp-plugin` check over injected fakes with bounded probe and runbook; 3/3 criteria verified (2026-11-22).
+- [x] **Phase 56: F-51-1 cause** - Hermetic cause emission verified; final live window OTHER-FAILURE with the row-absent pattern (33 clean, 3 failed, 0 `failedTeardowns>0`): gaps_found, carried.
+- [x] **Phase 57: HTIER-01 attribution retest** - Live Grok Build attribution still fails identically cold and warm (no audit line, no boot report): gaps_found, carried.
+- [x] **Phase 58: KIMV-02 recorder fix and rerun** - Recorder was the cause (D-58-3); deciding rerun met the live criterion (tools/list + Connected, exit 0): gaps_found with live criterion met.
+- [x] **Phase 59: Concurrent binding implementation** - Frozen §4 surfaces only, 5/5 criteria verified, CBIND-01..03 complete.
+
+### ✅ v10.0 Prove containment, bound footprint, template gates (Shipped 2026-11-29, release line 0.10.x)
+
+**Milestone Goal:** Containment proved or the claim narrowed, cold-attach latency measured with an SLO, disk/state bounded, recovery drills automated, correlation ids traced, verification template exported, multi-worktree stress harnessed (`.planning/v10.0-MILESTONE-AUDIT.md`, passed with accepted limitations: 6 of 7 phases passed, Phase 65 carried).
+
+- [x] **Phase 60: Containment proof or narrowed claim, with live receipts** - Escape suite 16 tests in #273 (narrow-claim path); README guarantee narrowed to guard-not-containment.
+- [x] **Phase 61: Cold-attach latency measured, with SLO and regression check** - Hermetic slice passed (warn-only latency SLO row, attach-timing gate); live wall-clock window quarantined (LIVE-W61 unopened).
+- [x] **Phase 62: Disk and state inventory, quotas, eviction, visibility** - #274 merged with live receipts (refuse-plus-advise, eviction, byte-exact restore).
+- [x] **Phase 63: Automated recovery drills, with sabotage detection** - #281 merged; two green versioned drill receipts, sabotage refused hermetically.
+- [x] **Phase 64: Correlation id end to end** - #275 merged; caller correlation id joins admission, result, and denial lines (live receipt in #275).
+- [x] **Phase 65: Verification template export, with sibling review** - Template merged (#276); sibling adoption BLOCKED and honestly recorded (#279): gaps_found, carried.
+- [x] **Phase 66: Multi-worktree reconciliation stress harness** - #276/#280 merged; live receipt `largestVerifiedN: 1024`, 0 findings.
+
+### ✅ v11.0 Linux desktop in the sandbox (Phases complete 2026-12-04, release line 0.11.x)
+
+**Milestone Goal:** RDP Linux desktop on Ubuntu LTS inside the digest-pinned sandbox: image proof, display transport, capability-gated input, Autonogrammer contract, human viewer, hardening, docs export (`.planning/v11.0-MILESTONE-AUDIT.md`, hermetic passed; live windows G5/U5 carried to the owner live tree).
+
+- [x] **Phase 70: RDP desktop image proof** - Dockerfile + snapshot pin + image tests hermetic green; G5 live build + screenshot receipt carried.
+- [x] **Phase 71: Display transport** - Transport contract hermetic passed; U5 live attach carried.
+- [x] **Phase 72: Input path** - `src/input/` capability-gated injection with trace redaction, hermetic passed.
+- [x] **Phase 73: Autonogrammer interface** - `src/autonogrammer/` MCP contract hermetic passed; consumer outside this repo.
+- [x] **Phase 74: Human viewer** - `src/viewer/viewer.ts` named-credential flow hermetic passed.
+- [x] **Phase 75: Hardening and audit redaction** - Threat-model rows, audit redaction, volume quotas hermetic passed.
+- [x] **Phase 76: Docs and verification export** - Runbook + verification export passed.
+
+### ✅ v12.0 The sandbox joins the loop (Phases complete 2026-12-04, release line 0.12.x)
+
+**Milestone Goal:** Graph dialect published, live proof scheduled, tenants in the records, three-FSM conformance, coordinated checkpoints, containment proof, capacity economics, verification kit (`.planning/v12.0-MILESTONE-AUDIT.md`, hermetic passed; live halves carried in the Phase 78 register).
+
+- [x] **Phase 77: The graph dialect, published** - Attach-time graph binding, anchor record v2 (v1 verifiable), fixture-tested mapping; live anchor carried.
+- [x] **Phase 78: Live proof, scheduled** - Live-debt register from phase records + cold-attach SLO drill, hermetic passed.
+- [x] **Phase 79: Tenants in the records** - Tenancy record, structured refusals (v1 shapes parse), per-tenancy quotas, hermetic passed (#290).
+- [x] **Phase 80: Three FSMs, one conformance** - Versioned forbidden-rule table (10 rules), 500-run gated walks, mutation-gate refusal citing the table (#291).
+- [x] **Phase 81: Coordinated checkpoints** - Pair record both orders, gate-failed never pairs, 3-checkpoint lookup; live session carried (#292).
+- [x] **Phase 82: Containment: proof or a narrower claim** - Escape suite extended (f-egress, g-resource, h-desktop), README claim narrowed, scheduled lane (#293).
+- [x] **Phase 83: Capacity economics for the desktop era** - Capacity record v1 measured on host, orphan reaping with grace window, admission payload; image costs carried (#294).
+- [x] **Phase 84: The verification template, exported as a kit** - Kit v1.0.0 with conformance check dogfooded here; cross-repo adoption is the other repo's program (#295).
 
 
 ## Phase Details
