@@ -4,11 +4,21 @@
 // persisted record ids (read through recordedIds at every call), the in-flight reservations and the ids whose removal is not
 // yet proven. Every method is synchronous and performs no I/O.
 
-import { makeRealmError } from "../core/errors.js";
+import { makeRealmError, RealmError } from "../core/errors.js";
 
 export interface AdmissionLedgerOptions {
   readonly maxSessions: number;
   readonly recordedIds: () => readonly string[];
+}
+
+// A POLICY_DENIED refusal that names the counts. The code, retryable and reason
+// come unchanged from the catalogue entry; only the message carries the naming,
+// so the catalogue reason stays the single source of the reason text.
+class AdmissionRefusedError extends RealmError {
+  constructor(activeCount: number, maxSessions: number) {
+    super("POLICY_DENIED");
+    this.message = `${this.reason} (${String(activeCount)} of ${String(maxSessions)} sandboxes active)`;
+  }
 }
 
 export class AdmissionLedger {
@@ -28,14 +38,15 @@ export class AdmissionLedger {
   }
 
   // Reserves a slot for the session. An id already committed is admitted without change. A distinct id at the bound is refused
-  // with POLICY_DENIED before anything is recorded.
+  // with POLICY_DENIED before anything is recorded, and the refusal message names the active count against the bound.
   reserve(sessionId: string): void {
     const recorded = new Set(this.#recordedIds());
     if (recorded.has(sessionId) || this.#reserved.has(sessionId) || this.#unproven.has(sessionId)) {
       return;
     }
-    if (this.#countIn(recorded) >= this.#maxSessions) {
-      throw makeRealmError("POLICY_DENIED");
+    const count = this.#countIn(recorded);
+    if (count >= this.#maxSessions) {
+      throw new AdmissionRefusedError(count, this.#maxSessions);
     }
     this.#reserved.add(sessionId);
   }
