@@ -92,7 +92,7 @@ function depsFor(f: Fixture, writes: Map<string, string>, calls: string[]): Repl
     audit: (entry) => {
       f.audit.push(entry);
     },
-    mutationGate: () => ({ outcome: "proceed" }) as never,
+    mutationGate: (): GateOutcome => ({ outcome: "proceed" }),
     dispatcherCall: (tool: unknown, correlationId: string) => {
       calls.push(correlationId);
       if (typeof tool !== "object" || tool === null || !("write" in tool)) {
