@@ -139,7 +139,7 @@ the surface (status, doctor, metrics, or none) that exposes it.
 
 State: OPEN — blocks code. Bounded values that are closed: control-method
 timeouts (src/daemon/channel.ts:59-71: status/metrics/host-boot/
-capability-attach/desktop-attach 5000, up 200000+30000, down 85000,
+capability-attach/desktop-attach 5000, up 200000+30000, down 110000,
 doctor 60000, tool 40000), socket 5000 (src/daemon/channel.ts:53-58),
 session-end stage bounds (src/runtime/teardown-stages.ts:10-25,31-44:
 AgentOS stop 15000, container stop grace 2000, sandbox delete 15000,
