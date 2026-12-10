@@ -281,6 +281,18 @@ export const HOST_REGISTRY: Readonly<Record<HostId, RegistryRecord>> = Object.fr
     },
     deferral: null,
   }),
+  // Source: Phase 88 (HITL 2026-12-10). The muse.ai SSH profile as a config-only host: unproven tier, no live run claimed, so
+  // T2 is null (not run) and T3 is the wave-2 `none-defined` cell. Suites: the recipe suite for the row cloned from muse-code.
+  "muse-ssh": record({
+    id: "muse-ssh",
+    family: "json-merge",
+    suites: ["test/host/muse-ssh-recipe.test.ts"],
+    snippet: "muse-ssh.md",
+    live: null,
+    t2: null,
+    t3: WAVE2_T3,
+    deferral: null,
+  }),
   // Source: 40-CONTEXT D-40-02 (E-40-06). Its live tier is the wave-2 table (D-40-07). Ran 2026-11-18 in an isolated home with a stub realm: PASS.
   // T3: 48-01 blocker B-48-02 (no credential-free command starts the registered server), recorded as a gap.
   "prime-agent": record({

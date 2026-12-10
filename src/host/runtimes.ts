@@ -1,4 +1,4 @@
-// Declarative runtime table: the 18 GSD Core installer flags, the Omp reference entry and the three Realm-only hosts of Phase 40 (22 rows).
+// Declarative runtime table: the 18 GSD Core installer flags, the Omp reference entry, the three Realm-only hosts of Phase 40 and muse-ssh of Phase 88 (23 rows).
 // Source: 21-DISCOVERY.md (GSD Core `next`, commit 69d604e, 2026-11-16). No gemini (retired), no
 // vscode (registered upstream but not installable). Pure data and pure functions: no file system.
 
@@ -324,6 +324,25 @@ export const HOST_RUNTIMES: Readonly<Record<HostId, HostRuntimeEntry>> = Object.
       refuseIfPresent: ["mcp_servers"],
     },
   }),
+  // Phase 88 (HITL 2026-12-10): Muse over SSH (the muse.ai SSH profile) as its own host id, so a session started that way is
+  // labelled `muse-ssh` rather than `muse-code`. Config-only and unproven: no live run is claimed. The row clones the
+  // muse-code row above (same muse binary, same XDG_CONFIG_HOME/muse settings.json, seed and rival key) at tier `config-only`.
+  "muse-ssh": entry("muse-ssh", {
+    flag: "--muse-ssh",
+    displayName: "Muse (SSH)",
+    tier: "config-only",
+    homes: [".config/muse"],
+    envBase: { name: "XDG_CONFIG_HOME", sub: "muse" },
+    binaries: ["muse"],
+    recipe: {
+      kind: "json-merge",
+      file: "settings.json",
+      keyPath: ["mcpServers", "realm"],
+      value: { type: "stdio", command: "realm", args: ["mcp", "--host", "muse-ssh"], required: true },
+      seed: { schema_version: 1 },
+      refuseIfPresent: ["mcp_servers"],
+    },
+  }),
   // Evidence E-40-06: `prime-agent mcp add` writes settings.json of the agent directory (PRIME_AGENT_CODING_AGENT_DIR is that directory itself).
   "prime-agent": entry("prime-agent", {
     flag: "--prime-agent",
@@ -374,7 +393,7 @@ export function resolveHostId(name: string): HostId | undefined {
   return undefined;
 }
 
-// A host has no install recipe until its phase sets one: Phase 22 sets omp, Phase 24 sets claude, opencode, codex, kimi and kimi-code, Phase 25 the rest except the three deferred hosts (windsurf, trae, zcode), Phase 40 muse-code, prime-agent and grok-build.
+// A host has no install recipe until its phase sets one: Phase 22 sets omp, Phase 24 sets claude, opencode, codex, kimi and kimi-code, Phase 25 the rest except the three deferred hosts (windsurf, trae, zcode), Phase 40 muse-code, prime-agent and grok-build, Phase 88 muse-ssh.
 export function recipePending(id: HostId): boolean {
   return HOST_RUNTIMES[id].recipe === null;
 }
