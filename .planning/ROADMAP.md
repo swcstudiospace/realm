@@ -35,7 +35,7 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v11.0 Linux desktop in the sandbox** — Phases 70 to 76 (phases complete 2026-12-04, release line 0.11.x; audit `.planning/v11.0-MILESTONE-AUDIT.md`, hermetic passed with live windows carried)
 - ✅ **v12.0 The sandbox joins the loop** — Phases 77 to 84 (phases complete 2026-12-04, release line 0.12.x; audit `.planning/v12.0-MILESTONE-AUDIT.md`, hermetic passed with live halves carried)
 - ✅ **v13.0 Hardening, live proof and the Muse connector** — Phases 85 to 89 (shipped 2026-12-10 with accepted limitations, release line 0.13.x; audit `.planning/v13.0-MILESTONE-AUDIT.md`)
-- 🚧 **v14.0 Capacity, command suite, WEB3 checkpointing and TEE hardening** — Phases 90 to 93 (in progress from 2026-12-10; release line 0.14.x)
+- ✅ **v14.0 Capacity, command suite, WEB3 checkpointing and TEE hardening** — Phases 90 to 93 (shipped 2026-12-11 with accepted limitations, release line 0.14.x; audit `.planning/v14.0-MILESTONE-AUDIT.md`)
 
 ## Phases
 
@@ -332,14 +332,14 @@ Plans:
 - [x] **Phase 87: P2 carried live proof** - Doctor multi-stack guard implemented (SPE-47115; PR #332); live halves (SPE-47112…47114, Phase 78 register, RT-01) carried under signed waivers expiring 2027-03-10, none claimed
 - [x] **Phase 88: Muse SSH connector** - New `muse-ssh` host id + recipe, exact 100.x tailnet-IP egress exception (D-77 amendment), per-project-folder activation for a Muse app SSHed over Tailscale into this host (PR #329; live probe carried)
 - [x] **Phase 89: Muse session-wide enforcement** - SSH forced-command wrapper (`realm ssh-session`) gating launch on the ACTIVE conjunction + pre-exec Landlock launcher (per-key forced command); designated-not-activated writes blocked; P5 fs-leg proven by launcher smoke, CONNECT leg ABI≥5-gated (PR #335 merged 2026-12-10; live Muse probe carried)
-### 🚧 v14.0 Capacity, command suite, WEB3 checkpointing and TEE hardening (In progress, release line 0.14.x)
+### ✅ v14.0 Capacity, command suite, WEB3 checkpointing and TEE hardening (Shipped 2026-12-11, release line 0.14.x)
 
 **Milestone Goal:** 8 concurrent project sandboxes proven live under the derived cap of 10; a full model-callable command suite (checkpoint/rollback/edit tools); every tool call committed under pseudonymized Solana-devnet Merkle anchors with anchor-verified rollback to a specific tool call; external monitoring reduced to running/not-running with 10 anchored WEB3 security/monitoring features. HITL 2026-12-10: daemon-generated devnet keypair (0600 stateDir), batched anchors + inclusion proofs, anchor-verified rollback; merges require Code Review 5/5 + all-green CI.
 
-- [ ] **Phase 90: Capacity — 8 sandboxes at once** - Structured admission refusal (counts named); live 8-project concurrent proof on this host; cap stays 10 (V14-CAP)
-- [ ] **Phase 91: Full command suite** - `checkpoint_create/restore/list`, `rollback` (seq + correlationId), anchored `edit` as MCP tools with capability mapping + audit/pre-image coverage (V14-CMD)
-- [ ] **Phase 92: WEB3 checkpointing** - Daemon devnet keypair, anchor record v3 pseudonym memos, batched publish queue, inclusion proofs, anchor-verified rollback; live devnet publish proven (V14-WEB3)
-- [ ] **Phase 93: TEE hardening + 10 WEB3 features** - Minimal 2-state status, naming scrub, heartbeat/head-pin/metrics-digest/doctor-attestation/principal-batch/host-boot/binary-digest/rollback-receipt/equivocation anchoring (V14-TEE)
+- [x] **Phase 90: Capacity — 8 sandboxes at once** - Structured admission refusal (counts named); live 8-project concurrent proof on this host; cap stays 10 (V14-CAP; PR #342 merged 2026-12-10)
+- [x] **Phase 91: Full command suite** - `checkpoint_create/restore/list`, `rollback` (seq + correlationId), anchored `edit` as MCP tools with capability mapping + audit/pre-image coverage (V14-CMD; PR #343 merged 2026-12-11)
+- [x] **Phase 92: WEB3 checkpointing** - Daemon devnet keypair, anchor record v3 pseudonym memos, batched publish queue, inclusion proofs, anchor-verified rollback (V14-WEB3; PR #344 merged 2026-12-11; live publish unfunded at close — see audit)
+- [x] **Phase 93: TEE hardening + 10 WEB3 features** - Minimal 2-state status, naming scrub, heartbeat/head-pin/metrics-digest/doctor-attestation/principal-batch/host-boot/binary-digest/rollback-receipt/equivocation anchoring (V14-TEE; PR #345 merged 2026-12-11; doctor/principal/equivocation cadence sources seam-only — see audit)
 
 
 ## Phase Details
