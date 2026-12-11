@@ -42,7 +42,25 @@ interface Suite {
   auditLines(): Record<string, unknown>[];
 }
 
-function makeSuite(t: TestContext, sandboxRunning: SandboxRunning = () => false, policy: Policy = ADVISORY): Suite {
+interface SuiteOptions {
+  // Omit the injected checkpointEntry, so #checkpointScope falls back to the
+  // stored registry entry (or, with storeEntry false, to the derived entry).
+  readonly injectEntry?: boolean;
+  // Skip writing the registry entry writeWorkspaceEntry would store.
+  readonly storeEntry?: boolean;
+  // Omit the injected sandboxRunning predicate, so the dispatcher's default
+  // (any state but unbound is running) is the one the library consults.
+  readonly injectSandboxRunning?: boolean;
+  // Leave the machine unbound instead of driving it connecting -> active.
+  readonly startActive?: boolean;
+}
+
+function makeSuite(
+  t: TestContext,
+  sandboxRunning: SandboxRunning = () => false,
+  policy: Policy = ADVISORY,
+  options: SuiteOptions = {},
+): Suite {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-command-suite-")));
   t.after(() => {
     rmSync(base, { recursive: true, force: true });
@@ -54,12 +72,14 @@ function makeSuite(t: TestContext, sandboxRunning: SandboxRunning = () => false,
   const stateDir = join(base, "state");
   const root = bindRoot(ws);
   const sessionId = sessionIdOfWorkspace(root.realPath);
-  const entry = writeWorkspaceEntry(stateDir, root, sessionId);
+  const storedEntry = options.storeEntry === false ? undefined : writeWorkspaceEntry(stateDir, root, sessionId);
 
   const events = createEventBus();
   const machine = new RealmStateMachine(sessionId, events, () => new Date(CLOCK));
-  machine.transition("connecting", "suite setup");
-  machine.transition("active", "suite setup");
+  if (options.startActive !== false) {
+    machine.transition("connecting", "suite setup");
+    machine.transition("active", "suite setup");
+  }
   const controller: DispatcherController = {
     events,
     snapshot: () => machine.snapshot(),
@@ -75,8 +95,8 @@ function makeSuite(t: TestContext, sandboxRunning: SandboxRunning = () => false,
     locks: new LockTable(),
     stateDir,
     runOpenShell: () => Promise.resolve({ exitCode: 0, stdout: "", stderr: "", truncated: false }),
-    checkpointEntry: entry,
-    sandboxRunning,
+    ...(options.injectEntry === false || storedEntry === undefined ? {} : { checkpointEntry: storedEntry }),
+    ...(options.injectSandboxRunning === false ? {} : { sandboxRunning }),
   });
 
   const auditLines = (): Record<string, unknown>[] => {
@@ -397,4 +417,123 @@ void test("rollback addressing: both seq and correlationId, or neither, refuse S
   const neither = await s.dispatcher.call({ rollback: {} });
   assert.deepEqual(neither, refusal("rollback", "SCHEMA_INVALID", false));
   assert.equal(s.doc(), "changed");
+});
+
+void test("checkpoint_create: with no entry injected the stored registry entry is used", async (t) => {
+  // #checkpointScope fallback 1: checkpointEntry absent, readWorkspaceEntry hits.
+  const s = makeSuite(t, () => false, ADVISORY, { injectEntry: false });
+  const outcome = await s.dispatcher.call({ checkpoint_create: { id: "cp1" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "checkpoint_create") {
+    assert.fail("expected a done checkpoint_create");
+  }
+  assert.equal(outcome.value.id, "cp1");
+  assert.equal(existsSync(join(checkpointDirOf(s.stateDir, s.sessionId, "cp1"), "manifest.json")), true);
+});
+
+void test("checkpoint_create: with no entry injected or stored the derived entry is used", async (t) => {
+  // #checkpointScope fallback 2: readWorkspaceEntry misses, workspaceEntryOf derives
+  // the entry from the bound root and the (derived) session id.
+  const s = makeSuite(t, () => false, ADVISORY, { injectEntry: false, storeEntry: false });
+  const outcome = await s.dispatcher.call({ checkpoint_create: { id: "cp1" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "checkpoint_create") {
+    assert.fail("expected a done checkpoint_create");
+  }
+  assert.equal(outcome.value.id, "cp1");
+  assert.equal(existsSync(join(checkpointDirOf(s.stateDir, s.sessionId, "cp1"), "manifest.json")), true);
+});
+
+void test("checkpoint_create: the default sandbox predicate counts an active controller as running", async (t) => {
+  // No sandboxRunning injected: the dispatcher's own predicate (any state but
+  // unbound is running) refuses the snapshot before anything is copied.
+  const s = makeSuite(t, () => false, ADVISORY, { injectSandboxRunning: false });
+  const outcome = await s.dispatcher.call({ checkpoint_create: { id: "cp1" } });
+  assert.deepEqual(outcome, refusal("checkpoint_create", "LOCK_CONFLICT", true));
+  assert.equal(existsSync(checkpointDirOf(s.stateDir, s.sessionId, "cp1")), false);
+});
+
+void test("checkpoint_create: the default sandbox predicate counts an unbound controller as stopped", async (t) => {
+  const s = makeSuite(t, () => false, ADVISORY, { injectSandboxRunning: false, startActive: false });
+  const outcome = await s.dispatcher.call({ checkpoint_create: { id: "cp1" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "checkpoint_create") {
+    assert.fail("expected a done checkpoint_create");
+  }
+  assert.equal(outcome.value.id, "cp1");
+  assert.equal(existsSync(join(checkpointDirOf(s.stateDir, s.sessionId, "cp1"), "manifest.json")), true);
+});
+
+void test("rollback dryRun: an unrestorable exec step ends the plan as blockedAt, the rest pending", async (t) => {
+  const s = makeSuite(t);
+  writeChain(s, [
+    { tool: "write", correlationId: "c1" },
+    { tool: "exec", correlationId: "cx" },
+  ]);
+  const outcome = await s.dispatcher.call({ rollback: { seq: 0, dryRun: true } });
+  if (outcome.outcome !== "done" || outcome.tool !== "rollback") {
+    assert.fail("expected a done rollback");
+  }
+  if (!outcome.value.dryRun) {
+    assert.fail("expected a dry-run plan");
+  }
+  assert.deepEqual(outcome.value.plan.steps, []);
+  assert.deepEqual(outcome.value.plan.blockedAt, {
+    seq: 2,
+    correlationId: "cx",
+    tool: "exec",
+    reason: "tool exec has no inverse: replay stops here",
+  });
+  assert.deepEqual(outcome.value.plan.pending, [1]);
+  assert.equal(s.doc(), "original", "a dry run mutates nothing");
+});
+
+void test("rollback execute: the replayed restore write carries the call's full attribution", async (t) => {
+  // #replayDeps principal-with-did plus upId/graphId/tenancy spreads, read back
+  // on the fresh write call the restore replays through this dispatcher.
+  const s = makeSuite(t);
+  seedRollbackChain(s);
+  const did = `did:key:z${"1".repeat(32)}`;
+  const outcome = await s.dispatcher.call(
+    { rollback: { seq: 0 } },
+    {
+      correlationId: "rb-full",
+      upId: "up-1",
+      graphId: "graph-1",
+      tenancy: { kind: "swarm-lane", work: { claimId: "claim-1", correlation: "corr-1" } },
+      principal: { host: "test-host", kid: "key1", did },
+    },
+  );
+  if (outcome.outcome !== "done" || outcome.tool !== "rollback" || outcome.value.dryRun) {
+    assert.fail("expected an executed rollback");
+  }
+  assert.equal(s.doc(), "original");
+  assert.equal(existsSync(join(s.ws, "other.txt")), false);
+  const replayWrites = s.auditLines().filter((line) => line["tool"] === "write");
+  assert.equal(replayWrites.length, 2, "the restore write is admitted and reported");
+  for (const line of replayWrites) {
+    assert.equal(line["upId"], "up-1");
+    assert.equal(line["graphId"], "graph-1");
+    assert.deepEqual(line["tenancy"], { kind: "swarm-lane", work: { claimId: "claim-1", correlation: "corr-1" } });
+    assert.equal(line["host"], "test-host");
+    assert.equal(line["kid"], "key1");
+    assert.equal(line["did"], did);
+  }
+});
+
+void test("rollback execute: a principal without did replays under host and kid only", async (t) => {
+  const s = makeSuite(t);
+  seedRollbackChain(s);
+  const outcome = await s.dispatcher.call(
+    { rollback: { seq: 0 } },
+    { correlationId: "rb-nodid", principal: { host: "test-host", kid: "key1" } },
+  );
+  if (outcome.outcome !== "done" || outcome.tool !== "rollback" || outcome.value.dryRun) {
+    assert.fail("expected an executed rollback");
+  }
+  assert.equal(s.doc(), "original");
+  const replayWrites = s.auditLines().filter((line) => line["tool"] === "write");
+  assert.equal(replayWrites.length, 2);
+  for (const line of replayWrites) {
+    assert.equal(line["host"], "test-host");
+    assert.equal(line["kid"], "key1");
+    assert.equal("did" in line, false);
+  }
 });
