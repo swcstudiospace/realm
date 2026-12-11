@@ -568,6 +568,34 @@ void test("93 cadence tick: an over-bound line charges the byte budget, so at mo
   assert.equal(job.record.rootSha256, principalBatchDigest([{ principal: DID_A, rootSha256: rootHexOf([seq2]) }]));
 });
 
+void test("93 cadence tick: a within-bound line over the remaining byte budget defers one tick, then attests (F-9)", testTimeout(30_000), async function (t) {
+  const stateDir = makeStateDir(t);
+  const seq1 = chainedLine(1, GENESIS_PREV, DID_A);
+  seedAuditFile(stateDir, [seq1]);
+  const ledger = new CheckpointLedger({ stateDir, sessionId: SID });
+  const started = startGatedCadence(stateDir, ledger, {});
+  t.after(started.stop);
+  const template = JSON.stringify({ seq: 2, prev: sha256(seq1), did: DID_A, filler: "", tool: "write" });
+  const seq2 = JSON.stringify({ seq: 2, prev: sha256(seq1), did: DID_A, filler: "x".repeat(AUDIT_LINE_MAX_BYTES - 100 - Buffer.byteLength(template)), tool: "write" });
+  const seq3 = chainedLine(3, sha256(seq2), DID_B);
+  assert.equal(Buffer.byteLength(seq2), AUDIT_LINE_MAX_BYTES - 100, "seq2 is within the line bound, 100 bytes under the tick cap");
+  assert.ok(Buffer.byteLength(seq2) + Buffer.byteLength(seq3) > AUDIT_LINE_MAX_BYTES, "seq3 exceeds the first tick's remaining budget");
+  appendAuditLines(stateDir, [seq2, seq3]);
+  assert.equal(await boundedWait(started.ticked, "the cadence tick that attests seq2 and defers seq3"), true);
+  const firstJobs = anchorJobsOfKind(stateDir, SID, "principal-batch");
+  assert.equal(firstJobs.length, 1, "the first tick attests seq2 only; seq3 stays unconsumed");
+  const firstJob = firstJobs[0];
+  assert.ok(firstJob !== undefined, "the first principal-batch job exists");
+  assert.equal(firstJob.record.rootSha256, principalBatchDigest([{ principal: DID_A, rootSha256: rootHexOf([seq2]) }]));
+  await pollUntil(function () { return anchorJobsOfKind(stateDir, SID, "principal-batch").length === 2; }, "the principal-batch job for the deferred line on the next tick");
+  started.stop();
+  const jobs = anchorJobsOfKind(stateDir, SID, "principal-batch");
+  assert.equal(jobs.length, 2, "seq3 attests on the next tick, where the budget resets and it fits alone");
+  const secondJob = jobs[1];
+  assert.ok(secondJob !== undefined, "the second principal-batch job exists");
+  assert.equal(secondJob.record.rootSha256, principalBatchDigest([{ principal: DID_B, rootSha256: rootHexOf([seq3]) }]));
+});
+
 void test("93 cadence tick: a truncated final line stays unconsumed until terminated, then attests (F-6)", testTimeout(30_000), async function (t) {
   const stateDir = makeStateDir(t);
   const seq1 = chainedLine(1, GENESIS_PREV, DID_A);

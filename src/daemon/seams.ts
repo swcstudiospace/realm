@@ -4,7 +4,7 @@
 // environment.
 
 import { Buffer } from "node:buffer";
-import { closeSync, constants, fstatSync, openSync, readSync, rmSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, rmSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { AnchorPublisher, CheckpointLedger } from "../audit/checkpoint-chain.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
@@ -479,21 +479,51 @@ export function enqueueRollbackReceiptDigest(input: {
 // line drops per tick and the rest wait for later ticks), so it cannot
 // wedge the window at its start forever. consumedEnd advances exactly to
 // the end of each consumed line (attested, excluded, or dropped) and no
-// further. An incomplete trailing line is left unconsumed for the next
-// tick. Lines beyond the caps in a busy window are picked up by later
-// ticks, earliest first.
+// further. An incomplete trailing line — including an unterminated
+// over-bound line — is left unconsumed and rescanned from consumedEnd on
+// every later tick: chunk-by-chunk never buffered whole, so memory stays
+// bounded, but the scan churn is bounded per tick only by that line's
+// length so far (to EOF each tick) until a terminator arrives and it is
+// consumed (attested if within bound, dropped if over) — an accepted,
+// documented rescans-per-tick cost for a torn tail, never a wedge (F-1
+// residual). Lines beyond the caps in a busy window are picked up by later
+// ticks, earliest first. A within-bound line that only exceeds this tick's
+// REMAINING byte budget is likewise left unconsumed, deliberately: the
+// next tick's budget resets to the full cap, the line (at most the cap
+// alone) fits on its own, and it attests then — deferral, never loss or
+// a wedge (F-9). Before reading, the opened fd's identity is checked
+// against the path (dev+ino, F-11): a swap between open and check makes
+// the file unreadable for this tick (offset kept), never a read of a
+// different inode than the one sized.
 const PRINCIPAL_WINDOW_MAX_LINES = 64;
 const PRINCIPAL_WINDOW_MAX_BYTES = AUDIT_LINE_MAX_BYTES;
 const PRINCIPAL_WINDOW_CHUNK_BYTES = 64 * 1024;
 const PRINCIPAL_DID_KEY = /^did:key:z[1-9A-HJ-NP-Za-km-z]{32,64}$/;
+// Whether `file` still names the inode behind an already-open fd: lstat
+// (not stat, so a swapped-in symlink names itself, never its target) must
+// agree with the fd's fstat on device and inode. Checked immediately
+// after open+fstat and before any read (F-11): a path swapped between
+// open and this check reads as unreadable/absent (callers return their
+// absent value, never throw). A swap after the check cannot affect the
+// reads — they are on the checked fd's inode either way.
+function pathNamesFd(file: string, stats: Stats): boolean {
+  try {
+    const named = lstatSync(file);
+    return named.dev === stats.dev && named.ino === stats.ino;
+  } catch {
+    return false;
+  }
+}
 
-// The size of one regular audit file, 0 when absent or unreadable. Never throws.
+// The size of one regular audit file, 0 when absent, unreadable, not a
+// regular file, or no longer the inode that was opened (path swap between
+// open and the identity check, F-11). Never throws.
 function auditFileSize(file: string): number {
   let fd: number | undefined;
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const stats = fstatSync(fd);
-    return stats.isFile() ? stats.size : 0;
+    return stats.isFile() && pathNamesFd(file, stats) ? stats.size : 0;
   } catch {
     return 0;
   } finally {
@@ -525,8 +555,10 @@ function principalOfLine(line: Uint8Array): string | undefined {
 // Advances the offset past every consumed complete line (attested or
 // excluded) and past every over-bound line (consumed, dropped, never
 // attested, charged at its scanned length against the byte budget);
-// leaves an incomplete trailing line, and a line that only exceeds this
-// tick's byte cap, unconsumed for a later tick. Undefined
+// leaves an incomplete trailing line, and a within-bound line that only
+// exceeds this tick's remaining byte budget, unconsumed for the next
+// tick — where the budget resets to the full cap and the line, at most
+// the cap alone, fits and attests then (F-9 deferral, not loss). Undefined
 // when the window is empty or carries no did:key line — the builder throws
 // on an empty batch, so it is never called empty. A file that shrank below
 // the offset (truncation/rotation) rescans from 0 under the same caps.
@@ -547,6 +579,15 @@ function principalBatchWindow(file: string, offsets: Map<string, number>, sessio
   try {
     const stats = fstatSync(fd);
     if (!stats.isFile()) {
+      if (!offsets.has(sessionId)) {
+        offsets.set(sessionId, 0);
+      }
+      return undefined;
+    }
+    if (!pathNamesFd(file, stats)) {
+      // Path swapped between open and check (F-11): treat as unreadable —
+      // keep any held offset, record 0 for a never-seen session exactly as
+      // the open-failure branch above, and read nothing from the fd.
       if (!offsets.has(sessionId)) {
         offsets.set(sessionId, 0);
       }
@@ -573,10 +614,20 @@ function principalBatchWindow(file: string, offsets: Map<string, number>, sessio
     // and its full scanned length charges the byte budget, so the tick
     // ends after it (at most one over-bound line per tick) and following
     // lines wait for a later tick — bounded churn, never a wedge. A line
-    // within the line bound that only exceeds this tick's remaining byte
-    // budget is left unconsumed for a later tick, as is an incomplete
-    // trailing line (partial read at EOF, no newline: consumedEnd stays
-    // at its start and the scan exits cleanly, resuming there next tick).
+    // within the line bound that only exceeds this tick's REMAINING byte
+    // budget (lineBytes + lineLength > cap with lineLength <= cap) is left
+    // unconsumed — consumedEnd stays at its start and the partially
+    // scanned buffer is discarded — because the next tick's budget resets
+    // to the full cap, where the line fits alone and attests then (F-9):
+    // a one-tick deferral with a rescan, never a dropped line. An
+    // incomplete trailing line is likewise left unconsumed (partial read
+    // at EOF, no newline: consumedEnd stays at its start and the scan
+    // exits cleanly, resuming there next tick). That includes an
+    // unterminated OVER-BOUND line, which is rescanned chunk-by-chunk
+    // from consumedEnd every tick until its terminator arrives: memory
+    // bounded (never buffered once over-bound), per-tick churn bounded
+    // by that line's length so far — the documented F-1 residual cost of
+    // a torn over-bound tail, accepted rather than buffering it whole.
     const groups: [string, Buffer[]][] = [];
     let consumedEnd = offset;
     let lineBytes = 0;

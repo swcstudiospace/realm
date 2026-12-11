@@ -29,9 +29,9 @@ import { AUDIT_LINE_MAX_BYTES, readAuditTailLines, sha256Hex } from "./chain.js"
 // AUDIT_LINE_MAX_BYTES is dropped from the window and the scan continues to
 // older lines (chain.ts readAuditTailLines), never buffered whole, so an
 // over-bound newest line does not hide older forks from the tick. A drop
-// between collected segments leaves a zero-length gap marker (counted in
-// neither cap): pairing resets at the marker, never threads across the
-// seam, and the first post-gap chained line anchors a detection attempt —
+// between collected segments leaves a zero-length gap marker (counted
+// toward maxLines, zero bytes toward maxBytes — F-10): pairing resets
+// at the marker, never threads across the seam, and the first post-gap
 // the anchor is only a trigger and the builder validates seq plus distinct
 // line hashes, so evidence across the gap stays sound (F-4).
 const EQUIVOCATION_TAIL_MAX_LINES = 64;
@@ -63,22 +63,22 @@ function parseRecord(bytes: Uint8Array): Record<string, unknown> | undefined {
 // The builder re-validates both (positive safe integer seq, hex64 prev), so a
 // malformed side makes the detection undefined, exactly as the CLI path did
 // when this logic lived there.
-function successorOf(bytes: Uint8Array): { readonly seq: number; readonly prev: string } | undefined {
-  const parsed = parseRecord(bytes);
-  if (parsed === undefined) {
-    return undefined;
-  }
+function successorFrom(parsed: Record<string, unknown>): { readonly seq: number; readonly prev: string } | undefined {
   const seq = parsed["seq"];
   const prev = parsed["prev"];
   return typeof seq === "number" && typeof prev === "string" ? { seq, prev } : undefined;
 }
 
-// The verifier's chained shape (chain.ts isChained), for the window walk.
-function chainedOf(bytes: Uint8Array): { readonly seq: number; readonly prev: string } | undefined {
+function successorOf(bytes: Uint8Array): { readonly seq: number; readonly prev: string } | undefined {
   const parsed = parseRecord(bytes);
-  if (parsed === undefined) {
-    return undefined;
-  }
+  return parsed === undefined ? undefined : successorFrom(parsed);
+}
+
+type Successor = { readonly seq: number; readonly prev: string };
+
+// The verifier's chained shape (chain.ts isChained), from an already-parsed
+// record, for the window walk.
+function chainedFrom(parsed: Record<string, unknown>): Successor | undefined {
   const seq = parsed["seq"];
   const prev = parsed["prev"];
   return typeof seq === "number" &&
@@ -89,6 +89,49 @@ function chainedOf(bytes: Uint8Array): { readonly seq: number; readonly prev: st
     HEX64.test(prev)
     ? { seq, prev }
     : undefined;
+}
+
+// The shared evidence build for a pair of sides: the builder re-validates
+// seq and both prevs, so a malformed side is no evidence (undefined).
+function detectionFromSides(seq: number, first: EquivocationSide, second: EquivocationSide): EquivocationDetection | undefined {
+  try {
+    const evidence = buildEquivocationEvidence({ seq, a: first, b: second });
+    return { evidence, digest: equivocationDigest(evidence) };
+  } catch {
+    // A side the builder refuses (malformed prev or seq) is no evidence.
+    return undefined;
+  }
+}
+
+// The first two distinct loose successors at one seq, in window order: the
+// shared collector behind both the CLI anchor scan and the tick's
+// single-pass window walk (F-8). Byte-identical repeats of a found side
+// are skipped without hashing, a hash-identical distinct line is skipped
+// without keeping a third side, and once both sides are found no further
+// line at the seq is even hashed — `hash` is lazy for exactly that.
+interface SuccessorGroup {
+  readonly sideBytes: Uint8Array[];
+  readonly sides: EquivocationSide[];
+}
+
+function offerSuccessor(
+  group: SuccessorGroup,
+  bytes: Uint8Array,
+  successor: Successor,
+  hash: () => string,
+): void {
+  if (group.sides.length >= 2) {
+    return;
+  }
+  if (group.sideBytes.some((seen) => sameBytes(seen, bytes))) {
+    return;
+  }
+  const lineSha256 = hash();
+  if (group.sides.some((side) => side.lineSha256 === lineSha256)) {
+    return;
+  }
+  group.sideBytes.push(bytes);
+  group.sides.push({ prev: successor.prev, lineSha256 });
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
@@ -109,7 +152,9 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 // rehashing, keep at most the two side byte copies, and stop as soon as both
 // sides are found. Undefined when the anchor is not a parsed successor, when
 // fewer than two distinct successors share its seq, or when the builder
-// refuses a side (a malformed prev or seq).
+// refuses a side (a malformed prev or seq). This whole-file path is the
+// CLI's; its result is unchanged by the window walk's single-pass reuse of
+// the same collector and evidence build (F-8).
 export function detectEquivocationAt(
   lines: readonly Uint8Array[],
   anchorIndex: number,
@@ -119,51 +164,32 @@ export function detectEquivocationAt(
   if (anchor === undefined) {
     return undefined;
   }
-  let first: EquivocationSide | undefined;
-  let second: EquivocationSide | undefined;
-  const sideBytes: Uint8Array[] = [];
+  const group: SuccessorGroup = { sideBytes: [], sides: [] };
   for (const bytes of lines) {
     const parsed = successorOf(bytes);
     if (parsed === undefined || parsed.seq !== anchor.seq) {
       continue;
     }
-    if (sideBytes.some((seen) => sameBytes(seen, bytes))) {
-      continue;
-    }
-    const lineSha256 = sha256Hex(bytes);
-    if (lineSha256 === first?.lineSha256 || lineSha256 === second?.lineSha256) {
-      continue;
-    }
-    sideBytes.push(bytes);
-    const side: EquivocationSide = { prev: parsed.prev, lineSha256 };
-    if (first === undefined) {
-      first = side;
-    } else {
-      second = side;
-    }
-    if (second !== undefined) {
+    offerSuccessor(group, bytes, parsed, () => sha256Hex(bytes));
+    if (group.sides.length === 2) {
       break;
     }
   }
+  const first = group.sides[0];
+  const second = group.sides[1];
   if (first === undefined || second === undefined) {
     return undefined;
   }
-  try {
-    const evidence = buildEquivocationEvidence({ seq: anchor.seq, a: first, b: second });
-    return { evidence, digest: equivocationDigest(evidence) };
-  } catch {
-    // A side the builder refuses (malformed prev or seq) is no evidence.
-    return undefined;
-  }
+  return detectionFromSides(anchor.seq, first, second);
 }
 
 // The window walk for a bounded tail: mirror the verifier's chain checks
-// (chain.ts verifyDescriptor) over consecutive lines in the window and try
-// the detector anchored at every seq-regress or prev-mismatch break. The
-// first chained line is the baseline — its predecessor is outside the window,
-// so its own prev is unchecked. After a break with no competing successor
-// (a plain tamper), the walk resynchronises on the broken line and keeps
-// scanning, so a later fork in the same window is still found; a seq-gap
+// (chain.ts verifyDescriptor) over consecutive lines in the window and
+// anchor at every seq-regress or prev-mismatch break. The first chained
+// line is the baseline — its predecessor is outside the window, so its own
+// prev is unchecked. After a break with no competing successor (a plain
+// tamper), the walk resynchronises on the broken line and keeps scanning,
+// so a later fork in the same window is still found; a seq-gap
 // resynchronises the same way. An unparseable or malformed line resets both
 // the seq and the prev pairing (lastSeq and prevHash): the next chained
 // line re-anchors as a fresh baseline, its own prev unchecked, instead of
@@ -174,12 +200,33 @@ export function detectEquivocationAt(
 // pairing the same way and additionally anchors at the first post-gap
 // chained line, so competing successors straddling a dropped line are
 // still detected without threading prev across the seam. `lines` must
-// already be bounded by the caller (readAuditTailLines caps it); this walk
-// hashes each chained line once.
+// already be bounded by the caller (readAuditTailLines caps it).
+//
+// Single pass (F-8): one walk parses each line once, hashes each chained
+// line once (that hash is reused when the same line is offered as a
+// successor side; a loose-but-unchained line is hashed only when it is a
+// candidate side for a not-yet-saturated seq), collects the first two
+// distinct loose successors per seq (the same SuccessorGroup collector
+// detectEquivocationAt uses, so side choice matches the CLI path), and
+// records anchored seqs in walk order. The evidence attempts are deferred
+// to the end of the walk and tried in that anchor order: a competing
+// successor may sit after its anchor break, exactly as the old per-anchor
+// whole-window re-scan found it, and the first anchored seq that yields
+// builder-valid evidence is the detection — the same result the re-scan
+// returned, without re-running it at every break.
 function detectEquivocationInWindow(lines: readonly Uint8Array[]): EquivocationDetection | undefined {
   let lastSeq: number | undefined;
   let prevHash = "";
   let anchorNextChained = false;
+  const groups = new Map<number, SuccessorGroup>();
+  const anchoredSeqs: number[] = [];
+  const anchored = new Set<number>();
+  function noteAnchor(seq: number): void {
+    if (!anchored.has(seq)) {
+      anchored.add(seq);
+      anchoredSeqs.push(seq);
+    }
+  }
   for (let i = 0; i !== lines.length; i += 1) {
     const bytes = lines[i];
     if (bytes === undefined) {
@@ -191,33 +238,55 @@ function detectEquivocationInWindow(lines: readonly Uint8Array[]): EquivocationD
       anchorNextChained = true;
       continue;
     }
-    const chained = chainedOf(bytes);
+    const parsed = parseRecord(bytes);
+    let lineHash: string | undefined;
+    const hashOfLine = (): string => {
+      lineHash ??= sha256Hex(bytes);
+      return lineHash;
+    };
+    if (parsed !== undefined) {
+      const successor = successorFrom(parsed);
+      if (successor !== undefined) {
+        let group = groups.get(successor.seq);
+        if (group === undefined) {
+          group = { sideBytes: [], sides: [] };
+          groups.set(successor.seq, group);
+        }
+        offerSuccessor(group, bytes, successor, hashOfLine);
+      }
+    }
+    const chained = parsed === undefined ? undefined : chainedFrom(parsed);
     if (chained === undefined) {
       lastSeq = undefined;
       prevHash = "";
       anchorNextChained = false;
       continue;
     }
-    const lineHash = sha256Hex(bytes);
     if (anchorNextChained) {
       anchorNextChained = false;
-      const detection = detectEquivocationAt(lines, i);
-      if (detection !== undefined) {
-        return detection;
-      }
+      noteAnchor(chained.seq);
     } else if (lastSeq !== undefined) {
       const expectedSeq = lastSeq + 1;
       const isSeqRegress = chained.seq !== expectedSeq && !(chained.seq > lastSeq);
       const isPrevMismatch = chained.seq === expectedSeq && chained.prev !== prevHash;
       if (isSeqRegress || isPrevMismatch) {
-        const detection = detectEquivocationAt(lines, i);
-        if (detection !== undefined) {
-          return detection;
-        }
+        noteAnchor(chained.seq);
       }
     }
     lastSeq = chained.seq;
-    prevHash = lineHash;
+    prevHash = hashOfLine();
+  }
+  for (const seq of anchoredSeqs) {
+    const group = groups.get(seq);
+    const first = group?.sides[0];
+    const second = group?.sides[1];
+    if (first === undefined || second === undefined) {
+      continue;
+    }
+    const detection = detectionFromSides(seq, first, second);
+    if (detection !== undefined) {
+      return detection;
+    }
   }
   return undefined;
 }

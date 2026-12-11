@@ -239,7 +239,7 @@ void test("equivocation window: an unparseable line resets seq and prev pairing,
   });
 });
 
-void test("audit tail reader: a dropped interior line leaves one gap marker and caps count collected lines only (F-4)", function () {
+void test("audit tail reader: a dropped interior line leaves one gap marker and the marker counts toward maxLines (F-4/F-10)", function () {
   const seq1 = line(1, AUDIT_GENESIS_PREV, "write");
   const seq2 = line(2, hash(seq1), "write");
   const seq3 = line(3, hash(seq2), "read");
@@ -253,11 +253,16 @@ void test("audit tail reader: a dropped interior line leaves one gap marker and 
     assert.ok(tail !== undefined);
     assert.deepEqual(texts(tail), [seq1, "", seq2, seq3], "one zero-length gap marker between segments, dropped line absent");
     const byteCap = Buffer.byteLength(seq1) + Buffer.byteLength(seq2) + Buffer.byteLength(seq3);
+    const cappedFour = readAuditTailLines(file, 4, byteCap);
+    assert.ok(cappedFour !== undefined);
+    assert.deepEqual(texts(cappedFour), [seq1, "", seq2, seq3], "marker plus the three collected lines fits exactly in maxLines=4");
     const capped = readAuditTailLines(file, 3, byteCap);
     assert.ok(capped !== undefined);
-    assert.deepEqual(texts(capped), [seq1, "", seq2, seq3], "marker and dropped line charge neither cap");
+    assert.ok(capped.length <= 3, "the returned array respects maxLines including the marker (F-10)");
+    assert.deepEqual(texts(capped), [seq2, seq3], "maxLines=3 leaves no room for marker plus the older line, so the newest suffix is kept with no leading marker");
     const lastTwo = readAuditTailLines(file, 2, AUDIT_LINE_MAX_BYTES);
     assert.ok(lastTwo !== undefined);
+    assert.ok(lastTwo.length <= 2, "the returned array respects maxLines");
     assert.deepEqual(texts(lastTwo), [seq2, seq3], "a window ending at the drop carries no marker");
   });
 });
@@ -284,6 +289,41 @@ void test("equivocation tail: successors straddling a dropped line are detected 
     const detection = detectEquivocationInAuditTail(file);
     assert.ok(detection !== undefined, "a genuine duplicate seq across the gap is builder-validated evidence, not a stitched prev");
     assert.equal(detection.evidence.seq, 1);
+  });
+});
+
+void test("equivocation window: anchors are tried in walk order in one pass — the first anchored fork wins (F-8)", function () {
+  const seq1 = line(1, AUDIT_GENESIS_PREV, "write");
+  const a2 = line(2, hash(seq1), "write");
+  const b2 = line(2, hash(seq1), "read");
+  const c3 = line(3, hash(b2), "write");
+  const d3 = line(3, hash(b2), "read");
+  withFile(function (file) {
+    writeLines(file, [seq1, a2, b2, c3, d3]);
+    const detection = detectEquivocationInAuditTail(file);
+    assert.ok(detection !== undefined, "both forks are in the window");
+    assert.equal(detection.evidence.seq, 2, "the seq-2 regress anchors first, ahead of the later seq-3 fork");
+    assert.deepEqual(
+      new Set([detection.evidence.a.lineSha256, detection.evidence.b.lineSha256]),
+      new Set([hash(a2), hash(b2)]),
+    );
+  });
+});
+
+void test("equivocation window: a competitor after the anchor break is still found in one pass (F-8)", function () {
+  const seq1 = line(1, AUDIT_GENESIS_PREV, "write");
+  const seq2 = line(2, hash(seq1), "write");
+  const tampered3 = line(3, AUDIT_GENESIS_PREV, "write");
+  const competitor3 = line(3, hash(seq2), "read");
+  withFile(function (file) {
+    writeLines(file, [seq1, seq2, tampered3, competitor3]);
+    const detection = detectEquivocationInAuditTail(file);
+    assert.ok(detection !== undefined, "the seq-3 competitor after the prev-mismatch break completes the pair");
+    assert.equal(detection.evidence.seq, 3);
+    assert.deepEqual(
+      new Set([detection.evidence.a.lineSha256, detection.evidence.b.lineSha256]),
+      new Set([hash(tampered3), hash(competitor3)]),
+    );
   });
 });
 
