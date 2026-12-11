@@ -302,6 +302,87 @@ export function readAuditHead(file: string): AuditHeadOutcome {
   }
 }
 
+// The last maxLines entries of one audit file — complete physical lines
+// plus any zero-length gap markers between collected segments — returned
+// in file order, with the collected lines' total bytes held to maxBytes.
+// The scan walks backward from the end like readTailHead, so memory stays
+// bounded by the caps however long the file is: a line over
+// AUDIT_LINE_MAX_BYTES is dropped (never buffered) and the scan continues
+// to older complete lines, so an over-bound newest line cannot wedge the
+// window empty. Where a dropped line lies between collected newer and
+// older lines, the returned window carries one zero-length gap marker
+// between the segments (never first or last): the detector treats the
+// marker as a break — seq/prev pairing resets there instead of stitching
+// across the seam — and anchors at the first post-gap line. A dropped
+// newest line needs no marker: the window simply starts at the older
+// segment. The marker counts toward the maxLines cap (F-10: the returned
+// array never exceeds maxLines entries) but charges zero bytes toward
+// maxBytes; dropped lines charge neither. When the marker plus the next
+// older line would exceed maxLines, the window keeps the newest suffix
+// and omits both the marker and that older segment — a marker is never
+// emitted without a following collected line on both sides. A collected
+// line that would exceed maxBytes ends the window with the newest suffix
+// kept. A torn last line (no trailing newline) is the newest line, as
+// splitAuditLines reads it. Undefined when the file cannot be opened as a
+// regular file or read. Never throws. The open is openRegularFile's
+// O_NOFOLLOW|O_NONBLOCK plus regular-file check, the same fail-closed
+// pattern the seams readers use.
+export function readAuditTailLines(file: string, maxLines: number, maxBytes: number): Uint8Array[] | undefined {
+  let fd: number;
+  try {
+    fd = openRegularFile(file);
+  } catch {
+    return undefined;
+  }
+  try {
+    const size = fstatSync(fd).size;
+    if (size === 0 || maxLines <= 0 || maxBytes <= 0) {
+      return [];
+    }
+    let end = readRangeAt(fd, size - 1, size)[0] === 0x0a ? size - 1 : size;
+    const collected: Buffer[] = [];
+    let total = 0;
+    let pendingBreak = false;
+    while (collected.length !== maxLines) {
+      const start = lineStartBefore(fd, end);
+      const length = end - start;
+      if (length > AUDIT_LINE_MAX_BYTES) {
+        if (start === 0) {
+          break;
+        }
+        pendingBreak = true;
+        end = start - 1;
+        continue;
+      }
+      if (total + length > maxBytes) {
+        break;
+      }
+      const needsMarker = pendingBreak && collected.length > 0;
+      if (needsMarker && collected.length + 2 > maxLines) {
+        // The marker counts toward maxLines (F-10): with no room for both
+        // the marker and this older line, keep the newest suffix as-is —
+        // a leading marker with no older segment behind it is never kept.
+        break;
+      }
+      if (needsMarker) {
+        collected.push(Buffer.alloc(0));
+      }
+      pendingBreak = false;
+      collected.push(readRangeAt(fd, start, end));
+      total += length;
+      if (start === 0) {
+        break;
+      }
+      end = start - 1;
+    }
+    return collected.reverse();
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function parseObject(line: Uint8Array): Record<string, unknown> | undefined {
   let value: unknown;
   try {
