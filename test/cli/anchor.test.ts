@@ -13,7 +13,9 @@ import { join } from "node:path";
 import { DEVNET_GENESIS_HASH, type AnchorRpc } from "../../src/audit/anchor.js";
 import {
   parseAnchorArgs,
+  parseAnchorKeyArgs,
   runAnchor,
+  runAnchorKey,
   type AnchorArgs,
   type AnchorRunDeps,
 } from "../../src/cli/anchor.js";
@@ -310,7 +312,7 @@ void test("realm anchor reports a directory where the audit file is expected as 
   assert.deepEqual(node.methods, []);
 });
 
-void test("realm anchor --publish without a key file fails before any RPC call, with exitCode 1 and a stderr line (H1 CLI)", async () => {
+void test("realm anchor --publish without any key fails before any RPC call, naming realm anchor key --pubkey (Phase 92)", async () => {
   const stateDir = stateWithAudit(AUDIT_TEXT);
   const node = fakeNode({});
   const result = await runAnchor(parsed(["--session", SESSION, "--publish"]), depsFor(stateDir, node, undefined));
@@ -318,10 +320,43 @@ void test("realm anchor --publish without a key file fails before any RPC call, 
   assert.equal(result.stdout, "");
   assert.equal(
     result.stderr,
-    "realm anchor: REALM_ANCHOR_KEY_FILE is not set; --publish needs the anchor key file (POLICY_DENIED)\n",
+    "realm anchor: no anchor key is configured; run realm anchor key --pubkey to create the daemon keypair and fund its pubkey with devnet SOL, or set REALM_ANCHOR_KEY_FILE (POLICY_DENIED)\n",
   );
   assert.deepEqual(node.urls, []);
   assert.deepEqual(node.methods, []);
+});
+
+void test("realm anchor key --pubkey generates once, prints the pubkey, and never prints key material (Phase 92)", () => {
+  assert.deepEqual(parseAnchorKeyArgs(["key", "--pubkey"]), { pubkey: true });
+  assert.equal(parseAnchorKeyArgs(["key"]), undefined);
+  assert.equal(parseAnchorKeyArgs(["key", "--pubkey", "extra"]), undefined);
+  assert.equal(parseAnchorKeyArgs(["--pubkey"]), undefined);
+  const stateDir = stateWithAudit(AUDIT_TEXT);
+  const first = runAnchorKey({ stateDir });
+  assert.equal(first.exitCode, 0);
+  const out = JSON.parse(first.stdout) as { mode: string; publicKey: string; keyFile: string; generated: boolean };
+  assert.equal(out.mode, "key");
+  assert.equal(out.generated, true);
+  assert.match(out.publicKey, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
+  assert.ok(!first.stdout.includes("PRIVATE KEY"), "no private material in key output");
+  assert.ok(out.keyFile.endsWith("anchor/keypair.json"));
+  const second = runAnchorKey({ stateDir });
+  const out2 = JSON.parse(second.stdout) as { publicKey: string; generated: boolean };
+  assert.equal(out2.generated, false);
+  assert.equal(out2.publicKey, out.publicKey);
+});
+
+void test("realm anchor --publish with the daemon keypair sends a v3 pseudonymized memo (Phase 92)", async () => {
+  const stateDir = stateWithAudit(AUDIT_TEXT);
+  runAnchorKey({ stateDir });
+  const node = fakeNode({});
+  const result = await runAnchor(parsed(["--session", SESSION, "--publish"]), depsFor(stateDir, node, undefined));
+  assert.equal(result.exitCode, 0, result.stderr);
+  const out = JSON.parse(result.stdout) as { mode: string; record: { version: number; pseudonym?: string; sessionId?: string } };
+  assert.equal(out.mode, "published");
+  assert.equal(out.record.version, 3);
+  assert.match(out.record.pseudonym ?? "", /^[0-9a-f]{16}$/);
+  assert.equal(out.record.sessionId, undefined);
 });
 
 void test("realm anchor --publish sends a signed memo to the default devnet RPC and prints the signature and explorer link (H1 CLI publish)", async () => {

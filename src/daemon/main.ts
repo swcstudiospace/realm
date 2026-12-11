@@ -13,6 +13,11 @@ import {
   loadAnchorKey,
   publishAnchor,
 } from "../audit/anchor.js";
+import {
+  anchorKeypairExists,
+  loadDaemonAnchorKey,
+  pseudonymForSession,
+} from "../audit/anchor-key.js";
 import type { AnchorPublisher } from "../audit/checkpoint-chain.js";
 import { readAuditHead } from "../audit/chain.js";
 import { RealmError, type ErrorCode } from "../core/errors.js";
@@ -71,24 +76,44 @@ const HEALTH_REATTACH = { attempts: 3, delayMs: 10_000 } as const;
 // (src/cli/anchor.ts holds the same literal). REALM_ANCHOR_RPC_URL overrides it.
 const DEFAULT_ANCHOR_RPC_URL = "https://api.devnet.solana.com";
 
-// The async anchor publisher of the tool-call checkpoint ledger (n2-3). The
-// operator opts in by naming the anchor key file, exactly as `realm anchor
-// --publish` does; this entry is the edge that reads the environment. A key
-// that fails to load disables publishing with one warning (the caller logs
-// it): the daemon still runs, and anchor jobs stay pending.
+// The async anchor publisher of the tool-call checkpoint ledger (n2-3; Phase 92 keypair). The
+// operator opts in with the anchor key file (REALM_ANCHOR_KEY_FILE, exactly as
+// `realm anchor --publish` does) or by creating the daemon keypair with
+// `realm anchor key --pubkey`. This entry is the edge that reads the environment. A key that
+// fails to load disables publishing with one warning (the caller logs it): the daemon still
+// runs, and anchor jobs stay pending. The daemon-keypair mode also supplies the ledger's
+// pseudonym resolver, so its jobs are v3 records; a resolver failure yields undefined and the
+// ledger skips job creation rather than publishing a sessionId-bearing record. Segment jobs
+// are enqueued by the ledger whenever its head advances — a checkpoint_create call's audit
+// pair advances the head like any other distilled tool — and publish on the ledger's worker
+// with its bounded retry, never blocking tool calls.
 function productionAnchorPublisher(
   env: EnvironmentLike,
   stateDir: string,
   onDisabled: (code: ErrorCode) => void,
-): AnchorPublisher | undefined {
+): { readonly publisher: AnchorPublisher; readonly pseudonymOf?: (sessionId: string) => string | undefined } | undefined {
   const keyFile = env["REALM_ANCHOR_KEY_FILE"];
-  if (keyFile === undefined) {
-    return undefined;
-  }
   try {
-    const signer = loadAnchorKey({ keyFile, stateDir });
+    if (keyFile !== undefined) {
+      const signer = loadAnchorKey({ keyFile, stateDir });
+      const rpc = createJsonRpc({ url: env["REALM_ANCHOR_RPC_URL"] ?? DEFAULT_ANCHOR_RPC_URL });
+      return { publisher: async (record) => publishAnchor({ rpc, signer, record, expectedGenesisHash: DEVNET_GENESIS_HASH }) };
+    }
+    if (!anchorKeypairExists(stateDir)) {
+      return undefined;
+    }
+    const signer = loadDaemonAnchorKey(stateDir).signer;
     const rpc = createJsonRpc({ url: env["REALM_ANCHOR_RPC_URL"] ?? DEFAULT_ANCHOR_RPC_URL });
-    return async (record) => publishAnchor({ rpc, signer, record, expectedGenesisHash: DEVNET_GENESIS_HASH });
+    return {
+      publisher: async (record) => publishAnchor({ rpc, signer, record, expectedGenesisHash: DEVNET_GENESIS_HASH }),
+      pseudonymOf: (sessionId) => {
+        try {
+          return pseudonymForSession(stateDir, sessionId);
+        } catch {
+          return undefined;
+        }
+      },
+    };
   } catch (error: unknown) {
     onDisabled(error instanceof AnchorError ? error.code : "SCHEMA_INVALID");
     return undefined;
@@ -139,7 +164,7 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         entryLogger(writeStderr).warn("daemon.log-close", { category: "close" });
       }
     };
-    const anchorPublisher = productionAnchorPublisher(deps.env, stateDir, (code) => {
+    const anchor = productionAnchorPublisher(deps.env, stateDir, (code) => {
       entryLogger(writeStderr).warn("daemon.anchor-disabled", { code });
     });
     try {
@@ -148,7 +173,8 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         runtimeInput,
         policyPath: defaultPolicyPath(stateDir),
         env: deps.env,
-        ...(anchorPublisher === undefined ? {} : { anchorPublisher }),
+        ...(anchor?.publisher === undefined ? {} : { anchorPublisher: anchor.publisher }),
+        ...(anchor?.pseudonymOf === undefined ? {} : { anchorPseudonymOf: anchor.pseudonymOf }),
         ...(libpodSocketPath === undefined ? {} : { libpodSocketPath }),
         ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
         agentosDriver,

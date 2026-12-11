@@ -72,6 +72,9 @@ export interface BuildDaemonHandleOptions {
   // the daemon entry from the operator's anchor key. Absent, anchor jobs are
   // recorded and stay pending.
   readonly anchorPublisher?: AnchorPublisher;
+  // The session's anchor pseudonym resolver (Phase 92), built by the daemon entry for the
+  // daemon-keypair publisher. Absent, anchor jobs keep their sessionId-bearing record shape.
+  readonly anchorPseudonymOf?: (sessionId: string) => string | undefined;
 }
 
 // The report of status, up and down. `notice` is present only after a startup reap that destroyed something, so a reply with

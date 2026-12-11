@@ -59,7 +59,24 @@ import type { ExecSummary } from "./log.js";
 const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 
-const TOOL_NAMES: readonly string[] = ["exec", "read", "write", "list", "status", "retry"];
+// All eleven dispatcher tools (Phase 91 added edit, checkpoint_create, checkpoint_restore,
+// checkpoint_list and rollback to the frozen six). An edit's inner write pair runs under the
+// same correlation id and overwrites the outer edit admission in the pending map, so the inner
+// write is the pair that distils and the outer edit result finds no admission: an edit is
+// distilled exactly once, as its write, and never double-counted.
+const TOOL_NAMES: readonly string[] = [
+  "exec",
+  "read",
+  "write",
+  "list",
+  "status",
+  "retry",
+  "edit",
+  "checkpoint_create",
+  "checkpoint_restore",
+  "checkpoint_list",
+  "rollback",
+];
 
 // The first retry delay after a failed publish, and the cap the doubling stops at.
 const ANCHOR_RETRY_BASE_MS = 5_000;
@@ -176,7 +193,10 @@ function canonicalCallPayload(
       }
       return { tool, path, ...(result.bytes === undefined ? {} : { bytes: result.bytes }), sha256 };
     }
-    case "read": {
+    case "read":
+    case "edit": {
+      // An edit's outer pair carries only its path (the digest rides on the inner write pair
+      // distilled under the same correlation id); when bytes/sha256 are present they join.
       const path = result.path ?? admission.path;
       if (path === undefined) {
         return undefined;
@@ -204,15 +224,22 @@ function canonicalCallPayload(
     }
     case "status":
     case "retry":
-      // Non-file tools are metadata-only (n5): the payload is the tool name alone.
-      return { tool };
+    case "checkpoint_create":
+    case "checkpoint_restore":
+    case "checkpoint_list":
+    case "rollback": {
+      // Non-file and session tools are metadata-only (n5): the payload is the tool name alone,
+      // plus its path when the pair carries one (a rollback delete-step line).
+      const path = result.path ?? admission.path;
+      return path === undefined ? { tool } : { tool, path };
+    }
     default:
       return undefined;
   }
 }
 
 // Distils one completed audit pair into a checkpoint draft. Undefined unless the
-// result line closes a pair of one of the six tools: a result or reconciliation
+// result line closes a pair of one of the eleven tools: a result or reconciliation
 // phase, a correlation id, a seq and a timestamp, and the payload its tool needs.
 export function distillCheckpointDraft(
   admission: AuditPairLine,
@@ -536,6 +563,14 @@ function foldQueue(stateDir: string, sessionId: string): AnchorJob[] {
   return [...jobs.values()];
 }
 
+// Every anchor job for one session, folded from its queue file. Throws on an
+// unreadable queue (a missing file folds to no jobs); callers that must not
+// fail contain it. Doctor counts and the rollback anchor gate read through
+// this, so the queue fold lives in exactly one place.
+export function anchorJobsOf(stateDir: string, sessionId: string): AnchorJob[] {
+  return foldQueue(stateDir, sessionId);
+}
+
 export interface CheckpointLedgerOptions {
   readonly stateDir: string;
   readonly sessionId: string;
@@ -546,6 +581,11 @@ export interface CheckpointLedgerOptions {
   readonly publisher?: AnchorPublisher;
   // The session's graph binding, read when a job is built (anchor record v2).
   readonly graphIdOf?: () => string | undefined;
+  // The session's anchor pseudonym (anchor record v3, Phase 92), read when a job is built.
+  // When this resolver is supplied, jobs are built only with a pseudonym: an undefined return
+  // (the mapping is unavailable or corrupt) skips job creation this pass rather than falling
+  // back to a sessionId-bearing record, so pseudonymized publishing never leaks the session id.
+  readonly pseudonymOf?: () => string | undefined;
   // The worker timer's period. Defaults to ANCHOR_WORKER_INTERVAL_MS.
   readonly retryIntervalMs?: number;
 }
@@ -560,6 +600,7 @@ export class CheckpointLedger {
   private readonly now: () => Date;
   private readonly publisher: AnchorPublisher | undefined;
   private readonly graphIdOf: (() => string | undefined) | undefined;
+  private readonly pseudonymOf: (() => string | undefined) | undefined;
   private readonly retryIntervalMs: number;
 
   #lastError: ErrorCode | undefined;
@@ -589,6 +630,7 @@ export class CheckpointLedger {
     this.now = options.now ?? (() => new Date());
     this.publisher = options.publisher;
     this.graphIdOf = options.graphIdOf;
+    this.pseudonymOf = options.pseudonymOf;
     this.retryIntervalMs = options.retryIntervalMs ?? ANCHOR_WORKER_INTERVAL_MS;
   }
 
@@ -819,12 +861,18 @@ export class CheckpointLedger {
     if (lines.length === 0) {
       return;
     }
+    // Pseudonymized mode (Phase 92): a supplied resolver means v3 records only. An undefined
+    // pseudonym skips job creation this pass instead of minting a sessionId-bearing record.
+    const pseudonym = this.pseudonymOf?.();
+    if (this.pseudonymOf !== undefined && pseudonym === undefined) {
+      return;
+    }
     const graphId = this.graphIdOf?.();
     const record = buildAnchorRecord({
       sessionId: this.sessionId,
       lines,
       createdAt: this.now(),
-      ...(graphId === undefined ? {} : { graphId }),
+      ...(pseudonym === undefined ? (graphId === undefined ? {} : { graphId }) : { pseudonym }),
     });
     const receiptId = receiptIdForAnchor(this.sessionId, record);
     const jobs = foldQueue(this.stateDir, this.sessionId);

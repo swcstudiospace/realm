@@ -27,6 +27,7 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "gateway-store",
   "multi-stack",
   "muse-ssh",
+  "anchor",
 ];
 
 // The explicit host environment each doctor run receives in these tests. The doctor reads no process environment. PATH names an
