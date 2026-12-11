@@ -187,6 +187,57 @@ void test("93 queue: cadence enqueue is idempotent, supersedes same-kind only, a
   assert.equal(anchorJobsOfKind(stateDir, SID, "audit").filter((job) => job.state === "pending").length, 1);
 });
 
+void test("93 queue: a superseded cadence digest revives as pending when the same digest recurs; anchored stays anchored", async (t) => {
+  const stateDir = makeStateDir(t);
+  const ledger = new CheckpointLedger({ stateDir, sessionId: SID });
+  const first = heartbeatDigest({ seq: 1, headSha256: HEAD, pseudonym: PSEUDONYM });
+  const second = heartbeatDigest({ seq: 2, headSha256: OTHER, pseudonym: PSEUDONYM });
+  const firstReceipt = receiptIdForCadenceAnchor(SID, "heartbeat", first);
+  assert.equal(ledger.enqueueAnchorDigest({ kind: "heartbeat", digestSha256: first, pseudonym: PSEUDONYM }), firstReceipt);
+  assert.ok(ledger.enqueueAnchorDigest({ kind: "heartbeat", digestSha256: second, pseudonym: PSEUDONYM }));
+  assert.equal(anchorJobsOfKind(stateDir, SID, "heartbeat").find((job) => job.receiptId === firstReceipt)?.state, "superseded");
+
+  // Recurrence of the superseded digest revives the same deterministic receipt
+  // as a fresh pending job (no second job row) and supersedes the pending kind.
+  assert.equal(ledger.enqueueAnchorDigest({ kind: "heartbeat", digestSha256: first, pseudonym: PSEUDONYM }), firstReceipt);
+  const heartbeats = anchorJobsOfKind(stateDir, SID, "heartbeat");
+  assert.equal(heartbeats.length, 2, "revival reuses the deterministic receipt id");
+  const revived = heartbeats.find((job) => job.receiptId === firstReceipt);
+  assert.ok(revived);
+  assert.equal(revived.state, "pending");
+  assert.equal(revived.attempts, 0);
+  assert.equal(revived.supersededBy, undefined);
+  assert.equal(heartbeats.filter((job) => job.state === "pending").length, 1);
+  assert.equal(heartbeats.find((job) => job.state === "pending")?.record.rootSha256, first);
+  // A recurrence while pending is idempotent again.
+  assert.equal(ledger.enqueueAnchorDigest({ kind: "heartbeat", digestSha256: first, pseudonym: PSEUDONYM }), firstReceipt);
+  assert.equal(anchorJobsOfKind(stateDir, SID, "heartbeat").length, 2);
+
+  // Anchored is terminal-published, not terminal-unpublished: recurrence of an
+  // anchored digest neither revives nor re-publishes it.
+  const anchoredDir = makeStateDir(t);
+  let calls = 0;
+  const publishing = new CheckpointLedger({
+    stateDir: anchoredDir,
+    sessionId: SID,
+    publisher: () => {
+      calls += 1;
+      return Promise.resolve({ signature: "sig-1" });
+    },
+  });
+  const digest = headPinDigest({ seq: 9, hash: HEAD });
+  publishing.enqueueAnchorDigest({ kind: "head-pin", digestSha256: digest, pseudonym: PSEUDONYM });
+  await publishing.processAnchorsNow();
+  assert.equal(calls, 1);
+  assert.equal(anchorJobsOfKind(anchoredDir, SID, "head-pin")[0]?.state, "anchored");
+  publishing.enqueueAnchorDigest({ kind: "head-pin", digestSha256: digest, pseudonym: PSEUDONYM });
+  await publishing.processAnchorsNow();
+  assert.equal(calls, 1, "an anchored recurrence never re-publishes");
+  const headPins = anchorJobsOfKind(anchoredDir, SID, "head-pin");
+  assert.equal(headPins.length, 1);
+  assert.equal(headPins[0]?.state, "anchored");
+});
+
 void test("93 queue privacy: cadence records are v3 memos within the byte bound and carry no session id", (t) => {
   const stateDir = makeStateDir(t);
   const ledger = new CheckpointLedger({ stateDir, sessionId: SID });

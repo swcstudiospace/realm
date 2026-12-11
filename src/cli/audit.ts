@@ -43,6 +43,7 @@ import {
   buildEquivocationEvidence,
   equivocationDigest,
   type EquivocationEvidence,
+  type EquivocationSide,
 } from "../audit/anchor-digests.js";
 import { ERROR_CATALOGUE, type ErrorCode } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
@@ -133,7 +134,7 @@ interface FileReport {
   readonly head?: { readonly seq: number; readonly lineSha256: string };
   readonly broken?: { readonly line: number; readonly reason: ChainBreakReason };
   readonly anchor?: AnchorCheck;
-  // Phase 93: present on a prev-mismatch break, naming the competing prev hashes.
+  // Phase 93: present when the broken line has a competing successor at the same seq.
   readonly equivocation?: { readonly evidence: EquivocationEvidence; readonly digest: string };
 }
 
@@ -320,10 +321,10 @@ function verifyOne(target: Target, pins: AuditCheckOptions): FileOutcome {
     ...(check.anchor === undefined ? {} : { anchor: check.anchor }),
   };
   if (broken !== undefined) {
-    const equivocation = broken.reason === "prev-mismatch" ? equivocationOf(target.file, broken.line) : undefined;
+    const equivocation = broken.reason === "prev-mismatch" || broken.reason === "seq-regress" ? equivocationOf(target.file, broken.line) : undefined;
     return {
       report: equivocation === undefined ? report : { ...report, equivocation },
-      stderr: `${label}${BREAK_TEXT[broken.reason](broken.line)}${equivocation === undefined ? "" : "; possible equivocation (competing prev hashes in report)"}\n`,
+      stderr: `${label}${BREAK_TEXT[broken.reason](broken.line)}${equivocation === undefined ? "" : "; possible equivocation (competing successors at one seq in report)"}\n`,
     };
   }
   if (check.anchor !== undefined && !check.anchor.ok) {
@@ -335,29 +336,67 @@ function verifyOne(target: Target, pins: AuditCheckOptions): FileOutcome {
   return { report, stderr: "" };
 }
 
-// Phase 93 equivocation evidence for a prev-mismatch at `line` (1-based): the
-// predecessor line's hash is the prev the successor should carry, and the successor's
-// own prev is the competing claim. Undefined when either line cannot be read or
-// parsed, or the two line hashes coincide (then there is nothing to publish).
+// Phase 93 equivocation evidence at the broken `line` (1-based): two competing
+// successors at one seq. The builder's definition (anchor-digests.ts
+// EquivocationSide/buildEquivocationEvidence) is seq + distinct line hash:
+// each side carries its OWN prev and the sides are ordered by lineSha256, so
+// grouping is by seq alone, never by prev — forked successors that diverge
+// earlier (different prevs) are still competing successors at that seq. The
+// broken line anchors the seq; the first two distinct line hashes at that seq
+// are the sides. Undefined when the broken line is not a parsed successor, or
+// no second distinct successor shares its seq — a plain tampered predecessor
+// is a chain break, not an equivocation.
 function equivocationOf(file: string, line: number): { readonly evidence: EquivocationEvidence; readonly digest: string } | undefined {
   try {
     const lines = splitAuditLines(readFileSync(file)).map((bytes) => Buffer.from(bytes));
-    const previous = lines[line - 2];
-    const successor = lines[line - 1];
-    if (previous === undefined || successor === undefined) {
+    const successorOf = (bytes: Buffer): { readonly seq: number; readonly prev: string } | undefined => {
+      try {
+        const parsed = JSON.parse(bytes.toString("utf8")) as Record<string, unknown>;
+        const seq = parsed["seq"];
+        const prev = parsed["prev"];
+        return typeof seq === "number" && typeof prev === "string" ? { seq, prev } : undefined;
+      } catch {
+        return undefined;
+      }
+    };
+    const anchorBytes = lines[line - 1];
+    const anchor = anchorBytes === undefined ? undefined : successorOf(anchorBytes);
+    if (anchor === undefined) {
       return undefined;
     }
-    const parsed = JSON.parse(successor.toString("utf8")) as Record<string, unknown>;
-    const seq = parsed["seq"];
-    const prev = parsed["prev"];
-    if (typeof seq !== "number" || typeof prev !== "string") {
+    // Single pass (F-2): parse first and hash only seq-matching lines, skip
+    // byte-identical repeats of a found side without rehashing, and stop as
+    // soon as both sides are found.
+    let first: EquivocationSide | undefined;
+    let second: EquivocationSide | undefined;
+    const sideBytes: Buffer[] = [];
+    for (const bytes of lines) {
+      const parsed = successorOf(bytes);
+      if (parsed === undefined || parsed.seq !== anchor.seq) {
+        continue;
+      }
+      if (sideBytes.some((seen) => seen.equals(bytes))) {
+        continue;
+      }
+      const lineSha256 = sha256Hex(bytes);
+      if (lineSha256 === first?.lineSha256 || lineSha256 === second?.lineSha256) {
+        continue;
+      }
+      sideBytes.push(bytes);
+      const side: EquivocationSide = { prev: parsed.prev, lineSha256 };
+      if (first === undefined) {
+        first = side;
+      } else {
+        second = side;
+      }
+      if (second !== undefined) {
+        break;
+      }
+    }
+    if (first === undefined || second === undefined) {
       return undefined;
     }
-    const evidence = buildEquivocationEvidence({
-      seq,
-      a: { prev: sha256Hex(previous), lineSha256: sha256Hex(previous) },
-      b: { prev, lineSha256: sha256Hex(successor) },
-    });
+    const evidence = buildEquivocationEvidence({ seq: anchor.seq, a: first, b: second });
     return { evidence, digest: equivocationDigest(evidence) };
   } catch {
     return undefined;

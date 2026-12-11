@@ -371,12 +371,15 @@ export function probeSocketAlive(
 // Phase 93 cadence sources the daemon does not own. Each returns redacted facts
 // only (doctor rows, binary name+sha256 pairs, rollback receipt facts, principal
 // segment roots); absent, that digest is simply not enqueued. Production wiring
-// (daemon/main.ts supplies only binaryDigestsOf, a startup snapshot from
-// doctor/checks-host.ts hostBinaryDigests, and enables the cadence only in
-// daemon-keypair mode) and the doctor/principal Tier B deferrals are recorded in
-// docs/integration/monitoring-tee.md, "Production wiring status". Rollback
-// receipts are not polled through a cadence source: they are enqueued
-// event-driven by enqueueRollbackReceiptDigest below on rollback-execute success.
+// (daemon/main.ts supplies binaryDigestsOf and doctorChecksOf, startup snapshots
+// from doctor/checks-host.ts hostBinaryDigests and one doctor runChecks run, and
+// enables the cadence only in daemon-keypair mode) is recorded in
+// docs/integration/monitoring-tee.md, "Production wiring status". The principal
+// batch stays seam-only: no producer of its did-to-segment-root input exists (see
+// that note's Tier B deferral). Rollback receipts are not polled through a cadence
+// source: they are enqueued event-driven by enqueueRollbackReceiptDigest below on
+// rollback-execute success. Equivocation likewise has no cadence source: its
+// builder is reached only through the offline audit-verify path.
 export interface AnchorCadenceSources {
   readonly doctorChecksOf?: () => readonly DoctorDigestEntry[];
   readonly binaryDigestsOf?: () => readonly BinaryDigestPair[];
@@ -453,69 +456,87 @@ export function enqueueRollbackReceiptDigest(input: {
 // interval, never synchronously at start, so boot is unchanged.
 export function startAnchorCadence(options: AnchorCadenceOptions): () => void {
   const tick = (): void => {
-    let first = true;
-    for (const entry of options.entriesOf()) {
-      const pseudonym = options.pseudonymOf(entry.sessionId);
-      if (pseudonym === undefined) {
-        continue;
-      }
-      const enqueue = entry.handle.ledger;
-      const head = readAuditHead(join(options.stateDir, "audit", `${entry.sessionId}.jsonl`));
-      if (head.state === "head") {
-        try {
-          enqueueDigest(enqueue, "heartbeat", heartbeatDigest({ seq: head.head.seq, headSha256: head.head.hash, pseudonym }), pseudonym);
-          enqueueDigest(enqueue, "head-pin", headPinDigest({ seq: head.head.seq, hash: head.head.hash }), pseudonym);
-        } catch {
-          // A malformed head shape enqueues nothing this tick.
+    // Shared-input resolution (entries iteration, pseudonymOf, readAuditHead)
+    // sits in this outer try: a throw there skips the tick. Each source
+    // supplier + digest build + enqueue sits in its own inner try (F-4), so
+    // one throwing source, builder or entry digest never skips the rest of
+    // the tick and never escapes the interval callback (F-2). No error text
+    // reaches a sink from either layer.
+    try {
+      let first = true;
+      for (const entry of options.entriesOf()) {
+        const pseudonym = options.pseudonymOf(entry.sessionId);
+        if (pseudonym === undefined) {
+          continue;
         }
-      }
-      const principals = options.sources?.principalBatchOf?.(entry.sessionId) ?? [];
-      if (principals.length > 0) {
-        try {
-          enqueueDigest(enqueue, "principal-batch", principalBatchDigest(principals), pseudonym);
-        } catch {
-          // Contained per digest, as above.
-        }
-      }
-      for (const receipt of options.sources?.rollbackReceiptsOf?.(entry.sessionId) ?? []) {
-        try {
-          enqueueDigest(enqueue, "rollback", rollbackReceiptDigest(receipt), pseudonym);
-        } catch {
-          // Contained per digest, as above.
-        }
-      }
-      if (first) {
-        first = false;
-        try {
-          enqueueDigest(enqueue, "metrics", metricsDigest(options.metricsOf()), pseudonym);
-        } catch {
-          // Contained per digest, as above.
-        }
-        const bootHead = readAuditHead(join(options.stateDir, "audit", "host-boot.jsonl"));
-        if (bootHead.state === "head") {
+        const enqueue = entry.handle.ledger;
+        const head = readAuditHead(join(options.stateDir, "audit", `${entry.sessionId}.jsonl`));
+        if (head.state === "head") {
           try {
-            enqueueDigest(enqueue, "host-boot", hostBootHeadDigest(bootHead.head.hash), pseudonym);
+            enqueueDigest(enqueue, "heartbeat", heartbeatDigest({ seq: head.head.seq, headSha256: head.head.hash, pseudonym }), pseudonym);
           } catch {
-            // Contained per digest, as above.
+            // Contained per digest.
+          }
+          try {
+            enqueueDigest(enqueue, "head-pin", headPinDigest({ seq: head.head.seq, hash: head.head.hash }), pseudonym);
+          } catch {
+            // Contained per digest.
           }
         }
-        const doctor = options.sources?.doctorChecksOf?.() ?? [];
-        if (doctor.length > 0) {
-          try {
-            enqueueDigest(enqueue, "doctor", doctorDigest(doctor), pseudonym);
-          } catch {
-            // Contained per digest, as above.
+        try {
+          const principals = options.sources?.principalBatchOf?.(entry.sessionId) ?? [];
+          if (principals.length > 0) {
+            enqueueDigest(enqueue, "principal-batch", principalBatchDigest(principals), pseudonym);
           }
+        } catch {
+          // A throwing supplier or malformed batch skips this digest only.
         }
-        const binaries = options.sources?.binaryDigestsOf?.() ?? [];
-        if (binaries.length > 0) {
+        try {
+          for (const receipt of options.sources?.rollbackReceiptsOf?.(entry.sessionId) ?? []) {
+            try {
+              enqueueDigest(enqueue, "rollback", rollbackReceiptDigest(receipt), pseudonym);
+            } catch {
+              // Contained per receipt.
+            }
+          }
+        } catch {
+          // A throwing supplier skips this entry's receipts only.
+        }
+        if (first) {
+          first = false;
           try {
-            enqueueDigest(enqueue, "binary-digests", binaryDigestsDigest(binaries), pseudonym);
+            enqueueDigest(enqueue, "metrics", metricsDigest(options.metricsOf()), pseudonym);
           } catch {
-            // Contained per digest, as above.
+            // Contained per digest.
+          }
+          const bootHead = readAuditHead(join(options.stateDir, "audit", "host-boot.jsonl"));
+          if (bootHead.state === "head") {
+            try {
+              enqueueDigest(enqueue, "host-boot", hostBootHeadDigest(bootHead.head.hash), pseudonym);
+            } catch {
+              // Contained per digest.
+            }
+          }
+          try {
+            const doctor = options.sources?.doctorChecksOf?.() ?? [];
+            if (doctor.length > 0) {
+              enqueueDigest(enqueue, "doctor", doctorDigest(doctor), pseudonym);
+            }
+          } catch {
+            // A throwing supplier or malformed rows skip this digest only.
+          }
+          try {
+            const binaries = options.sources?.binaryDigestsOf?.() ?? [];
+            if (binaries.length > 0) {
+              enqueueDigest(enqueue, "binary-digests", binaryDigestsDigest(binaries), pseudonym);
+            }
+          } catch {
+            // A throwing supplier or malformed pairs skip this digest only.
           }
         }
       }
+    } catch {
+      // A throwing resolver or head read skips this tick.
     }
   };
   const timer = setInterval(tick, options.intervalMs);

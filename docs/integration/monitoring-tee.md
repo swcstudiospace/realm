@@ -135,40 +135,42 @@ as before. With no key at all, no cadence runs.
 | Heartbeat (`heartbeat`) | Cadence tick in `startAnchorCadence` (seams.ts): audit head seq, hash and pseudonym of each admitted session | Production-live in daemon-keypair mode |
 | Head pin (`head-pin`) | Same cadence tick: the pinned head seq and hash | Production-live in daemon-keypair mode |
 | Metrics (`metrics`) | Same cadence tick, first admitted session's ledger only, so one tick mints one job | Production-live in daemon-keypair mode |
-| Doctor attestation (`doctor`) | `sources.doctorChecksOf` seam plus the `doctorDigest` builder | Seam-only: Tier B deferred below |
+| Doctor attestation (`doctor`) | Cadence source `doctorChecksOf`, supplied by the daemon entry from one startup `runChecks` run (doctor/checks.ts) mapped to id+status+detail rows in `productionDoctorChecks` (daemon/main.ts): bounded by the doctor items' own probe/hash bounds, computed once at startup before serving. A failure or no rows skips the kind (one `daemon.anchor-doctor-unavailable` warn, no raw text); rows refresh on daemon restart, not per tick | Production-live in daemon-keypair mode |
 | Host-boot head (`host-boot`) | Same cadence tick: head hash of the host-boot chain | Production-live in daemon-keypair mode |
 | Binary digests (`binary-digests`) | Cadence source `binaryDigestsOf`, supplied by the daemon entry from `hostBinaryDigests` (doctor/checks-host.ts): full sha256 of supervisor, openshell, openshell-gateway and podman, bounded by `HOST_BINARY_HASH_TIMEOUT_MS`, computed once at startup. A missing or unhashable binary is omitted; an empty snapshot skips the kind. Snapshots refresh on daemon restart, not per tick | Production-live in daemon-keypair mode |
 | Rollback receipt (`rollback`) | Event-driven, not cadence-polled: a successful daemon `rollback-execute` enqueues `rollbackReceiptDigest` on the session ledger via `enqueueRollbackReceiptDigest` (seams.ts). An enqueue failure logs one warn line and never fails the rollback; without a pseudonym the enqueue is skipped | Production-live |
 | Principal batch (`principal-batch`) | `sources.principalBatchOf` seam plus the `principalBatchDigest` builder | Seam-only: Tier B deferred below |
 | Equivocation evidence (`equivocation`) | `buildEquivocationEvidence` and `equivocationDigest` through the offline `realm audit verify` path | Builder and CLI live offline; no daemon enqueue path, so seam-only in the daemon |
 
-In short: seven of the ten are production-live after this wiring (audit,
-heartbeat, head-pin, metrics, host-boot, binary-digests, rollback), two are
-seam-only Tier B deferrals (doctor, principal-batch), and equivocation is
-live offline only. The seam and hook tests are
+In short: eight of the ten are production-live after this wiring (audit,
+heartbeat, head-pin, metrics, host-boot, doctor, binary-digests, rollback),
+principal-batch is the one seam-only Tier B deferral below, and equivocation
+is live offline only. The seam and hook tests are
 `test/doctor/host-binaries.test.ts` (binary digests), `test/daemon/main.test.ts`
-(cadence enablement) and `test/daemon/anchor-cadence.test.ts` (rollback
-enqueue).
+(cadence enablement and the doctor snapshot) and
+`test/daemon/anchor-cadence.test.ts` (rollback enqueue and the doctor tick).
 
-### Tier B deferrals: doctor and principal-batch sources
+### Tier B deferral: the principal-batch source
 
-These two cadence sources are deliberately not wired in production yet. The
-seams are ready (`AnchorCadenceSources` in seams.ts, with validating
-builders in anchor-digests.ts), so wiring them is supplying a source, not
-new queue machinery.
+This cadence source is deliberately not wired in production yet. The seam
+is ready (`AnchorCadenceSources.principalBatchOf` in seams.ts, with the
+validating `principalBatchDigest` builder in anchor-digests.ts), so wiring
+it is supplying a source, not new queue machinery.
 
-- **Doctor (`doctorChecksOf`).** A full doctor run per cadence tick would
-  rerun subprocess version probes, hash every host binary under a 30 s bound,
-  and re-read filesystem and kernel facts every five minutes: real host cost
-  and perturbation for rows that change rarely. Wiring it needs a snapshot
-  design first: run doctor at startup or on demand, cache the redacted rows
-  with a TTL, and have the tick enqueue the cached rows.
 - **Principal batch (`principalBatchOf`).** Attesting a batch needs audit
   lines grouped by principal (the did:key stamped per line) and each
   principal's segment Merkle root retained across ticks and sessions, with
   bounded retention and eviction and a defined reset point. That retention
   design does not exist yet; the builder already validates the resulting
   principal-to-root map fail-closed.
+- **Equivocation (`equivocation`).** No cadence source exists for it: the
+  builder (`buildEquivocationEvidence`/`equivocationDigest`) and the offline
+  `realm audit verify` path (`equivocationOf` in src/cli/audit.ts, whose
+  trigger covers both a `prev-mismatch` break and a `seq-regress` break —
+  the seq-regress competing-successors trigger added by the F-1 fix) are
+  the only detector, and the kind is event-driven, not periodic. A daemon
+  enqueue path would need a new source and a chain-verification trigger the
+  daemon does not have, so it stays offline-only.
 
 ## Residuals (verbatim limits)
 

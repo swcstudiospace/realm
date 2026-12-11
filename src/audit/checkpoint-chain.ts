@@ -557,7 +557,12 @@ function foldQueue(stateDir: string, sessionId: string): AnchorJob[] {
     const at = line["at"];
     if (line["kind"] === "created") {
       const record = parseAnchorRecord(line["record"]);
-      if (record !== undefined && !jobs.has(receiptId)) {
+      const prior = jobs.get(receiptId);
+      // A repeated created line for a superseded job revives it as a fresh
+      // pending job (the same receipt recurs after supersession; see
+      // enqueueAnchorDigest). A repeat for a pending or anchored job is
+      // ignored, exactly as a duplicate created line always was.
+      if (record !== undefined && (prior === undefined || prior.state === "superseded")) {
         jobs.set(receiptId, {
           receiptId,
           state: "pending",
@@ -746,6 +751,11 @@ export class CheckpointLedger {
   // malformed digest or pseudonym is contained like every ledger failure, and a
   // publish is scheduled on the ledger's drain, never awaited by the caller.
   // With no publisher the job simply stays pending, exactly like an audit job.
+  // A recurrence while the job is pending or anchored is idempotent, but a
+  // superseded job (terminal and unpublished) revives on recurrence: the same
+  // deterministic receipt id is re-created as a fresh pending job (foldQueue
+  // revives it on the repeated created line) instead of being short-circuited
+  // into never publishing.
   // Returns the receipt id, or undefined when the enqueue was contained.
   enqueueAnchorDigest(input: {
     readonly kind: Exclude<AnchorJobKind, "audit">;
@@ -758,7 +768,8 @@ export class CheckpointLedger {
       }
       const receiptId = receiptIdForCadenceAnchor(this.sessionId, input.kind, input.digestSha256);
       const jobs = foldQueue(this.stateDir, this.sessionId);
-      if (jobs.some((job) => job.receiptId === receiptId)) {
+      const existing = jobs.find((job) => job.receiptId === receiptId);
+      if (existing !== undefined && existing.state !== "superseded") {
         return receiptId;
       }
       const at = this.now().toISOString();

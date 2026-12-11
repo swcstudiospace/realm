@@ -19,7 +19,7 @@ import {
   pseudonymForSession,
 } from "../audit/anchor-key.js";
 import type { AnchorPublisher } from "../audit/checkpoint-chain.js";
-import type { BinaryDigestPair } from "../audit/anchor-digests.js";
+import type { DoctorDigestEntry } from "../audit/anchor-digests.js";
 import { readAuditHead } from "../audit/chain.js";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { loadRuntimeConfig, runtimeRootsOf } from "../runtime/config.js";
@@ -31,6 +31,7 @@ import { productionOpenShellRunner } from "../runtime/session-execution.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { createLogger, parseLogLevel, type Logger } from "../observe/logger.js";
 import { hostBinaryDigests, HOST_BINARY_HASH_TIMEOUT_MS } from "../doctor/checks-host.js";
+import { runChecks, type CheckResult, type DoctorOptions } from "../doctor/checks.js";
 import { createFileSink, type FileSinkOptions } from "../observe/log-file.js";
 import { FAILURE_EVENT, daemonLogPath, requestLogPath } from "./ensure.js";
 import { refuseWhenConfined } from "./confinement.js";
@@ -55,6 +56,8 @@ export interface DaemonDeps {
   readonly logFs?: FileSinkOptions["fs"];
   // The seccomp confinement guard (2026-12-10 live incident). Tests inject one; production reads /proc/self/status.
   readonly refuseConfined?: () => void;
+  // Doctor seam for the Phase 93 cadence snapshot. Defaults to runChecks; tests inject scripted rows.
+  readonly runChecks?: (options: DoctorOptions) => Promise<readonly CheckResult[]>;
 }
 
 interface StopWiring {
@@ -148,6 +151,31 @@ async function productionBinaryDigests(env: EnvironmentLike, writeStderr: (line:
   }
 }
 
+// The one-shot startup snapshot of the doctor rows (Phase 93 feature 5),
+// taken only in daemon-keypair mode and mirroring productionBinaryDigests
+// above: runChecks runs once before the daemon serves, and the cadence tick
+// enqueues the cached redacted rows through doctorChecksOf without rerunning
+// probes per tick. Each probe step stays bounded by the doctor items' own
+// probe and hash bounds inside runChecks. Any failure, or no rows, yields
+// undefined and the cadence simply skips the doctor kind. The snapshot is
+// not refreshed while the daemon runs: a doctor change is attested after a
+// restart. Taken before the socket binds, the control-channel and agentos
+// rows report the pre-serve state they truthfully saw.
+async function productionDoctorChecks(
+  options: DoctorOptions,
+  runDoctorChecks: (options: DoctorOptions) => Promise<readonly CheckResult[]>,
+  writeStderr: (line: string) => void,
+) {
+  try {
+    const results = await runDoctorChecks(options);
+    const checks: DoctorDigestEntry[] = results.map((result) => ({ id: result.id, status: result.status, detail: result.detail }));
+    return checks.length > 0 ? checks : undefined;
+  } catch (error: unknown) {
+    entryLogger(writeStderr).warn("daemon.anchor-doctor-unavailable", { code: codeOf(error) });
+    return undefined;
+  }
+}
+
 function productionAgentOsDriver(env: EnvironmentLike, stateDir: string): AgentOsDriver {
   const driverSocket = env["REALM_DRIVER_SOCKET"];
   return createOpenShellAgentOsDriver({
@@ -173,7 +201,8 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
     // exits; refuse before any state is read or served. The outer catch logs daemon.failed with the code and exits 1.
     (deps.refuseConfined ?? refuseWhenConfined)();
     const { runtimeInput, stateDir } = readHostRuntime(deps.env, deps.readConfig);
-    const roots = runtimeRootsOf(loadRuntimeConfig(runtimeInput));
+    const config = loadRuntimeConfig(runtimeInput);
+    const roots = runtimeRootsOf(config);
     const libpodSocketPath = podmanSocketPath(deps.env);
     const allowRootfulPodman = deps.env["REALM_ALLOW_ROOTFUL_PODMAN"] === "1";
     const agentosDriver = productionAgentOsDriver(deps.env, stateDir);
@@ -197,8 +226,21 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
     });
     // Phase 93 cadence gate: enabled only when the anchor carries a pseudonym
     // resolver, i.e. only in daemon-keypair mode (loadDaemonAnchorKey succeeded).
-    const binaryDigests: readonly BinaryDigestPair[] | undefined =
-      anchor?.pseudonymOf === undefined ? undefined : await productionBinaryDigests(deps.env, writeStderr);
+    // F-3: the binary and doctor startup snapshots run concurrently. Each
+    // helper contains its own failures (undefined on failure), and both are
+    // still awaited before start serves, so containment and the pre-serve
+    // timing are unchanged — only the serial latency is gone.
+    const [binaryDigests, doctorChecks] =
+      anchor?.pseudonymOf === undefined
+        ? ([undefined, undefined] as const)
+        : await Promise.all([
+            productionBinaryDigests(deps.env, writeStderr),
+            productionDoctorChecks(
+              { stateDir, policyPath: defaultPolicyPath(stateDir), env: deps.env, runtimeConfig: config },
+              deps.runChecks ?? runChecks,
+              writeStderr,
+            ),
+          ]);
     try {
       started = await start({
         stateDir,
@@ -213,7 +255,14 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
               anchorCadence: {
                 intervalMs: ANCHOR_CADENCE_INTERVAL_MS,
                 pseudonymOf: anchor.pseudonymOf,
-                ...(binaryDigests === undefined ? {} : { sources: { binaryDigestsOf: () => binaryDigests } }),
+                ...(binaryDigests === undefined && doctorChecks === undefined
+                  ? {}
+                  : {
+                      sources: {
+                        ...(binaryDigests === undefined ? {} : { binaryDigestsOf: () => binaryDigests }),
+                        ...(doctorChecks === undefined ? {} : { doctorChecksOf: () => doctorChecks }),
+                      },
+                    }),
               },
             }),
         ...(libpodSocketPath === undefined ? {} : { libpodSocketPath }),

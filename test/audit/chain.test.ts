@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { appendAudit } from "../../src/audit/log.js";
 import { buildAnchorRecord, verifyAnchorRecord, type AnchorRecord } from "../../src/audit/anchor.js";
+import { buildEquivocationEvidence, equivocationDigest } from "../../src/audit/anchor-digests.js";
 import {
   AUDIT_GENESIS_PREV,
   AUDIT_LINE_MAX_BYTES,
@@ -681,7 +682,7 @@ void test("Q0-011: a typed error from the anchor check is not reported as an unr
   });
 });
 
-void test("93 equivocation: realm audit verify names a prev-mismatch as possible equivocation with both prev hashes", async () => {
+void test("93 equivocation: a tampered predecessor alone is not equivocation — no competing successor, no evidence", async () => {
   await withFile(async (file) => {
     writeFileSync(file, "");
     appendOnto(file);
@@ -690,6 +691,73 @@ void test("93 equivocation: realm audit verify names a prev-mismatch as possible
     changed["tool"] = "read";
     const tamperedFirst = JSON.stringify(changed);
     writeFileSync(file, `${tamperedFirst}\n${lines[1] ?? ""}\n`);
+    const result = await runCli(["audit", "verify", "--file", file], { env: {} });
+    assert.equal(result.exitCode, 1);
+    assert.match(result.stderr, /line 2 does not chain to line 1 \(prev-mismatch\)/);
+    assert.doesNotMatch(result.stderr, /possible equivocation/);
+    const report = JSON.parse(result.stdout) as { files: { broken?: { line: number; reason: string }; equivocation?: unknown }[] };
+    assert.equal(report.files[0]?.broken?.reason, "prev-mismatch");
+    assert.equal(report.files[0].equivocation, undefined, "one successor whose prev no longer matches is a tamper, not two competing successors");
+  });
+});
+
+void test("93 equivocation: two competing successors at one seq sharing a prev publish both sides (seq-regress)", async () => {
+  await withFile(async (file) => {
+    writeFileSync(file, "");
+    appendOnto(file);
+    const lines = linesOf(file);
+    const competitorParsed = JSON.parse(lines[1] ?? "") as Record<string, unknown>;
+    competitorParsed["tool"] = "read";
+    const competitor = JSON.stringify(competitorParsed);
+    writeFileSync(file, `${lines[0] ?? ""}\n${lines[1] ?? ""}\n${competitor}\n`);
+    const result = await runCli(["audit", "verify", "--file", file], { env: {} });
+    assert.equal(result.exitCode, 1);
+    assert.match(result.stderr, /line 3 does not chain to line 2 \(seq-regress\); possible equivocation/);
+    const report = JSON.parse(result.stdout) as {
+      files: {
+        broken?: { line: number; reason: string };
+        equivocation?: {
+          evidence: { kind: string; seq: number; a: { prev: string; lineSha256: string }; b: { prev: string; lineSha256: string } };
+          digest: string;
+        };
+      }[];
+    };
+    const equivocation = report.files[0]?.equivocation;
+    assert.ok(equivocation);
+    assert.deepEqual(report.files[0]?.broken, { line: 3, reason: "seq-regress" });
+    // Both sides are the two distinct seq-2 successors, sharing the one prev
+    // (the hash of the seq-1 line): the predecessor is never a side.
+    const seqOneHash = sha256(lines[0] ?? "");
+    const sides = [equivocation.evidence.a, equivocation.evidence.b];
+    assert.deepEqual(new Set(sides.map((side) => side.lineSha256)), new Set([sha256(lines[1] ?? ""), sha256(competitor)]));
+    assert.ok(sides.every((side) => side.prev === seqOneHash));
+    assert.equal(equivocation.evidence.kind, "equivocation");
+    assert.equal(equivocation.evidence.seq, 2);
+    assert.equal(
+      equivocation.digest,
+      equivocationDigest(
+        buildEquivocationEvidence({
+          seq: 2,
+          a: { prev: seqOneHash, lineSha256: sha256(lines[1] ?? "") },
+          b: { prev: seqOneHash, lineSha256: sha256(competitor) },
+        }),
+      ),
+    );
+  });
+});
+
+void test("93 equivocation: competing successors also publish when the break surfaces as prev-mismatch", async () => {
+  await withFile(async (file) => {
+    writeFileSync(file, "");
+    appendOnto(file);
+    const lines = linesOf(file);
+    const changed = JSON.parse(lines[0] ?? "") as Record<string, unknown>;
+    changed["tool"] = "read";
+    const tamperedFirst = JSON.stringify(changed);
+    const competitorParsed = JSON.parse(lines[1] ?? "") as Record<string, unknown>;
+    competitorParsed["tool"] = "read";
+    const competitor = JSON.stringify(competitorParsed);
+    writeFileSync(file, `${tamperedFirst}\n${lines[1] ?? ""}\n${competitor}\n`);
     const result = await runCli(["audit", "verify", "--file", file], { env: {} });
     assert.equal(result.exitCode, 1);
     assert.match(result.stderr, /line 2 does not chain to line 1 \(prev-mismatch\); possible equivocation/);
@@ -705,12 +773,11 @@ void test("93 equivocation: realm audit verify names a prev-mismatch as possible
     const equivocation = report.files[0]?.equivocation;
     assert.ok(equivocation);
     assert.equal(report.files[0]?.broken?.reason, "prev-mismatch");
-    // Both competing prev hashes are published: the hash of the tampered
-    // predecessor (what line 2 should chain to) and line 2's claimed prev
-    // (the hash of the original first line).
-    const prevs = [equivocation.evidence.a.prev, equivocation.evidence.b.prev];
-    assert.ok(prevs.includes(sha256(tamperedFirst)));
-    assert.ok(prevs.includes(sha256(lines[0] ?? "")));
+    // Both seq-2 successors claim the hash of the ORIGINAL first line as prev.
+    const originalFirstHash = sha256(lines[0] ?? "");
+    const sides = [equivocation.evidence.a, equivocation.evidence.b];
+    assert.deepEqual(new Set(sides.map((side) => side.lineSha256)), new Set([sha256(lines[1] ?? ""), sha256(competitor)]));
+    assert.ok(sides.every((side) => side.prev === originalFirstHash));
     assert.equal(equivocation.evidence.seq, 2);
     assert.match(equivocation.digest, /^[0-9a-f]{64}$/);
   });
