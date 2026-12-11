@@ -2,16 +2,16 @@
 gsd_state_version: "1.0"
 milestone: v14.0
 milestone_name: Capacity, command suite, WEB3 checkpointing and TEE hardening
-current_phase: 90
-status: in_progress
-stopped_at: v14 kickoff 2026-12-10 — HITL recorded (capacity keep10/prove8, daemon keypair, batched Merkle, anchor-verified rollback, pseudonym memos)
-last_updated: "2026-12-10T20:05:00.000Z"
-last_activity: 2026-12-10
-last_activity_desc: Milestone v14.0 created (phases 90-93); discovery + HITL complete
-state_head: 89454eaf42a05107c901044d046349f460016e57
+current_phase: 93
+status: completed
+stopped_at: v14.0 shipped 2026-12-11 with accepted limitations — audit `.planning/v14.0-MILESTONE-AUDIT.md` (live devnet publish unfunded, doctor/principal/equivocation cadence seam-only, review gate waived by HITL on infra quota)
+last_updated: "2026-12-11T01:30:00.000Z"
+last_activity: 2026-12-11
+last_activity_desc: Milestone v14.0 shipped (PRs #342/#343/#344/#345 merged); closeout audit recorded
+state_head: 00e84263849c4d2da43f54ed98f98d25c6911f2b
 progress:
-  total_phases: 0
-  completed_phases: 71
+  total_phases: 4
+  completed_phases: 4
   total_plans: 0
   completed_plans: 0
   percent: 100
@@ -24,14 +24,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** Every file mutation by an agent either lands inside the realm under policy or fails closed, and the user can always see whether the realm is active or disconnected.
-**Current focus:** Milestone v13.0 phases 85-89 code complete and merged 2026-12-10 (PRs #325/#326/#329/#330/#331/#332/#334/#335; daemon restarted on P0-fixed build, realm active). Carried with signed waivers (live-evidence gate green): Phase 87 live halves (register SPE-47112..47114, RT-01 rootless), Muse live SSH probe + Landlock CONNECT ABI≥5 leg, native launcher release shipping. Milestone completion decision pending owner HITL.
+**Current focus:** Milestone v14.0 phases 90-93 shipped 2026-12-11 with accepted limitations (PRs #342/#343/#344/#345 merged; audit `.planning/v14.0-MILESTONE-AUDIT.md`). Next: fund devnet anchor + live publish proof, wire doctor/principal/equivocation cadence sources.
 
 ## Current Position
 
-Phase: 84
-Plan: Not started
-Status: All phases complete
-Last activity: 2026-12-04 — Phase 84 complete
+Phase: 93
+Plan: Complete
+Status: Milestone v14.0 complete with accepted limitations
+Last activity: 2026-12-11 — v14.0 closeout audit recorded
 
 ## Current Recovery Boundaries
 
