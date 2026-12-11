@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-11
+
+### Added
+- feat(web3): wire doctor cadence source + fix #345 review F-1/F-2/F-3 (#349) (50190fc8)
+
 ## [0.14.0] - 2026-12-11
 
 ### Added
