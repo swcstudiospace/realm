@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-11
+
+### Added
+- feat(web3): wire equivocation + principal-batch cadence (10/10 live) (#350) (5484c91f)
+
 ## [0.14.1] - 2026-12-11
 
 ### Added
