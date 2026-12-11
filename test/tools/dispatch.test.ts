@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { OpenShellRunnerError } from "../../src/runtime/openshell.js";
 import { type ErrorCode, makeRealmError } from "../../src/core/errors.js";
 import type { State } from "../../src/core/states.js";
@@ -441,4 +442,25 @@ void test("EXEC-03: a runner that rejects as timed out still gives the retryable
   assert.deepEqual(h.phases(), ["admission", "result"]);
   assert.equal(h.auditLines()[1]?.["outcome"], "TOOL_TIMEOUT");
   assert.equal(h.runs[0]?.options.timeoutMs, 28000);
+});
+
+void test("TOOL-03 rollback: a correlationId addressing seq 0 is SCHEMA_INVALID before any plan is derived (F-4)", async (t) => {
+  const h = makeHarness(t);
+  const ledger = join(h.stateDir, "ledger");
+  mkdirSync(ledger, { recursive: true });
+  const record = {
+    seq: 0,
+    prev: "0".repeat(64),
+    at: "2026-01-01T00:00:00.000Z",
+    sessionId: SESSION,
+    correlationId: "c0",
+    tool: "write",
+    outcome: "ok",
+    call: "1".repeat(64),
+    auditSeq: 1,
+  };
+  writeFileSync(join(ledger, `${SESSION}.chain.jsonl`), `${JSON.stringify(record)}\n`, "utf8");
+  const outcome = await h.dispatcher.call({ rollback: { correlationId: "c0", dryRun: true } });
+  assert.deepEqual(outcome, refusal("rollback", "SCHEMA_INVALID", false));
+  assert.equal(h.doc(), "original", "no plan is executed");
 });

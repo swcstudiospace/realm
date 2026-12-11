@@ -59,6 +59,14 @@ export const REALM_ROLLBACK_NAME = "rollback";
 // that built-in (spike S1); like the write, the guard lets the daemon decide every edit.
 export const REALM_EDIT_NAME = "edit";
 
+// The names of the Realm checkpoint create and restore (Phase 91). Both write Realm state (create
+// reserves a snapshot; restore replaces the workspace tree) and both require a stopped sandbox in
+// the checkpoint library, so like the write the plugin's tool_call guard never early-passes them:
+// it reads the daemon status and lets the daemon decide. checkpoint_list is read-only and passes.
+export const REALM_CHECKPOINT_CREATE_NAME = "checkpoint_create";
+
+export const REALM_CHECKPOINT_RESTORE_NAME = "checkpoint_restore";
+
 // The tool set the host should hold, and the tools this plugin removed and has not put back.
 export interface HostToolPlan {
   // The active set the host should hold.

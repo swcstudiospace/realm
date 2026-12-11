@@ -31,6 +31,7 @@ import {
   REALM_WRITE_NAME,
   REALM_EDIT_NAME,
   REALM_ROLLBACK_NAME,
+  REALM_CHECKPOINT_CREATE_NAME, REALM_CHECKPOINT_RESTORE_NAME,
   REALM_TOOL_NAMES,
   realmToolDefinitions,
   type DaemonCall,
@@ -765,13 +766,13 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
     const outcome = await client.call(call).catch((error: unknown) => {
-      // A lost link is reported to the re-attach wait while re-attach is on. A write, edit, rollback or exec whose request was delivered and
-      // whose reply was then lost or undecodable may have taken effect: it is reported as unknown and is never dispatched again. A daemon
-      // refusal and a request that never reached the socket keep their code. A read keeps the code it failed with.
+      // A lost link is reported to the re-attach wait while re-attach is on. A delivered-then-lost write, edit, rollback,
+      // checkpoint_create, checkpoint_restore or exec may have taken effect: it is reported as unknown and is never dispatched
+      // again. A daemon refusal and a request that never reached the socket keep their code. A read keeps the code it failed with.
       if (session.onLinkLost !== null && isLinkLostCode(codeOfError(error))) {
         reportLinkLoss(session, codeOfError(error), () => live === session && session.client === client);
       }
-      if (("write" in call || "edit" in call || "rollback" in call || "exec" in call) && error instanceof SentRequestError) {
+      if (("write" in call || "edit" in call || "rollback" in call || "checkpoint_create" in call || "checkpoint_restore" in call || "exec" in call) && error instanceof SentRequestError) {
         throw makeRealmError("AUDIT_OUTCOME_UNKNOWN");
       }
       throw error;
@@ -817,9 +818,9 @@ export function registerRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOpt
 // hook) is NOT covered by this guard and must not be claimed as covered. Required mode is the
 // fail-closed policy mode (the default); advisory mode, set explicitly in the policy file, warns and lets the call through.
 //
-// The Realm tools pass the guard. read, list, exec and status reach the daemon, whose own dispatcher waits out connecting
-// and runs the mutation gate. The Realm write also reaches the daemon in every state (B1 to B3): the guard reads the status
-// only to keep the host tool set in step with the mode, and the daemon decides the write.
+// The Realm tools pass the guard. read, list, exec and status reach the daemon, whose dispatcher waits out connecting and
+// runs the mutation gate. The Realm write reaches the daemon in every state (B1 to B3); checkpoint_create and checkpoint_restore
+// read the status here as the write does (to keep the host tool set in step); the daemon decides each call.
 //
 // Edit is the mutation check. It reads the daemon status: the state decides, and the mode decides a non-active state
 // (advisory warns, fail-closed blocks). It mirrors decideMutation (src/core/policy.ts) and the gate outcomes of
@@ -831,7 +832,7 @@ export function registerRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOpt
 //
 // The state comes from a daemon status read bounded by the guardStatusBudgetMs bound. When the status cannot be read, a guarded call
 // (edit) is refused in every mode (CR-01): the advisory allowance needs a reachable daemon, which an unreadable status does not
-// confirm. The Realm write is refused under advisory and otherwise reaches the daemon, which decides it. Any other host tool
+// confirm. The Realm write, checkpoint_create and checkpoint_restore are refused under advisory and otherwise reach the daemon, which decides them. Any other host tool
 // whose status cannot be read is refused, because its mode is unconfirmed.
 
 export async function guardHostToolCall(
@@ -850,7 +851,7 @@ export async function guardHostToolCall(
     }
     return backstopVerdict(toolName, null, PASS_THROUGH_HOST_TOOLS);
   }
-  if (PASS_THROUGH_HOST_TOOLS.includes(toolName) && toolName !== REALM_WRITE_NAME && toolName !== REALM_EDIT_NAME && toolName !== REALM_ROLLBACK_NAME) {
+  if (PASS_THROUGH_HOST_TOOLS.includes(toolName) && toolName !== REALM_WRITE_NAME && toolName !== REALM_EDIT_NAME && toolName !== REALM_ROLLBACK_NAME && toolName !== REALM_CHECKPOINT_CREATE_NAME && toolName !== REALM_CHECKPOINT_RESTORE_NAME) {
     return undefined;
   }
   // Any other host tool is decided by the mode the daemon reports now, so the status is read here, not taken from an earlier read.
@@ -881,11 +882,11 @@ export async function guardHostToolCall(
       paintRefusal(session, codeOfError(error));
     }
     reportLinkLoss(session, codeOfError(error), isCurrent);
-    if ((toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME) && session.mode !== "advisory") {
+    if ((toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME || toolName === REALM_CHECKPOINT_CREATE_NAME || toolName === REALM_CHECKPOINT_RESTORE_NAME) && session.mode !== "advisory") {
       // Fail-closed never hides the Realm write, so the daemon decides it. With no client the daemon call is refused there (B2).
       return undefined;
     }
-    if (toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME || GUARDED_HOST_TOOLS.includes(toolName)) {
+    if (toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME || toolName === REALM_CHECKPOINT_CREATE_NAME || toolName === REALM_CHECKPOINT_RESTORE_NAME || GUARDED_HOST_TOOLS.includes(toolName)) {
       // Advisory is the exception: its allowance needs a reachable daemon, which an unreadable status does not confirm.
       return unreadableVerdict(error);
     }
@@ -910,7 +911,7 @@ export async function guardHostToolCall(
   // The mode is published only once the tool set has taken it (P16 b): a refused change leaves the last published mode in place.
   session.mode = status.mode;
   paintStatusRead(session, status.snapshot);
-  if (toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME) {
+  if (toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME || toolName === REALM_CHECKPOINT_CREATE_NAME || toolName === REALM_CHECKPOINT_RESTORE_NAME) {
     return undefined;
   }
   if (GUARDED_HOST_TOOLS.includes(toolName)) {

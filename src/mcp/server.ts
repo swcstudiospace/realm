@@ -170,8 +170,9 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
 //           container and never on workspace content, so not destructive; a repeat after success does nothing.
 //   edit:   replaces one anchored occurrence through the write path (overwrite is destructive); a repeat
 //           finds nothing to replace, so not idempotent; closed domain.
-//   checkpoint_create: copies the workspace into Realm state without changing it, so not destructive; the id
-//           is reserved once, so a repeat refuses rather than re-stating the same state.
+//   checkpoint_create: copies the workspace into Realm state without changing it, so not destructive; it
+//           still requires a stopped sandbox (the library refuses a live one), and the id is reserved
+//           once, so a repeat refuses rather than re-stating the same state.
 //   checkpoint_restore: replaces the whole workspace tree (destructive); restoring the same checkpoint again
 //           leaves the same tree, so idempotent.
 //   checkpoint_list: as read.

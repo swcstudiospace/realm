@@ -576,6 +576,8 @@ export class ToolDispatcher {
   // checkpoint chain record that carries it (the same key the pre-image store joins on), to one before that
   // record's seq: the plan walks records with seq above toSeq, so the addressed call itself is undone too,
   // which is what addressing a call by its correlation id means. An unknown id refuses with ROLLBACK_REFUSED.
+  // A record at seq 0 would resolve to -1, below the schema's seq minimum of 0, so it refuses with
+  // SCHEMA_INVALID before any plan is derived; seq 1 resolves to 0 and undoes that call too.
   #resolveRollbackToSeq(params: RollbackParams): number {
     if (params.seq !== undefined && params.correlationId !== undefined) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -591,6 +593,9 @@ export class ToolDispatcher {
     );
     if (record === undefined) {
       throw makeRealmError("ROLLBACK_REFUSED");
+    }
+    if (record.seq <= 0) {
+      throw makeRealmError("SCHEMA_INVALID");
     }
     return record.seq - 1;
   }

@@ -884,6 +884,36 @@ void test("OMP-05: advisory mode lets the Realm edit reach the daemon without a 
   assert.deepEqual(fixture.ui.notifications, [], "the guard attaches no warning to the Realm edit");
 });
 
+void test("OMP-05: checkpoint_create and checkpoint_restore read the daemon status like the write, checkpoint_list passes untouched (P5-D6)", async () => {
+  const fixture = makeFixture({ mode: "fail-closed", snapshot: CONNECTING });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitForSettledDetails(fixture);
+  const toolCall = toolCallOf(fixture.pi);
+  const statusReadsBefore = fixture.daemon.count("status");
+
+  assert.equal(await toolCall({ toolName: "checkpoint_create" }), undefined, "checkpoint_create goes to the daemon gate, not the guard early pass");
+  assert.equal(await toolCall({ toolName: "checkpoint_restore" }), undefined, "checkpoint_restore goes to the daemon gate, not the guard early pass");
+  assert.equal(fixture.daemon.count("status"), statusReadsBefore + 2, "each of create and restore reads the daemon status once");
+  assert.equal(await toolCall({ toolName: "checkpoint_list" }), undefined, "checkpoint_list passes the guard");
+  assert.equal(fixture.daemon.count("status"), statusReadsBefore + 2, "checkpoint_list is read-only and reads no status");
+});
+
+void test("OMP-05 (d): an unreadable status refuses checkpoint_create and checkpoint_restore under advisory, and lets the daemon decide them under fail-closed (P5-D6, CR-01)", async () => {
+  const advisory = makeFixture({ mode: "advisory" });
+  startHandlerOf(advisory.pi)(advisory.ctx);
+  await waitUntil(() => lastLabel(advisory.ui) === ACTIVE_LABEL);
+  advisory.daemon.failStatus = "REALM_NOT_ACTIVE";
+  assert.deepEqual(await toolCallOf(advisory.pi)({ toolName: "checkpoint_create" }), { block: true, reason: "REALM_NOT_ACTIVE" }, "advisory refuses create the daemon has not confirmed");
+  assert.deepEqual(await toolCallOf(advisory.pi)({ toolName: "checkpoint_restore" }), { block: true, reason: "REALM_NOT_ACTIVE" }, "advisory refuses restore the daemon has not confirmed");
+
+  const required = makeFixture({ mode: "fail-closed" });
+  startHandlerOf(required.pi)(required.ctx);
+  await waitUntil(() => lastLabel(required.ui) === ACTIVE_LABEL);
+  required.daemon.failStatus = "REALM_NOT_ACTIVE";
+  assert.equal(await toolCallOf(required.pi)({ toolName: "checkpoint_create" }), undefined, "fail-closed never hides checkpoint_create, so the daemon decides it");
+  assert.equal(await toolCallOf(required.pi)({ toolName: "checkpoint_restore" }), undefined, "fail-closed never hides checkpoint_restore, so the daemon decides it");
+});
+
 void test("OMP-05: read, list, status, and retry pass the guard untouched without reading status (P5-D6)", async () => {
   const fixture = makeFixture({ mode: "fail-closed", snapshot: CONNECTING });
   startHandlerOf(fixture.pi)(fixture.ctx);
@@ -1945,6 +1975,33 @@ void test("WR-01: a write whose delivered reply is undecodable reports AUDIT_OUT
   assert.equal(result.isError, true);
   assert.equal(fixture.daemon.dispatched.length, 1, "the write reaches the daemon once and is never dispatched again");
   assert.deepEqual(pendingWaits(fixture.ctx), [], "an undecodable reply is not a lost link, so no wait is armed");
+});
+
+void test("CR-01: a checkpoint_create or checkpoint_restore whose reply is lost after delivery reports AUDIT_OUTCOME_UNKNOWN and is not dispatched again", async () => {
+  const fixture = makeFixture();
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+
+  fixture.daemon.lostReply = "REALM_NOT_ACTIVE";
+  const created = await toolOf(fixture.pi, "checkpoint_create").execute("call-cp-create", { id: "c1" });
+  assert.deepEqual(created.details, { outcome: "refused", tool: "checkpoint_create", code: "AUDIT_OUTCOME_UNKNOWN", retryable: false });
+  assert.equal(created.isError, true);
+  const restored = await toolOf(fixture.pi, "checkpoint_restore").execute("call-cp-restore", { id: "c1" });
+  assert.deepEqual(restored.details, { outcome: "refused", tool: "checkpoint_restore", code: "AUDIT_OUTCOME_UNKNOWN", retryable: false });
+  assert.equal(restored.isError, true);
+  assert.equal(fixture.daemon.dispatched.length, 2, "each checkpoint mutation reaches the daemon once and is never dispatched again");
+});
+
+void test("CR-01: a checkpoint_list whose reply is lost keeps its code, like a read", async () => {
+  const fixture = makeFixture();
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+
+  fixture.daemon.lostReply = "REALM_NOT_ACTIVE";
+  const result = await toolOf(fixture.pi, "checkpoint_list").execute("call-cp-list", {});
+  assert.deepEqual(result.details, { outcome: "refused", tool: "checkpoint_list", code: "REALM_NOT_ACTIVE", retryable: true });
+  assert.equal(result.isError, true);
+  assert.equal(fixture.daemon.dispatched.length, 1, "the list reaches the daemon once");
 });
 
 void test("CR-01: a write the daemon refuses with REALM_NOT_ACTIVE in its reply keeps that code and is not reported as unknown", async () => {

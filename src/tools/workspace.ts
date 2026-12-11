@@ -43,6 +43,7 @@ import type { LockTable } from "../fs/locks.js";
 import { readFileCapped, type ReadResult } from "../fs/read.js";
 import type { PinnedRoot } from "../fs/root.js";
 import { lockedWrite } from "../fs/write.js";
+import { sha256Hex } from "../fs/atomic-write.js";
 import type { GateOutcome } from "../lifecycle/mutation-gate.js";
 import { ROLLBACK_FILE_MAX_BYTES } from "../rollback/store.js";
 
@@ -184,10 +185,12 @@ const EDIT_MAX_BYTES = 1_048_576;
 
 // Anchored edit (Phase 91): read the target capped, require exactly one occurrence of find, splice replace
 // in its place, then write through writeWorkspaceFile, so the mutation gate, lock probe, pre-write capture,
-// audit pair and returned digest are exactly a write's. The read runs before the write lock, so a concurrent
-// writer can stale the copy between the two; ifMatchSha256, when given, is enforced again by lockedWrite
-// under the lock, which is what makes the anchored replace safe to retry. A target that is absent, binary,
-// or does not hold find exactly once is SCHEMA_INVALID; a target past the read cap is POLICY_DENIED.
+// audit pair and returned digest are exactly a write's. The digest of the bytes read is the edit's
+// precondition: a caller ifMatchSha256 must equal it (LOCK_CONFLICT before the splice), and the computed
+// digest is passed to the write unconditionally, where lockedWrite re-checks it under the path lock. A
+// concurrent writer between the read and the lock therefore fails LOCK_CONFLICT instead of being silently
+// overwritten by the stale splice. A target that is absent, binary, or does not hold find exactly once is
+// SCHEMA_INVALID; a target past the read cap is POLICY_DENIED.
 export function editWorkspaceFile(deps: WorkspaceDeps, params: EditParams): WriteOutcome {
   const gate = deps.mutationGate();
   if (gate.outcome === "refused") {
@@ -207,6 +210,10 @@ export function editWorkspaceFile(deps: WorkspaceDeps, params: EditParams): Writ
   if (!Buffer.from(content, "utf8").equals(read.content)) {
     throw makeRealmError("SCHEMA_INVALID");
   }
+  const sha256 = sha256Hex(read.content);
+  if (params.ifMatchSha256 !== undefined && params.ifMatchSha256 !== sha256) {
+    throw makeRealmError("LOCK_CONFLICT");
+  }
   const first = content.indexOf(params.find);
   if (first < 0 || content.indexOf(params.find, first + 1) >= 0) {
     throw makeRealmError("SCHEMA_INVALID");
@@ -215,7 +222,7 @@ export function editWorkspaceFile(deps: WorkspaceDeps, params: EditParams): Writ
   return writeWorkspaceFile(deps, {
     path: params.path,
     content: edited,
-    ...(params.ifMatchSha256 === undefined ? {} : { ifMatchSha256: params.ifMatchSha256 }),
+    ifMatchSha256: sha256,
   });
 }
 
