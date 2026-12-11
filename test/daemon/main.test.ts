@@ -31,6 +31,7 @@ import type { SessionContainers } from "../../src/runtime/session-execution.js";
 import { SessionStore } from "../../src/session/store.js";
 import { listWorkspaceEntryIds, workspaceRegistryDirOf, writeWorkspaceEntry } from "../../src/session/workspace-registry.js";
 import { loadOrGenerateAnchorKey } from "../../src/audit/anchor-key.js";
+import type { CheckResult } from "../../src/doctor/checks.js";
 
 // Every entry line is one JSON object written through the logger: ts, level, event, then code. The timestamp is checked
 // and dropped, so the rest of the line compares exactly.
@@ -999,6 +1000,7 @@ void test("Phase 93: a daemon keypair enables the anchor cadence with the startu
         calls.push(options);
         return Promise.resolve(startedWith(Promise.resolve()));
       },
+      runChecks: () => Promise.resolve([]),
     },
   );
   assert.equal(await runDaemon(h.deps), 0);
@@ -1037,6 +1039,7 @@ void test("Phase 93: without a daemon keypair no cadence is enabled; with one bu
         emptyCalls.push(options);
         return Promise.resolve(startedWith(Promise.resolve()));
       },
+      runChecks: () => Promise.resolve([]),
     },
   );
   assert.equal(await runDaemon(empty.deps), 0);
@@ -1044,4 +1047,75 @@ void test("Phase 93: without a daemon keypair no cadence is enabled; with one bu
   assert.ok(cadence !== undefined, "the cadence runs; only the binary source is absent");
   assert.equal(cadence.intervalMs, ANCHOR_CADENCE_INTERVAL_MS);
   assert.equal(cadence.sources, undefined);
+});
+
+void test("Phase 93: a daemon keypair enables the anchor cadence with the startup doctor snapshot", async (t) => {
+  const dir = tempDir(t);
+  const raw = validConfig(dir);
+  loadOrGenerateAnchorKey(String(raw["stateDir"]));
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir);
+  writeFileSync(join(binDir, "podman"), "fake podman\n");
+  chmodSync(join(binDir, "podman"), 0o755);
+  const seen: string[] = [];
+  const calls: DaemonStartOptions[] = [];
+  const rows: CheckResult[] = [
+    { id: "policy-file", status: "pass", detail: "policy is valid", fix: null },
+    { id: "podman", status: "warn", detail: "podman socket is not answering", fix: "Run systemctl --user start podman.socket." },
+  ];
+  const h = harness(
+    { ...writeConfig(dir, raw), PATH: binDir },
+    {
+      runChecks: (options) => {
+        seen.push(options.stateDir, options.policyPath ?? "");
+        return Promise.resolve(rows);
+      },
+      start: (options) => {
+        calls.push(options);
+        return Promise.resolve(startedWith(Promise.resolve()));
+      },
+    },
+  );
+  assert.equal(await runDaemon(h.deps), 0);
+  assert.deepEqual(seen, [String(raw["stateDir"]), defaultPolicyPath(String(raw["stateDir"]))]);
+  const cadence = calls[0]?.anchorCadence;
+  assert.ok(cadence !== undefined, "loadDaemonAnchorKey succeeded, so the cadence is enabled");
+  assert.deepEqual(cadence.sources?.doctorChecksOf?.(), [
+    { id: "policy-file", status: "pass", detail: "policy is valid" },
+    { id: "podman", status: "warn", detail: "podman socket is not answering" },
+  ]);
+  assert.deepEqual(cadence.sources.binaryDigestsOf?.(), [
+    { name: "podman", sha256: createHash("sha256").update("fake podman\n").digest("hex") },
+  ]);
+});
+
+void test("Phase 93: a failing doctor snapshot is skipped, never fails the daemon, and leaks no raw text", async (t) => {
+  const dir = tempDir(t);
+  const raw = validConfig(dir);
+  loadOrGenerateAnchorKey(String(raw["stateDir"]));
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir);
+  writeFileSync(join(binDir, "podman"), "fake podman\n");
+  chmodSync(join(binDir, "podman"), 0o755);
+  const calls: DaemonStartOptions[] = [];
+  const h = harness(
+    { ...writeConfig(dir, raw), PATH: binDir },
+    {
+      runChecks: () => Promise.reject(new Error("boom raw runtime text")),
+      start: (options) => {
+        calls.push(options);
+        return Promise.resolve(startedWith(Promise.resolve()));
+      },
+    },
+  );
+  assert.equal(await runDaemon(h.deps), 0);
+  const cadence = calls[0]?.anchorCadence;
+  assert.ok(cadence !== undefined, "the cadence still runs; only the doctor source is absent");
+  assert.equal(cadence.sources?.doctorChecksOf, undefined);
+  assert.deepEqual(cadence.sources?.binaryDigestsOf?.(), [
+    { name: "podman", sha256: createHash("sha256").update("fake podman\n").digest("hex") },
+  ]);
+  const lines = h.lines.map(entryOf);
+  assert.ok(lines.some((value) => value["event"] === "daemon.anchor-doctor-unavailable"));
+  assert.doesNotMatch(h.lines.join("\n"), /boom|raw runtime/);
 });
