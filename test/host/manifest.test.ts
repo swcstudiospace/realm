@@ -121,7 +121,7 @@ void test("every default manifest parses and round-trips", () => {
     } else {
       assert.equal(m.integration, "mcp-config");
       assert.deepEqual(m.launch, { command: "realm", args: ["mcp", "--host", id] });
-      assert.deepEqual(m.capabilities.map((c) => c.capability), ["daemon.attach", "fs.read", "fs.write", "fs.list", "exec.argv", "exec.shell"]);
+      assert.deepEqual(m.capabilities.map((c) => c.capability), ["daemon.attach", "fs.read", "fs.write", "fs.destructive", "fs.list", "exec.argv", "exec.shell"]);
     }
   }
 });

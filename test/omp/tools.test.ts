@@ -20,8 +20,9 @@ import {
 // OMPX-02 and OMPX-03: the Realm tool definitions and the fail-closed allowlist (src/omp/tools.ts). The daemon is a
 // stub that records each frozen ToolCall; the real dispatcher and its validation are covered by their own suites.
 
-// The names Omp 18.12.6 reports once the Realm tools are registered: the built-ins, with the Realm read and write in
-// place of the built-ins of the same name (docs/integration/omp.md, Enforcement spike S1, S2a and S6).
+// The names Omp 18.12.6 reports once the Realm tools are registered: the built-ins, with the Realm read, write and edit in
+// place of the built-ins of the same name (docs/integration/omp.md, Enforcement spike S1, S2a and S6), and the other
+// Realm tools under their own names.
 const OMP_NAMES_WITH_REALM_TOOLS = [
   "ask",
   "ast_edit",
@@ -41,6 +42,10 @@ const OMP_NAMES_WITH_REALM_TOOLS = [
   "read",
   "status",
   "write",
+  "checkpoint_create",
+  "checkpoint_list",
+  "checkpoint_restore",
+  "rollback",
 ];
 
 const ACTIVE_SNAPSHOT: StateSnapshot = {
@@ -57,8 +62,8 @@ function definitionNamed(defs: readonly HostToolDefinition[], name: string): Hos
   return found;
 }
 
-void test("OMPX-02: the Realm tool names are exec, read, write, list and status, with no glob and no retry", () => {
-  assert.deepEqual([...REALM_TOOL_NAMES], ["exec", "read", "write", "list", "status"]);
+void test("OMPX-02: the Realm tool names are the ten model tools, with no glob and no retry", () => {
+  assert.deepEqual([...REALM_TOOL_NAMES], ["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"]);
   const names: readonly string[] = REALM_TOOL_NAMES;
   assert.ok(!names.includes("glob"), "no glob tool");
   assert.ok(!names.includes("retry"), "retry is the realm-retry command, not a tool");
@@ -68,14 +73,19 @@ void test("OMPX-02: realmToolDefinitions defines one tool per Realm name, with i
   const defs = realmToolDefinitions(() => Promise.resolve(REFUSAL));
   assert.deepEqual(
     defs.map((tool) => tool.name),
-    ["exec", "read", "write", "list", "status"],
+    ["exec", "read", "write", "list", "status", "edit", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"],
   );
   assert.deepEqual(Object.fromEntries(defs.map((tool) => [tool.name, tool.approval])), {
     exec: "exec",
     read: "read",
     write: "write",
+    edit: "write",
     list: "read",
     status: "read",
+    checkpoint_create: "write",
+    checkpoint_restore: "write",
+    checkpoint_list: "read",
+    rollback: "write",
   });
   for (const tool of defs) {
     assert.equal(tool.loadMode, "essential", `${tool.name} is offered to the model`);
@@ -85,6 +95,7 @@ void test("OMPX-02: realmToolDefinitions defines one tool per Realm name, with i
   }
   assert.deepEqual(definitionNamed(defs, "read").parameters["required"], ["path", "maxBytes"]);
   assert.deepEqual(definitionNamed(defs, "write").parameters["required"], ["path", "content"]);
+  assert.deepEqual(definitionNamed(defs, "edit").parameters["required"], ["path", "find", "replace"]);
   assert.deepEqual(definitionNamed(defs, "list").parameters["required"], ["path", "depth"]);
 });
 
@@ -144,17 +155,22 @@ void test("OMPX-03: failClosedToolNames keeps bash, the read-only built-ins and 
   assert.deepEqual(failClosedToolNames(OMP_NAMES_WITH_REALM_TOOLS).sort(), [
     "ask",
     "bash",
+    "checkpoint_create",
+    "checkpoint_list",
+    "checkpoint_restore",
+    "edit",
     "exec",
     "glob",
     "grep",
     "list",
     "read",
+    "rollback",
     "status",
     "todo",
     "wait",
     "write",
   ]);
-  assert.deepEqual(failClosedToolNames(["bash", "bash", "edit", "mcp__other__tool"]), ["bash"]);
+  assert.deepEqual(failClosedToolNames(["bash", "bash", "edit", "mcp__other__tool"]), ["bash", "edit"]);
 });
 
 void test("OMPX-03: sameToolNames compares the set of names, not their order, and counts a duplicate as a difference", () => {
@@ -167,12 +183,17 @@ void test("OMPX-02: the pass-through names are the Realm tools, the read-only bu
   assert.deepEqual([...READ_ONLY_HOST_TOOLS].sort(), ["ask", "glob", "grep", "todo", "wait"]);
   assert.deepEqual([...PASS_THROUGH_HOST_TOOLS].sort(), [
     "ask",
+    "checkpoint_create",
+    "checkpoint_list",
+    "checkpoint_restore",
+    "edit",
     "exec",
     "glob",
     "grep",
     "list",
     "read",
     "retry",
+    "rollback",
     "status",
     "todo",
     "wait",
@@ -191,11 +212,10 @@ void test("B1 and B9: advisory plans every tool Omp reports, the Realm write inc
 void test("OMPX-03: fail-closed plans the allowlist and owes every other registered tool it removes", () => {
   const plan = planHostTools("fail-closed", OMP_NAMES_WITH_REALM_TOOLS, OMP_NAMES_WITH_REALM_TOOLS, []);
   assert.deepEqual(sortedOf(plan.wanted), sortedOf(failClosedToolNames(OMP_NAMES_WITH_REALM_TOOLS)));
-  for (const name of ["edit", "web_search"]) {
-    assert.ok(plan.owed.includes(name), `${name} is owed`);
-  }
+  assert.ok(plan.owed.includes("web_search"), "web_search is owed");
   assert.ok(!plan.owed.includes("bash"), "bash is kept, so it is not owed");
   assert.ok(!plan.owed.includes("write"), "the Realm write is kept, not owed");
+  assert.ok(!plan.owed.includes("edit"), "the Realm edit is kept like the write, not owed");
 });
 
 void test("OMPX-03: leaving fail-closed gives back the built-ins it removed", () => {
@@ -254,11 +274,12 @@ void test("P16 (d): advisory restores the owed tools Omp still registers, and dr
   assert.deepEqual(plan.owed, []);
 });
 
-void test("OMPX-03: fail-closed keeps bash active, so the guard can refuse it, and removes edit", () => {
-  assert.deepEqual(sortedOf(failClosedToolNames(["read", "bash", "edit", "write", "grep"])), ["bash", "grep", "read", "write"]);
-  const plan = planHostTools("fail-closed", ["read", "bash", "edit"], ["read", "bash", "edit"], []);
+void test("OMPX-03: fail-closed keeps bash active, so the guard can refuse it, and keeps the Realm edit", () => {
+  assert.deepEqual(sortedOf(failClosedToolNames(["read", "bash", "edit", "write", "grep", "web_search"])), ["bash", "edit", "grep", "read", "write"]);
+  const plan = planHostTools("fail-closed", ["read", "bash", "edit", "web_search"], ["read", "bash", "edit", "web_search"], []);
   assert.ok(plan.wanted.includes("bash"), "bash is wanted");
-  assert.deepEqual(plan.owed, ["edit"]);
+  assert.ok(plan.wanted.includes("edit"), "the Realm edit is wanted");
+  assert.deepEqual(plan.owed, ["web_search"]);
 });
 
 // OMPX-02: the registered read renders the decoded text, then a note with the digest and the truncation flag. The digest covers

@@ -22,7 +22,7 @@ void test("MCPA-02: the exported descriptors conform to the pins and to the rule
   assert.deepEqual(annotationViolations(wire()), []);
 });
 
-void test("MCPA-02: the pin table names exactly the six tools the frozen schema defines, in the descriptor order", () => {
+void test("MCPA-02: the pin table names exactly the eleven tools the frozen schema defines, in the descriptor order", () => {
   const rootProperties = loadContract()["properties"] as Record<string, unknown>;
   const pinned = Object.keys(ANNOTATION_PINS);
   assert.deepEqual([...pinned].sort(), Object.keys(rootProperties).sort());
@@ -122,7 +122,7 @@ function generateMutants(): Mutant[] {
       tools.splice(index, 1);
     });
   }
-  add("append a seventh tool named delete", "delete", (tools) => {
+  add("append an extra tool named delete", "delete", (tools) => {
     const template = tools.find((tool) => tool["name"] === "status");
     assert.ok(template !== undefined, "status is listed");
     tools.push({ ...template, name: "delete" });
@@ -145,9 +145,10 @@ function generateMutants(): Mutant[] {
 
 void test("MCPA-02: every mutant of the annotation table is caught and the violation names the mutated tool", () => {
   const mutants = generateMutants();
-  // 24 hint flips, 30 key deletions, 12 renames, 6 unknown keys, 6 deleted annotations, 6 deleted titles, 6 dropped tools,
-  // then one added tool, one swap and one duplicate. The count is asserted so the set cannot shrink silently.
-  assert.equal(mutants.length, 93);
+  // Per tool: 4 hint flips, 5 annotation-key deletions (title plus the four hints), 2 title renames, 1 unknown key,
+  // 1 deleted annotations object, 1 deleted top-level title and 1 dropped tool: 15 per tool. Eleven tools give 165,
+  // then one added tool, one swap and one duplicate give 168. The count is asserted so the set cannot shrink silently.
+  assert.equal(mutants.length, 168);
   for (const mutant of mutants) {
     const violations = annotationViolations(mutant.tools);
     assert.ok(violations.length > 0, `the mutant is caught: ${mutant.description}`);
@@ -188,14 +189,15 @@ function writtenSha(outcome: ToolOutcome): string {
   return outcome.value.sha256;
 }
 
-void test("MCPA-01: read, list and status leave every workspace byte unchanged", async (t) => {
+void test("MCPA-01: read, list, status and checkpoint_list leave every workspace byte unchanged", async (t) => {
   const h = makeHarness(t);
   const before = snapshotOf(h.ws);
   const auditBefore = h.auditLines().length;
   const read = await h.dispatcher.call({ read: { path: "doc.txt", maxBytes: 1024 } });
   const list = await h.dispatcher.call({ list: { path: ".", depth: 1 } });
   const status = await h.dispatcher.call({ status: {} });
-  for (const outcome of [read, list, status]) {
+  const checkpoints = await h.dispatcher.call({ checkpoint_list: {} });
+  for (const outcome of [read, list, status, checkpoints]) {
     assert.equal(outcome.outcome, "done");
   }
   assert.deepEqual(snapshotOf(h.ws), before, "no workspace path or byte changed");
@@ -251,7 +253,7 @@ void test("MCPA-01: retry in error is the only call that creates", async (t) => 
 
 void test("MCPA-01: the tools marked read-only are exactly the ones the behaviour tests above exercise", () => {
   const readOnly = MCP_TOOL_DESCRIPTORS.filter((descriptor) => descriptor.annotations.readOnlyHint).map((descriptor) => descriptor.name);
-  assert.deepEqual(readOnly, ["read", "list", "status"]);
+  assert.deepEqual(readOnly, ["read", "list", "status", "checkpoint_list"]);
 });
 
 // ---- The smoke gate's table ----------------------------------------------------------------------------------------------------

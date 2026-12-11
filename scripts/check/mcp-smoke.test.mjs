@@ -109,7 +109,7 @@ test("checkEras accepts the conforming session and both fixture lists carry anno
   checkEras(replies, VERSION);
   for (const id of [2, 5]) {
     const tools = replies.find((reply) => reply.id === id).result.tools;
-    assert.equal(tools.length, 6);
+    assert.equal(tools.length, 11);
     for (const tool of tools) {
       assert.equal(typeof tool.annotations, "object");
       assert.equal(tool.annotations.title, tool.title);
@@ -166,7 +166,7 @@ function annotationMutants() {
 
 test("checkEras rejects each seeded annotation fault in each era", () => {
   const mutants = annotationMutants();
-  assert.equal(mutants.length, 90, "the generator must make exactly 90 mutants");
+  assert.equal(mutants.length, 165, "the generator must make exactly 165 mutants (11 tools x 15)");
   for (const mutant of mutants) {
     let message;
     try {
@@ -188,8 +188,8 @@ test("checkEras rejects an era that differs from the other", () => {
   assert.throws(() => checkEras(swapped, VERSION), /both eras must list identical tool objects/);
 });
 
-test("EXPECTED_ANNOTATIONS names exactly the six tools with the five keys each and no tool is both read-only and destructive", () => {
-  assert.deepEqual(Object.keys(EXPECTED_ANNOTATIONS), ["exec", "read", "write", "list", "status", "retry"]);
+test("EXPECTED_ANNOTATIONS names exactly the eleven tools with the five keys each and no tool is both read-only and destructive", () => {
+  assert.deepEqual(Object.keys(EXPECTED_ANNOTATIONS), ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"]);
   for (const [name, row] of Object.entries(EXPECTED_ANNOTATIONS)) {
     assert.deepEqual(Object.keys(row).sort(), ["destructiveHint", "idempotentHint", "openWorldHint", "readOnlyHint", "title"], name);
     for (const hint of ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"]) {

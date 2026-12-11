@@ -345,6 +345,7 @@ function expectedGrant(capability: HostCapability, policy: Policy): boolean | un
     case "fs.read":
     case "fs.write":
     case "fs.list":
+    case "fs.destructive":
       return policy.workspaceRoots.length > 0;
     case "host.tools.restrict":
       return policy.mode === "fail-closed";

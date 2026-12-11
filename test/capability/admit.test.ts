@@ -25,10 +25,15 @@ function policyOf(input: unknown): Policy {
   return result.value;
 }
 
-void test("requiredCapability maps the six tools", () => {
+void test("requiredCapability maps the eleven tools", () => {
   assert.equal(requiredCapability({ read: { path: "a", maxBytes: 1 } }), "fs.read");
   assert.equal(requiredCapability({ list: { path: "a", depth: 1 } }), "fs.list");
   assert.equal(requiredCapability({ write: { path: "a", content: "x" } }), "fs.write");
+  assert.equal(requiredCapability({ edit: { path: "a", find: "x", replace: "y" } }), "fs.write");
+  assert.equal(requiredCapability({ checkpoint_create: { id: "c1" } }), "fs.destructive");
+  assert.equal(requiredCapability({ checkpoint_restore: { id: "c1" } }), "fs.destructive");
+  assert.equal(requiredCapability({ checkpoint_list: {} }), "fs.list");
+  assert.equal(requiredCapability({ rollback: { seq: 3 } }), "fs.destructive");
   assert.equal(requiredCapability({ exec: { argv: ["ls"] } }), "exec.argv");
   assert.equal(requiredCapability({ exec: { shell: true, script: "ls" } }), "exec.shell");
   assert.equal(requiredCapability({ retry: {} }), "daemon.attach");
@@ -140,7 +145,7 @@ void test("D34-1: DEFAULT_CAPABILITY_POLICY equals what validating an empty poli
   assert.ok(Object.isFrozen(DEFAULT_CAPABILITY_POLICY.profiles));
 });
 
-void test("profileFor gives all six sorted for a host with no entry, for every host", () => {
+void test("profileFor gives all seven sorted for a host with no entry, for every host", () => {
   const policy = policyOf({ capabilityTokens: { mode: "enforce", profiles: { cursor: ["fs.read"] } } });
   for (const host of HOST_IDS) {
     if (host === "cursor") {
@@ -149,7 +154,7 @@ void test("profileFor gives all six sorted for a host with no entry, for every h
     assert.deepEqual(profileFor(policy, host), TOKEN_CAPABILITIES);
   }
   assert.deepEqual(profileFor(LITERAL, "claude"), TOKEN_CAPABILITIES);
-  assert.equal(TOKEN_CAPABILITIES.length, 6);
+  assert.equal(TOKEN_CAPABILITIES.length, 7);
 });
 
 void test("profileFor gives the empty list for an empty entry and the sorted configured list otherwise", () => {

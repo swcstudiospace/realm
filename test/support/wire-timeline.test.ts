@@ -66,7 +66,7 @@ const noControls: Controls = { c1: [answered()], c2: [{ answered: true, ms: 3000
 
 // ---- 1. The constants --------------------------------------------------------------------------------------------------------
 
-void test("the constants of D-47-04 to D-47-06 are pinned by value, and the names and the six tools are the live ones", () => {
+void test("the constants of D-47-04 to D-47-06 are pinned by value, and the names and the eleven tools are the live ones", () => {
   assert.equal(REPRO_MIN_VALID, 3);
   assert.equal(REPRO_MAX_ATTEMPTS, 5);
   assert.equal(REPRO_FAIL_THRESHOLD, 2);
@@ -76,7 +76,7 @@ void test("the constants of D-47-04 to D-47-06 are pinned by value, and the name
   assert.equal(REACH_POLL_MS, 2000);
   assert.equal(ABLATION_RUNS_PER_NAME, 2);
   assert.deepEqual([...ABLATION_NAMES], ["XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "REALM_DRIVER_SOCKET"]);
-  assert.deepEqual([...SIX_TOOLS], [...REALM_TOOL_NAMES], "the module repeats the six names; the live constant must agree");
+  assert.deepEqual([...SIX_TOOLS], [...REALM_TOOL_NAMES], "the module repeats the eleven names; the live constant must agree");
   assert.equal(NARROWING_NOT_COLD_STACK, "not cold-stack timing");
 });
 

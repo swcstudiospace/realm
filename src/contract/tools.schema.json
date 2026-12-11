@@ -10,9 +10,14 @@
     "exec": { "$ref": "#/$defs/exec" },
     "read": { "$ref": "#/$defs/read" },
     "write": { "$ref": "#/$defs/write" },
+    "edit": { "$ref": "#/$defs/edit" },
     "list": { "$ref": "#/$defs/list" },
     "status": { "$ref": "#/$defs/noParams" },
-    "retry": { "$ref": "#/$defs/noParams" }
+    "retry": { "$ref": "#/$defs/noParams" },
+    "checkpoint_create": { "$ref": "#/$defs/checkpointId" },
+    "checkpoint_restore": { "$ref": "#/$defs/checkpointId" },
+    "checkpoint_list": { "$ref": "#/$defs/noParams" },
+    "rollback": { "$ref": "#/$defs/rollback" }
   },
   "$defs": {
     "workspacePath": {
@@ -63,6 +68,36 @@
         "path": { "$ref": "#/$defs/workspacePath" },
         "content": { "type": "string" },
         "ifMatchSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "edit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "find", "replace"],
+      "properties": {
+        "path": { "$ref": "#/$defs/workspacePath" },
+        "find": { "type": "string", "minLength": 1 },
+        "replace": { "type": "string" },
+        "ifMatchSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "checkpointId": {
+      "description": "A checkpoint id: the directory name the checkpoint library reserves, so it must stay inside the library's safe set.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$" }
+      }
+    },
+    "rollback": {
+      "description": "Exactly one of seq or correlationId addresses the rollback target; the dispatcher enforces that, so this schema keeps each key's own shape only. dryRun returns the plan and mutates nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "correlationId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+        "dryRun": { "type": "boolean" }
       }
     },
     "list": {

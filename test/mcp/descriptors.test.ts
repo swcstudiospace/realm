@@ -43,7 +43,7 @@ function sorted(value: unknown): string[] {
 // too. A bound only the frozen side names must also be on the descriptor.
 const SHARED_KEYWORDS = ["type", "const", "minimum", "maximum", "minLength", "minItems", "items", "pattern"] as const;
 
-void test("TOOL-05: the descriptors list exactly the six tools the frozen schema defines", () => {
+void test("TOOL-05: the descriptors list exactly the eleven tools the frozen schema defines", () => {
   assert.deepEqual(MCP_TOOL_DESCRIPTORS.map((descriptor) => descriptor.name).sort(), Object.keys(rootProperties).sort());
   for (const descriptor of MCP_TOOL_DESCRIPTORS) {
     assert.equal(typeof descriptor.description, "string");
@@ -53,6 +53,14 @@ void test("TOOL-05: the descriptors list exactly the six tools the frozen schema
     assert.equal(typeof descriptor.annotations, "object", `${descriptor.name} has annotations`);
     assert.notEqual(descriptor.annotations, null);
     assert.equal(typeof descriptor.inputSchema, "object", `${descriptor.name} keeps its input schema`);
+  }
+});
+
+void test("TOOL-05: checkpoint_create and checkpoint_restore prose states the stopped-sandbox requirement", () => {
+  for (const name of ["checkpoint_create", "checkpoint_restore"]) {
+    const descriptor = MCP_TOOL_DESCRIPTORS.find((candidate) => candidate.name === name);
+    assert.ok(descriptor !== undefined, `a descriptor exists for ${name}`);
+    assert.match(descriptor.description, /stopped sandbox/i, `${name} states that a stopped sandbox is required`);
   }
 });
 

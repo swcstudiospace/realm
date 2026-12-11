@@ -15,7 +15,7 @@
 // test/integration/host-live-session-helpers.test.ts, which always runs: no host CLI, no Podman, no network beyond loopback.
 //
 // Exports (the live files and the hermetic test import exactly these names):
-//   REALM_TOOL_NAMES, SESSION_PROMPT, CODEX_FORWARDED_ENV     the six Realm tool names, the fixed prompt, the three forwarded names
+//   REALM_TOOL_NAMES, SESSION_PROMPT, CODEX_FORWARDED_ENV     the eleven Realm tool names, the fixed prompt, the three forwarded names
 //   startRefusingProvider, isLoopbackPeer                      the 503 loopback provider and the peer check
 //   codexSessionArgs                                           the `codex exec` argument list
 //   writeFakeMcpServer, readFakeServerLog, withoutShellNames   the fake MCP server (optionally digesting named env values), the reader of
@@ -34,8 +34,8 @@ import { isRecord } from "./omp-live.js";
 
 // ---- Constants -------------------------------------------------------------------------------------------------------------
 
-// The six tools `realm mcp` lists (src/mcp/server.ts), sorted. A hermetic test compares this with MCP_TOOL_DESCRIPTORS.
-export const REALM_TOOL_NAMES: readonly string[] = Object.freeze(["exec", "list", "read", "retry", "status", "write"]);
+// The eleven tools `realm mcp` lists (src/mcp/server.ts), sorted. A hermetic test compares this with MCP_TOOL_DESCRIPTORS.
+export const REALM_TOOL_NAMES: readonly string[] = Object.freeze(["checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "list", "read", "retry", "rollback", "status", "write"]);
 
 // The one fixed, harmless sentence a session sends. No model ever answers it.
 export const SESSION_PROMPT = "Reply with the single word ready.";

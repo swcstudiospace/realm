@@ -43,6 +43,14 @@ export function requiredCapability(rawTool: unknown): RequiredCapability {
       return "fs.list";
     case "write":
       return "fs.write";
+    case "edit":
+      return "fs.write";
+    case "checkpoint_create":
+    case "checkpoint_restore":
+    case "rollback":
+      return "fs.destructive";
+    case "checkpoint_list":
+      return "fs.list";
     case "retry":
       return "daemon.attach";
     case "status":
@@ -69,10 +77,10 @@ export function capabilityPolicyOf(policy: Policy): CapabilityTokenPolicy {
   return policy.capabilityTokens ?? DEFAULT_CAPABILITY_POLICY;
 }
 
-// The sorted capabilities a host's token carries: the configured list, all six when the host has no entry, none
+// The sorted capabilities a host's token carries: the configured list, all seven when the host has no entry, none
 // when its entry is empty.
 export function profileFor(policy: Policy, host: HostId): readonly TokenCapability[] {
   const profile = capabilityPolicyOf(policy).profiles[host];
-  // The schema admits only the six names, so narrowing the configured list through the known set drops nothing.
+  // The schema admits only the seven names, so narrowing the configured list through the known set drops nothing.
   return profile === undefined ? TOKEN_CAPABILITIES : TOKEN_CAPABILITIES.filter((known) => profile.includes(known)).sort();
 }

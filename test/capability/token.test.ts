@@ -239,8 +239,8 @@ void test("a token needing no capability is accepted for any set, and a null cap
   assert.equal(refusalOf(verify(GOOD, { capability: null })), "accepted");
 });
 
-void test("the capability catalogue is the six of the mcp-config ceiling, sorted", () => {
-  assert.equal(TOKEN_CAPABILITIES.length, 6);
+void test("the capability catalogue is the seven of the mcp-config ceiling, sorted", () => {
+  assert.equal(TOKEN_CAPABILITIES.length, 7);
   assert.deepEqual(new Set<string>(TOKEN_CAPABILITIES), new Set<string>(integrationCeiling("mcp-config")));
   assert.deepEqual([...TOKEN_CAPABILITIES], [...TOKEN_CAPABILITIES].sort());
 });

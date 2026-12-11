@@ -1,5 +1,6 @@
-// Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the six
-// tools. Every call runs these stages in this order, and a refusal at any stage returns a structured
+// Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the eleven
+// tools (the frozen six plus, since Phase 91, edit, checkpoint_create, checkpoint_restore, checkpoint_list
+// and rollback). Every call runs these stages in this order, and a refusal at any stage returns a structured
 // result and runs no later stage and no execution (D-89):
 //   1. schema: validate("tools", raw). The shell form then runs checkExecPolicy, so SHELL_NOT_ALLOWED
 //      precedes the state check. The argv is built here too, so a malformed argv is refused before any
@@ -13,8 +14,9 @@
 //   4. admission: one audit line with phase "admission", written before execution (S-21).
 //   5. execution: the file handlers, or the OpenShell runner under TOOL_CALL_TIMEOUT_MS (D-91).
 //   6. result: one audit line with phase "result" (OQ-P4-07).
-// The file tools write their own audit lines, so the dispatcher writes them only for exec, status,
-// and retry. The dispatcher reads no process.env. It uses the controller's lock table (D-96), and it
+// The file tools write their own audit lines, so the dispatcher writes them only for exec, status, retry,
+// edit (around its inner write pair), the checkpoint tools, and rollback. The dispatcher reads no
+// process.env. It uses the controller's lock table (D-96), and it
 // subscribes to the controller's event bus for one queue wait and removes that subscription when the
 // wait settles (D-105).
 
@@ -22,8 +24,11 @@ import { appendAudit, summarizeExec, type AuditEntryInput, type AuditTenancy, ty
 import { isCorrelationId, newCorrelationId } from "../observe/ids.js";
 import {
   validate,
+  type CheckpointIdParams,
+  type EditParams,
   type ExecParams,
   type Policy,
+  type RollbackParams,
   type ToolCall,
   type ToolName,
   type WriteParams,
@@ -44,7 +49,13 @@ import type { LifecycleController } from "../lifecycle/controller.js";
 import { capturePreImage } from "../rollback/store.js";
 import { buildExecArgv, type OpenShellRunner, type OpenShellRunOutcome } from "../runtime/openshell.js";
 import { runSandboxExec } from "../runtime/session-execution.js";
+import { readCheckpointRecords } from "../audit/checkpoint-chain.js";
+import { listCheckpointRecords } from "../quotas/inventory.js";
+import { executeRollback, planRollback, type ReplayDeps, type RollbackPlan, type RollbackReceipt } from "../rollback/replay.js";
+import { restoreWorkspace, snapshotWorkspace, type SandboxRunning } from "../session/checkpoint.js";
+import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import {
+  editWorkspaceFile,
   listWorkspaceDir,
   readWorkspaceFile,
   writeWorkspaceFile,
@@ -82,6 +93,11 @@ export interface ToolDispatcherDeps {
   // checkpoint ledger's drain trigger, called with the entry after its line is
   // durable. It must not throw, as the refusal logger must not.
   readonly onAuditLine?: (entry: AuditEntryInput) => void;
+  // The workspace entry and stopped-sandbox predicate the checkpoint tools run against (Phase 91). Absent:
+  // the stored registry entry for the session, else the entry the bound root derives, and a predicate that
+  // reads the controller snapshot (any state but unbound is running, the CLI checkpoint proof's rule).
+  readonly checkpointEntry?: WorkspaceEntry;
+  readonly sandboxRunning?: SandboxRunning;
 }
 
 export interface StatusValue {
@@ -94,13 +110,43 @@ export interface StatusValue {
 // RealmError carries as its message) and `state` is the refusal outcome state, "refused". Both are
 // additive and optional on the variant, so v1 shapes that omit them (and lenient parsers) stay
 // valid. `tool` is null when the schema stage refused a call whose tool name could not be read.
+// What a checkpoint create or restore reports: the checkpoint id, its manifest entry count, and the
+// cleanup warnings the checkpoint library committed with (the CLI prints one warning line per entry).
+export interface CheckpointToolValue {
+  readonly id: string;
+  readonly entries: number;
+  readonly warnings: readonly string[];
+}
+
+// One checkpoint of the bound session as checkpoint_list reports it: complete means its manifest is present.
+export interface CheckpointListItem {
+  readonly id: string;
+  readonly bytes: number;
+  readonly mtimeMs: number;
+  readonly complete: boolean;
+}
+
+export interface CheckpointListValue {
+  readonly checkpoints: readonly CheckpointListItem[];
+}
+
+// What a rollback call reports: the plan alone for a dry run, the receipt for an executed replay. A blocked
+// replay is a receipt (done, blockedAt, pending), never a refusal, exactly as executeRollback reports it.
+export type RollbackToolValue =
+  | { readonly dryRun: true; readonly plan: RollbackPlan }
+  | { readonly dryRun: false; readonly receipt: RollbackReceipt };
 export type ToolOutcome =
   | { readonly outcome: "done"; readonly tool: "exec"; readonly value: OpenShellRunOutcome }
   | { readonly outcome: "done"; readonly tool: "read"; readonly value: ReadResult }
   | { readonly outcome: "done"; readonly tool: "write"; readonly value: WriteOutcome }
+  | { readonly outcome: "done"; readonly tool: "edit"; readonly value: WriteOutcome }
   | { readonly outcome: "done"; readonly tool: "list"; readonly value: ListResult }
   | { readonly outcome: "done"; readonly tool: "status"; readonly value: StatusValue }
   | { readonly outcome: "done"; readonly tool: "retry"; readonly value: StateSnapshot }
+  | { readonly outcome: "done"; readonly tool: "checkpoint_create"; readonly value: CheckpointToolValue }
+  | { readonly outcome: "done"; readonly tool: "checkpoint_restore"; readonly value: CheckpointToolValue }
+  | { readonly outcome: "done"; readonly tool: "checkpoint_list"; readonly value: CheckpointListValue }
+  | { readonly outcome: "done"; readonly tool: "rollback"; readonly value: RollbackToolValue }
   | {
       readonly outcome: "refused";
       readonly tool: ToolName | null;
@@ -398,6 +444,9 @@ export class ToolDispatcher {
     if ("write" in call) {
       return this.#write(call.write, workspace);
     }
+    if ("edit" in call) {
+      return this.#edit(call.edit, workspace, scope, markAudited);
+    }
     if ("list" in call) {
       return { outcome: "done", tool: "list", value: listWorkspaceDir(workspace, call.list) };
     }
@@ -406,6 +455,18 @@ export class ToolDispatcher {
     }
     if ("retry" in call) {
       return this.#retry(scope, markAudited);
+    }
+    if ("checkpoint_create" in call) {
+      return this.#checkpointCreate(call.checkpoint_create, scope, markAudited);
+    }
+    if ("checkpoint_restore" in call) {
+      return this.#checkpointRestore(call.checkpoint_restore, scope, markAudited);
+    }
+    if ("checkpoint_list" in call) {
+      return this.#checkpointList(scope, markAudited);
+    }
+    if ("rollback" in call) {
+      return this.#rollback(call.rollback, scope, markAudited);
     }
     return refused(null, "SCHEMA_INVALID");
   }
@@ -418,6 +479,182 @@ export class ToolDispatcher {
       await waitLeavingConnecting(this.deps.controller.events, this.deps.policy.toolQueueMs);
     }
     return { outcome: "done", tool: "write", value: writeWorkspaceFile(workspace, params) };
+  }
+
+  // An edit in connecting waits like a write (D-91). The outer pair names the edit call; the workspace
+  // handler's write pair inside it carries the pre-image capture, path lock and content digest, so a failed
+  // precondition (absent target, find not exactly once) is recorded on the edit result line while a landed
+  // edit is recorded by both pairs under the one correlation id.
+  async #edit(params: EditParams, workspace: WorkspaceDeps, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    if (this.deps.controller.snapshot().state === "connecting") {
+      await waitLeavingConnecting(this.deps.controller.events, this.deps.policy.toolQueueMs);
+    }
+    const value = await this.#audited(
+      "edit",
+      null,
+      scope,
+      () => Promise.resolve(editWorkspaceFile(workspace, params)),
+      markAudited,
+      params.path,
+    );
+    return { outcome: "done", tool: "edit", value };
+  }
+
+  // The scope the checkpoint library runs against: the caller's entry when one was injected, else the stored
+  // registry entry for this session, else the entry the bound root derives (SCHEMA_INVALID when the session
+  // id is not the bound workspace's id, refused unchanged). The stopped-sandbox predicate mirrors the CLI
+  // checkpoint proof: any controller state but unbound counts as running, so the library refuses a live
+  // sandbox with REALM_NOT_ACTIVE before it copies or moves anything.
+  #checkpointScope(): { readonly entry: WorkspaceEntry; readonly sandboxRunning: SandboxRunning } {
+    const entry =
+      this.deps.checkpointEntry ??
+      readWorkspaceEntry(this.deps.stateDir, this.deps.sessionId) ??
+      workspaceEntryOf(this.deps.boundRoot, this.deps.sessionId);
+    const sandboxRunning: SandboxRunning =
+      this.deps.sandboxRunning ?? (() => this.deps.controller.snapshot().state !== "unbound");
+    return { entry, sandboxRunning };
+  }
+
+  // Checkpoint create and restore run the session checkpoint library unchanged, catalogue codes and all.
+  // Neither is wrapped in TOOL_CALL_TIMEOUT_MS: the library bounds every copy and move step itself, and
+  // abandoning the await here would leave its lock and work directory to recovery while the caller was
+  // already told the call timed out.
+  async #checkpointCreate(params: CheckpointIdParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await this.#audited(
+      "checkpoint_create",
+      null,
+      scope,
+      async () => {
+        const { entry, sandboxRunning } = this.#checkpointScope();
+        const result = await snapshotWorkspace({
+          entry,
+          stateRoot: this.deps.stateDir,
+          sandboxRunning,
+          checkpointId: params.id,
+        });
+        return { id: params.id, entries: result.manifest.entries.length, warnings: result.warnings };
+      },
+      markAudited,
+    );
+    return { outcome: "done", tool: "checkpoint_create", value };
+  }
+
+  async #checkpointRestore(params: CheckpointIdParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await this.#audited(
+      "checkpoint_restore",
+      null,
+      scope,
+      async () => {
+        const { entry, sandboxRunning } = this.#checkpointScope();
+        const result = await restoreWorkspace({
+          entry,
+          stateRoot: this.deps.stateDir,
+          sandboxRunning,
+          checkpointId: params.id,
+        });
+        return { id: params.id, entries: result.manifest.entries.length, warnings: result.warnings };
+      },
+      markAudited,
+    );
+    return { outcome: "done", tool: "checkpoint_restore", value };
+  }
+
+  // Listing reads the bound session's checkpoint directory only, so it needs neither the workspace entry nor
+  // a stopped sandbox. Partials are listed with complete false: they belong to recovery, never to a restore.
+  async #checkpointList(scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await this.#audited(
+      "checkpoint_list",
+      null,
+      scope,
+      async () => ({ checkpoints: await listCheckpointRecords(this.deps.stateDir, this.deps.sessionId) }),
+      markAudited,
+    );
+    return { outcome: "done", tool: "checkpoint_list", value };
+  }
+
+  // The rollback target as a toSeq. Exactly one address is required. A correlationId resolves through the
+  // checkpoint chain record that carries it (the same key the pre-image store joins on), to one before that
+  // record's seq: the plan walks records with seq above toSeq, so the addressed call itself is undone too,
+  // which is what addressing a call by its correlation id means. An unknown id refuses with ROLLBACK_REFUSED.
+  // A record at seq 0 would resolve to -1, below the schema's seq minimum of 0, so it refuses with
+  // SCHEMA_INVALID before any plan is derived; seq 1 resolves to 0 and undoes that call too.
+  #resolveRollbackToSeq(params: RollbackParams): number {
+    if (params.seq !== undefined && params.correlationId !== undefined) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    if (params.seq !== undefined) {
+      return params.seq;
+    }
+    if (params.correlationId === undefined) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const record = readCheckpointRecords(this.deps.stateDir, this.deps.sessionId).find(
+      (candidate) => candidate.correlationId === params.correlationId,
+    );
+    if (record === undefined) {
+      throw makeRealmError("ROLLBACK_REFUSED");
+    }
+    if (record.seq <= 0) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return record.seq - 1;
+  }
+
+  // The replay dependencies executeRollback runs against. Restores go back through this dispatcher as fresh
+  // write calls under the step's own correlation id (undo of undo), carrying this call's attribution.
+  #replayDeps(scope: CallScope, markAudited: () => void): ReplayDeps {
+    const principal =
+      scope.host !== undefined && scope.kid !== undefined
+        ? { host: scope.host, kid: scope.kid, ...(scope.did === undefined ? {} : { did: scope.did }) }
+        : undefined;
+    return {
+      pinned: this.deps.boundRoot,
+      locks: this.deps.locks,
+      credentialAllow: this.deps.policy.credentialAllow,
+      // Replay's own lines carry the step correlation ids (delete steps and the receipt), while the outer
+      // rollback pair carries this call's, so the sink appends each entry as written and only marks audited.
+      audit: (entry) => {
+        this.#append(entry);
+        markAudited();
+      },
+      mutationGate: () => this.deps.controller.mutationGate(),
+      dispatcherCall: (tool, correlationId) =>
+        this.call(tool, {
+          correlationId,
+          ...(scope.upId === undefined ? {} : { upId: scope.upId }),
+          ...(scope.graphId === undefined ? {} : { graphId: scope.graphId }),
+          ...(scope.tenancy === undefined ? {} : { tenancy: scope.tenancy }),
+          ...(principal === undefined ? {} : { principal }),
+        }),
+    };
+  }
+
+  // A dry run returns the plan and mutates nothing. An executed rollback re-derives the plan inside
+  // executeRollback and refuses on a digest mismatch (ROLLBACK_REFUSED), so the plan derived here is the
+  // confirmation the execution replays. A blocked replay is the returned receipt, not a refusal.
+  async #rollback(params: RollbackParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await this.#audited(
+      "rollback",
+      null,
+      scope,
+      async (): Promise<RollbackToolValue> => {
+        const toSeq = this.#resolveRollbackToSeq(params);
+        const plan = planRollback({ stateDir: this.deps.stateDir, sessionId: this.deps.sessionId, toSeq });
+        if (params.dryRun === true) {
+          return { dryRun: true, plan };
+        }
+        const receipt = await executeRollback({
+          stateDir: this.deps.stateDir,
+          sessionId: this.deps.sessionId,
+          toSeq,
+          planDigest: plan.digest,
+          deps: this.#replayDeps(scope, markAudited),
+        });
+        return { dryRun: false, receipt };
+      },
+      markAudited,
+    );
+    return { outcome: "done", tool: "rollback", value };
   }
 
   // exec runs only while active, in both modes (D-89, D-109). The argv form and the shell form both
@@ -488,11 +725,12 @@ export class ToolDispatcher {
   // nothing executes. A refusal from execution is recorded with its code and rethrown. A result line
   // that cannot be written throws AUDIT_WRITE_FAILED, and the effect is not rolled back (OQ-P4-07).
   async #audited<T>(
-    tool: "exec" | "status" | "retry",
+    tool: ToolName,
     execSummary: ExecSummary | null,
     scope: CallScope,
     execute: () => Promise<T>,
     markAudited: () => void,
+    path?: string,
   ): Promise<T> {
     const base: AuditEntryInput = {
       sessionId: this.deps.sessionId,
@@ -500,6 +738,7 @@ export class ToolDispatcher {
       outcome: "ok",
       ...scope,
       ...(execSummary === null ? {} : { execSummary }),
+      ...(path === undefined ? {} : { path }),
     };
     this.#append({ ...base, phase: "admission" });
     markAudited();

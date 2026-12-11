@@ -20,7 +20,7 @@ import type { HostToolDefinition } from "../../src/omp/tools.js";
 const CLOCK_ISO = "2026-10-21T09:30:00.000Z";
 const REGISTERED: readonly string[] = ["bash", "edit", "exec", "glob", "list", "read", "status", "web_search", "write"];
 // The fail-closed set: bash, the read-only built-ins that are registered, and the Realm tools.
-const FAIL_CLOSED_TOOLS: readonly string[] = ["bash", "exec", "glob", "list", "read", "status", "write"];
+const FAIL_CLOSED_TOOLS: readonly string[] = ["bash", "edit", "exec", "glob", "list", "read", "status", "write"];
 const ACTIVE_SNAPSHOT: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
 const UNBOUND_SNAPSHOT: StateSnapshot = { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
 const STATUS_WRITE_FAILED = "realm status update failed: unexpected error";
@@ -102,7 +102,7 @@ void test("a host tool setter that applies after its budget keeps the removal re
   // The host applies the fail-closed set after the budget has already expired.
   late.release?.();
   await yieldTurn();
-  assert.deepEqual([...tools.removed].sort(), ["edit", "web_search"]);
+  assert.deepEqual([...tools.removed].sort(), ["web_search"]);
 
   await setHostMode(tools, "advisory", () => true);
   assert.ok(active.includes("edit") && active.includes("web_search"), "the advisory change restores the tools the late setter removed");

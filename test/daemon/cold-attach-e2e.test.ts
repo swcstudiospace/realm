@@ -16,7 +16,7 @@ import { capture, FakeSignals, frame, listTools, toolOutcomeOf, untilPresence, u
 import { boundedWait, pollUntil, testTimeout } from "../support/timing.js";
 
 const ENFORCE = { mode: "enforce", profiles: { cursor: ["fs.read", "fs.list"] } } as const;
-const TOOL_NAMES: readonly unknown[] = ["exec", "read", "write", "list", "status", "retry"];
+const TOOL_NAMES: readonly unknown[] = ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"];
 const WINDOW_REPLY_MS = 5_000;
 
 interface Launched {

@@ -22,6 +22,7 @@ import { LockTable } from "../../src/fs/locks.js";
 import { bindRoot, type PinnedRoot } from "../../src/fs/root.js";
 import { gateMutation } from "../../src/lifecycle/mutation-gate.js";
 import {
+  editWorkspaceFile,
   listWorkspaceDir,
   readWorkspaceFile,
   writeWorkspaceFile,
@@ -161,6 +162,46 @@ void test("TOOL-03: a write with a stale ifMatchSha256 is LOCK_CONFLICT, the fil
   );
   assert.equal("bytes" in (lines[1] ?? {}), false);
   assert.equal("sha256" in (lines[1] ?? {}), false);
+});
+
+void test("TOOL-03: an edit with no caller precondition splices the single occurrence and returns the new digest (Phase 91)", (t) => {
+  const f = makeFixture(t);
+  const result = editWorkspaceFile(depsFor(f), { path: "doc.txt", find: "original", replace: "edited" });
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "edited");
+  assert.deepEqual(result, { sha256: sha256Of("edited"), bytes: 6, warning: null });
+  const lines = auditLines(f);
+  assert.deepEqual(lines.map((line) => [line["phase"], line["outcome"]]), [["admission", "ok"], ["result", "ok"]]);
+});
+
+void test("TOOL-03: an edit whose caller ifMatchSha256 does not match the bytes read is LOCK_CONFLICT before the splice, and the file is unchanged", (t) => {
+  const f = makeFixture(t);
+  assertRejectsWith(
+    () => editWorkspaceFile(depsFor(f), { path: "doc.txt", find: "original", replace: "edited", ifMatchSha256: sha256Of("not the current content") }),
+    "LOCK_CONFLICT",
+  );
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "original");
+});
+
+void test("TOOL-03: an edit with a matching caller ifMatchSha256 lands", (t) => {
+  const f = makeFixture(t);
+  const result = editWorkspaceFile(depsFor(f), { path: "doc.txt", find: "original", replace: "edited", ifMatchSha256: sha256Of("original") });
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "edited");
+  assert.equal(result.sha256, sha256Of("edited"));
+});
+
+void test("TOOL-03: a writer landing between an edit's read and its locked write is LOCK_CONFLICT, not a silent lost update (F-2/F-6)", (t) => {
+  const f = makeFixture(t);
+  const deps: WorkspaceDeps = {
+    ...depsFor(f),
+    preWrite: () => {
+      writeFileSync(join(f.ws, "doc.txt"), "concurrent");
+    },
+  };
+  assertRejectsWith(
+    () => editWorkspaceFile(deps, { path: "doc.txt", find: "original", replace: "edited" }),
+    "LOCK_CONFLICT",
+  );
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "concurrent", "the stale splice does not overwrite the concurrent write");
 });
 
 void test("TOOL-03: a write to a path another owner holds is LOCK_CONFLICT before admission, and that owner keeps the lock (D-89 stage 3, D-34)", (t) => {

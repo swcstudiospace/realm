@@ -578,8 +578,8 @@ void test("OMP-01 (a): an attach failure settles disconnected with the catalogue
   await waitForDetail(fixture.ui, "AGENTOS_CRASH_LOOP");
   assert.equal(lastLabel(fixture.ui), DISCONNECTED_LABEL);
   assert.match(lastDetail(fixture.ui) ?? "", /^AGENTOS_CRASH_LOOP$/);
-  // No daemon was attached, so the guard has no client and refuses a guarded edit.
-  assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "edit" }), { block: true, reason: "REALM_NOT_ACTIVE" });
+  // No daemon was attached, so the guard has no client: the Realm edit passes to its daemon call, which refuses it there.
+  assert.equal(await toolCallOf(fixture.pi)({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon call, which refuses it with no client");
 });
 
 void test("OMP-01 (c): a refused up with a live status paints the refusal code and still forwards tool calls (P5-D8)", async () => {
@@ -649,7 +649,7 @@ void test("OMP-01 (a): an attach that outlives the startup budget settles discon
   await waitUntil(() => fixture.daemon.count("close") === 1);
   assert.equal(fixture.daemon.count("close"), 1, "the late client is released");
   assert.equal(fixture.pi.activeSets.length, 0, "a setter queued by the timed-out attempt never applies (P16 a)");
-  assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "edit" }), { block: true, reason: "REALM_NOT_ACTIVE" });
+  assert.equal(await toolCallOf(fixture.pi)({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon call, which refuses it with no client");
 });
 
 void test("OMP-01: an attachDaemon that throws synchronously paints disconnected with its code and never throws at the host (P5-D8)", async () => {
@@ -840,14 +840,14 @@ void test("OMP-04: the retry command before session start reports realm not star
   assert.equal(await retryCommandOf(fixture.pi).handler(), "realm not started");
 });
 
-void test("OMP-05: required mode refuses host edit while the realm is non-active; the Realm write reaches the daemon (P5-D6)", async () => {
+void test("OMP-05: required mode lets the Realm edit reach the daemon while non-active, like the Realm write (P5-D6)", async () => {
   const fixture = makeFixture({ mode: "fail-closed", snapshot: CONNECTING });
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitForSettledDetails(fixture);
   const toolCall = toolCallOf(fixture.pi);
 
   assert.equal(await toolCall({ toolName: "write" }), undefined, "the Realm write goes to the daemon gate, not the guard");
-  assert.deepEqual(await toolCall({ toolName: "edit" }), { block: true, reason: "REALM_NOT_ACTIVE" });
+  assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit goes to the daemon gate with the write");
   assert.equal(
     await guardHostToolCall("write", null, toolSetOf(fixture.pi)),
     undefined,
@@ -857,35 +857,61 @@ void test("OMP-05: required mode refuses host edit while the realm is non-active
   assert.equal(fixture.daemon.count("status"), 3, "the attach, the Realm write and the guarded edit each read the daemon status once");
 });
 
-void test("OMP-05 (c): required mode blocks an edit when the status snapshot says not active (P5-D6)", async () => {
+void test("OMP-05 (c): required mode lets the Realm edit reach the daemon in every non-active state (P5-D6)", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
   fixture.daemon.snapshot = { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
-  assert.deepEqual(await toolCall({ toolName: "edit" }), { block: true, reason: "REALM_UNBOUND" });
+  assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon gate when unbound");
   fixture.daemon.snapshot = { state: "stopping", reason: "stopping", lastTransitionAt: CLOCK_ISO };
-  assert.deepEqual(await toolCall({ toolName: "edit" }), { block: true, reason: "REALM_STOPPING" });
+  assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon gate when stopping");
   fixture.daemon.snapshot = CONNECTING;
-  assert.deepEqual(await toolCall({ toolName: "edit" }), { block: true, reason: "REALM_NOT_ACTIVE" });
+  assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon gate when connecting");
   assert.deepEqual(fixture.ui.notifications, [], "required refusals carry no advisory warning");
 });
 
-void test("OMP-05: advisory mode warns visibly and lets the guarded call through (P5-D6)", async () => {
+void test("OMP-05: advisory mode lets the Realm edit reach the daemon without a guard warning (P5-D6)", async () => {
   const fixture = makeFixture({ mode: "advisory", snapshot: CONNECTING });
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitForSettledDetails(fixture);
   const toolCall = toolCallOf(fixture.pi);
 
-  // The Realm write reaches the daemon, which carries its warning (B1), so the guard itself warns only for the edit.
+  // The Realm write and edit both reach the daemon, which carries the write warning (B1), so the guard warns for neither.
   assert.equal(await toolCall({ toolName: "write" }), undefined, "the Realm write passes the guard to the daemon");
-  assert.equal(await toolCall({ toolName: "edit" }), undefined);
-  assert.equal(fixture.ui.notifications.length, 1, "the guarded edit warns");
-  for (const warning of fixture.ui.notifications) {
-    assert.match(warning, /connecting/, "warning names the state");
-    assert.match(warning, /advisory policy/, "warning states the advisory policy");
-  }
+  assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit passes the guard to the daemon");
+  assert.deepEqual(fixture.ui.notifications, [], "the guard attaches no warning to the Realm edit");
+});
+
+void test("OMP-05: checkpoint_create and checkpoint_restore read the daemon status like the write, checkpoint_list passes untouched (P5-D6)", async () => {
+  const fixture = makeFixture({ mode: "fail-closed", snapshot: CONNECTING });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitForSettledDetails(fixture);
+  const toolCall = toolCallOf(fixture.pi);
+  const statusReadsBefore = fixture.daemon.count("status");
+
+  assert.equal(await toolCall({ toolName: "checkpoint_create" }), undefined, "checkpoint_create goes to the daemon gate, not the guard early pass");
+  assert.equal(await toolCall({ toolName: "checkpoint_restore" }), undefined, "checkpoint_restore goes to the daemon gate, not the guard early pass");
+  assert.equal(fixture.daemon.count("status"), statusReadsBefore + 2, "each of create and restore reads the daemon status once");
+  assert.equal(await toolCall({ toolName: "checkpoint_list" }), undefined, "checkpoint_list passes the guard");
+  assert.equal(fixture.daemon.count("status"), statusReadsBefore + 2, "checkpoint_list is read-only and reads no status");
+});
+
+void test("OMP-05 (d): an unreadable status refuses checkpoint_create and checkpoint_restore under advisory, and lets the daemon decide them under fail-closed (P5-D6, CR-01)", async () => {
+  const advisory = makeFixture({ mode: "advisory" });
+  startHandlerOf(advisory.pi)(advisory.ctx);
+  await waitUntil(() => lastLabel(advisory.ui) === ACTIVE_LABEL);
+  advisory.daemon.failStatus = "REALM_NOT_ACTIVE";
+  assert.deepEqual(await toolCallOf(advisory.pi)({ toolName: "checkpoint_create" }), { block: true, reason: "REALM_NOT_ACTIVE" }, "advisory refuses create the daemon has not confirmed");
+  assert.deepEqual(await toolCallOf(advisory.pi)({ toolName: "checkpoint_restore" }), { block: true, reason: "REALM_NOT_ACTIVE" }, "advisory refuses restore the daemon has not confirmed");
+
+  const required = makeFixture({ mode: "fail-closed" });
+  startHandlerOf(required.pi)(required.ctx);
+  await waitUntil(() => lastLabel(required.ui) === ACTIVE_LABEL);
+  required.daemon.failStatus = "REALM_NOT_ACTIVE";
+  assert.equal(await toolCallOf(required.pi)({ toolName: "checkpoint_create" }), undefined, "fail-closed never hides checkpoint_create, so the daemon decides it");
+  assert.equal(await toolCallOf(required.pi)({ toolName: "checkpoint_restore" }), undefined, "fail-closed never hides checkpoint_restore, so the daemon decides it");
 });
 
 void test("OMP-05: read, list, status, and retry pass the guard untouched without reading status (P5-D6)", async () => {
@@ -903,7 +929,7 @@ void test("OMP-05: read, list, status, and retry pass the guard untouched withou
   assert.deepEqual(fixture.ui.notifications, [], "pass-through attaches no warning");
 });
 
-void test("OMP-05 (d): required mode blocks an edit when the status fetch times out (P5-D6)", async () => {
+void test("OMP-05 (d): required mode lets the Realm edit reach the daemon when the status fetch times out (P5-D6)", async () => {
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
@@ -912,7 +938,7 @@ void test("OMP-05 (d): required mode blocks an edit when the status fetch times 
   const verdict = toolCallOf(fixture.pi)({ toolName: "edit" });
   expireTimer(fixture.ctx, GUARD_STATUS_BUDGET_MS);
 
-  assert.deepEqual(await verdict, { block: true, reason: "TOOL_TIMEOUT" });
+  assert.equal(await verdict, undefined, "fail-closed never hides the Realm edit, so the daemon decides it");
   assert.deepEqual(fixture.ui.notifications, [], "required mode does not warn on an unreadable status");
 });
 
@@ -992,7 +1018,7 @@ void test("timers: a settled attach and a settled guard read leave no timer arme
   const budgetHandle = armedTimer(fixture.ctx, STARTUP_BUDGET_MS).handle;
   assert.ok(fixture.ctx.cleared.includes(budgetHandle), "the settled attach clears its budget");
 
-  assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "edit" }), { block: true, reason: "POLICY_DENIED" });
+  assert.equal(await toolCallOf(fixture.pi)({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon like the write");
   const guardHandle = armedTimer(fixture.ctx, GUARD_STATUS_BUDGET_MS).handle;
   assert.ok(fixture.ctx.cleared.includes(guardHandle), "the settled guard read clears its timeout");
   assert.equal(fixture.ctx.intervals.length, 1, "the poll is the only interval and stays armed until shutdown");
@@ -1042,10 +1068,11 @@ void test("OMP-02 / MED-03: a throwing status write leaves the paint cache stale
 
 // The fail-closed allowlist (docs/integration/omp.md, Enforcement spike rule 1): the read-only built-ins, the Realm tools, and bash,
 // which the tool_call guard refuses with a catalogue code (OMPX-03).
-const FAIL_CLOSED_ALLOWLIST = ["ask", "bash", "exec", "glob", "grep", "list", "read", "status", "todo", "wait", "write"];
+const FAIL_CLOSED_ALLOWLIST = ["ask", "bash", "checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "glob", "grep", "list", "read", "rollback", "status", "todo", "wait", "write"];
 // Built-ins a fail-closed attach must remove, including web_search (network outside the realm's egress policy).
-const REMOVED_BUILTINS = ["ast_edit", "debug", "edit", "eval", "lsp", "task", "web_search"];
-const REALM_TOOLS = ["exec", "list", "read", "status", "write"];
+// edit is not among them: the Realm edit shares its name and is kept like every Realm tool.
+const REMOVED_BUILTINS = ["ast_edit", "debug", "eval", "lsp", "task", "web_search"];
+const REALM_TOOLS = ["checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "list", "read", "rollback", "status", "write"];
 
 function sortedNames(names: readonly string[]): string[] {
   return [...names].sort();
@@ -1057,7 +1084,7 @@ function toolOf(pi: FakePi, name: string): HostToolDefinition {
   return tool;
 }
 
-void test("OMPX-02: the Realm tools register as exec, read, write, list and status, with no glob tool and retry kept as the command", () => {
+void test("OMPX-02: the Realm tools register as the ten model tools, with no glob tool and retry kept as the command", () => {
   const fixture = makeFixture();
   assert.deepEqual(sortedNames([...fixture.pi.tools.keys()]), REALM_TOOLS);
   assert.ok(!fixture.pi.tools.has("glob"), "no glob tool is registered");
@@ -1161,29 +1188,28 @@ void test("OMPX-03: in fail-closed mode the tool_call backstop refuses a host ba
   for (const toolName of ["web_search", "eval", "task", "ast_edit", "debug", "lsp"]) {
     assert.deepEqual(await toolCall({ toolName }), { block: true, reason: "POLICY_DENIED" }, `${toolName} is refused`);
   }
-  assert.deepEqual(await toolCall({ toolName: "edit" }), { block: true, reason: "POLICY_DENIED" }, "edit is refused with an active realm");
+  assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit passes to the daemon with an active realm");
   for (const toolName of ["glob", "grep", "ask", "todo", "wait", "read", "exec", "list", "status"]) {
     assert.equal(await toolCall({ toolName }), undefined, `${toolName} passes`);
   }
   assert.equal(await toolCall({ toolName: "write" }), undefined, "the Realm write passes the mutation check with an active realm");
 });
 
-void test("OMPX-04 / B9: advisory attach with the realm not active changes no tool: the Realm write and the built-ins stay active, a host bash call passes, and the guarded edit keeps the notice", async () => {
+void test("OMPX-04 / B9: advisory attach with the realm not active changes no tool: the Realm write and the built-ins stay active, a host bash call passes, and the Realm edit reaches the daemon without a guard warning", async () => {
   const fixture = makeFixture({ mode: "advisory", snapshot: CONNECTING });
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitForSettledDetails(fixture);
 
   assert.equal(fixture.pi.activeSets.length, 0, "nothing is removed, so the active set is never set");
   const active = fixture.pi.getActiveTools();
-  for (const name of ["write", "bash", ...REMOVED_BUILTINS, "glob", "grep"]) {
+  for (const name of ["write", "bash", "edit", ...REMOVED_BUILTINS, "glob", "grep"]) {
     assert.ok(active.includes(name), `${name} stays active`);
   }
   assert.equal(fixture.pi.tools.size, REALM_TOOLS.length, "the Realm tools stay registered");
   const toolCall = toolCallOf(fixture.pi);
   assert.equal(await toolCall({ toolName: "bash" }), undefined, "bash passes in advisory mode");
-  assert.equal(await toolCall({ toolName: "edit" }), undefined, "edit passes with a warning in advisory mode");
-  assert.equal(fixture.ui.notifications.length, 1);
-  assert.match(fixture.ui.notifications[0] ?? "", /advisory policy/);
+  assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit passes like the write in advisory mode");
+  assert.deepEqual(fixture.ui.notifications, [], "the guard warns for neither the write nor the Realm edit; the daemon carries the warning");
 });
 
 void test("B1 / T1: advisory with the realm not active forwards the Realm write to the daemon, shows its warning on every call, and returns the bytes and digest", async () => {
@@ -1417,9 +1443,9 @@ void test("P16 (c): in the same mode, a built-in that Omp puts back is removed a
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
-  await fixture.pi.setActiveTools([...fixture.pi.getActiveTools(), "edit"]);
+  await fixture.pi.setActiveTools([...fixture.pi.getActiveTools(), "eval"]);
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), { block: true, reason: "POLICY_DENIED" });
-  assert.ok(!fixture.pi.getActiveTools().includes("edit"), "edit is removed again");
+  assert.ok(!fixture.pi.getActiveTools().includes("eval"), "eval is removed again");
 });
 
 void test("P16 (d): a Realm tool that drops out of the active set is put back by the next guarded call in the same mode", async () => {
@@ -1447,7 +1473,7 @@ void test("P16 (e): a status whose mode cannot be read is refused: no host tool 
 
 const POLICY_DENIED_VERDICT: HostToolVerdict = { block: true, reason: "POLICY_DENIED" };
 // Every tool the fake Omp reports once the Realm tools are registered, each name once.
-const EVERY_TOOL: readonly string[] = [...new Set([...OMP_BUILTIN_TOOLS, "exec", "list", "status"])];
+const EVERY_TOOL: readonly string[] = [...new Set([...OMP_BUILTIN_TOOLS, "exec", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"])];
 
 function sameActive(pi: FakePi, expected: readonly string[]): boolean {
   return sortedNames(pi.getActiveTools()).join(",") === sortedNames(expected).join(",");
@@ -1608,7 +1634,7 @@ void test("P16 (lifecycle c): a failed restore followed by an unavailable daemon
   fixture.daemon.hangStatus = true;
   const failClosedEdit = toolCall({ toolName: "edit" });
   expireTimer(fixture.ctx, GUARD_STATUS_BUDGET_MS);
-  assert.deepEqual(await failClosedEdit, { block: true, reason: "TOOL_TIMEOUT" }, "fail-closed, as published, blocks edit");
+  assert.equal(await failClosedEdit, undefined, "fail-closed, as published, lets the Realm edit reach the daemon");
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST), "the unavailable-status path restores the plan");
 
   fixture.daemon.hangStatus = false;
@@ -1654,14 +1680,14 @@ void test("P16 (lifecycle e): a registered tool that disappears from the registr
   const fixture = makeFixture({ mode: "fail-closed" });
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
-  assert.ok(fixture.tools.removed.includes("edit"), "edit is owed while fail-closed removes it");
+  assert.ok(fixture.tools.removed.includes("eval"), "eval is owed while fail-closed removes it");
 
-  fixture.pi.dropBuiltin("edit");
+  fixture.pi.dropBuiltin("eval");
   fixture.daemon.mode = "advisory";
   assert.equal(await toolCallOf(fixture.pi)({ toolName: "bash" }), undefined);
-  assert.ok(!fixture.pi.getActiveTools().includes("edit"), "edit is not restored");
-  assert.ok(!(fixture.pi.activeSets.at(-1) ?? []).includes("edit"), "the advisory set never names edit");
-  assert.deepEqual(fixture.tools.removed, [], "edit leaves the owed list, and the other removals are restored");
+  assert.ok(!fixture.pi.getActiveTools().includes("eval"), "eval is not restored");
+  assert.ok(!(fixture.pi.activeSets.at(-1) ?? []).includes("eval"), "the advisory set never names eval");
+  assert.deepEqual(fixture.tools.removed, [], "eval leaves the owed list, and the other removals are restored");
 });
 
 void test("P16 (lifecycle f): a tool the user deactivated stays deactivated across a mode cycle", async () => {
@@ -1877,7 +1903,7 @@ void test("O4 R6: a second loss signal during a wait arms no second timer; realm
   const first = soleWait(fixture.ctx);
 
   // A second signal from the guard and one from the poll. The client is already released, so neither arms a timer.
-  assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "edit" }), { block: true, reason: "REALM_NOT_ACTIVE" });
+  assert.equal(await toolCallOf(fixture.pi)({ toolName: "edit" }), undefined, "the Realm edit is decided by the daemon, like the write");
   pollOf(fixture.ctx).callback();
   await yieldTurn();
   assert.deepEqual(pendingWaits(fixture.ctx).map((timer) => timer.handle), [first.handle], "still the one first wait");
@@ -1949,6 +1975,33 @@ void test("WR-01: a write whose delivered reply is undecodable reports AUDIT_OUT
   assert.equal(result.isError, true);
   assert.equal(fixture.daemon.dispatched.length, 1, "the write reaches the daemon once and is never dispatched again");
   assert.deepEqual(pendingWaits(fixture.ctx), [], "an undecodable reply is not a lost link, so no wait is armed");
+});
+
+void test("CR-01: a checkpoint_create or checkpoint_restore whose reply is lost after delivery reports AUDIT_OUTCOME_UNKNOWN and is not dispatched again", async () => {
+  const fixture = makeFixture();
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+
+  fixture.daemon.lostReply = "REALM_NOT_ACTIVE";
+  const created = await toolOf(fixture.pi, "checkpoint_create").execute("call-cp-create", { id: "c1" });
+  assert.deepEqual(created.details, { outcome: "refused", tool: "checkpoint_create", code: "AUDIT_OUTCOME_UNKNOWN", retryable: false });
+  assert.equal(created.isError, true);
+  const restored = await toolOf(fixture.pi, "checkpoint_restore").execute("call-cp-restore", { id: "c1" });
+  assert.deepEqual(restored.details, { outcome: "refused", tool: "checkpoint_restore", code: "AUDIT_OUTCOME_UNKNOWN", retryable: false });
+  assert.equal(restored.isError, true);
+  assert.equal(fixture.daemon.dispatched.length, 2, "each checkpoint mutation reaches the daemon once and is never dispatched again");
+});
+
+void test("CR-01: a checkpoint_list whose reply is lost keeps its code, like a read", async () => {
+  const fixture = makeFixture();
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+
+  fixture.daemon.lostReply = "REALM_NOT_ACTIVE";
+  const result = await toolOf(fixture.pi, "checkpoint_list").execute("call-cp-list", {});
+  assert.deepEqual(result.details, { outcome: "refused", tool: "checkpoint_list", code: "REALM_NOT_ACTIVE", retryable: true });
+  assert.equal(result.isError, true);
+  assert.equal(fixture.daemon.dispatched.length, 1, "the list reaches the daemon once");
 });
 
 void test("CR-01: a write the daemon refuses with REALM_NOT_ACTIVE in its reply keeps that code and is not reported as unknown", async () => {
@@ -2239,7 +2292,7 @@ void test("failed poll mode changes retain last applied posture and unreadable g
       const noticesBeforeEdit = fixture.ui.notifications.length;
       const pending = toolCallOf(fixture.pi)({ toolName: "edit" });
       expireTimer(fixture.ctx, GUARD_STATUS_BUDGET_MS);
-      assert.deepEqual(await pending, { block: true, reason: "TOOL_TIMEOUT" }, `${previous}, ${failure}: an unreadable status refuses edit`);
+      assert.deepEqual(await pending, previous === "advisory" ? { block: true, reason: "TOOL_TIMEOUT" } : undefined, `${previous}, ${failure}: an unreadable status refuses edit only under advisory`);
       assert.equal(fixture.ui.notifications.length, noticesBeforeEdit, `${previous}, ${failure}: the refused edit adds no notification`);
       assert.equal(fixture.view().mode, previous);
     }
@@ -2266,7 +2319,7 @@ void test("failed guarded mode changes never paint the requested posture", async
       const noticesBeforeEdit = fixture.ui.notifications.length;
       const pending = toolCallOf(fixture.pi)({ toolName: "edit" });
       expireTimer(fixture.ctx, GUARD_STATUS_BUDGET_MS);
-      assert.deepEqual(await pending, { block: true, reason: "TOOL_TIMEOUT" }, `${previous}, ${failure}: an unreadable status refuses edit`);
+      assert.deepEqual(await pending, previous === "advisory" ? { block: true, reason: "TOOL_TIMEOUT" } : undefined, `${previous}, ${failure}: an unreadable status refuses edit only under advisory`);
       assert.equal(fixture.ui.notifications.length, noticesBeforeEdit, `${previous}, ${failure}: the refused edit adds no notification`);
       assert.equal(fixture.view().mode, previous);
     }
@@ -2433,7 +2486,7 @@ void test("bounds: the guarded status read and the repaint poll use bounds.guard
   const verdict = toolCallOf(fixture.pi)({ toolName: "edit" });
   assert.ok(fixture.ctx.timeouts.includes(70), "the guarded read is bounded by the overridden budget");
   expireTimer(fixture.ctx, 70);
-  assert.deepEqual(await verdict, { block: true, reason: "TOOL_TIMEOUT" });
+  assert.equal(await verdict, undefined, "fail-closed lets the Realm edit reach the daemon when the guarded read times out");
 });
 
 void test("bounds: bounds.reattach.retryCap and the delay window bound the re-attach streak", async () => {

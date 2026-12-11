@@ -18,6 +18,7 @@ export const ANNOTATION_PINS: Readonly<Record<string, AnnotationPin>> = {
   exec: { title: "Run command", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   read: { title: "Read file", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   write: { title: "Write file", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  edit: { title: "Edit file", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
   list: { title: "List directory", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   status: { title: "Realm status", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   retry: {
@@ -27,6 +28,10 @@ export const ANNOTATION_PINS: Readonly<Record<string, AnnotationPin>> = {
     idempotentHint: true,
     openWorldHint: false,
   },
+  checkpoint_create: { title: "Create checkpoint", readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  checkpoint_restore: { title: "Restore checkpoint", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  checkpoint_list: { title: "List checkpoints", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  rollback: { title: "Roll back writes", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
 };
 
 export const HINT_KEYS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const;
@@ -174,7 +179,9 @@ function derivedViolations(name: string, annotations: JsonRecord, frozen: Readon
   } else if (name === "write") {
     violations.push(`${name}: the frozen definition must take content`);
   }
-  if (has("path") && !has("content") && annotations["readOnlyHint"] !== true) {
+  // edit takes a path and no content, but it mutates through the write path: the anchored replace is named
+  // by find/replace, not content, so the path-alone rule would misclassify it as read-only.
+  if (has("path") && !has("content") && name !== "edit" && annotations["readOnlyHint"] !== true) {
     violations.push(`${name}: readOnlyHint must be true because the frozen definition takes a path and no content`);
   }
   if (has("argv")) {

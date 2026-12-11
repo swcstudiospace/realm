@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { OpenShellRunnerError } from "../../src/runtime/openshell.js";
 import { type ErrorCode, makeRealmError } from "../../src/core/errors.js";
 import type { State } from "../../src/core/states.js";
@@ -14,6 +15,7 @@ import {
   SESSION,
   WORKLOAD,
   makeHarness,
+  nextTurn,
   refusal,
   type Harness,
 } from "../support/fake-tools.js";
@@ -413,6 +415,58 @@ void test("R3: a malformed tenancy in the call context is refused before any aud
   assert.equal(h.doc(), "original");
 });
 
+
+void test("R3: a tenancy that is not an object, or a work that is not a work object, is SCHEMA_INVALID before any audit line", async (t) => {
+  // isTenancy / isTenancyWork non-object guards: null, a string and an array at
+  // either level all refuse at the context check, with no audit line.
+  const malformed: readonly unknown[] = [
+    null,
+    "swarm-lane",
+    ["swarm-lane"],
+    { kind: "human", work: null },
+    { kind: "human", work: ["claim-1"] },
+    { kind: "human", work: "claim-1" },
+  ];
+  for (const tenancy of malformed) {
+    const h = makeHarness(t);
+    const outcome = await h.dispatcher.call({ write: { path: "doc.txt", content: "never" } }, { tenancy } as never);
+    assert.deepEqual(outcome, refusal("write", "SCHEMA_INVALID", false));
+    assert.equal(h.doc(), "original");
+    assert.equal(h.auditText(), "");
+  }
+});
+
+void test("R3: a tenancy without exactly the kind and work keys is SCHEMA_INVALID before any audit line", async (t) => {
+  const malformed: readonly unknown[] = [
+    { kind: "human" },
+    { kind: "human", work: { claimId: "claim-1" }, extra: true },
+    { kind2: "human", work2: { claimId: "claim-1" } },
+  ];
+  for (const tenancy of malformed) {
+    const h = makeHarness(t);
+    const outcome = await h.dispatcher.call({ write: { path: "doc.txt", content: "never" } }, { tenancy } as never);
+    assert.deepEqual(outcome, refusal("write", "SCHEMA_INVALID", false));
+    assert.equal(h.doc(), "original");
+    assert.equal(h.auditText(), "");
+  }
+});
+
+void test("R3: a swarm-lane tenancy carrying a correlation stamps through, a malformed correlation refuses", async (t) => {
+  const h = makeHarness(t);
+  const tenancy = { kind: "swarm-lane", work: { claimId: "claim-1", correlation: "corr-9" } } as const;
+  expectDone(await h.dispatcher.call({ write: { path: "doc.txt", content: "stamped" } }, { tenancy }), "write");
+  assert.deepEqual(h.auditLines().map((line) => line["tenancy"]), [tenancy, tenancy]);
+
+  const bad = makeHarness(t);
+  const outcome = await bad.dispatcher.call(
+    { write: { path: "doc.txt", content: "never" } },
+    { tenancy: { kind: "swarm-lane", work: { claimId: "claim-1", correlation: "bad corr!" } } },
+  );
+  assert.deepEqual(outcome, refusal("write", "SCHEMA_INVALID", false));
+  assert.equal(bad.doc(), "original");
+  assert.equal(bad.auditText(), "");
+});
+
 void test("EXEC-03: the audit lines of an argv exec name the caller's argv and carry no watchdog text, while the runner got the wrapper", async (t) => {
   const h = makeHarness(t);
   expectDone(await h.dispatcher.call({ exec: { argv: [...WORKLOAD] } }), "exec");
@@ -441,4 +495,77 @@ void test("EXEC-03: a runner that rejects as timed out still gives the retryable
   assert.deepEqual(h.phases(), ["admission", "result"]);
   assert.equal(h.auditLines()[1]?.["outcome"], "TOOL_TIMEOUT");
   assert.equal(h.runs[0]?.options.timeoutMs, 28000);
+});
+
+void test("TOOL-03 rollback: a correlationId addressing seq 0 is SCHEMA_INVALID before any plan is derived (F-4)", async (t) => {
+  const h = makeHarness(t);
+  const ledger = join(h.stateDir, "ledger");
+  mkdirSync(ledger, { recursive: true });
+  const record = {
+    seq: 0,
+    prev: "0".repeat(64),
+    at: "2026-01-01T00:00:00.000Z",
+    sessionId: SESSION,
+    correlationId: "c0",
+    tool: "write",
+    outcome: "ok",
+    call: "1".repeat(64),
+    auditSeq: 1,
+  };
+  writeFileSync(join(ledger, `${SESSION}.chain.jsonl`), `${JSON.stringify(record)}\n`, "utf8");
+  const outcome = await h.dispatcher.call({ rollback: { correlationId: "c0", dryRun: true } });
+  assert.deepEqual(outcome, refusal("rollback", "SCHEMA_INVALID", false));
+  assert.equal(h.doc(), "original", "no plan is executed");
+});
+
+void test("TOOL-03: a throwing audit-line observer is contained and never fails the call", async (t) => {
+  // #append's catch: appendAudit has already made the line durable when the
+  // observer (the ledger poke) throws, so the call still lands its pair.
+  let calls = 0;
+  const h = makeHarness(t, {
+    onAuditLine: () => {
+      calls += 1;
+      throw new Error("ledger poke failed");
+    },
+  });
+  expectDone(await h.dispatcher.call({ status: {} }), "status");
+  assert.equal(calls, 2, "the observer was poked for admission and result, and threw both times");
+  assert.deepEqual(h.phases(), ["admission", "result"]);
+});
+
+void test("TOOL-03: checkpoint_create with a session id that is not the bound workspace's derives no entry and refuses SCHEMA_INVALID", async (t) => {
+  // makeHarness injects no checkpointEntry and stores no registry entry for
+  // SESSION, so #checkpointScope reaches workspaceEntryOf, which rejects any
+  // id other than the one derived from the pinned root.
+  const h = makeHarness(t);
+  const outcome = await h.dispatcher.call({ checkpoint_create: { id: "cp1" } });
+  assert.deepEqual(outcome, refusal("checkpoint_create", "SCHEMA_INVALID", false));
+  assert.deepEqual(h.phases(), ["admission", "result"]);
+  assert.equal(h.auditLines()[1]?.["outcome"], "SCHEMA_INVALID");
+});
+
+void test("TOOL-04: a write in connecting is held open, then lands when active is reached (D-91)", async (t) => {
+  const h = makeHarness(t, { state: "connecting", policy: { ...ADVISORY, toolQueueMs: 5000 } });
+  const pending = h.dispatcher.call({ write: { path: "doc.txt", content: "queued" } });
+  await nextTurn();
+  assert.equal(h.listeners(), 1, "the write is subscribed to the state bus while it waits");
+  assert.equal(h.doc(), "original", "nothing is written while connecting");
+  h.machine.transition("active", "container running");
+  const outcome = await pending;
+  expectDone(outcome, "write");
+  assert.equal(h.doc(), "queued");
+  assert.equal(h.listeners(), 0, "settling removed the queue listener");
+});
+
+void test("TOOL-04: an edit in connecting is held open, then lands when active is reached (D-91)", async (t) => {
+  const h = makeHarness(t, { state: "connecting", policy: { ...ADVISORY, toolQueueMs: 5000 } });
+  const pending = h.dispatcher.call({ edit: { path: "doc.txt", find: "original", replace: "edited-after-queue" } });
+  await nextTurn();
+  assert.equal(h.listeners(), 1, "the edit is subscribed to the state bus while it waits");
+  assert.equal(h.doc(), "original", "nothing is edited while connecting");
+  h.machine.transition("active", "container running");
+  const outcome = await pending;
+  expectDone(outcome, "edit");
+  assert.equal(h.doc(), "edited-after-queue");
+  assert.equal(h.listeners(), 0, "settling removed the queue listener");
 });
