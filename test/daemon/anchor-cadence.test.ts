@@ -14,6 +14,7 @@ import { doctorDigest, rollbackReceiptDigest, verifyAnchorDigest } from "../../s
 import { CheckpointLedger, anchorJobsOfKind, receiptIdForCadenceAnchor } from "../../src/audit/checkpoint-chain.js";
 import { enqueueRollbackReceiptDigest, startAnchorCadence } from "../../src/daemon/seams.js";
 import type { SessionEntry } from "../../src/daemon/sessions.js";
+import { boundedWait, testTimeout } from "../support/timing.js";
 
 const SID = "s3-cadence";
 const PSEUDONYM = "0123456789abcdef";
@@ -96,7 +97,7 @@ void test("93 rollback hook: a malformed receipt or a throwing resolver fails as
   assert.equal(anchorJobsOfKind(stateDir, SID, "rollback").length, 0);
 });
 
-void test("93 cadence tick: the doctorChecksOf snapshot enqueues one pending doctor job at the doctor digest", async (t) => {
+void test("93 cadence tick: the doctorChecksOf snapshot enqueues one pending doctor job at the doctor digest", testTimeout(30_000), async (t) => {
   const stateDir = makeStateDir(t);
   const ledger = new CheckpointLedger({ stateDir, sessionId: SID });
   const rows = [
@@ -112,8 +113,10 @@ void test("93 cadence tick: the doctorChecksOf snapshot enqueues one pending doc
     intervalMs: 5,
     stateDir,
     pseudonymOf: () => PSEUDONYM,
+    // metricsOf throws: contained per digest (F-4), so the doctor supplier
+    // later in the same tick still runs. Asserted below via zero metrics jobs.
     metricsOf: () => {
-      throw new Error("unused in this tick test");
+      throw new Error("metrics unavailable");
     },
     entriesOf: () => [entry],
     sources: {
@@ -126,8 +129,11 @@ void test("93 cadence tick: the doctorChecksOf snapshot enqueues one pending doc
   t.after(stop);
   // The supplier resolves during the tick, before the synchronous enqueue, so
   // awaiting it lands after the doctor job is minted with no wall-clock wait.
-  assert.equal(await ticked, true);
+  // boundedWait fail-fasts (and its ref'd timer keeps the loop alive while the
+  // cadence's own timer is unref'd) instead of hanging to a runner cancel.
+  assert.equal(await boundedWait(ticked, "the cadence doctor supplier"), true);
   stop();
+  assert.equal(anchorJobsOfKind(stateDir, SID, "metrics").length, 0, "the throwing metrics source minted nothing");
   const jobs = anchorJobsOfKind(stateDir, SID, "doctor");
   assert.equal(jobs.length, 1);
   const job = jobs[0];
@@ -138,7 +144,7 @@ void test("93 cadence tick: the doctorChecksOf snapshot enqueues one pending doc
   assert.equal(verifyAnchorDigest("doctor", digest, job.record), true);
 });
 
-void test("93 cadence tick: a throwing source is contained as a skipped tick and never escapes the timer (F-2)", async (t) => {
+void test("93 cadence tick: a throwing source is contained as a skipped tick and never escapes the timer (F-2)", testTimeout(30_000), async (t) => {
   const stateDir = makeStateDir(t);
   const ledger = new CheckpointLedger({ stateDir, sessionId: SID });
   const entry = { sessionId: SID, handle: { ledger } } as unknown as SessionEntry;
@@ -146,26 +152,41 @@ void test("93 cadence tick: a throwing source is contained as a skipped tick and
   const ticked = new Promise<boolean>((resolve) => {
     resolveTick = resolve;
   });
+  let resolveContinued!: (value: boolean) => void;
+  const continued = new Promise<boolean>((resolve) => {
+    resolveContinued = resolve;
+  });
   const stop = startAnchorCadence({
     intervalMs: 5,
     stateDir,
     pseudonymOf: () => PSEUDONYM,
     metricsOf: () => {
-      throw new Error("unused in this tick test");
+      throw new Error("metrics unavailable");
     },
     entriesOf: () => [entry],
     sources: {
+      // The throwing path is this test's explicit subject: the supplier
+      // signals before it throws, so the signal proves the tick reached it.
       doctorChecksOf: () => {
         resolveTick(true);
         throw new Error("boom raw runtime text");
       },
+      // Runs after the doctor supplier in the same tick (F-4): its signal
+      // proves the throw was contained per digest and did not abort the tick.
+      binaryDigestsOf: () => {
+        resolveContinued(true);
+        return [];
+      },
     },
   });
   t.after(stop);
-  // The supplier throws inside the tick; awaiting its signal proves the tick
-  // ran, and reaching the assertions proves the throw never escaped the
-  // interval callback (an escape would crash this test process).
-  assert.equal(await ticked, true);
+  // boundedWait fail-fasts (and its ref'd timer keeps the loop alive while the
+  // cadence's own timer is unref'd) instead of hanging to a runner cancel. The
+  // throw never escapes the interval callback: an escape would crash this
+  // test process, and reaching the assertions proves containment.
+  assert.equal(await boundedWait(ticked, "the throwing cadence doctor supplier"), true);
+  assert.equal(await boundedWait(continued, "the cadence tick continuation past the throwing doctor supplier"), true);
   stop();
   assert.equal(anchorJobsOfKind(stateDir, SID, "doctor").length, 0);
+  assert.equal(anchorJobsOfKind(stateDir, SID, "binary-digests").length, 0);
 });

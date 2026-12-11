@@ -337,12 +337,15 @@ function verifyOne(target: Target, pins: AuditCheckOptions): FileOutcome {
 }
 
 // Phase 93 equivocation evidence at the broken `line` (1-based): two competing
-// successors at one seq — distinct lines carrying the same seq and the same
-// prev (anchor-digests.ts EquivocationSide). The broken line anchors the
-// (seq, prev) group; every line in the file with that pair contributes a side
-// keyed by its line hash. Undefined when the broken line is not a parsed
-// successor, or no second distinct successor shares its seq+prev — a plain
-// tampered predecessor is a chain break, not an equivocation.
+// successors at one seq. The builder's definition (anchor-digests.ts
+// EquivocationSide/buildEquivocationEvidence) is seq + distinct line hash:
+// each side carries its OWN prev and the sides are ordered by lineSha256, so
+// grouping is by seq alone, never by prev — forked successors that diverge
+// earlier (different prevs) are still competing successors at that seq. The
+// broken line anchors the seq; the first two distinct line hashes at that seq
+// are the sides. Undefined when the broken line is not a parsed successor, or
+// no second distinct successor shares its seq — a plain tampered predecessor
+// is a chain break, not an equivocation.
 function equivocationOf(file: string, line: number): { readonly evidence: EquivocationEvidence; readonly digest: string } | undefined {
   try {
     const lines = splitAuditLines(readFileSync(file)).map((bytes) => Buffer.from(bytes));
@@ -361,24 +364,39 @@ function equivocationOf(file: string, line: number): { readonly evidence: Equivo
     if (anchor === undefined) {
       return undefined;
     }
-    const sides = new Map<string, EquivocationSide>();
+    // Single pass (F-2): parse first and hash only seq-matching lines, skip
+    // byte-identical repeats of a found side without rehashing, and stop as
+    // soon as both sides are found.
+    let first: EquivocationSide | undefined;
+    let second: EquivocationSide | undefined;
+    const sideBytes: Buffer[] = [];
     for (const bytes of lines) {
       const parsed = successorOf(bytes);
-      if (parsed === undefined || parsed.seq !== anchor.seq || parsed.prev !== anchor.prev) {
+      if (parsed === undefined || parsed.seq !== anchor.seq) {
+        continue;
+      }
+      if (sideBytes.some((seen) => seen.equals(bytes))) {
         continue;
       }
       const lineSha256 = sha256Hex(bytes);
-      if (!sides.has(lineSha256)) {
-        sides.set(lineSha256, { prev: parsed.prev, lineSha256 });
+      if (lineSha256 === first?.lineSha256 || lineSha256 === second?.lineSha256) {
+        continue;
+      }
+      sideBytes.push(bytes);
+      const side: EquivocationSide = { prev: parsed.prev, lineSha256 };
+      if (first === undefined) {
+        first = side;
+      } else {
+        second = side;
+      }
+      if (second !== undefined) {
+        break;
       }
     }
-    const distinct = [...sides.values()];
-    const a = distinct[0];
-    const b = distinct[1];
-    if (a === undefined || b === undefined) {
+    if (first === undefined || second === undefined) {
       return undefined;
     }
-    const evidence = buildEquivocationEvidence({ seq: anchor.seq, a, b });
+    const evidence = buildEquivocationEvidence({ seq: anchor.seq, a: first, b: second });
     return { evidence, digest: equivocationDigest(evidence) };
   } catch {
     return undefined;

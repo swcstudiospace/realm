@@ -19,7 +19,7 @@ import {
   pseudonymForSession,
 } from "../audit/anchor-key.js";
 import type { AnchorPublisher } from "../audit/checkpoint-chain.js";
-import type { BinaryDigestPair, DoctorDigestEntry } from "../audit/anchor-digests.js";
+import type { DoctorDigestEntry } from "../audit/anchor-digests.js";
 import { readAuditHead } from "../audit/chain.js";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { loadRuntimeConfig, runtimeRootsOf } from "../runtime/config.js";
@@ -226,16 +226,21 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
     });
     // Phase 93 cadence gate: enabled only when the anchor carries a pseudonym
     // resolver, i.e. only in daemon-keypair mode (loadDaemonAnchorKey succeeded).
-    const binaryDigests: readonly BinaryDigestPair[] | undefined =
-      anchor?.pseudonymOf === undefined ? undefined : await productionBinaryDigests(deps.env, writeStderr);
-    const doctorChecks: readonly DoctorDigestEntry[] | undefined =
+    // F-3: the binary and doctor startup snapshots run concurrently. Each
+    // helper contains its own failures (undefined on failure), and both are
+    // still awaited before start serves, so containment and the pre-serve
+    // timing are unchanged — only the serial latency is gone.
+    const [binaryDigests, doctorChecks] =
       anchor?.pseudonymOf === undefined
-        ? undefined
-        : await productionDoctorChecks(
-            { stateDir, policyPath: defaultPolicyPath(stateDir), env: deps.env, runtimeConfig: config },
-            deps.runChecks ?? runChecks,
-            writeStderr,
-          );
+        ? ([undefined, undefined] as const)
+        : await Promise.all([
+            productionBinaryDigests(deps.env, writeStderr),
+            productionDoctorChecks(
+              { stateDir, policyPath: defaultPolicyPath(stateDir), env: deps.env, runtimeConfig: config },
+              deps.runChecks ?? runChecks,
+              writeStderr,
+            ),
+          ]);
     try {
       started = await start({
         stateDir,
