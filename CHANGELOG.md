@@ -4,6 +4,48 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
+### Added
+- feat(web3): wire binary-digest + rollback-receipt cadence sources (Phase 93) (6748db1e)
+- feat(web3): anchor digest cadence features (Phase 93 anchors) (3b34e86a)
+- feat(privacy): status --minimal 2-state view + monitoring-tee contract (Phase 93 surfaces) (7b4f12b6)
+- feat(web3): devnet anchor keypair, v3 pseudonym memos, anchor-verified rollback (Phase 92) (822cb4ed)
+- feat(capacity): structured admission refusal + 8-sandbox live proof (Phase 90) (#342) (6d548e3e)
+- feat(tools): checkpoint/rollback/edit command suite (Phase 91) (f48563cc)
+- feat(ci): re-roll hardened three-bot Muse Review template (#341) (4f794232)
+- feat(ci): update Muse Review caller to three-bot template (#337) (db446b5e)
+- feat(host): session-wide Muse enforcement via ssh-session + Landlock (Phase 89) (a5ab011f)
+- feat(doctor): multi-stack isolation guard check (SPE-47115) (318f6a5c)
+- feat(gates): expand coverage floors to 8 dirs with waivers (SPE-47110) (b7cfb183)
+- feat(gates): mutation survivor budget + breaking-guard in ci.yml (SPE-47111) (fd2048f7)
+- feat(host): add muse-ssh host id and exact tailnet-IP egress (af7fc3cb)
+
+### Fixed
+- fix(ci): publish job unblocked (breaking-guard transitive-need skip) + audit pubkey correction (#348) (8cc8045f)
+- fix(gates): replace stale W-2026-12-10-12 with W-2026-12-11-13 for v14 audit-status (3a226984)
+- fix(tools): review round-1 — guard checkpoint tools, close edit race, seq-0 refusal (621c4735)
+- fix(host): green PR335 CI — usage pin, readiness hint, importer pin, Omp closure (3eab7e02)
+
+### Documentation
+- docs: refresh AGENTS milestone status through v14.0 + supported line 0.14.x (#347) (d0bf05a3)
+
+### Maintenance
+- test(doctor): e2e doctor list includes anchor item (rebase onto fixed P91) (2f9b98fb)
+- test(tools): close src/tools coverage gap — scope fallbacks, tenancy guards, replay attribution (05c854a1)
+- test(tools): behavioral tests for checkpoint/rollback/edit tools (Phase 91) (aa92a4fa)
+- test(smoke): eleven-tool pins for mcp-smoke annotations (PR343 CI) (67dee007)
+- test(tools): align Q9/names/timeline/OMPR-05 pins with 11-tool surface (c67029a7)
+- test(doctor): multi-stack pin accounts for muse-ssh item (36d370ea)
+- test(doctor): omp-plugin pin accounts for multi-stack + muse-ssh items (cc236c3d)
+- ci: bump actions/setup-node (8e3f2b95)
+- ci: retrigger checks on merged live-evidence gate fix (#334) (7f5e0f3e)
+- ci: retrigger checks on merged live-evidence gate fix (#334) (bc489774)
+- ci: retrigger checks on merged live-evidence gate fix (#334) (6ec00573)
+- ci: retrigger checks on merged live-evidence gate fix (#334) (467350da)
+- ci: retrigger checks on merged live-evidence gate fix (#334) (60f06c4d)
+- test(host): update mcp-config closed sets for muse-ssh (22 hosts) (522ed702)
+
 ## [0.13.0] - 2026-12-10
 
 ### Added
