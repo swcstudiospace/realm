@@ -1682,5 +1682,26 @@
       "name": "PreWriteObservation",
       "reason": "Rollback n2-4 test-only seam: the pre-write hook payload recorded by hook tests"
     }
+    ,
+    {
+      "file": "src/audit/anchor-digests.ts",
+      "name": "ANCHOR_JOB_KINDS",
+      "reason": "Phase 93 test-only seam: the closed cadence-kind vocabulary; tests pin it, checkpoint-chain reads it through isAnchorJobKind"
+    },
+    {
+      "file": "src/audit/anchor-digests.ts",
+      "name": "verifyAnchorDigest",
+      "reason": "Phase 93 test-only seam: the offline cadence verify comparison (recomputed digest vs record root); tests pin it as the operator verify path"
+    },
+    {
+      "file": "src/audit/checkpoint-chain.ts",
+      "name": "receiptIdForCadenceAnchor",
+      "reason": "Phase 93 test-only seam: the deterministic cadence receipt id, pinned by tests; the ledger composes it in-module"
+    },
+    {
+      "file": "src/audit/checkpoint-chain.ts",
+      "name": "anchorJobsOfKind",
+      "reason": "Phase 93 test-only seam: the per-kind queue fold; tests pin cadence job partitioning through it"
+    }
   ]
 }

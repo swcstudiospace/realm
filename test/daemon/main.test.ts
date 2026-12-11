@@ -3,8 +3,9 @@
 // over files in a temporary directory. No daemon is started and no process signal is registered.
 
 import { test, type TestContext } from "node:test";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { verifyAuditFile } from "../../src/audit/chain.js";
@@ -13,6 +14,7 @@ import { makeRealmError } from "../../src/core/errors.js";
 import { CONTROL_TIMEOUT_MS } from "../../src/daemon/channel.js";
 import {
   runDaemon,
+  ANCHOR_CADENCE_INTERVAL_MS,
   installFailureHandlers,
   type DaemonDeps,
   type DaemonSignal,
@@ -28,6 +30,7 @@ import { bindRoot } from "../../src/fs/root.js";
 import type { SessionContainers } from "../../src/runtime/session-execution.js";
 import { SessionStore } from "../../src/session/store.js";
 import { listWorkspaceEntryIds, workspaceRegistryDirOf, writeWorkspaceEntry } from "../../src/session/workspace-registry.js";
+import { loadOrGenerateAnchorKey } from "../../src/audit/anchor-key.js";
 
 // Every entry line is one JSON object written through the logger: ts, level, event, then code. The timestamp is checked
 // and dropped, so the rest of the line compares exactly.
@@ -976,4 +979,69 @@ void test("MULTI-03: a registry cleanup that fails is a reap failure: the report
     lines.some((value) => value["event"] === "daemon.failed" && value["code"] === "SCHEMA_INVALID"),
     "the start fails with the same code",
   );
+});
+
+void test("Phase 93: a daemon keypair enables the anchor cadence with the startup binary snapshot", async (t) => {
+  const dir = tempDir(t);
+  const raw = validConfig(dir);
+  loadOrGenerateAnchorKey(String(raw["stateDir"]));
+  const binDir = join(dir, "bin");
+  mkdirSync(binDir);
+  writeFileSync(join(binDir, "podman"), "fake podman\n");
+  chmodSync(join(binDir, "podman"), 0o755);
+  writeFileSync(join(binDir, "openshell"), "fake openshell\n");
+  chmodSync(join(binDir, "openshell"), 0o755);
+  const calls: DaemonStartOptions[] = [];
+  const h = harness(
+    { ...writeConfig(dir, raw), PATH: binDir },
+    {
+      start: (options) => {
+        calls.push(options);
+        return Promise.resolve(startedWith(Promise.resolve()));
+      },
+    },
+  );
+  assert.equal(await runDaemon(h.deps), 0);
+  const cadence = calls[0]?.anchorCadence;
+  assert.ok(cadence !== undefined, "loadDaemonAnchorKey succeeded, so the cadence is enabled");
+  assert.equal(cadence.intervalMs, ANCHOR_CADENCE_INTERVAL_MS);
+  assert.match(cadence.pseudonymOf?.("s3-cadence") ?? "", /^[0-9a-f]{16}$/);
+  assert.deepEqual(cadence.sources?.binaryDigestsOf?.(), [
+    { name: "openshell", sha256: createHash("sha256").update("fake openshell\n").digest("hex") },
+    { name: "podman", sha256: createHash("sha256").update("fake podman\n").digest("hex") },
+  ]);
+});
+
+void test("Phase 93: without a daemon keypair no cadence is enabled; with one but no binaries the source is absent", async (t) => {
+  const noKeyDir = tempDir(t);
+  const noKeyCalls: DaemonStartOptions[] = [];
+  const noKey = harness(writeConfig(noKeyDir, validConfig(noKeyDir)), {
+    start: (options) => {
+      noKeyCalls.push(options);
+      return Promise.resolve(startedWith(Promise.resolve()));
+    },
+  });
+  assert.equal(await runDaemon(noKey.deps), 0);
+  assert.equal(noKeyCalls[0]?.anchorCadence, undefined);
+
+  const emptyDir = tempDir(t);
+  const emptyRaw = validConfig(emptyDir);
+  loadOrGenerateAnchorKey(String(emptyRaw["stateDir"]));
+  const binDir = join(emptyDir, "bin");
+  mkdirSync(binDir);
+  const emptyCalls: DaemonStartOptions[] = [];
+  const empty = harness(
+    { ...writeConfig(emptyDir, emptyRaw), PATH: binDir },
+    {
+      start: (options) => {
+        emptyCalls.push(options);
+        return Promise.resolve(startedWith(Promise.resolve()));
+      },
+    },
+  );
+  assert.equal(await runDaemon(empty.deps), 0);
+  const cadence = emptyCalls[0]?.anchorCadence;
+  assert.ok(cadence !== undefined, "the cadence runs; only the binary source is absent");
+  assert.equal(cadence.intervalMs, ANCHOR_CADENCE_INTERVAL_MS);
+  assert.equal(cadence.sources, undefined);
 });

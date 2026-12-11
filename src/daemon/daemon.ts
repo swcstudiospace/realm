@@ -82,10 +82,13 @@ import {
   sessionQuotaUsage,
   statusResult,
   supervisorsOver,
+  enqueueRollbackReceiptDigest,
+  startAnchorCadence,
   workspaceRootOf,
   type BuildDaemonHandleOptions,
   type SocketProbe,
   type StatusResult,
+  type AnchorCadenceSources,
 } from "./seams.js";
 import { stopSessions } from "./teardown.js";
 import {
@@ -169,6 +172,15 @@ export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sess
   readonly clientBoundMs?: Partial<Record<"up" | "down", number>>;
   // The slack kept on a client bound for the reply. Defaults to DAEMON_REPLY_ALLOWANCE_MS.
   readonly replyAllowanceMs?: number;
+  // Phase 93 publish cadence. Absent, no cadence timer runs and no cadence job is
+  // enqueued. When set, the daemon enqueues redacted-digest jobs on the Phase 92
+  // queue per tick (seams.ts startAnchorCadence); a session with no pseudonym
+  // from pseudonymOf (or anchorPseudonymOf) enqueues nothing.
+  readonly anchorCadence?: {
+    readonly intervalMs: number;
+    readonly pseudonymOf?: (sessionId: string) => string | undefined;
+    readonly sources?: AnchorCadenceSources;
+  };
 }
 
 export interface StartedDaemon {
@@ -358,6 +370,19 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     monotonicMs: () => performance.now(),
     version: packageVersion(),
   });
+  // Phase 93 cadence timer: enqueues redacted digest jobs only; publishing stays
+  // on each ledger's drain, so a tick never blocks a tool call.
+  const stopAnchorCadence =
+    options.anchorCadence === undefined
+      ? undefined
+      : startAnchorCadence({
+          intervalMs: options.anchorCadence.intervalMs,
+          stateDir,
+          pseudonymOf: options.anchorCadence.pseudonymOf ?? options.anchorPseudonymOf ?? (() => undefined),
+          metricsOf: () => metrics.snapshot(),
+          entriesOf: () => registry.values(),
+          ...(options.anchorCadence.sources === undefined ? {} : { sources: options.anchorCadence.sources }),
+        });
   // The capability gate (CAPT-06): built only when the policy mode is enforce. enforce is the default (D34-1), so a policy
   // without capabilityTokens still mints and checks tokens; only mode off leaves no gate, and an incoming token member is ignored then.
   const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger });
@@ -644,6 +669,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // that code instead of resolving.
   const closeEverything = async (reason: ErrorCode | undefined): Promise<ErrorCode | undefined> => {
     logger.info("daemon.stopping");
+    stopAnchorCadence?.();
     downRequested = true;
     draining = true;
     await drainOthers();
@@ -875,6 +901,20 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
               dispatcherCall: (tool, callId) => entry.handle.dispatcher.call(tool, { correlationId: callId }),
             },
           });
+          // Feature 9 (event-driven, not cadence-polled): a returned receipt
+          // enqueues its digest on this session's ledger. Enqueue failure never
+          // fails the rollback: the receipt still returns and the failure logs
+          // one warn line. Without a pseudonym resolver the enqueue is skipped
+          // fail-closed (a sessionId-bearing cadence record is never minted).
+          const rollbackEnqueue = enqueueRollbackReceiptDigest({
+            ledger: entry.handle.ledger,
+            sessionId: resolved.sessionId,
+            receipt,
+            pseudonymOf: options.anchorCadence?.pseudonymOf ?? options.anchorPseudonymOf,
+          });
+          if (rollbackEnqueue.outcome === "failed") {
+            logger.warn("rollback.anchor-enqueue-failed", { code: rollbackEnqueue.code, sessionId: resolved.sessionId });
+          }
           logger.info("rollback.result", {
             correlationId,
             sessionId: resolved.sessionId,

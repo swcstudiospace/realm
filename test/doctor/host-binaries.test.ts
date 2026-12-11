@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { runChecks, type CheckResult, type DoctorOptions } from "../../src/doctor/checks.js";
-import { hostBinaryPinsFromEnv } from "../../src/doctor/checks-host.js";
+import { hostBinaryDigests, hostBinaryPinsFromEnv } from "../../src/doctor/checks-host.js";
 import type { RunCommand } from "../../src/runtime/podman-probe.js";
 
 // The four host binaries are fake executable files in a temporary directory, and every --version call goes through an injected
@@ -401,4 +401,32 @@ void test("host-binaries: a REALM_DRIVER_SUPERVISOR_SHA256 the driver would refu
   const clean = await hostBinaries(fixture, { env: { ...fixture.env, REALM_DRIVER_SUPERVISOR_SHA256: fixture.digests.supervisor } });
   assert.equal(clean.status, "pass");
   assert.equal(clean.fix, null);
+});
+
+void test("host-binaries: hostBinaryDigests returns the full sha256 of every located fixture binary", async (t) => {
+  const fixture = fixtureFor(t);
+  const digests = await hostBinaryDigests(fixture.env, { hashTimeoutMs: 5000 });
+  assert.deepEqual(
+    digests,
+    NAMES.map((name) => ({ name, sha256: fixture.digests[name] })),
+  );
+});
+
+void test("host-binaries: hostBinaryDigests omits missing and unhashable binaries, passes the bound through, and never throws", async (t) => {
+  const fixture = fixtureFor(t, ["podman"]);
+  const seen: number[] = [];
+  const digests = await hostBinaryDigests(fixture.env, {
+    hashTimeoutMs: 1234,
+    hashOfBinary: (location, timeoutMs) => {
+      seen.push(timeoutMs);
+      const name = NAMES.find((candidate) => fixture.paths[candidate] === location);
+      return Promise.resolve(name === undefined || name === "openshell" ? undefined : fixture.digests[name]);
+    },
+  });
+  assert.deepEqual(digests, [
+    { name: "supervisor", sha256: fixture.digests.supervisor },
+    { name: "openshell-gateway", sha256: fixture.digests["openshell-gateway"] },
+  ]);
+  assert.deepEqual(seen, [1234, 1234, 1234], "the bound reaches every hash; the missing podman is never hashed");
+  assert.deepEqual(await hostBinaryDigests({}, { hashTimeoutMs: 10 }), []);
 });

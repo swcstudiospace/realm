@@ -10,6 +10,7 @@ import { withTimeout } from "../core/timeout.js";
 import type { RunCommand } from "../runtime/podman-probe.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { readPresence } from "../host/presence.js";
+import type { BinaryDigestPair } from "../audit/anchor-digests.js";
 
 type HostBinaryName = "supervisor" | "openshell" | "openshell-gateway" | "podman";
 
@@ -123,6 +124,45 @@ export async function hostBinariesCheck(input: HostBinaryInput): Promise<HostChe
     ...(unpinned.length === 0 ? [] : [FIX_SUPERVISOR_UNPINNED]),
   ];
   return { id, status: "warn", detail: `${[...problems, ...unpinned].join("; ")}${observed}`, fix: fixes.join(" ") };
+}
+
+// The bound of one host-binary hash (30 s), the same bound the doctor item uses
+// (DEFAULT_HASH_TIMEOUT_MS in checks.ts, which is not exported). The daemon entry
+// uses it for its one-shot startup snapshot, so the snapshot cannot hang boot.
+export const HOST_BINARY_HASH_TIMEOUT_MS = 30_000;
+
+export interface HostBinaryDigestsOptions {
+  readonly hashTimeoutMs: number;
+  // The hasher seam: defaults to the doctor item's own sha256OfBinary, so the
+  // snapshot and the doctor detail always hash the same way.
+  readonly hashOfBinary?: typeof sha256OfBinary;
+}
+
+// The FULL sha256 of each host binary the doctor hashes (supervisor, openshell,
+// openshell-gateway, podman), as name+sha256 pairs for the Phase 93 binary-digests
+// cadence source. The doctor detail shows only a 12-char prefix; these pairs carry
+// the full digest. A binary that is not configured or found, or cannot be hashed
+// inside the bound, is omitted and never throws: an empty result means the cadence
+// skips the kind. No version command runs here.
+export async function hostBinaryDigests(env: EnvironmentLike, options: HostBinaryDigestsOptions) {
+  const hashOfBinary = options.hashOfBinary ?? sha256OfBinary;
+  const pairs = await Promise.all(
+    HOST_BINARY_NAMES.map(async function (name) {
+      const location = hostBinaryLocation(name, env);
+      if (location === undefined) {
+        return undefined;
+      }
+      const sha256 = await hashOfBinary(location, options.hashTimeoutMs);
+      return sha256 === undefined ? undefined : { name, sha256 };
+    }),
+  );
+  const digests: BinaryDigestPair[] = [];
+  for (const pair of pairs) {
+    if (pair !== undefined) {
+      digests.push(pair);
+    }
+  }
+  return digests;
 }
 
 async function inspectHostBinary(

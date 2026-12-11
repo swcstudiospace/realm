@@ -14,6 +14,7 @@ import type { runAcpOverStdio } from "../acp/stdio.js";
 import { createJsonRpc, type AnchorRpc } from "../audit/anchor.js";
 import { dialWithin } from "../core/timeout.js";
 import { ERROR_CATALOGUE, ERROR_CODES, RealmError, type ErrorCode } from "../core/errors.js";
+import { STATUS_LABELS } from "../core/status.js";
 import { packageVersion } from "../core/package-version.js";
 import {
   isControlErrorDetail,
@@ -62,7 +63,7 @@ export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "mcp", "a
 export type CliCommand = (typeof CLI_COMMANDS)[number];
 
 const USAGE =
-  "Usage: realm <init|up|down|status|doctor|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|status|down|metrics [--workspace <absolute path>]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>])";
+  "Usage: realm <init|up|down|status|doctor|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|down|metrics [--workspace <absolute path>]; realm status [--workspace <absolute path>] [--minimal]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>])";
 const RETRY_INTERVAL_MS = 25;
 const MCP_POLL_INTERVAL_MS = 100;
 
@@ -91,6 +92,8 @@ interface ParsedArgv {
   // realm mcp and realm acp only: the canonical mcp-config host id of --host, and whether --reattach was given.
   readonly host: HostId | undefined;
   readonly reattach: boolean;
+  // realm status only: --minimal (the two-state external view, Phase 93).
+  readonly minimal: boolean;
 }
 
 // The canonical ids a stdio session may name with --host: the mcp-config hosts. An alias, a differently cased name, an unknown id
@@ -129,38 +132,60 @@ function parseStdioArgv(command: "mcp" | "acp", rest: readonly string[]): Parsed
     }
     index += 1;
   }
-  return { command, workspace, words: [], host, reattach };
+  return { command, workspace, words: [], host, reattach, minimal: false };
 }
 
-// `up`, `status`, `down` and `metrics` take no arguments or `--workspace <path>`. `mcp` and `acp` also take `--host <id>` and
-// `--reattach`. `init`, `anchor`, `audit`, `checkpoint`, `host` and `rollback` take their own words. `doctor` takes --workspace <path>,
-// --fix [--dry-run], or no flags.
+// `up`, `down` and `metrics` take no arguments or `--workspace <path>`; `status` also takes `--minimal`, each flag at most
+// once in any order. `mcp` and `acp` also take `--host <id>` and `--reattach`. `init`, `anchor`, `audit`, `checkpoint`,
+// `host` and `rollback` take their own words. `doctor` takes --workspace <path>, --fix [--dry-run], or no flags.
 function parseArgv(argv: readonly string[]): ParsedArgv | undefined {
   const [command, ...rest] = argv;
   if (command === undefined || !isCliCommand(command)) {
     return undefined;
   }
   if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback" || command === "ssh-session") {
-    return { command, workspace: undefined, words: rest, host: undefined, reattach: false };
+    return { command, workspace: undefined, words: rest, host: undefined, reattach: false, minimal: false };
   }
   if (command === "mcp" || command === "acp") {
     return parseStdioArgv(command, rest);
   }
   if (command === "doctor") {
     if (rest.length === 0 || (rest[0] === "--fix" && (rest.length === 1 || (rest.length === 2 && rest[1] === "--dry-run")))) {
-      return { command, workspace: undefined, words: rest, host: undefined, reattach: false };
+      return { command, workspace: undefined, words: rest, host: undefined, reattach: false, minimal: false };
     }
     if (rest.length === 2 && rest[0] === "--workspace" && rest[1] !== undefined) {
-      return { command, workspace: rest[1], words: [], host: undefined, reattach: false };
+      return { command, workspace: rest[1], words: [], host: undefined, reattach: false, minimal: false };
     }
     return undefined;
   }
+  if (command === "status") {
+    let workspace: string | undefined;
+    let minimal = false;
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index];
+      if (flag === "--minimal") {
+        if (minimal) {
+          return undefined;
+        }
+        minimal = true;
+        continue;
+      }
+      const value = rest[index + 1];
+      if (flag === "--workspace" && workspace === undefined && value !== undefined) {
+        workspace = value;
+        index += 1;
+        continue;
+      }
+      return undefined;
+    }
+    return { command, workspace, words: [], host: undefined, reattach: false, minimal };
+  }
   if (rest.length === 0) {
-    return { command, workspace: undefined, words: [], host: undefined, reattach: false };
+    return { command, workspace: undefined, words: [], host: undefined, reattach: false, minimal: false };
   }
   const [flag, value] = rest;
   if (rest.length === 2 && flag === "--workspace" && value !== undefined) {
-    return { command, workspace: value, words: [], host: undefined, reattach: false };
+    return { command, workspace: value, words: [], host: undefined, reattach: false, minimal: false };
   }
   return undefined;
 }
@@ -495,25 +520,58 @@ async function runMetrics(deps: ResolvedDeps, socketPath: string, workspaceRoot:
   }
 }
 
-async function runStatus(deps: ResolvedDeps, socketPath: string, workspaceRoot: string): Promise<CliResult> {
+// The two-state external view (Phase 93): only `active` is running; every other
+// lifecycle state (unbound, connecting, stopping, error) is not-running, matching
+// the display mapping in src/core/status.ts. A reply with no snapshot falls back to
+// the display label, and anything unrecognised is not-running (fail-closed: the
+// minimal view never claims running on evidence it could not read).
+function minimalStateOf(result: unknown): "running" | "not-running" {
+  const snapshot = isRecord(result) ? result["snapshot"] : undefined;
+  if (isRecord(snapshot)) {
+    return snapshot["state"] === "active" ? "running" : "not-running";
+  }
+  const display = isRecord(result) ? result["display"] : undefined;
+  if (isRecord(display) && display["label"] === STATUS_LABELS.active) {
+    return "running";
+  }
+  return "not-running";
+}
+
+// Exactly one `state` key, one line: no paths, session ids, reasons or counts.
+function minimalResult(state: "running" | "not-running", exitCode: number, stderr: string): CliResult {
+  return { exitCode, stdout: `${JSON.stringify({ state })}\n`, stderr };
+}
+
+async function runStatus(deps: ResolvedDeps, socketPath: string, workspaceRoot: string, minimal: boolean): Promise<CliResult> {
   try {
-    return replyToResult(
-      await deps.send(
-        socketPath,
-        { id: 1, method: "status", params: { selection: selectionOf(workspaceRoot) } },
-        controlTimeoutOf(deps, "status"),
-      ),
+    const reply = await deps.send(
+      socketPath,
+      { id: 1, method: "status", params: { selection: selectionOf(workspaceRoot) } },
+      controlTimeoutOf(deps, "status"),
     );
+    if (!minimal) {
+      return replyToResult(reply);
+    }
+    if (reply.error !== undefined) {
+      return minimalResult("not-running", 1, `${ERROR_CATALOGUE[reply.error.code].reason}\n`);
+    }
+    return minimalResult(minimalStateOf(reply.result), 0, "");
   } catch (error) {
     if (!isAbsentDaemon(error)) {
-      return failureFor(error);
+      if (!minimal) {
+        return failureFor(error);
+      }
+      return minimalResult("not-running", 1, `${refusalOf(error).reason}\n`);
     }
-    // OQ-P6-02: no daemon, so report disconnected locally and say the daemon is absent.
-    return {
-      exitCode: 0,
-      stdout: "disconnected\n",
-      stderr: "realm status: daemon absent (REALM_NOT_ACTIVE); local report\n",
-    };
+    if (!minimal) {
+      // OQ-P6-02: no daemon, so report disconnected locally and say the daemon is absent.
+      return {
+        exitCode: 0,
+        stdout: "disconnected\n",
+        stderr: "realm status: daemon absent (REALM_NOT_ACTIVE); local report\n",
+      };
+    }
+    return minimalResult("not-running", 0, "");
   }
 }
 
@@ -826,7 +884,7 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
     case "down":
       return runDown(resolved, socketPath, parsed.workspace ?? deps.cwd ?? process.cwd());
     case "status":
-      return runStatus(resolved, socketPath, parsed.workspace ?? deps.cwd ?? process.cwd());
+      return runStatus(resolved, socketPath, parsed.workspace ?? deps.cwd ?? process.cwd(), parsed.minimal);
     case "metrics":
       return runMetrics(resolved, socketPath, parsed.workspace ?? deps.cwd ?? process.cwd());
     case "doctor":
