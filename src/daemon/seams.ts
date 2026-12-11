@@ -25,7 +25,7 @@ import { LibpodClient } from "../runtime/libpod-client.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
 import { SessionExecution, type SessionContainers, type SupervisorFor } from "../runtime/session-execution.js";
 import { checkpointSessionDirOf, type EnvironmentLike } from "../session/paths.js";
-import type { ControlId, ControlReply, ControlSelection } from "./channel.js";
+import { isControlErrorDetail, type ControlId, type ControlReply, type ControlSelection } from "./channel.js";
 import { codeOf, type SessionEntry } from "./sessions.js";
 import { readAuditHead } from "../audit/chain.js";
 import { AnchorError } from "../audit/anchor.js";
@@ -238,12 +238,19 @@ export function runtimeInputAt(runtimeInput: unknown, workspaceRoot: string): un
   return { ...runtimeInput, workspaceRoot };
 }
 
-// The refusal reply for a thrown error: its catalogue code, plus the cause code when the error has one.
+// The refusal reply for a thrown error: its catalogue code, plus the cause code when the error has one, plus its
+// detail when the error carries one as a bounded printable-ASCII string. An invalid detail is omitted, never
+// forwarded, so the refusal still reaches the operator with its code alone.
 export function refusalReply(id: ControlId | null, error: unknown): ControlReply {
+  const wireError: { code: ErrorCode; causeCode?: ErrorCode; detail?: string } = { code: codeOf(error) };
   if (error instanceof RealmError && error.causeCode !== undefined) {
-    return { id, error: { code: error.code, causeCode: error.causeCode } };
+    wireError.causeCode = error.causeCode;
   }
-  return { id, error: { code: codeOf(error) } };
+  const detail: unknown = error instanceof RealmError && "detail" in error ? error.detail : undefined;
+  if (isControlErrorDetail(detail)) {
+    wireError.detail = detail;
+  }
+  return { id, error: wireError };
 }
 
 // Removes the control socket file. A failure is returned as SCHEMA_INVALID, the refusal every other filesystem

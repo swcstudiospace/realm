@@ -331,6 +331,37 @@ void test("realm up exits 1 with the catalogue line when the realm is not active
   assert.equal(result.stderr, `AGENTOS_NOT_CONFIGURED: ${ERROR_CATALOGUE.AGENTOS_NOT_CONFIGURED.reason}\n`);
 });
 
+void test("realm up writes the reply detail after the catalogue reason on stderr (CLI-01)", async () => {
+  const send: SendControlRequest = (_socketPath, request) => {
+    const reply: ControlReply = {
+      id: request.id,
+      error: { code: "POLICY_DENIED", detail: "(2 of 2 sandboxes active)" },
+    };
+    return Promise.resolve(reply);
+  };
+  const result = await runCli(["up", "--workspace", WORKSPACE], {
+    env: ENV,
+    timeoutMs: 500,
+    connect: fakeDaemon({ probes: [true] }).connect,
+    send,
+    runCommand: okVersion,
+    connectSocket: acceptConnect,
+  });
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.stdout, "POLICY_DENIED\n");
+  assert.equal(result.stderr, `${ERROR_CATALOGUE.POLICY_DENIED.reason} (2 of 2 sandboxes active)\n`);
+});
+
+void test("realm down writes a thrown refusal detail after the catalogue reason on stderr (CLI-01)", async () => {
+  const refused = new RealmError("POLICY_DENIED");
+  Object.defineProperty(refused, "detail", { value: "(2 of 2 sandboxes active)", enumerable: true });
+  const send: SendControlRequest = () => Promise.reject(refused);
+  const result = await runCli(["down"], { env: ENV, timeoutMs: 500, send });
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.stdout, "POLICY_DENIED\n");
+  assert.equal(result.stderr, `${ERROR_CATALOGUE.POLICY_DENIED.reason} (2 of 2 sandboxes active)\n`);
+});
+
 void test("realm up exits 1 with REALM_NOT_ACTIVE and keeps its JSON when a 0.3 daemon replies with the removed degraded state (Phase 28)", async () => {
   const degradedState = { snapshot: { state: "degraded", reason: "bridge down" } };
   const send: SendControlRequest = (_socketPath, request) => {
