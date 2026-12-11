@@ -91,13 +91,13 @@
       "file": ".planning/phases/58-kimi-recorder-fix-and-rerun/58-VERIFICATION.md"
     },
     {
-      "id": "W-2026-12-10-12",
+      "id": "W-2026-12-11-13",
       "owner": "SomeRandmGuyy",
-      "reason": "Owner HITL 2026-12-10 (complete_now): v13.0 milestone completed by override closeout with accepted limitations; live halves tracked SPE-47112..47115 + Muse live probe (SPE-47276) with receipt-shaped acceptance, expiry forces re-review.",
-      "granted": "2026-12-10",
+      "reason": "Owner HITL 2026-12-11 (waive_merge_now + milestone closeout): v14.0 completed with accepted limitations recorded in .planning/v14.0-MILESTONE-AUDIT.md (live devnet publish unfunded, doctor/principal/equivocation cadence seam-only, review gate infra-waived); re-review at expiry.",
+      "granted": "2026-12-11",
       "expires": "2027-03-10",
       "condition": "audit-status",
-      "file": ".planning/v13.0-MILESTONE-AUDIT.md"
+      "file": ".planning/v14.0-MILESTONE-AUDIT.md"
     }
   ]
 }
