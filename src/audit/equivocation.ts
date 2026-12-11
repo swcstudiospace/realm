@@ -28,7 +28,12 @@ import { AUDIT_LINE_MAX_BYTES, readAuditTailLines, sha256Hex } from "./chain.js"
 // in total, so a tick's scan stays bounded however the log grew. A line over
 // AUDIT_LINE_MAX_BYTES is dropped from the window and the scan continues to
 // older lines (chain.ts readAuditTailLines), never buffered whole, so an
-// over-bound newest line does not hide older forks from the tick.
+// over-bound newest line does not hide older forks from the tick. A drop
+// between collected segments leaves a zero-length gap marker (counted in
+// neither cap): pairing resets at the marker, never threads across the
+// seam, and the first post-gap chained line anchors a detection attempt —
+// the anchor is only a trigger and the builder validates seq plus distinct
+// line hashes, so evidence across the gap stays sound (F-4).
 const EQUIVOCATION_TAIL_MAX_LINES = 64;
 const EQUIVOCATION_TAIL_MAX_BYTES = AUDIT_LINE_MAX_BYTES;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -164,26 +169,45 @@ export function detectEquivocationAt(
 // line re-anchors as a fresh baseline, its own prev unchecked, instead of
 // being paired against stale state from before the break — updating only
 // prevHash would poison that pairing with the malformed line's hash while
-// keeping the old seq. `lines` must already be bounded by the caller
-// (readAuditTailLines caps it); this walk hashes each chained line once.
+// keeping the old seq. A zero-length gap marker (readAuditTailLines'
+// dropped-line marker; a real empty physical line reads the same) resets
+// pairing the same way and additionally anchors at the first post-gap
+// chained line, so competing successors straddling a dropped line are
+// still detected without threading prev across the seam. `lines` must
+// already be bounded by the caller (readAuditTailLines caps it); this walk
+// hashes each chained line once.
 function detectEquivocationInWindow(lines: readonly Uint8Array[]): EquivocationDetection | undefined {
   let lastSeq: number | undefined;
   let prevHash = "";
-  for (let i = 0; i < lines.length; i += 1) {
+  let anchorNextChained = false;
+  for (let i = 0; i !== lines.length; i += 1) {
     const bytes = lines[i];
     if (bytes === undefined) {
+      continue;
+    }
+    if (bytes.length === 0) {
+      lastSeq = undefined;
+      prevHash = "";
+      anchorNextChained = true;
       continue;
     }
     const chained = chainedOf(bytes);
     if (chained === undefined) {
       lastSeq = undefined;
       prevHash = "";
+      anchorNextChained = false;
       continue;
     }
     const lineHash = sha256Hex(bytes);
-    if (lastSeq !== undefined) {
+    if (anchorNextChained) {
+      anchorNextChained = false;
+      const detection = detectEquivocationAt(lines, i);
+      if (detection !== undefined) {
+        return detection;
+      }
+    } else if (lastSeq !== undefined) {
       const expectedSeq = lastSeq + 1;
-      const isSeqRegress = chained.seq !== expectedSeq && chained.seq <= lastSeq;
+      const isSeqRegress = chained.seq !== expectedSeq && !(chained.seq > lastSeq);
       const isPrevMismatch = chained.seq === expectedSeq && chained.prev !== prevHash;
       if (isSeqRegress || isPrevMismatch) {
         const detection = detectEquivocationAt(lines, i);

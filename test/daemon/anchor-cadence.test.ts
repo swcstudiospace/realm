@@ -18,7 +18,7 @@ import { merkleRoot } from "../../src/audit/anchor.js";
 import { AUDIT_LINE_MAX_BYTES } from "../../src/audit/chain.js";
 import { enqueueRollbackReceiptDigest, startAnchorCadence, type AnchorCadenceSources } from "../../src/daemon/seams.js";
 import type { SessionEntry } from "../../src/daemon/sessions.js";
-import { boundedWait, testTimeout } from "../support/timing.js";
+import { boundedWait, pollUntil, testTimeout } from "../support/timing.js";
 
 const SID = "s3-cadence";
 const PSEUDONYM = "0123456789abcdef";
@@ -524,7 +524,7 @@ void test("93 cadence tick: a principalBatchOf supplier overrides the per-tick w
   assert.equal(verifyAnchorDigest("principal-batch", digest, job.record), true);
 });
 
-void test("93 cadence tick: an over-bound audit line is consumed and dropped, and the lines after it are attested in the same tick (F-1)", testTimeout(30_000), async function (t) {
+void test("93 cadence tick: an over-bound audit line is consumed and dropped and later lines attest on a later tick (F-1/F-5)", testTimeout(30_000), async function (t) {
   const stateDir = makeStateDir(t);
   const seq1 = chainedLine(1, GENESIS_PREV, DID_A);
   seedAuditFile(stateDir, [seq1]);
@@ -536,14 +536,82 @@ void test("93 cadence tick: an over-bound audit line is consumed and dropped, an
   const seq3 = chainedLine(3, sha256(seq2), DID_B);
   appendAuditLines(stateDir, [oversized, seq2, seq3]);
   assert.equal(await boundedWait(started.ticked, "the cadence tick past the over-bound line"), true);
+  await pollUntil(function () { return anchorJobsOfKind(stateDir, SID, "principal-batch").length === 1; }, "the principal-batch job past the over-bound line");
   started.stop();
   const digest = principalBatchDigest([
     { principal: DID_A, rootSha256: rootHexOf([seq2]) },
     { principal: DID_B, rootSha256: rootHexOf([seq3]) },
   ]);
   const jobs = anchorJobsOfKind(stateDir, SID, "principal-batch");
-  assert.equal(jobs.length, 1, "the over-bound line is dropped and the following lines attest in the same tick");
+  assert.equal(jobs.length, 1, "the over-bound line is dropped and the following lines attest");
   const job = jobs[0];
   assert.ok(job !== undefined, "the principal-batch job exists");
   assert.equal(job.record.rootSha256, digest);
+});
+
+void test("93 cadence tick: an over-bound line charges the byte budget, so at most one drops per tick (F-5)", testTimeout(30_000), async function (t) {
+  const stateDir = makeStateDir(t);
+  const seq1 = chainedLine(1, GENESIS_PREV, DID_A);
+  seedAuditFile(stateDir, [seq1]);
+  const ledger = new CheckpointLedger({ stateDir, sessionId: SID });
+  const started = startGatedCadence(stateDir, ledger, {});
+  t.after(started.stop);
+  const oversized = "x".repeat(AUDIT_LINE_MAX_BYTES + 1);
+  const seq2 = chainedLine(2, sha256(oversized), DID_A);
+  appendAuditLines(stateDir, [oversized, oversized, seq2]);
+  assert.equal(await boundedWait(started.ticked, "the cadence tick past the first over-bound line"), true);
+  assert.equal(anchorJobsOfKind(stateDir, SID, "principal-batch").length, 0, "the first tick drops only the first over-bound line and seq2 waits");
+  await pollUntil(function () { return anchorJobsOfKind(stateDir, SID, "principal-batch").length === 1; }, "the principal-batch job after the over-bound lines drain");
+  started.stop();
+  const job = anchorJobsOfKind(stateDir, SID, "principal-batch")[0];
+  assert.ok(job !== undefined, "the principal-batch job exists");
+  assert.equal(job.record.rootSha256, principalBatchDigest([{ principal: DID_A, rootSha256: rootHexOf([seq2]) }]));
+});
+
+void test("93 cadence tick: a truncated final line stays unconsumed until terminated, then attests (F-6)", testTimeout(30_000), async function (t) {
+  const stateDir = makeStateDir(t);
+  const seq1 = chainedLine(1, GENESIS_PREV, DID_A);
+  seedAuditFile(stateDir, [seq1]);
+  const ledger = new CheckpointLedger({ stateDir, sessionId: SID });
+  const started = startGatedCadence(stateDir, ledger, {});
+  t.after(started.stop);
+  const seq2 = chainedLine(2, sha256(seq1), DID_A);
+  const seq3 = chainedLine(3, sha256(seq2), DID_B);
+  const auditPath = join(stateDir, "audit", `${SID}.jsonl`);
+  appendFileSync(auditPath, `${seq2}\n${seq3.slice(0, 20)}`);
+  assert.equal(await boundedWait(started.ticked, "the cadence tick past the truncated line"), true);
+  const firstJobs = anchorJobsOfKind(stateDir, SID, "principal-batch");
+  assert.equal(firstJobs.length, 1, "the complete line attests and the truncated tail is not attested");
+  const firstJob = firstJobs[0];
+  assert.ok(firstJob !== undefined, "the first principal-batch job exists");
+  assert.equal(firstJob.record.rootSha256, principalBatchDigest([{ principal: DID_A, rootSha256: rootHexOf([seq2]) }]));
+  appendFileSync(auditPath, `${seq3.slice(20)}\n`);
+  await pollUntil(function () { return anchorJobsOfKind(stateDir, SID, "principal-batch").length === 2; }, "the principal-batch job for the terminated line");
+  started.stop();
+  const jobs = anchorJobsOfKind(stateDir, SID, "principal-batch");
+  assert.equal(jobs.length, 2, "the terminated line attests on a later tick from its unconsumed start");
+  const secondJob = jobs[1];
+  assert.ok(secondJob !== undefined, "the second principal-batch job exists");
+  assert.equal(secondJob.record.rootSha256, principalBatchDigest([{ principal: DID_B, rootSha256: rootHexOf([seq3]) }]));
+});
+
+void test("93 cadence tick: an unterminated over-bound line stays unconsumed until terminated, then drops (F-6/F-1)", testTimeout(30_000), async function (t) {
+  const stateDir = makeStateDir(t);
+  const seq1 = chainedLine(1, GENESIS_PREV, DID_A);
+  seedAuditFile(stateDir, [seq1]);
+  const ledger = new CheckpointLedger({ stateDir, sessionId: SID });
+  const started = startGatedCadence(stateDir, ledger, {});
+  t.after(started.stop);
+  const oversized = "x".repeat(AUDIT_LINE_MAX_BYTES + 1);
+  const seq2 = chainedLine(2, sha256(oversized), DID_A);
+  const auditPath = join(stateDir, "audit", `${SID}.jsonl`);
+  appendFileSync(auditPath, oversized);
+  assert.equal(await boundedWait(started.ticked, "the cadence tick at the unterminated over-bound line"), true);
+  assert.equal(anchorJobsOfKind(stateDir, SID, "principal-batch").length, 0, "the unterminated over-bound line is neither consumed nor attested");
+  appendFileSync(auditPath, `\n${seq2}\n`);
+  await pollUntil(function () { return anchorJobsOfKind(stateDir, SID, "principal-batch").length === 1; }, "the principal-batch job past the terminated over-bound line");
+  started.stop();
+  const job = anchorJobsOfKind(stateDir, SID, "principal-batch")[0];
+  assert.ok(job !== undefined, "the principal-batch job exists");
+  assert.equal(job.record.rootSha256, principalBatchDigest([{ principal: DID_A, rootSha256: rootHexOf([seq2]) }]), "the terminated over-bound line drops and seq2 attests");
 });

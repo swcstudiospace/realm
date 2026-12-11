@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildEquivocationEvidence, equivocationDigest } from "../../src/audit/anchor-digests.js";
@@ -236,5 +236,63 @@ void test("equivocation window: an unparseable line resets seq and prev pairing,
       new Set([detection.evidence.a.lineSha256, detection.evidence.b.lineSha256]),
       new Set([hash(seq2a), hash(seq2b)]),
     );
+  });
+});
+
+void test("audit tail reader: a dropped interior line leaves one gap marker and caps count collected lines only (F-4)", function () {
+  const seq1 = line(1, AUDIT_GENESIS_PREV, "write");
+  const seq2 = line(2, hash(seq1), "write");
+  const seq3 = line(3, hash(seq2), "read");
+  const oversized = "x".repeat(AUDIT_LINE_MAX_BYTES + 1);
+  const texts = function (lines: readonly Uint8Array[]): string[] {
+    return lines.map(function (bytes) { return Buffer.from(bytes).toString("utf8"); });
+  };
+  withFile(function (file) {
+    writeLines(file, [seq1, oversized, seq2, seq3]);
+    const tail = readAuditTailLines(file, 64, AUDIT_LINE_MAX_BYTES);
+    assert.ok(tail !== undefined);
+    assert.deepEqual(texts(tail), [seq1, "", seq2, seq3], "one zero-length gap marker between segments, dropped line absent");
+    const byteCap = Buffer.byteLength(seq1) + Buffer.byteLength(seq2) + Buffer.byteLength(seq3);
+    const capped = readAuditTailLines(file, 3, byteCap);
+    assert.ok(capped !== undefined);
+    assert.deepEqual(texts(capped), [seq1, "", seq2, seq3], "marker and dropped line charge neither cap");
+    const lastTwo = readAuditTailLines(file, 2, AUDIT_LINE_MAX_BYTES);
+    assert.ok(lastTwo !== undefined);
+    assert.deepEqual(texts(lastTwo), [seq2, seq3], "a window ending at the drop carries no marker");
+  });
+});
+
+void test("equivocation tail: successors straddling a dropped line are detected at the gap (F-4)", function () {
+  const seq1 = line(1, AUDIT_GENESIS_PREV, "write");
+  const a = line(2, hash(seq1), "write");
+  const b = line(2, hash(seq1), "read");
+  const seq3 = line(3, hash(b), "write");
+  const oversized = "x".repeat(AUDIT_LINE_MAX_BYTES + 1);
+  withFile(function (file) {
+    writeLines(file, [seq1, a, oversized, b, seq3]);
+    const detection = detectEquivocationInAuditTail(file);
+    assert.ok(detection !== undefined, "the post-gap anchor finds the competing seq-2 successors across the dropped line");
+    assert.equal(detection.evidence.seq, 2);
+    assert.deepEqual(
+      new Set([detection.evidence.a.lineSha256, detection.evidence.b.lineSha256]),
+      new Set([hash(a), hash(b)]),
+    );
+  });
+  const seq1Competitor = line(1, AUDIT_GENESIS_PREV, "read");
+  withFile(function (file) {
+    writeLines(file, [seq1, oversized, seq1Competitor]);
+    const detection = detectEquivocationInAuditTail(file);
+    assert.ok(detection !== undefined, "a genuine duplicate seq across the gap is builder-validated evidence, not a stitched prev");
+    assert.equal(detection.evidence.seq, 1);
+  });
+});
+
+void test("audit tail reader: a symlink is refused, matching the seams readers (F-7)", function () {
+  withFile(function (file) {
+    writeLines(file, [line(1, AUDIT_GENESIS_PREV, "write")]);
+    const link = join(dirname(file), "link.jsonl");
+    symlinkSync(file, link);
+    assert.equal(readAuditTailLines(link, 64, 1024), undefined, "the no-follow regular-file open refuses a symlink");
+    assert.equal(detectEquivocationInAuditTail(link), undefined);
   });
 });

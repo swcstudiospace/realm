@@ -473,12 +473,15 @@ export function enqueueRollbackReceiptDigest(input: {
 // appended while the daemon was down, before a restart re-initialises the
 // offsets) are unattested — the restart gap. The read is bounded like the
 // equivocation tail scan (chain.ts readAuditTailLines): at most 64 complete
-// lines examined and at most AUDIT_LINE_MAX_BYTES of accepted line bytes per
-// tick. A line over that bound is consumed and dropped (never buffered, its
-// bytes do not count against the byte cap), so it cannot wedge the window at
-// its start forever; the lines after it are still examined in the same tick.
-// An incomplete trailing line is left for the next tick. Lines beyond the
-// caps in a busy window are picked up by later ticks, earliest first.
+// lines examined and at most AUDIT_LINE_MAX_BYTES of line bytes charged per
+// tick. A line over that bound is consumed and dropped (never buffered; its
+// full scanned length charges the byte budget, so at most one over-bound
+// line drops per tick and the rest wait for later ticks), so it cannot
+// wedge the window at its start forever. consumedEnd advances exactly to
+// the end of each consumed line (attested, excluded, or dropped) and no
+// further. An incomplete trailing line is left unconsumed for the next
+// tick. Lines beyond the caps in a busy window are picked up by later
+// ticks, earliest first.
 const PRINCIPAL_WINDOW_MAX_LINES = 64;
 const PRINCIPAL_WINDOW_MAX_BYTES = AUDIT_LINE_MAX_BYTES;
 const PRINCIPAL_WINDOW_CHUNK_BYTES = 64 * 1024;
@@ -521,8 +524,9 @@ function principalOfLine(line: Uint8Array): string | undefined {
 // mapped to the Merkle root over its own line bytes (anchor.ts merkleRoot).
 // Advances the offset past every consumed complete line (attested or
 // excluded) and past every over-bound line (consumed, dropped, never
-// attested); leaves an incomplete trailing line, and a line that only
-// exceeds this tick's byte cap, unconsumed for a later tick. Undefined
+// attested, charged at its scanned length against the byte budget);
+// leaves an incomplete trailing line, and a line that only exceeds this
+// tick's byte cap, unconsumed for a later tick. Undefined
 // when the window is empty or carries no did:key line — the builder throws
 // on an empty batch, so it is never called empty. A file that shrank below
 // the offset (truncation/rotation) rescans from 0 under the same caps.
@@ -566,11 +570,13 @@ function principalBatchWindow(file: string, offsets: Map<string, number>, sessio
     // the lineBytes + lineLength > cap case, the cap being that bound) is
     // skipped chunk by chunk without ever being buffered and is consumed:
     // the offset advances past its newline, it is excluded from the batch,
-    // and the lines after it are still examined in this tick. It counts
-    // toward the per-tick examined-line cap but not the byte cap. A line
+    // and its full scanned length charges the byte budget, so the tick
+    // ends after it (at most one over-bound line per tick) and following
+    // lines wait for a later tick — bounded churn, never a wedge. A line
     // within the line bound that only exceeds this tick's remaining byte
     // budget is left unconsumed for a later tick, as is an incomplete
-    // trailing line.
+    // trailing line (partial read at EOF, no newline: consumedEnd stays
+    // at its start and the scan exits cleanly, resuming there next tick).
     const groups: [string, Buffer[]][] = [];
     let consumedEnd = offset;
     let lineBytes = 0;
@@ -605,8 +611,8 @@ function principalBatchWindow(file: string, offsets: Map<string, number>, sessio
         const view = chunk.subarray(0, filled);
         const newline = view.indexOf(0x0a);
         if (newline >= 0) {
+          lineLength += newline;
           if (!oversized) {
-            lineLength += newline;
             if (lineLength > AUDIT_LINE_MAX_BYTES) {
               oversized = true;
               parts.length = 0;
@@ -616,8 +622,8 @@ function principalBatchWindow(file: string, offsets: Map<string, number>, sessio
           }
           lineEnd = scan + newline + 1;
         } else {
+          lineLength += filled;
           if (!oversized) {
-            lineLength += filled;
             if (lineLength > AUDIT_LINE_MAX_BYTES) {
               oversized = true;
               parts.length = 0;
@@ -636,8 +642,12 @@ function principalBatchWindow(file: string, offsets: Map<string, number>, sessio
       }
       windowLines += 1;
       if (oversized) {
+        lineBytes += lineLength;
         consumedEnd = lineEnd;
         cursor = lineEnd;
+        if (lineBytes > PRINCIPAL_WINDOW_MAX_BYTES) {
+          break;
+        }
         continue;
       }
       if (lineBytes + lineLength > PRINCIPAL_WINDOW_MAX_BYTES) {
