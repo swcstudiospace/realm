@@ -11,7 +11,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildEquivocationEvidence, equivocationDigest } from "../../src/audit/anchor-digests.js";
-import { AUDIT_GENESIS_PREV, readAuditTailLines } from "../../src/audit/chain.js";
+import { AUDIT_GENESIS_PREV, AUDIT_LINE_MAX_BYTES, readAuditTailLines } from "../../src/audit/chain.js";
 import {
   detectEquivocationAt,
   detectEquivocationInAuditTail,
@@ -189,5 +189,52 @@ void test("audit tail reader: line and byte caps bound the window to the newest 
     assert.deepEqual(lastTwo.map((bytes) => Buffer.from(bytes).toString("utf8")), [seq2, seq3]);
     assert.deepEqual(readAuditTailLines(file, 64, 1), [], "a byte cap smaller than the newest line keeps nothing");
     assert.equal(readAuditTailLines(join(file, "missing.jsonl"), 64, 1024), undefined);
+  });
+});
+
+void test("equivocation tail: an over-bound newest line is dropped and older forks are still detected (F-2)", function () {
+  const fork = forked();
+  const oversized = "x".repeat(AUDIT_LINE_MAX_BYTES + 1);
+  withFile(function (file) {
+    writeLines(file, [...fork.lines, oversized]);
+    const tail = readAuditTailLines(file, 64, AUDIT_LINE_MAX_BYTES);
+    assert.ok(tail !== undefined);
+    assert.deepEqual(
+      tail.map(function (bytes) { return Buffer.from(bytes).toString("utf8"); }),
+      fork.lines,
+      "the over-bound newest line is dropped and the older complete lines are kept",
+    );
+    const detection = detectEquivocationInAuditTail(file);
+    assert.ok(detection !== undefined, "the fork in the older lines is still detected past the over-bound newest line");
+    assert.equal(detection.evidence.seq, 2);
+    assert.deepEqual(
+      new Set([detection.evidence.a.lineSha256, detection.evidence.b.lineSha256]),
+      new Set([hash(fork.a), hash(fork.b)]),
+    );
+  });
+});
+
+void test("equivocation window: an unparseable line resets seq and prev pairing, so the next chained line re-anchors (F-3)", function () {
+  const seq1 = line(1, AUDIT_GENESIS_PREV, "write");
+  const seq1Competitor = line(1, AUDIT_GENESIS_PREV, "read");
+  withFile(function (file) {
+    writeLines(file, [seq1, "not-json", seq1Competitor]);
+    assert.equal(
+      detectEquivocationInAuditTail(file),
+      undefined,
+      "the post-garbage seq-1 line re-anchors instead of regressing against the pre-garbage seq",
+    );
+  });
+  const seq2a = line(2, hash(seq1), "write");
+  const seq2b = line(2, hash(seq1), "read");
+  withFile(function (file) {
+    writeLines(file, [seq1, "not-json", seq2a, seq2b]);
+    const detection = detectEquivocationInAuditTail(file);
+    assert.ok(detection !== undefined, "pairing resumes after the re-anchor, so the seq-2 fork is found");
+    assert.equal(detection.evidence.seq, 2);
+    assert.deepEqual(
+      new Set([detection.evidence.a.lineSha256, detection.evidence.b.lineSha256]),
+      new Set([hash(seq2a), hash(seq2b)]),
+    );
   });
 });

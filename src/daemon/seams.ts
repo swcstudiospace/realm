@@ -473,12 +473,15 @@ export function enqueueRollbackReceiptDigest(input: {
 // appended while the daemon was down, before a restart re-initialises the
 // offsets) are unattested — the restart gap. The read is bounded like the
 // equivocation tail scan (chain.ts readAuditTailLines): at most 64 complete
-// lines and at most AUDIT_LINE_MAX_BYTES of line bytes per tick; a line over
-// that bound ends the window unconsumed, and an incomplete trailing line is
-// left for the next tick. Lines beyond the caps in a busy window are picked
-// up by later ticks, earliest first.
+// lines examined and at most AUDIT_LINE_MAX_BYTES of accepted line bytes per
+// tick. A line over that bound is consumed and dropped (never buffered, its
+// bytes do not count against the byte cap), so it cannot wedge the window at
+// its start forever; the lines after it are still examined in the same tick.
+// An incomplete trailing line is left for the next tick. Lines beyond the
+// caps in a busy window are picked up by later ticks, earliest first.
 const PRINCIPAL_WINDOW_MAX_LINES = 64;
 const PRINCIPAL_WINDOW_MAX_BYTES = AUDIT_LINE_MAX_BYTES;
+const PRINCIPAL_WINDOW_CHUNK_BYTES = 64 * 1024;
 const PRINCIPAL_DID_KEY = /^did:key:z[1-9A-HJ-NP-Za-km-z]{32,64}$/;
 
 // The size of one regular audit file, 0 when absent or unreadable. Never throws.
@@ -517,7 +520,9 @@ function principalOfLine(line: Uint8Array): string | undefined {
 // since the offset held for it in `offsets`, grouped by stamped did, each
 // mapped to the Merkle root over its own line bytes (anchor.ts merkleRoot).
 // Advances the offset past every consumed complete line (attested or
-// excluded); leaves an incomplete or over-bound line unconsumed. Undefined
+// excluded) and past every over-bound line (consumed, dropped, never
+// attested); leaves an incomplete trailing line, and a line that only
+// exceeds this tick's byte cap, unconsumed for a later tick. Undefined
 // when the window is empty or carries no did:key line — the builder throws
 // on an empty batch, so it is never called empty. A file that shrank below
 // the offset (truncation/rotation) rescans from 0 under the same caps.
@@ -555,55 +560,110 @@ function principalBatchWindow(file: string, offsets: Map<string, number>, sessio
       offsets.set(sessionId, offset);
       return undefined;
     }
-    // One newline per line at most beyond the line-byte cap, so a window of
-    // maximum-length lines still completes inside the allocation.
-    const readLength = Math.min(stats.size - offset, PRINCIPAL_WINDOW_MAX_BYTES + PRINCIPAL_WINDOW_MAX_LINES);
-    const buffer = Buffer.alloc(readLength);
-    let filled = 0;
-    while (filled < readLength) {
-      const read = readSync(fd, buffer, filled, readLength - filled, offset + filled);
-      if (read <= 0) {
-        break;
-      }
-      filled += read;
-    }
-    const bytes = buffer.subarray(0, filled);
-    const byPrincipal = new Map<string, Uint8Array[]>();
+    // Read line by line in fixed chunks, so memory stays bounded by the
+    // largest accepted line however long an over-bound line is. A line over
+    // AUDIT_LINE_MAX_BYTES (which, as the first line of a window, is also
+    // the lineBytes + lineLength > cap case, the cap being that bound) is
+    // skipped chunk by chunk without ever being buffered and is consumed:
+    // the offset advances past its newline, it is excluded from the batch,
+    // and the lines after it are still examined in this tick. It counts
+    // toward the per-tick examined-line cap but not the byte cap. A line
+    // within the line bound that only exceeds this tick's remaining byte
+    // budget is left unconsumed for a later tick, as is an incomplete
+    // trailing line.
+    const groups: [string, Buffer[]][] = [];
     let consumedEnd = offset;
     let lineBytes = 0;
     let windowLines = 0;
-    let start = 0;
-    for (let index = 0; index < bytes.length; index += 1) {
-      if (bytes[index] !== 0x0a) {
-        continue;
-      }
-      const lineLength = index - start;
-      if (windowLines >= PRINCIPAL_WINDOW_MAX_LINES || lineLength > AUDIT_LINE_MAX_BYTES || lineBytes + lineLength > PRINCIPAL_WINDOW_MAX_BYTES) {
+    let cursor = offset;
+    const chunk = Buffer.alloc(PRINCIPAL_WINDOW_CHUNK_BYTES);
+    while (windowLines !== PRINCIPAL_WINDOW_MAX_LINES) {
+      if (cursor === stats.size) {
         break;
       }
-      const line = Buffer.from(bytes.subarray(start, index));
+      const parts: Buffer[] = [];
+      let lineLength = 0;
+      let oversized = false;
+      let lineEnd = -1;
+      let scan = cursor;
+      while (lineEnd === -1) {
+        if (scan === stats.size) {
+          break;
+        }
+        const wanted = Math.min(chunk.length, stats.size - scan);
+        let filled = 0;
+        while (filled !== wanted) {
+          const read = readSync(fd, chunk, filled, wanted - filled, scan + filled);
+          if (read === 0) {
+            break;
+          }
+          filled += read;
+        }
+        if (filled === 0) {
+          break;
+        }
+        const view = chunk.subarray(0, filled);
+        const newline = view.indexOf(0x0a);
+        if (newline >= 0) {
+          if (!oversized) {
+            lineLength += newline;
+            if (lineLength > AUDIT_LINE_MAX_BYTES) {
+              oversized = true;
+              parts.length = 0;
+            } else if (newline > 0) {
+              parts.push(Buffer.from(view.subarray(0, newline)));
+            }
+          }
+          lineEnd = scan + newline + 1;
+        } else {
+          if (!oversized) {
+            lineLength += filled;
+            if (lineLength > AUDIT_LINE_MAX_BYTES) {
+              oversized = true;
+              parts.length = 0;
+            } else {
+              parts.push(Buffer.from(view));
+            }
+          }
+          scan += filled;
+          if (filled !== wanted) {
+            break;
+          }
+        }
+      }
+      if (lineEnd === -1) {
+        break;
+      }
       windowLines += 1;
+      if (oversized) {
+        consumedEnd = lineEnd;
+        cursor = lineEnd;
+        continue;
+      }
+      if (lineBytes + lineLength > PRINCIPAL_WINDOW_MAX_BYTES) {
+        break;
+      }
+      const line = Buffer.concat(parts, lineLength);
       lineBytes += lineLength;
-      consumedEnd = offset + index + 1;
-      start = index + 1;
+      consumedEnd = lineEnd;
+      cursor = lineEnd;
       const principal = principalOfLine(line);
       if (principal !== undefined) {
-        const lines = byPrincipal.get(principal);
-        if (lines === undefined) {
-          byPrincipal.set(principal, [line]);
+        const group = groups.find(function ([groupPrincipal]) { return groupPrincipal === principal; });
+        if (group === undefined) {
+          groups.push([principal, [line]]);
         } else {
-          lines.push(line);
+          group[1].push(line);
         }
       }
     }
     offsets.set(sessionId, consumedEnd);
-    if (byPrincipal.size === 0) {
+    if (groups.length === 0) {
       return undefined;
     }
-    return Array.from(byPrincipal.entries(), ([principal, lines]) => ({
-      principal,
-      rootSha256: Buffer.from(merkleRoot(lines)).toString("hex"),
-    }));
+    return groups.map(function ([principal, lines]) {
+      return { principal, rootSha256: Buffer.from(merkleRoot(lines)).toString("hex") };
+    });
   } catch {
     return undefined;
   } finally {

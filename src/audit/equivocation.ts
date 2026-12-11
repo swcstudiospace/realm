@@ -26,8 +26,9 @@ import { AUDIT_LINE_MAX_BYTES, readAuditTailLines, sha256Hex } from "./chain.js"
 // The daemon tail window: at most 64 lines (the chain lookback bound,
 // SEQ_LOOKBACK_LINES in chain.ts) and at most one maximum audit line of bytes
 // in total, so a tick's scan stays bounded however the log grew. A line over
-// AUDIT_LINE_MAX_BYTES ends the window instead of being buffered (chain.ts
-// readAuditTailLines).
+// AUDIT_LINE_MAX_BYTES is dropped from the window and the scan continues to
+// older lines (chain.ts readAuditTailLines), never buffered whole, so an
+// over-bound newest line does not hide older forks from the tick.
 const EQUIVOCATION_TAIL_MAX_LINES = 64;
 const EQUIVOCATION_TAIL_MAX_BYTES = AUDIT_LINE_MAX_BYTES;
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -158,8 +159,13 @@ export function detectEquivocationAt(
 // so its own prev is unchecked. After a break with no competing successor
 // (a plain tamper), the walk resynchronises on the broken line and keeps
 // scanning, so a later fork in the same window is still found; a seq-gap
-// resynchronises the same way. `lines` must already be bounded by the caller
-// (readAuditTailLines caps it); this walk hashes each line once.
+// resynchronises the same way. An unparseable or malformed line resets both
+// the seq and the prev pairing (lastSeq and prevHash): the next chained
+// line re-anchors as a fresh baseline, its own prev unchecked, instead of
+// being paired against stale state from before the break — updating only
+// prevHash would poison that pairing with the malformed line's hash while
+// keeping the old seq. `lines` must already be bounded by the caller
+// (readAuditTailLines caps it); this walk hashes each chained line once.
 function detectEquivocationInWindow(lines: readonly Uint8Array[]): EquivocationDetection | undefined {
   let lastSeq: number | undefined;
   let prevHash = "";
@@ -168,12 +174,13 @@ function detectEquivocationInWindow(lines: readonly Uint8Array[]): EquivocationD
     if (bytes === undefined) {
       continue;
     }
-    const lineHash = sha256Hex(bytes);
     const chained = chainedOf(bytes);
     if (chained === undefined) {
-      prevHash = lineHash;
+      lastSeq = undefined;
+      prevHash = "";
       continue;
     }
+    const lineHash = sha256Hex(bytes);
     if (lastSeq !== undefined) {
       const expectedSeq = lastSeq + 1;
       const isSeqRegress = chained.seq !== expectedSeq && chained.seq <= lastSeq;

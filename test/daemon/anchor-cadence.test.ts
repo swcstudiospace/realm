@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { buildEquivocationEvidence, doctorDigest, equivocationDigest, principalBatchDigest, rollbackReceiptDigest, verifyAnchorDigest } from "../../src/audit/anchor-digests.js";
 import { CheckpointLedger, anchorJobsOfKind, receiptIdForCadenceAnchor } from "../../src/audit/checkpoint-chain.js";
 import { merkleRoot } from "../../src/audit/anchor.js";
+import { AUDIT_LINE_MAX_BYTES } from "../../src/audit/chain.js";
 import { enqueueRollbackReceiptDigest, startAnchorCadence, type AnchorCadenceSources } from "../../src/daemon/seams.js";
 import type { SessionEntry } from "../../src/daemon/sessions.js";
 import { boundedWait, testTimeout } from "../support/timing.js";
@@ -521,4 +522,28 @@ void test("93 cadence tick: a principalBatchOf supplier overrides the per-tick w
   assert.equal(job.record.rootSha256, digest, "the supplier digest wins over the appended did line");
   assert.notEqual(job.record.rootSha256, principalBatchDigest([{ principal: DID_A, rootSha256: rootHexOf([seq2]) }]), "the window scan did not run");
   assert.equal(verifyAnchorDigest("principal-batch", digest, job.record), true);
+});
+
+void test("93 cadence tick: an over-bound audit line is consumed and dropped, and the lines after it are attested in the same tick (F-1)", testTimeout(30_000), async function (t) {
+  const stateDir = makeStateDir(t);
+  const seq1 = chainedLine(1, GENESIS_PREV, DID_A);
+  seedAuditFile(stateDir, [seq1]);
+  const ledger = new CheckpointLedger({ stateDir, sessionId: SID });
+  const started = startGatedCadence(stateDir, ledger, {});
+  t.after(started.stop);
+  const oversized = "x".repeat(AUDIT_LINE_MAX_BYTES + 1);
+  const seq2 = chainedLine(2, sha256(oversized), DID_A);
+  const seq3 = chainedLine(3, sha256(seq2), DID_B);
+  appendAuditLines(stateDir, [oversized, seq2, seq3]);
+  assert.equal(await boundedWait(started.ticked, "the cadence tick past the over-bound line"), true);
+  started.stop();
+  const digest = principalBatchDigest([
+    { principal: DID_A, rootSha256: rootHexOf([seq2]) },
+    { principal: DID_B, rootSha256: rootHexOf([seq3]) },
+  ]);
+  const jobs = anchorJobsOfKind(stateDir, SID, "principal-batch");
+  assert.equal(jobs.length, 1, "the over-bound line is dropped and the following lines attest in the same tick");
+  const job = jobs[0];
+  assert.ok(job !== undefined, "the principal-batch job exists");
+  assert.equal(job.record.rootSha256, digest);
 });
