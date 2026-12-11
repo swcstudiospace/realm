@@ -139,38 +139,54 @@ as before. With no key at all, no cadence runs.
 | Host-boot head (`host-boot`) | Same cadence tick: head hash of the host-boot chain | Production-live in daemon-keypair mode |
 | Binary digests (`binary-digests`) | Cadence source `binaryDigestsOf`, supplied by the daemon entry from `hostBinaryDigests` (doctor/checks-host.ts): full sha256 of supervisor, openshell, openshell-gateway and podman, bounded by `HOST_BINARY_HASH_TIMEOUT_MS`, computed once at startup. A missing or unhashable binary is omitted; an empty snapshot skips the kind. Snapshots refresh on daemon restart, not per tick | Production-live in daemon-keypair mode |
 | Rollback receipt (`rollback`) | Event-driven, not cadence-polled: a successful daemon `rollback-execute` enqueues `rollbackReceiptDigest` on the session ledger via `enqueueRollbackReceiptDigest` (seams.ts). An enqueue failure logs one warn line and never fails the rollback; without a pseudonym the enqueue is skipped | Production-live |
-| Principal batch (`principal-batch`) | `sources.principalBatchOf` seam plus the `principalBatchDigest` builder | Seam-only: Tier B deferred below |
-| Equivocation evidence (`equivocation`) | `buildEquivocationEvidence` and `equivocationDigest` through the offline `realm audit verify` path | Builder and CLI live offline; no daemon enqueue path, so seam-only in the daemon |
+| Principal batch (`principal-batch`) | Cadence tick default producer in `startAnchorCadence` (seams.ts): scans only audit lines appended since the last tick from an in-memory per-session byte offset held by the cadence closure, initialised to the audit file size at cadence start; bounded to 64 complete lines and 4 MiB of line bytes per tick (`AUDIT_LINE_MAX_BYTES`), an incomplete trailing line left for the next tick. Lines are grouped by stamped `did:key` (lines without a valid did excluded), each principal's segment root is `merkleRoot` over its line bytes (anchor.ts), and `principalBatchDigest` commits to the map; an empty or no-did window enqueues nothing. A supplied `principalBatchOf` overrides the scan. Lines appended before cadence start or while the daemon was down are unattested (the restart gap: offsets are memory-only and re-initialise on restart) | Production-live in daemon-keypair mode |
+| Equivocation evidence (`equivocation`) | Cadence tick in `startAnchorCadence` (seams.ts): the shared detector (`detectEquivocationInAuditTail`, src/audit/equivocation.ts) over a bounded tail window (last 64 lines, at most 4 MiB total) of the session audit file each tick, anchored at any `seq-regress`/`prev-mismatch` break in the window, enqueued through `equivocationDigest`; the deterministic cadence receipt dedups a recurring fork across ticks. The offline `realm audit verify` path runs the same detector over the whole file at the reported break. A fork whose two successors are not both in the tail window is invisible to the tick (the accepted limit of the bounded scan); the offline path still sees it | Production-live (event-driven within tick) in daemon-keypair mode; also live offline |
 
-In short: eight of the ten are production-live after this wiring (audit,
-heartbeat, head-pin, metrics, host-boot, doctor, binary-digests, rollback),
-principal-batch is the one seam-only Tier B deferral below, and equivocation
-is live offline only. The seam and hook tests are
+In short: all ten are production-live after this wiring (audit,
+heartbeat, head-pin, metrics, host-boot, doctor, binary-digests, rollback,
+equivocation, principal-batch), and no Tier B deferral remains (see
+"Tier B deferrals: closed" below).
+The seam and hook tests are
 `test/doctor/host-binaries.test.ts` (binary digests), `test/daemon/main.test.ts`
-(cadence enablement and the doctor snapshot) and
-`test/daemon/anchor-cadence.test.ts` (rollback enqueue and the doctor tick).
+(cadence enablement and the doctor snapshot), `test/daemon/anchor-cadence.test.ts`
+(rollback enqueue, the doctor tick, the equivocation tick and the
+principal-batch per-tick window),
+`test/audit/equivocation.test.ts` (the shared detector and its bounded tail)
+and `test/audit/chain.test.ts` (the equivocation pins through the CLI path).
 
-### Tier B deferral: the principal-batch source
+### Tier B deferrals: closed
 
-This cadence source is deliberately not wired in production yet. The seam
-is ready (`AnchorCadenceSources.principalBatchOf` in seams.ts, with the
-validating `principalBatchDigest` builder in anchor-digests.ts), so wiring
-it is supplying a source, not new queue machinery.
+Both former Tier B deferrals are resolved; no seam-only cadence source
+remains, and no retention design is needed for either.
 
-- **Principal batch (`principalBatchOf`).** Attesting a batch needs audit
-  lines grouped by principal (the did:key stamped per line) and each
-  principal's segment Merkle root retained across ticks and sessions, with
-  bounded retention and eviction and a defined reset point. That retention
-  design does not exist yet; the builder already validates the resulting
-  principal-to-root map fail-closed.
-- **Equivocation (`equivocation`).** No cadence source exists for it: the
-  builder (`buildEquivocationEvidence`/`equivocationDigest`) and the offline
-  `realm audit verify` path (`equivocationOf` in src/cli/audit.ts, whose
-  trigger covers both a `prev-mismatch` break and a `seq-regress` break —
-  the seq-regress competing-successors trigger added by the F-1 fix) are
-  the only detector, and the kind is event-driven, not periodic. A daemon
-  enqueue path would need a new source and a chain-verification trigger the
-  daemon does not have, so it stays offline-only.
+- **Principal batch (`principalBatchOf`) — resolved.** The cadence tick
+  itself is the producer when no supplier is supplied (per-tick window
+  semantics, owner HITL 2026-12-11): it scans only the audit lines appended
+  since the last tick, from an in-memory per-session byte offset held by the
+  cadence closure and initialised to the audit file's size at cadence
+  start, bounded to 64 complete lines and 4 MiB of line bytes per tick
+  (`AUDIT_LINE_MAX_BYTES`), with an incomplete trailing line left for the
+  next tick and any lines past the caps picked up by later ticks. Window
+  lines are grouped by stamped `did:key` (lines without a valid did are
+  excluded), each principal's segment root is the `merkleRoot` over its
+  line bytes (anchor.ts), and `principalBatchDigest` commits to the
+  principal-to-root map; an empty or no-did window enqueues nothing. The
+  accepted limit is the restart gap: the offsets are memory-only, so lines
+  appended before cadence start or while the daemon was down are
+  unattested, and a session first seen after cadence start attests only
+  from its first sight. A supplied `principalBatchOf` still overrides the
+  scan, unchanged in shape for tests.
+- **Equivocation (`equivocation`) — resolved.** The shared detector in
+  src/audit/equivocation.ts (seq-only grouping, first two distinct line
+  hashes, each side carrying its own prev — the semantics the offline
+  `realm audit verify` path always had, including its `prev-mismatch` and
+  `seq-regress` triggers) now also runs in the cadence tick over a bounded
+  tail window of the session audit file: at most 64 lines and 4 MiB per tick,
+  anchored at any `seq-regress`/`prev-mismatch` break in the window, so a
+  fork is attested within one tick interval of appearing in the tail instead
+  of only when an operator runs the offline verifier. The one accepted limit
+  is the window itself: both competing successors must be inside the last
+  64 lines for the tick to see the fork.
 
 ## Residuals (verbatim limits)
 

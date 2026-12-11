@@ -302,6 +302,51 @@ export function readAuditHead(file: string): AuditHeadOutcome {
   }
 }
 
+// The last maxLines complete physical lines of one audit file, newest first
+// internally, returned in file order, with their total bytes held to maxBytes.
+// The scan walks backward from the end like readTailHead, so memory stays
+// bounded by the caps however long the file is: a line over
+// AUDIT_LINE_MAX_BYTES or past the byte cap ends the window (the lines already
+// collected, the newest suffix, are kept; an over-bound line is never
+// buffered). A torn last line (no trailing newline) is the newest line, as
+// splitAuditLines reads it. Undefined when the file cannot be opened as a
+// regular file or read. Never throws.
+export function readAuditTailLines(file: string, maxLines: number, maxBytes: number): Uint8Array[] | undefined {
+  let fd: number;
+  try {
+    fd = openRegularFile(file);
+  } catch {
+    return undefined;
+  }
+  try {
+    const size = fstatSync(fd).size;
+    if (size === 0 || maxLines <= 0 || maxBytes <= 0) {
+      return [];
+    }
+    let end = readRangeAt(fd, size - 1, size)[0] === 0x0a ? size - 1 : size;
+    const collected: Buffer[] = [];
+    let total = 0;
+    while (collected.length < maxLines) {
+      const start = lineStartBefore(fd, end);
+      const length = end - start;
+      if (length > AUDIT_LINE_MAX_BYTES || total + length > maxBytes) {
+        break;
+      }
+      collected.push(readRangeAt(fd, start, end));
+      total += length;
+      if (start === 0) {
+        break;
+      }
+      end = start - 1;
+    }
+    return collected.reverse();
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function parseObject(line: Uint8Array): Record<string, unknown> | undefined {
   let value: unknown;
   try {

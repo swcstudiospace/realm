@@ -3,7 +3,8 @@
 // and refusal helpers of the control dispatch. startDaemon and buildDaemonHandle compose them; this module reads no process
 // environment.
 
-import { rmSync } from "node:fs";
+import { Buffer } from "node:buffer";
+import { closeSync, constants, fstatSync, openSync, readSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { AnchorPublisher, CheckpointLedger } from "../audit/checkpoint-chain.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
@@ -27,11 +28,12 @@ import { SessionExecution, type SessionContainers, type SupervisorFor } from "..
 import { checkpointSessionDirOf, type EnvironmentLike } from "../session/paths.js";
 import { isControlErrorDetail, type ControlId, type ControlReply, type ControlSelection } from "./channel.js";
 import { codeOf, type SessionEntry } from "./sessions.js";
-import { readAuditHead } from "../audit/chain.js";
-import { AnchorError } from "../audit/anchor.js";
+import { AUDIT_LINE_MAX_BYTES, readAuditHead } from "../audit/chain.js";
+import { AnchorError, merkleRoot } from "../audit/anchor.js";
 import {
   binaryDigestsDigest,
   doctorDigest,
+  equivocationDigest,
   headPinDigest,
   heartbeatDigest,
   hostBootHeadDigest,
@@ -40,10 +42,12 @@ import {
   rollbackReceiptDigest,
   type BinaryDigestPair,
   type DoctorDigestEntry,
+  type EquivocationEvidence,
   type PrincipalBatchEntry,
   type RollbackReceiptDigestInput,
   type AnchorJobKind,
 } from "../audit/anchor-digests.js";
+import { detectEquivocationInAuditTail } from "../audit/equivocation.js";
 import type { MetricsSnapshot } from "../observe/metrics.js";
 
 // Default bound for one AgentOS driver call in the production supervisor. The
@@ -370,26 +374,36 @@ export function probeSocketAlive(
 
 // Phase 93 cadence sources the daemon does not own. Each returns redacted facts
 // only (doctor rows, binary name+sha256 pairs, rollback receipt facts, principal
-// segment roots); absent, that digest is simply not enqueued. Production wiring
+// segment roots, equivocation evidence); absent, that digest is simply not enqueued. Production wiring
 // (daemon/main.ts supplies binaryDigestsOf and doctorChecksOf, startup snapshots
 // from doctor/checks-host.ts hostBinaryDigests and one doctor runChecks run, and
 // enables the cadence only in daemon-keypair mode) is recorded in
 // docs/integration/monitoring-tee.md, "Production wiring status". The principal
-// batch stays seam-only: no producer of its did-to-segment-root input exists (see
-// that note's Tier B deferral). Rollback receipts are not polled through a cadence
+// batch is likewise produced within the tick when no principalBatchOf supplier
+// is supplied: the tick scans only the audit lines appended since the last
+// tick (the per-tick window at startAnchorCadence below) and groups them by
+// stamped did. A supplied principalBatchOf overrides that scan. Rollback
+// receipts are not polled through a cadence
 // source: they are enqueued event-driven by enqueueRollbackReceiptDigest below on
-// rollback-execute success. Equivocation likewise has no cadence source: its
-// builder is reached only through the offline audit-verify path.
+// rollback-execute success. Equivocation is likewise event-driven within the
+// tick, not periodic polling of a supplier's snapshot: when no equivocationOf
+// supplier is supplied, the tick itself runs the bounded tail scan
+// (detectEquivocationInAuditTail in audit/equivocation.ts) over the session's
+// audit file and enqueues the one detection, if any. A supplied equivocationOf
+// overrides that scan; undefined there means no evidence that tick. The
+// deterministic cadence receipt dedups a recurring fork across ticks, so the
+// same evidence mints one job while it stays in the window.
 export interface AnchorCadenceSources {
   readonly doctorChecksOf?: () => readonly DoctorDigestEntry[];
   readonly binaryDigestsOf?: () => readonly BinaryDigestPair[];
   readonly rollbackReceiptsOf?: (sessionId: string) => readonly RollbackReceiptDigestInput[];
   readonly principalBatchOf?: (sessionId: string) => readonly PrincipalBatchEntry[];
+  readonly equivocationOf?: (sessionId: string) => readonly EquivocationEvidence[] | undefined;
 }
 
 // The publish cadence (Phase 93): a daemon-level timer that enqueues each tick's
 // redacted digests through the Phase 92 queue. Per-session facts (heartbeat,
-// head-pin, principal batch, rollback receipts) go to that session's ledger;
+// head-pin, principal batch, rollback receipts, equivocation) go to that session's ledger;
 // daemon-global facts (metrics, host-boot head, doctor, binary digests) go to the
 // first admitted session's ledger only, so one tick mints one job per kind.
 // Every enqueue is fail-closed: no pseudonym means no cadence job for that session
@@ -452,9 +466,170 @@ export function enqueueRollbackReceiptDigest(input: {
   }
 }
 
+// The principal-batch per-tick window (owner HITL 2026-12-11): each tick
+// attests only audit lines appended since the previous tick. The closure in
+// startAnchorCadence holds one byte offset per session, initialised to the
+// audit file's size at cadence start, so lines already present then (and any
+// appended while the daemon was down, before a restart re-initialises the
+// offsets) are unattested — the restart gap. The read is bounded like the
+// equivocation tail scan (chain.ts readAuditTailLines): at most 64 complete
+// lines and at most AUDIT_LINE_MAX_BYTES of line bytes per tick; a line over
+// that bound ends the window unconsumed, and an incomplete trailing line is
+// left for the next tick. Lines beyond the caps in a busy window are picked
+// up by later ticks, earliest first.
+const PRINCIPAL_WINDOW_MAX_LINES = 64;
+const PRINCIPAL_WINDOW_MAX_BYTES = AUDIT_LINE_MAX_BYTES;
+const PRINCIPAL_DID_KEY = /^did:key:z[1-9A-HJ-NP-Za-km-z]{32,64}$/;
+
+// The size of one regular audit file, 0 when absent or unreadable. Never throws.
+function auditFileSize(file: string): number {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stats = fstatSync(fd);
+    return stats.isFile() ? stats.size : 0;
+  } catch {
+    return 0;
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
+  }
+}
+
+// The did:key a line stamps, or undefined: lines without one, with a malformed
+// one, or unparsed are excluded from the batch, never attested.
+function principalOfLine(line: Uint8Array): string | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(Buffer.from(line).toString("utf8"));
+  } catch {
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const did = (value as Record<string, unknown>)["did"];
+  return typeof did === "string" && PRINCIPAL_DID_KEY.test(did) ? did : undefined;
+}
+
+// One tick's principal batch for one session: the complete lines appended
+// since the offset held for it in `offsets`, grouped by stamped did, each
+// mapped to the Merkle root over its own line bytes (anchor.ts merkleRoot).
+// Advances the offset past every consumed complete line (attested or
+// excluded); leaves an incomplete or over-bound line unconsumed. Undefined
+// when the window is empty or carries no did:key line — the builder throws
+// on an empty batch, so it is never called empty. A file that shrank below
+// the offset (truncation/rotation) rescans from 0 under the same caps.
+// Never throws: an unreadable file yields undefined and keeps its offset
+// (a never-seen session records 0, so a later-created file is read from its
+// start under the caps); a session first seen after cadence start records
+// the current file size, so its first window is empty.
+function principalBatchWindow(file: string, offsets: Map<string, number>, sessionId: string): readonly PrincipalBatchEntry[] | undefined {
+  let fd: number;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    if (!offsets.has(sessionId)) {
+      offsets.set(sessionId, 0);
+    }
+    return undefined;
+  }
+  try {
+    const stats = fstatSync(fd);
+    if (!stats.isFile()) {
+      if (!offsets.has(sessionId)) {
+        offsets.set(sessionId, 0);
+      }
+      return undefined;
+    }
+    let offset = offsets.get(sessionId);
+    if (offset === undefined) {
+      offsets.set(sessionId, stats.size);
+      return undefined;
+    }
+    if (offset > stats.size) {
+      offset = 0;
+    }
+    if (offset === stats.size) {
+      offsets.set(sessionId, offset);
+      return undefined;
+    }
+    // One newline per line at most beyond the line-byte cap, so a window of
+    // maximum-length lines still completes inside the allocation.
+    const readLength = Math.min(stats.size - offset, PRINCIPAL_WINDOW_MAX_BYTES + PRINCIPAL_WINDOW_MAX_LINES);
+    const buffer = Buffer.alloc(readLength);
+    let filled = 0;
+    while (filled < readLength) {
+      const read = readSync(fd, buffer, filled, readLength - filled, offset + filled);
+      if (read <= 0) {
+        break;
+      }
+      filled += read;
+    }
+    const bytes = buffer.subarray(0, filled);
+    const byPrincipal = new Map<string, Uint8Array[]>();
+    let consumedEnd = offset;
+    let lineBytes = 0;
+    let windowLines = 0;
+    let start = 0;
+    for (let index = 0; index < bytes.length; index += 1) {
+      if (bytes[index] !== 0x0a) {
+        continue;
+      }
+      const lineLength = index - start;
+      if (windowLines >= PRINCIPAL_WINDOW_MAX_LINES || lineLength > AUDIT_LINE_MAX_BYTES || lineBytes + lineLength > PRINCIPAL_WINDOW_MAX_BYTES) {
+        break;
+      }
+      const line = Buffer.from(bytes.subarray(start, index));
+      windowLines += 1;
+      lineBytes += lineLength;
+      consumedEnd = offset + index + 1;
+      start = index + 1;
+      const principal = principalOfLine(line);
+      if (principal !== undefined) {
+        const lines = byPrincipal.get(principal);
+        if (lines === undefined) {
+          byPrincipal.set(principal, [line]);
+        } else {
+          lines.push(line);
+        }
+      }
+    }
+    offsets.set(sessionId, consumedEnd);
+    if (byPrincipal.size === 0) {
+      return undefined;
+    }
+    return Array.from(byPrincipal.entries(), ([principal, lines]) => ({
+      principal,
+      rootSha256: Buffer.from(merkleRoot(lines)).toString("hex"),
+    }));
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // Starts the cadence timer and returns its stop. The first tick runs after one
 // interval, never synchronously at start, so boot is unchanged.
 export function startAnchorCadence(options: AnchorCadenceOptions): () => void {
+  // Per-session principal-batch window offsets, held only in this closure.
+  // Sessions enumerated at cadence start initialise to their audit file's
+  // current size, so lines already present (and any appended while the
+  // daemon was down) stay unattested; a session first seen later initialises
+  // on first sight inside principalBatchWindow. A throwing resolver here
+  // skips the eager pass only — the tick's first-sight init still applies.
+  const principalOffsets = new Map<string, number>();
+  try {
+    for (const entry of options.entriesOf()) {
+      if (!principalOffsets.has(entry.sessionId)) {
+        principalOffsets.set(entry.sessionId, auditFileSize(join(options.stateDir, "audit", `${entry.sessionId}.jsonl`)));
+      }
+    }
+  } catch {
+    // Eager init is best-effort; first sight in a tick initialises.
+  }
   const tick = (): void => {
     // Shared-input resolution (entries iteration, pseudonymOf, readAuditHead)
     // sits in this outer try: a throw there skips the tick. Each source
@@ -470,7 +645,8 @@ export function startAnchorCadence(options: AnchorCadenceOptions): () => void {
           continue;
         }
         const enqueue = entry.handle.ledger;
-        const head = readAuditHead(join(options.stateDir, "audit", `${entry.sessionId}.jsonl`));
+        const auditFile = join(options.stateDir, "audit", `${entry.sessionId}.jsonl`);
+        const head = readAuditHead(auditFile);
         if (head.state === "head") {
           try {
             enqueueDigest(enqueue, "heartbeat", heartbeatDigest({ seq: head.head.seq, headSha256: head.head.hash, pseudonym }), pseudonym);
@@ -484,7 +660,13 @@ export function startAnchorCadence(options: AnchorCadenceOptions): () => void {
           }
         }
         try {
-          const principals = options.sources?.principalBatchOf?.(entry.sessionId) ?? [];
+          const supplier = options.sources?.principalBatchOf;
+          let principals: readonly PrincipalBatchEntry[];
+          if (supplier !== undefined) {
+            principals = supplier(entry.sessionId);
+          } else {
+            principals = principalBatchWindow(auditFile, principalOffsets, entry.sessionId) ?? [];
+          }
           if (principals.length > 0) {
             enqueueDigest(enqueue, "principal-batch", principalBatchDigest(principals), pseudonym);
           }
@@ -501,6 +683,25 @@ export function startAnchorCadence(options: AnchorCadenceOptions): () => void {
           }
         } catch {
           // A throwing supplier skips this entry's receipts only.
+        }
+        try {
+          const supplier = options.sources?.equivocationOf;
+          let evidences: readonly EquivocationEvidence[];
+          if (supplier !== undefined) {
+            evidences = supplier(entry.sessionId) ?? [];
+          } else {
+            const detection = detectEquivocationInAuditTail(auditFile);
+            evidences = detection === undefined ? [] : [detection.evidence];
+          }
+          for (const evidence of evidences) {
+            try {
+              enqueueDigest(enqueue, "equivocation", equivocationDigest(evidence), pseudonym);
+            } catch {
+              // Contained per evidence.
+            }
+          }
+        } catch {
+          // A throwing supplier skips this entry's equivocation only.
         }
         if (first) {
           first = false;

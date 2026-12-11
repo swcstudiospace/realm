@@ -109,11 +109,6 @@
     },
     {
       "file": "src/audit/anchor.ts",
-      "name": "merkleRoot",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/audit/anchor.ts",
       "name": "merkleRootOfLeaves",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
