@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.14.3] - 2026-12-13
+
+### Maintenance
+- chore(gitignore): ignore local agent-state dirs (.gsd, .qwen, .runs) (#351) (0246173e)
+
 ## [0.14.2] - 2026-12-11
 
 ### Added
