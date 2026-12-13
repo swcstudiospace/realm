@@ -29,3 +29,8 @@ coverage/
 
 # Local agent worktrees (untracked fixture copies must never enter a PR/scanner scope)
 .claude/
+
+# Local agent/session state (Core run records, Qwen + run scratch) — never PR content
+.gsd/
+.qwen/
+.runs/
