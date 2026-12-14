@@ -8,6 +8,7 @@
 import { CheckpointLedger, type AnchorPublisher } from "../audit/checkpoint-chain.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
 import { loadPolicyFile } from "../core/policy.js";
+import { defaultPolicyPath } from "../runtime/host-paths.js";
 import type { ExecutionService } from "../core/ports.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { LockTable } from "../fs/locks.js";
@@ -38,7 +39,9 @@ export interface CreateRealmHandleOptions {
   // absolute paths). No process environment is read here; the caller supplies
   // every adapter.
   readonly runtimeInput: unknown;
-  readonly policyPath: string;
+  // The policy file path. When a pre-loaded policy is supplied the path may be
+  // omitted, in which case heal diagnoses the conventional path beside the state dir.
+  readonly policyPath?: string;
   // Optional pre-loaded policy. The plugin loads it once for the startup budget and
   // passes the same value here; when present, policyPath is not read.
   readonly policy?: Policy;
@@ -78,7 +81,8 @@ export interface CreateRealmHandleOptions {
 // the dispatcher never receives a root the policy excludes (D-22); otherwise POLICY_DENIED.
 export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandle {
   const config = loadRuntimeConfig(options.runtimeInput);
-  const policy = options.policy ?? loadPolicyFile(options.policyPath);
+  const effectivePolicyPath = options.policyPath ?? defaultPolicyPath(config.stateDir);
+  const policy = options.policy ?? loadPolicyFile(effectivePolicyPath);
   const boundRoot = bindWorkspaceUnderPolicy(policy.workspaceRoots, config.workspaceRoot);
   const locks = new LockTable();
   const store = new SessionStore(config.stateDir);
@@ -122,7 +126,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     heal: (dryRun) =>
       runHeal({
         stateDir: config.stateDir,
-        policyPath: options.policyPath,
+        policyPath: effectivePolicyPath,
         env: options.env ?? {},
         runtimeConfig: config,
         workspace: config.workspaceRoot,

@@ -156,7 +156,7 @@ function repairableChecks(checks: readonly CheckResult[]): readonly CheckResult[
 
 function failingIds(diagnosis: Diagnosis): readonly string[] {
   return [
-    ...diagnosis.checks.filter((check) => check.status === "fail").map((check) => check.id),
+    ...repairableChecks(diagnosis.checks).map((check) => check.id),
     ...diagnosis.findings.filter((finding) => finding.status === "fail").map((finding) => finding.id),
   ];
 }

@@ -1,10 +1,10 @@
 {
-  "briefHash": "81b3a2915e10415ba3b0019a6231dcdddf2f2a7a769668862a401a8871427a8c",
+  "briefHash": "ea99aac887d135041809b754a59e64fa57b34475265291d122502c5f82b270a7",
   "verdict": {
-    "briefHash": "81b3a2915e10415ba3b0019a6231dcdddf2f2a7a769668862a401a8871427a8c",
+    "briefHash": "ea99aac887d135041809b754a59e64fa57b34475265291d122502c5f82b270a7",
     "repo": "swcstudiospace/realm",
     "pr": 355,
-    "headSha": "8a7615b676965b4c241beba28e358f4b90a5e6ea",
+    "headSha": "14f8dce8abae65cd7dbc92bab9305a1e9385fa05",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,7 +27,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "12 parts across 17 files"
+        "detail": "12 parts across 26 files"
       },
       {
         "stage": "ember",
@@ -52,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (20 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (39 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1797242762762,
-    "signature": "075950840931908d658e73d23ff6ef26ec39383ed37c63f8c75d75e1c2f91100"
+    "synthesisAt": 1797245875496,
+    "signature": "a10ac54dfb5412366f22c8b156c4a37bcffb91c8c40a1482f322f22ffe44b55e"
   },
   "panelScore": {
     "score": 4,
@@ -181,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 2.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 2,
+    "openMajors": 2,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,20 +205,21 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (20 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (39 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "src/doctor/heal.ts|correctness|Dry-run duplicates repairs across all 3 rounds instead of a single plan pass: `safe-fixes` and `provision-roots` return ",
-      "src/doctor/heal.ts|correctness|When `policyPath` is supplied without `runtimeConfig` (or vice versa), `doctorOptions` silently drops the missing counte"
+      "src/doctor/heal.ts|correctness|failingIds only counts status==='fail', so persistent control-channel/agentos 'warn' (stopped-daemon shape) is never add",
+      "src/realm/compose.ts|correctness|Daemon heal always throws SCHEMA_INVALID when policyPath is omitted: compose passes policyPath: options.policyPath (unde",
+      "src/tools/dispatch.ts|security|heal runs host-side diagnose-and-repair (settings state/run/session-store modes, creates secret/sandbox private roots, p"
     ]
   },
   "perLens": [
@@ -259,7 +260,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-355-8a7615b67696",
+    "runId": "ci-swcstudiospace/realm-355-14f8dce8abae",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
