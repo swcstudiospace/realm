@@ -84,12 +84,44 @@ void test("confinement rules: root ancestors carry REFER and never read-write", 
   }
 });
 
+function availableOf(input: ConfinementInput) {
+  const result = buildConfinementRules(input);
+  if (!result.available) {
+    assert.fail(`expected available confinement, got unavailable: ${result.reason}`);
+  }
+  return result;
+}
+
 void test("confinement rules: unix CONNECT needs Landlock ABI 5 or later", () => {
   assert.equal(LANDLOCK_ABI_UNIX_CONNECT_MIN, 5);
-  const result = buildConfinementRules({ ...BASE_INPUT, landlockAbi: 4 });
-  assert.equal(result.available, false);
-  assert.match(result.reason, /ABI 4/);
-  assert.match(result.reason, /CONNECT/);
+  const atMin = availableOf(BASE_INPUT);
+  assert.deepEqual(atMin.rules.connect, [CONTROL_SOCKET]);
+  assert.equal(atMin.landlockAbi, LANDLOCK_ABI_UNIX_CONNECT_MIN);
+  assert.equal(atMin.connect, true);
+});
+
+void test("confinement rules: ABI above 5 builds exactly the ABI 5 rules", () => {
+  const atMin = rulesOf(BASE_INPUT);
+  const above = availableOf({ ...BASE_INPUT, landlockAbi: 7 });
+  assert.deepEqual(above.rules, atMin);
+  assert.equal(renderConfinementRulesFile(above.rules), renderConfinementRulesFile(atMin));
+  assert.equal(above.connect, true);
+});
+
+void test("confinement rules: ABI below 5 adapts — identical rules minus the CONNECT leg, profile surfaced", () => {
+  const result = availableOf({ ...BASE_INPUT, landlockAbi: 4 });
+  // The reduced profile is surfaced on the result, never silent.
+  assert.equal(result.landlockAbi, 4);
+  assert.equal(result.connect, false);
+  assert.deepEqual(result.rules.connect, []);
+  // Every other grant is byte-for-byte the ABI >= 5 grant set.
+  const full = rulesOf(BASE_INPUT);
+  assert.deepEqual(result.rules.readWrite, full.readWrite);
+  assert.deepEqual(result.rules.readOnly, full.readOnly);
+  assert.deepEqual(result.rules.refer, full.refer);
+  const rendered = renderConfinementRulesFile(result.rules);
+  assert.equal(rendered.includes("CONNECT"), false);
+  assert.equal(rendered, renderConfinementRulesFile(full).replace(`CONNECT ${CONTROL_SOCKET}\n`, ""));
 });
 
 void test("confinement rules: a root overlapping stateDir is unavailable, both ways", () => {

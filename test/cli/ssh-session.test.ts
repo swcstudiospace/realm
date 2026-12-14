@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSshSession, type SpawnConfinedRequest } from "../../src/cli/ssh-session.js";
 import { makeRealmError } from "../../src/core/errors.js";
+import { buildConfinementRules, type ConfinementRules } from "../../src/host/confinement/landlock-rules.js";
 import { selectionOf } from "../../src/daemon/client.js";
 import { defaultPolicyPath } from "../../src/runtime/host-paths.js";
 import { FakeDaemon } from "../support/fake-host-daemon.js";
@@ -54,7 +55,12 @@ function recorder() {
   return { calls, spawnConfined };
 }
 
-const availableRules = (() => ({ available: true, rules: { root: "ws" } })) as never;
+const availableRules = (() => ({
+  available: true,
+  rules: { root: "ws" },
+  landlockAbi: 5,
+  connect: true,
+})) as never;
 
 void test("ssh-session spawns the agent once, confined and env-scrubbed, after every check", async () => {
   const fx = fixture();
@@ -71,6 +77,7 @@ void test("ssh-session spawns the agent once, confined and env-scrubbed, after e
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
+    landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
     },
   );
@@ -87,6 +94,9 @@ void test("ssh-session spawns the agent once, confined and env-scrubbed, after e
   const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
   assert.match(audit, /"tool":"status"/);
   assert.match(audit, /"host":"muse-ssh"/);
+  assert.match(audit, /"landlockAbi":5/);
+  assert.match(audit, /"landlockConnect":true/);
+  assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true });
 });
 
 void test("ssh-session refuses an advisory policy without attaching or spawning", async () => {
@@ -104,6 +114,7 @@ void test("ssh-session refuses an advisory policy without attaching or spawning"
       },
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
+    landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
     },
   );
@@ -125,6 +136,7 @@ void test("ssh-session refuses a readback naming another root and spawns nothing
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
+    landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
     },
   );
@@ -145,6 +157,7 @@ void test("ssh-session refuses when the launcher binary is absent and spawns not
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
+    landlockAbiTestOverride: 5,
       launcherPath: join(fx.stateDir, "no-such-launcher"),
     },
   );
@@ -162,6 +175,7 @@ void test("ssh-session refuses an attach refusal and a usage error without spawn
     attach: () => ({ client: daemon, refusal: makeRealmError("POLICY_DENIED") }),
     spawnConfined: rec.spawnConfined,
     buildRules: availableRules,
+    landlockAbiTestOverride: 5,
     launcherPath: fx.launcherPath,
   };
   const refused = await runSshSession(["--workspace", fx.workspace, "--", "muse"], input, options);
@@ -171,4 +185,86 @@ void test("ssh-session refuses an attach refusal and a usage error without spawn
   assert.equal(usage.exitCode, 2);
   assert.match(usage.stderr, /usage: realm ssh-session/);
   assert.equal(rec.calls.length, 0);
+});
+
+void test("ssh-session threads a probed ABI 4 into the real rules: no CONNECT leg, reduced profile audited", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const probedWith: string[] = [];
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      // No buildRules fake and no landlockAbi value: the session must probe through the
+      // injected probe seam and build the real rules from the probed value.
+      probeLandlockAbi: (launcherPath: string) => {
+        probedWith.push(launcherPath);
+        return 4;
+      },
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(probedWith, [fx.launcherPath]);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  const rules = call.rules as ConfinementRules;
+  assert.deepEqual(rules.connect, []);
+  assert.ok(rules.readWrite.includes(fx.workspace));
+  assert.deepEqual(result.confinement, { landlockAbi: 4, connect: false });
+  const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
+  assert.match(audit, /"landlockAbi":4/);
+  assert.match(audit, /"landlockConnect":false/);
+});
+
+void test("ssh-session with a threaded ABI 5 keeps the CONNECT leg and audits it active", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: buildConfinementRules,
+      landlockAbi: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  const rules = call.rules as ConfinementRules;
+  assert.deepEqual(rules.connect, [fx.socketPath]);
+  assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true });
+  const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
+  assert.match(audit, /"landlockAbi":5/);
+  assert.match(audit, /"landlockConnect":true/);
+});
+
+void test("ssh-session refuses when the ABI probe fails and spawns nothing", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      probeLandlockAbi: () => {
+        throw makeRealmError("POLICY_DENIED");
+      },
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /POLICY_DENIED/);
+  assert.equal(rec.calls.length, 0);
+  assert.equal(existsSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl")), false);
 });

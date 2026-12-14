@@ -13,6 +13,12 @@
 // writable only by processes outside the confined tree. If the writable root would swallow
 // stateDir or the Muse config, the confinement cannot be honoured and the result is unavailable
 // rather than a weaker ruleset.
+//
+// On a host whose kernel reports Landlock ABI < 5 the CONNECT grant cannot exist (the right
+// itself arrived with ABI 5), so the rules are built identically minus the CONNECT leg — the
+// owner-ruled adaptation for ABI 4 hosts (P-SPE-26, 2026-12-15). That reduction is never
+// silent: the available result carries the probed landlockAbi and whether CONNECT confinement
+// is active (connect), and the caller records both in the session's admission audit line.
 
 import { isAbsolute, posix } from "node:path";
 import { SchemaInvalidError } from "../../contract/validate.js";
@@ -38,9 +44,16 @@ export interface ConfinementInput {
 }
 
 // Whether confinement can be applied on this host, and with which rules. Unavailable is a
-// fail-closed outcome: the caller must not launch the agent unconfined.
+// fail-closed outcome: the caller must not launch the agent unconfined. An available result
+// also surfaces the probed landlockAbi and whether the unix CONNECT leg is active (connect),
+// so a reduced profile on an ABI < 5 host is visible to every reader of the result.
 export type ConfinementAvailability =
-  | { readonly available: true; readonly rules: ConfinementRules }
+  | {
+      readonly available: true;
+      readonly rules: ConfinementRules;
+      readonly landlockAbi: number;
+      readonly connect: boolean;
+    }
   | { readonly available: false; readonly reason: string };
 
 // The first Landlock ABI with unix-socket CONNECT (kernel 6.10).
@@ -106,12 +119,9 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   if (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0)) {
     throw new SchemaInvalidError("landlockAbi must be a non-negative integer");
   }
-  if (LANDLOCK_ABI_UNIX_CONNECT_MIN > input.landlockAbi) {
-    return {
-      available: false,
-      reason: `Landlock ABI ${String(input.landlockAbi)} does not support unix-socket CONNECT (requires ABI >= ${String(LANDLOCK_ABI_UNIX_CONNECT_MIN)})`,
-    };
-  }
+  // ABI < LANDLOCK_ABI_UNIX_CONNECT_MIN: the rules below are built without the CONNECT leg
+  // (connect: false on the result); every other grant is unchanged.
+  const connect = input.landlockAbi >= LANDLOCK_ABI_UNIX_CONNECT_MIN;
   if (isWithinOrEqual(root, stateDir) || isWithinOrEqual(stateDir, root)) {
     return {
       available: false,
@@ -133,14 +143,14 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   const rules: ConfinementRules = {
     readWrite: freezeDeduped([root, "/tmp"]),
     readOnly: freezeDeduped([...SYSTEM_READ_ONLY_PATHS, museConfigDir]),
-    connect: Object.freeze([controlSocket]),
+    connect: connect ? Object.freeze([controlSocket]) : Object.freeze([]),
     refer: freezeDeduped([
       ...ancestorDirs(root),
       ...ancestorDirs(museConfigDir),
       ...ancestorDirs(controlSocket),
     ]),
   };
-  return { available: true, rules };
+  return { available: true, rules, landlockAbi: input.landlockAbi, connect };
 }
 
 // Renders rules in the line format the native launcher reads: one "KIND absolute-path" line per

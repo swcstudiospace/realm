@@ -10,6 +10,13 @@
 // launcher binary sits beside its module (C2; absent means refuse, never launch unconfined);
 // one audit admission line is appended (C4). Only then is the agent spawned, confined, with
 // every inherited REALM_* variable scrubbed. This verb never sends down.
+//
+// The Landlock ABI the rules are built for is probed from the host kernel, never assumed:
+// the entry (src/cli/main.ts) probes it through the launcher's --probe-abi mode and threads
+// the value in; when no value arrives this verb probes the same way itself. On an ABI < 5
+// host the rules are built without the unix CONNECT leg, and the admission line records the
+// probed ABI and that CONNECT confinement is inactive (landlockConnect: false), so the
+// reduced profile is visible to every reader of the audit — never a silent degradation.
 
 import { statSync } from "node:fs";
 import { join } from "node:path";
@@ -23,10 +30,10 @@ import { connectDaemon, selectionOf } from "../daemon/client.js";
 import { launchFilteredDaemon } from "../daemon/launch.js";
 import { createDaemonAttach, type DaemonAttachResult } from "../host/attach.js";
 import { BOOT_BOUNDS, withStartupBudget } from "../host/boot.js";
-import { buildConfinementRules, LANDLOCK_ABI_UNIX_CONNECT_MIN } from "../host/confinement/landlock-rules.js";
+import { buildConfinementRules } from "../host/confinement/landlock-rules.js";
 import { defaultPolicyPath } from "../runtime/host-paths.js";
 import type { EnvironmentLike } from "../session/paths.js";
-import { defaultSpawnConfined } from "./ssh-spawn.js";
+import { defaultProbeLandlockAbi, defaultSpawnConfined, type ProbeLandlockAbi } from "./ssh-spawn.js";
 
 
 export interface SshSessionInput {
@@ -48,11 +55,36 @@ export interface SshSessionOptions {
   readonly loadPolicy?: LoadSshPolicy;
   readonly buildRules?: typeof buildConfinementRules;
   readonly launcherPath?: string;
-  // The highest Landlock ABI the host kernel reports. Unprobed here (Node cannot ask), the
-  // default assumes the minimum ABI with unix CONNECT: the launcher re-checks at exec time
-  // and refuses below it, exiting 97 with the agent never spawned, so a wrong guess fails
-  // closed. A probed value can be injected by the entry in tests.
+  // The probed highest Landlock ABI of the host kernel, threaded in by the entry
+  // (src/cli/main.ts probes it via probeHostLandlockAbi). There is deliberately no default
+  // value: when this is absent the verb probes the host itself through probeLandlockAbi,
+  // and a failed probe refuses the session rather than guessing. Tests inject a value here
+  // as a test override (landlockAbiTestOverride is the same seam under its explicit name).
   readonly landlockAbi?: number;
+  readonly landlockAbiTestOverride?: number;
+  // The ABI probe seam (tests only): replaces the launcher --probe-abi call.
+  readonly probeLandlockAbi?: ProbeLandlockAbi;
+}
+
+// Probes the host Landlock ABI through the launcher at launcherPath (its --probe-abi mode is
+// the LANDLOCK_CREATE_RULESET_VERSION syscall; Node cannot make that syscall itself).
+// Returns undefined when the probe fails: the caller then falls back to probing inside
+// runSshSession, whose own probe failure refuses the session with POLICY_DENIED.
+function probeHostLandlockAbi(launcherPath: string = defaultLauncherPath()): number | undefined {
+  try {
+    return defaultProbeLandlockAbi(launcherPath);
+  } catch {
+    return undefined;
+  }
+}
+
+// The entry point's ssh-session options: the probed host Landlock ABI, threaded into
+// runSshSession so the confinement rules are built for the ABI the host actually reports
+// (no CONNECT leg below ABI 5), never for an assumed constant. A failed probe leaves the
+// option absent; runSshSession then probes again itself and refuses on failure.
+export function sshSessionEntryOptions(): SshSessionOptions {
+  const landlockAbi = probeHostLandlockAbi();
+  return landlockAbi === undefined ? {} : { landlockAbi };
 }
 
 const SSH_SESSION_USAGE =
@@ -178,6 +210,14 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
     } finally {
       adopted.client.close();
     }
+    const launcherPath = options.launcherPath ?? defaultLauncherPath();
+    // The probed ABI: the entry's threaded value first, then the explicit test override,
+    // then this verb's own probe of the same launcher that will apply the rules. A probe
+    // failure throws POLICY_DENIED (defaultProbeLandlockAbi) — no constant is ever assumed.
+    const landlockAbi =
+      options.landlockAbi ??
+      options.landlockAbiTestOverride ??
+      (options.probeLandlockAbi ?? defaultProbeLandlockAbi)(launcherPath);
     const buildRules = options.buildRules ?? buildConfinementRules;
     const built = buildRules({
       root: selection.workspaceRoot,
@@ -185,21 +225,25 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       controlSocket: input.socketPath,
       home,
       museConfigDir,
-      landlockAbi: options.landlockAbi ?? LANDLOCK_ABI_UNIX_CONNECT_MIN,
+      landlockAbi,
     });
     if (!built.available) {
       throw makeRealmError("POLICY_DENIED");
     }
-    const launcherPath = options.launcherPath ?? defaultLauncherPath();
     if (!launcherPresent(launcherPath)) {
       throw makeRealmError("POLICY_DENIED");
     }
+    // The admission line records the confinement profile the session will actually run
+    // with: the probed ABI and whether the unix CONNECT leg is active. On an ABI < 5 host
+    // landlockConnect is false — the reduced profile is on the record, never silent.
     appendAudit(input.stateDir, {
       sessionId: selection.sessionId,
       tool: "status",
       outcome: "ok",
       phase: "admission",
       host: "muse-ssh",
+      landlockAbi: built.landlockAbi,
+      landlockConnect: built.connect,
     });
     const spawnConfined = options.spawnConfined ?? defaultSpawnConfined;
     const code = await spawnConfined({
@@ -209,7 +253,13 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       env: scrubbedEnv(input.env),
       cwd: selection.workspaceRoot,
     });
-    return { exitCode: code, stdout: "", stderr: "" };
+    // The surfaced status of the session carries the same profile as the audit line.
+    return {
+      exitCode: code,
+      stdout: "",
+      stderr: "",
+      confinement: { landlockAbi: built.landlockAbi, connect: built.connect },
+    };
   } catch (error) {
     const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
     return { exitCode: 1, stdout: "", stderr: code + ": " + ERROR_CATALOGUE[code].reason + "\n" };

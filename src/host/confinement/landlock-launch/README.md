@@ -20,6 +20,14 @@ refused at runtime when the running kernel predates Landlock ABI 5.
 ## Use
 
     landlock-launch RULES_FILE COMMAND [ARGS...]
+    landlock-launch --probe-abi
+
+`--probe-abi` prints the host kernel's Landlock ABI (the
+`LANDLOCK_CREATE_RULESET_VERSION` result) as a decimal integer on stdout and exits 0,
+applying no ruleset and exec'ing nothing. `realm ssh-session` probes the ABI through this
+mode — Node has no Landlock syscall — and builds its rules for the probed ABI: on ABI 5 or
+later the CONNECT grant below is included; below ABI 5 the rules are built without it and
+the session's admission audit line records the reduced profile.
 
 RULES_FILE holds one rule per line: a kind token, one space, then an absolute path.
 
@@ -34,7 +42,8 @@ Blank lines are skipped. Any other line shape is a hard error.
 
 Fail-closed. Bad usage, an unreadable or malformed rules file, a missing RW or CONNECT path, a
 CONNECT rule on a kernel below Landlock ABI 5, any Landlock syscall failure, and execvp failure
-all print the reason to stderr and exit 97. The command is never exec'd unconfined. The single
+all print the reason to stderr and exit 97, as does a failed ABI probe (including in
+`--probe-abi` mode). The command is never exec'd unconfined. The single
 tolerated miss is an RO or REFER path that does not exist: granting nothing for an absent system
 path (for example /opt on a minimal host) is safe.
 
