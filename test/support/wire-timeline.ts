@@ -32,9 +32,9 @@ export const ABLATION_RUNS_PER_NAME = 2;
 // D-47-06: the three names the ablation removes one at a time, in the order of its record.
 export const ABLATION_NAMES: readonly string[] = Object.freeze(["XDG_CONFIG_HOME", "XDG_RUNTIME_DIR", "REALM_DRIVER_SOCKET"]);
 
-// The eleven tools `realm mcp` lists, sorted (src/mcp/server.ts). The export keeps its D-47 name; its
+// The twelve tools `realm mcp` lists, sorted (src/mcp/server.ts). The export keeps its D-47 name; its
 // value is the full current list, so a tools/list reply still classifies by exact equality.
-export const SIX_TOOLS: readonly string[] = Object.freeze(["checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "list", "read", "retry", "rollback", "status", "write"]);
+export const SIX_TOOLS: readonly string[] = Object.freeze(["checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "heal", "list", "read", "retry", "rollback", "status", "write"]);
 
 // ---- The timeline ----------------------------------------------------------------------------------------------------------
 
