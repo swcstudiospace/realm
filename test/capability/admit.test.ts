@@ -35,10 +35,10 @@ void test("requiredCapability maps the seventeen tools", () => {
   assert.equal(requiredCapability({ checkpoint_list: {} }), "fs.list");
   assert.equal(requiredCapability({ rollback: { seq: 3 } }), "fs.destructive");
   assert.equal(requiredCapability({ heal: {} }), "fs.destructive");
-  assert.equal(requiredCapability({ skills_list: {} }), "fs.destructive");
-  assert.equal(requiredCapability({ skills_read: { name: "x" } }), "fs.destructive");
-  assert.equal(requiredCapability({ lessons_search: { query: "x" } }), "fs.destructive");
-  assert.equal(requiredCapability({ lessons_read: { name: "x" } }), "fs.destructive");
+  assert.equal(requiredCapability({ skills_list: {} }), "fs.list");
+  assert.equal(requiredCapability({ skills_read: { name: "x" } }), "fs.read");
+  assert.equal(requiredCapability({ lessons_search: { query: "x" } }), "fs.read");
+  assert.equal(requiredCapability({ lessons_read: { name: "x" } }), "fs.read");
   assert.equal(requiredCapability({ kb_search: { query: "x" } }), "fs.read");
   assert.equal(requiredCapability({ exec: { argv: ["ls"] } }), "exec.argv");
   assert.equal(requiredCapability({ exec: { shell: true, script: "ls" } }), "exec.shell");

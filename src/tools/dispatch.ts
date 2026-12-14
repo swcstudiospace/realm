@@ -505,12 +505,6 @@ export class ToolDispatcher {
     if ("heal" in call) {
       return this.#heal(call.heal, scope, markAudited);
     }
-    // Host-local knowledge serves host paths outside the bound workspace, so it
-    // runs only while the session is active (the sandbox-down/error window keeps
-    // a read-only caller from reaching host skill/lesson content).
-    if ("skills_list" in call || "skills_read" in call || "lessons_search" in call || "lessons_read" in call) {
-      refuseKnowledgeOffline(this.deps.controller.snapshot().state);
-    }
     if ("skills_list" in call) {
       return this.#skillsList(call.skills_list, scope, markAudited);
     }
@@ -905,13 +899,6 @@ function refused(tool: ToolName | null, code: ErrorCode, causeCode?: ErrorCode):
   return causeCode === undefined
     ? { outcome: "refused", tool, code, retryable: entry.retryable, ...envelope }
     : { outcome: "refused", tool, code, retryable: entry.retryable, causeCode, ...envelope };
-}
-
-// Host-local knowledge is refused outside active, before admission (the sandbox-down/error window).
-function refuseKnowledgeOffline(state: State): void {
-  if (state !== "active") {
-    throw makeRealmError(execRefusalCode(state as Exclude<State, "active">));
-  }
 }
 
 // retry is refused in unbound and stopping (D-95). It runs before admission and again at the decision point.
