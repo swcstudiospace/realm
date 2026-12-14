@@ -45,9 +45,10 @@ Verified against the substrate source, read 2026-12-14:
 
 ## Configuration
 
-Two environment variables, read once at the entry edges only (`src/cli/main.ts` for
+Three environment variables, read once at the entry edges only (`src/cli/main.ts` for
 the daemon it spawns, `src/daemon/main.ts` for the daemon itself, both through
-`resolveSubstrateConfig`); no other module reads them:
+`resolveSubstrateConfig`); no other module reads them. All three are required:
+without any one of them the bridge resolves to not configured.
 
 - `REALM_SUBSTRATE_MCP_URL` — the `/mcp` endpoint. It must be an http(s) loopback URL
   (`127.0.0.1`, `localhost` or `::1`) without URL userinfo; anything else resolves to
@@ -62,6 +63,13 @@ the daemon it spawns, `src/daemon/main.ts` for the daemon itself, both through
   loopback URL. It is never logged, audited or put in an error: the client logs
   nothing, the dispatcher audits no parameter summary for knowledge calls, and every
   failure is a catalogue `RealmError`, which by construction carries no runtime text.
+- `REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER` — must be exactly `1`. Plain loopback HTTP
+  cannot authenticate the listener, so without this explicit acknowledgement the
+  bearer would be sent to whoever happens to hold the port; absent or not `1`, the
+  endpoint stays not configured and the token is never sent. An operator enabling
+  the bridge must set all three variables; the CLI forwards the acknowledgement to
+  a daemon it spawns only when it is already `1` in the CLI environment, and the
+  spawn allowlist keeps its name for the daemon entry.
 
 An already-running daemon keeps the endpoint its own entry resolved; changing the
 variables takes effect on the next daemon start, exactly as for `REALM_SKILL_DIRS`.
@@ -78,7 +86,7 @@ the local source:
 
 | Condition | Code | causeCode |
 | --- | --- | --- |
-| URL unset, not a loopback http(s) URL, carrying URL userinfo, or token unset/empty (substrate not configured) | `POLICY_DENIED` | — |
+| URL unset, not a loopback http(s) URL, carrying URL userinfo, token unset/empty, or `REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER` not exactly `1` (substrate not configured) | `POLICY_DENIED` | — |
 | Substrate answers 401/403 | `REALM_NOT_ACTIVE` | `POLICY_DENIED` |
 | Exchange exceeds 5 s | `REALM_NOT_ACTIVE` | `TOOL_TIMEOUT` |
 | Substrate down, other non-2xx, oversize (> 256 KiB), malformed or tool-error reply | `REALM_NOT_ACTIVE` | `MCP_INPUT_FAILED` |
@@ -89,7 +97,7 @@ the local source:
 ## Trust boundary and residual risk
 
 The bridge is operator opt-in: it exists only on a daemon whose entry edge was given
-both variables above, it runs daemon-side only, and it can call exactly one read-only
+the three variables above, it runs daemon-side only, and it can call exactly one read-only
 tool (`memory_search`), whose excerpts are capped at 20 hits of 200 characters before
 they reach a caller. Three review findings (Muse, PR 357) record what that does and
 does not contain:

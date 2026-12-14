@@ -26,6 +26,7 @@ const ALLOWED_EXACT: Readonly<Record<string, true>> = {
   REALM_SKILL_DIRS: true,
   REALM_SUBSTRATE_MCP_URL: true,
   REALM_SUBSTRATE_TOKEN: true,
+  REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: true,
 };
 
 const HOST_PIN_PREFIX = "REALM_HOST_PIN_";
