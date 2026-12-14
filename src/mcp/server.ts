@@ -458,16 +458,59 @@ export function createMcpServer(
     resolveClosed = resolve;
     rejectClosed = reject;
   });
+  // One line is a tools/call when its JSON names that method. Unparseable lines are not: they
+  // take the ordered path and are refused there as before.
+  const isToolCallLine = (line: string): boolean => {
+    try {
+      const message: unknown = JSON.parse(line);
+      return isRecord(message) && message["method"] === "tools/call";
+    } catch {
+      return false;
+    }
+  };
   const run = async (): Promise<void> => {
+    // tools/call requests execute concurrently: a long call no longer holds up the requests
+    // behind it on stdin, and each reply carries its request id, so completion order may differ
+    // from arrival order. Every other request (initialize above all, whose handshake selects the
+    // session's protocol revision) is an ordering barrier: it waits for the calls ahead of it to
+    // settle and runs before any later line is read.
+    const pending = new Set<Promise<void>>();
+    const fire = (line: string): void => {
+      const task = (async (): Promise<void> => {
+        try {
+          await handleLine(ctx, line, output);
+        } catch {
+          // handleLine turns failures into replies; a throw can only come from a broken output
+          // or diagnostics stream, where no further report can be written either.
+          try {
+            diagnostics.write("mcp: tool call delivery failed\n");
+          } catch {
+            // The diagnostics stream is the broken one; the reply is simply lost with it.
+          }
+        }
+      })();
+      pending.add(task);
+      void task.finally(() => {
+        pending.delete(task);
+      });
+    };
     try {
       for await (const line of reader) {
-        await handleLine(ctx, line, output);
+        if (isToolCallLine(line)) {
+          fire(line);
+        } else {
+          await Promise.allSettled([...pending]);
+          await handleLine(ctx, line, output);
+        }
       }
     } catch {
       diagnostics.write("mcp: input stream failed\n");
       rejectClosed(makeRealmError("MCP_INPUT_FAILED"));
       return;
     }
+    // Stdin ended: the calls still in flight finish and write their replies before the close
+    // resolves, as they did when every line was awaited.
+    await Promise.allSettled([...pending]);
     resolveClosed();
   };
   void run();

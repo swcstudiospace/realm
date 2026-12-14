@@ -722,53 +722,101 @@ export function oversizedLineReply(): ControlReply {
 
 export type ControlLineRead =
   | { readonly ok: true; readonly line: string }
-  | { readonly ok: false; readonly reason: "oversized" };
+  | { readonly ok: false; readonly reason: "oversized" | "closed" };
 
-// Reads one newline-terminated request line, buffering at most MAX_CONTROL_LINE_BYTES. Once the
-// line passes the cap, buffering stops, the rest of the line is discarded, and the result reports
-// it oversized. Timeouts and socket failures surface as catalogue codes, as readBounded does.
-export async function readControlLine(socket: Socket, timeoutMs: number): Promise<ControlLineRead> {
-  const line = new Promise<ControlLineRead>((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    const cleanup = (): void => {
-      socket.off("data", onData);
-      socket.off("error", onError);
-      socket.off("close", onClose);
-    };
-    const onData = (chunk: unknown): void => {
-      const bytes: Buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-      const end = bytes.indexOf(0x0a);
-      const take = end === -1 ? bytes.length : end;
-      size += take;
-      if (size > MAX_CONTROL_LINE_BYTES) {
-        cleanup();
-        resolve({ ok: false, reason: "oversized" });
-        return;
+// A buffered reader for every request line on one connection. It keeps the bytes after each
+// newline, so a client may pipeline frames and the daemon dispatches them as they arrive instead
+// of one request per connection. The cap applies per line: a line past MAX_CONTROL_LINE_BYTES
+// reports oversized once, unread. A peer that half-closes after its frames reports closed once
+// the buffered lines are drained, so replies to them can still be written before the socket
+// ends. Each next() is bounded by its timeoutMs; a silent peer surfaces TOOL_TIMEOUT, and
+// timeouts and socket failures surface as catalogue codes, as readBounded does.
+export interface ControlLineReader {
+  next(timeoutMs: number): Promise<ControlLineRead>;
+}
+
+export function createControlLineReader(socket: Socket): ControlLineReader {
+  let buffer: Buffer = Buffer.alloc(0);
+  let ended = false;
+  let failure: RealmError | undefined;
+  let wake: (() => void) | undefined;
+  const notify = (): void => {
+    const pending = wake;
+    wake = undefined;
+    pending?.();
+  };
+  const onData = (chunk: unknown): void => {
+    const bytes: Buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+    buffer = buffer.length === 0 ? bytes : Buffer.concat([buffer, bytes]);
+    notify();
+  };
+  const onEnd = (): void => {
+    ended = true;
+    notify();
+  };
+  const onError = (cause: unknown): void => {
+    failure = ioFailure(cause);
+    ended = true;
+    notify();
+  };
+  socket.on("data", onData);
+  socket.once("end", onEnd);
+  socket.once("close", onEnd);
+  socket.once("error", onError);
+  const cleanup = (): void => {
+    socket.off("data", onData);
+    socket.off("end", onEnd);
+    socket.off("close", onEnd);
+    socket.off("error", onError);
+  };
+  const takeLine = (): ControlLineRead | undefined => {
+    const end = buffer.indexOf(0x0a);
+    if (end !== -1) {
+      const line = buffer.subarray(0, end);
+      buffer = buffer.subarray(end + 1);
+      if (line.length > MAX_CONTROL_LINE_BYTES) {
+        return { ok: false, reason: "oversized" };
       }
-      chunks.push(bytes.subarray(0, take));
-      if (end !== -1) {
+      return { ok: true, line: line.toString("utf8") };
+    }
+    if (buffer.length > MAX_CONTROL_LINE_BYTES) {
+      // No newline inside the cap: the line is oversized without being read whole.
+      buffer = Buffer.alloc(0);
+      return { ok: false, reason: "oversized" };
+    }
+    return undefined;
+  };
+  return {
+    async next(timeoutMs: number): Promise<ControlLineRead> {
+      const line = (async (): Promise<ControlLineRead> => {
+        for (;;) {
+          const taken = takeLine();
+          if (taken !== undefined) {
+            if (!taken.ok) {
+              cleanup();
+            }
+            return taken;
+          }
+          if (ended) {
+            cleanup();
+            if (failure !== undefined) {
+              throw failure;
+            }
+            return { ok: false, reason: "closed" };
+          }
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+        }
+      })();
+      try {
+        return await withTimeout(line, timeoutMs, "TOOL_TIMEOUT");
+      } catch (error: unknown) {
         cleanup();
-        resolve({ ok: true, line: Buffer.concat(chunks).toString("utf8") });
+        throw ioFailure(error);
       }
-    };
-    const onError = (cause: unknown): void => {
-      cleanup();
-      reject(ioFailure(cause));
-    };
-    const onClose = (): void => {
-      cleanup();
-      reject(makeRealmError("REALM_NOT_ACTIVE"));
-    };
-    socket.on("data", onData);
-    socket.once("error", onError);
-    socket.once("close", onClose);
-  });
-  try {
-    return await withTimeout(line, timeoutMs, "TOOL_TIMEOUT");
-  } catch (error: unknown) {
-    throw ioFailure(error);
-  }
+    },
+  };
 }
 
 // Reads and decodes the reply to a request already written to the socket. Any failure from here on means the request was
