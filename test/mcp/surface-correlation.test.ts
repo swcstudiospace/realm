@@ -93,9 +93,19 @@ void test("U5 surface: a malformed caller id mints instead of refusing", async (
   }
   const entries = h.auditLines();
   assert.equal(entries.length, 4);
-  assert.notEqual(entries[0]?.["correlationId"], "has spaces and/slashes!!");
-  assert.equal(entries[0]?.["correlationId"], entries[1]?.["correlationId"]);
-  assert.match(String(entries[2]?.["correlationId"]), ID_PATTERN);
+  // tools/call requests run concurrently, so the two calls' audit lines interleave;
+  // each call's pair is joined by its correlation id, not by position.
+  const ids = [...new Set(entries.map((line) => line["correlationId"]))];
+  assert.equal(ids.length, 2, "each malformed caller id minted its own id");
+  assert.equal(ids.includes("has spaces and/slashes!!"), false, "the malformed caller id never reaches the audit log");
+  for (const id of ids) {
+    assert.match(String(id), ID_PATTERN);
+    assert.deepEqual(
+      linesOf(h, String(id)).map((line) => line["phase"]),
+      ["admission", "result"],
+      "both audit lines of a malformed-id call share its minted id",
+    );
+  }
 });
 
 void test("U5 surface: an id-less call mints one id and invents no labels", async (t) => {

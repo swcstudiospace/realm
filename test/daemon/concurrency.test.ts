@@ -261,7 +261,7 @@ void test("V15-CONC: the in-flight bound is daemon-wide, so many connections can
     const socket = createConnection(daemon.socketPath);
     sockets.push(socket);
     replies.push(collectReplies(socket));
-    socket.write(encodeRequest({ id: `t${index}`, method: "tool", params: { ...selection, tool: { exec: { argv: ["a"] } } } }));
+    socket.write(encodeRequest({ id: `t${String(index)}`, method: "tool", params: { ...selection, tool: { exec: { argv: ["a"] } } } }));
   }
   t.after(() => {
     for (const socket of sockets) {
@@ -280,7 +280,7 @@ void test("V15-CONC: the in-flight bound is daemon-wide, so many connections can
 
   openGate?.();
   const settled = await boundedWait(
-    Promise.all(replies.map((collector, index) => collector.byId(`t${index}`))),
+    Promise.all(replies.map((collector, index) => collector.byId(`t${String(index)}`))),
     "every queued tool call replies after the gate opens",
   );
   assert.ok(settled.every((reply) => reply.error === undefined), "every queued call is answered");

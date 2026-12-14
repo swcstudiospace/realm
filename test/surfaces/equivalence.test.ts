@@ -68,7 +68,15 @@ async function mcpOutcomes(dispatcher: McpDispatcher, calls: readonly ToolCall[]
   });
   const driven = await driveMcp(dispatcher, lines);
   assert.equal(driven.stdoutLines.length, lines.length, "every MCP request takes exactly one reply");
-  return driven.stdoutLines.map(mcpResultOf);
+  // tools/call requests execute concurrently, so replies arrive in completion order; the
+  // JSON-RPC id each reply carries is the match key (requests above are numbered from 1).
+  const byId = driven.stdoutLines
+    .map((line) => {
+      const body = JSON.parse(line) as { id?: unknown };
+      return { id: Number(body.id), line };
+    })
+    .sort((a, b) => a.id - b.id);
+  return byId.map(({ line }) => mcpResultOf(line));
 }
 
 async function acpOutcomes(dispatcher: ToolDispatcher, calls: readonly unknown[]): Promise<ToolOutcome[]> {
