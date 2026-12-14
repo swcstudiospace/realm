@@ -1084,12 +1084,13 @@ function toolOf(pi: FakePi, name: string): HostToolDefinition {
   return tool;
 }
 
-void test("OMPX-02: the Realm tools register as the fifteen model tools, with no glob tool and retry kept as the command", () => {
+void test("OMPX-02: the Realm tools register as the fifteen model tools, with no glob tool and retry and heal kept as commands", () => {
   const fixture = makeFixture();
   assert.deepEqual(sortedNames([...fixture.pi.tools.keys()]), REALM_TOOLS);
   assert.ok(!fixture.pi.tools.has("glob"), "no glob tool is registered");
   assert.ok(!fixture.pi.tools.has("retry"), "retry is a command, not a tool");
-  assert.deepEqual([...fixture.pi.commands.keys()], [REALM_RETRY_COMMAND], "realm-retry is the only command");
+  assert.ok(!fixture.pi.tools.has("heal"), "heal is a command, not a tool");
+  assert.deepEqual([...fixture.pi.commands.keys()], [REALM_RETRY_COMMAND, "realm-heal"], "realm-retry and realm-heal are the only commands");
   for (const tool of fixture.pi.tools.values()) {
     assert.equal(tool.loadMode, "essential", `${tool.name} is offered to the model`);
     assert.equal(tool.parameters["type"], "object", `${tool.name} declares an object schema`);
