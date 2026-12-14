@@ -1066,7 +1066,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // connection: tool (the dispatcher bounds each call; per-path locks and the synchronous audit
   // append keep concurrent calls safe) and the read-only status, metrics and doctor. Every other
   // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
-  // rollback-execute) is an ordering barrier: it waits for the connection's in-flight dispatches
+  // rollback-execute) is an ordering barrier: it waits for every connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
   const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor"];
   // The most concurrent-method dispatches the daemon may have in flight at once,
@@ -1167,7 +1167,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           await acquireGlobalSlot();
           fire(known);
         } else {
-          await Promise.allSettled([...pending]);
+          await Promise.allSettled([...globalPending]);
           writeReply(socket, await handleRequest(known));
           if (stopAfterReply) {
             stopAfterReply = false;
