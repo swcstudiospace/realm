@@ -368,7 +368,7 @@ HITL 2026-12-14 (owner answers): heal autonomy full_auto; heal surface CLI+Omp+M
 
 HITL 2026-12-14 (owner answers): egress registry_plus_github (default template egressAllow registry.npmjs.org + github.com); image_tools bake in all commands.
 
-- [ ] **V16-TOOLS**: Inside every Realm sandbox, git and pnpm (pinned) plus curl/jq/ripgrep/ssh-client are present and runnable; /sandbox home exists; git safe.directory covers /workspace; pnpm install works against the allowed registries; doctor reports dev-tools readiness — taken into Phase 99
+- [x] **V16-TOOLS**: Inside every Realm sandbox, git and pnpm (pinned) plus curl/jq/ripgrep/ssh-client are present and runnable; /sandbox home exists; git safe.directory covers /workspace; pnpm install works against the allowed registries; doctor reports dev-tools readiness — taken into Phase 99
 
 ## Carried from v2.0 (not in this milestone)
 
