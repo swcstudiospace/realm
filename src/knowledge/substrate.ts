@@ -179,12 +179,16 @@ async function rpc(config: SubstrateConfig, signal: AbortSignal, body: unknown):
 // as an unusable substrate reply. The body is streamed chunk by chunk so the
 // 256 KiB cap bounds the memory held, not just the length already buffered.
 async function readCapped(response: Response): Promise<string> {
-  if (response.body === null) {
-    const buffer: ArrayBuffer = await response.arrayBuffer();
-    if (buffer.byteLength > RESPONSE_MAX_BYTES) {
+  const declared = response.headers.get("content-length");
+  if (declared !== null) {
+    const length = Number(declared);
+    if (Number.isFinite(length) && length > RESPONSE_MAX_BYTES) {
+      await discard(response);
       throw makeRealmError("REALM_NOT_ACTIVE", "MCP_INPUT_FAILED");
     }
-    return new TextDecoder().decode(new Uint8Array(buffer));
+  }
+  if (response.body === null) {
+    return "";
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
