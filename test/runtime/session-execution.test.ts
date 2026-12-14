@@ -432,7 +432,10 @@ void test("RT-05, RT-03: create writes the egress list and the workload binary i
   assert.ok(written !== undefined, "the policy document exists when the create runs");
   assert.equal(written, `${JSON.stringify(buildPolicyDocument(EGRESS, AGENTOS_WORKLOAD_BINARY), null, 2)}\n`);
   const policy = JSON.parse(written) as { readonly network_policies: unknown };
-  assert.deepEqual(policy.network_policies, renderNetworkPolicies(EGRESS, AGENTOS_WORKLOAD_BINARY));
+  assert.deepEqual(
+    policy.network_policies,
+    renderNetworkPolicies(EGRESS, AGENTOS_WORKLOAD_BINARY, ["/usr/bin/git", "/usr/bin/curl", "/usr/bin/ssh"]),
+  );
 });
 
 void test("RT-03, CORE-06: a session create runs exactly one sandbox create, named realm-<sessionId>, with no workload command", async (t) => {

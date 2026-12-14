@@ -346,11 +346,9 @@ RUN --mount=type=bind,from=runtime-builder,source=/src/openshell/Cargo.lock,targ
 # and it is root-owned and read-only, so the image digest covers it. The libpod create
 # request sets use_image_resolve_conf so the container uses this file in every network mode.
 COPY --chown=0:0 --chmod=0444 sandbox/resolv.conf /etc/resolv.conf
-# The runtime resolves its own state under the passwd home (/workspace), so
-# HOME is not moved. Only the tools that need a writable home-scoped
-# config/cache point at /sandbox (the created sandbox-owned home).
-ENV GIT_CONFIG_GLOBAL=/sandbox/.gitconfig
-ENV COREPACK_HOME=/sandbox/.cache/node/corepack
-ENV npm_config_store_dir=/sandbox/.pnpm-store
+# HOME is the sandbox-owned /sandbox (created above, owned 1001): every dev
+# tool's home-scoped state (git config, corepack cache, pnpm store, ~/.ssh,
+# ~/.curlrc) lands there, never in the host-visible /workspace bind.
+ENV HOME=/sandbox
 USER sandbox
 WORKDIR /workspace
