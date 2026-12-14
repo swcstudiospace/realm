@@ -17,6 +17,7 @@ import { LockTable } from "../../src/fs/locks.js";
 import { bindRoot, type PinnedRoot } from "../../src/fs/root.js";
 import { gateMutation } from "../../src/lifecycle/mutation-gate.js";
 import type { OpenShellRunOptions, OpenShellRunOutcome } from "../../src/runtime/openshell.js";
+import type { HealReport } from "../../src/doctor/heal.js";
 import { type DispatcherController, type ToolOutcome, ToolDispatcher } from "../../src/tools/dispatch.js";
 
 export const SESSION = "sess-dispatch";
@@ -81,6 +82,9 @@ export interface HarnessOptions {
   // Passed through to the dispatcher's audit-line observer (n2-3), so a test can
   // watch the checkpoint ledger drain on real calls.
   readonly onAuditLine?: (entry: AuditEntryInput) => void;
+  // Passed through to the dispatcher's heal seam, exactly as ToolDispatcherDeps declares it.
+  // Absent, a heal call runs the dispatcher's own runHeal fallback over the harness stateDir.
+  readonly heal?: (dryRun: boolean) => Promise<HealReport>;
 }
 
 // A lock table that reports each probe of isHeldBy. The workspace write probes twice: once before its
@@ -219,6 +223,7 @@ export function makeHarness(t: TestContext, options: HarnessOptions = {}): Harne
       return slot.runner(argv, runOptions);
     },
     ...(options.onAuditLine !== undefined ? { onAuditLine: options.onAuditLine } : {}),
+    ...(options.heal !== undefined ? { heal: options.heal } : {}),
   });
 
   return {

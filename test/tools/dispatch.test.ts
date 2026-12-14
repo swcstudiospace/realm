@@ -8,6 +8,9 @@ import type { State } from "../../src/core/states.js";
 import { createEventBus } from "../../src/core/events.js";
 import { gateMutation } from "../../src/lifecycle/mutation-gate.js";
 import type { AuditTenancy } from "../../src/audit/log.js";
+import type { CheckResult } from "../../src/doctor/checks.js";
+import type { FixAction } from "../../src/doctor/fix.js";
+import { runHeal, type HealFinding, type HealReport } from "../../src/doctor/heal.js";
 import { type DispatcherController, ToolDispatcher, type ToolOutcome } from "../../src/tools/dispatch.js";
 import {
   ADVISORY,
@@ -568,4 +571,128 @@ void test("TOOL-04: an edit in connecting is held open, then lands when active i
   expectDone(outcome, "edit");
   assert.equal(h.doc(), "edited-after-queue");
   assert.equal(h.listeners(), 0, "settling removed the queue listener");
+});
+
+function healCheck(id: CheckResult["id"], status: CheckResult["status"]): CheckResult {
+  return { id, status, detail: "test", fix: status === "pass" ? null : "manual step" };
+}
+
+const healNoFindings = (): Promise<readonly HealFinding[]> => Promise.resolve([]);
+
+// The dispatcher's heal seam, backed by the real runHeal loop over scripted doctor checks.
+// Every runHeal seam that would read stateDir is injected, so the stateDir below is never
+// read; the last scripted diagnosis repeats for any later round.
+function scriptedHeal(script: {
+  readonly diagnoses: readonly (readonly CheckResult[])[];
+  readonly applyFixes?: (dryRun: boolean) => readonly FixAction[];
+  readonly ensureDaemon?: () => Promise<void>;
+}): (dryRun: boolean) => Promise<HealReport> {
+  let round = 0;
+  return (dryRun) =>
+    runHeal({
+      stateDir: "scripted-heal-state",
+      env: {},
+      dryRun,
+      runChecks: () => {
+        const checks = script.diagnoses[Math.min(round, script.diagnoses.length - 1)] ?? [];
+        round += 1;
+        return Promise.resolve(checks);
+      },
+      ...(script.applyFixes !== undefined ? { applyFixes: script.applyFixes } : {}),
+      ...(script.ensureDaemon !== undefined ? { ensureDaemon: script.ensureDaemon } : {}),
+      preDiagnose: healNoFindings,
+    });
+}
+
+function expectHeal(outcome: ToolOutcome): HealReport {
+  expectDone(outcome, "heal");
+  if (outcome.outcome !== "done" || outcome.tool !== "heal") {
+    assert.fail("expected a done heal");
+  }
+  return outcome.value;
+}
+
+void test("TOOL-03 heal: healthy checks return a done healthy report between its audit pair", async (t) => {
+  const h = makeHarness(t, {
+    heal: scriptedHeal({ diagnoses: [[healCheck("state-dir", "pass"), healCheck("podman", "pass")]] }),
+  });
+  const report = expectHeal(await h.dispatcher.call({ heal: {} }));
+  assert.deepEqual(report, { attempts: 0, actions: [], remaining: [], healthy: true, preDiagnosis: [], notices: [] });
+  assert.deepEqual(h.phases(), ["admission", "result"]);
+  const lines = h.auditLines();
+  assert.deepEqual(
+    lines.map((line) => line["tool"]),
+    ["heal", "heal"],
+  );
+  assert.deepEqual(
+    lines.map((line) => line["outcome"]),
+    ["ok", "ok"],
+  );
+  assert.equal(typeof lines[0]?.["correlationId"], "string");
+  assert.equal(lines[0]?.["correlationId"], lines[1]?.["correlationId"], "the pair shares one correlation id");
+});
+
+void test("TOOL-03 heal: a failing check repaired by the scripted fix seam re-diagnoses healthy", async (t) => {
+  const appliedWith: boolean[] = [];
+  const h = makeHarness(t, {
+    heal: scriptedHeal({
+      diagnoses: [[healCheck("state-dir", "fail")], [healCheck("state-dir", "pass")]],
+      applyFixes: (dryRun) => {
+        appliedWith.push(dryRun);
+        return [{ kind: "create-directory", path: "scripted-heal-state/run", mode: 0o700 }];
+      },
+    }),
+  });
+  const report = expectHeal(await h.dispatcher.call({ heal: {} }));
+  assert.equal(report.healthy, true);
+  assert.equal(report.attempts, 1);
+  assert.deepEqual(report.remaining, []);
+  assert.deepEqual(report.actions, [
+    { check: "state-dir", action: "safe-0700-fixes", outcome: "applied", detail: "1 fix(es)" },
+  ]);
+  assert.deepEqual(appliedWith, [false], "an omitted dryRun reaches the seam as an applying run");
+  assert.deepEqual(h.phases(), ["admission", "result"]);
+});
+
+void test("TOOL-03 heal: an unfixable check is a done outcome naming the remaining check, never a refusal", async (t) => {
+  const h = makeHarness(t, {
+    heal: scriptedHeal({ diagnoses: [[healCheck("podman", "fail")]] }),
+  });
+  const report = expectHeal(await h.dispatcher.call({ heal: {} }));
+  assert.equal(report.healthy, false);
+  assert.deepEqual(report.remaining, ["podman"]);
+  assert.equal(report.attempts, 1);
+  assert.deepEqual(report.actions, [
+    { check: "podman", action: "none", outcome: "unsupported", detail: "manual step" },
+  ]);
+  assert.deepEqual(h.phases(), ["admission", "result"]);
+});
+
+void test("TOOL-03 heal: a dry run plans repairs without applying any", async (t) => {
+  const appliedWith: boolean[] = [];
+  let ensureCalls = 0;
+  const h = makeHarness(t, {
+    heal: scriptedHeal({
+      diagnoses: [[healCheck("state-dir", "fail"), healCheck("control-channel", "fail")]],
+      applyFixes: (dryRun) => {
+        appliedWith.push(dryRun);
+        return [{ kind: "create-directory", path: "scripted-heal-state/run", mode: 0o700 }];
+      },
+      ensureDaemon: () => {
+        ensureCalls += 1;
+        return Promise.resolve();
+      },
+    }),
+  });
+  const report = expectHeal(await h.dispatcher.call({ heal: { dryRun: true } }));
+  assert.deepEqual(appliedWith, [true], "the fix seam is only ever asked to plan, never to apply");
+  assert.equal(ensureCalls, 0, "no daemon seam runs on a dry run");
+  assert.deepEqual(report.actions, [
+    { check: "state-dir", action: "safe-0700-fixes", outcome: "would-apply", detail: "1 fix(es)" },
+    { check: "control-channel", action: "ensure-daemon", outcome: "would-apply" },
+  ]);
+  assert.equal(report.attempts, 1);
+  assert.equal(report.healthy, false, "a dry run changes nothing, so the failures remain");
+  assert.deepEqual(report.remaining, ["state-dir", "control-channel"]);
+  assert.deepEqual(h.phases(), ["admission", "result"]);
 });
