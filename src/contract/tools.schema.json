@@ -18,7 +18,12 @@
     "checkpoint_restore": { "$ref": "#/$defs/checkpointId" },
     "checkpoint_list": { "$ref": "#/$defs/noParams" },
     "rollback": { "$ref": "#/$defs/rollback" },
-    "heal": { "$ref": "#/$defs/heal" }
+    "heal": { "$ref": "#/$defs/heal" },
+    "skills_list": { "$ref": "#/$defs/skillsList" },
+    "skills_read": { "$ref": "#/$defs/knowledgeName" },
+    "lessons_search": { "$ref": "#/$defs/knowledgeSearch" },
+    "lessons_read": { "$ref": "#/$defs/knowledgeName" },
+    "kb_search": { "$ref": "#/$defs/knowledgeSearch" }
   },
   "$defs": {
     "workspacePath": {
@@ -116,6 +121,30 @@
       "additionalProperties": false,
       "properties": {
         "dryRun": { "type": "boolean" }
+      }
+    },
+    "skillsList": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "knowledgeName": {
+      "description": "One basename-safe skill or lesson name: no path separator, no leading dot, no escape.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$" }
+      }
+    },
+    "knowledgeSearch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string", "minLength": 1, "maxLength": 256 }
       }
     },
     "noParams": {

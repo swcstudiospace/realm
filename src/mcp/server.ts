@@ -36,7 +36,7 @@ import {
 // The dispatcher surface this module may touch: `call` only (P5-D11, D-88).
 export type McpDispatcher = Pick<ToolDispatcher, "call">;
 
-const TOOL_NAMES: readonly ToolName[] = ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal"];
+const TOOL_NAMES: readonly ToolName[] = ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"];
 
 function isToolName(value: string): value is ToolName {
   return (TOOL_NAMES as readonly string[]).includes(value);
@@ -53,6 +53,21 @@ const WORKSPACE_PATH = {
   type: "string",
   minLength: 1,
   description: "Workspace-relative path, no leading slash or drive, no .. segment",
+} as const;
+
+const KNOWLEDGE_NAME = {
+  type: "string",
+  minLength: 1,
+  maxLength: 128,
+  pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+  description: "One basename-safe name: no path separator, no leading dot",
+} as const;
+
+const KNOWLEDGE_QUERY = {
+  type: "string",
+  minLength: 1,
+  maxLength: 256,
+  description: "Literal text to find, matched case-insensitively",
 } as const;
 
 const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
@@ -134,6 +149,45 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
       dryRun: { type: "boolean", description: "Plan only: mutate nothing." },
     },
   },
+  skills_list: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      query: KNOWLEDGE_QUERY,
+    },
+  },
+  skills_read: {
+    type: "object",
+    additionalProperties: false,
+    required: ["name"],
+    properties: {
+      name: KNOWLEDGE_NAME,
+    },
+  },
+  lessons_search: {
+    type: "object",
+    additionalProperties: false,
+    required: ["query"],
+    properties: {
+      query: KNOWLEDGE_QUERY,
+    },
+  },
+  lessons_read: {
+    type: "object",
+    additionalProperties: false,
+    required: ["name"],
+    properties: {
+      name: KNOWLEDGE_NAME,
+    },
+  },
+  kb_search: {
+    type: "object",
+    additionalProperties: false,
+    required: ["query"],
+    properties: {
+      query: KNOWLEDGE_QUERY,
+    },
+  },
   list: {
     type: "object",
     additionalProperties: false,
@@ -160,6 +214,11 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   checkpoint_list: "List the bound session's checkpoints.",
   rollback: "Undo writes back to a checkpoint-chain seq or a call's correlation id; dryRun plans only.",
   heal: "Diagnose the realm and apply the typed repairs of its failing checks, bounded; dryRun plans only.",
+  skills_list: "List host-local skills, optionally filtered by a literal query.",
+  skills_read: "Read one host-local skill by name, capped at 64 KiB.",
+  lessons_search: "Search the host-local lessons for a literal query.",
+  lessons_read: "Read one host-local lesson by name, capped at 64 KiB.",
+  kb_search: "Search the bound workspace's markdown files for a literal query.",
 };
 
 // Tool annotations (MCPA-01). These are hints for a host that chooses to use them (MCP specification: "all properties
@@ -190,6 +249,8 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
 //           head, so not idempotent. The dryRun form only plans, but the broader value asks once for both.
 //   heal:   mutates Realm state (directory modes, private roots, daemon/session seams), so destructive;
 //           a repeat on a healthy realm changes nothing, so idempotent; closed domain.
+//   skills_list, skills_read, lessons_search, lessons_read, kb_search: the host-local knowledge tools
+//           (Phase 96): each only reads pinned host files and returns capped content, so as read.
 const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
   exec: Object.freeze({
     title: "Run command",
@@ -272,6 +333,41 @@ const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
     title: "Heal realm",
     readOnlyHint: false,
     destructiveHint: true,
+    idempotentHint: true,
+    openWorldHint: false,
+  }),
+  skills_list: Object.freeze({
+    title: "List skills",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  }),
+  skills_read: Object.freeze({
+    title: "Read skill",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  }),
+  lessons_search: Object.freeze({
+    title: "Search lessons",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  }),
+  lessons_read: Object.freeze({
+    title: "Read lesson",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  }),
+  kb_search: Object.freeze({
+    title: "Search workspace knowledge",
+    readOnlyHint: true,
+    destructiveHint: false,
     idempotentHint: true,
     openWorldHint: false,
   }),

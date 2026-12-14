@@ -37,6 +37,7 @@ import { FAILURE_EVENT, daemonLogPath, requestLogPath } from "./ensure.js";
 import { refuseWhenConfined } from "./confinement.js";
 import { startDaemon, type StartDaemonOptions, type StartedDaemon } from "./daemon.js";
 import type { StartupReport } from "./startup.js";
+import { resolveSkillDirs } from "../knowledge/local.js";
 
 export type DaemonSignal = "SIGTERM" | "SIGINT";
 
@@ -205,6 +206,9 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
     const roots = runtimeRootsOf(config);
     const libpodSocketPath = podmanSocketPath(deps.env);
     const allowRootfulPodman = deps.env["REALM_ALLOW_ROOTFUL_PODMAN"] === "1";
+    // The knowledge tools' skill directories (Phase 96), resolved here at the entry edge from
+    // REALM_SKILL_DIRS or the HOME defaults; the library and the dispatcher read no environment.
+    const skillDirs = resolveSkillDirs(deps.env);
     const agentosDriver = productionAgentOsDriver(deps.env, stateDir);
     // Lines the file sinks refused or threw and that stderr received instead. The daemon reports the count as logLinesFallback.
     const fallbacks = { lines: 0 };
@@ -267,6 +271,7 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
             }),
         ...(libpodSocketPath === undefined ? {} : { libpodSocketPath }),
         ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
+        ...(skillDirs.length === 0 ? {} : { skillDirs }),
         agentosDriver,
         healthReattach: HEALTH_REATTACH,
         secretRoot: roots.secretRoot,

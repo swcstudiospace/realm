@@ -22,7 +22,7 @@ void test("MCPA-02: the exported descriptors conform to the pins and to the rule
   assert.deepEqual(annotationViolations(wire()), []);
 });
 
-void test("MCPA-02: the pin table names exactly the twelve tools the frozen schema defines, in the descriptor order", () => {
+void test("MCPA-02: the pin table names exactly the seventeen tools the frozen schema defines, in the descriptor order", () => {
   const rootProperties = loadContract()["properties"] as Record<string, unknown>;
   const pinned = Object.keys(ANNOTATION_PINS);
   assert.deepEqual([...pinned].sort(), Object.keys(rootProperties).sort());
@@ -146,9 +146,9 @@ function generateMutants(): Mutant[] {
 void test("MCPA-02: every mutant of the annotation table is caught and the violation names the mutated tool", () => {
   const mutants = generateMutants();
   // Per tool: 4 hint flips, 5 annotation-key deletions (title plus the four hints), 2 title renames, 1 unknown key,
-  // 1 deleted annotations object, 1 deleted top-level title and 1 dropped tool: 15 per tool. Twelve tools give 180,
-  // then one added tool, one swap and one duplicate give 183. The count is asserted so the set cannot shrink silently.
-  assert.equal(mutants.length, 183);
+  // 1 deleted annotations object, 1 deleted top-level title and 1 dropped tool: 15 per tool. Seventeen tools give 255,
+  // then one added tool, one swap and one duplicate give 258. The count is asserted so the set cannot shrink silently.
+  assert.equal(mutants.length, 258);
   for (const mutant of mutants) {
     const violations = annotationViolations(mutant.tools);
     assert.ok(violations.length > 0, `the mutant is caught: ${mutant.description}`);
@@ -251,9 +251,9 @@ void test("MCPA-01: retry in error is the only call that creates", async (t) => 
   assert.equal(h.creates.length, 1, "exactly one create from the bound root");
 });
 
-void test("MCPA-01: the tools marked read-only are exactly the ones the behaviour tests above exercise", () => {
+void test("MCPA-01: the tools marked read-only are exactly the pinned read-only set", () => {
   const readOnly = MCP_TOOL_DESCRIPTORS.filter((descriptor) => descriptor.annotations.readOnlyHint).map((descriptor) => descriptor.name);
-  assert.deepEqual(readOnly, ["read", "list", "status", "checkpoint_list"]);
+  assert.deepEqual(readOnly, ["read", "list", "status", "checkpoint_list", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"]);
 });
 
 // ---- The smoke gate's table ----------------------------------------------------------------------------------------------------

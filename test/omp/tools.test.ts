@@ -46,6 +46,11 @@ const OMP_NAMES_WITH_REALM_TOOLS = [
   "checkpoint_list",
   "checkpoint_restore",
   "rollback",
+  "skills_list",
+  "skills_read",
+  "lessons_search",
+  "lessons_read",
+  "kb_search",
 ];
 
 const ACTIVE_SNAPSHOT: StateSnapshot = {
@@ -62,18 +67,19 @@ function definitionNamed(defs: readonly HostToolDefinition[], name: string): Hos
   return found;
 }
 
-void test("OMPX-02: the Realm tool names are the ten model tools, with no glob and no retry", () => {
-  assert.deepEqual([...REALM_TOOL_NAMES], ["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"]);
+void test("OMPX-02: the Realm tool names are the fifteen model tools, with no glob, no retry and no heal", () => {
+  assert.deepEqual([...REALM_TOOL_NAMES], ["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"]);
   const names: readonly string[] = REALM_TOOL_NAMES;
   assert.ok(!names.includes("glob"), "no glob tool");
   assert.ok(!names.includes("retry"), "retry is the realm-retry command, not a tool");
+  assert.ok(!names.includes("heal"), "heal is the realm-heal command, not a tool");
 });
 
 void test("OMPX-02: realmToolDefinitions defines one tool per Realm name, with its approval tier and a schema hint", () => {
   const defs = realmToolDefinitions(() => Promise.resolve(REFUSAL));
   assert.deepEqual(
     defs.map((tool) => tool.name),
-    ["exec", "read", "write", "list", "status", "edit", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"],
+    ["exec", "read", "write", "list", "status", "edit", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"],
   );
   assert.deepEqual(Object.fromEntries(defs.map((tool) => [tool.name, tool.approval])), {
     exec: "exec",
@@ -86,6 +92,11 @@ void test("OMPX-02: realmToolDefinitions defines one tool per Realm name, with i
     checkpoint_restore: "write",
     checkpoint_list: "read",
     rollback: "write",
+    skills_list: "read",
+    skills_read: "read",
+    lessons_search: "read",
+    lessons_read: "read",
+    kb_search: "read",
   });
   for (const tool of defs) {
     assert.equal(tool.loadMode, "essential", `${tool.name} is offered to the model`);
@@ -162,9 +173,14 @@ void test("OMPX-03: failClosedToolNames keeps bash, the read-only built-ins and 
     "exec",
     "glob",
     "grep",
+    "kb_search",
+    "lessons_read",
+    "lessons_search",
     "list",
     "read",
     "rollback",
+    "skills_list",
+    "skills_read",
     "status",
     "todo",
     "wait",
@@ -190,10 +206,15 @@ void test("OMPX-02: the pass-through names are the Realm tools, the read-only bu
     "exec",
     "glob",
     "grep",
+    "kb_search",
+    "lessons_read",
+    "lessons_search",
     "list",
     "read",
     "retry",
     "rollback",
+    "skills_list",
+    "skills_read",
     "status",
     "todo",
     "wait",

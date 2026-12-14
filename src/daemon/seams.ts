@@ -98,6 +98,9 @@ export interface BuildDaemonHandleOptions {
   // The session's anchor pseudonym resolver (Phase 92), built by the daemon entry for the
   // daemon-keypair publisher. Absent, anchor jobs keep their sessionId-bearing record shape.
   readonly anchorPseudonymOf?: (sessionId: string) => string | undefined;
+  // The host-local skill directories of the knowledge tools (Phase 96), resolved by the daemon
+  // entry from REALM_SKILL_DIRS or the HOME defaults. Absent, the skills tools read no directory.
+  readonly skillDirs?: readonly string[];
 }
 
 // The report of status, up and down. `notice` is present only after a startup reap that destroyed something, so a reply with

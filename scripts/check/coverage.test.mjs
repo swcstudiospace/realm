@@ -615,7 +615,7 @@ test("runCheck returns 2 for usage, floors file and lcov errors", async () => {
 test("the committed floors file is valid and every floor is a number", () => {
   const committed = JSON.parse(readFileSync(new URL("./coverage-floors.json", import.meta.url), "utf8"));
   validateConfig(committed);
-  assert.deepEqual(Object.keys(committed.floors), [...DIRECTORIES, "src/host", "src/daemon", "src/runtime", "src/session", "src/lifecycle"]);
+  assert.deepEqual(Object.keys(committed.floors), [...DIRECTORIES, "src/host", "src/daemon", "src/runtime", "src/session", "src/lifecycle", "src/knowledge"]);
 });
 
 test("the coverage child runs without source maps even when NODE_OPTIONS enables them", () => {
@@ -701,6 +701,7 @@ test("the shipped floors file stays enforced: reportOnly false, gateNode 22.x, t
     "src/runtime": { lines: 94, branches: 91, functions: 95 },
     "src/session": { lines: 88, branches: 83, functions: 96 },
     "src/lifecycle": { lines: 91, branches: 90, functions: 97 },
+    "src/knowledge": { lines: 90, branches: 85, functions: 99 },
   });
   assert.deepEqual(config.excludedFiles, ["src/runtime/agentos-probe.ts", "src/runtime/agentos-runner.ts"]);
   assert.doesNotThrow(() => validateConfig(config));
