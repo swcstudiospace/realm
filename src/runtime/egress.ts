@@ -54,14 +54,28 @@ export function validateEgressAllow(rules: unknown): readonly EgressRule[] {
   return Object.freeze(rules.map(validateRule));
 }
 
-// Renders the allowlist as the OpenShell network_policies map (D-78). The workload binary must be
+// Renders the allowlist as the OpenShell network_policies map (D-78). Every binary must be
 // an absolute path (D-79), because an empty binaries list matches no executable. Rules are
-// validated first, so an invalid host is never rendered.
-export function renderNetworkPolicies(rules: unknown, workloadBinary: unknown): NetworkPolicies {
+// validated first, so an invalid host is never rendered. Extra binaries (the baked dev
+// tools: git, curl, ssh) share the same endpoints as the workload binary, deduplicated
+// in first-seen order; a non-absolute extra refuses the whole render.
+export function renderNetworkPolicies(rules: unknown, workloadBinary: unknown, extraBinaries: unknown = []): NetworkPolicies {
   if (typeof workloadBinary !== "string" || !isAbsolute(workloadBinary)) {
     reject();
   }
-  const binaryPath = workloadBinary;
+  if (!Array.isArray(extraBinaries)) {
+    reject();
+  }
+  const paths: string[] = [workloadBinary];
+  for (const extra of extraBinaries) {
+    if (typeof extra !== "string" || !isAbsolute(extra)) {
+      reject();
+    }
+    if (!paths.includes(extra)) {
+      paths.push(extra);
+    }
+  }
+  const binaries = Object.freeze(paths.map((path) => Object.freeze({ path })));
   const validated = validateEgressAllow(rules);
   if (validated.length === 0) {
     const deny: NetworkPolicies = {};
@@ -73,7 +87,7 @@ export function renderNetworkPolicies(rules: unknown, workloadBinary: unknown): 
     entries[`egress_${String(index)}`] = Object.freeze({
       name: `${rule.host}:${String(rule.port)}`,
       endpoints: Object.freeze([Object.freeze({ host: rule.host, port: rule.port })]),
-      binaries: Object.freeze([Object.freeze({ path: binaryPath })]),
+      binaries,
     });
   });
   return Object.freeze(entries);

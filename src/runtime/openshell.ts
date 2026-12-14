@@ -362,6 +362,12 @@ export interface PolicyDocument {
 
 // Takes the session's egress allowlist and its absolute workload binary, and no other input, so no
 // configuration field can reach the file. renderNetworkPolicies validates both.
+// Baked dev-tool binaries that may use an allowed egress endpoint (Phase 99 image):
+// git (fetch over https/ssh), curl and ssh carry their own connections, unlike pnpm
+// which execs through the node workload binary. Paths absent from an older image
+// simply never match a process.
+const EGRESS_TOOL_BINARIES: readonly string[] = ["/usr/bin/git", "/usr/bin/curl", "/usr/bin/ssh"];
+
 export function buildPolicyDocument(egress: readonly EgressRule[], workloadBinary: string): PolicyDocument {
   return {
     version: 1,
@@ -371,7 +377,7 @@ export function buildPolicyDocument(egress: readonly EgressRule[], workloadBinar
     },
     landlock: { compatibility: "hard_requirement" },
     process: { run_as_user: "sandbox", run_as_group: "sandbox" },
-    network_policies: renderNetworkPolicies(egress, workloadBinary),
+    network_policies: renderNetworkPolicies(egress, workloadBinary, EGRESS_TOOL_BINARIES),
   };
 }
 

@@ -68,16 +68,19 @@ void test("RT-03: an empty allowlist renders network_policies as an empty map, w
   assert.deepEqual(buildPolicyDocument(DENY, BINARY).network_policies, {});
 });
 
-void test("RT-05: a non-empty allowlist renders network_policies to the exact D-78 shape for the workload binary", () => {
+void test("RT-05: a non-empty allowlist renders network_policies to the exact D-78 shape for the workload binary and baked tools", () => {
   const document = buildPolicyDocument(ALLOW, BINARY);
   assert.deepEqual(document.network_policies, {
     egress_0: {
       name: "api.example.com:443",
       endpoints: [{ host: "api.example.com", port: 443 }],
-      binaries: [{ path: BINARY }],
+      binaries: [{ path: BINARY }, { path: "/usr/bin/git" }, { path: "/usr/bin/curl" }, { path: "/usr/bin/ssh" }],
     },
   });
-  assert.deepEqual(document.network_policies, renderNetworkPolicies(ALLOW, BINARY));
+  assert.deepEqual(
+    document.network_policies,
+    renderNetworkPolicies(ALLOW, BINARY, ["/usr/bin/git", "/usr/bin/curl", "/usr/bin/ssh"]),
+  );
 });
 
 void test("RT-05: a non-empty allowlist leaves version, filesystem_policy, landlock, and process at their D-57 values", () => {
