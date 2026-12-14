@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.15.2] - 2026-12-14
+
+### Added
+- feat(doctor): self-healing realm heal — CLI+MCP+Omp (Phase 94, SPE-48443) (#355) (b85d74eb)
+
 ## [0.15.1] - 2026-12-14
 
 ### Added
