@@ -64,6 +64,9 @@ export interface CreateRealmHandleOptions {
   // The host environment the heal tool's doctor diagnosis reads (Phase 94). Absent, heal
   // diagnoses with no environment and its pinned repairs fail closed on the home guard.
   readonly env?: EnvironmentLike;
+  // The host-local skill directories of the knowledge tools (Phase 96), resolved by an entry edge.
+  // Absent, the skills tools read no directory.
+  readonly skillDirs?: readonly string[];
 }
 
 // Builds the controller and the dispatcher from the runtime input with one
@@ -132,6 +135,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
         workspace: config.workspaceRoot,
         dryRun,
       }),
+    ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
     onAuditLine: () => {
       ledger.observe();
     },

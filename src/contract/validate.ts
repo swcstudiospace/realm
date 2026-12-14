@@ -118,6 +118,21 @@ export interface HealParams {
   readonly dryRun?: boolean;
 }
 
+// The arguments of a skills_list call: an optional literal filter over name and description.
+export interface SkillsListParams {
+  readonly query?: string;
+}
+
+// The arguments of a skills_read or lessons_read call: one basename-safe name.
+export interface KnowledgeNameParams {
+  readonly name: string;
+}
+
+// The arguments of a lessons_search or kb_search call: one literal query.
+export interface KnowledgeSearchParams {
+  readonly query: string;
+}
+
 // The arguments of a call that takes none.
 export type NoParams = Readonly<Record<string, never>>;
 
@@ -135,6 +150,11 @@ export interface ToolParams {
   readonly checkpoint_list: NoParams;
   readonly rollback: RollbackParams;
   readonly heal: HealParams;
+  readonly skills_list: SkillsListParams;
+  readonly skills_read: KnowledgeNameParams;
+  readonly lessons_search: KnowledgeSearchParams;
+  readonly lessons_read: KnowledgeNameParams;
+  readonly kb_search: KnowledgeSearchParams;
 }
 
 // The name of a tool, one of the keys of ToolParams.

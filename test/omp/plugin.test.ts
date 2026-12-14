@@ -1068,11 +1068,11 @@ void test("OMP-02 / MED-03: a throwing status write leaves the paint cache stale
 
 // The fail-closed allowlist (docs/integration/omp.md, Enforcement spike rule 1): the read-only built-ins, the Realm tools, and bash,
 // which the tool_call guard refuses with a catalogue code (OMPX-03).
-const FAIL_CLOSED_ALLOWLIST = ["ask", "bash", "checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "glob", "grep", "list", "read", "rollback", "status", "todo", "wait", "write"];
+const FAIL_CLOSED_ALLOWLIST = ["ask", "bash", "checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "glob", "grep", "kb_search", "lessons_read", "lessons_search", "list", "read", "rollback", "skills_list", "skills_read", "status", "todo", "wait", "write"];
 // Built-ins a fail-closed attach must remove, including web_search (network outside the realm's egress policy).
 // edit is not among them: the Realm edit shares its name and is kept like every Realm tool.
 const REMOVED_BUILTINS = ["ast_edit", "debug", "eval", "lsp", "task", "web_search"];
-const REALM_TOOLS = ["checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "list", "read", "rollback", "status", "write"];
+const REALM_TOOLS = ["checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "kb_search", "lessons_read", "lessons_search", "list", "read", "rollback", "skills_list", "skills_read", "status", "write"];
 
 function sortedNames(names: readonly string[]): string[] {
   return [...names].sort();
@@ -1084,13 +1084,12 @@ function toolOf(pi: FakePi, name: string): HostToolDefinition {
   return tool;
 }
 
-void test("OMPX-02: the Realm tools register as the ten model tools, with no glob tool and retry and heal kept as commands", () => {
+void test("OMPX-02: the Realm tools register as the fifteen model tools, with no glob tool and retry kept as the command", () => {
   const fixture = makeFixture();
   assert.deepEqual(sortedNames([...fixture.pi.tools.keys()]), REALM_TOOLS);
   assert.ok(!fixture.pi.tools.has("glob"), "no glob tool is registered");
   assert.ok(!fixture.pi.tools.has("retry"), "retry is a command, not a tool");
-  assert.ok(!fixture.pi.tools.has("heal"), "heal is a command, not a tool");
-  assert.deepEqual([...fixture.pi.commands.keys()], [REALM_RETRY_COMMAND, "realm-heal"], "realm-retry and realm-heal are the two commands");
+  assert.deepEqual([...fixture.pi.commands.keys()], [REALM_RETRY_COMMAND], "realm-retry is the only command");
   for (const tool of fixture.pi.tools.values()) {
     assert.equal(tool.loadMode, "essential", `${tool.name} is offered to the model`);
     assert.equal(tool.parameters["type"], "object", `${tool.name} declares an object schema`);
@@ -1474,7 +1473,7 @@ void test("P16 (e): a status whose mode cannot be read is refused: no host tool 
 
 const POLICY_DENIED_VERDICT: HostToolVerdict = { block: true, reason: "POLICY_DENIED" };
 // Every tool the fake Omp reports once the Realm tools are registered, each name once.
-const EVERY_TOOL: readonly string[] = [...new Set([...OMP_BUILTIN_TOOLS, "exec", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"])];
+const EVERY_TOOL: readonly string[] = [...new Set([...OMP_BUILTIN_TOOLS, "exec", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"])];
 
 function sameActive(pi: FakePi, expected: readonly string[]): boolean {
   return sortedNames(pi.getActiveTools()).join(",") === sortedNames(expected).join(",");

@@ -1,7 +1,9 @@
-// Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the twelve
+// Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the seventeen
 // tools (the frozen six plus, since Phase 91, edit, checkpoint_create, checkpoint_restore, checkpoint_list
-// and rollback, and heal since Phase 94). Every call runs these stages in this order, and a refusal at any stage returns a structured
-// result and runs no later stage and no execution (D-89):
+// and rollback, heal since Phase 94, and, since Phase 96, the read-only host-local knowledge tools
+// skills_list, skills_read, lessons_search, lessons_read and kb_search). Every call runs these stages in
+// this order, and a refusal at any stage returns a structured result and runs no later stage and no
+// execution (D-89):
 //   1. schema: validate("tools", raw). The shell form then runs checkExecPolicy, so SHELL_NOT_ALLOWED
 //      precedes the state check. The argv is built here too, so a malformed argv is refused before any
 //      admission line is written.
@@ -15,11 +17,13 @@
 //   5. execution: the file handlers, or the OpenShell runner under TOOL_CALL_TIMEOUT_MS (D-91).
 //   6. result: one audit line with phase "result" (OQ-P4-07).
 // The file tools write their own audit lines, so the dispatcher writes them only for exec, status, retry,
-// edit (around its inner write pair), the checkpoint tools, rollback, and heal. The dispatcher reads no
-// process.env. It uses the controller's lock table (D-96), and it
+// edit (around its inner write pair), the checkpoint tools, rollback, heal, and the knowledge tools. The
+// knowledge tools are host-local and read-only: they are not state-gated and never reach the sandbox.
+// The dispatcher reads no process.env. It uses the controller's lock table (D-96), and it
 // subscribes to the controller's event bus for one queue wait and removes that subscription when the
 // wait settles (D-105).
 
+import { join } from "node:path";
 import { appendAudit, summarizeExec, type AuditEntryInput, type AuditTenancy, type AuditTenancyWork, type ExecSummary } from "../audit/log.js";
 import { isCorrelationId, newCorrelationId } from "../observe/ids.js";
 import {
@@ -28,8 +32,11 @@ import {
   type EditParams,
   type ExecParams,
   type HealParams,
+  type KnowledgeNameParams,
+  type KnowledgeSearchParams,
   type Policy,
   type RollbackParams,
+  type SkillsListParams,
   type ToolCall,
   type ToolName,
   type WriteParams,
@@ -56,6 +63,16 @@ import { executeRollback, planRollback, type ReplayDeps, type RollbackPlan, type
 import { restoreWorkspace, snapshotWorkspace, type SandboxRunning } from "../session/checkpoint.js";
 import { runHeal, type HealReport } from "../doctor/heal.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
+import {
+  listSkills,
+  readLesson,
+  readSkill,
+  searchKb,
+  searchLessons,
+  type KnowledgeReadValue,
+  type KnowledgeSearchValue,
+  type SkillsListValue,
+} from "../knowledge/local.js";
 import {
   editWorkspaceFile,
   listWorkspaceDir,
@@ -104,6 +121,11 @@ export interface ToolDispatcherDeps {
   // runs runHeal over its own stateDir and bound workspace with no environment, so the pinned
   // repairs fail closed on their protected-location guard instead of improvising.
   readonly heal?: (dryRun: boolean) => Promise<HealReport>;
+  // The host-local skill directories the knowledge tools read (Phase 96), resolved once by an entry
+  // edge from REALM_SKILL_DIRS or the HOME defaults (resolveSkillDirs in src/knowledge/local.ts).
+  // Absent: no skill directories, so skills_list is empty and skills_read is absent; lessons come
+  // from <stateDir>/knowledge/lessons and kb_search from the bound workspace either way.
+  readonly skillDirs?: readonly string[];
 }
 
 export interface StatusValue {
@@ -152,6 +174,11 @@ export type ToolOutcome =
   | { readonly outcome: "done"; readonly tool: "checkpoint_create"; readonly value: CheckpointToolValue }
   | { readonly outcome: "done"; readonly tool: "checkpoint_restore"; readonly value: CheckpointToolValue }
   | { readonly outcome: "done"; readonly tool: "checkpoint_list"; readonly value: CheckpointListValue }
+  | { readonly outcome: "done"; readonly tool: "skills_list"; readonly value: SkillsListValue }
+  | { readonly outcome: "done"; readonly tool: "skills_read"; readonly value: KnowledgeReadValue }
+  | { readonly outcome: "done"; readonly tool: "lessons_search"; readonly value: KnowledgeSearchValue }
+  | { readonly outcome: "done"; readonly tool: "lessons_read"; readonly value: KnowledgeReadValue }
+  | { readonly outcome: "done"; readonly tool: "kb_search"; readonly value: KnowledgeSearchValue }
   | { readonly outcome: "done"; readonly tool: "rollback"; readonly value: RollbackToolValue }
   | { readonly outcome: "done"; readonly tool: "heal"; readonly value: HealReport }
   | {
@@ -478,6 +505,21 @@ export class ToolDispatcher {
     if ("heal" in call) {
       return this.#heal(call.heal, scope, markAudited);
     }
+    if ("skills_list" in call) {
+      return this.#skillsList(call.skills_list, scope, markAudited);
+    }
+    if ("skills_read" in call) {
+      return this.#skillsRead(call.skills_read, scope, markAudited);
+    }
+    if ("lessons_search" in call) {
+      return this.#lessonsSearch(call.lessons_search, scope, markAudited);
+    }
+    if ("lessons_read" in call) {
+      return this.#lessonsRead(call.lessons_read, scope, markAudited);
+    }
+    if ("kb_search" in call) {
+      return this.#kbSearch(call.kb_search, scope, markAudited);
+    }
     return refused(null, "SCHEMA_INVALID");
   }
 
@@ -580,6 +622,65 @@ export class ToolDispatcher {
       markAudited,
     );
     return { outcome: "done", tool: "checkpoint_list", value };
+  }
+
+  // The host-local knowledge tools (Phase 96): read-only, not state-gated, served from host paths
+  // by src/knowledge/local.ts and never inside the sandbox. Skills come from the entry-edge skill
+  // directories, lessons from <stateDir>/knowledge/lessons, and kb_search from the bound workspace's
+  // markdown files. Each call is audited between its admission and result lines like status.
+  async #skillsList(params: SkillsListParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await this.#audited(
+      "skills_list",
+      null,
+      scope,
+      () => Promise.resolve(listSkills(this.deps.skillDirs ?? [], params.query)),
+      markAudited,
+    );
+    return { outcome: "done", tool: "skills_list", value };
+  }
+
+  async #skillsRead(params: KnowledgeNameParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await this.#audited(
+      "skills_read",
+      null,
+      scope,
+      () => Promise.resolve(readSkill(this.deps.skillDirs ?? [], params.name)),
+      markAudited,
+    );
+    return { outcome: "done", tool: "skills_read", value };
+  }
+
+  async #lessonsSearch(params: KnowledgeSearchParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await this.#audited(
+      "lessons_search",
+      null,
+      scope,
+      () => Promise.resolve(searchLessons(join(this.deps.stateDir, "knowledge", "lessons"), params.query)),
+      markAudited,
+    );
+    return { outcome: "done", tool: "lessons_search", value };
+  }
+
+  async #lessonsRead(params: KnowledgeNameParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await this.#audited(
+      "lessons_read",
+      null,
+      scope,
+      () => Promise.resolve(readLesson(join(this.deps.stateDir, "knowledge", "lessons"), params.name)),
+      markAudited,
+    );
+    return { outcome: "done", tool: "lessons_read", value };
+  }
+
+  async #kbSearch(params: KnowledgeSearchParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await this.#audited(
+      "kb_search",
+      null,
+      scope,
+      () => Promise.resolve(searchKb(this.deps.boundRoot.realPath, params.query)),
+      markAudited,
+    );
+    return { outcome: "done", tool: "kb_search", value };
   }
 
   // The rollback target as a toSeq. Exactly one address is required. A correlationId resolves through the

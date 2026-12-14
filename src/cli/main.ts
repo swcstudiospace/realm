@@ -42,6 +42,7 @@ import { defaultPolicyPath, isDirectEntry, resolveConfigPath } from "../runtime/
 import { HOST_RUNTIMES } from "../host/runtimes.js";
 import { systemTimers } from "../host/boot-driver.js";
 import { HOST_IDS, type HostId, type HostRuntimeEntry, type HostTimers } from "../host/types.js";
+import { resolveSkillDirs } from "../knowledge/local.js";
 import type { LibpodClient } from "../runtime/libpod-client.js";
 import type { Policy } from "../contract/validate.js";
 import {
@@ -438,11 +439,16 @@ function attachFailure(error: unknown, stateDir: string): string {
 }
 
 // Spawns the detached daemon with its output on the startup log and returns at once; the ensureDaemon
-// poll that follows is what waits for it (T-06-07, T-06-10).
+// poll that follows is what waits for it (T-06-07, T-06-10). The knowledge tools' skill directories
+// (Phase 96) are resolved here at the entry edge and handed to the daemon as REALM_SKILL_DIRS (kept
+// by the spawn allowlist), so a daemon this CLI spawns reads the same directories the operator
+// configured; an already-running daemon keeps the directories its own entry resolved.
 function spawnDetachedDaemon(deps: ResolvedDeps): () => void {
   return () => {
     const entry = deps.daemonEntry ?? defaultDaemonEntry();
-    launchFilteredDaemon(entry, deps.stateDir, deps.env, deps.spawn);
+    const skillDirs = resolveSkillDirs(deps.env);
+    const env = skillDirs.length === 0 ? deps.env : { ...deps.env, REALM_SKILL_DIRS: skillDirs.join(":") };
+    launchFilteredDaemon(entry, deps.stateDir, env, deps.spawn);
   };
 }
 

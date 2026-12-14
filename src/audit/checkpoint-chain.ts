@@ -60,8 +60,8 @@ import { isAnchorJobKind, type AnchorJobKind } from "./anchor-digests.js";
 const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 
-// All eleven dispatcher tools (Phase 91 added edit, checkpoint_create, checkpoint_restore,
-// checkpoint_list and rollback to the frozen six). An edit's inner write pair runs under the
+// All seventeen dispatcher tools (Phase 91 added edit, checkpoint_create, checkpoint_restore,
+// checkpoint_list and rollback to the frozen six; Phase 94 added heal; Phase 96 added the five knowledge tools). An edit's inner write pair runs under the
 // same correlation id and overwrites the outer edit admission in the pending map, so the inner
 // write is the pair that distils and the outer edit result finds no admission: an edit is
 // distilled exactly once, as its write, and never double-counted.
@@ -78,6 +78,11 @@ const TOOL_NAMES: readonly string[] = [
   "checkpoint_list",
   "rollback",
   "heal",
+  "skills_list",
+  "skills_read",
+  "lessons_search",
+  "lessons_read",
+  "kb_search",
 ];
 
 // The first retry delay after a failed publish, and the cap the doubling stops at.
@@ -231,7 +236,12 @@ function canonicalCallPayload(
     case "checkpoint_create":
     case "checkpoint_restore":
     case "checkpoint_list":
-    case "rollback": {
+    case "rollback":
+    case "skills_list":
+    case "skills_read":
+    case "lessons_search":
+    case "lessons_read":
+    case "kb_search": {
       // Non-file and session tools are metadata-only (n5): the payload is the tool name alone,
       // plus its path when the pair carries one (a rollback delete-step line).
       const path = result.path ?? admission.path;
@@ -243,7 +253,7 @@ function canonicalCallPayload(
 }
 
 // Distils one completed audit pair into a checkpoint draft. Undefined unless the
-// result line closes a pair of one of the eleven tools: a result or reconciliation
+// result line closes a pair of one of the seventeen tools: a result or reconciliation
 // phase, a correlation id, a seq and a timestamp, and the payload its tool needs.
 export function distillCheckpointDraft(
   admission: AuditPairLine,

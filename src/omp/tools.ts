@@ -3,7 +3,7 @@
 // validates the input, takes the lock, writes the audit lines and applies the state gate, so none of that
 // is repeated here. The Omp parameter schemas are hints for the model; the daemon schema is the authority.
 //
-// Names. The ten names are the frozen ToolCall keys a model needs (retry and heal stay command-only). Omp gives an extension tool that
+// Names. The fifteen names are the frozen ToolCall keys a model needs (retry and heal stay command-only). Omp gives an extension tool that
 // shares a built-in's name the built-in's place (spike S1), so the Realm read, write and edit replace the
 // built-ins of the same name. There is no glob tool, and retry and heal are commands, not tools.
 
@@ -13,7 +13,7 @@ import type { ToolOutcome } from "../tools/dispatch.js";
 
 export type RealmToolName = Exclude<ToolName, "retry" | "heal">;
 
-export const REALM_TOOL_NAMES: readonly RealmToolName[] = Object.freeze(["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"] as const);
+export const REALM_TOOL_NAMES: readonly RealmToolName[] = Object.freeze(["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"] as const);
 
 // Built-in tools that only read (spike rule 1): none writes a workspace file or runs a command by its own
 // description. read is also a Realm tool name and appears once in the allowlist.
@@ -148,6 +148,21 @@ const WORKSPACE_PATH: JsonSchema = {
   type: "string",
   minLength: 1,
   description: "Workspace-relative path: no leading slash, no drive letter, no '..' segment.",
+};
+
+const KNOWLEDGE_NAME: JsonSchema = {
+  type: "string",
+  minLength: 1,
+  maxLength: 128,
+  pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$",
+  description: "One basename-safe name: no path separator, no leading dot.",
+};
+
+const KNOWLEDGE_QUERY: JsonSchema = {
+  type: "string",
+  minLength: 1,
+  maxLength: 256,
+  description: "Literal text to find, matched case-insensitively.",
 };
 
 const SPECS: readonly ToolSpec[] = [
@@ -290,9 +305,78 @@ const SPECS: readonly ToolSpec[] = [
     },
     toCall: (input) => callOf("rollback", input),
   },
+  {
+    name: "skills_list",
+    description: "List host-local skills through the realm, optionally filtered by a literal query over name and description.",
+    approval: "read",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        query: KNOWLEDGE_QUERY,
+      },
+    },
+    toCall: (input) => callOf("skills_list", input),
+  },
+  {
+    name: "skills_read",
+    description: "Read one host-local skill by name through the realm, capped at 64 KiB.",
+    approval: "read",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["name"],
+      properties: {
+        name: KNOWLEDGE_NAME,
+      },
+    },
+    toCall: (input) => callOf("skills_read", input),
+  },
+  {
+    name: "lessons_search",
+    description: "Search the host-local lessons through the realm for a literal query.",
+    approval: "read",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["query"],
+      properties: {
+        query: KNOWLEDGE_QUERY,
+      },
+    },
+    toCall: (input) => callOf("lessons_search", input),
+  },
+  {
+    name: "lessons_read",
+    description: "Read one host-local lesson by name through the realm, capped at 64 KiB.",
+    approval: "read",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["name"],
+      properties: {
+        name: KNOWLEDGE_NAME,
+      },
+    },
+    toCall: (input) => callOf("lessons_read", input),
+  },
+  {
+    name: "kb_search",
+    description: "Search the bound workspace's markdown files through the realm for a literal query.",
+    approval: "read",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["query"],
+      properties: {
+        query: KNOWLEDGE_QUERY,
+      },
+    },
+    toCall: (input) => callOf("kb_search", input),
+  },
 ];
 
-// The ten Realm tools, bound to one daemon call. The plugin registers each with pi.registerTool.
+// The fifteen Realm tools, bound to one daemon call. The plugin registers each with pi.registerTool.
 export function realmToolDefinitions(call: DaemonCall): readonly HostToolDefinition[] {
   return SPECS.map((spec) => definitionOf(spec, call));
 }

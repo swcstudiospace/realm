@@ -1,4 +1,4 @@
-// Distillation of all twelve tools into checkpoint records (Phase 91 tools + Phase 92
+// Distillation of the sixteen distilled tools into checkpoint records (heal pairs are not distilled; Phase 91 tools + Phase 92
 // distillation): checkpoint_create/restore/list, rollback and edit pairs now enter the chain,
 // and an edit's inner write pair is distilled exactly once (no double-count).
 
@@ -34,8 +34,8 @@ function pair(tool: string, extra: Partial<AuditPairLine> = {}): { admission: Au
   return { admission, result };
 }
 
-void test("checkpoint_create/restore/list and rollback pairs distil metadata-only", () => {
-  for (const tool of ["checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"]) {
+void test("checkpoint_create/restore/list, rollback and the knowledge pairs distil metadata-only", () => {
+  for (const tool of ["checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"]) {
     const { admission, result } = pair(tool);
     const draft = distillCheckpointDraft(admission, result);
     assert.ok(draft !== undefined, `${tool} distils`);
