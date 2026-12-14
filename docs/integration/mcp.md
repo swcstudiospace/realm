@@ -175,7 +175,7 @@ Realm's behaviour. Each tool lists these values, in this order:
 | `heal` | Heal realm | false | true | true | false | Diagnoses the realm and applies the typed repair of each failing check, so it mutates Realm state (directory modes, private roots, daemon/session seams) and is destructive. A repeat on a healthy realm changes nothing, so idempotent; the `dryRun` form only plans, but the broader value asks once for both. Closed domain: Realm state for the bound session. |
 | `skills_list` | List skills | true | false | true | false | Lists the host-local skills the daemon is configured to serve and changes nothing. As `read`. |
 | `skills_read` | Read skill | true | false | true | false | Returns one named host-local skill's capped content and changes nothing. As `read`. |
-| `lessons_search` | Search lessons | true | false | true | false | Searches the host-local lessons for a literal query and changes nothing. As `read`. |
+| `lessons_search` | Search lessons | true | false | true | true | Searches lessons for a literal query and changes nothing. The local source searches host-local lessons; the `substrate` source performs authenticated network I/O, so open world. |
 | `lessons_read` | Read lesson | true | false | true | false | Returns one named host-local lesson's capped content and changes nothing. As `read`. |
 | `kb_search` | Search workspace knowledge | true | false | true | false | Searches the bound workspace's markdown files for a literal query and changes nothing. As `read`. |
 <!-- mcp-tool-annotations:end -->
@@ -192,7 +192,7 @@ Rules.
 
 Host dependence. What a host does with the hints (auto-approve, prompt, use in a plan mode, or ignore them) is the host's choice and is host-dependent. It was not observed for Claude Code, Grok Build, Omp or any other host in this phase. Annotations never replace the host's duty of consent or Realm's containment. A hostile sibling server steering calls to `exec` or `write` is not addressed by annotations, because a host decides per server.
 
-Checks. `test/mcp/annotations.test.ts` (the pins against the frozen contract, the behaviour and 243 mutants), `test/mcp/server.test.ts` (both eras on the wire and the hostile-argument test), `scripts/check/mcp-smoke.test.mjs` (240 seeded faults of the gate), `test/docs/tool-annotations-doc.test.ts` (this table equals the pins) and `npm run check:mcp`, which checks the title and annotations of the built server in both eras and, when no daemon can start, accepts only the fail-closed attach refusal; in that case the annotation checks are proven by the script tests alone. The research record's observation "no tool annotations" (`docs/integration/anda-replacement-research.md`) is closed by Phase 29.
+Checks. `test/mcp/annotations.test.ts` (the pins against the frozen contract, the behaviour and 258 mutants), `test/mcp/server.test.ts` (both eras on the wire and the hostile-argument test), `scripts/check/mcp-smoke.test.mjs` (255 seeded faults of the gate), `test/docs/tool-annotations-doc.test.ts` (this table equals the pins) and `npm run check:mcp`, which checks the title and annotations of the built server in both eras and, when no daemon can start, accepts only the fail-closed attach refusal; in that case the annotation checks are proven by the script tests alone. The research record's observation "no tool annotations" (`docs/integration/anda-replacement-research.md`) is closed by Phase 29.
 
 ### Q10. Capability tokens
 
@@ -218,7 +218,7 @@ It gives no defence against a same-user reader of the token, the process environ
 | `ttlSeconds` | `60` to `86400` | `3600` |
 | `profiles` | an object from host id to a list of capabilities | `{}` |
 | `profiles` keys | `omp`, `claude`, `opencode`, `kilo`, `codex`, `copilot`, `antigravity`, `cursor`, `windsurf`, `augment`, `trae`, `qwen`, `hermes`, `codebuddy`, `cline`, `kimi`, `kimi-code`, `zcode`, `pi`, `muse-code`, `muse-ssh`, `prime-agent`, `grok-build` | none |
-| `profiles` values | `daemon.attach`, `fs.read`, `fs.write`, `fs.destructive`, `fs.list`, `exec.argv`, `exec.shell` | none |
+| `profiles` values | `daemon.attach`, `fs.read`, `fs.write`, `fs.destructive`, `fs.list`, `exec.argv`, `exec.shell`, `knowledge.read`, `realm.heal` | none |
 
 **Format and attach auth.** `format` chooses the token wire format: `rcap1`, the HMAC token this section has described, or `rcap2`, an Ed25519 UCAN-class token whose principals are `did:key`s and which supports attenuation-only delegation chains; a token of the other format is refused at the gate. `auth` chooses how an attach proves its host label: `label`, the naming this section describes, or `siws`, a Sign-In With Solana challenge that the host signs with the Ed25519 key pinned for it on first use (a changed key is refused). Under `siws` the minted token's audience is the host's `did:key` and the verified `did` is recorded on the audit lines beside `host` and `kid`, so attribution names a key, not only a claimed label; the Solana address itself is never written to a log or an audit line. The same-user limit above stands unchanged: a same-user process that can read the host's key file can still attach as that host.
 
@@ -238,14 +238,14 @@ It gives no defence against a same-user reader of the token, the process environ
 | `checkpoint_restore` | `fs.destructive` |
 | `checkpoint_list` | `fs.list` |
 | `rollback` | `fs.destructive` |
-| `heal` | `fs.destructive` |
-| `skills_list` | `fs.list` |
-| `skills_read` | `fs.read` |
-| `lessons_search` | `fs.read` |
-| `lessons_read` | `fs.read` |
+| `heal` | `realm.heal` |
+| `skills_list` | `knowledge.read` |
+| `skills_read` | `knowledge.read` |
+| `lessons_search` | `knowledge.read` |
+| `lessons_read` | `knowledge.read` |
 | `kb_search` | `fs.read` |
 
-**Profiles.** A host with no entry in `profiles` gets all seven capabilities. A host whose entry is the empty list gets a token that can only call `status`. A capability listed for a host that the policy cannot grant stays in the token, and the policy gates still apply after it. `retry` maps to `daemon.attach` because it can re-create the sandbox, so no read-only profile holds it. `checkpoint_create`, `checkpoint_restore` and `rollback` map to `fs.destructive` because each can replace or delete workspace content wholesale, so a read-only profile cannot accidentally carry them.
+**Profiles.** A host with no entry in `profiles` gets all nine capabilities. A host whose entry is the empty list gets a token that can only call `status`. A capability listed for a host that the policy cannot grant stays in the token, and the policy gates still apply after it. `retry` maps to `daemon.attach` because it can re-create the sandbox, so no read-only profile holds it. `checkpoint_create`, `checkpoint_restore` and `rollback` map to `fs.destructive` because each can replace or delete workspace content wholesale, so a read-only profile cannot accidentally carry them. The host-local knowledge tools (`skills_list`, `skills_read`, `lessons_search`, `lessons_read`) map to `knowledge.read` because they read outside the bound workspace (skill dirs under `HOME` or `REALM_SKILL_DIRS`, the knowledge/lessons directory under the state directory, and for substrate an authenticated network search), so `fs.read`/`fs.list` alone does not grant them; `kb_search` stays `fs.read` as a bound-workspace search. `heal` maps to `realm.heal` because it provisions and chmods host private roots and can ensure the daemon and attach the workspace, so `fs.destructive` alone does not grant it.
 
 **Unlabelled hosts.** In `enforce`, a stdio host started without the host flag has no host to attach as, and every call it makes is refused with `POLICY_DENIED`. The operator adds the host flag (`realm mcp --host ID`, or `realm acp --host ID`). With `off` nothing changes. A stale client that sends no token to a daemon in `enforce` is refused, not admitted (the refusal reason of `POLICY_DENIED` names capability tokens and `realm doctor`, and the doctor item says what to do); a client that meets an older daemon that does not know `capability-attach` sends no token, which is right for a daemon that enforces nothing. The next paragraph is the migration path for the new default.
 

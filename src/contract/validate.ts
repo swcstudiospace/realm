@@ -42,7 +42,7 @@ export type CapabilityAttachAuth = "label" | "siws";
 
 // The capabilityTokens policy key (CAPT-04): whether the daemon mints and checks capability tokens, in which wire
 // format and under which attach proof, how long one lives, and which capabilities each host's token carries. A host
-// with no entry in profiles gets all seven.
+// with no entry in profiles gets all nine.
 export interface CapabilityTokenPolicy {
   readonly mode: CapabilityTokenMode;
   readonly format: CapabilityTokenFormat;
@@ -128,9 +128,17 @@ export interface KnowledgeNameParams {
   readonly name: string;
 }
 
-// The arguments of a lessons_search or kb_search call: one literal query.
+// The arguments of a kb_search call: one literal query.
 export interface KnowledgeSearchParams {
   readonly query: string;
+}
+
+// The arguments of a lessons_search call: one literal query, plus the source it
+// searches (Phase 97). Absent is "local", the host-local lessons; "substrate" runs
+// the same search against the daemon-side substrate bridge (src/knowledge/substrate.ts).
+export interface LessonsSearchParams {
+  readonly query: string;
+  readonly source?: "local" | "substrate";
 }
 
 // The arguments of a call that takes none.
@@ -152,7 +160,7 @@ export interface ToolParams {
   readonly heal: HealParams;
   readonly skills_list: SkillsListParams;
   readonly skills_read: KnowledgeNameParams;
-  readonly lessons_search: KnowledgeSearchParams;
+  readonly lessons_search: LessonsSearchParams;
   readonly lessons_read: KnowledgeNameParams;
   readonly kb_search: KnowledgeSearchParams;
 }

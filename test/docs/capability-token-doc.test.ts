@@ -152,7 +152,7 @@ void test("CAPT-09: the Q10 policy table equals the schema: defaults, bounds, ho
   assert.deepEqual(codeItems((byMember.get("profiles keys") ?? [])[1] ?? "").sort(), [...hosts].sort());
   assert.deepEqual(codeItems((byMember.get("profiles values") ?? [])[1] ?? "").sort(), [...capabilities].sort());
   assert.equal(hosts.length, 23);
-  assert.equal(capabilities.length, 7);
+  assert.equal(capabilities.length, 9);
 });
 
 void test("CAPT-09: the Q10 mapping table equals requiredCapability for all seventeen tools and both exec forms", () => {

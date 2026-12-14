@@ -102,6 +102,20 @@ void test("V15-KNOW: listSkills caps at 50 entries", (t) => {
   assert.equal(list.skills[49]?.name, "skill-49");
 });
 
+void test("V15-KNOW: listSkills and searchLessons skip dot files that named reads would refuse", (t) => {
+  const base = makeBase(t);
+  const skillsDir = join(base, "skills");
+  mkdirSync(skillsDir, { recursive: true });
+  writeFileSync(join(skillsDir, ".hidden.md"), "---\ndescription: hidden\n---\nbody\n");
+  writeFileSync(join(skillsDir, "visible.md"), "---\ndescription: visible\n---\nbody\n");
+  assert.deepEqual(listSkills([skillsDir]).skills.map((skill) => skill.name), ["visible"]);
+  const lessons = join(base, "lessons");
+  mkdirSync(lessons, { recursive: true });
+  writeFileSync(join(lessons, ".hidden.md"), "needle hidden");
+  writeFileSync(join(lessons, "open.md"), "needle open");
+  assert.deepEqual(searchLessons(lessons, "needle").hits.map((hit) => hit.name), ["open"]);
+});
+
 void test("V15-KNOW: readSkill reads SKILL.md, then the flat file, and reports absence", (t) => {
   const base = makeBase(t);
   const dir = join(base, "skills");

@@ -21,7 +21,7 @@
     "heal": { "$ref": "#/$defs/heal" },
     "skills_list": { "$ref": "#/$defs/skillsList" },
     "skills_read": { "$ref": "#/$defs/knowledgeName" },
-    "lessons_search": { "$ref": "#/$defs/knowledgeSearch" },
+    "lessons_search": { "$ref": "#/$defs/lessonsSearch" },
     "lessons_read": { "$ref": "#/$defs/knowledgeName" },
     "kb_search": { "$ref": "#/$defs/knowledgeSearch" }
   },
@@ -145,6 +145,15 @@
       "required": ["query"],
       "properties": {
         "query": { "type": "string", "minLength": 1, "maxLength": 256 }
+      }
+    },
+    "lessonsSearch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "source": { "type": "string", "enum": ["local", "substrate"] }
       }
     },
     "noParams": {

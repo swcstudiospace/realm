@@ -9,7 +9,7 @@
 // P6-D14); the list is a costly change under D-44. Phase 9.7 appends host-binaries and
 // kernel-hardening after agentos for the same reason. Phase 21 appends host-plugins, Phase 32 appends
 // capability-tokens after it, Phase 55 appends omp-plugin after capability-tokens, and Phase 62
-// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, and anchor (Phase 92) last.
+// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, and workspace-traversable (Phase 98) last, after anchor.
 //
 // Details and fixes name paths, rules, and schema pointers. They never carry a value read
 // from the policy file (the privacy rule in src/contract/validate.ts).
@@ -59,6 +59,7 @@ import { latencySloCheck } from "./latency-slo-check.js";
 import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
 import { DESKTOP_PROOF_IMAGE, desktopState, refuseAttach } from "../runtime/desktop-attach.js";
+import { workspaceTraversableCheck } from "./workspace-check.js";
 
 export type { ConnectSocket } from "../runtime/podman-probe.js";
 export type { MuseSshProbe, MuseSshReading };
@@ -102,7 +103,8 @@ export type CheckId =
   | "gateway-store"
   | "multi-stack"
   | "muse-ssh"
-  | "anchor";
+  | "anchor"
+  | "workspace-traversable";
 export type CheckStatus = "pass" | "warn" | "fail";
 
 export interface CheckResult {
@@ -142,6 +144,10 @@ export interface DoctorOptions {
   readonly readPtraceScope?: () => string;
   // Loaded runtime config. Absent, the runtime checks are one item whose fix names realm init.
   readonly runtimeConfig?: RuntimeConfig;
+  // The bound workspace root whose sandbox traversability workspace-traversable evaluates (Phase 98).
+  // Absent, runtimeConfig.workspaceRoot is the bound root; absent both, the item warns that it was
+  // not evaluated, as the agentos item does when no daemon answers.
+  readonly workspace?: string;
   readonly statPath?: RuntimeCheckOptions["stat"];
   readonly connectGateway?: RuntimeCheckOptions["connectGateway"];
   // Omp plugin seam (Phase 55, HEALTH-01). Absent, the check reads the omp receipt, the shim
@@ -156,7 +162,8 @@ export interface DoctorOptions {
   // no file is read. The item is appended after multi-stack.
   readonly probeMuseSsh?: MuseSshProbe;
   // Anchor seam (Phase 92). Absent, the check folds the ledger anchor queues and reads the daemon
-  // keypair pubkey under the state directory. Tests inject a fake so no file is read. Appended last.
+  // keypair pubkey under the state directory. Tests inject a fake so no file is read. The item is
+  // followed only by workspace-traversable (Phase 98), appended after it.
   readonly probeAnchor?: AnchorProbe;
 }
 
@@ -277,7 +284,11 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     stateDir: options.stateDir,
     ...(options.probeAnchor === undefined ? {} : { probe: options.probeAnchor }),
   });
-  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor];
+  const workspaceTraversable = workspaceTraversableCheck({
+    ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
+    ...(options.runtimeConfig === undefined ? {} : { runtimeConfig: options.runtimeConfig }),
+  });
+  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.

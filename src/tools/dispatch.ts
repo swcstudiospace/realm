@@ -34,6 +34,7 @@ import {
   type HealParams,
   type KnowledgeNameParams,
   type KnowledgeSearchParams,
+  type LessonsSearchParams,
   type Policy,
   type RollbackParams,
   type SkillsListParams,
@@ -73,6 +74,7 @@ import {
   type KnowledgeSearchValue,
   type SkillsListValue,
 } from "../knowledge/local.js";
+import { searchSubstrateLessons, type SubstrateConfig } from "../knowledge/substrate.js";
 import {
   editWorkspaceFile,
   listWorkspaceDir,
@@ -126,6 +128,12 @@ export interface ToolDispatcherDeps {
   // Absent: no skill directories, so skills_list is empty and skills_read is absent; lessons come
   // from <stateDir>/knowledge/lessons and kb_search from the bound workspace either way.
   readonly skillDirs?: readonly string[];
+  // The substrate endpoint lessons_search with source "substrate" runs against (Phase 97),
+  // resolved once by an entry edge from REALM_SUBSTRATE_MCP_URL/REALM_SUBSTRATE_TOKEN
+  // (resolveSubstrateConfig in src/knowledge/substrate.ts). Absent: that source refuses
+  // POLICY_DENIED (substrate not configured); the local source is unaffected. The config's
+  // token never reaches an audit line: the knowledge calls audit no parameter summary.
+  readonly substrate?: SubstrateConfig;
 }
 
 export interface StatusValue {
@@ -625,9 +633,12 @@ export class ToolDispatcher {
   }
 
   // The host-local knowledge tools (Phase 96): read-only, not state-gated, served from host paths
-  // by src/knowledge/local.ts and never inside the sandbox. Skills come from the entry-edge skill
-  // directories, lessons from <stateDir>/knowledge/lessons, and kb_search from the bound workspace's
-  // markdown files. Each call is audited between its admission and result lines like status.
+  // by src/knowledge/local.ts and never inside the sandbox. kb_search follows the read handler
+  // exactly (stage 2 above): the same fs.read capability and the same bound workspace, returning
+  // only capped markdown excerpts where read returns whole files, so gating it alone would add
+  // no containment. Skills come from the entry-edge skill directories, lessons from
+  // <stateDir>/knowledge/lessons, and kb_search from the bound workspace's markdown files. Each
+  // call is audited between its admission and result lines like status.
   async #skillsList(params: SkillsListParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
     const value = await this.#audited(
       "skills_list",
@@ -650,12 +661,15 @@ export class ToolDispatcher {
     return { outcome: "done", tool: "skills_read", value };
   }
 
-  async #lessonsSearch(params: KnowledgeSearchParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #lessonsSearch(params: LessonsSearchParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
     const value = await this.#audited(
       "lessons_search",
       null,
       scope,
-      () => Promise.resolve(searchLessons(join(this.deps.stateDir, "knowledge", "lessons"), params.query)),
+      () =>
+        params.source === "substrate"
+          ? searchSubstrateLessons(this.deps.substrate, params.query)
+          : Promise.resolve(searchLessons(join(this.deps.stateDir, "knowledge", "lessons"), params.query)),
       markAudited,
     );
     return { outcome: "done", tool: "lessons_search", value };

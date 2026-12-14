@@ -2,7 +2,8 @@
 // repair registered for each failing check id, then re-diagnose, at most MAX_HEAL_ATTEMPTS
 // repair rounds. Every repair is an existing typed seam: the doctor's pinned 0700 subset
 // (applySafeFixes), pinned provisioning of the configured private roots (provisionPrivateRoots),
-// and the daemon ensure/restart and workspace attach seams the caller injects. Heal improvises
+// the pinned one-bit workspace repair (makeWorkspaceRootTraversable: other-execute on the bound
+// root only, never recursive, never an ownership change), and the daemon ensure/restart and workspace attach seams the caller injects. Heal improvises
 // no shell repair, starts no gateway or driver (no configured seam exists here, so those checks
 // stay in the remaining-failure report with the doctor's manual fix text), and never changes the
 // policy file or its mode: policy-file has no repair. A repair that the pinned helpers refuse
@@ -30,7 +31,7 @@ import type { EnvironmentLike } from "../session/paths.js";
 import { sessionIdOfWorkspace } from "../session/paths.js";
 import { readWorkspaceEntry } from "../session/workspace-registry.js";
 import { runChecks as defaultRunChecks, type CheckId, type CheckResult, type DoctorOptions } from "./checks.js";
-import { applySafeFixes, FixRefusal, provisionPrivateRoots, type FixAction } from "./fix.js";
+import { applySafeFixes, FixRefusal, makeWorkspaceRootTraversable, provisionPrivateRoots, type FixAction } from "./fix.js";
 
 const MAX_HEAL_ATTEMPTS = 3;
 
@@ -81,6 +82,10 @@ export interface HealOptions {
   // The private-roots seam. Defaults to provisionPrivateRoots over the runtime roots
   // (secretRoot and sandboxStateRoot only; never the workspace).
   readonly provisionRoots?: (dryRun: boolean) => readonly FixAction[];
+  // The workspace-traversable seam (Phase 98). Defaults to makeWorkspaceRootTraversable over the
+  // bound root (the requested workspace, else the configured workspaceRoot): other-execute on
+  // that one directory only. With no bound root and no seam, the repair is unsupported.
+  readonly makeWorkspaceTraversable?: (dryRun: boolean) => readonly FixAction[];
   // Daemon seams (daemon/ensure.ts in production, wired by the caller). Absent, a
   // control-channel or agentos repair is unsupported and stays in the report.
   readonly ensureDaemon?: () => Promise<void>;
@@ -107,6 +112,7 @@ type Repair =
   | { readonly kind: "ensure-daemon" }
   | { readonly kind: "attach-workspace" }
   | { readonly kind: "restart-session" }
+  | { readonly kind: "workspace-traversable" }
   | { readonly kind: "reap-stale-claims" };
 
 const CHECK_REPAIRS: Readonly<Partial<Record<CheckId, Repair>>> = {
@@ -115,6 +121,7 @@ const CHECK_REPAIRS: Readonly<Partial<Record<CheckId, Repair>>> = {
   "runtime-roots": { kind: "provision-roots" },
   "control-channel": { kind: "ensure-daemon" },
   agentos: { kind: "ensure-daemon" },
+  "workspace-traversable": { kind: "workspace-traversable" },
 };
 
 const FINDING_REPAIRS: Readonly<Record<HealFindingId, Repair>> = {
@@ -176,6 +183,8 @@ export async function runHeal(options: HealOptions): Promise<HealReport> {
     env: options.env,
     ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }),
     ...(options.runtimeConfig === undefined ? {} : { runtimeConfig: options.runtimeConfig }),
+    // Diagnose traversability of the root this heal would repair, not only the configured one.
+    ...(workspace === "" ? {} : { workspace }),
   };
   const preDiagnose =
     options.preDiagnose ??
@@ -194,6 +203,8 @@ export async function runHeal(options: HealOptions): Promise<HealReport> {
       const roots = runtimeRootsOf(options.runtimeConfig);
       return provisionPrivateRoots([roots.secretRoot, roots.sandboxStateRoot], run, locations);
     });
+  const makeTraversable =
+    options.makeWorkspaceTraversable ?? ((run: boolean): readonly FixAction[] => makeWorkspaceRootTraversable(workspace, run));
 
   const actions: HealActionRecord[] = [];
   // A repair a pinned helper refused is terminal for this heal: retrying the same refusal
@@ -217,6 +228,15 @@ export async function runHeal(options: HealOptions): Promise<HealReport> {
           }
           const fixes = provisionRoots(dryRun);
           actions.push({ check, action: "provision-private-roots", outcome: dryRun ? "would-apply" : "applied", detail: `${String(fixes.length)} fix(es)` });
+          return !dryRun && fixes.length > 0;
+        }
+        case "workspace-traversable": {
+          if (workspace === "" && options.makeWorkspaceTraversable === undefined) {
+            actions.push({ check, action: "set-workspace-other-execute", outcome: "unsupported", ...(manual === null ? {} : { detail: manual }) });
+            return false;
+          }
+          const fixes = makeTraversable(dryRun);
+          actions.push({ check, action: "set-workspace-other-execute", outcome: dryRun ? "would-apply" : "applied", detail: `${String(fixes.length)} fix(es)` });
           return !dryRun && fixes.length > 0;
         }
         case "ensure-daemon": {

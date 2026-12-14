@@ -147,6 +147,8 @@ export type HostCapability =
   | "fs.list"
   | "exec.argv"
   | "exec.shell"
+  | "knowledge.read"
+  | "realm.heal"
   | "net.egress"
   | "credential.read"
   | "host.tools.restrict";

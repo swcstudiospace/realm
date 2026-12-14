@@ -20,6 +20,8 @@ const CAPABILITY_FACTS: Readonly<Record<HostCapability, CapabilityFact>> = Objec
   "fs.write": { fact: "workspaceRoots", denial: "POLICY_DENIED", scope: "forbidden" },
   "fs.destructive": { fact: "workspaceRoots", denial: "POLICY_DENIED", scope: "forbidden" },
   "fs.list": { fact: "workspaceRoots", denial: "POLICY_DENIED", scope: "forbidden" },
+  "knowledge.read": { fact: "none", denial: null, scope: "forbidden" },
+  "realm.heal": { fact: "none", denial: null, scope: "forbidden" },
   "exec.argv": { fact: "none", denial: null, scope: "forbidden" },
   "exec.shell": { fact: "shellEnabled", denial: "SHELL_NOT_ALLOWED", scope: "forbidden" },
   "net.egress": { fact: "egressAllow", denial: "EGRESS_DENIED", scope: "host-port" },
@@ -35,6 +37,8 @@ export const HOST_CAPABILITIES: readonly HostCapability[] = Object.freeze([
   "fs.list",
   "exec.argv",
   "exec.shell",
+  "knowledge.read",
+  "realm.heal",
   "net.egress",
   "credential.read",
   "host.tools.restrict",
@@ -48,6 +52,8 @@ const MCP_CONFIG_CEILING: readonly HostCapability[] = Object.freeze([
   "fs.list",
   "exec.argv",
   "exec.shell",
+  "knowledge.read",
+  "realm.heal",
 ]);
 
 export function integrationCeiling(kind: IntegrationKind): readonly HostCapability[] {

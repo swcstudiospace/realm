@@ -1,19 +1,19 @@
 {
-  "briefHash": "ea99aac887d135041809b754a59e64fa57b34475265291d122502c5f82b270a7",
+  "briefHash": "22d2dda86764380a343d6b95aa2881dad921797b4cb3dafcf1372ff37f0996ea",
   "verdict": {
-    "briefHash": "ea99aac887d135041809b754a59e64fa57b34475265291d122502c5f82b270a7",
+    "briefHash": "22d2dda86764380a343d6b95aa2881dad921797b4cb3dafcf1372ff37f0996ea",
     "repo": "swcstudiospace/realm",
-    "pr": 355,
-    "headSha": "14f8dce8abae65cd7dbc92bab9305a1e9385fa05",
+    "pr": 357,
+    "headSha": "e918e46bf47b33187e44040f0a85ea638ea11e5c",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 0.5,
       "caps": [
         "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
       ],
@@ -22,7 +22,29 @@
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/realm",
+        "pr": 357,
+        "headSha": "e918e46bf47b33187e44040f0a85ea638ea11e5c",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "src/knowledge/substrate.ts"
+        },
+        "title": "Loopback bearer capture: the new substrate client sends the operator bearer token as an Authorization header to whatever process listens on the configured loopback port, with no peer identity check. r",
+        "body": "Loopback bearer capture: the new substrate client sends the operator bearer token as an Authorization header to whatever process listens on the configured loopback port, with no peer identity check. resolveSubstrateConfig() authenticates only the URL string (loopback http(s)), not the listener, and the CLI forwards REALM_SUBSTRATE_TOKEN to the daemon via the spawn-env allowlist so the token is available to the daemon-side client. A different local user (who cannot read the daemon env) can bind the configured loopback port while the real substrate is down and receive the token. The PR's stated invariant is that the token is never sent off the machine; loopback-only does not imply sent only to substrate. Impact is credential theft against the substrate service and access to substrate memories the daemon could read.\n\nChain: 1) Operator configures REALM_SUBSTRATE_MCP_URL=http://127.0.0.1:7410/mcp and REALM_SUBSTRATE_TOKEN; src/cli/main.ts forwards both into the daemon and src/daemon/spawn-env.ts keep-lists the token into the daemon env. 2) Attacker is a local principal without access to the daemon env; while the real substrate is down (or before it starts) attacker binds 127.0.0.1:7410 and speaks the plain-JSON MCP surface observed in the client (initialize/tools/call over HTTP). 3) Any caller holding knowledge.read calls lessons_search with source substrate; dispatch invokes searchSubstrateLessons -> exchange -> rpc. 4) rpc() POSTs both requests to config.url with header Authorization: Bearer <token> over plain HTTP loopback, with redirect manual but no listener authentication, client certificate, or socket peer check. 5) Attacker logs the bearer token and, once the real substrate is up, replays it as Authorization: Bearer <token> to memory_search to read/cap excerpts from substrate memory outside the victim's intended lesson context. Trigger requires only the lessons_search substrate source; the attacker does not need the victim host's capability token.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent code signal: src/daemon/spawn-env.ts allowlists REALM_SUBSTRATE_TOKEN into the daemon process and src/knowledge/substrate.ts rpc() builds `authorization: Bearer ${config.token}` sent to config.url; docs/integration/substrate-bridge.md scopes the guarantee to loopback URL only, confirming no peer-authentication control.\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -31,8 +53,8 @@
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "score 5 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -42,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +74,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (39 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "1 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,17 +183,17 @@
         }
       ]
     },
-    "synthesisAt": 1797245875496,
-    "signature": "a10ac54dfb5412366f22c8b156c4a37bcffb91c8c40a1482f322f22ffe44b55e"
+    "synthesisAt": 1797250176471,
+    "signature": "1565b25ca9e5df10edd7ade240ff77abc4031364cf2f8e6866914f6bd535d6cb"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [
       "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
     ],
@@ -181,14 +203,16 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2.5,
+    "score": 2,
     "rubricVersion": "v2",
-    "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 1,
+    "openBlockers": 1,
+    "openMajors": 0,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
-    "caps": [],
+    "minorDeduction": 0,
+    "caps": [
+      "1 open blocker(s): capped at 2/5"
+    ],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -205,21 +229,21 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (39 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "src/knowledge/substrate.ts|security|Loopback bearer capture: the new substrate client sends the operator bearer token as an Authorization header to whatever"
+    ],
     "incumbentOnly": [
-      "src/doctor/heal.ts|correctness|failingIds only counts status==='fail', so persistent control-channel/agentos 'warn' (stopped-daemon shape) is never add",
-      "src/realm/compose.ts|correctness|Daemon heal always throws SCHEMA_INVALID when policyPath is omitted: compose passes policyPath: options.policyPath (unde",
-      "src/tools/dispatch.ts|security|heal runs host-side diagnose-and-repair (settings state/run/session-store modes, creates secret/sandbox private roots, p"
+      "|correctness|The tests and docs change requiredCapability mappings for heal and the knowledge tools to realm.heal and knowledge.read,"
     ]
   },
   "perLens": [
@@ -246,9 +270,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -260,7 +284,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-355-14f8dce8abae",
+    "runId": "ci-swcstudiospace/realm-357-e918e46bf47b",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

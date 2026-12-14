@@ -34,11 +34,11 @@ void test("requiredCapability maps the seventeen tools", () => {
   assert.equal(requiredCapability({ checkpoint_restore: { id: "c1" } }), "fs.destructive");
   assert.equal(requiredCapability({ checkpoint_list: {} }), "fs.list");
   assert.equal(requiredCapability({ rollback: { seq: 3 } }), "fs.destructive");
-  assert.equal(requiredCapability({ heal: {} }), "fs.destructive");
-  assert.equal(requiredCapability({ skills_list: {} }), "fs.list");
-  assert.equal(requiredCapability({ skills_read: { name: "x" } }), "fs.read");
-  assert.equal(requiredCapability({ lessons_search: { query: "x" } }), "fs.read");
-  assert.equal(requiredCapability({ lessons_read: { name: "x" } }), "fs.read");
+  assert.equal(requiredCapability({ heal: {} }), "realm.heal");
+  assert.equal(requiredCapability({ skills_list: {} }), "knowledge.read");
+  assert.equal(requiredCapability({ skills_read: { name: "x" } }), "knowledge.read");
+  assert.equal(requiredCapability({ lessons_search: { query: "x" } }), "knowledge.read");
+  assert.equal(requiredCapability({ lessons_read: { name: "x" } }), "knowledge.read");
   assert.equal(requiredCapability({ kb_search: { query: "x" } }), "fs.read");
   assert.equal(requiredCapability({ exec: { argv: ["ls"] } }), "exec.argv");
   assert.equal(requiredCapability({ exec: { shell: true, script: "ls" } }), "exec.shell");
@@ -151,7 +151,7 @@ void test("D34-1: DEFAULT_CAPABILITY_POLICY equals what validating an empty poli
   assert.ok(Object.isFrozen(DEFAULT_CAPABILITY_POLICY.profiles));
 });
 
-void test("profileFor gives all seven sorted for a host with no entry, for every host", () => {
+void test("profileFor gives all nine sorted for a host with no entry, for every host", () => {
   const policy = policyOf({ capabilityTokens: { mode: "enforce", profiles: { cursor: ["fs.read"] } } });
   for (const host of HOST_IDS) {
     if (host === "cursor") {
@@ -160,7 +160,9 @@ void test("profileFor gives all seven sorted for a host with no entry, for every
     assert.deepEqual(profileFor(policy, host), TOKEN_CAPABILITIES);
   }
   assert.deepEqual(profileFor(LITERAL, "claude"), TOKEN_CAPABILITIES);
-  assert.equal(TOKEN_CAPABILITIES.length, 7);
+  assert.equal(TOKEN_CAPABILITIES.length, 9);
+  assert.ok(TOKEN_CAPABILITIES.includes("knowledge.read"));
+  assert.ok(TOKEN_CAPABILITIES.includes("realm.heal"));
 });
 
 void test("profileFor gives the empty list for an empty entry and the sorted configured list otherwise", () => {

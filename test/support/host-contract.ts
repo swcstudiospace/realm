@@ -338,6 +338,8 @@ function policies(): readonly Policy[] {
 function expectedGrant(capability: HostCapability, policy: Policy): boolean | undefined {
   switch (capability) {
     case "daemon.attach":
+    case "knowledge.read":
+    case "realm.heal":
     case "exec.argv":
       return true;
     case "exec.shell":

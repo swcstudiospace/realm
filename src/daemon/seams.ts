@@ -26,6 +26,7 @@ import { LibpodClient } from "../runtime/libpod-client.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
 import { SessionExecution, type SessionContainers, type SupervisorFor } from "../runtime/session-execution.js";
 import { checkpointSessionDirOf, type EnvironmentLike } from "../session/paths.js";
+import type { SubstrateConfig } from "../knowledge/substrate.js";
 import { isControlErrorDetail, type ControlId, type ControlReply, type ControlSelection } from "./channel.js";
 import { codeOf, type SessionEntry } from "./sessions.js";
 import { AUDIT_LINE_MAX_BYTES, readAuditHead } from "../audit/chain.js";
@@ -101,6 +102,10 @@ export interface BuildDaemonHandleOptions {
   // The host-local skill directories of the knowledge tools (Phase 96), resolved by the daemon
   // entry from REALM_SKILL_DIRS or the HOME defaults. Absent, the skills tools read no directory.
   readonly skillDirs?: readonly string[];
+  // The substrate endpoint of lessons_search source "substrate" (Phase 97), resolved by the
+  // daemon entry from REALM_SUBSTRATE_MCP_URL/REALM_SUBSTRATE_TOKEN. Absent, that source
+  // refuses POLICY_DENIED (substrate not configured).
+  readonly substrate?: SubstrateConfig;
 }
 
 // The report of status, up and down. `notice` is present only after a startup reap that destroyed something, so a reply with

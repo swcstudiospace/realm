@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { requiredCapability } from "../../src/capability/admit.js";
 import { runCli } from "../../src/cli/main.js";
 import { validate } from "../../src/contract/validate.js";
-import type { CheckResult } from "../../src/doctor/checks.js";
+import { runChecks as runDoctorChecks, type CheckResult, type DoctorOptions } from "../../src/doctor/checks.js";
 import { runHeal, type HealFinding } from "../../src/doctor/heal.js";
 import { MCP_TOOL_DESCRIPTORS } from "../../src/mcp/server.js";
 import { RealmError } from "../../src/core/errors.js";
@@ -36,6 +36,16 @@ function check(id: CheckResult["id"], status: CheckResult["status"]): CheckResul
 }
 
 const noFindings = (): Promise<readonly HealFinding[]> => Promise.resolve([]);
+
+// The real doctor, narrowed to the one item under test, with every command and socket refused
+// so no process runs and no socket opens (the checks.test.ts wrapper's posture).
+function traversableOnly(options: DoctorOptions): Promise<readonly CheckResult[]> {
+  return runDoctorChecks({
+    ...options,
+    runCommand: () => Promise.reject(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" })),
+    connectSocket: () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
+  }).then((results) => results.filter((result) => result.id === "workspace-traversable"));
+}
 
 void test("heal creates a missing run directory through the pinned 0700 subset and then is idempotent", async (t) => {
   const { home, workspace, stateDir } = places(base(t));
@@ -222,7 +232,7 @@ void test("heal restarts a crash-loop session through the injected seam, once pe
 });
 
 void test("heal is wired as a destructive tool on every surface", async () => {
-  assert.equal(requiredCapability({ heal: {} }), "fs.destructive");
+  assert.equal(requiredCapability({ heal: {} }), "realm.heal");
   assert.equal(validate("tools", { heal: { dryRun: true } }).ok, true);
   assert.equal(validate("tools", { heal: { dryRun: "yes" } }).ok, false);
   const descriptor = MCP_TOOL_DESCRIPTORS.find((tool) => tool.name === "heal");
@@ -305,4 +315,53 @@ void test("heal refuses a split policyPath/runtimeConfig configuration", async (
     runHeal({ stateDir, env: { HOME: home }, runtimeConfig, workspace }),
     isSchemaInvalid,
   );
+});
+
+void test("heal sets other-execute on a 0770 bound root (0771), never below it, and the re-diagnosis passes", async (t) => {
+  const { home, workspace, stateDir } = places(base(t));
+  chmodSync(workspace, 0o770);
+  const child = join(workspace, "child");
+  mkdirSync(child);
+  chmodSync(child, 0o700);
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    runChecks: traversableOnly,
+    preDiagnose: noFindings,
+  });
+  assert.equal(report.healthy, true);
+  assert.equal(report.attempts, 1);
+  assert.deepEqual(report.remaining, []);
+  assert.equal(statSync(workspace).mode & 0o777, 0o771);
+  assert.equal(statSync(child).mode & 0o777, 0o700, "the repair is never recursive");
+  assert.equal(report.actions.length, 1);
+  const applied = report.actions[0];
+  assert.ok(applied !== undefined);
+  assert.equal(applied.check, "workspace-traversable");
+  assert.equal(applied.action, "set-workspace-other-execute");
+  assert.equal(applied.outcome, "applied");
+});
+
+void test("heal refuses a symlinked bound root and leaves its target's mode unchanged", async (t) => {
+  const root = base(t);
+  const { home, stateDir } = places(root);
+  const target = join(root, "real-workspace");
+  mkdirSync(target);
+  chmodSync(target, 0o770);
+  const link = join(root, "linked-workspace");
+  symlinkSync(target, link);
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace: link,
+    runChecks: traversableOnly,
+    preDiagnose: noFindings,
+  });
+  assert.equal(report.healthy, false);
+  assert.deepEqual(report.remaining, ["workspace-traversable"]);
+  assert.equal(report.actions.length, 1);
+  assert.equal(report.actions[0]?.outcome, "refused");
+  assert.match(report.actions[0].detail ?? "", /symlink/);
+  assert.equal(statSync(target).mode & 0o777, 0o770);
 });

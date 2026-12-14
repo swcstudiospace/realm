@@ -13,6 +13,7 @@ import { sessionsDirOf } from "../session/paths.js";
 const PRIVATE_DIR_MODE = 0o700;
 const PERMISSION_BITS = 0o7777;
 const OWNER_READ_SEARCH = 0o500;
+const OTHER_EXECUTE = 0o001;
 const PROC_FD_DIR = "/proc/self/fd";
 
 export interface ProtectedLocations {
@@ -168,6 +169,59 @@ export function provisionPrivateRoots(
     }
   }
   return planned;
+}
+
+// Sets other-execute on the one bound workspace root (Phase 98): the sandbox user, a uid that
+// differs from the host owner, must traverse the root that is bind-mounted at /workspace, or
+// every supervisor exec dies before its workload starts. This is the sole helper here that
+// targets a workspace, so refuseProtectedTarget does not apply (it would refuse the target by
+// definition); the guards are instead: an absolute, normalized, non-filesystem-root path, the
+// pinned parent and target (O_DIRECTORY|O_NOFOLLOW, identity and owner verified), and fchmod
+// only through applyAction. The new mode is the observed mode with the one other-execute bit
+// set: every other bit, special bits included, is preserved, and a concurrent mode change
+// refuses as changed-directory instead of restoring bits someone else removed. A symlinked,
+// missing, non-directory, foreign-owned or unreadable root refuses before any write, as in
+// applySafeFixes. Nothing is created, nothing below the root is touched (never recursive), and
+// ownership never changes. Dry-run never mutates.
+export function makeWorkspaceRootTraversable(
+  root: string,
+  dryRun: boolean,
+  options: SafeFixOptions = {},
+): readonly FixAction[] {
+  const target = normalizeStateDir(root);
+  const pins = new Map<string, PinnedDirectory>();
+  const applied: FixAction[] = [];
+  try {
+    if (parse(target).root === target) throw new FixRefusal(target, "unsafe-target");
+    const parent = dirname(target);
+    const parentStats = observeDirectory(parent, false);
+    if (parentStats === undefined) throw new FixRefusal(target, "unsafe-target");
+    pins.set(parent, pinDirectory(parent, parentStats, options));
+    const current = observeDirectory(target, true);
+    if (current === undefined) throw new FixRefusal(target, "unsafe-target");
+    const pin = pinDirectory(target, current, options);
+    pins.set(target, pin);
+    const mode = current.mode & PERMISSION_BITS;
+    const actions: FixAction[] =
+      (mode & OTHER_EXECUTE) === 0 ? [{ kind: "set-mode", path: target, previousMode: mode, mode: mode | OTHER_EXECUTE }] : [];
+    for (const held of pins.values()) verifyPin(held);
+    if (!dryRun) {
+      for (const action of actions) {
+        options.stageHook?.("before-apply", action.path);
+        for (const held of pins.values()) verifyPin(held);
+        if (action.kind === "set-mode" && (fstatSync(pin.fd).mode & PERMISSION_BITS) !== action.previousMode) {
+          throw new FixRefusal(target, "changed-directory");
+        }
+        applyAction(action, pins, options, applied);
+      }
+    }
+    return actions;
+  } catch (error: unknown) {
+    if (error instanceof FixRefusal) throw new FixRefusal(error.path, error.detail, applied);
+    throw new FixRefusal(target, "filesystem-error", applied);
+  } finally {
+    for (const pin of pins.values()) closeSync(pin.fd);
+  }
 }
 
 function normalizeStateDir(stateDir: string): string {

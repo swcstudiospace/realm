@@ -147,7 +147,7 @@ export function listSkills(skillDirs: readonly string[], query?: string): Skills
               closeSync(subFd);
             }
           }
-        } else if (entry.isFile() && entry.name.endsWith(".md")) {
+        } else if (entry.isFile() && entry.name.endsWith(".md") && !entry.name.startsWith(".")) {
           const name = entry.name.slice(0, -".md".length);
           if (name !== "" && !found.has(name)) {
             const item = skillItemOf(name, join(viaRoot, entry.name));
@@ -226,7 +226,7 @@ export function searchLessons(lessonsDir: string, query: string): KnowledgeSearc
       if (hits.length >= SEARCH_MAX_HITS) {
         break;
       }
-      if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith(".md")) {
+      if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith(".md") || entry.name.startsWith(".")) {
         continue;
       }
       const hit = searchFile(join(viaRoot, entry.name), entry.name.slice(0, -".md".length), needle);
