@@ -334,7 +334,7 @@ const SPECS: readonly ToolSpec[] = [
   },
   {
     name: "lessons_search",
-    description: "Search the host-local lessons through the realm for a literal query.",
+    description: "Search lessons through the realm for a literal query: the host-local lessons by default, or substrate memory with source \"substrate\".",
     approval: "read",
     parameters: {
       type: "object",
@@ -342,6 +342,7 @@ const SPECS: readonly ToolSpec[] = [
       required: ["query"],
       properties: {
         query: KNOWLEDGE_QUERY,
+        source: { type: "string", enum: ["local", "substrate"] },
       },
     },
     toCall: (input) => callOf("lessons_search", input),

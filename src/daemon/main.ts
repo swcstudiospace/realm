@@ -38,6 +38,7 @@ import { refuseWhenConfined } from "./confinement.js";
 import { startDaemon, type StartDaemonOptions, type StartedDaemon } from "./daemon.js";
 import type { StartupReport } from "./startup.js";
 import { resolveSkillDirs } from "../knowledge/local.js";
+import { resolveSubstrateConfig } from "../knowledge/substrate.js";
 
 export type DaemonSignal = "SIGTERM" | "SIGINT";
 
@@ -209,6 +210,10 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
     // The knowledge tools' skill directories (Phase 96), resolved here at the entry edge from
     // REALM_SKILL_DIRS or the HOME defaults; the library and the dispatcher read no environment.
     const skillDirs = resolveSkillDirs(deps.env);
+    // The substrate bridge endpoint (Phase 97), resolved here at the entry edge from
+    // REALM_SUBSTRATE_MCP_URL/REALM_SUBSTRATE_TOKEN. The token travels only inside the
+    // config to the client; it is never logged or audited. Unset: no bridge.
+    const substrate = resolveSubstrateConfig(deps.env);
     const agentosDriver = productionAgentOsDriver(deps.env, stateDir);
     // Lines the file sinks refused or threw and that stderr received instead. The daemon reports the count as logLinesFallback.
     const fallbacks = { lines: 0 };
@@ -272,6 +277,7 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         ...(libpodSocketPath === undefined ? {} : { libpodSocketPath }),
         ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
         ...(skillDirs.length === 0 ? {} : { skillDirs }),
+        ...(substrate === undefined ? {} : { substrate }),
         agentosDriver,
         healthReattach: HEALTH_REATTACH,
         secretRoot: roots.secretRoot,

@@ -243,6 +243,7 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     ...(options.anchorPublisher !== undefined ? { anchorPublisher: options.anchorPublisher } : {}),
     ...(options.anchorPseudonymOf !== undefined ? { anchorPseudonymOf: options.anchorPseudonymOf } : {}),
     ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
+    ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
   });
 }
 

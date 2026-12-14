@@ -170,6 +170,7 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
     required: ["query"],
     properties: {
       query: KNOWLEDGE_QUERY,
+      source: { type: "string", enum: ["local", "substrate"] },
     },
   },
   lessons_read: {
@@ -216,7 +217,7 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   heal: "Diagnose the realm and apply the typed repairs of its failing checks, bounded; dryRun plans only.",
   skills_list: "List host-local skills, optionally filtered by a literal query.",
   skills_read: "Read one host-local skill by name, capped at 64 KiB.",
-  lessons_search: "Search the host-local lessons for a literal query.",
+  lessons_search: "Search lessons for a literal query: host-local by default, or substrate memory with source \"substrate\".",
   lessons_read: "Read one host-local lesson by name, capped at 64 KiB.",
   kb_search: "Search the bound workspace's markdown files for a literal query.",
 };

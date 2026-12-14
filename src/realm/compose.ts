@@ -20,6 +20,7 @@ import { runHeal } from "../doctor/heal.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { SessionStore } from "../session/store.js";
 import { ToolDispatcher } from "../tools/dispatch.js";
+import type { SubstrateConfig } from "../knowledge/substrate.js";
 
 export interface RealmHandle {
   readonly controller: LifecycleController;
@@ -67,6 +68,9 @@ export interface CreateRealmHandleOptions {
   // The host-local skill directories of the knowledge tools (Phase 96), resolved by an entry edge.
   // Absent, the skills tools read no directory.
   readonly skillDirs?: readonly string[];
+  // The substrate endpoint of lessons_search source "substrate" (Phase 97), resolved by an
+  // entry edge. Absent, that source refuses POLICY_DENIED (substrate not configured).
+  readonly substrate?: SubstrateConfig;
 }
 
 // Builds the controller and the dispatcher from the runtime input with one
@@ -136,6 +140,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
         dryRun,
       }),
     ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
+    ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
     onAuditLine: () => {
       ledger.observe();
     },

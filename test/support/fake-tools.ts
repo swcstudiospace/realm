@@ -19,6 +19,7 @@ import { gateMutation } from "../../src/lifecycle/mutation-gate.js";
 import type { OpenShellRunOptions, OpenShellRunOutcome } from "../../src/runtime/openshell.js";
 import type { HealReport } from "../../src/doctor/heal.js";
 import { type DispatcherController, type ToolOutcome, ToolDispatcher } from "../../src/tools/dispatch.js";
+import type { SubstrateConfig } from "../../src/knowledge/substrate.js";
 
 export const SESSION = "sess-dispatch";
 export const CLOCK = "2026-10-21T09:30:00.000Z";
@@ -85,6 +86,9 @@ export interface HarnessOptions {
   // Passed through to the dispatcher's heal seam, exactly as ToolDispatcherDeps declares it.
   // Absent, a heal call runs the dispatcher's own runHeal fallback over the harness stateDir.
   readonly heal?: (dryRun: boolean) => Promise<HealReport>;
+  // The substrate endpoint the dispatcher's lessons_search source "substrate" runs
+  // against (Phase 97). Absent, that source refuses POLICY_DENIED (not configured).
+  readonly substrate?: SubstrateConfig;
 }
 
 // A lock table that reports each probe of isHeldBy. The workspace write probes twice: once before its
@@ -224,6 +228,7 @@ export function makeHarness(t: TestContext, options: HarnessOptions = {}): Harne
     },
     ...(options.onAuditLine !== undefined ? { onAuditLine: options.onAuditLine } : {}),
     ...(options.heal !== undefined ? { heal: options.heal } : {}),
+    ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
   });
 
   return {

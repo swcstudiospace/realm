@@ -43,6 +43,7 @@ import { HOST_RUNTIMES } from "../host/runtimes.js";
 import { systemTimers } from "../host/boot-driver.js";
 import { HOST_IDS, type HostId, type HostRuntimeEntry, type HostTimers } from "../host/types.js";
 import { resolveSkillDirs } from "../knowledge/local.js";
+import { resolveSubstrateConfig } from "../knowledge/substrate.js";
 import type { LibpodClient } from "../runtime/libpod-client.js";
 import type { Policy } from "../contract/validate.js";
 import {
@@ -442,16 +443,31 @@ function attachFailure(error: unknown, stateDir: string): string {
 // poll that follows is what waits for it (T-06-07, T-06-10). The knowledge tools' skill directories
 // (Phase 96) are resolved here at the entry edge and handed to the daemon as REALM_SKILL_DIRS (kept
 // by the spawn allowlist), so a daemon this CLI spawns reads the same directories the operator
-// configured; an already-running daemon keeps the directories its own entry resolved.
+// configured; an already-running daemon keeps the directories its own entry resolved. The substrate
+// bridge endpoint (Phase 97) is resolved the same way and handed over as
+// REALM_SUBSTRATE_MCP_URL/REALM_SUBSTRATE_TOKEN (also allowlisted); an unset or unusable URL hands
+// over neither name, so the spawned daemon resolves no bridge. The token value is never printed here.
 function spawnDetachedDaemon(deps: ResolvedDeps): () => void {
   return () => {
     const entry = deps.daemonEntry ?? defaultDaemonEntry();
     const skillDirs = resolveSkillDirs(deps.env);
-    // Forward the operator's explicit list (trimmed/deduped) only; an unset
+    // Forward the operator's explicit skill list (trimmed/deduped) only; an unset
     // list stays unset so the daemon resolves the HOME defaults itself instead
     // of pinning this process's HOME-derived defaults into the daemon env.
-    const env =
-      deps.env["REALM_SKILL_DIRS"] === undefined ? deps.env : { ...deps.env, REALM_SKILL_DIRS: skillDirs.join(":") };
+    const substrate = resolveSubstrateConfig(deps.env);
+    const baseEnv = { ...deps.env };
+    delete baseEnv["REALM_SUBSTRATE_MCP_URL"];
+    delete baseEnv["REALM_SUBSTRATE_TOKEN"];
+    const env = {
+      ...baseEnv,
+      ...(deps.env["REALM_SKILL_DIRS"] === undefined ? {} : { REALM_SKILL_DIRS: skillDirs.join(":") }),
+      ...(substrate === undefined
+        ? {}
+        : {
+            REALM_SUBSTRATE_MCP_URL: substrate.url,
+            ...(substrate.token === undefined ? {} : { REALM_SUBSTRATE_TOKEN: substrate.token }),
+          }),
+    };
     launchFilteredDaemon(entry, deps.stateDir, env, deps.spawn);
   };
 }

@@ -2,9 +2,12 @@
 // startDetachedDaemon, both in src/daemon/launch.ts) pass this and nothing else. A name that is not on the allowlist, including a stale
 // REALM_DRIVER_*_ROOT variable, does not reach the child. The gateway endpoint and its CA are kept: realm
 // doctor runs inside the daemon and probes that endpoint with the CA. The allowlist holds paths, digests and the log
-// level, never a credential. REALM_LOG_LEVEL is kept so the entry can set the request log level.
+// level, and no credential but the one substrate token named below. REALM_LOG_LEVEL is kept so the entry can set the request log level.
 // REALM_SKILL_DIRS is kept so the daemon entry resolves the knowledge tools' skill directories
-// the operator configured for the CLI that spawned it (Phase 96).
+// the operator configured for the CLI that spawned it (Phase 96). REALM_SUBSTRATE_MCP_URL and
+// REALM_SUBSTRATE_TOKEN are kept for the substrate bridge the daemon entry resolves (Phase 97):
+// the token is the one credential exception — a loopback bearer the daemon-side client sends
+// only to that loopback URL and never logs or audits.
 
 import type { EnvironmentLike } from "../session/paths.js";
 
@@ -21,6 +24,8 @@ const ALLOWED_EXACT: Readonly<Record<string, true>> = {
   REALM_DRIVER_SUPERVISOR_SHA256: true,
   REALM_LOG_LEVEL: true,
   REALM_SKILL_DIRS: true,
+  REALM_SUBSTRATE_MCP_URL: true,
+  REALM_SUBSTRATE_TOKEN: true,
 };
 
 const HOST_PIN_PREFIX = "REALM_HOST_PIN_";

@@ -11,7 +11,8 @@ import { launchFilteredDaemon, startDetachedDaemon } from "../../src/daemon/laun
 const SENTINEL = "REALM_SENTINEL_MUST_NOT_LEAK";
 
 // The exact names daemonSpawnEnv keeps, besides the REALM_HOST_PIN_ prefix. The gateway endpoint and its CA are among them: realm
-// doctor runs inside the daemon and probes that endpoint with the CA (ONB-07). Neither is a credential.
+// doctor runs inside the daemon and probes that endpoint with the CA (ONB-07). Neither is a credential. The substrate
+// pair (Phase 97) is the exception: REALM_SUBSTRATE_TOKEN is a loopback bearer kept so the daemon entry resolves the bridge.
 const ALLOWED_NAMES = [
   "PATH",
   "HOME",
@@ -23,6 +24,8 @@ const ALLOWED_NAMES = [
   "REALM_DRIVER_SUPERVISOR_BINARY",
   "REALM_DRIVER_SUPERVISOR_SHA256",
   "REALM_LOG_LEVEL",
+  "REALM_SUBSTRATE_MCP_URL",
+  "REALM_SUBSTRATE_TOKEN",
 ] as const;
 const HOST_PIN_NAMES = ["REALM_HOST_PIN_PODMAN_SHA256", "REALM_HOST_PIN_OPENSHELL_VERSION"] as const;
 const REFUSED_NAMES = [

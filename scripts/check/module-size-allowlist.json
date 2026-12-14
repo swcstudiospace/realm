@@ -1,9 +1,9 @@
 {
   "src/lifecycle/controller.ts": 1407,
-  "src/daemon/daemon.ts": 1356,
+  "src/daemon/daemon.ts": 1357,
   "src/audit/checkpoint-chain.ts": 1039,
   "src/runtime/driver/compute-driver.ts": 1068,
   "src/host/recipe.ts": 1165,
-  "src/cli/main.ts": 1048,
+  "src/cli/main.ts": 1075,
   "src/omp/plugin.ts": 1033
 }
