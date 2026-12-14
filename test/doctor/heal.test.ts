@@ -336,9 +336,9 @@ void test("heal sets other-execute on a 0770 bound root (0771), never below it, 
   assert.equal(statSync(workspace).mode & 0o777, 0o771);
   assert.equal(statSync(child).mode & 0o777, 0o700, "the repair is never recursive");
   assert.equal(report.actions.length, 1);
-  assert.equal(report.actions[0]?.check, "workspace-traversable");
-  assert.equal(report.actions[0]?.action, "set-workspace-other-execute");
-  assert.equal(report.actions[0]?.outcome, "applied");
+  assert.equal(report.actions[0].check, "workspace-traversable");
+  assert.equal(report.actions[0].action, "set-workspace-other-execute");
+  assert.equal(report.actions[0].outcome, "applied");
 });
 
 void test("heal refuses a symlinked bound root and leaves its target's mode unchanged", async (t) => {
