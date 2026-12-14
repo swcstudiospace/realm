@@ -120,10 +120,21 @@ void test("Phase 64: a malformed caller id mints instead of refusing", async (t)
   }
   const entries = h.auditLines();
   assert.equal(entries.length, 6);
-  const firstTwo = entries.slice(0, 2).map((line) => line["correlationId"]);
-  assert.equal(firstTwo[0], firstTwo[1]);
-  assert.match(String(firstTwo[0]), ID_PATTERN);
-  assert.notEqual(firstTwo[0], "has spaces and/slashes!!");
+  // tools/call requests run concurrently, so the three calls' audit lines interleave;
+  // each call's pair is joined by its correlation id, not by position.
+  const ids = [...new Set(entries.map((line) => line["correlationId"]))];
+  assert.equal(ids.length, 3, "each call carries exactly one correlation id");
+  assert.equal(ids.includes("has spaces and/slashes!!"), false, "the malformed caller id never reaches the audit log");
+  const minted = ids.filter((id) => id !== "third-call-valid-id");
+  assert.equal(minted.length, 2, "each malformed caller id minted its own id");
+  for (const id of minted) {
+    assert.match(String(id), ID_PATTERN);
+    assert.deepEqual(
+      linesOf(h, String(id)).map((line) => line["phase"]),
+      ["admission", "result"],
+      "both audit lines of a malformed-id call share its minted id",
+    );
+  }
   const joined = linesOf(h, "third-call-valid-id");
   assert.deepEqual(
     joined.map((line) => line["phase"]),

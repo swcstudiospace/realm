@@ -15,7 +15,7 @@ import {
   CONTROL_METHODS,
   MAX_CONTROL_LINE_BYTES,
   oversizedLineReply,
-  readControlLine,
+  createControlLineReader,
   CONTROL_TIMEOUT_MS,
   SOCKET_TIMEOUT_MS,
   chmodSocket,
@@ -179,7 +179,7 @@ void test("RT-06: a request line over MAX_CONTROL_LINE_BYTES is refused with a n
     t,
     createServer((socket) => {
       // The same read-then-dispatch order the daemon uses: an oversized line is refused before any dispatch.
-      void readControlLine(socket, SOCKET_TIMEOUT_MS)
+      void createControlLineReader(socket).next(SOCKET_TIMEOUT_MS)
         .then((read) => {
           if (!read.ok) {
             socket.end(encodeReply(oversizedLineReply()));

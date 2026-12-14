@@ -319,7 +319,9 @@ export function connectDaemon(
     pending: undefined,
   };
 
-  // One request over the channel. The reply's error becomes a RealmError with the daemon's code and causeCode.
+  // One request over the channel. sendRequest dials a fresh connection per request, so concurrent
+  // calls from one client are in flight at the daemon at the same time; nothing here single-flights
+  // them (the shared capability attach below is the one deliberate exception).
   // A reply detail that passes the wire bound attaches as an own enumerable property and extends the message
   // past the catalogue reason, the same text the daemon's own refused error carries; an invalid detail is
   // SCHEMA_INVALID. Channel failures already arrive as RealmError; any other throw can only come from encoding the

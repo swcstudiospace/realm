@@ -416,11 +416,13 @@ void test("MCPA-01: a read-only hint relaxes nothing", async (t) => {
     toolRequest(3, "exec", { shell: true, script: "id" }),
   ]);
   assert.equal(driven.stdoutLines.length, 3);
+  // Concurrent tools/call replies may arrive out of order; each is keyed by its request id.
+  const byId = [...driven.stdoutLines].sort((a, b) => Number(parseLine(a)["id"]) - Number(parseLine(b)["id"]));
   const expected = ["SCHEMA_INVALID", "SCHEMA_INVALID", "SHELL_NOT_ALLOWED"] as const;
   expected.forEach((code, index) => {
-    const result = resultRecord(driven.stdoutLines[index]);
+    const result = resultRecord(byId[index]);
     assert.equal(result["isError"], true, `call ${String(index + 1)} is a tool failure`);
-    const outcome = structuredOf(driven.stdoutLines[index]);
+    const outcome = structuredOf(byId[index]);
     assert.equal(outcome["outcome"], "refused");
     assert.equal(outcome["code"], code);
     assert.equal(outcome["retryable"], ERROR_CATALOGUE[code].retryable);
@@ -456,7 +458,10 @@ void test("TOOL-05: each of the six tools routes to ToolDispatcher.call with the
   const driven = await drive(spy, lines);
   assert.equal(driven.stdoutLines.length, lines.length, "every request takes exactly one reply");
   assert.deepEqual(seen, expected, "the ToolCall maps cross unchanged and in order");
-  const replies = driven.stdoutLines.slice(1).map((line) => structuredOf(line));
+  const replies = driven.stdoutLines
+    .slice(1)
+    .sort((a, b) => Number(parseLine(a)["id"]) - Number(parseLine(b)["id"]))
+    .map((line) => structuredOf(line));
   const tools = ["exec", "read", "write", "list", "status", "retry"];
   for (let index = 0; index < tools.length; index += 1) {
     assert.equal(replies[index]?.["outcome"], "done", `expected a done ${String(tools[index])}`);
@@ -565,8 +570,9 @@ void test("TOOL-05: a stdio-client-shaped driver completes status and write call
     toolRequest(3, "write", { path: "e2e.txt", content: "hello" }),
   ]);
   assert.equal(driven.stdoutLines.length, 3, "probe plus two tool calls take three replies");
-  assert.deepEqual(structuredOf(driven.stdoutLines[1]), expectedStatus);
-  assert.deepEqual(structuredOf(driven.stdoutLines[2]), expectedWrite);
+  const byId = [...driven.stdoutLines].sort((a, b) => Number(parseLine(a)["id"]) - Number(parseLine(b)["id"]));
+  assert.deepEqual(structuredOf(byId[1]), expectedStatus);
+  assert.deepEqual(structuredOf(byId[2]), expectedWrite);
   assert.equal(readFileSync(join(h.ws, "e2e.txt"), "utf8"), "hello");
 });
 
@@ -642,4 +648,41 @@ void test("MCP on two projects: each server's write lands in its own project and
   assert.equal(linesOf(a).some((line) => line.path === "b-doc.txt"), false, "A's audit file holds no line of B");
   assert.ok(linesOf(b).some((line) => line.path === "b-doc.txt"), "B's audit file holds B's write");
   assert.equal(linesOf(b).some((line) => line.path === "a-doc.txt"), false, "B's audit file holds no line of A");
+});
+
+void test("V15-CONC: two tools/call requests overlap and each reply carries its own id", async (t) => {
+  const h = makeHarness(t);
+  // The barrier opens only when the second call has entered, so a server that awaits each
+  // request before reading the next line deadlocks and drive's bounded wait fails the test.
+  let entered = 0;
+  let active = 0;
+  let maxActive = 0;
+  let openGate: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    openGate = resolve;
+  });
+  const barrier: McpDispatcher = {
+    call: async (raw: unknown, context): Promise<ToolOutcome> => {
+      entered += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      if (entered === 2) {
+        openGate?.();
+      }
+      await gate;
+      active -= 1;
+      return h.dispatcher.call(raw, context);
+    },
+  };
+  const driven = await drive(barrier, [
+    toolRequest(1, "exec", { argv: [...WORKLOAD] }),
+    toolRequest(2, "exec", { argv: [...WORKLOAD] }),
+  ]);
+  assert.equal(maxActive, 2, "both exec calls were in flight simultaneously");
+  assert.equal(driven.stdoutLines.length, 2, "each call takes exactly one reply");
+  const ids = driven.stdoutLines.map((line) => parseLine(line)["id"]).sort();
+  assert.deepEqual(ids, [1, 2], "the replies carry the two request ids");
+  for (const line of driven.stdoutLines) {
+    assert.equal(structuredOf(line)["outcome"], "done");
+  }
 });

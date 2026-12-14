@@ -57,7 +57,7 @@ import {
   isRecord,
   oversizedLineReply,
   parseControlSelection,
-  readControlLine,
+  createControlLineReader,
   replyForMalformedLine,
   SOCKET_TIMEOUT_MS,
   unknownMethodReply,
@@ -1044,16 +1044,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     }
   };
 
-  const dispatchLine = async (line: string): Promise<ControlReply | null> => {
-    let request: ControlRequest;
-    try {
-      request = decodeRequest(line);
-    } catch {
-      return refuseUnrecognized(replyForMalformedLine(line));
-    }
-    if (!isControlMethod(request.method)) {
-      return refuseUnrecognized(unknownMethodReply(request.id));
-    }
+  const handleRequest = async (request: ControlRequest & { readonly method: ControlMethod }): Promise<ControlReply> => {
     // A control line names only the method. Params, ids and payloads are never logged (requests.log, D-1704).
     logger.debug("control.request", { method: request.method });
     const reply = await dispatchRequest(request.method, request.id, request.params);
@@ -1071,32 +1062,132 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     return reply;
   };
 
+  // Methods a pipelined frame may run without waiting for the frames ahead of it on the same
+  // connection: tool (the dispatcher bounds each call; per-path locks and the synchronous audit
+  // append keep concurrent calls safe) and the read-only status, metrics and doctor. Every other
+  // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
+  // rollback-execute) is an ordering barrier: it waits for every connection's in-flight dispatches
+  // to settle, runs alone, and no later frame is read until its reply is written.
+  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor"];
+  // The most concurrent-method dispatches the daemon may have in flight at once,
+  // counted across every connection: a frame read past the bound waits for a
+  // slot before it is fired, so opening more connections (sendRequest dials a
+  // fresh one per request) cannot multiply the bound. The slot is taken when
+  // the frame is fired and released when any dispatch settles, waking one
+  // queued reader per release.
+  const MAX_IN_FLIGHT_FRAMES = 64;
+  const globalPending = new Set<Promise<void>>();
+  const globalWaiters: Array<() => void> = [];
+  const acquireGlobalSlot = async (): Promise<void> => {
+    while (globalPending.size >= MAX_IN_FLIGHT_FRAMES) {
+      await new Promise<void>((resolve) => {
+        globalWaiters.push(resolve);
+      });
+    }
+  };
+
+  // Writes one reply line without ending the socket, so concurrent dispatches on one connection
+  // can each answer under their request id. A socket already completed (ended, dropped after a
+  // peer error) takes no reply: the work still finishes, nobody is left to answer.
+  const writeReply = (socket: Socket, reply: ControlReply): void => {
+    if (completed.has(socket)) {
+      return;
+    }
+    let line: string;
+    try {
+      line = encodeReply(reply);
+    } catch (error: unknown) {
+      line = encodeReply(refusalReply(reply.id, error));
+    }
+    socket.write(line);
+  };
+
+  // Serves every frame one connection carries. The connection stays open across frames: a client
+  // that sends one request and closes (sendRequest) is the degenerate case, and a client that
+  // pipelines tool frames sees them execute concurrently, each replied by id on completion.
   const serveOne = async (socket: Socket): Promise<void> => {
     if (draining) {
       dropSocket(socket);
       return;
     }
     inFlight += 1;
+    const pending = new Set<Promise<void>>();
+    const fire = (request: ControlRequest & { readonly method: ControlMethod }): void => {
+      const task = (async (): Promise<void> => {
+        try {
+          writeReply(socket, await handleRequest(request));
+        } catch (error: unknown) {
+          // handleRequest turns refusals into replies; a throw here can only come from writing
+          // to a socket the peer abandoned, which the socket error handler already drops.
+          writeReply(socket, refusalReply(request.id, error));
+        }
+      })();
+      pending.add(task);
+      globalPending.add(task);
+      void task.finally(() => {
+        pending.delete(task);
+        globalPending.delete(task);
+        globalWaiters.shift()?.();
+      });
+    };
     try {
-      const read = await readControlLine(socket, timeoutMs);
-      if (!read.ok) {
-        // An oversized line is never dispatched: refuse it with a null-id reply, then close.
-        endSocket(socket, oversizedLineReply());
-        return;
-      }
-      const reply = await dispatchLine(read.line);
-      if (reply === null) {
-        dropSocket(socket);
-      } else {
-        endSocket(socket, reply);
-      }
-      if (stopAfterReply) {
-        stopAfterReply = false;
-        void stopDaemon();
+      const reader = createControlLineReader(socket);
+      for (;;) {
+        const read = await reader.next(timeoutMs);
+        if (!read.ok) {
+          if (read.reason === "oversized") {
+            // An oversized line is never dispatched: refuse it with a null-id reply, then close.
+            endSocket(socket, oversizedLineReply());
+          }
+          break;
+        }
+        let request: ControlRequest;
+        try {
+          request = decodeRequest(read.line);
+        } catch {
+          const reply = refuseUnrecognized(replyForMalformedLine(read.line));
+          if (reply === null) {
+            dropSocket(socket);
+            break;
+          }
+          writeReply(socket, reply);
+          continue;
+        }
+        if (!isControlMethod(request.method)) {
+          const reply = refuseUnrecognized(unknownMethodReply(request.id));
+          if (reply === null) {
+            dropSocket(socket);
+            break;
+          }
+          writeReply(socket, reply);
+          continue;
+        }
+        const known: ControlRequest & { readonly method: ControlMethod } = { ...request, method: request.method };
+        if (CONCURRENT_METHODS.includes(known.method)) {
+          await acquireGlobalSlot();
+          fire(known);
+        } else {
+          await Promise.allSettled([...globalPending]);
+          writeReply(socket, await handleRequest(known));
+          if (stopAfterReply) {
+            stopAfterReply = false;
+            void stopDaemon();
+            break;
+          }
+        }
       }
     } catch (error: unknown) {
+      // A read timeout (or any read failure) must not end the socket while
+      // pipelined dispatches are still in flight: drain them first so their
+      // replies are written, as the closed path does in finally.
+      await Promise.allSettled([...pending]);
       endSocket(socket, refusalReply(null, error));
     } finally {
+      await Promise.allSettled([...pending]);
+      if (!completed.has(socket)) {
+        completed.add(socket);
+        socket.end();
+      }
       inFlight -= 1;
     }
   };
