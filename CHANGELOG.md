@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.15.1] - 2026-12-14
+
+### Added
+- feat(daemon): concurrent tool dispatch — all_parallel (Phase 95, SPE-48444) (#354) (4d21caf5)
+
 ## [0.15.0] - 2026-12-14
 
 ### Changed
