@@ -18,7 +18,7 @@ import type { SessionContainers } from "../../src/runtime/session-execution.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import { FakeExecutionService } from "../support/fake-execution.js";
 import { CAPABILITY_TOKENS_OFF } from "../support/policy-document.js";
-import { boundedWait } from "../support/timing.js";
+import { boundedWait, scaledMs } from "../support/timing.js";
 
 const IMAGE = `registry.example.com/realm/workload@sha256:${"0".repeat(64)}`;
 const CLOCK_ISO = "2026-10-21T09:30:00.000Z";
@@ -220,5 +220,74 @@ void test("V15-CONC: concurrent writes to one path never tear, disjoint writes a
 
   client.close();
   await sendRequest(daemon.socketPath, { id: "d1", method: "down", params: { selection: selectionOf(fixture.ws) } });
+  await boundedWait(daemon.done, "daemon done");
+});
+
+void test("V15-CONC: the in-flight bound is daemon-wide, so many connections cannot multiply it", async (t) => {
+  const fixture = makeDirs();
+  const daemon = await startDaemon(daemonOptions(fixture));
+  t.after(() => cleanupDaemon(daemon));
+  await sendRequest(daemon.socketPath, { id: "up-1", method: "up", params: { workspaceRoot: fixture.ws } });
+
+  let entered = 0;
+  let active = 0;
+  let maxActive = 0;
+  let openGate: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    openGate = resolve;
+  });
+  let sixtyFourEntered: (() => void) | undefined;
+  const entered64 = new Promise<void>((resolve) => {
+    sixtyFourEntered = resolve;
+  });
+  const dispatcher = entryOf(daemon, fixture).handle.dispatcher;
+  dispatcher.call = async (): Promise<ToolOutcome> => {
+    entered += 1;
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    if (entered === 64) {
+      sixtyFourEntered?.();
+    }
+    await gate;
+    active -= 1;
+    return { outcome: "done", tool: "exec", value: { exitCode: 0, stdout: "", stderr: "", truncated: false } };
+  };
+
+  const selection = { selection: selectionOf(fixture.ws) };
+  const sockets: Socket[] = [];
+  const replies: ReplyCollector[] = [];
+  const count = 70;
+  for (let index = 0; index < count; index += 1) {
+    const socket = createConnection(daemon.socketPath);
+    sockets.push(socket);
+    replies.push(collectReplies(socket));
+    socket.write(encodeRequest({ id: `t${index}`, method: "tool", params: { ...selection, tool: { exec: { argv: ["a"] } } } }));
+  }
+  t.after(() => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+  });
+
+  await boundedWait(entered64, "64 tool calls in flight at once");
+  // Give the remaining connections time to reach the daemon: with a per-connection
+  // bound they would all enter; with the daemon-wide bound none of them may.
+  await new Promise((resolve) => {
+    setTimeout(resolve, scaledMs(500));
+  });
+  assert.equal(entered, 64, "no 65th dispatch starts while 64 are held");
+  assert.equal(maxActive, 64, "concurrent dispatches never exceed the daemon-wide bound");
+
+  openGate?.();
+  const settled = await boundedWait(
+    Promise.all(replies.map((collector, index) => collector.byId(`t${index}`))),
+    "every queued tool call replies after the gate opens",
+  );
+  assert.ok(settled.every((reply) => reply.error === undefined), "every queued call is answered");
+  for (const socket of sockets) {
+    socket.destroy();
+  }
+
+  await sendRequest(daemon.socketPath, { id: "d1", method: "down", params: selection });
   await boundedWait(daemon.done, "daemon done");
 });

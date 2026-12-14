@@ -1069,9 +1069,22 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // rollback-execute) is an ordering barrier: it waits for the connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
   const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor"];
-  // The most dispatches one connection may have in flight at once. A frame read past the bound
-  // waits for the oldest dispatch, so one pipelining peer cannot fan out without limit.
+  // The most concurrent-method dispatches the daemon may have in flight at once,
+  // counted across every connection: a frame read past the bound waits for a
+  // slot before it is fired, so opening more connections (sendRequest dials a
+  // fresh one per request) cannot multiply the bound. The slot is taken when
+  // the frame is fired and released when any dispatch settles, waking one
+  // queued reader per release.
   const MAX_IN_FLIGHT_FRAMES = 64;
+  const globalPending = new Set<Promise<void>>();
+  const globalWaiters: Array<() => void> = [];
+  const acquireGlobalSlot = async (): Promise<void> => {
+    while (globalPending.size >= MAX_IN_FLIGHT_FRAMES) {
+      await new Promise<void>((resolve) => {
+        globalWaiters.push(resolve);
+      });
+    }
+  };
 
   // Writes one reply line without ending the socket, so concurrent dispatches on one connection
   // can each answer under their request id. A socket already completed (ended, dropped after a
@@ -1110,8 +1123,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         }
       })();
       pending.add(task);
+      globalPending.add(task);
       void task.finally(() => {
         pending.delete(task);
+        globalPending.delete(task);
+        globalWaiters.shift()?.();
       });
     };
     try {
@@ -1148,9 +1164,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         }
         const known: ControlRequest & { readonly method: ControlMethod } = { ...request, method: request.method };
         if (CONCURRENT_METHODS.includes(known.method)) {
-          if (pending.size >= MAX_IN_FLIGHT_FRAMES) {
-            await Promise.race(pending);
-          }
+          await acquireGlobalSlot();
           fire(known);
         } else {
           await Promise.allSettled([...pending]);

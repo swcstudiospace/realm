@@ -1,20 +1,22 @@
 {
-  "briefHash": "4181c7d7ed48264b95284942b03613f7d181c9394ceff78d1ccd441e8fe3e147",
+  "briefHash": "ac23407b03d96fc594accf327baf494478c3ba0f96adcbccd570d742feb7f306",
   "verdict": {
-    "briefHash": "4181c7d7ed48264b95284942b03613f7d181c9394ceff78d1ccd441e8fe3e147",
+    "briefHash": "ac23407b03d96fc594accf327baf494478c3ba0f96adcbccd570d742feb7f306",
     "repo": "swcstudiospace/realm",
     "pr": 354,
-    "headSha": "2a580d04d4ea5221bf00a5c42608d5428a38d892",
+    "headSha": "b80edc56ea9d2abc229b4cec60ea4645649ccd9f",
     "round": 1,
     "score": {
-      "score": 3,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 1,
-      "openMinors": 2,
+      "openMajors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 1,
-      "caps": [],
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
@@ -25,54 +27,16 @@
         "id": "F-1",
         "repo": "swcstudiospace/realm",
         "pr": 354,
-        "headSha": "2a580d04d4ea5221bf00a5c42608d5428a38d892",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "src/daemon/channel.ts: createControlLineReader onData grows buffer with Buffer.concat and no total-byte bound (takeLine's per-line oversized check only runs inside next()), while serveOne in src/daemo",
-        "body": "src/daemon/channel.ts: createControlLineReader onData grows buffer with Buffer.concat and no total-byte bound (takeLine's per-line oversized check only runs inside next()), while serveOne in src/daemon/daemon.ts blocks next() during Promise.race(pending) at MAX_IN_FLIGHT_FRAMES=64, Promise.allSettled before barriers, and await handleRequest for barriers without pausing the socket. A pipelining peer can therefore buffer unbounded bytes in the daemon heap during those waits; fix by bounding total buffered bytes / pausing the socket when pending is at the cap or during barriers.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/realm",
-        "pr": 354,
-        "headSha": "2a580d04d4ea5221bf00a5c42608d5428a38d892",
+        "headSha": "b80edc56ea9d2abc229b4cec60ea4645649ccd9f",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "src/daemon/daemon.ts"
         },
-        "title": "The new pipelining bound is per-connection only, while tool execution is reachable across unlimited connections. serveOne enforces MAX_IN_FLIGHT_FRAMES=64 only against the pending set of one socket, a",
-        "body": "The new pipelining bound is per-connection only, while tool execution is reachable across unlimited connections. serveOne enforces MAX_IN_FLIGHT_FRAMES=64 only against the pending set of one socket, and connection admission has no global in-flight or connection cap (inFlight is only counted for drain). client.ts confirms the normal client dials a fresh connection per request, so one logical client, and any MCP server using it, routinely holds many daemon connections at once. An attacker therefore multiplies the per-connection bound by connection count and runs unbounded concurrent tool dispatches against the shared daemon, exhausting CPU, container, file-descriptor and per-path lock resources for all sessions.\n\nChain: 1. Attacker opens N daemon sockets directly, or pipelines N tools/call lines on MCP stdin so the MCP server fires N concurrent calls each dialing its own daemon connection. 2. On each connection the attacker pipelines up to 64 concurrent tool frames, which serveOne admits because pending.size < 64 per connection. 3. No check aggregates pending across connections, so total concurrent dispatches is 64 x N. 4. Each dispatch spawns workload execution and writes, exhausting daemon and host resources and denying service to other sessions, despite the per-connection cap appearing to bound fan-out.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: src/daemon/client.ts comment that sendRequest dials a fresh connection per request and concurrent calls are in flight at the daemon at the same time, combined with the per-socket pending set in src/daemon/daemon.ts\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-3",
-        "repo": "swcstudiospace/realm",
-        "pr": 354,
-        "headSha": "2a580d04d4ea5221bf00a5c42608d5428a38d892",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "src/daemon/channel.ts"
-        },
-        "title": "MAX_CONTROL_LINE_BYTES is checked only in takeLine() during reader.next(), but createControlLineReader's data handler appends every chunk to buffer with Buffer.concat and no total-byte bound. serveOne",
-        "body": "MAX_CONTROL_LINE_BYTES is checked only in takeLine() during reader.next(), but createControlLineReader's data handler appends every chunk to buffer with Buffer.concat and no total-byte bound. serveOne stops calling next() whenever it waits for backpressure or a barrier: Promise.race(pending) at 64 in-flight frames, Promise.allSettled before a barrier method, and await handleRequest for the barrier itself. During those windows inbound bytes accumulate in the heap without any cap, so individually-valid undersized frames compose into unbounded memory use on one connection.\n\nChain: 1. Attacker pipelines 64 long-running tool frames, or one barrier frame such as up, to fill pending or enter a barrier await. 2. serveOne blocks in Promise.race, Promise.allSettled, or await handleRequest, so reader.next() is not called and takeLine()'s oversized check is never evaluated. 3. The socket data handler keeps running buffer = Buffer.concat([buffer, bytes]) with no total bound while serveOne waits. 4. Attacker streams unlimited further frames each under MAX_CONTROL_LINE_BYTES; total buffered bytes grow unboundedly, exhausting daemon memory and crashing or OOM-killing the shared daemon for all sessions.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: src/daemon/daemon.ts gates only dispatch count at 64 and barrier settle, while src/daemon/channel.ts gates only per-line bytes inside next(), leaving the buffering window between the two gates unbounded\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Lifecycle barriers in serveOne only drain the pending set of their own connection, but the normal client dials a fresh daemon connection per request, so concurrent tool calls routinely live on other c",
+        "body": "Lifecycle barriers in serveOne only drain the pending set of their own connection, but the normal client dials a fresh daemon connection per request, so concurrent tool calls routinely live on other connections than the barrier. A down (or other barrier) therefore does not order against those tools and can run teardown while they are still executing, letting work persist after the session it was supposed to end.\n\nChain: 1. Attacker starts a long-running tool/write dispatch on daemon connection A, either by pipelining a tool frame on a direct socket or via an MCP tools/call, which the client turns into a fresh daemon connection per request. 2. Victim or admin sends down on a separate connection B; serveOne(B) has an empty pending set, so await Promise.allSettled([...pending]) resolves immediately and handleRequest(down) runs without waiting for connection A's dispatch. 3. The session is torn down and cleanup/stop proceeds while the already-dispatched tool on A keeps running in the container/workspace. 4. That tool writes files and audit entries after down, so data persists or is recreated after the lifecycle boundary that was supposed to end the session, defeating down as a cleanup/containment boundary and enabling post-teardown write persistence across repeated down/up races.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: src/daemon/client.ts states sendRequest dials a fresh connection per request so concurrent calls are in flight at the daemon at the same time, combined with src/daemon/daemon.ts serveOne draining only its own per-socket pending set before a barrier method\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -90,7 +54,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.9"
+        "detail": "score 5 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -100,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "2 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -115,7 +79,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "2 AI finding(s) after ceiling enforcement"
+        "detail": "1 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -219,31 +183,33 @@
         }
       ]
     },
-    "synthesisAt": 1797239613859,
-    "signature": "0cc3bafb080dcd8e9da23f0654b06a24b4af4efd375b982740c4bc8e544937fa"
+    "synthesisAt": 1797240105550,
+    "signature": "fd22fa7e7949377cdba3bffbd22c8a8f1b996e07f477c72c28e1a5e5b098e1d3"
   },
   "panelScore": {
-    "score": 3,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 2,
+    "openMajors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1,
-    "caps": [],
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 1,
+    "openMajors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -266,20 +232,17 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "src/daemon/channel.ts|security|MAX_CONTROL_LINE_BYTES is checked only in takeLine() during reader.next(), but createControlLineReader's data handler ap",
-      "src/daemon/daemon.ts|security|The new pipelining bound is per-connection only, while tool execution is reachable across unlimited connections. serveOn",
-      "|correctness|src/daemon/channel.ts: createControlLineReader onData grows buffer with Buffer.concat and no total-byte bound (takeLine'"
+      "src/daemon/daemon.ts|security|Lifecycle barriers in serveOne only drain the pending set of their own connection, but the normal client dials a fresh d"
     ],
     "incumbentOnly": [
-      "src/daemon/channel.ts|runtime|next() timeout leaks the inner line loop: the async loop awaits a wake promise and the timeout catch calls cleanup() whi",
-      "src/daemon/channel.ts|security|Unbounded per-connection buffering: onData does Buffer.concat with no total limit and takeLine's MAX_CONTROL_LINE_BYTES ",
-      "src/daemon/daemon.ts|correctness|Unknown-method path discards refuseUnrecognized's return value: `refuseUnrecognized(reply); writeReply(...)` always repl"
+      "src/daemon/daemon.ts|security|MAX_IN_FLIGHT_FRAMES (64) is enforced only against the per-connection pending set in serveOne, and connection admission ",
+      "src/daemon/daemon.ts|security|Pipelined tool dispatch has only inbound flow control. writeReply issues socket.write without drain/backpressure, fire()"
     ]
   },
   "perLens": [
@@ -292,9 +255,9 @@
     },
     {
       "lens": "ember",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -306,7 +269,7 @@
     },
     {
       "lens": "security",
-      "raised": 2,
+      "raised": 1,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -320,7 +283,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-354-2a580d04d4ea",
+    "runId": "ci-swcstudiospace/realm-354-b80edc56ea9d",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
