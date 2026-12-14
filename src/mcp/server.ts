@@ -356,7 +356,7 @@ const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
     readOnlyHint: true,
     destructiveHint: false,
     idempotentHint: true,
-    openWorldHint: false,
+    openWorldHint: true,
   }),
   lessons_read: Object.freeze({
     title: "Read lesson",

@@ -100,7 +100,7 @@ export const EXPECTED_ANNOTATIONS = {
   heal: { title: "Heal realm", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   skills_list: { title: "List skills", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   skills_read: { title: "Read skill", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  lessons_search: { title: "Search lessons", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  lessons_search: { title: "Search lessons", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   lessons_read: { title: "Read lesson", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   kb_search: { title: "Search workspace knowledge", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };

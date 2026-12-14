@@ -35,7 +35,7 @@ export const ANNOTATION_PINS: Readonly<Record<string, AnnotationPin>> = {
   heal: { title: "Heal realm", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   skills_list: { title: "List skills", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   skills_read: { title: "Read skill", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  lessons_search: { title: "Search lessons", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  lessons_search: { title: "Search lessons", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   lessons_read: { title: "Read lesson", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   kb_search: { title: "Search workspace knowledge", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 };
@@ -208,8 +208,8 @@ function derivedViolations(name: string, annotations: JsonRecord, frozen: Readon
       violations.push(`${name}: a read-only tool must have idempotentHint true`);
     }
   }
-  if (annotations["openWorldHint"] === true && name !== "exec") {
-    violations.push(`${name}: only exec may be open world`);
+  if (annotations["openWorldHint"] === true && name !== "exec" && name !== "lessons_search") {
+    violations.push(`${name}: only exec and lessons_search may be open world`);
   }
   return violations;
 }

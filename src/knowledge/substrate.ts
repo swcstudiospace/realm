@@ -175,16 +175,46 @@ async function rpc(config: SubstrateConfig, signal: AbortSignal, body: unknown):
   return payload["result"];
 }
 
-// Reads a response body under the byte cap; past the cap the exchange refuses as
-// an unusable substrate reply, before anything is decoded or parsed. The typed
-// arrayBuffer read (no untyped stream reader) mirrors the anchor RPC code; the
-// loopback-only endpoint and the exchange timeout bound what one read can pull.
+// Reads a response body under the byte cap; past the cap the exchange refuses
+// as an unusable substrate reply. The body is streamed chunk by chunk so the
+// 256 KiB cap bounds the memory held, not just the length already buffered.
 async function readCapped(response: Response): Promise<string> {
-  const buffer: ArrayBuffer = await response.arrayBuffer();
-  if (buffer.byteLength > RESPONSE_MAX_BYTES) {
-    throw makeRealmError("REALM_NOT_ACTIVE", "MCP_INPUT_FAILED");
+  if (response.body === null) {
+    const buffer: ArrayBuffer = await response.arrayBuffer();
+    if (buffer.byteLength > RESPONSE_MAX_BYTES) {
+      throw makeRealmError("REALM_NOT_ACTIVE", "MCP_INPUT_FAILED");
+    }
+    return new TextDecoder().decode(new Uint8Array(buffer));
   }
-  return new TextDecoder().decode(new Uint8Array(buffer));
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (value === undefined) {
+        continue;
+      }
+      total += value.byteLength;
+      if (total > RESPONSE_MAX_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw makeRealmError("REALM_NOT_ACTIVE", "MCP_INPUT_FAILED");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
 }
 
 // Cancels a body nobody will read (the 401 path), so the socket settles at once. A
