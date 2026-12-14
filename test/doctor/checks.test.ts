@@ -1,6 +1,6 @@
 import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runChecks as runDoctor, type CheckId, type CheckResult, type DoctorOptions } from "../../src/doctor/checks.js";
@@ -28,6 +28,7 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "multi-stack",
   "muse-ssh",
   "anchor",
+  "workspace-traversable",
 ];
 
 // The explicit host environment each doctor run receives in these tests. The doctor reads no process environment. PATH names an
@@ -368,4 +369,41 @@ void test("the driver roots add no check id: a config adds only driver-socket an
   const ids = results.map((result) => result.id);
   assert.deepEqual(ids, [...REGISTERED_IDS.slice(0, 11), "driver-socket", "gateway", ...REGISTERED_IDS.slice(11)]);
   assert.equal(new Set(ids).size, ids.length, "no check id appears twice");
+});
+
+void test("workspace-traversable: a configured root at 0770 fails naming the mode, the path and AGENTOS_CRASH_LOOP, with realm heal as the fix (Phase 98)", async (t) => {
+  const { workspace, stateDir, policyPath } = layout(t);
+  chmodSync(workspace, 0o770);
+  const result = resultOf(
+    await runChecks({ policyPath, stateDir, env: DOCTOR_ENV, runtimeConfig: rootConfig(stateDir, workspace) }),
+    "workspace-traversable",
+  );
+  assert.equal(result.status, "fail");
+  assert.match(result.detail, /mode 770 without other-execute/);
+  assert.ok(result.detail.includes(workspace), result.detail);
+  assert.match(result.detail, /AGENTOS_CRASH_LOOP/);
+  assert.match(result.detail, /other-execute is the provable bit/);
+  assert.match(fixOf(result), /realm heal/);
+});
+
+void test("workspace-traversable: a bound root at 0755 passes, and an unbound run warns that it was not evaluated (Phase 98)", async (t) => {
+  const { workspace, stateDir, policyPath } = layout(t);
+  chmodSync(workspace, 0o755);
+  const passed = resultOf(await runChecks({ policyPath, stateDir, env: DOCTOR_ENV, workspace }), "workspace-traversable");
+  assert.equal(passed.status, "pass");
+  assert.equal(passed.fix, null);
+  const unbound = resultOf(await runChecks({ policyPath, stateDir, env: DOCTOR_ENV }), "workspace-traversable");
+  assert.equal(unbound.status, "warn");
+  assert.match(unbound.detail, /not evaluated/);
+});
+
+void test("workspace-traversable: a symlinked bound root fails as a symlink instead of evaluating its target (Phase 98)", async (t) => {
+  const { base, workspace, stateDir, policyPath } = layout(t);
+  chmodSync(workspace, 0o755);
+  const link = join(base, "linked-workspace");
+  symlinkSync(workspace, link);
+  const result = resultOf(await runChecks({ policyPath, stateDir, env: DOCTOR_ENV, workspace: link }), "workspace-traversable");
+  assert.equal(result.status, "fail");
+  assert.match(result.detail, /is a symlink/);
+  assert.ok(result.detail.includes(link), result.detail);
 });

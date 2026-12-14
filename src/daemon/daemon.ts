@@ -313,7 +313,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   };
   // The doctor report. With a session selected, its AgentOS reading is that session's supervisor; with none, unbound (C4)
   // and marked unselected, so the item warns instead of failing with a driver fix for a driver that is bound.
-  const runDoctor = (sessionId: string | null): Promise<readonly CheckResult[]> =>
+  const runDoctor = (sessionId: string | null, workspaceRoot?: string): Promise<readonly CheckResult[]> =>
     (options.runChecks ?? runChecks)({
       stateDir,
       policyPath: options.policyPath,
@@ -323,7 +323,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           : { bound: true, alive: await agentosFor(sessionId).check() },
       env: options.env ?? {},
       ...options.doctorOptions,
-      runtimeConfig: config,
+      ...(workspaceRoot === undefined ? {} : { workspace: workspaceRoot }), runtimeConfig: config, // Phase 98: workspace-traversable evaluates the selected session's pinned root, else the configured root.
     });
 
   // Lifecycle and control lines go through the caller's logger: requests.log in production (D-1704).
@@ -1015,8 +1015,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         return { id, result: hostBoot.record(params) };
       case "doctor": {
         try {
-          const sessionId = selection === null ? null : (resolveTarget(selection).entry?.sessionId ?? null);
-          const results = await runDoctor(sessionId);
+          const resolved = selection === null ? null : resolveTarget(selection);
+          const results = await runDoctor(resolved?.entry?.sessionId ?? null, resolved?.pinned.realPath);
           return { id, result: results };
         } catch (error: unknown) {
           return refusalReply(id, error);

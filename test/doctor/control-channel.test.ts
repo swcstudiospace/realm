@@ -44,6 +44,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "multi-stack",
   "muse-ssh",
   "anchor",
+  "workspace-traversable",
 ];
 
 interface Layout {

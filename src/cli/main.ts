@@ -644,7 +644,7 @@ async function runDoctor(
     }
   }
   // OQ-P6-02: no daemon, so run the local checks and say the daemon is absent.
-  const options = localDoctorOptions(deps, runtimeConfig);
+  const options = localDoctorOptions(deps, runtimeConfig, workspace);
   let checks: readonly { readonly id: string }[];
   try {
     checks = await runChecks(options);
@@ -658,12 +658,12 @@ async function runDoctor(
   };
 }
 
-function localDoctorOptions(deps: ResolvedDeps, runtimeConfig: RuntimeConfig): DoctorOptions {
+function localDoctorOptions(deps: ResolvedDeps, runtimeConfig: RuntimeConfig, workspace?: string): DoctorOptions {
   return {
     stateDir: runtimeConfig.stateDir,
     policyPath: defaultPolicyPath(runtimeConfig.stateDir),
     env: deps.env,
-    runtimeConfig,
+    runtimeConfig, ...(workspace === undefined ? {} : { workspace }), // Phase 98: workspace-traversable evaluates this bound root, else the configured one.
     runCommand: deps.runCommand,
     connectSocket: deps.connectSocket,
     probeTimeoutMs: deps.timeoutMs ?? SOCKET_TIMEOUT_MS,
@@ -721,7 +721,7 @@ async function runHealCommand(
       runtimeConfig,
       workspace: workspaceRoot,
       dryRun,
-      runChecks: () => runChecks(localDoctorOptions(deps, runtimeConfig)),
+      runChecks: () => runChecks(localDoctorOptions(deps, runtimeConfig, workspaceRoot)),
       ensureDaemon: () =>
         ensureDaemon({
           socketPath,

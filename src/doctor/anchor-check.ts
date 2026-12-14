@@ -1,4 +1,4 @@
-// The anchor doctor item (Phase 92, V14-WEB3), appended last. It reports the checkpoint
+// The anchor doctor item (Phase 92, V14-WEB3), appended after muse-ssh (workspace-traversable, Phase 98, follows it). It reports the checkpoint
 // ledger's async anchor queue counts — pending and failed (a pending job with at least one
 // failed publish attempt) — and the daemon anchor keypair's public key when one exists.
 // Details carry counts and the public key only: never a receipt id, a session id, a path, or
