@@ -6,6 +6,11 @@ under it. Every descendant inherits the restrictions, including children the age
 
 ## Build
 
+`npm run build` compiles the launcher into the dist tree at
+`dist/src/host/confinement/landlock-launch` — the path `realm ssh-session` resolves at runtime —
+via `scripts/build/build-launcher.mjs` (also runnable alone as `npm run build:launcher`). The build
+fails loudly when no C compiler is available; there is no fallback. By hand, the same compile is:
+
     cc -O2 -Wall -Wextra -o landlock-launch landlock-launch.c
 
 Needs a C compiler and the kernel Landlock UAPI header (linux/landlock.h). Older headers are
