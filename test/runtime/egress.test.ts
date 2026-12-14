@@ -360,3 +360,20 @@ void test("RT-05: a workload binary that is not an absolute path is refused with
   assert.equal(rejectionCode(() => renderNetworkPolicies(rules, "agent")), "SCHEMA_INVALID");
   assert.equal(rejectionCode(() => renderNetworkPolicies(rules, "")), "SCHEMA_INVALID");
 });
+
+void test("RT-05: extra binaries render alongside the workload binary, deduplicated, and a relative extra refuses", () => {
+  const rendered = renderNetworkPolicies([{ host: "registry.example.com", port: 443 }], BINARY, [
+    "/usr/bin/git",
+    "/usr/bin/git",
+    "/usr/bin/curl",
+  ]);
+  assert.deepEqual(rendered["egress_0"]?.binaries, [{ path: BINARY }, { path: "/usr/bin/git" }, { path: "/usr/bin/curl" }]);
+  assert.equal(
+    rejectionCode(() => renderNetworkPolicies([{ host: "registry.example.com", port: 443 }], BINARY, ["git"])),
+    "SCHEMA_INVALID",
+  );
+  assert.equal(
+    rejectionCode(() => renderNetworkPolicies([{ host: "registry.example.com", port: 443 }], BINARY, "/usr/bin/git")),
+    "SCHEMA_INVALID",
+  );
+});
