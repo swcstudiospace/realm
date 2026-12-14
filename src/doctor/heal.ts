@@ -162,6 +162,11 @@ function failingIds(diagnosis: Diagnosis): readonly string[] {
 }
 
 export async function runHeal(options: HealOptions): Promise<HealReport> {
+  // policyPath and runtimeConfig arrive together from every production caller: a split
+  // leaves provision-roots with no roots to provision and the workspace guard on "".
+  if ((options.policyPath === undefined) !== (options.runtimeConfig === undefined)) {
+    throw new RealmError("SCHEMA_INVALID");
+  }
   const dryRun = options.dryRun ?? false;
   const workspace = options.workspace ?? options.runtimeConfig?.workspaceRoot ?? "";
   const locations = { home: options.home ?? options.env["HOME"] ?? "", workspace };
@@ -203,7 +208,7 @@ export async function runHeal(options: HealOptions): Promise<HealReport> {
         case "safe-fixes": {
           const fixes = applyFixes(dryRun);
           actions.push({ check, action: "safe-0700-fixes", outcome: dryRun ? "would-apply" : "applied", detail: `${String(fixes.length)} fix(es)` });
-          return fixes.length > 0;
+          return !dryRun && fixes.length > 0;
         }
         case "provision-roots": {
           if (options.runtimeConfig === undefined && options.provisionRoots === undefined) {
@@ -212,7 +217,7 @@ export async function runHeal(options: HealOptions): Promise<HealReport> {
           }
           const fixes = provisionRoots(dryRun);
           actions.push({ check, action: "provision-private-roots", outcome: dryRun ? "would-apply" : "applied", detail: `${String(fixes.length)} fix(es)` });
-          return fixes.length > 0;
+          return !dryRun && fixes.length > 0;
         }
         case "ensure-daemon": {
           const seam = options.ensureDaemon ?? options.restartDaemon;

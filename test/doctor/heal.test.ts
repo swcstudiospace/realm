@@ -9,6 +9,7 @@ import { validate } from "../../src/contract/validate.js";
 import type { CheckResult } from "../../src/doctor/checks.js";
 import { runHeal, type HealFinding } from "../../src/doctor/heal.js";
 import { MCP_TOOL_DESCRIPTORS } from "../../src/mcp/server.js";
+import { RealmError } from "../../src/core/errors.js";
 import type { RuntimeConfig } from "../../src/runtime/config.js";
 
 function base(t: TestContext): string {
@@ -98,6 +99,7 @@ void test("heal provisions the configured private roots at 0700 and never the wo
   };
   const report = await runHeal({
     stateDir,
+    policyPath: join(root, "policy.json"),
     env: { HOME: home },
     runtimeConfig,
     workspace,
@@ -212,4 +214,79 @@ void test("heal is wired as a destructive tool on every surface", async () => {
   assert.equal(descriptor.annotations.destructiveHint, true);
   const usage = await runCli(["heal", "--bogus"], { env: {} });
   assert.equal(usage.exitCode, 2);
+});
+
+void test("heal dry-run reports one planning round, not duplicate would-apply actions", async (t) => {
+  const { home, workspace, stateDir } = places(base(t));
+  let applied = 0;
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    dryRun: true,
+    runChecks: () => Promise.resolve([check("state-dir", "fail")]),
+    applyFixes: () => {
+      applied += 1;
+      return [{ kind: "set-mode", path: stateDir, previousMode: 0o755, mode: 0o700 }];
+    },
+    preDiagnose: noFindings,
+  });
+  assert.equal(report.attempts, 1);
+  assert.equal(applied, 1);
+  assert.equal(report.actions.length, 1);
+  assert.equal(report.actions[0]?.outcome, "would-apply");
+  assert.equal(report.healthy, false);
+});
+
+void test("heal dry-run reports one planning round for provision-roots", async (t) => {
+  const root = base(t);
+  const { home, workspace, stateDir } = places(root);
+  const secretRoot = join(root, "secrets");
+  const runtimeConfig: RuntimeConfig = {
+    image: `realm-test@sha256:${"a".repeat(64)}`,
+    stateDir,
+    workspaceRoot: workspace,
+    secretRoot,
+    sandboxStateRoot: join(root, "sandboxes"),
+  };
+  let provisioned = 0;
+  const report = await runHeal({
+    stateDir,
+    policyPath: join(root, "policy.json"),
+    env: { HOME: home },
+    runtimeConfig,
+    workspace,
+    dryRun: true,
+    runChecks: () => Promise.resolve([check("runtime-roots", "fail")]),
+    provisionRoots: () => {
+      provisioned += 1;
+      return [{ kind: "create-directory", path: secretRoot, mode: 0o700 }];
+    },
+    preDiagnose: noFindings,
+  });
+  assert.equal(report.attempts, 1);
+  assert.equal(provisioned, 1);
+  assert.equal(report.actions.length, 1);
+  assert.equal(report.actions[0]?.outcome, "would-apply");
+});
+
+void test("heal refuses a split policyPath/runtimeConfig configuration", async (t) => {
+  const root = base(t);
+  const { home, workspace, stateDir } = places(root);
+  const runtimeConfig: RuntimeConfig = {
+    image: `realm-test@sha256:${"a".repeat(64)}`,
+    stateDir,
+    workspaceRoot: workspace,
+    secretRoot: join(root, "secrets"),
+    sandboxStateRoot: join(root, "sandboxes"),
+  };
+  const isSchemaInvalid = (error: unknown): boolean => error instanceof RealmError && error.code === "SCHEMA_INVALID";
+  await assert.rejects(
+    runHeal({ stateDir, policyPath: join(root, "policy.json"), env: { HOME: home }, workspace }),
+    isSchemaInvalid,
+  );
+  await assert.rejects(
+    runHeal({ stateDir, env: { HOME: home }, runtimeConfig, workspace }),
+    isSchemaInvalid,
+  );
 });
