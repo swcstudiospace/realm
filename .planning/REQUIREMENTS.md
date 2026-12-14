@@ -353,6 +353,17 @@ HITL 2026-12-10 (owner answers): capacity cap stays 10 with 8-concurrent live pr
 - [ ] **V14-CMD**: Full command suite beyond exec/write: checkpoint create/restore/list, rollback (seq + correlationId), and anchored edit as MCP tools with capability mapping, audit lines, and pre-image rollback coverage — taken into Phase 91
 - [ ] **V14-WEB3**: Every tool call is committed under a Solana devnet Merkle anchor (batched, pseudonymized v3 records); live publish proven with daemon keypair (tx signature recorded); rollback to a specific tool call verifies chain+anchor before restoring sandbox files — taken into Phase 92
 - [ ] **V14-TEE**: External monitoring surface reduced to running/not-running by default (minimal status, pseudonym memos, counts-only doctor detail) plus 10 WEB3 security/monitoring features anchored from existing seams (heartbeat, head-pin, inclusion proofs, signed metrics/doctor digests, principal batches, host-boot chain, binary digests, rollback receipts, equivocation evidence) — taken into Phase 93
+
+## v15.0 Self-healing, concurrent tools, knowledge in the flow (HITL 2026-12-14)
+
+HITL 2026-12-14 (owner answers): heal autonomy full_auto; heal surface CLI+Omp+MCP; concurrency all_parallel; knowledge both_now (host-local + Substrate MCP reader, reversing the recorded no-client decision). Merges require Muse Review 5/5 + all-green CI.
+
+- [ ] **V15-HEAL**: `realm heal` + Omp `/realm-heal` + MCP `heal` tool run a bounded diagnose→typed-fix→re-diagnose loop (max 3) that auto-applies typed repairs (existing 0700 subset, missing private roots, driver/gateway start where configured, daemon restart/reattach) with catalogue refusals and audit lines; no improvised repair — taken into Phase 94
+- [ ] **V15-CONC**: Host-fired parallel tool calls execute concurrently through daemon/channel + client + MCP; per-path locks remain the only write serialization; overlap proven by barrier test — taken into Phase 95
+- [ ] **V15-KNOW**: Read-only bounded pinned knowledge tools (skills_list/read, lessons_search/read, kb_search) callable mid-execution — taken into Phase 96
+- [ ] **V15-SUB**: Env-configured Substrate MCP reader backs knowledge tools with memory/docs search, fail-closed when unset/down — taken into Phase 97
+- [ ] **V15-ADOPT**: Per-cause detectors + fixes for projects that don't use Realm tools, surfaced in doctor + runbook — taken into Phase 98
+
 ## Carried from v2.0 (not in this milestone)
 
 - [ ] **FS-02**: Path resolution is race-resistant: components are opened relative to a pinned root descriptor with no-follow semantics, so a symlink swapped between check and open is rejected (Accepted limitation, Phase 27 disposition, 2026-11-17: the requirement text is unmet; owner-confirmed approximation of 2026-10-23)
