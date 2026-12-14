@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.15.7] - 2026-12-14
+
+### Fixed
+- fix(ssh-session): probe the host Landlock ABI and adapt the ruleset to it (P-SPE-26 / SPE-48298) (#362) (189aa1b4)
+
 ## [0.15.6] - 2026-12-14
 
 ### Fixed
