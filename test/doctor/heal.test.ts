@@ -1,0 +1,215 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { requiredCapability } from "../../src/capability/admit.js";
+import { runCli } from "../../src/cli/main.js";
+import { validate } from "../../src/contract/validate.js";
+import type { CheckResult } from "../../src/doctor/checks.js";
+import { runHeal, type HealFinding } from "../../src/doctor/heal.js";
+import { MCP_TOOL_DESCRIPTORS } from "../../src/mcp/server.js";
+import type { RuntimeConfig } from "../../src/runtime/config.js";
+
+function base(t: TestContext): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "realm-heal-")));
+  t.after(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return dir;
+}
+
+function places(root: string): { readonly home: string; readonly workspace: string; readonly stateDir: string } {
+  const home = join(root, "home");
+  mkdirSync(home);
+  const workspace = join(home, "work", "project");
+  mkdirSync(workspace, { recursive: true });
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  chmodSync(stateDir, 0o700);
+  return { home, workspace, stateDir };
+}
+
+function check(id: CheckResult["id"], status: CheckResult["status"]): CheckResult {
+  return { id, status, detail: "test", fix: status === "pass" ? null : "manual step" };
+}
+
+const noFindings = (): Promise<readonly HealFinding[]> => Promise.resolve([]);
+
+void test("heal creates a missing run directory through the pinned 0700 subset and then is idempotent", async (t) => {
+  const { home, workspace, stateDir } = places(base(t));
+  const runChecks = (): Promise<readonly CheckResult[]> =>
+    Promise.resolve([check("state-dir", existsSync(join(stateDir, "run")) ? "pass" : "fail")]);
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    runChecks,
+    preDiagnose: noFindings,
+  });
+  assert.equal(report.healthy, true);
+  assert.equal(report.attempts, 1);
+  assert.deepEqual(report.remaining, []);
+  assert.equal(statSync(join(stateDir, "run")).mode & 0o777, 0o700);
+
+  const again = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    runChecks,
+    preDiagnose: noFindings,
+  });
+  assert.equal(again.healthy, true);
+  assert.equal(again.attempts, 0);
+  assert.deepEqual(again.actions, []);
+});
+
+void test("heal reports a symlink refusal instead of improvising around it", async (t) => {
+  const root = base(t);
+  const { home, workspace, stateDir } = places(root);
+  const elsewhere = join(root, "elsewhere");
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, join(stateDir, "run"));
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    runChecks: () => Promise.resolve([check("state-dir", "fail")]),
+    preDiagnose: noFindings,
+  });
+  assert.equal(report.healthy, false);
+  assert.deepEqual(report.remaining, ["state-dir"]);
+  assert.equal(report.actions.length, 1);
+  assert.equal(report.actions[0]?.outcome, "refused");
+  assert.match(report.actions[0].detail ?? "", /symlink/);
+});
+
+void test("heal provisions the configured private roots at 0700 and never the workspace", async (t) => {
+  const root = base(t);
+  const { home, workspace, stateDir } = places(root);
+  const secretRoot = join(root, "secrets");
+  const sandboxStateRoot = join(root, "sandboxes");
+  const runtimeConfig: RuntimeConfig = {
+    image: `realm-test@sha256:${"a".repeat(64)}`,
+    stateDir,
+    workspaceRoot: workspace,
+    secretRoot,
+    sandboxStateRoot,
+  };
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    runtimeConfig,
+    workspace,
+    runChecks: () =>
+      Promise.resolve([check("runtime-roots", existsSync(secretRoot) && existsSync(sandboxStateRoot) ? "pass" : "fail")]),
+    preDiagnose: noFindings,
+  });
+  assert.equal(report.healthy, true);
+  assert.equal(statSync(secretRoot).mode & 0o777, 0o700);
+  assert.equal(statSync(sandboxStateRoot).mode & 0o777, 0o700);
+});
+
+void test("heal stops at the three-attempt cap when a repair keeps applying but the check keeps failing", async (t) => {
+  const { home, workspace, stateDir } = places(base(t));
+  let applied = 0;
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    runChecks: () => Promise.resolve([check("state-dir", "fail")]),
+    applyFixes: () => {
+      applied += 1;
+      return [{ kind: "set-mode", path: stateDir, previousMode: 0o755, mode: 0o700 }];
+    },
+    preDiagnose: noFindings,
+  });
+  assert.equal(report.attempts, 3);
+  assert.equal(applied, 3);
+  assert.equal(report.healthy, false);
+  assert.deepEqual(report.remaining, ["state-dir"]);
+});
+
+void test("heal leaves an unsupported check in the remaining report with its manual step", async (t) => {
+  const { home, workspace, stateDir } = places(base(t));
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    runChecks: () => Promise.resolve([check("podman", "fail")]),
+    preDiagnose: noFindings,
+  });
+  assert.equal(report.healthy, false);
+  assert.deepEqual(report.remaining, ["podman"]);
+  assert.equal(report.actions[0]?.outcome, "unsupported");
+  assert.equal(report.actions[0].detail, "manual step");
+  assert.equal(report.attempts, 1);
+});
+
+void test("an unbound workspace is reported as guard-not-containment, never as healed", async (t) => {
+  const { home, workspace, stateDir } = places(base(t));
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    runChecks: () => Promise.resolve([check("state-dir", "pass")]),
+  });
+  assert.equal(report.healthy, false);
+  assert.deepEqual(report.remaining, ["workspace-binding"]);
+  assert.equal(report.preDiagnosis[0]?.id, "workspace-binding");
+  assert.match(report.notices.join(" "), /guard not containment for this surface/);
+});
+
+void test("heal attaches an unbound workspace through the injected seam", async (t) => {
+  const { home, workspace, stateDir } = places(base(t));
+  let bound = false;
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    runChecks: () => Promise.resolve([check("state-dir", "pass")]),
+    preDiagnose: (): Promise<readonly HealFinding[]> =>
+      Promise.resolve([
+        { id: "workspace-binding", status: bound ? "pass" : "fail", detail: bound ? "bound" : "no session record" },
+      ]),
+    attachWorkspace: (): Promise<void> => {
+      bound = true;
+      return Promise.resolve();
+    },
+  });
+  assert.equal(report.healthy, true);
+  assert.equal(report.actions[0]?.action, "attach-workspace");
+  assert.equal(report.actions[0].outcome, "applied");
+});
+
+void test("heal restarts a crash-loop session through the injected seam, once per round", async (t) => {
+  const { home, workspace, stateDir } = places(base(t));
+  let restarts = 0;
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    runChecks: () => Promise.resolve([check("agentos", restarts > 0 ? "pass" : "fail")]),
+    preDiagnose: (): Promise<readonly HealFinding[]> =>
+      Promise.resolve([
+        { id: "attach-refusal", status: restarts > 0 ? "pass" : "fail", detail: "AGENTOS_CRASH_LOOP" },
+      ]),
+    restartSession: (): Promise<void> => {
+      restarts += 1;
+      return Promise.resolve();
+    },
+  });
+  assert.equal(report.healthy, true);
+  assert.equal(restarts, 1);
+});
+
+void test("heal is wired as a destructive tool on every surface", async () => {
+  assert.equal(requiredCapability({ heal: {} }), "fs.destructive");
+  assert.equal(validate("tools", { heal: { dryRun: true } }).ok, true);
+  assert.equal(validate("tools", { heal: { dryRun: "yes" } }).ok, false);
+  const descriptor = MCP_TOOL_DESCRIPTORS.find((tool) => tool.name === "heal");
+  assert.ok(descriptor !== undefined);
+  assert.equal(descriptor.annotations.destructiveHint, true);
+  const usage = await runCli(["heal", "--bogus"], { env: {} });
+  assert.equal(usage.exitCode, 2);
+});

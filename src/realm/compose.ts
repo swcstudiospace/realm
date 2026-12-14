@@ -15,6 +15,8 @@ import { bindWorkspaceUnderPolicy } from "../fs/root.js";
 import { LifecycleController } from "../lifecycle/controller.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
+import { runHeal } from "../doctor/heal.js";
+import type { EnvironmentLike } from "../session/paths.js";
 import { SessionStore } from "../session/store.js";
 import { ToolDispatcher } from "../tools/dispatch.js";
 
@@ -56,6 +58,9 @@ export interface CreateRealmHandleOptions {
   // The cross-process workspace binding wait budget (upLockWaitMs for up). Absent, a held binding
   // refuses with LOCK_CONFLICT, never waits.
   readonly bindingWaitMs?: number;
+  // The host environment the heal tool's doctor diagnosis reads (Phase 94). Absent, heal
+  // diagnoses with no environment and its pinned repairs fail closed on the home guard.
+  readonly env?: EnvironmentLike;
 }
 
 // Builds the controller and the dispatcher from the runtime input with one
@@ -114,6 +119,15 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     locks,
     stateDir: config.stateDir,
     runOpenShell: options.runOpenShell,
+    heal: (dryRun) =>
+      runHeal({
+        stateDir: config.stateDir,
+        policyPath: options.policyPath,
+        env: options.env ?? {},
+        runtimeConfig: config,
+        workspace: config.workspaceRoot,
+        dryRun,
+      }),
     onAuditLine: () => {
       ledger.observe();
     },

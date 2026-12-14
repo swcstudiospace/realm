@@ -86,15 +86,7 @@ export function applySafeFixes(
     // A missing state directory is created as an entry of the pinned parent. Ask the kernel now, through
     // that descriptor, whether the entry can be made, so a dry run refuses exactly where a real run would.
     if (!stateExists && !canCreateEntry(parentPin)) throw new FixRefusal(target, "unwritable-parent");
-    // mkdir applies umask before an fd can be opened. Read Linux's proc status without
-    // changing the process-wide mask; process.umask() would write it twice and race threads.
-    // Do not create an unreadable leaf and then follow its path to chmod it, even as root.
-    if (actions.some((action) => action.kind === "create-directory")) {
-      const mask = /^Umask:[\t ]+([0-7]{4})[\t ]*$/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1];
-      if (mask === undefined || (Number.parseInt(mask, 8) & OWNER_READ_SEARCH) !== 0) {
-        throw new FixRefusal(target, "unsafe-umask");
-      }
-    }
+    if (actions.some((action) => action.kind === "create-directory")) assertSafeUmask(target);
     for (const pin of pins.values()) verifyPin(pin);
     if (!dryRun) {
       for (const action of actions) {
@@ -111,6 +103,71 @@ export function applySafeFixes(
   } finally {
     for (const pin of pins.values()) closeSync(pin.fd);
   }
+}
+
+// mkdir applies umask before an fd can be opened. Read Linux's proc status without changing the
+// process-wide mask; process.umask() would write it twice and race threads. Do not create an
+// unreadable leaf and then follow its path to chmod it, even as root.
+function assertSafeUmask(target: string): void {
+  const mask = /^Umask:[\t ]+([0-7]{4})[\t ]*$/m.exec(readFileSync("/proc/self/status", "utf8"))?.[1];
+  if (mask === undefined || (Number.parseInt(mask, 8) & OWNER_READ_SEARCH) !== 0) {
+    throw new FixRefusal(target, "unsafe-umask");
+  }
+}
+
+// Provisions the configured private roots (secretRoot, sandboxStateRoot) at mode 0700 with the
+// same pinned creation as applySafeFixes: the parent must already exist and is pinned with
+// O_DIRECTORY|O_NOFOLLOW, a missing leaf is created through the pinned parent's /proc/self/fd
+// path, and modes change with fchmod only. A workspace root is never a target here: callers pass
+// private roots only, and refuseProtectedTarget refuses a root that is or overlaps the workspace.
+// Roots are provisioned in the given order, each on its own pins; already-applied actions are
+// retained on a later refusal (FixRefusal.applied), as in applySafeFixes. Dry-run never mutates.
+export function provisionPrivateRoots(
+  roots: readonly string[],
+  dryRun: boolean,
+  locations: ProtectedLocations,
+  options: SafeFixOptions = {},
+): readonly FixAction[] {
+  const applied: FixAction[] = [];
+  const planned: FixAction[] = [];
+  for (const root of roots) {
+    const target = normalizeStateDir(root);
+    const pins = new Map<string, PinnedDirectory>();
+    try {
+      refuseProtectedTarget(target, locations);
+      const parent = dirname(target);
+      const parentStats = observeDirectory(parent, false);
+      if (parentStats === undefined) throw new FixRefusal(target, "unsafe-target");
+      const parentPin = pinDirectory(parent, parentStats, options);
+      pins.set(parent, parentPin);
+      const current = observeDirectory(target, true);
+      const actions: FixAction[] = [];
+      if (current === undefined) {
+        actions.push({ kind: "create-directory", path: target, mode: PRIVATE_DIR_MODE });
+        if (!canCreateEntry(parentPin)) throw new FixRefusal(target, "unwritable-parent");
+        assertSafeUmask(target);
+      } else {
+        pins.set(target, pinDirectory(target, current, options));
+        const mode = current.mode & PERMISSION_BITS;
+        if (mode !== PRIVATE_DIR_MODE) actions.push({ kind: "set-mode", path: target, previousMode: mode, mode: PRIVATE_DIR_MODE });
+      }
+      for (const pin of pins.values()) verifyPin(pin);
+      if (!dryRun) {
+        for (const action of actions) {
+          options.stageHook?.("before-apply", action.path);
+          for (const pin of pins.values()) verifyPin(pin);
+          applyAction(action, pins, options, applied);
+        }
+      }
+      planned.push(...actions);
+    } catch (error: unknown) {
+      if (error instanceof FixRefusal) throw new FixRefusal(error.path, error.detail, applied);
+      throw new FixRefusal(target, "filesystem-error", applied);
+    } finally {
+      for (const pin of pins.values()) closeSync(pin.fd);
+    }
+  }
+  return planned;
 }
 
 function normalizeStateDir(stateDir: string): string {

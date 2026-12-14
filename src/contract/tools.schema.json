@@ -17,7 +17,8 @@
     "checkpoint_create": { "$ref": "#/$defs/checkpointId" },
     "checkpoint_restore": { "$ref": "#/$defs/checkpointId" },
     "checkpoint_list": { "$ref": "#/$defs/noParams" },
-    "rollback": { "$ref": "#/$defs/rollback" }
+    "rollback": { "$ref": "#/$defs/rollback" },
+    "heal": { "$ref": "#/$defs/heal" }
   },
   "$defs": {
     "workspacePath": {
@@ -107,6 +108,14 @@
       "properties": {
         "path": { "$ref": "#/$defs/workspacePath" },
         "depth": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "heal": {
+      "description": "The bounded self-healing loop (Phase 94): diagnose, apply the typed repair of each failing check, re-diagnose. dryRun plans the repairs and mutates nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dryRun": { "type": "boolean" }
       }
     },
     "noParams": {

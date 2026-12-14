@@ -36,7 +36,7 @@ import {
 // The dispatcher surface this module may touch: `call` only (P5-D11, D-88).
 export type McpDispatcher = Pick<ToolDispatcher, "call">;
 
-const TOOL_NAMES: readonly ToolName[] = ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"];
+const TOOL_NAMES: readonly ToolName[] = ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal"];
 
 function isToolName(value: string): value is ToolName {
   return (TOOL_NAMES as readonly string[]).includes(value);
@@ -125,6 +125,15 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
       dryRun: { type: "boolean", description: "Plan only: mutate nothing." },
     },
   },
+  heal: {
+    type: "object",
+    description:
+      "Run the bounded self-healing loop: diagnose, apply the typed repair of each failing check, re-diagnose. dryRun plans the repairs and mutates nothing.",
+    additionalProperties: false,
+    properties: {
+      dryRun: { type: "boolean", description: "Plan only: mutate nothing." },
+    },
+  },
   list: {
     type: "object",
     additionalProperties: false,
@@ -150,6 +159,7 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   checkpoint_restore: "Restore a checkpoint over the workspace (requires a stopped sandbox).",
   checkpoint_list: "List the bound session's checkpoints.",
   rollback: "Undo writes back to a checkpoint-chain seq or a call's correlation id; dryRun plans only.",
+  heal: "Diagnose the realm and apply the typed repairs of its failing checks, bounded; dryRun plans only.",
 };
 
 // Tool annotations (MCPA-01). These are hints for a host that chooses to use them (MCP specification: "all properties
@@ -178,6 +188,8 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
 //   checkpoint_list: as read.
 //   rollback: restores or deletes workspace files by replay (destructive); a repeat re-plans against a new
 //           head, so not idempotent. The dryRun form only plans, but the broader value asks once for both.
+//   heal:   mutates Realm state (directory modes, private roots, daemon/session seams), so destructive;
+//           a repeat on a healthy realm changes nothing, so idempotent; closed domain.
 const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
   exec: Object.freeze({
     title: "Run command",
@@ -254,6 +266,13 @@ const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
     readOnlyHint: false,
     destructiveHint: true,
     idempotentHint: false,
+    openWorldHint: false,
+  }),
+  heal: Object.freeze({
+    title: "Heal realm",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: true,
     openWorldHint: false,
   }),
 };

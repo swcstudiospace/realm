@@ -1,6 +1,6 @@
-// Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the eleven
+// Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the twelve
 // tools (the frozen six plus, since Phase 91, edit, checkpoint_create, checkpoint_restore, checkpoint_list
-// and rollback). Every call runs these stages in this order, and a refusal at any stage returns a structured
+// and rollback, and heal since Phase 94). Every call runs these stages in this order, and a refusal at any stage returns a structured
 // result and runs no later stage and no execution (D-89):
 //   1. schema: validate("tools", raw). The shell form then runs checkExecPolicy, so SHELL_NOT_ALLOWED
 //      precedes the state check. The argv is built here too, so a malformed argv is refused before any
@@ -15,7 +15,7 @@
 //   5. execution: the file handlers, or the OpenShell runner under TOOL_CALL_TIMEOUT_MS (D-91).
 //   6. result: one audit line with phase "result" (OQ-P4-07).
 // The file tools write their own audit lines, so the dispatcher writes them only for exec, status, retry,
-// edit (around its inner write pair), the checkpoint tools, and rollback. The dispatcher reads no
+// edit (around its inner write pair), the checkpoint tools, rollback, and heal. The dispatcher reads no
 // process.env. It uses the controller's lock table (D-96), and it
 // subscribes to the controller's event bus for one queue wait and removes that subscription when the
 // wait settles (D-105).
@@ -27,6 +27,7 @@ import {
   type CheckpointIdParams,
   type EditParams,
   type ExecParams,
+  type HealParams,
   type Policy,
   type RollbackParams,
   type ToolCall,
@@ -53,6 +54,7 @@ import { readCheckpointRecords } from "../audit/checkpoint-chain.js";
 import { listCheckpointRecords } from "../quotas/inventory.js";
 import { executeRollback, planRollback, type ReplayDeps, type RollbackPlan, type RollbackReceipt } from "../rollback/replay.js";
 import { restoreWorkspace, snapshotWorkspace, type SandboxRunning } from "../session/checkpoint.js";
+import { runHeal, type HealReport } from "../doctor/heal.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import {
   editWorkspaceFile,
@@ -98,6 +100,10 @@ export interface ToolDispatcherDeps {
   // reads the controller snapshot (any state but unbound is running, the CLI checkpoint proof's rule).
   readonly checkpointEntry?: WorkspaceEntry;
   readonly sandboxRunning?: SandboxRunning;
+  // The heal seam (Phase 94): one bounded heal loop for this session's realm. Absent, the dispatcher
+  // runs runHeal over its own stateDir and bound workspace with no environment, so the pinned
+  // repairs fail closed on their protected-location guard instead of improvising.
+  readonly heal?: (dryRun: boolean) => Promise<HealReport>;
 }
 
 export interface StatusValue {
@@ -147,6 +153,7 @@ export type ToolOutcome =
   | { readonly outcome: "done"; readonly tool: "checkpoint_restore"; readonly value: CheckpointToolValue }
   | { readonly outcome: "done"; readonly tool: "checkpoint_list"; readonly value: CheckpointListValue }
   | { readonly outcome: "done"; readonly tool: "rollback"; readonly value: RollbackToolValue }
+  | { readonly outcome: "done"; readonly tool: "heal"; readonly value: HealReport }
   | {
       readonly outcome: "refused";
       readonly tool: ToolName | null;
@@ -468,6 +475,9 @@ export class ToolDispatcher {
     if ("rollback" in call) {
       return this.#rollback(call.rollback, scope, markAudited);
     }
+    if ("heal" in call) {
+      return this.#heal(call.heal, scope, markAudited);
+    }
     return refused(null, "SCHEMA_INVALID");
   }
 
@@ -655,6 +665,32 @@ export class ToolDispatcher {
       markAudited,
     );
     return { outcome: "done", tool: "rollback", value };
+  }
+
+  // Heal (Phase 94) runs the bounded diagnose-and-repair loop between its audit pair, like the
+  // checkpoint tools: the loop bounds its own rounds, so it is not wrapped in TOOL_CALL_TIMEOUT_MS
+  // (abandoning the await would leave a repair half-applied while the caller was told it timed out).
+  // An unhealthy report is a done outcome, never a refusal: the remaining ids are the result.
+  async #heal(params: HealParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await this.#audited(
+      "heal",
+      null,
+      scope,
+      async (): Promise<HealReport> => {
+        const dryRun = params.dryRun === true;
+        if (this.deps.heal !== undefined) {
+          return this.deps.heal(dryRun);
+        }
+        return runHeal({
+          stateDir: this.deps.stateDir,
+          env: {},
+          workspace: this.deps.boundRoot.realPath,
+          dryRun,
+        });
+      },
+      markAudited,
+    );
+    return { outcome: "done", tool: "heal", value };
   }
 
   // exec runs only while active, in both modes (D-89, D-109). The argv form and the shell form both
