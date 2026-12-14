@@ -290,7 +290,7 @@ void test("CAPT-08: a policy that cannot be loaded is a warn that names the poli
   assert.equal(check(s).status, "warn", "a schema failure is a warn too");
 });
 
-void test("CAPT-08: runChecks appends the item after host-plugins, with muse-ssh then anchor then workspace-traversable last and every earlier position unchanged", async (t) => {
+void test("CAPT-08: runChecks appends the item after host-plugins, with muse-ssh then anchor then workspace-traversable then dev-tools last and every earlier position unchanged", async (t) => {
   const s = enforcing(t);
   const emptyPath = join(s.base, "empty-path");
   mkdirSync(emptyPath);
@@ -301,17 +301,18 @@ void test("CAPT-08: runChecks appends the item after host-plugins, with muse-ssh
     runCommand: () => Promise.reject(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" })),
     connectSocket: () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
   });
-  assert.equal(results.at(-1)?.id, "workspace-traversable");
-  assert.equal(results.at(-2)?.id, "anchor");
-  assert.equal(results.at(-3)?.id, "muse-ssh");
-  assert.equal(results.at(-4)?.id, "multi-stack");
-  assert.equal(results.at(-5)?.id, "gateway-store");
-  assert.equal(results.at(-6)?.id, "desktop");
-  assert.equal(results.at(-7)?.id, "attach-latency-slo");
-  assert.equal(results.at(-8)?.id, "disk-quotas");
-  assert.equal(results.at(-9)?.id, "omp-plugin");
-  assert.equal(results.at(-10)?.id, "capability-tokens");
-  const last = results.at(-10);
+  assert.equal(results.at(-1)?.id, "dev-tools");
+  assert.equal(results.at(-2)?.id, "workspace-traversable");
+  assert.equal(results.at(-3)?.id, "anchor");
+  assert.equal(results.at(-4)?.id, "muse-ssh");
+  assert.equal(results.at(-5)?.id, "multi-stack");
+  assert.equal(results.at(-6)?.id, "gateway-store");
+  assert.equal(results.at(-7)?.id, "desktop");
+  assert.equal(results.at(-8)?.id, "attach-latency-slo");
+  assert.equal(results.at(-9)?.id, "disk-quotas");
+  assert.equal(results.at(-10)?.id, "omp-plugin");
+  assert.equal(results.at(-11)?.id, "capability-tokens");
+  const last = results.at(-11);
   assert.equal(last?.status, "warn", "enforce with no keyring yet is a warn through runChecks");
   produced.push(last);
 });

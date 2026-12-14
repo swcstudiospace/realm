@@ -45,6 +45,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "muse-ssh",
   "anchor",
   "workspace-traversable",
+  "dev-tools",
 ];
 
 interface Layout {

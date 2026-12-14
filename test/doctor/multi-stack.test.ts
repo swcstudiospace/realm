@@ -196,8 +196,8 @@ async function multiStackResult(
   });
   const found = results.find((result) => result.id === "multi-stack");
   assert.ok(found, "expected a result for multi-stack");
-  assert.equal(results.at(-4)?.id, "multi-stack", "multi-stack is fourth to last, before muse-ssh");
-  assert.equal(results.at(-5)?.id, "gateway-store", "gateway-store stays directly before multi-stack");
+  assert.equal(results.at(-5)?.id, "multi-stack", "multi-stack is fifth to last, before muse-ssh");
+  assert.equal(results.at(-6)?.id, "gateway-store", "gateway-store stays directly before multi-stack");
   return found;
 }
 

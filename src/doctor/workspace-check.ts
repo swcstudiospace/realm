@@ -1,4 +1,4 @@
-// The workspace-traversable doctor item (Phase 98), appended last, after anchor. The bound
+// The workspace-traversable doctor item (Phase 98), appended after anchor (dev-tools, Phase 99, follows it). The bound
 // workspace root is bind-mounted into the sandbox at /workspace and every supervisor exec runs
 // there as the sandbox user, a uid that differs from the host owner, so the root must be
 // traversable by that user or every exec dies before its workload starts and the session

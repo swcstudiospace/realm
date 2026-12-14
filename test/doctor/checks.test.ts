@@ -29,6 +29,7 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "muse-ssh",
   "anchor",
   "workspace-traversable",
+  "dev-tools",
 ];
 
 // The explicit host environment each doctor run receives in these tests. The doctor reads no process environment. PATH names an
@@ -406,4 +407,86 @@ void test("workspace-traversable: a symlinked bound root fails as a symlink inst
   assert.equal(result.status, "fail");
   assert.match(result.detail, /is a symlink/);
   assert.ok(result.detail.includes(link), result.detail);
+});
+
+void test("dev-tools: a policy covering registry and github passes and names the in-image tool requirement (Phase 99)", async (t) => {
+  const { workspace, stateDir, policyPath } = layout(t);
+  writePolicy(policyPath, {
+    workspaceRoots: [workspace],
+    egressAllow: [
+      { host: "registry.npmjs.org", port: 443 },
+      { host: "github.com", port: 443 },
+      { host: "example.com", port: 443 },
+    ],
+  });
+  const result = resultOf(await runChecks({ policyPath, stateDir, env: DOCTOR_ENV }), "dev-tools");
+  assert.equal(result.status, "pass");
+  assert.equal(result.fix, null);
+  assert.match(result.detail, /registry\.npmjs\.org:443/);
+  assert.match(result.detail, /github\.com:443/);
+  assert.match(result.detail, /baked into the sandbox image and cannot be probed host-side/);
+  assert.match(result.detail, /rebuild the image/);
+});
+
+void test("dev-tools: an absent policy warns, not fails, that egress was not evaluated (existing installs, Phase 99)", async (t) => {
+  const { stateDir, policyPath } = layout(t);
+  const result = resultOf(await runChecks({ policyPath, stateDir, env: DOCTOR_ENV }), "dev-tools");
+  assert.equal(result.status, "warn");
+  assert.match(result.detail, /not evaluated/);
+  assert.match(fixOf(result), /egressAllow/);
+  assert.match(fixOf(result), /heal never edits the policy file/);
+});
+
+void test("dev-tools: a legacy policy without egressAllow warns naming both missing hosts, and a partial policy names only the missing host (Phase 99)", async (t) => {
+  const { workspace, stateDir, policyPath } = layout(t);
+  writePolicy(policyPath, { workspaceRoots: [workspace] });
+  const legacy = resultOf(await runChecks({ policyPath, stateDir, env: DOCTOR_ENV }), "dev-tools");
+  assert.equal(legacy.status, "warn");
+  assert.match(legacy.detail, /registry\.npmjs\.org:443/);
+  assert.match(legacy.detail, /github\.com:443/);
+  assert.match(fixOf(legacy), /heal never edits the policy file/);
+  writePolicy(policyPath, { workspaceRoots: [workspace], egressAllow: [{ host: "registry.npmjs.org", port: 443 }] });
+  const partial = resultOf(await runChecks({ policyPath, stateDir, env: DOCTOR_ENV }), "dev-tools");
+  assert.equal(partial.status, "warn");
+  assert.match(partial.detail, /github\.com:443/);
+  assert.equal(partial.detail.includes("registry.npmjs.org:443"), false);
+});
+
+void test("dev-tools: the injected probe decides the reading case-insensitively, a throwing probe warns as not evaluated, and an invalid policy warns while policy-file fails (Phase 99)", async (t) => {
+  const { stateDir, policyPath } = layout(t);
+  const probed = resultOf(
+    await runChecks({
+      policyPath,
+      stateDir,
+      env: DOCTOR_ENV,
+      probeDevTools: () => ({
+        present: true,
+        egressAllow: [
+          { host: "REGISTRY.NPMJS.ORG", port: 443 },
+          { host: "GitHub.com", port: 443 },
+        ],
+      }),
+    }),
+    "dev-tools",
+  );
+  assert.equal(probed.status, "pass");
+  const thrown = resultOf(
+    await runChecks({
+      policyPath,
+      stateDir,
+      env: DOCTOR_ENV,
+      probeDevTools: () => {
+        throw new Error("unreadable");
+      },
+    }),
+    "dev-tools",
+  );
+  assert.equal(thrown.status, "warn");
+  assert.match(thrown.detail, /not evaluated/);
+  writeFileSync(policyPath, "not json");
+  const results = await runChecks({ policyPath, stateDir, env: DOCTOR_ENV });
+  assert.equal(resultOf(results, "policy-file").status, "fail");
+  const invalid = resultOf(results, "dev-tools");
+  assert.equal(invalid.status, "warn");
+  assert.match(invalid.detail, /not evaluated/);
 });
