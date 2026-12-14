@@ -32,6 +32,7 @@ export const ANNOTATION_PINS: Readonly<Record<string, AnnotationPin>> = {
   checkpoint_restore: { title: "Restore checkpoint", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   checkpoint_list: { title: "List checkpoints", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   rollback: { title: "Roll back writes", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  heal: { title: "Heal realm", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 };
 
 export const HINT_KEYS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const;

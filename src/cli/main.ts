@@ -33,6 +33,7 @@ import { formatDiagnoseLine, startDiagnose } from "../daemon/diagnose.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { defaultRunCommand, runChecks, type DoctorOptions } from "../doctor/checks.js";
 import { applySafeFixes, FixRefusal, type FixAction } from "../doctor/fix.js";
+import { runHeal } from "../doctor/heal.js";
 import { runtimeChecks } from "../doctor/runtime-checks.js";
 import type { createMcpServer } from "../mcp/server.js";
 import { loadRuntimeConfig, retiredKeyNotes, type RuntimeConfig } from "../runtime/config.js";
@@ -59,11 +60,11 @@ import { runStdioHost, type StdioHostFormat, type StdioSignal, type StdioSignals
 import { runSshSession } from "./ssh-session.js";
 import { INIT_USAGE, InitRefusal, parseInitArgs, runInitWithHosts } from "./init.js";
 
-export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback"] as const;
+export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "heal", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback"] as const;
 export type CliCommand = (typeof CLI_COMMANDS)[number];
 
 const USAGE =
-  "Usage: realm <init|up|down|status|doctor|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|down|metrics [--workspace <absolute path>]; realm status [--workspace <absolute path>] [--minimal]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>])";
+  "Usage: realm <init|up|down|status|doctor|heal|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|down|metrics [--workspace <absolute path>]; realm status [--workspace <absolute path>] [--minimal]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm heal [--workspace <absolute path>] [--dry-run]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>])";
 const RETRY_INTERVAL_MS = 25;
 const MCP_POLL_INTERVAL_MS = 100;
 
@@ -157,6 +158,29 @@ function parseArgv(argv: readonly string[]): ParsedArgv | undefined {
       return { command, workspace: rest[1], words: [], host: undefined, reattach: false, minimal: false };
     }
     return undefined;
+  }
+  if (command === "heal") {
+    // realm heal takes --workspace <path> and --dry-run, each at most once in any order.
+    let workspace: string | undefined;
+    let dryRun = false;
+    for (let index = 0; index < rest.length; index += 1) {
+      const flag = rest[index];
+      if (flag === "--dry-run") {
+        if (dryRun) {
+          return undefined;
+        }
+        dryRun = true;
+        continue;
+      }
+      const value = rest[index + 1];
+      if (flag === "--workspace" && workspace === undefined && value !== undefined) {
+        workspace = value;
+        index += 1;
+        continue;
+      }
+      return undefined;
+    }
+    return { command, workspace, words: dryRun ? ["--dry-run"] : [], host: undefined, reattach: false, minimal: false };
   }
   if (command === "status") {
     let workspace: string | undefined;
@@ -652,6 +676,57 @@ async function runDoctorFix(
   }
 }
 
+// realm heal (Phase 94) is host-local like doctor --fix: the bounded loop diagnoses with the
+// local doctor options, repairs through the pinned doctor helpers, and reaches the daemon only
+// through the existing ensure/up seams. It starts no gateway or driver. The report is the JSON
+// on stdout; exit 0 only when the last diagnosis is healthy.
+async function runHealCommand(
+  deps: ResolvedDeps,
+  runtimeConfig: RuntimeConfig,
+  socketPath: string,
+  workspaceRoot: string,
+  dryRun: boolean,
+): Promise<CliResult> {
+  try {
+    const report = await runHeal({
+      stateDir: runtimeConfig.stateDir,
+      policyPath: defaultPolicyPath(runtimeConfig.stateDir),
+      env: deps.env,
+      runtimeConfig,
+      workspace: workspaceRoot,
+      dryRun,
+      runChecks: () => runChecks(localDoctorOptions(deps, runtimeConfig)),
+      ensureDaemon: () =>
+        ensureDaemon({
+          socketPath,
+          probe: reportingStartFailure(daemonAnswers(deps.connect, selectionOf(workspaceRoot)), deps.stateDir, deps.diagnostics),
+          spawnDaemon: spawnDetachedDaemon(deps),
+          timeoutMs: controlTimeoutOf(deps, "up"),
+          pollMs: RETRY_INTERVAL_MS,
+        }),
+      attachWorkspace: async () => {
+        const result = await runUp(deps, socketPath, workspaceRoot, runtimeConfig.workspaceRoot);
+        if (result.exitCode !== 0) {
+          const code = result.stdout.trim().split("\n")[0] ?? "";
+          throw new RealmError(isCatalogueCode(code) ? code : "REALM_NOT_ACTIVE");
+        }
+      },
+    });
+    const lines = report.actions.map(
+      (action) => `realm heal: ${action.check}: ${action.action} ${action.outcome}${action.detail === undefined ? "" : ` (${action.detail})`}\n`,
+    );
+    for (const notice of report.notices) lines.push(`realm heal: ${notice}\n`);
+    lines.push(
+      report.healthy
+        ? `realm heal: healthy after ${String(report.attempts)} attempt(s)\n`
+        : `realm heal: remaining failures: ${report.remaining.join(", ")}\n`,
+    );
+    return { exitCode: report.healthy ? 0 : 1, stdout: `${JSON.stringify(report)}\n`, stderr: lines.join("") };
+  } catch (error: unknown) {
+    return failureFor(error);
+  }
+}
+
 // The exact stderr texts of the pinned CLI behavior, handed to the stdio runner (src/cli/stdio-host.ts) so it produces them with
 // the same functions.
 function stdioFormat(deps: ResolvedDeps): StdioHostFormat {
@@ -891,6 +966,17 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
       return parsed.words.length === 0
         ? runDoctor(resolved, runtimeConfig, socketPath, parsed.workspace)
         : runDoctorFix(resolved, runtimeConfig, parsed.words[1] === "--dry-run");
+    case "heal": {
+      const workspaceRoot = parsed.workspace ?? deps.cwd ?? process.cwd();
+      if (!workspaceRoot.startsWith("/")) {
+        return {
+          exitCode: 2,
+          stdout: "",
+          stderr: "realm heal: the workspace root must be an absolute path (use --workspace <path>)\n",
+        };
+      }
+      return runHealCommand(resolved, runtimeConfig, socketPath, workspaceRoot, parsed.words.includes("--dry-run"));
+    }
     case "anchor":
       return runAnchorCommand(parsed.words, deps, stateDir);
     case "rollback":

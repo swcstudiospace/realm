@@ -190,6 +190,9 @@ export interface ActiveSession {
 
 export const REALM_RETRY_COMMAND = "realm-retry";
 
+// The heal command (Phase 94): command-only like retry, never a model tool.
+const REALM_HEAL_COMMAND = "realm-heal";
+
 // The Omp plugin toggle text line (SCR-OmpPluginToggle, AC-36/AC-37): exactly two states, text never
 // position/color alone; switch target 48x28 px (WCAG 2.2 SC 2.5.8). The plugin never paints this line;
 // it is host-rendered contract text under PLUGIN_TOGGLE_WIDGET_KEY. Only the on state is reachable from
@@ -772,7 +775,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       if (session.onLinkLost !== null && isLinkLostCode(codeOfError(error))) {
         reportLinkLoss(session, codeOfError(error), () => live === session && session.client === client);
       }
-      if (("write" in call || "edit" in call || "rollback" in call || "checkpoint_create" in call || "checkpoint_restore" in call || "exec" in call) && error instanceof SentRequestError) {
+      if (("write" in call || "edit" in call || "rollback" in call || "heal" in call || "checkpoint_create" in call || "checkpoint_restore" in call || "exec" in call) && error instanceof SentRequestError) {
         throw makeRealmError("AUDIT_OUTCOME_UNKNOWN");
       }
       throw error;
@@ -803,6 +806,36 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     const base = { state: shown?.state ?? "unbound", mode: session.mode, link: session.link };
     return shown?.code === undefined ? base : { ...base, code: shown.code };
   };
+
+  // /realm-heal runs the daemon's heal tool (the bounded diagnose-and-repair loop) and reports
+  // its outcome. With no adopted client the call is refused REALM_NOT_ACTIVE by callDaemon, so a
+  // surface with no session/guard link is reported as such, never as healed.
+  const healRealm = async (): Promise<string> => {
+    if (live === null) {
+      return "realm not started";
+    }
+    try {
+      const outcome = await callDaemon({ heal: {} });
+      if (outcome.outcome === "refused") {
+        return `realm heal refused (${outcome.code})`;
+      }
+      if (outcome.tool !== "heal") {
+        return "realm heal: unexpected daemon reply";
+      }
+      const report = outcome.value;
+      const applied = report.actions.filter((action) => action.outcome === "applied").length;
+      return report.healthy
+        ? `realm heal: healthy after ${String(report.attempts)} attempt(s), ${String(applied)} repair(s) applied`
+        : `realm heal: remaining failures: ${report.remaining.join(", ")}${report.notices.length === 0 ? "" : `; ${report.notices.join("; ")}`}`;
+    } catch (error: unknown) {
+      return `realm heal failed (${codeOfError(error)})`;
+    }
+  };
+
+  pi.registerCommand(REALM_HEAL_COMMAND, {
+    description: "Diagnose the realm and apply its typed repairs through the daemon heal tool.",
+    handler: healRealm,
+  });
   return { tools: hostTools, view };
 }
 

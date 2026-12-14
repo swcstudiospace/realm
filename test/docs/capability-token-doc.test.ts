@@ -155,7 +155,7 @@ void test("CAPT-09: the Q10 policy table equals the schema: defaults, bounds, ho
   assert.equal(capabilities.length, 7);
 });
 
-void test("CAPT-09: the Q10 mapping table equals requiredCapability for all eleven tools and both exec forms", () => {
+void test("CAPT-09: the Q10 mapping table equals requiredCapability for all twelve tools and both exec forms", () => {
   const calls: Readonly<Record<string, unknown>> = {
     "`read`": { read: {} },
     "`list`": { list: {} },
@@ -169,6 +169,7 @@ void test("CAPT-09: the Q10 mapping table equals requiredCapability for all elev
     "`checkpoint_restore`": { checkpoint_restore: {} },
     "`checkpoint_list`": { checkpoint_list: {} },
     "`rollback`": { rollback: {} },
+    "`heal`": { heal: {} },
   };
   const rows = rowsOf(tableOf(q10Section(), MAPPING_HEADER));
   assert.deepEqual(

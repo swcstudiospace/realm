@@ -113,6 +113,11 @@ export interface RollbackParams {
   readonly dryRun?: boolean;
 }
 
+// The arguments of a heal call (Phase 94): dryRun plans the typed repairs and mutates nothing.
+export interface HealParams {
+  readonly dryRun?: boolean;
+}
+
 // The arguments of a call that takes none.
 export type NoParams = Readonly<Record<string, never>>;
 
@@ -129,6 +134,7 @@ export interface ToolParams {
   readonly checkpoint_restore: CheckpointIdParams;
   readonly checkpoint_list: NoParams;
   readonly rollback: RollbackParams;
+  readonly heal: HealParams;
 }
 
 // The name of a tool, one of the keys of ToolParams.

@@ -1,117 +1,38 @@
 {
-  "briefHash": "bbf77a5b335366ffe44d2af220d1fcd4f08fa1892c9988252725611a2baef9eb",
+  "briefHash": "ea99aac887d135041809b754a59e64fa57b34475265291d122502c5f82b270a7",
   "verdict": {
-    "briefHash": "bbf77a5b335366ffe44d2af220d1fcd4f08fa1892c9988252725611a2baef9eb",
+    "briefHash": "ea99aac887d135041809b754a59e64fa57b34475265291d122502c5f82b270a7",
     "repo": "swcstudiospace/realm",
-    "pr": 354,
-    "headSha": "d25aa7193e716b14ce0c5ee48a38ed5036ed26ee",
+    "pr": 355,
+    "headSha": "14f8dce8abae65cd7dbc92bab9305a1e9385fa05",
     "round": 1,
     "score": {
-      "score": 2.5,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 1,
-      "openMinors": 3,
+      "openMajors": 0,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 1.5,
-      "caps": [],
+      "minorDeduction": 0,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/realm",
-        "pr": 354,
-        "headSha": "d25aa7193e716b14ce0c5ee48a38ed5036ed26ee",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "src/daemon/daemon.ts serveOne: ordering barriers (down, up, host-boot, capability/desktop-attach, rollback) drain only the per-socket pending set. The diff's own src/daemon/client.ts note says sendReq",
-        "body": "src/daemon/daemon.ts serveOne: ordering barriers (down, up, host-boot, capability/desktop-attach, rollback) drain only the per-socket pending set. The diff's own src/daemon/client.ts note says sendRequest dials a fresh connection per request, so concurrent tool calls normally live on other connections and are not ordered against the barrier; down can run teardown while those tools are still in flight.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/realm",
-        "pr": 354,
-        "headSha": "d25aa7193e716b14ce0c5ee48a38ed5036ed26ee",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "src/daemon/daemon.ts"
-        },
-        "title": "Lifecycle barriers drain only the per-connection pending set, but sendRequest dials a fresh daemon connection per request, so down/up/host-boot on one connection never order against tool dispatches al",
-        "body": "Lifecycle barriers drain only the per-connection pending set, but sendRequest dials a fresh daemon connection per request, so down/up/host-boot on one connection never order against tool dispatches already in flight on other connections. Teardown can therefore run while a tool is still executing and that tool can persist writes/audit after the lifecycle boundary.\n\nChain: 1. Attacker starts a long-running tool/write on daemon connection A via a direct socket pipeline or an MCP tools/call, which the client turns into a fresh daemon connection. 2. Victim/admin sends down on connection B; serveOne(B) sees an empty per-connection pending set, await Promise.allSettled([...pending]) resolves immediately, and handleRequest(down) runs. 3. Session teardown/cleanup proceeds while the dispatch on A keeps running in the workspace/container. 4. The in-flight tool writes files and audit entries after down, persisting data across the lifecycle boundary and defeating down as a containment/cleanup boundary, repeatable across down/up races.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: src/daemon/client.ts documents sendRequest dials a fresh connection per request so concurrent calls are in flight at the daemon at the same time, combined with src/daemon/daemon.ts serveOne barrier draining only its own per-socket pending set\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-3",
-        "repo": "swcstudiospace/realm",
-        "pr": 354,
-        "headSha": "d25aa7193e716b14ce0c5ee48a38ed5036ed26ee",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "src/daemon/daemon.ts"
-        },
-        "title": "Pipelined dispatch has inbound flow control (paused socket, daemon-wide 64-slot bound) but writeReply replies with socket.write and ignores drain/backpressure. Up to 64 concurrently-completing tool di",
-        "body": "Pipelined dispatch has inbound flow control (paused socket, daemon-wide 64-slot bound) but writeReply replies with socket.write and ignores drain/backpressure. Up to 64 concurrently-completing tool dispatches per connection, with large tool outputs, can queue unbounded bytes in the socket/heap write buffer, exhausting daemon memory.\n\nChain: 1. Attacker pipelines up to 64 concurrent tool frames on one connection (or opens multiple connections up to the global bound) requesting large-output tools such as read/list/exec. 2. Each dispatch completes and writeReply calls socket.write without checking writableLength or awaiting drain. 3. A slow or non-reading peer lets Node buffer all reply bytes in memory (64 concurrent large replies, multiplied as slots recycle). 4. Heap grows unboundedly, causing daemon OOM/crash and cross-client denial of service; inbound pausing does not bound outbound buffering.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: createControlLineReader pauses the socket except while next() waits (inbound bound present) while daemon.ts writeReply calls socket.write(line) with no drain or writable check\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-4",
-        "repo": "swcstudiospace/realm",
-        "pr": 354,
-        "headSha": "d25aa7193e716b14ce0c5ee48a38ed5036ed26ee",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "src/daemon/daemon.ts"
-        },
-        "title": "The daemon-wide 64 in-flight slot is shared across all peers with no per-connection or per-client quota or fairness, and MCP tools/call concurrency can also fill it via fresh connections. One pipelini",
-        "body": "The daemon-wide 64 in-flight slot is shared across all peers with no per-connection or per-client quota or fairness, and MCP tools/call concurrency can also fill it via fresh connections. One pipelining peer holding 64 long tool dispatches starves all other clients' concurrent methods, including read-only status, which must also acquire a global slot before firing.\n\nChain: 1. Attacker pipelines 64 long-running tool exec calls either directly on daemon sockets or as MCP tools/call lines (MCP layer likewise allows 64 concurrent tools/call). 2. Each admitted dispatch holds a global daemon slot for its full duration, filling globalPending. 3. Other clients' tool/status/metrics/doctor frames reach acquireGlobalSlot and queue behind the attacker with no fairness or per-peer cap; no dispatch starts until a slot frees. 4. Attacker sustains the hold with repeated long calls, starving legitimate clients and delaying status/observability, a cross-client denial of service no single layer's bound prevents.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: daemon.ts MAX_IN_FLIGHT_FRAMES comment states the 64 bound is counted across every connection so opening more connections cannot multiply it, combined with client.ts fresh-connection-per-request behaviour and MCP server.ts allowing 64 concurrent tools/call dispatches\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 12 files"
+        "detail": "12 parts across 26 files"
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 4 confidence 0.85"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       },
       {
         "stage": "claude",
@@ -121,7 +42,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "3 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -131,17 +52,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (39 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "3 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -240,18 +161,20 @@
         }
       ]
     },
-    "synthesisAt": 1797241384497,
-    "signature": "e0c746c28cf4248a20bd5a02c8bd9d5861c8f14e1ecb93ac5578dc2d996273e2"
+    "synthesisAt": 1797245875496,
+    "signature": "a10ac54dfb5412366f22c8b156c4a37bcffb91c8c40a1482f322f22ffe44b55e"
   },
   "panelScore": {
-    "score": 2.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 3,
+    "openMajors": 0,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1.5,
-    "caps": [],
+    "minorDeduction": 0,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
@@ -282,26 +205,21 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (39 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "2 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "src/daemon/daemon.ts|security|Lifecycle barriers drain only the per-connection pending set, but sendRequest dials a fresh daemon connection per reques",
-      "src/daemon/daemon.ts|security|Pipelined dispatch has inbound flow control (paused socket, daemon-wide 64-slot bound) but writeReply replies with socke",
-      "src/daemon/daemon.ts|security|The daemon-wide 64 in-flight slot is shared across all peers with no per-connection or per-client quota or fairness, and",
-      "|correctness|src/daemon/daemon.ts serveOne: ordering barriers (down, up, host-boot, capability/desktop-attach, rollback) drain only t"
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "src/daemon/daemon.ts|security|Lifecycle barriers drain only the barrier connection's per-connection pending set, while the normal client dials a fresh",
-      "src/daemon/daemon.ts|security|Lifecycle barriers in serveOne only drain the per-socket pending set, but sendRequest dials a fresh connection per reque",
-      "src/daemon/daemon.ts|security|Pipelined concurrent dispatch bounds only inbound frames and execution slots, but replies are fire-and-forget with no ou"
+      "src/doctor/heal.ts|correctness|failingIds only counts status==='fail', so persistent control-channel/agentos 'warn' (stopped-daemon shape) is never add",
+      "src/realm/compose.ts|correctness|Daemon heal always throws SCHEMA_INVALID when policyPath is omitted: compose passes policyPath: options.policyPath (unde",
+      "src/tools/dispatch.ts|security|heal runs host-side diagnose-and-repair (settings state/run/session-store modes, creates secret/sandbox private roots, p"
     ]
   },
   "perLens": [
@@ -314,9 +232,9 @@
     },
     {
       "lens": "ember",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -328,9 +246,9 @@
     },
     {
       "lens": "security",
-      "raised": 3,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -342,7 +260,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-354-d25aa7193e71",
+    "runId": "ci-swcstudiospace/realm-355-14f8dce8abae",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

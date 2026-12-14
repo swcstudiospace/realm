@@ -2,7 +2,7 @@
 // session: a legacy `initialize` handshake with tools/list and tools/call status, then the same calls as modern
 // requests (protocol version in _meta) and a request naming an unsupported version. The result shapes must match
 // the revision each era names (src/mcp/protocol.ts), and the status tool's snapshot and display must match what
-// `realm status` prints for the same runtime. Both eras must also list the eleven tools with the pinned title and annotations (an
+// `realm status` prints for the same runtime. Both eras must also list the twelve tools with the pinned title and annotations (an
 // independent literal table below, never read from dist or src). Run `npm run build` first; check:mcp does not build.
 //
 // realm mcp answers the handshake before its boot settles (Phase 33), so the first reply is not a readiness signal: the session
@@ -97,6 +97,7 @@ export const EXPECTED_ANNOTATIONS = {
   checkpoint_restore: { title: "Restore checkpoint", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   checkpoint_list: { title: "List checkpoints", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   rollback: { title: "Roll back writes", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+  heal: { title: "Heal realm", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
 };
 
 const HINT_KEYS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"];
@@ -106,7 +107,7 @@ function isPlainObject(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// Checks one tools/list array against EXPECTED_ANNOTATIONS: exactly the eleven tools (no missing, extra or duplicate name), each
+// Checks one tools/list array against EXPECTED_ANNOTATIONS: exactly the twelve tools (no missing, extra or duplicate name), each
 // with a top-level title equal to the expected one and to annotations.title, and an annotations object with exactly the five
 // keys and the four explicit boolean hints. Throws through expect; every message starts with the label and names the tool.
 export function checkAnnotations(tools, label) {
@@ -117,7 +118,7 @@ export function checkAnnotations(tools, label) {
     expect(names.filter((candidate) => candidate === name).length === 1, `${label}: tool ${name} must be listed exactly once`);
   }
   for (const name of names) {
-    expect(expectedNames.includes(name), `${label}: tool ${String(name)} is not one of the eleven tools`);
+    expect(expectedNames.includes(name), `${label}: tool ${String(name)} is not one of the twelve tools`);
   }
   for (const tool of tools) {
     const name = tool.name;
@@ -136,7 +137,7 @@ export function checkAnnotations(tools, label) {
   }
 }
 
-// Checks the protocol shapes of one session as main() sends it (ids 1 to 7), including the title and annotations of the eleven
+// Checks the protocol shapes of one session as main() sends it (ids 1 to 7), including the title and annotations of the twelve
 // tools in both eras (checkAnnotations) and that the two eras list identical tool objects. Throws on the first violation.
 // expectedVersion is the package version: both agent surfaces must advertise it, not a placeholder.
 export function checkEras(replies, expectedVersion) {

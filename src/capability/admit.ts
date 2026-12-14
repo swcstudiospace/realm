@@ -48,6 +48,7 @@ export function requiredCapability(rawTool: unknown): RequiredCapability {
     case "checkpoint_create":
     case "checkpoint_restore":
     case "rollback":
+    case "heal":
       return "fs.destructive";
     case "checkpoint_list":
       return "fs.list";

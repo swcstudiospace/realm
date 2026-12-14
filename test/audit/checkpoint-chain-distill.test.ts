@@ -1,4 +1,4 @@
-// Distillation of all eleven tools into checkpoint records (Phase 91 tools + Phase 92
+// Distillation of all twelve tools into checkpoint records (Phase 91 tools + Phase 92
 // distillation): checkpoint_create/restore/list, rollback and edit pairs now enter the chain,
 // and an edit's inner write pair is distilled exactly once (no double-count).
 

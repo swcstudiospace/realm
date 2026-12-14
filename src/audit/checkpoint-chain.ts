@@ -77,6 +77,7 @@ const TOOL_NAMES: readonly string[] = [
   "checkpoint_restore",
   "checkpoint_list",
   "rollback",
+  "heal",
 ];
 
 // The first retry delay after a failed publish, and the cap the doubling stops at.

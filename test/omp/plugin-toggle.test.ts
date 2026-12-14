@@ -112,7 +112,7 @@ void test("toggle on (explicit 1): 10 tools registered, widget paints, 0 under-b
     },
   });
   assert.equal(pi.registrations.length, 10, "on registers all 10 Realm tools");
-  assert.deepEqual(pi.commands, ["realm-retry"]);
+  assert.deepEqual(pi.commands, ["realm-retry", "realm-heal"]);
   // renderRealmStatus is the paint funnel: widget only, compact label text, 0 under-bar.
   renderRealmStatus(ui, snapshot, "fail-closed", true);
   assert.equal(ui.widgetCalls.length, 1);

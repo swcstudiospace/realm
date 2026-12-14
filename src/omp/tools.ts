@@ -3,15 +3,15 @@
 // validates the input, takes the lock, writes the audit lines and applies the state gate, so none of that
 // is repeated here. The Omp parameter schemas are hints for the model; the daemon schema is the authority.
 //
-// Names. The ten names are the frozen ToolCall keys a model needs (retry stays command-only). Omp gives an extension tool that
+// Names. The ten names are the frozen ToolCall keys a model needs (retry and heal stay command-only). Omp gives an extension tool that
 // shares a built-in's name the built-in's place (spike S1), so the Realm read, write and edit replace the
-// built-ins of the same name. There is no glob tool, and retry is the realm-retry command, not a tool.
+// built-ins of the same name. There is no glob tool, and retry and heal are commands, not tools.
 
 import type { PolicyMode, ToolCall, ToolName } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 
-export type RealmToolName = Exclude<ToolName, "retry">;
+export type RealmToolName = Exclude<ToolName, "retry" | "heal">;
 
 export const REALM_TOOL_NAMES: readonly RealmToolName[] = Object.freeze(["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback"] as const);
 

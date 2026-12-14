@@ -237,6 +237,7 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     exec,
     clock,
     runOpenShell,
+    env: options.env ?? {},
     ...(options.teardownTimeoutMs !== undefined ? { teardownTimeoutMs: options.teardownTimeoutMs } : {}),
     ...(options.bindingWaitMs !== undefined ? { bindingWaitMs: options.bindingWaitMs } : {}),
     ...(options.anchorPublisher !== undefined ? { anchorPublisher: options.anchorPublisher } : {}),

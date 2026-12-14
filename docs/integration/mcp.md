@@ -172,6 +172,7 @@ Realm's behaviour. Each tool lists these values, in this order:
 | `checkpoint_restore` | Restore checkpoint | false | true | true | false | Replaces the whole workspace tree from the checkpoint, so destructive. Restoring the same checkpoint again leaves the same tree, so idempotent. Closed domain: the bound workspace and its checkpoints. |
 | `checkpoint_list` | List checkpoints | true | false | true | false | Lists the bound session's checkpoints and changes nothing. As `read`. |
 | `rollback` | Roll back writes | false | true | false | false | Restores or deletes workspace files by reverse-order replay towards a seq or past a correlation id, so destructive. A repeat re-plans against a new head, so not idempotent; the `dryRun` form only plans, but the broader value asks once for both. Closed domain: the bound workspace and its audit chain. |
+| `heal` | Heal realm | false | true | true | false | Mutates Realm state (directory modes, private roots, daemon/session seams), so destructive. A repeat on a healthy realm changes nothing, so idempotent; the `dryRun` form only plans, but the broader value asks once for both. Closed domain. |
 <!-- mcp-tool-annotations:end -->
 
 Both eras emit the same `title` and `annotations` objects: the legacy `tools/list` result has only `tools`, the modern one adds `resultType`, `ttlMs` and `cacheScope`, and nothing else differs. The table is static for the life of the process, so a description or an annotation cannot change after a host approved the server.
@@ -232,8 +233,9 @@ It gives no defence against a same-user reader of the token, the process environ
 | `checkpoint_restore` | `fs.destructive` |
 | `checkpoint_list` | `fs.list` |
 | `rollback` | `fs.destructive` |
+| `heal` | `fs.destructive` |
 
-**Profiles.** A host with no entry in `profiles` gets all seven capabilities. A host whose entry is the empty list gets a token that can only call `status`. A capability listed for a host that the policy cannot grant stays in the token, and the policy gates still apply after it. `retry` maps to `daemon.attach` because it can re-create the sandbox, so no read-only profile holds it. `checkpoint_create`, `checkpoint_restore` and `rollback` map to `fs.destructive` because each can replace or delete workspace content wholesale, so a read-only profile cannot accidentally carry them.
+**Profiles.** A host with no entry in `profiles` gets all seven capabilities. A host whose entry is the empty list gets a token that can only call `status`. A capability listed for a host that the policy cannot grant stays in the token, and the policy gates still apply after it. `retry` maps to `daemon.attach` because it can re-create the sandbox, so no read-only profile holds it. `checkpoint_create`, `checkpoint_restore` and `rollback` map to `fs.destructive` because each can replace or delete workspace content wholesale, so a read-only profile cannot accidentally carry them. `heal` also maps to `fs.destructive` because it mutates Realm state (directory modes, private roots, daemon/session seams).
 
 **Unlabelled hosts.** In `enforce`, a stdio host started without the host flag has no host to attach as, and every call it makes is refused with `POLICY_DENIED`. The operator adds the host flag (`realm mcp --host ID`, or `realm acp --host ID`). With `off` nothing changes. A stale client that sends no token to a daemon in `enforce` is refused, not admitted (the refusal reason of `POLICY_DENIED` names capability tokens and `realm doctor`, and the doctor item says what to do); a client that meets an older daemon that does not know `capability-attach` sends no token, which is right for a daemon that enforces nothing. The next paragraph is the migration path for the new default.
 
