@@ -364,6 +364,12 @@ HITL 2026-12-14 (owner answers): heal autonomy full_auto; heal surface CLI+Omp+M
 - [x] **V15-SUB**: Env-configured Substrate MCP reader backs knowledge tools with memory/docs search, fail-closed when unset/down — taken into Phase 97
 - [x] **V15-ADOPT**: Per-cause detectors + fixes for projects that don't use Realm tools, surfaced in doctor + runbook — taken into Phase 98
 
+## v16.0 Dev tools inside Realm (HITL 2026-12-14)
+
+HITL 2026-12-14 (owner answers): egress registry_plus_github (default template egressAllow registry.npmjs.org + github.com); image_tools bake in all commands.
+
+- [ ] **V16-TOOLS**: Inside every Realm sandbox, git and pnpm (pinned) plus curl/jq/ripgrep/ssh-client are present and runnable; /sandbox home exists; git safe.directory covers /workspace; pnpm install works against the allowed registries; doctor reports dev-tools readiness — taken into Phase 99
+
 ## Carried from v2.0 (not in this milestone)
 
 - [ ] **FS-02**: Path resolution is race-resistant: components are opened relative to a pinned root descriptor with no-follow semantics, so a symlink swapped between check and open is rejected (Accepted limitation, Phase 27 disposition, 2026-11-17: the requirement text is unmet; owner-confirmed approximation of 2026-10-23)

@@ -1,20 +1,20 @@
 ---
 gsd_state_version: "1.0"
-milestone: v15.0
-milestone_name: Self-healing, concurrent tools, knowledge in the flow
-current_phase: 98
-status: completed
+milestone: v16.0
+milestone_name: Dev tools inside Realm (git, pnpm, egress)
+current_phase: 99
+status: in_progress
 stopped_at: v15.0 shipped 2026-12-14 with accepted limitations — audit `.planning/v15.0-MILESTONE-AUDIT.md` (live Substrate proof pending operator token/server; heal bounds documented)
 last_updated: "2026-12-14T13:30:00.000Z"
 last_activity: 2026-12-14
 last_activity_desc: Milestone v15.0 shipped (PRs #354/#355/#356/#358/#359 merged); closeout audit recorded
 state_head: e6bc94d5
 progress:
-  total_phases: 5
-  completed_phases: 5
+  total_phases: 1
+  completed_phases: 0
   total_plans: 0
   completed_plans: 0
-  percent: 100
+  percent: 0
 ---
 
 # Project State
