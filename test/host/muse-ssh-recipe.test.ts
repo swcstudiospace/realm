@@ -5,12 +5,17 @@
 // Muse over SSH run is claimed here; in-memory plans only and no Muse binary runs, so the suite proves
 // Realm's recipe behaviour against the row, nothing about the SSH profile itself.
 
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
+import { createHostAdapter, type HostAdapterDeps, type RecipeHostAdapter } from "../../src/host/adapter.js";
+import { defaultManifestFor } from "../../src/host/manifest.js";
 import { HostRefusal, ownedPart, planRecipe, sha256Text, type PlanState } from "../../src/host/recipe.js";
 import { HOST_RUNTIMES } from "../../src/host/runtimes.js";
 import type { InstallRecipe } from "../../src/host/types.js";
+import { captureLog, makeFixtureHost, type FixtureHost } from "../support/fixture-host.js";
 
 const WORKSPACE = "/srv/ws";
 const KEY_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test";
@@ -86,4 +91,68 @@ void test("HOSTID-01 muse-ssh: a completed recipe refuses a foreign line for the
     () => planRecipe(recipe, planState("install", new Map([["authorized_keys", foreign]]))),
     (error: unknown) => error instanceof HostRefusal && error.refusal === "foreign-content",
   );
+});
+
+// ---- status against the unmodified table recipe --------------------------------------
+//
+// Status builds its adapter from the runtime table, whose muse-ssh recipe carries the empty
+// workspace/keyLine placeholders: the per-deployment values exist only in the receipt (as the
+// owned line's hash) and in the installed authorized_keys line itself. Status must therefore
+// verify the ssh entry by the receipt's ownedSha256, never by re-rendering the table recipe
+// (rendering the placeholders throws SCHEMA_INVALID, which used to surface as "unreadable").
+
+const PLAIN_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIplain plain@test\n";
+
+async function installedSshAdapter(t: TestContext): Promise<{ host: FixtureHost; adapter: RecipeHostAdapter; file: string }> {
+  const host = makeFixtureHost(t);
+  const log = captureLog();
+  let counter = 0;
+  const deps: HostAdapterDeps = {
+    stateDir: host.stateDir,
+    adaptersDir: host.adaptersDir,
+    logger: log.logger,
+    now: () => new Date("2026-01-01T00:00:00.000Z"),
+    newCorrelationId: () => {
+      counter += 1;
+      return `corr-${String(counter)}`;
+    },
+    readTimeoutMs: 2000,
+  };
+  // The adapter under test is built from the UNMODIFIED table entry (placeholder recipe).
+  const adapter = createHostAdapter(HOST_RUNTIMES["muse-ssh"], defaultManifestFor("muse-ssh", "1.2.3"), deps);
+  mkdirSync(join(host.home, ".config", "muse"), { recursive: true });
+  mkdirSync(join(host.home, ".ssh"), { recursive: true });
+  const file = join(host.home, ".ssh", "authorized_keys");
+  writeFileSync(file, NEIGHBOR_LINE + PLAIN_LINE);
+  const installed = await adapter.install(host.env, { dryRun: false, workspace: WORKSPACE, keyLine: KEY_LINE });
+  assert.equal(installed.status, "installed");
+  const content = readFileSync(file, "utf8");
+  assert.ok(content.includes(SSH_LINE), "the rendered forced line was installed alongside the plain lines");
+  assert.ok(content.startsWith(NEIGHBOR_LINE + PLAIN_LINE), "the pre-existing plain lines are untouched");
+  return { host, adapter, file };
+}
+
+void test("muse-ssh status: an intact install verifies ok against the placeholder table recipe", async (t) => {
+  const { host, adapter } = await installedSshAdapter(t);
+  const found = await adapter.status(host.env);
+  assert.equal(found.status, "installed");
+  assert.deepEqual(found.entries, [{ path: "authorized_keys", state: "ok" }]);
+});
+
+void test("muse-ssh status: one tampered character in the forced line is drifted, not unreadable", async (t) => {
+  const { host, adapter, file } = await installedSshAdapter(t);
+  const tampered = readFileSync(file, "utf8").replace("/srv/ws", "/srv/wx");
+  assert.notEqual(tampered, readFileSync(file, "utf8"));
+  writeFileSync(file, tampered);
+  const found = await adapter.status(host.env);
+  assert.equal(found.status, "drifted");
+  assert.deepEqual(found.entries, [{ path: "authorized_keys", state: "drifted" }]);
+});
+
+void test("muse-ssh status: the forced line removed, plain lines left, is drifted, not unreadable", async (t) => {
+  const { host, adapter, file } = await installedSshAdapter(t);
+  writeFileSync(file, NEIGHBOR_LINE + PLAIN_LINE);
+  const found = await adapter.status(host.env);
+  assert.equal(found.status, "drifted");
+  assert.deepEqual(found.entries, [{ path: "authorized_keys", state: "drifted" }]);
 });

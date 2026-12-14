@@ -165,7 +165,7 @@ function entryState(entry: ReceiptEntry, content: string | null, recipe: Install
   if (recipe === null || recipe.kind !== entry.kind || recipe.kind === "bundle-copy") {
     return resumeDecision(entry, sha256Text(content)) === "done" ? "ok" : "drifted";
   }
-  const owned = ownedPart(recipe, content);
+  const owned = ownedPart(recipe, content, entry.ownedSha256); // the receipt hash lets the ssh kind verify by hash (planSshUninstall pattern): its table recipe is a placeholder whose re-render throws, reading intact installs as "unreadable"
   if (!owned.parsed) {
     return "unreadable";
   }

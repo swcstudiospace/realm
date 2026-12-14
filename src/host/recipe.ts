@@ -1139,7 +1139,7 @@ export function planRecipe(recipe: InstallRecipe, state: PlanState): RecipePlan 
 // The part of `content` a receipt entry owns, hashed. json-merge: the canonical value at the key path. text-block: the text
 // between the markers. toml-table: the table text. yaml-map: the canonical parsed entry. bundle-copy: the whole file. `parsed` is false when the content cannot be parsed (not a JSON object, or a
 // broken marker layout); `sha256` is null when it parsed but the owned part is absent. Used by status against the receipt.
-export function ownedPart(recipe: InstallRecipe, content: string): { readonly parsed: boolean; readonly sha256: string | null } {
+export function ownedPart(recipe: InstallRecipe, content: string, ownedSha256?: string): { readonly parsed: boolean; readonly sha256: string | null } {
   try {
     if (recipe.kind === "bundle-copy") {
       return { parsed: true, sha256: sha256Text(content) };
@@ -1155,7 +1155,7 @@ export function ownedPart(recipe: InstallRecipe, content: string): { readonly pa
       return { parsed: true, sha256: location === null ? null : sha256Text(location.text) };
     }
     if (recipe.kind === "ssh-forced-command") {
-      return ownedSshForcedPart(recipe, content);
+      return ownedSha256 === undefined ? ownedSshForcedPart(recipe, content) : { parsed: true, sha256: sshLines(content).some((c) => sha256Text(c.text) === ownedSha256) ? ownedSha256 : null };
     }
     const found = lookup(parseJsonObject(content), recipe.keyPath);
     return { parsed: true, sha256: found.found ? sha256Text(canonicalJson(found.value)) : null };
