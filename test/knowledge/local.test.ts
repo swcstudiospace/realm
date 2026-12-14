@@ -206,3 +206,39 @@ void test("V15-KNOW: kb_search over an absent workspace root is an empty result"
   assert.deepEqual(searchKb(join(base, "absent"), "needle"), { hits: [] });
   assert.throws(() => searchKb(base, ""), throwsCode("SCHEMA_INVALID"));
 });
+
+void test("V15-KNOW: kb_search does not descend a symlinked directory", (t) => {
+  const base = makeBase(t);
+  const ws = join(base, "ws");
+  const outside = join(base, "outside");
+  mkdirSync(join(outside, "deep"), { recursive: true });
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(outside, "deep", "secret.md"), "needle secret");
+  writeFileSync(join(ws, "real.md"), "needle real");
+  symlinkSync(outside, join(ws, "link"));
+  const result = searchKb(ws, "needle");
+  assert.deepEqual(result.hits.map((hit) => hit.name), ["real.md"]);
+});
+
+void test("V15-KNOW: a symlinked skill directory is skipped by listSkills and refused by readSkill", (t) => {
+  const base = makeBase(t);
+  const dir = join(base, "skills");
+  const outsideRoot = join(base, "outside-root");
+  writeSkill(outsideRoot, "alpha", "outside body");
+  mkdirSync(dir, { recursive: true });
+  symlinkSync(join(outsideRoot, "alpha"), join(dir, "alpha"));
+  assert.deepEqual(listSkills([dir]), { skills: [] });
+  assert.throws(() => readSkill([dir], "alpha"), throwsCode("PATH_ESCAPE"));
+});
+
+void test("V15-KNOW: lessons search skips a symlinked lesson file", (t) => {
+  const base = makeBase(t);
+  const lessons = join(base, "lessons");
+  const outside = join(base, "outside.md");
+  writeFileSync(outside, "needle secret");
+  mkdirSync(lessons, { recursive: true });
+  symlinkSync(outside, join(lessons, "linked.md"));
+  writeFileSync(join(lessons, "real.md"), "needle real");
+  const result = searchLessons(lessons, "needle");
+  assert.deepEqual(result.hits.map((hit) => hit.name), ["real"]);
+});

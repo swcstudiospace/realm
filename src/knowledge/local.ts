@@ -9,17 +9,20 @@
 // target is a symlink or a non-regular file therefore refuses with PATH_ESCAPE, as
 // src/fs/read.ts refuses a non-regular workspace file; an absent target is a result with
 // status "absent", as a workspace read reports absence. Scans (list, search) skip entries
-// they cannot pin, and an absent scan directory is an empty result, never an error.
+// they cannot pin, and an absent scan directory is an empty result, never an error. Every
+// traversal walks through pinned directory descriptors (/proc/self/fd/<fd>, Linux as in
+// src/fs/temp-sweep.ts), so a directory swapped for a symlink after listing cannot redirect
+// a recursion or an open outside the bound root.
 //
 // Bounds are constants, not policy keys: a list returns at most 50 entries, a read at
 // most 64 KiB, a search at most 20 hits with a 200-character excerpt each. A name is one
 // basename-safe component; anything with a separator or an escape is SCHEMA_INVALID
 // before any path is built (the frozen tool schema enforces the same shape).
 
-import { closeSync, constants, fstatSync, openSync, readdirSync, readSync, type Dirent } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, opendirSync, readSync, type Dir, type Dirent } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { makeRealmError } from "../core/errors.js";
-import { errnoOf } from "../fs/canonicalize.js";
+import { errnoOf, PROC_FD_DIR } from "../fs/canonicalize.js";
 import type { EnvironmentLike } from "../session/paths.js";
 
 const LIST_MAX = 50;
@@ -106,24 +109,47 @@ export function resolveSkillDirs(env: EnvironmentLike): readonly string[] {
 export function listSkills(skillDirs: readonly string[], query?: string): SkillsListValue {
   const found = new Map<string, SkillListItem>();
   for (const dir of skillDirs) {
-    for (const entry of sortedEntries(dir)) {
-      if (entry.isDirectory() && !entry.name.startsWith(".")) {
-        const file = join(dir, entry.name, "SKILL.md");
-        if (!found.has(entry.name)) {
-          const item = skillItemOf(entry.name, file);
-          if (item !== undefined) {
-            found.set(entry.name, item);
-          }
+    const rootFd = openPinnedDirLenient(dir);
+    if (rootFd === undefined) {
+      continue;
+    }
+    try {
+      const entries = sortedEntries(rootFd);
+      if (entries === undefined) {
+        continue;
+      }
+      const viaRoot = join(PROC_FD_DIR, String(rootFd));
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) {
+          continue;
         }
-      } else if (entry.isFile() && entry.name.endsWith(".md")) {
-        const name = entry.name.slice(0, -".md".length);
-        if (name !== "" && !found.has(name)) {
-          const item = skillItemOf(name, join(dir, entry.name));
-          if (item !== undefined) {
-            found.set(name, item);
+        if (entry.isDirectory() && !entry.name.startsWith(".")) {
+          if (!found.has(entry.name)) {
+            const subFd = openPinnedDirLenient(join(viaRoot, entry.name));
+            if (subFd === undefined) {
+              continue;
+            }
+            try {
+              const item = skillItemOf(entry.name, join(PROC_FD_DIR, String(subFd), "SKILL.md"));
+              if (item !== undefined) {
+                found.set(entry.name, item);
+              }
+            } finally {
+              closeSync(subFd);
+            }
+          }
+        } else if (entry.isFile() && entry.name.endsWith(".md")) {
+          const name = entry.name.slice(0, -".md".length);
+          if (name !== "" && !found.has(name)) {
+            const item = skillItemOf(name, join(viaRoot, entry.name));
+            if (item !== undefined) {
+              found.set(name, item);
+            }
           }
         }
       }
+    } finally {
+      closeSync(rootFd);
     }
   }
   const needle = query?.toLowerCase();
@@ -143,11 +169,29 @@ export function listSkills(skillDirs: readonly string[], query?: string): Skills
 export function readSkill(skillDirs: readonly string[], rawName: string): KnowledgeReadValue {
   const name = safeName(rawName);
   for (const dir of skillDirs) {
-    for (const candidate of [join(dir, name, "SKILL.md"), join(dir, `${name}.md`)]) {
-      const read = readPinnedStrict(candidate, READ_MAX_BYTES);
+    const rootFd = openPinnedDir(dir);
+    if (rootFd === undefined) {
+      continue;
+    }
+    try {
+      const viaRoot = join(PROC_FD_DIR, String(rootFd));
+      const subFd = openPinnedDir(join(viaRoot, name));
+      if (subFd !== undefined) {
+        try {
+          const read = readPinnedStrict(join(PROC_FD_DIR, String(subFd), "SKILL.md"), READ_MAX_BYTES);
+          if (read !== undefined) {
+            return { status: "found", name, ...read };
+          }
+        } finally {
+          closeSync(subFd);
+        }
+      }
+      const read = readPinnedStrict(join(viaRoot, `${name}.md`), READ_MAX_BYTES);
       if (read !== undefined) {
         return { status: "found", name, ...read };
       }
+    } finally {
+      closeSync(rootFd);
     }
   }
   return { status: "absent", name };
@@ -159,17 +203,30 @@ export function readSkill(skillDirs: readonly string[], rawName: string): Knowle
 export function searchLessons(lessonsDir: string, query: string): KnowledgeSearchValue {
   const needle = safeQuery(query);
   const hits: KnowledgeSearchHit[] = [];
-  for (const entry of sortedEntries(lessonsDir)) {
-    if (hits.length >= SEARCH_MAX_HITS) {
-      break;
+  const rootFd = openPinnedDirLenient(lessonsDir);
+  if (rootFd === undefined) {
+    return { hits };
+  }
+  try {
+    const entries = sortedEntries(rootFd);
+    if (entries === undefined) {
+      return { hits };
     }
-    if (!entry.isFile() || !entry.name.endsWith(".md")) {
-      continue;
+    const viaRoot = join(PROC_FD_DIR, String(rootFd));
+    for (const entry of entries) {
+      if (hits.length >= SEARCH_MAX_HITS) {
+        break;
+      }
+      if (entry.isSymbolicLink() || !entry.isFile() || !entry.name.endsWith(".md")) {
+        continue;
+      }
+      const hit = searchFile(join(viaRoot, entry.name), entry.name.slice(0, -".md".length), needle);
+      if (hit !== undefined) {
+        hits.push(hit);
+      }
     }
-    const hit = searchFile(join(lessonsDir, entry.name), entry.name.slice(0, -".md".length), needle);
-    if (hit !== undefined) {
-      hits.push(hit);
-    }
+  } finally {
+    closeSync(rootFd);
   }
   return { hits };
 }
@@ -178,8 +235,16 @@ export function searchLessons(lessonsDir: string, query: string): KnowledgeSearc
 export function readLesson(lessonsDir: string, rawName: string): KnowledgeReadValue {
   const name = safeName(rawName);
   const file = name.endsWith(".md") ? name : `${name}.md`;
-  const read = readPinnedStrict(join(lessonsDir, file), READ_MAX_BYTES);
-  return read === undefined ? { status: "absent", name } : { status: "found", name, ...read };
+  const rootFd = openPinnedDir(lessonsDir);
+  if (rootFd === undefined) {
+    return { status: "absent", name };
+  }
+  try {
+    const read = readPinnedStrict(join(PROC_FD_DIR, String(rootFd), file), READ_MAX_BYTES);
+    return read === undefined ? { status: "absent", name } : { status: "found", name, ...read };
+  } finally {
+    closeSync(rootFd);
+  }
 }
 
 // Searches the markdown files under the bound workspace root. The walk never follows a
@@ -189,30 +254,54 @@ export function readLesson(lessonsDir: string, rawName: string): KnowledgeReadVa
 export function searchKb(workspaceRoot: string, query: string): KnowledgeSearchValue {
   const needle = safeQuery(query);
   const hits: KnowledgeSearchHit[] = [];
+  const rootFd = openPinnedDirLenient(workspaceRoot);
+  if (rootFd === undefined) {
+    return { hits };
+  }
   const budget = { files: 0 };
-  walkKb(workspaceRoot, "", needle, hits, budget);
+  try {
+    walkKb(rootFd, "", needle, hits, budget);
+  } finally {
+    closeSync(rootFd);
+  }
   return { hits };
 }
 
 function walkKb(
-  dir: string,
+  fd: number,
   relDir: string,
   needle: string,
   hits: KnowledgeSearchHit[],
   budget: { files: number },
 ): void {
-  for (const entry of sortedEntries(dir)) {
+  const entries = sortedEntries(fd);
+  if (entries === undefined) {
+    return;
+  }
+  const viaDir = join(PROC_FD_DIR, String(fd));
+  for (const entry of entries) {
     if (hits.length >= SEARCH_MAX_HITS || budget.files >= KB_SCAN_MAX_FILES) {
       return;
     }
     const rel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
+    if (entry.isSymbolicLink()) {
+      continue;
+    }
     if (entry.isDirectory()) {
       if (!entry.name.startsWith(".") && KB_SKIP_DIRS[entry.name] !== true) {
-        walkKb(join(dir, entry.name), rel, needle, hits, budget);
+        const childFd = openPinnedDirLenient(join(viaDir, entry.name));
+        if (childFd === undefined) {
+          continue;
+        }
+        try {
+          walkKb(childFd, rel, needle, hits, budget);
+        } finally {
+          closeSync(childFd);
+        }
       }
     } else if (entry.isFile() && entry.name.endsWith(".md")) {
       budget.files += 1;
-      const hit = searchFile(join(dir, entry.name), rel, needle);
+      const hit = searchFile(join(viaDir, entry.name), rel, needle);
       if (hit !== undefined) {
         hits.push(hit);
       }
@@ -242,6 +331,48 @@ interface PinnedContent {
   readonly content: string;
   readonly bytes: number;
   readonly truncated: boolean;
+}
+
+// Opens dir with O_DIRECTORY|O_NOFOLLOW|O_NONBLOCK, refusing a symlink at the final
+// component. ENOENT/ENOTDIR (an absent directory, a file in its place) is undefined;
+// any other failure is PATH_ESCAPE. The caller closes the returned descriptor, and
+// every later step inside dir acts through /proc/self/fd/<fd>.
+function openPinnedDir(dir: string): number | undefined {
+  let fd: number;
+  try {
+    fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error: unknown) {
+    const code = errnoOf(error);
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return undefined;
+    }
+    throw makeRealmError("PATH_ESCAPE");
+  }
+  let isDir: boolean;
+  try {
+    isDir = fstatSync(fd).isDirectory();
+  } catch {
+    closeSync(fd);
+    throw makeRealmError("PATH_ESCAPE");
+  }
+  if (!isDir) {
+    closeSync(fd);
+    throw makeRealmError("PATH_ESCAPE");
+  }
+  return fd;
+}
+
+// The scan form: any directory that cannot be pinned is skipped, never a refusal of
+// the whole scan.
+function openPinnedDirLenient(dir: string): number | undefined {
+  try {
+    return openPinnedDir(dir);
+  } catch (error: unknown) {
+    if (error instanceof Error) {
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 // The strict pinned read of a named target: absent (ENOENT, ENOTDIR) is undefined; a
@@ -311,20 +442,33 @@ function captureCapped(fd: number, maxBytes: number): PinnedContent {
   return { content: bytes.toString("utf8"), bytes: bytes.length, truncated };
 }
 
-// The entries of one directory in name order. An absent or unreadable directory (a file
-// in its place included) yields no entries: absence is an empty result, never an error.
-function sortedEntries(dir: string): Dirent[] {
-  let entries: Dirent[];
+// The entries of the directory held open as fd, in name order, read through its pinned
+// descriptor. An absent or unreadable directory is undefined: absence is an empty
+// result, never an error.
+function sortedEntries(fd: number): Dirent[] | undefined {
+  let dir: Dir;
   try {
-    entries = readdirSync(dir, { withFileTypes: true });
+    dir = opendirSync(join(PROC_FD_DIR, String(fd)));
   } catch (error: unknown) {
     const code = errnoOf(error);
     if (code === "ENOENT" || code === "ENOTDIR" || code === "EACCES") {
-      return [];
+      return undefined;
     }
     throw error;
   }
-  return entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  try {
+    const entries: Dirent[] = [];
+    for (;;) {
+      const entry = dir.readSync();
+      if (entry === null) {
+        break;
+      }
+      entries.push(entry);
+    }
+    return entries.sort((left, right) => (left.name < right.name ? -1 : left.name > right.name ? 1 : 0));
+  } finally {
+    dir.closeSync();
+  }
 }
 
 // One list item from a skill file's head, or undefined when the file cannot be pinned
