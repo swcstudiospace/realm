@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.15.4] - 2026-12-14
+
+### Added
+- feat(doctor): workspace-traversable check + heal o+x repair (Phase 98, V15-ADOPT) (#358) (68b8e888)
+
 ## [0.15.3] - 2026-12-14
 
 ### Added
