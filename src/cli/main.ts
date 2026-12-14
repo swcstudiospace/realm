@@ -59,7 +59,7 @@ import { runCheckpointCommand } from "./checkpoint.js";
 import { runRollbackCommand } from "./rollback.js";
 import { runHostCommand } from "./host.js";
 import { runStdioHost, type StdioHostFormat, type StdioSignal, type StdioSignals } from "./stdio-host.js";
-import { runSshSession } from "./ssh-session.js";
+import { runSshSession, sshSessionEntryOptions } from "./ssh-session.js";
 import { INIT_USAGE, InitRefusal, parseInitArgs, runInitWithHosts } from "./init.js";
 
 export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "heal", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback"] as const;
@@ -961,7 +961,7 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
   const socketPath = controlSocketPath(stateDir);
   switch (command) {
     case "ssh-session":
-      return runSshSession(parsed.words, { env: deps.env, stateDir, socketPath });
+      return runSshSession(parsed.words, { env: deps.env, stateDir, socketPath }, sshSessionEntryOptions());
     case "up":
     case "mcp":
     case "acp": {

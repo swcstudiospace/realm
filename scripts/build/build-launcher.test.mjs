@@ -96,3 +96,23 @@ test("real compile: the built launcher exists, is executable and refuses bad usa
   assert.equal(run.status, 97);
   assert.match(run.stderr, /usage/i);
 });
+
+test("real compile: --probe-abi prints the host Landlock ABI and exits 0", (t) => {
+  if (spawnSync(COMPILER, ["--version"], { encoding: "utf8" }).error !== undefined) {
+    t.skip("no C compiler on this host");
+    return;
+  }
+  const root = tempRoot();
+  copyFileSync(join(ROOT, LAUNCHER_SOURCE), join(root, LAUNCHER_SOURCE));
+  const result = buildLauncher(root);
+  assert.equal(result.code, 0, result.output);
+  const { output } = launcherPaths(root);
+  const probe = spawnSync(output, ["--probe-abi"], { encoding: "utf8" });
+  if (probe.status === 97) {
+    // A host with Landlock unavailable fails the probe closed; nothing more to assert there.
+    assert.match(probe.stderr, /probe failed/i);
+    return;
+  }
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.match(probe.stdout, /^[1-9][0-9]*\n$/);
+});

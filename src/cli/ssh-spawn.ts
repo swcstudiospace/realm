@@ -6,13 +6,36 @@
 // gate closure (scripts/check/gate-closure.mjs) must never reach it: no gate entry imports
 // the CLI, and ssh-session.ts is not a gate entry or a gate dependency.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { renderConfinementRulesFile, type ConfinementRules } from "../host/confinement/landlock-rules.js";
+
+// Probes the host kernel's Landlock ABI through the launcher's --probe-abi mode: the launcher
+// is the one place the LANDLOCK_CREATE_RULESET_VERSION syscall already lives, and Node has no
+// Landlock syscall of its own, so the value the confinement rules are built from comes from
+// there rather than from a new ad-hoc probe path. Any failure — the launcher cannot run, exits
+// nonzero (its fail-closed 97), or prints something that is not a non-negative integer — is a
+// POLICY_DENIED: an unprobed host must never be guessed at, because a wrong guess either
+// refuses a working session or claims a CONNECT grant the kernel cannot honour.
+export function defaultProbeLandlockAbi(launcherPath: string): number {
+  let printed: string;
+  try {
+    printed = execFileSync(launcherPath, ["--probe-abi"], { encoding: "utf8", timeout: 10_000 });
+  } catch {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const abi = Number(printed.trim());
+  if (!Number.isInteger(abi) || !(abi >= 0) || String(abi) !== printed.trim()) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  return abi;
+}
+
+export type ProbeLandlockAbi = typeof defaultProbeLandlockAbi;
 
 export interface SpawnConfinedRequest {
   readonly launcherPath: string;

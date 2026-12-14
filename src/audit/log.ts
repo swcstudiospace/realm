@@ -95,6 +95,13 @@ export interface AuditEntryInput {
   readonly did?: string;
   // Optional graph binding (R1): written only when present, so a line without one is the pre-binding shape.
   readonly graphId?: string;
+  // Optional Landlock confinement profile of a designated ssh-session admission (P-SPE-26):
+  // the host Landlock ABI probed for the session and whether the unix CONNECT leg of its
+  // ruleset is active. Written only on that admission line, so every other line keeps its
+  // pre-profile shape; on an ABI < 5 host landlockConnect is false, making the reduced
+  // confinement profile visible in the audit rather than silent.
+  readonly landlockAbi?: number;
+  readonly landlockConnect?: boolean;
   // Optional tenancy (R3): written only when present, so a line without one is the pre-tenancy shape.
   readonly tenancy?: AuditTenancy;
 }
@@ -198,6 +205,8 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     (input.kid !== undefined && !AUDIT_KID.test(input.kid)) ||
     (input.did !== undefined && !AUDIT_DID.test(input.did)) ||
     (input.graphId !== undefined && !SAFE_SESSION_ID.test(input.graphId)) ||
+    (input.landlockAbi !== undefined && (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0))) ||
+    (input.landlockConnect !== undefined && typeof input.landlockConnect !== "boolean") ||
     (input.tenancy !== undefined && auditTenancyOf(input.tenancy) === undefined)
   ) {
     throw makeRealmError("SCHEMA_INVALID");
@@ -211,6 +220,8 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     ...(input.kid === undefined ? {} : { kid: input.kid }),
     ...(input.did === undefined ? {} : { did: input.did }),
     ...(input.graphId === undefined ? {} : { graphId: input.graphId }),
+    ...(input.landlockAbi === undefined ? {} : { landlockAbi: input.landlockAbi }),
+    ...(input.landlockConnect === undefined ? {} : { landlockConnect: input.landlockConnect }),
     ...(input.tenancy === undefined ? {} : { tenancy: input.tenancy }),
     tool: input.tool,
     outcome: input.outcome,

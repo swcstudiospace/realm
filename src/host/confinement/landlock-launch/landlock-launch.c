@@ -3,6 +3,7 @@
  * landlock-launch - apply a Landlock ruleset, then exec a command under it.
  *
  * Usage: landlock-launch RULES_FILE COMMAND [ARGS...]
+ *        landlock-launch --probe-abi   (print the host Landlock ABI, exit 0)
  *
  * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, REFER or
  * CONNECT), a space, then an absolute path. It creates a Landlock ruleset
@@ -286,15 +287,34 @@ static void add_connect_rule(int ruleset_fd, const char *path) {
 	}
 }
 
-int main(int argc, char **argv) {
-	if (3 > argc) {
-		fail("usage: landlock-launch RULES_FILE COMMAND [ARGS...]");
-	}
+/*
+ * The one Landlock ABI probe: sys_landlock_create_ruleset with
+ * LANDLOCK_CREATE_RULESET_VERSION. Fail-closed like every other path here.
+ */
+static int probe_abi(void) {
 	long abi_long = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
 	if (abi_long == -1) {
 		fail_with_errno("Landlock version probe failed (Landlock unavailable on this kernel?)");
 	}
-	int abi = (int)abi_long;
+	return (int)abi_long;
+}
+
+int main(int argc, char **argv) {
+	/*
+	 * Probe mode: `landlock-launch --probe-abi` prints the host Landlock ABI
+	 * as a decimal integer on stdout and exits 0, applying no ruleset and
+	 * exec'ing nothing. This is the seam the TypeScript entry probes through:
+	 * Node has no Landlock syscall, so the ABI value the rules are built
+	 * from comes from the same syscall this launcher already makes.
+	 */
+	if (argc == 2 && strcmp(argv[1], "--probe-abi") == 0) {
+		printf("%d\n", probe_abi());
+		return 0;
+	}
+	if (3 > argc) {
+		fail("usage: landlock-launch RULES_FILE COMMAND [ARGS...]");
+	}
+	int abi = probe_abi();
 	size_t count = 0;
 	struct realm_rule *rules = read_rules(argv[1], &count);
 	bool has_connect = false;
