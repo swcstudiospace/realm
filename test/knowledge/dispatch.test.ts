@@ -85,3 +85,21 @@ void test("V15-KNOW: a knowledge call runs while not active, like status (host-l
   const outcome = await h.dispatcher.call({ lessons_search: { query: "mutex" } });
   expectDone(outcome, "lessons_search");
 });
+
+// Muse F-4 disposition (PR 357): kb_search follows the read handler exactly. Both map to the
+// fs.read capability (src/capability/admit.ts), both serve the bound workspace host-side, and
+// neither is state-gated — while read returns whole files, kb_search returns at most 20
+// 200-character markdown excerpts, so it exposes strictly less than the read its profile
+// already grants. This pins that parity in a non-active state instead of gating kb_search alone.
+void test("V15-KNOW: kb_search mirrors read exactly while not active (no state gate, same workspace)", async (t) => {
+  const h = makeHarness(t, { state: "error" });
+  writeFileSync(join(h.ws, "notes.md"), "remember the needle protocol\n");
+  const read = await h.dispatcher.call({ read: { path: "notes.md", maxBytes: 1024 } });
+  expectDone(read, "read");
+  const searched = await h.dispatcher.call({ kb_search: { query: "needle" } });
+  expectDone(searched, "kb_search");
+  if (searched.outcome !== "done" || searched.tool !== "kb_search") {
+    assert.fail("expected a done kb_search");
+  }
+  assert.deepEqual(searched.value.hits.map((hit) => hit.name), ["notes.md"]);
+});

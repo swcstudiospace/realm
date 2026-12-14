@@ -50,15 +50,18 @@ the daemon it spawns, `src/daemon/main.ts` for the daemon itself, both through
 `resolveSubstrateConfig`); no other module reads them:
 
 - `REALM_SUBSTRATE_MCP_URL` — the `/mcp` endpoint. It must be an http(s) loopback URL
-  (`127.0.0.1`, `localhost` or `::1`); anything else resolves to not configured, so
-  the token is never sent off this machine.
-- `REALM_SUBSTRATE_TOKEN` — the bearer substrate's `/mcp` requires. The CLI hands
-  both names to a daemon it spawns through the spawn allowlist
-  (`src/daemon/spawn-env.ts`), where the token is the one named credential exception.
-  The token is sent only in the `Authorization` header to that loopback URL. It is
-  never logged, audited or put in an error: the client logs nothing, the dispatcher
-  audits no parameter summary for knowledge calls, and every failure is a catalogue
-  `RealmError`, which by construction carries no runtime text.
+  (`127.0.0.1`, `localhost` or `::1`) without URL userinfo; anything else resolves to
+  not configured, so the token is never sent off this machine.
+- `REALM_SUBSTRATE_TOKEN` — the bearer substrate's `/mcp` requires; it is required
+  alongside the URL. An unset or empty token also resolves to not configured:
+  substrate refuses a missing bearer with 401, so a tokenless endpoint could never
+  answer, and resolving it anyway would send query text to whatever loopback
+  listener held the port. The CLI hands both names to a daemon it spawns through
+  the spawn allowlist (`src/daemon/spawn-env.ts`), where the token is the one named
+  credential exception. The token is sent only in the `Authorization` header to that
+  loopback URL. It is never logged, audited or put in an error: the client logs
+  nothing, the dispatcher audits no parameter summary for knowledge calls, and every
+  failure is a catalogue `RealmError`, which by construction carries no runtime text.
 
 An already-running daemon keeps the endpoint its own entry resolved; changing the
 variables takes effect on the next daemon start, exactly as for `REALM_SKILL_DIRS`.
@@ -75,7 +78,7 @@ the local source:
 
 | Condition | Code | causeCode |
 | --- | --- | --- |
-| URL unset or not a loopback http(s) URL (substrate not configured) | `POLICY_DENIED` | — |
+| URL unset, not a loopback http(s) URL, carrying URL userinfo, or token unset/empty (substrate not configured) | `POLICY_DENIED` | — |
 | Substrate answers 401/403 | `REALM_NOT_ACTIVE` | `POLICY_DENIED` |
 | Exchange exceeds 5 s | `REALM_NOT_ACTIVE` | `TOOL_TIMEOUT` |
 | Substrate down, other non-2xx, oversize (> 256 KiB), malformed or tool-error reply | `REALM_NOT_ACTIVE` | `MCP_INPUT_FAILED` |
@@ -83,13 +86,63 @@ the local source:
 "Substrate not configured" is the meaning of the first row, not surfaced text: a
 `RealmError`'s reason always comes from the catalogue, so callers read the code.
 
+## Trust boundary and residual risk
+
+The bridge is operator opt-in: it exists only on a daemon whose entry edge was given
+both variables above, it runs daemon-side only, and it can call exactly one read-only
+tool (`memory_search`), whose excerpts are capped at 20 hits of 200 characters before
+they reach a caller. Three review findings (Muse, PR 357) record what that does and
+does not contain:
+
+- **The capability grant covers both lesson sources (F-5).** `lessons_search` maps
+  to `knowledge.read` whatever its `source`, so a host granted `knowledge.read` can
+  read substrate memory excerpts through the daemon-held bearer, not only host-local
+  lessons. There is no per-source capability split. The consent point is the
+  operator's: the substrate source refuses `POLICY_DENIED` until the operator
+  configures the endpoint and token on that daemon, so configuring them is the act
+  that extends every `knowledge.read` profile on that daemon to substrate excerpts.
+  A host that must not see substrate memory must not hold `knowledge.read` on a
+  daemon configured for the bridge.
+- **The loopback listener is not authenticated (F-6, F-7).** `resolveSubstrateConfig`
+  validates the URL string (loopback http(s), no userinfo, token required); it does
+  not and cannot authenticate the process answering on that port, and plain
+  loopback HTTP with a bearer has no peer authentication to check. A local
+  principal who binds the configured port while substrate is down can therefore
+  capture the bearer from the daemon's next search, replay it against the real
+  substrate, and return forged lesson-shaped excerpts. Realm's controls bound
+  where the token can go — loopback only, never to a redirect target (redirects
+  are not followed, and a refused redirect is pinned by test), never into an
+  error, log or audit line — but they do not prove who received it. This is the
+  same trust shape as any loopback bearer service, and weaker than the control
+  socket's same-user boundary (directory 0700, socket 0600): an unprivileged
+  loopback TCP port can be bound by a different local user, so the token must be
+  treated as a machine-local secret, not a per-user one. Operators who enable the
+  bridge should keep substrate resident so its port stays bound, prefer an IP
+  literal (`127.0.0.1` or `::1`) over `localhost` so no resolver sits between the
+  daemon and the port, and rotate the token if either is in doubt. Forged replies
+  are confined to `lessons_search` hit text — untrusted content in the same class
+  as a local lesson file — because the bridge has no write or exec surface.
+
+`kb_search` sits outside this boundary and follows the `read` tool exactly (Muse
+F-4): both map to `fs.read`, both serve the bound workspace from the host with no
+lifecycle state gate, and `kb_search` returns capped markdown excerpts where `read`
+returns whole files, so it exposes strictly less than the `read` its capability
+already grants. That parity is deliberate and pinned by test; gating `kb_search`
+alone would add no containment.
+
 ## Tests
 
 `test/knowledge/substrate.test.ts` runs the client and the dispatcher path against a
-fake substrate (`node:http` on a loopback ephemeral port): the two-POST wire shape
-and hit mapping (caps included), an SSE reply, 401, timeout, oversize, a down
-endpoint, the unconfigured refusal, and a token-leak assertion over the audit log.
-No test contacts a real substrate.
+fake substrate (`node:http` on a loopback ephemeral port): endpoint resolution
+(loopback-only, https and `::1`, userinfo and tokenless endpoints refused as not
+configured), the two-POST wire shape and hit mapping (caps, key fallbacks,
+bare-array and `structuredContent` payloads, empty entries), JSON and SSE framing
+(priming frames, last frame wins, frames under a JSON content type), a JSON-RPC
+error at either POST, malformed/scalar/empty replies, 401/403, other non-2xx, an
+unfollowed redirect, timeout, declared-length and chunked oversize, a down
+endpoint, the unconfigured refusal, and a token-leak assertion over errors and the
+audit log. `test/knowledge/dispatch.test.ts` pins the `kb_search`/`read` parity in a
+non-active state. No test contacts a real substrate.
 
 ## Open questions
 

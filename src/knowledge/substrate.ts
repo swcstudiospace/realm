@@ -61,9 +61,12 @@ const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
 };
 
 // The substrate endpoint of one host, resolved from the environment an entry edge
-// read. REALM_SUBSTRATE_MCP_URL unset, empty, unparsable, not http(s) or not loopback
-// is undefined (not configured). REALM_SUBSTRATE_TOKEN is the bearer; an empty one is
-// no token, and substrate then answers 401, which the search reports as refused.
+// read. REALM_SUBSTRATE_MCP_URL unset, empty, unparsable, not http(s), not loopback
+// or carrying URL userinfo is undefined (not configured). REALM_SUBSTRATE_TOKEN is
+// required with the URL: substrate's /mcp refuses a missing bearer with 401, so a
+// tokenless endpoint could never answer, and resolving it anyway would send query
+// text to whatever loopback listener held the port. An unset or empty token is
+// therefore also "not configured", refused locally before anything is sent.
 export function resolveSubstrateConfig(env: EnvironmentLike): SubstrateConfig | undefined {
   const raw = env["REALM_SUBSTRATE_MCP_URL"]?.trim();
   if (raw === undefined || raw === "") {
@@ -78,8 +81,14 @@ export function resolveSubstrateConfig(env: EnvironmentLike): SubstrateConfig | 
   if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || LOOPBACK_HOSTS[parsed.hostname] !== true) {
     return undefined;
   }
+  if (parsed.username !== "" || parsed.password !== "") {
+    return undefined;
+  }
   const token = env["REALM_SUBSTRATE_TOKEN"]?.trim();
-  return { url: parsed.href, ...(token === undefined || token === "" ? {} : { token }) };
+  if (token === undefined || token === "") {
+    return undefined;
+  }
+  return { url: parsed.href, token };
 }
 
 // One lessons search against substrate memory: initialize, then tools/call
@@ -200,10 +209,13 @@ async function readCapped(response: Response): Promise<string> {
       if (done) {
         break;
       }
-
       total += value.byteLength;
       if (total > RESPONSE_MAX_BYTES) {
-        await reader.cancel().catch(() => undefined);
+        try {
+          await reader.cancel();
+        } catch {
+          // A cancel that fails needs no recovery: the cap refusal stands either way.
+        }
         throw makeRealmError("REALM_NOT_ACTIVE", "MCP_INPUT_FAILED");
       }
       chunks.push(value);
@@ -220,10 +232,13 @@ async function readCapped(response: Response): Promise<string> {
   return new TextDecoder().decode(merged);
 }
 
-// Cancels a body nobody will read (the 401 path), so the socket settles at once. A
-// cancel that fails needs no recovery: the response is dropped either way.
+// Cancels a body nobody will read (the 401 path), so the socket settles at once.
 async function discard(response: Response): Promise<void> {
-  await response.body?.cancel().catch(() => undefined);
+  try {
+    await response.body?.cancel();
+  } catch {
+    // A cancel that fails needs no recovery: the response is dropped either way.
+  }
 }
 
 // A reply is one JSON document, or SSE data frames carrying JSON documents (the

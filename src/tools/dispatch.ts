@@ -633,9 +633,12 @@ export class ToolDispatcher {
   }
 
   // The host-local knowledge tools (Phase 96): read-only, not state-gated, served from host paths
-  // by src/knowledge/local.ts and never inside the sandbox. Skills come from the entry-edge skill
-  // directories, lessons from <stateDir>/knowledge/lessons, and kb_search from the bound workspace's
-  // markdown files. Each call is audited between its admission and result lines like status.
+  // by src/knowledge/local.ts and never inside the sandbox. kb_search follows the read handler
+  // exactly (stage 2 above): the same fs.read capability and the same bound workspace, returning
+  // only capped markdown excerpts where read returns whole files, so gating it alone would add
+  // no containment. Skills come from the entry-edge skill directories, lessons from
+  // <stateDir>/knowledge/lessons, and kb_search from the bound workspace's markdown files. Each
+  // call is audited between its admission and result lines like status.
   async #skillsList(params: SkillsListParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
     const value = await this.#audited(
       "skills_list",
