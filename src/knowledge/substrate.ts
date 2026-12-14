@@ -190,7 +190,8 @@ async function readCapped(response: Response): Promise<string> {
   if (response.body === null) {
     return "";
   }
-  const reader = response.body.getReader();
+  // undici-types types fetch bodies as ReadableStream<any>; fetch bodies are byte streams.
+  const reader = (response.body as ReadableStream<Uint8Array>).getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   try {
@@ -199,9 +200,7 @@ async function readCapped(response: Response): Promise<string> {
       if (done) {
         break;
       }
-      if (value === undefined) {
-        continue;
-      }
+
       total += value.byteLength;
       if (total > RESPONSE_MAX_BYTES) {
         await reader.cancel().catch(() => undefined);
