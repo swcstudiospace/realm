@@ -763,6 +763,11 @@ export function createControlLineReader(socket: Socket): ControlLineReader {
   socket.once("end", onEnd);
   socket.once("close", onEnd);
   socket.once("error", onError);
+  // Flow control (F-1): keep the socket paused except while next() waits for
+  // the next line, so a peer that keeps sending while serveOne is blocked on
+  // a barrier (in-flight bound, barrier drain, barrier dispatch) is buffered
+  // by the kernel, never by this reader's heap.
+  socket.pause();
   const cleanup = (): void => {
     socket.off("data", onData);
     socket.off("end", onEnd);
@@ -804,14 +809,20 @@ export function createControlLineReader(socket: Socket): ControlLineReader {
             }
             return { ok: false, reason: "closed" };
           }
+          socket.resume();
           await new Promise<void>((resolve) => {
             wake = resolve;
           });
+          socket.pause();
         }
       })();
       try {
         return await withTimeout(line, timeoutMs, "TOOL_TIMEOUT");
       } catch (error: unknown) {
+        // F-3: wake the inner loop before detaching the listeners, otherwise
+        // the awaited promise never settles and retains buffer/socket.
+        ended = true;
+        notify();
         cleanup();
         throw ioFailure(error);
       }

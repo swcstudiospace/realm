@@ -1138,8 +1138,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           continue;
         }
         if (!isControlMethod(request.method)) {
-          const reply = unknownMethodReply(request.id);
-          refuseUnrecognized(reply);
+          const reply = refuseUnrecognized(unknownMethodReply(request.id));
+          if (reply === null) {
+            dropSocket(socket);
+            break;
+          }
           writeReply(socket, reply);
           continue;
         }
