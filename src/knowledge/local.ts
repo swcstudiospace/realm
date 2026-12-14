@@ -19,7 +19,7 @@
 // basename-safe component; anything with a separator or an escape is SCHEMA_INVALID
 // before any path is built (the frozen tool schema enforces the same shape).
 
-import { closeSync, constants, fstatSync, openSync, opendirSync, readSync, type Dir, type Dirent } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, opendirSync, readSync, type Dir, type Dirent } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { errnoOf, PROC_FD_DIR } from "../fs/canonicalize.js";
@@ -353,6 +353,22 @@ interface PinnedContent {
 // any other failure is PATH_ESCAPE. The caller closes the returned descriptor, and
 // every later step inside dir acts through /proc/self/fd/<fd>.
 function openPinnedDir(dir: string): number | undefined {
+  // A /proc/self/fd/<fd> path resolves through a symlink at the final component
+  // despite O_NOFOLLOW (magic-link semantics), so refuse a symlink by lstat first.
+  try {
+    if (lstatSync(dir).isSymbolicLink()) {
+      throw makeRealmError("PATH_ESCAPE");
+    }
+  } catch (error: unknown) {
+    if (error instanceof Error && error.name === "RealmError") {
+      throw error;
+    }
+    const code = errnoOf(error);
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return undefined;
+    }
+    throw makeRealmError("PATH_ESCAPE");
+  }
   let fd: number;
   try {
     fd = openSync(dir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -394,6 +410,20 @@ function openPinnedDirLenient(dir: string): number | undefined {
 // symlink (ELOOP under O_NOFOLLOW), a non-regular file, or any other open failure
 // refuses with PATH_ESCAPE, failing closed like lstatIfPresent.
 function readPinnedStrict(file: string, maxBytes: number): PinnedContent | undefined {
+  try {
+    if (lstatSync(file).isSymbolicLink()) {
+      throw makeRealmError("PATH_ESCAPE");
+    }
+  } catch (error: unknown) {
+    if (error instanceof Error && error.name === "RealmError") {
+      throw error;
+    }
+    const code = errnoOf(error);
+    if (code === "ENOENT" || code === "ENOTDIR") {
+      return undefined;
+    }
+    throw makeRealmError("PATH_ESCAPE");
+  }
   let fd: number;
   try {
     fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
