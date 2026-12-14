@@ -1,6 +1,7 @@
 // realm init (ONB-01; P15-O1, D-1507). Writes the two templates a realm needs before its first `realm up`:
 // config.json (image, stateDir, workspaceRoot) at resolveConfigPath(env), and policy.json at
-// defaultPolicyPath(stateDir) with mode fail-closed written explicitly and the workspace as its only root.
+// defaultPolicyPath(stateDir) with mode fail-closed written explicitly, the workspace as its only root, and
+// egressAllow for registry.npmjs.org:443 and github.com:443 (Phase 99).
 // Every check runs before the first write. An existing target or a symlink is refused and never read. The
 // image comes from --image only and is validated by loadRuntimeConfig, the daemon's own validator, so init
 // never writes a config the daemon would refuse and never invents a digest. Nothing here reads process.env:
@@ -525,7 +526,10 @@ export function runInit(args: InitArgs, deps: InitDeps): InitSummary {
   const roots = preflight(args.image, workspaceRoot, stateDir, configPath, policyPath);
 
   const configText = `${JSON.stringify({ image: args.image, stateDir, workspaceRoot }, null, 2)}\n`;
-  const policyText = `${JSON.stringify({ mode: "fail-closed", workspaceRoots: [workspaceRoot] }, null, 2)}\n`;
+  // Phase 99 (HITL 2026-12-14): the template also allows egress to the npm registry and github.com
+  // at 443, so in-sandbox pnpm installs and git fetches work out of the box; both rules satisfy
+  // validateEgressAllow (exact multi-label hostnames, no wildcard or IPv6 form).
+  const policyText = `${JSON.stringify({ mode: "fail-closed", workspaceRoots: [workspaceRoot], egressAllow: [{ host: "registry.npmjs.org", port: 443 }, { host: "github.com", port: 443 }] }, null, 2)}\n`;
   writeFiles({ configPath, configText, policyPath, policyText }, stateDir, roots, deps.afterLink);
   return { config: configPath, policy: policyPath, stateDir, mode: "fail-closed" };
 }

@@ -151,6 +151,10 @@ void test("realm init writes config.json and policy.json with the exact template
   assert.deepEqual(JSON.parse(readFileSync(f.policyPath, "utf8")), {
     mode: "fail-closed",
     workspaceRoots: [f.workspace],
+    egressAllow: [
+      { host: "registry.npmjs.org", port: 443 },
+      { host: "github.com", port: 443 },
+    ],
   });
   assert.equal(modeOf(f.configPath), 0o600);
   assert.equal(modeOf(f.policyPath), 0o600);
@@ -169,6 +173,10 @@ void test("the written files load through the daemon's own loaders (ONB-01)", as
   const loaded = loadPolicyFileDetailed(f.policyPath);
   assert.equal(loaded.policy.mode, "fail-closed");
   assert.equal(loaded.modeSource, "explicit", "the mode is written explicitly, not left to the default");
+  assert.deepEqual(loaded.policy.egressAllow, [
+    { host: "registry.npmjs.org", port: 443 },
+    { host: "github.com", port: 443 },
+  ]);
 });
 
 void test("the state directory is created at mode 0700 without changing existing ancestor modes (ONB-01)", async () => {

@@ -115,6 +115,8 @@ type Repair =
   | { readonly kind: "workspace-traversable" }
   | { readonly kind: "reap-stale-claims" };
 
+// dev-tools (Phase 99) is intentionally absent: it is a warn whose only repair would edit the
+// policy file egressAllow, and heal never edits the policy file; its fix text stays manual.
 const CHECK_REPAIRS: Readonly<Partial<Record<CheckId, Repair>>> = {
   "state-dir": { kind: "safe-fixes" },
   "session-store": { kind: "safe-fixes" },

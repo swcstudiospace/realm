@@ -9,7 +9,7 @@
 // P6-D14); the list is a costly change under D-44. Phase 9.7 appends host-binaries and
 // kernel-hardening after agentos for the same reason. Phase 21 appends host-plugins, Phase 32 appends
 // capability-tokens after it, Phase 55 appends omp-plugin after capability-tokens, and Phase 62
-// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, and workspace-traversable (Phase 98) last, after anchor.
+// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, workspace-traversable (Phase 98) after anchor, and dev-tools (Phase 99) last, after workspace-traversable.
 //
 // Details and fixes name paths, rules, and schema pointers. They never carry a value read
 // from the policy file (the privacy rule in src/contract/validate.ts).
@@ -60,6 +60,7 @@ import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
 import { DESKTOP_PROOF_IMAGE, desktopState, refuseAttach } from "../runtime/desktop-attach.js";
 import { workspaceTraversableCheck } from "./workspace-check.js";
+import { devToolsCheck, type DevToolsProbe } from "./dev-tools-check.js";
 
 export type { ConnectSocket } from "../runtime/podman-probe.js";
 export type { MuseSshProbe, MuseSshReading };
@@ -104,7 +105,8 @@ export type CheckId =
   | "multi-stack"
   | "muse-ssh"
   | "anchor"
-  | "workspace-traversable";
+  | "workspace-traversable"
+  | "dev-tools";
 export type CheckStatus = "pass" | "warn" | "fail";
 
 export interface CheckResult {
@@ -162,9 +164,12 @@ export interface DoctorOptions {
   // no file is read. The item is appended after multi-stack.
   readonly probeMuseSsh?: MuseSshProbe;
   // Anchor seam (Phase 92). Absent, the check folds the ledger anchor queues and reads the daemon
-  // keypair pubkey under the state directory. Tests inject a fake so no file is read. The item is
-  // followed only by workspace-traversable (Phase 98), appended after it.
+  // keypair pubkey under the state directory. Tests inject a fake so no file is read.
   readonly probeAnchor?: AnchorProbe;
+  // Dev-tools seam (Phase 99). Absent, the check loads the policy at policyPath (or reports no
+  // policy file) and evaluates its egressAllow. Tests inject a fake so no file is read. The item
+  // is appended last, after workspace-traversable (Phase 98).
+  readonly probeDevTools?: DevToolsProbe;
 }
 
 // What the Omp plugin probe reports (Phase 55, HEALTH-01). installed false: no omp receipt.
@@ -288,7 +293,11 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
     ...(options.runtimeConfig === undefined ? {} : { runtimeConfig: options.runtimeConfig }),
   });
-  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable];
+  const devTools = devToolsCheck({
+    ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }),
+    ...(options.probeDevTools === undefined ? {} : { probe: options.probeDevTools }),
+  });
+  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, devTools];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.
