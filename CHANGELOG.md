@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.15.6] - 2026-12-14
+
+### Fixed
+- fix: compile Landlock launcher into dist + verify ssh host entries by receipt hash (P-SPE-26 / SPE-48298) (#361) (b1199fc7)
+
 ## [0.15.5] - 2026-12-14
 
 ### Fixed
