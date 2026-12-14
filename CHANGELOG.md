@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.15.3] - 2026-12-14
+
+### Added
+- feat(knowledge): host-local lessons/skills/KB tools (Phase 96, SPE-48445) (#356) (7351a77c)
+
 ## [0.15.2] - 2026-12-14
 
 ### Added
