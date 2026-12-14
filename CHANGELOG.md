@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.16.2] - 2026-12-14
+
+### Fixed
+- fix(sandbox): targeted tool envs; egress covers git/curl/ssh (Phase 99 follow-up) (#367) (931a82ad)
+
 ## [0.16.1] - 2026-12-14
 
 ### Added
