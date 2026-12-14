@@ -266,7 +266,9 @@ export async function runHeal(options: HealOptions): Promise<HealReport> {
             ? `${error.detail} (${String(error.applied.length)} applied before refusal)`
             : error instanceof RealmError
               ? error.code
-              : "SCHEMA_INVALID",
+              : error instanceof Error && error.message !== ""
+                ? error.message
+                : "SCHEMA_INVALID",
       });
       return false;
     }
@@ -281,8 +283,10 @@ export async function runHeal(options: HealOptions): Promise<HealReport> {
     attempts += 1;
     let progressed = false;
     // One execution per repair kind per round: state-dir and session-store share the
-    // 0700 subset, and control-channel and agentos share the daemon ensure.
-    const executed = new Map<string, boolean>();
+    // 0700 subset, and control-channel and agentos share the daemon ensure. Every
+    // check and finding still gets its own HealActionRecord: a peer sharing the
+    // same kind mirrors the executed outcome instead of being silently skipped.
+    const executed = new Map<string, { done: boolean; record?: HealActionRecord }>();
     for (const check of checks) {
       const repair = CHECK_REPAIRS[check.id];
       if (repair === undefined) {
@@ -291,22 +295,42 @@ export async function runHeal(options: HealOptions): Promise<HealReport> {
       }
       const prior = executed.get(repair.kind);
       if (prior !== undefined) {
-        progressed = progressed || prior;
+        progressed = progressed || prior.done;
+        if (prior.record !== undefined) {
+          if (prior.record.outcome === "refused") refused.add(`${check.id}:${repair.kind}`);
+          actions.push({
+            check: check.id,
+            action: prior.record.action,
+            outcome: prior.record.outcome,
+            ...(prior.record.detail === undefined ? {} : { detail: prior.record.detail }),
+          });
+        }
         continue;
       }
+      const before = actions.length;
       const done = await runRepair(check.id, repair, check.fix);
-      executed.set(repair.kind, done);
+      executed.set(repair.kind, { done, ...(actions.length > before ? { record: actions[actions.length - 1] } : {}) });
       progressed = progressed || done;
     }
     for (const finding of findings) {
       const repair = FINDING_REPAIRS[finding.id];
       const prior = executed.get(repair.kind);
       if (prior !== undefined) {
-        progressed = progressed || prior;
+        progressed = progressed || prior.done;
+        if (prior.record !== undefined) {
+          if (prior.record.outcome === "refused") refused.add(`${finding.id}:${repair.kind}`);
+          actions.push({
+            check: finding.id,
+            action: prior.record.action,
+            outcome: prior.record.outcome,
+            ...(prior.record.detail === undefined ? {} : { detail: prior.record.detail }),
+          });
+        }
         continue;
       }
+      const before = actions.length;
       const done = await runRepair(finding.id, repair, finding.detail);
-      executed.set(repair.kind, done);
+      executed.set(repair.kind, { done, ...(actions.length > before ? { record: actions[actions.length - 1] } : {}) });
       progressed = progressed || done;
     }
     diagnosis = await diagnose();

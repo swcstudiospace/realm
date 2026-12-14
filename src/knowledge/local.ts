@@ -86,10 +86,19 @@ export interface KnowledgeSearchValue {
 export function resolveSkillDirs(env: EnvironmentLike): readonly string[] {
   const configured = env["REALM_SKILL_DIRS"];
   if (configured !== undefined) {
-    const dirs = configured.split(":").filter((entry) => isAbsolute(entry));
-    if (dirs.length > 0) {
-      return dirs;
+    // An explicit REALM_SKILL_DIRS owns the list, including the empty or
+    // whitespace-only opt-out: return its trimmed, deduplicated absolute
+    // entries without falling through to the HOME defaults.
+    const seen = new Set<string>();
+    const dirs: string[] = [];
+    for (const raw of configured.split(":")) {
+      const entry = raw.trim();
+      if (entry !== "" && isAbsolute(entry) && !seen.has(entry)) {
+        seen.add(entry);
+        dirs.push(entry);
+      }
     }
+    return dirs;
   }
   const home = env["HOME"];
   if (home === undefined || !isAbsolute(home)) {
@@ -169,7 +178,7 @@ export function listSkills(skillDirs: readonly string[], query?: string): Skills
 export function readSkill(skillDirs: readonly string[], rawName: string): KnowledgeReadValue {
   const name = safeName(rawName);
   for (const dir of skillDirs) {
-    const rootFd = openPinnedDir(dir);
+    const rootFd = openPinnedDirLenient(dir);
     if (rootFd === undefined) {
       continue;
     }
@@ -444,7 +453,32 @@ function captureCapped(fd: number, maxBytes: number): PinnedContent {
     }
     kept.push(Buffer.from(chunk.subarray(0, count)));
   }
-  const bytes = Buffer.concat(kept);
+  let bytes = Buffer.concat(kept);
+  if (truncated && bytes.length > 0) {
+    // Drop an incomplete multi-byte UTF-8 sequence split by the cap so the
+    // content ends on a character boundary instead of a replacement character.
+    let end = bytes.length;
+    let cont = 0;
+    let i = end - 1;
+    while (i >= 0 && (bytes[i] ?? 0) >= 0x80 && (bytes[i] ?? 0) <= 0xbf && cont < 3) {
+      i -= 1;
+      cont += 1;
+    }
+    if (i >= 0 && cont > 0) {
+      const lead = bytes[i] ?? 0;
+      if (lead >= 0xc2) {
+        const expected = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
+        if (cont < expected - 1) {
+          end = i;
+        }
+      } else if (lead >= 0x80) {
+        end = i;
+      }
+    } else if (i >= 0 && (bytes[i] ?? 0) >= 0xc2) {
+      end = i;
+    }
+    bytes = bytes.subarray(0, end);
+  }
   return { content: bytes.toString("utf8"), bytes: bytes.length, truncated };
 }
 
@@ -542,7 +576,15 @@ function searchFile(file: string, name: string, needleLower: string): KnowledgeS
 }
 
 // At most 200 characters around a match offset, whitespace runs collapsed to one space.
+// Slices by code points so an excerpt never holds a surrogate half.
 function excerptAround(content: string, at: number): string {
-  const start = Math.max(0, at - 80);
-  return content.slice(start, start + EXCERPT_CHARS).replace(/\s+/g, " ").trim().slice(0, EXCERPT_CHARS);
+  const chars = Array.from(content);
+  const startUnit = Math.max(0, at - 80);
+  const startCp = Array.from(content.slice(0, startUnit)).length;
+  return chars
+    .slice(startCp, startCp + EXCERPT_CHARS)
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, EXCERPT_CHARS);
 }

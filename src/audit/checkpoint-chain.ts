@@ -235,17 +235,23 @@ function canonicalCallPayload(
     case "retry":
     case "checkpoint_create":
     case "checkpoint_restore":
-    case "checkpoint_list":
-    case "rollback":
+    case "checkpoint_list": {
+      // Non-file and session tools are metadata-only (n5): the tool name alone.
+      return { tool };
+    }
+    case "rollback": {
+      const path = result.path ?? admission.path;
+      return path === undefined ? { tool } : { tool, path };
+    }
     case "skills_list":
     case "skills_read":
     case "lessons_search":
     case "lessons_read":
     case "kb_search": {
-      // Non-file and session tools are metadata-only (n5): the payload is the tool name alone,
-      // plus its path when the pair carries one (a rollback delete-step line).
-      const path = result.path ?? admission.path;
-      return path === undefined ? { tool } : { tool, path };
+      // Knowledge tools distil metadata-only and never carry a path: the name is
+      // resolved server-side, so an admission/result path would fork the chain
+      // with a caller-controlled segment.
+      return { tool };
     }
     default:
       return undefined;

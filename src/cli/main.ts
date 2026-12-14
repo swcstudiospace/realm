@@ -447,7 +447,11 @@ function spawnDetachedDaemon(deps: ResolvedDeps): () => void {
   return () => {
     const entry = deps.daemonEntry ?? defaultDaemonEntry();
     const skillDirs = resolveSkillDirs(deps.env);
-    const env = skillDirs.length === 0 ? deps.env : { ...deps.env, REALM_SKILL_DIRS: skillDirs.join(":") };
+    // Forward the operator's explicit list (trimmed/deduped) only; an unset
+    // list stays unset so the daemon resolves the HOME defaults itself instead
+    // of pinning this process's HOME-derived defaults into the daemon env.
+    const env =
+      deps.env["REALM_SKILL_DIRS"] === undefined ? deps.env : { ...deps.env, REALM_SKILL_DIRS: skillDirs.join(":") };
     launchFilteredDaemon(entry, deps.stateDir, env, deps.spawn);
   };
 }
@@ -974,7 +978,12 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
         : runDoctorFix(resolved, runtimeConfig, parsed.words[1] === "--dry-run");
     case "heal": {
       const workspaceRoot = parsed.workspace ?? deps.cwd ?? process.cwd();
-      if (!workspaceRoot.startsWith("/")) {
+      const segments = workspaceRoot.split("/");
+      if (
+        !workspaceRoot.startsWith("/") ||
+        segments.filter((part) => part !== "").length === 0 ||
+        segments.includes("..")
+      ) {
         return {
           exitCode: 2,
           stdout: "",
