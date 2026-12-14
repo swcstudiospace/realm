@@ -358,11 +358,11 @@ HITL 2026-12-10 (owner answers): capacity cap stays 10 with 8-concurrent live pr
 
 HITL 2026-12-14 (owner answers): heal autonomy full_auto; heal surface CLI+Omp+MCP; concurrency all_parallel; knowledge both_now (host-local + Substrate MCP reader, reversing the recorded no-client decision). Merges require Muse Review 5/5 + all-green CI.
 
-- [ ] **V15-HEAL**: `realm heal` + Omp `/realm-heal` + MCP `heal` tool run a bounded diagnose→typed-fix→re-diagnose loop (max 3) that auto-applies typed repairs (existing 0700 subset, missing private roots, driver/gateway start where configured, daemon restart/reattach) with catalogue refusals and audit lines; no improvised repair — taken into Phase 94
-- [ ] **V15-CONC**: Host-fired parallel tool calls execute concurrently through daemon/channel + client + MCP; per-path locks remain the only write serialization; overlap proven by barrier test — taken into Phase 95
-- [ ] **V15-KNOW**: Read-only bounded pinned knowledge tools (skills_list/read, lessons_search/read, kb_search) callable mid-execution — taken into Phase 96
-- [ ] **V15-SUB**: Env-configured Substrate MCP reader backs knowledge tools with memory/docs search, fail-closed when unset/down — taken into Phase 97
-- [ ] **V15-ADOPT**: Per-cause detectors + fixes for projects that don't use Realm tools, surfaced in doctor + runbook — taken into Phase 98
+- [x] **V15-HEAL**: `realm heal` + Omp `/realm-heal` + MCP `heal` tool run a bounded diagnose→typed-fix→re-diagnose loop (max 3) that auto-applies typed repairs (existing 0700 subset, missing private roots, driver/gateway start where configured, daemon restart/reattach) with catalogue refusals and audit lines; no improvised repair — taken into Phase 94
+- [x] **V15-CONC**: Host-fired parallel tool calls execute concurrently through daemon/channel + client + MCP; per-path locks remain the only write serialization; overlap proven by barrier test — taken into Phase 95
+- [x] **V15-KNOW**: Read-only bounded pinned knowledge tools (skills_list/read, lessons_search/read, kb_search) callable mid-execution — taken into Phase 96
+- [x] **V15-SUB**: Env-configured Substrate MCP reader backs knowledge tools with memory/docs search, fail-closed when unset/down — taken into Phase 97
+- [x] **V15-ADOPT**: Per-cause detectors + fixes for projects that don't use Realm tools, surfaced in doctor + runbook — taken into Phase 98
 
 ## Carried from v2.0 (not in this milestone)
 

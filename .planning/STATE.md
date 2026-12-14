@@ -2,19 +2,19 @@
 gsd_state_version: "1.0"
 milestone: v15.0
 milestone_name: Self-healing, concurrent tools, knowledge in the flow
-current_phase: 94
-status: in_progress
-stopped_at: v14.0 shipped 2026-12-11 with accepted limitations — audit `.planning/v14.0-MILESTONE-AUDIT.md` (live devnet publish unfunded, doctor/principal/equivocation cadence seam-only, review gate waived by HITL on infra quota)
-last_updated: "2026-12-14T02:00:00.000Z"
+current_phase: 98
+status: completed
+stopped_at: v15.0 shipped 2026-12-14 with accepted limitations — audit `.planning/v15.0-MILESTONE-AUDIT.md` (live Substrate proof pending operator token/server; heal bounds documented)
+last_updated: "2026-12-14T13:30:00.000Z"
 last_activity: 2026-12-14
-last_activity_desc: Milestone v14.0 shipped (PRs #342/#343/#344/#345 merged); closeout audit recorded
-state_head: 00e84263849c4d2da43f54ed98f98d25c6911f2b
+last_activity_desc: Milestone v15.0 shipped (PRs #354/#355/#356/#358/#359 merged); closeout audit recorded
+state_head: e6bc94d5
 progress:
   total_phases: 5
-  completed_phases: 0
+  completed_phases: 5
   total_plans: 0
   completed_plans: 0
-  percent: 0
+  percent: 100
 ---
 
 # Project State

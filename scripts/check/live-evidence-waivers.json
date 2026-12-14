@@ -91,13 +91,13 @@
       "file": ".planning/phases/58-kimi-recorder-fix-and-rerun/58-VERIFICATION.md"
     },
     {
-      "id": "W-2026-12-11-13",
+      "id": "W-2026-12-14-14",
       "owner": "SomeRandmGuyy",
-      "reason": "Owner HITL 2026-12-11 (waive_merge_now + milestone closeout): v14.0 completed with accepted limitations recorded in .planning/v14.0-MILESTONE-AUDIT.md (live devnet publish unfunded, doctor/principal/equivocation cadence seam-only, review gate infra-waived); re-review at expiry.",
-      "granted": "2026-12-11",
+      "reason": "Owner HITL 2026-12-14 (full_auto heal, all_parallel concurrency, both_now knowledge; milestone closeout): v15.0 completed with accepted limitations recorded in .planning/v15.0-MILESTONE-AUDIT.md (live Substrate proof pending operator config, heal bounds documented); re-review at expiry.",
+      "granted": "2026-12-14",
       "expires": "2027-03-10",
       "condition": "audit-status",
-      "file": ".planning/v14.0-MILESTONE-AUDIT.md"
+      "file": ".planning/v15.0-MILESTONE-AUDIT.md"
     }
   ]
 }
