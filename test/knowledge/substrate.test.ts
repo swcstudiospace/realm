@@ -113,50 +113,96 @@ async function expectRefusal(promise: Promise<unknown>, code: string, causeCode?
   assert.fail(`expected a ${code} refusal`);
 }
 
-void test("V15-KNOW: resolveSubstrateConfig requires a loopback http(s) URL and a token, and trims both", () => {
+void test("V15-KNOW: resolveSubstrateConfig requires a loopback http(s) URL, a token, and the bearer acknowledgement, and trims both", () => {
   assert.equal(resolveSubstrateConfig({}), undefined);
   assert.equal(resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "  " }), undefined);
   assert.equal(resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "not a url" }), undefined);
   assert.equal(
-    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "http://example.com:7410/mcp", REALM_SUBSTRATE_TOKEN: TOKEN }),
+    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "http://127.0.0.1:7410/mcp", REALM_SUBSTRATE_TOKEN: TOKEN }),
+    undefined,
+    "without the explicit bearer acknowledgement the endpoint is not configured, so the token is never sent",
+  );
+  assert.equal(
+    resolveSubstrateConfig({
+      REALM_SUBSTRATE_MCP_URL: "http://127.0.0.1:7410/mcp",
+      REALM_SUBSTRATE_TOKEN: TOKEN,
+      REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "0",
+    }),
+    undefined,
+    'only REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER exactly "1" enables resolution',
+  );
+  assert.equal(
+    resolveSubstrateConfig({
+      REALM_SUBSTRATE_MCP_URL: "http://example.com:7410/mcp",
+      REALM_SUBSTRATE_TOKEN: TOKEN,
+      REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1",
+    }),
     undefined,
     "a non-loopback endpoint is not configured, so the token is never sent off-host",
   );
   assert.equal(
-    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "ftp://127.0.0.1:7410/mcp", REALM_SUBSTRATE_TOKEN: TOKEN }),
+    resolveSubstrateConfig({
+      REALM_SUBSTRATE_MCP_URL: "ftp://127.0.0.1:7410/mcp",
+      REALM_SUBSTRATE_TOKEN: TOKEN,
+      REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1",
+    }),
     undefined,
     "a non-http(s) endpoint is not configured",
   );
   assert.equal(
-    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "http://user:pass@127.0.0.1:7410/mcp", REALM_SUBSTRATE_TOKEN: TOKEN }),
+    resolveSubstrateConfig({
+      REALM_SUBSTRATE_MCP_URL: "http://user:pass@127.0.0.1:7410/mcp",
+      REALM_SUBSTRATE_TOKEN: TOKEN,
+      REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1",
+    }),
     undefined,
     "an endpoint carrying URL userinfo is not configured",
   );
   assert.equal(
-    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "http://:pass@127.0.0.1:7410/mcp", REALM_SUBSTRATE_TOKEN: TOKEN }),
+    resolveSubstrateConfig({
+      REALM_SUBSTRATE_MCP_URL: "http://:pass@127.0.0.1:7410/mcp",
+      REALM_SUBSTRATE_TOKEN: TOKEN,
+      REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1",
+    }),
     undefined,
     "a password-only userinfo endpoint is likewise not configured",
   );
   assert.equal(
-    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "http://127.0.0.1:7410/mcp" }),
+    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "http://127.0.0.1:7410/mcp", REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1" }),
     undefined,
     "a tokenless endpoint is not configured: substrate always requires the bearer",
   );
   assert.equal(
-    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "http://127.0.0.1:7410/mcp", REALM_SUBSTRATE_TOKEN: "  " }),
+    resolveSubstrateConfig({
+      REALM_SUBSTRATE_MCP_URL: "http://127.0.0.1:7410/mcp",
+      REALM_SUBSTRATE_TOKEN: "  ",
+      REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1",
+    }),
     undefined,
     "a blank token is no token, so the endpoint is not configured",
   );
   assert.deepEqual(
-    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: " http://127.0.0.1:7410/mcp ", REALM_SUBSTRATE_TOKEN: ` ${TOKEN} ` }),
+    resolveSubstrateConfig({
+      REALM_SUBSTRATE_MCP_URL: " http://127.0.0.1:7410/mcp ",
+      REALM_SUBSTRATE_TOKEN: ` ${TOKEN} `,
+      REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1",
+    }),
     { url: "http://127.0.0.1:7410/mcp", token: TOKEN },
   );
   assert.deepEqual(
-    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "http://localhost:7410/mcp", REALM_SUBSTRATE_TOKEN: TOKEN }),
+    resolveSubstrateConfig({
+      REALM_SUBSTRATE_MCP_URL: "http://localhost:7410/mcp",
+      REALM_SUBSTRATE_TOKEN: TOKEN,
+      REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1",
+    }),
     { url: "http://localhost:7410/mcp", token: TOKEN },
   );
   assert.deepEqual(
-    resolveSubstrateConfig({ REALM_SUBSTRATE_MCP_URL: "https://[::1]:7410/mcp", REALM_SUBSTRATE_TOKEN: TOKEN }),
+    resolveSubstrateConfig({
+      REALM_SUBSTRATE_MCP_URL: "https://[::1]:7410/mcp",
+      REALM_SUBSTRATE_TOKEN: TOKEN,
+      REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1",
+    }),
     { url: "https://[::1]:7410/mcp", token: TOKEN },
     "an https loopback endpoint resolves like an http one",
   );

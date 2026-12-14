@@ -38,8 +38,12 @@ import type { KnowledgeSearchHit, KnowledgeSearchValue } from "./local.js";
 
 // The daemon-side substrate endpoint one search runs against. The token is the
 // loopback bearer substrate's /mcp requires; it is sent only in the Authorization
-// header and is never copied into an error, a log or an audit line. timeoutMs is a
-// test seam; production resolution always uses DEFAULT_TIMEOUT_MS.
+// header and is never copied into an error, a log or an audit line. It is sent
+// only after the operator explicitly acknowledges the loopback peer-identity
+// residual risk (REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER="1"): plain loopback HTTP
+// cannot authenticate the listener, so without that opt-in the bridge resolves
+// to not configured and the token is never sent. timeoutMs is a test seam;
+// production resolution always uses DEFAULT_TIMEOUT_MS.
 export interface SubstrateConfig {
   readonly url: string;
   readonly token?: string;
@@ -60,6 +64,13 @@ const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
   "[::1]": true,
 };
 
+// The explicit operator acknowledgement for the loopback peer-identity residual
+// risk (F-8): the bearer is sent over plain loopback HTTP to whatever listener
+// answers on the configured port, so resolving the bridge without this opt-in
+// would treat an unauthenticated peer as the intended service. Absent or not
+// "1", resolveSubstrateConfig returns undefined and nothing is sent.
+const SUBSTRATE_ALLOW_LOOPBACK_BEARER_ENV = "REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER";
+
 // The substrate endpoint of one host, resolved from the environment an entry edge
 // read. REALM_SUBSTRATE_MCP_URL unset, empty, unparsable, not http(s), not loopback
 // or carrying URL userinfo is undefined (not configured). REALM_SUBSTRATE_TOKEN is
@@ -67,6 +78,10 @@ const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
 // tokenless endpoint could never answer, and resolving it anyway would send query
 // text to whatever loopback listener held the port. An unset or empty token is
 // therefore also "not configured", refused locally before anything is sent.
+// REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER must be exactly "1" as well (F-8): plain
+// loopback HTTP cannot authenticate the listener, so without that explicit
+// operator acknowledgement the endpoint stays not configured and the token is
+// never sent to whoever happens to hold the port.
 export function resolveSubstrateConfig(env: EnvironmentLike): SubstrateConfig | undefined {
   const raw = env["REALM_SUBSTRATE_MCP_URL"]?.trim();
   if (raw === undefined || raw === "") {
@@ -86,6 +101,9 @@ export function resolveSubstrateConfig(env: EnvironmentLike): SubstrateConfig | 
   }
   const token = env["REALM_SUBSTRATE_TOKEN"]?.trim();
   if (token === undefined || token === "") {
+    return undefined;
+  }
+  if (env[SUBSTRATE_ALLOW_LOOPBACK_BEARER_ENV] !== "1") {
     return undefined;
   }
   return { url: parsed.href, token };
