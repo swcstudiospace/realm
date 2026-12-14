@@ -1,17 +1,17 @@
 ---
 gsd_state_version: "1.0"
-milestone: v14.0
-milestone_name: Capacity, command suite, WEB3 checkpointing and TEE hardening
-current_phase: 93
-status: completed
+milestone: v15.0
+milestone_name: Self-healing, concurrent tools, knowledge in the flow
+current_phase: 94
+status: in_progress
 stopped_at: v14.0 shipped 2026-12-11 with accepted limitations — audit `.planning/v14.0-MILESTONE-AUDIT.md` (live devnet publish unfunded, doctor/principal/equivocation cadence seam-only, review gate waived by HITL on infra quota)
-last_updated: "2026-12-11T01:30:00.000Z"
-last_activity: 2026-12-11
+last_updated: "2026-12-14T02:00:00.000Z"
+last_activity: 2026-12-14
 last_activity_desc: Milestone v14.0 shipped (PRs #342/#343/#344/#345 merged); closeout audit recorded
 state_head: 00e84263849c4d2da43f54ed98f98d25c6911f2b
 progress:
-  total_phases: 4
-  completed_phases: 4
+  total_phases: 5
+  completed_phases: 0
   total_plans: 0
   completed_plans: 0
   percent: 100

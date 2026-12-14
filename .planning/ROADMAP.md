@@ -36,6 +36,7 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v12.0 The sandbox joins the loop** — Phases 77 to 84 (phases complete 2026-12-04, release line 0.12.x; audit `.planning/v12.0-MILESTONE-AUDIT.md`, hermetic passed with live halves carried)
 - ✅ **v13.0 Hardening, live proof and the Muse connector** — Phases 85 to 89 (shipped 2026-12-10 with accepted limitations, release line 0.13.x; audit `.planning/v13.0-MILESTONE-AUDIT.md`)
 - ✅ **v14.0 Capacity, command suite, WEB3 checkpointing and TEE hardening** — Phases 90 to 93 (shipped 2026-12-11 with accepted limitations, release line 0.14.x; audit `.planning/v14.0-MILESTONE-AUDIT.md`)
+- 🚧 **v15.0 Self-healing, concurrent tools, knowledge in the flow** — Phases 94 to 98 (in progress from 2026-12-14; release line 0.15.x)
 
 ## Phases
 
@@ -340,6 +341,15 @@ Plans:
 - [x] **Phase 91: Full command suite** - `checkpoint_create/restore/list`, `rollback` (seq + correlationId), anchored `edit` as MCP tools with capability mapping + audit/pre-image coverage (V14-CMD; PR #343 merged 2026-12-11)
 - [x] **Phase 92: WEB3 checkpointing** - Daemon devnet keypair, anchor record v3 pseudonym memos, batched publish queue, inclusion proofs, anchor-verified rollback (V14-WEB3; PR #344 merged 2026-12-11; live publish unfunded at close — see audit)
 - [x] **Phase 93: TEE hardening + 10 WEB3 features** - Minimal 2-state status, naming scrub, heartbeat/head-pin/metrics-digest/doctor-attestation/principal-batch/host-boot/binary-digest/rollback-receipt/equivocation anchoring (V14-TEE; PR #345 merged 2026-12-11; doctor/principal/equivocation cadence sources seam-only — see audit)
+### 🚧 v15.0 Self-healing, concurrent tools, knowledge in the flow (In progress, release line 0.15.x)
+
+**Milestone Goal:** `/realm heal` diagnoses and fixes broken Realms autonomously (HITL 2026-12-14: full_auto within typed bounds, CLI+Omp+MCP); host-fired parallel tool calls execute concurrently (all_parallel); lessons/skills/KB become callable tools mid-execution (host-local + Substrate via env-configured MCP bridge, reversing the no-client decision by owner HITL); adoption troubleshooting explains and fixes which projects don't use Realm tools. Merges require Muse Review 5/5 + all-green CI.
+
+- [ ] **Phase 94: Self-healing Realm** - `realm heal` CLI + Omp `/realm-heal` + `heal` MCP tool: diagnose→typed-fix→re-diagnose loop (max 3), full-auto incl. provisioning missing private roots + daemon restart/reattach; catalogue refusals, no improvised repair (V15-HEAL, SPE-48443)
+- [ ] **Phase 95: Concurrent tool calls** - daemon/channel + client + MCP dispatch concurrency; per-path LockTable stays the only write serialization; overlap proof test (V15-CONC, SPE-48444)
+- [ ] **Phase 96: Knowledge tools (host-local)** - `skills_list/read`, `lessons_search/read`, `kb_search` read-only bounded pinned tools (V15-KNOW, SPE-48445)
+- [ ] **Phase 97: Substrate knowledge bridge** - env-configured MCP reader (`REALM_SUBSTRATE_MCP_URL`) backing memory/docs search, fail-closed (V15-SUB, SPE-48446)
+- [ ] **Phase 98: Tool adoption troubleshooting** - per-cause detectors (binding/daemon/token/guard/policy) + fixes + doctor adoption item + runbook (V15-ADOPT)
 
 
 ## Phase Details
