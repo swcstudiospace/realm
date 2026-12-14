@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.15.5] - 2026-12-14
+
+### Fixed
+- fix(knowledge): substrate loopback-bearer opt-in hardening (from #357 stack) (#359) (e6bc94d5)
+
 ## [0.15.4] - 2026-12-14
 
 ### Added
