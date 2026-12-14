@@ -132,6 +132,22 @@ void test("heal stops at the three-attempt cap when a repair keeps applying but 
   assert.deepEqual(report.remaining, ["state-dir"]);
 });
 
+void test("a stopped-daemon warn with no ensure seam gates health", async (t) => {
+  const { home, workspace, stateDir } = places(base(t));
+  for (const id of ["control-channel", "agentos"] as const) {
+    const report = await runHeal({
+      stateDir,
+      env: { HOME: home },
+      workspace,
+      runChecks: () => Promise.resolve([check(id, "warn")]),
+      preDiagnose: noFindings,
+    });
+    assert.equal(report.healthy, false);
+    assert.deepEqual(report.remaining, [id]);
+    assert.equal(report.actions[0]?.outcome, "unsupported");
+  }
+});
+
 void test("heal leaves an unsupported check in the remaining report with its manual step", async (t) => {
   const { home, workspace, stateDir } = places(base(t));
   const report = await runHeal({

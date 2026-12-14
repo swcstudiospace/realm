@@ -45,6 +45,11 @@ void test("checkpoint_create/restore/list, rollback and the knowledge pairs dist
   }
 });
 
+void test("heal pairs are not distilled", () => {
+  const { admission, result } = pair("heal");
+  assert.equal(distillCheckpointDraft(admission, result), undefined);
+});
+
 void test("an edit pair distils with its path; a rollback delete-step line keeps its path", () => {
   const edit = pair("edit", { path: "doc.txt" });
   const editDraft = distillCheckpointDraft(edit.admission, edit.result);
