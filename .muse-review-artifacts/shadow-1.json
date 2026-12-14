@@ -1,38 +1,79 @@
 {
-  "briefHash": "a885d65624138c001c967154f46e301b973253259aac5f6384521893b87f7bee",
+  "briefHash": "e57a37ccfa3c394aaf9d74c9354ec2c1ddb92afa773ecb340b9721a98c0b0dc4",
   "verdict": {
-    "briefHash": "a885d65624138c001c967154f46e301b973253259aac5f6384521893b87f7bee",
+    "briefHash": "e57a37ccfa3c394aaf9d74c9354ec2c1ddb92afa773ecb340b9721a98c0b0dc4",
     "repo": "swcstudiospace/realm",
-    "pr": 353,
-    "headSha": "d2d95936c386e40c5d22cd73c7566a8bc746c64e",
+    "pr": 354,
+    "headSha": "c9e14ca58449087b8ba0cf73ad9fbdf996e0ab6f",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 0,
-      "openMinors": 0,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 1,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/realm",
+        "pr": 354,
+        "headSha": "c9e14ca58449087b8ba0cf73ad9fbdf996e0ab6f",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "src/daemon/channel.ts"
+        },
+        "title": "Per-line cap does not bound total bytes buffered on a daemon connection. createControlLineReader accumulates via Buffer.concat in its socket data handler with no byte limit, and the MAX_CONTROL_LINE_B",
+        "body": "Per-line cap does not bound total bytes buffered on a daemon connection. createControlLineReader accumulates via Buffer.concat in its socket data handler with no byte limit, and the MAX_CONTROL_LINE_BYTES check in takeLine() only runs inside reader.next(). serveOne does not call next() while it waits for in-flight dispatches: it blocks in Promise.race(pending) once pending reaches MAX_IN_FLIGHT_FRAMES=64, in Promise.allSettled before a barrier method, and in await handleRequest for the barrier itself. During any of those waits the data handler keeps draining the socket into the heap, so a pipelining peer can grow buffered memory without limit and exhaust the shared daemon.\n\nChain: 1. Attacker connects to the daemon socket and pipelines 64 long-running tool frames (or one long barrier frame such as up) to fill pending / enter a barrier await. 2. serveOne blocks in Promise.race(pending), Promise.allSettled, or await handleRequest, so reader.next() is not called and takeLine()'s oversized check is never evaluated. 3. The socket data handler still runs and does buffer = Buffer.concat([buffer, bytes]) with no total-byte bound, draining kernel data into the JS heap. 4. Attacker streams unlimited further frames, each individually under MAX_CONTROL_LINE_BYTES; total buffered bytes grow unboundedly, memory exhaustion / OOM crash of the daemon, denying service to all sessions it serves. The in-flight limit and per-line cap each look bounding in isolation but neither bounds bytes in memory.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: src/daemon/daemon.ts gates only dispatches (MAX_IN_FLIGHT_FRAMES=64, barrier awaits) while src/daemon/channel.ts gates only bytes inside next(), leaving the buffering window between them unbounded\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/realm",
+        "pr": 354,
+        "headSha": "c9e14ca58449087b8ba0cf73ad9fbdf996e0ab6f",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "src/mcp/server.ts"
+        },
+        "title": "MCP server tools/call fan-out is unbounded. run() in src/mcp/server.ts fires every tools/call line immediately via fire() with no in-flight cap, backpressure, or pending-size check, unlike the daemon ",
+        "body": "MCP server tools/call fan-out is unbounded. run() in src/mcp/server.ts fires every tools/call line immediately via fire() with no in-flight cap, backpressure, or pending-size check, unlike the daemon path in the same diff which caps at MAX_IN_FLIGHT_FRAMES=64. A client that sends many tools/call lines on stdin therefore spawns that many concurrent dispatcher executions (exec/write/etc.) at once, exhausting CPU, container, file-descriptor and lock resources of the MCP host/workspace, and bypassing any per-connection fan-out bound downstream.\n\nChain: 1. MCP client pipelines many tools/call lines on stdin. 2. isToolCallLine() routes each to fire(), which starts a dispatcher task immediately with no limit on pending size. 3. All calls execute concurrently, each potentially spawning workload execution / file writes. 4. Resource exhaustion (CPU, containers, fds, per-path locks) denies service to the MCP server and its workspace, with no bound analogous to the daemon's 64-frame limit.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: same diff adds MAX_IN_FLIGHT_FRAMES=64 backpressure to src/daemon/daemon.ts but no equivalent check in src/mcp/server.ts fire()\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 14 files"
+        "detail": "5 parts across 8 files"
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 5 confidence 1"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       },
       {
         "stage": "claude",
@@ -42,7 +83,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +93,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "2 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +202,31 @@
         }
       ]
     },
-    "synthesisAt": 1797238189167,
-    "signature": "9013c5af01fa9446c76947970e6fbc009f009dcbeebe7fb019ae934022359475"
+    "synthesisAt": 1797239240840,
+    "signature": "46c72cfe472d92fba5801ea833dd2aaf1a8cdbc004782f8731f488d39666262d"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4.5,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openMajors": 2,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,19 +244,25 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (14 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (8 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "src/daemon/channel.ts|security|Per-line cap does not bound total bytes buffered on a daemon connection. createControlLineReader accumulates via Buffer.",
+      "src/mcp/server.ts|security|MCP server tools/call fan-out is unbounded. run() in src/mcp/server.ts fires every tools/call line immediately via fire("
+    ],
     "incumbentOnly": [
-      ".planning/STATE.md|correctness|STATE.md progress block is internally inconsistent: total_phases is now 5 and completed_phases is 0, but percent remains"
+      "src/daemon/channel.ts|security|Daemon per-line cap is bypassed by pause-induced unbounded buffering. createControlLineReader accumulates all pipelined ",
+      "src/daemon/daemon.ts|correctness|In serveOne, reader.next(timeoutMs) is awaited while concurrent tool/status dispatches are still in pending. If the clie",
+      "src/mcp/server.ts|runtime|The MCP run loop fires tools/call lines with no in-flight bound, while the daemon enforces MAX_IN_FLIGHT_FRAMES=64. A st",
+      "src/mcp/server.ts|security|MCP tools/call fan-out is unbounded and bypasses the daemon per-connection cap. The MCP loop fire()s every tools/call li"
     ]
   },
   "perLens": [
@@ -244,9 +289,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +303,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-353-d2d95936c386",
+    "runId": "ci-swcstudiospace/realm-354-c9e14ca58449",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

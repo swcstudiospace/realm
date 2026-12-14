@@ -474,6 +474,9 @@ export function createMcpServer(
     // from arrival order. Every other request (initialize above all, whose handshake selects the
     // session's protocol revision) is an ordering barrier: it waits for the calls ahead of it to
     // settle and runs before any later line is read.
+    // Bounded like the daemon's MAX_IN_FLIGHT_FRAMES (src/daemon/daemon.ts, 64): a
+    // stdin peer cannot pipeline unbounded tools/call dispatches.
+    const MAX_IN_FLIGHT_FRAMES = 64;
     const pending = new Set<Promise<void>>();
     const fire = (line: string): void => {
       const task = (async (): Promise<void> => {
@@ -497,6 +500,9 @@ export function createMcpServer(
     try {
       for await (const line of reader) {
         if (isToolCallLine(line)) {
+          if (pending.size >= MAX_IN_FLIGHT_FRAMES) {
+            await Promise.race(pending);
+          }
           fire(line);
         } else {
           await Promise.allSettled([...pending]);

@@ -1160,6 +1160,10 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         }
       }
     } catch (error: unknown) {
+      // A read timeout (or any read failure) must not end the socket while
+      // pipelined dispatches are still in flight: drain them first so their
+      // replies are written, as the closed path does in finally.
+      await Promise.allSettled([...pending]);
       endSocket(socket, refusalReply(null, error));
     } finally {
       await Promise.allSettled([...pending]);
