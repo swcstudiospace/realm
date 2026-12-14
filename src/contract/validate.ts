@@ -42,7 +42,7 @@ export type CapabilityAttachAuth = "label" | "siws";
 
 // The capabilityTokens policy key (CAPT-04): whether the daemon mints and checks capability tokens, in which wire
 // format and under which attach proof, how long one lives, and which capabilities each host's token carries. A host
-// with no entry in profiles gets all seven.
+// with no entry in profiles gets all nine.
 export interface CapabilityTokenPolicy {
   readonly mode: CapabilityTokenMode;
   readonly format: CapabilityTokenFormat;

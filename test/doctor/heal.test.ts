@@ -222,7 +222,7 @@ void test("heal restarts a crash-loop session through the injected seam, once pe
 });
 
 void test("heal is wired as a destructive tool on every surface", async () => {
-  assert.equal(requiredCapability({ heal: {} }), "fs.destructive");
+  assert.equal(requiredCapability({ heal: {} }), "realm.heal");
   assert.equal(validate("tools", { heal: { dryRun: true } }).ok, true);
   assert.equal(validate("tools", { heal: { dryRun: "yes" } }).ok, false);
   const descriptor = MCP_TOOL_DESCRIPTORS.find((tool) => tool.name === "heal");
