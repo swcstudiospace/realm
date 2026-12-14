@@ -458,6 +458,7 @@ function spawnDetachedDaemon(deps: ResolvedDeps): () => void {
     const baseEnv = { ...deps.env };
     delete baseEnv["REALM_SUBSTRATE_MCP_URL"];
     delete baseEnv["REALM_SUBSTRATE_TOKEN"];
+    delete baseEnv["REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER"];
     const env = {
       ...baseEnv,
       ...(deps.env["REALM_SKILL_DIRS"] === undefined ? {} : { REALM_SKILL_DIRS: skillDirs.join(":") }),
@@ -465,6 +466,7 @@ function spawnDetachedDaemon(deps: ResolvedDeps): () => void {
         ? {}
         : {
             REALM_SUBSTRATE_MCP_URL: substrate.url,
+            REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1",
             ...(substrate.token === undefined ? {} : { REALM_SUBSTRATE_TOKEN: substrate.token }),
           }),
     };

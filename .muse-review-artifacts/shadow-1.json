@@ -1,22 +1,20 @@
 {
-  "briefHash": "22d2dda86764380a343d6b95aa2881dad921797b4cb3dafcf1372ff37f0996ea",
+  "briefHash": "221a91b5c137409c5abb86aed10cb0ee01750543df3ba56dd67f4e6a7c924da8",
   "verdict": {
-    "briefHash": "22d2dda86764380a343d6b95aa2881dad921797b4cb3dafcf1372ff37f0996ea",
+    "briefHash": "221a91b5c137409c5abb86aed10cb0ee01750543df3ba56dd67f4e6a7c924da8",
     "repo": "swcstudiospace/realm",
     "pr": 357,
-    "headSha": "e918e46bf47b33187e44040f0a85ea638ea11e5c",
+    "headSha": "8998ac78f5dc27dc389b7ecaeeb26d7be0763922",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 3.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 1,
       "openMinors": 1,
       "openNits": 0,
       "minorDeduction": 0.5,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
@@ -27,16 +25,33 @@
         "id": "F-1",
         "repo": "swcstudiospace/realm",
         "pr": 357,
-        "headSha": "e918e46bf47b33187e44040f0a85ea638ea11e5c",
+        "headSha": "8998ac78f5dc27dc389b7ecaeeb26d7be0763922",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/knowledge/substrate.ts rpc(): Authorization: Bearer <token> is POSTed over plain loopback HTTP to config.url with only URL-string validation (resolveSubstrateConfig checks loopback http(s) + no us",
+        "body": "src/knowledge/substrate.ts rpc(): Authorization: Bearer <token> is POSTed over plain loopback HTTP to config.url with only URL-string validation (resolveSubstrateConfig checks loopback http(s) + no userinfo + token present), with no listener/peer authentication, client cert or socket check; the CLI also forwards REALM_SUBSTRATE_TOKEN via src/daemon/spawn-env.ts so the daemon client holds it. A different local user who cannot read the daemon env can bind the configured loopback port while substrate is down and capture/replay the bearer, and return forged lesson text. Documented as F-1/F-6/F-7 residual risk in docs/integration/substrate-bridge.md but still present in new code; no in-code peer-auth or port-holder proof.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/realm",
+        "pr": 357,
+        "headSha": "8998ac78f5dc27dc389b7ecaeeb26d7be0763922",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "src/knowledge/substrate.ts"
+          "path": "src/tools/dispatch.ts"
         },
-        "title": "Loopback bearer capture: the new substrate client sends the operator bearer token as an Authorization header to whatever process listens on the configured loopback port, with no peer identity check. r",
-        "body": "Loopback bearer capture: the new substrate client sends the operator bearer token as an Authorization header to whatever process listens on the configured loopback port, with no peer identity check. resolveSubstrateConfig() authenticates only the URL string (loopback http(s)), not the listener, and the CLI forwards REALM_SUBSTRATE_TOKEN to the daemon via the spawn-env allowlist so the token is available to the daemon-side client. A different local user (who cannot read the daemon env) can bind the configured loopback port while the real substrate is down and receive the token. The PR's stated invariant is that the token is never sent off the machine; loopback-only does not imply sent only to substrate. Impact is credential theft against the substrate service and access to substrate memories the daemon could read.\n\nChain: 1) Operator configures REALM_SUBSTRATE_MCP_URL=http://127.0.0.1:7410/mcp and REALM_SUBSTRATE_TOKEN; src/cli/main.ts forwards both into the daemon and src/daemon/spawn-env.ts keep-lists the token into the daemon env. 2) Attacker is a local principal without access to the daemon env; while the real substrate is down (or before it starts) attacker binds 127.0.0.1:7410 and speaks the plain-JSON MCP surface observed in the client (initialize/tools/call over HTTP). 3) Any caller holding knowledge.read calls lessons_search with source substrate; dispatch invokes searchSubstrateLessons -> exchange -> rpc. 4) rpc() POSTs both requests to config.url with header Authorization: Bearer <token> over plain HTTP loopback, with redirect manual but no listener authentication, client certificate, or socket peer check. 5) Attacker logs the bearer token and, once the real substrate is up, replays it as Authorization: Bearer <token> to memory_search to read/cap excerpts from substrate memory outside the victim's intended lesson context. Trigger requires only the lessons_search substrate source; the attacker does not need the victim host's capability token.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent code signal: src/daemon/spawn-env.ts allowlists REALM_SUBSTRATE_TOKEN into the daemon process and src/knowledge/substrate.ts rpc() builds `authorization: Bearer ${config.token}` sent to config.url; docs/integration/substrate-bridge.md scopes the guarantee to loopback URL only, confirming no peer-authentication control.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Confused-deputy substrate exfiltration via conflated knowledge.read: any host whose token carries knowledge.read for host-local lessons/skills can call lessons_search with source substrate and read su",
+        "body": "Confused-deputy substrate exfiltration via conflated knowledge.read: any host whose token carries knowledge.read for host-local lessons/skills can call lessons_search with source substrate and read substrate memory excerpts through the daemon-held bearer, even though the host was only ever intended to read local lessons and never holds the substrate token. The PR deliberately shares one capability between the two lesson sources, and enabling the bridge on the daemon upgrades every knowledge.read profile at once with no per-source split.\n\nChain: 1) Attacker controls or compromises a host profile with knowledge.read (intended for local lessons/skills), or a default all-capabilities profile. 2) Operator configures the bridge on the daemon via REALM_SUBSTRATE_MCP_URL/REALM_SUBSTRATE_TOKEN; the daemon entry resolves a SubstrateConfig and forwards the bearer into the dispatcher (src/daemon/main.ts, src/daemon/spawn-env.ts, src/cli/main.ts). 3) Attacker invokes lessons_search with source substrate; requiredCapability maps both local and substrate sources to knowledge.read (src/capability/admit.ts) and the dispatcher branches only on params.source === substrate without a second capability check (src/tools/dispatch.ts). 4) searchSubstrateLessons performs the exchange with Authorization: Bearer <daemon token> (src/knowledge/substrate.ts) and returns up to 20 capped excerpts per query to the caller. 5) Attacker iterates literal queries to enumerate substrate memory excerpts the host was never granted the bearer to read, reaching substrate content exfiltration without ever isolating the token.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Independent code signal: src/capability/admit.ts maps both local and substrate lessons_search to knowledge.read with no source split, and src/tools/dispatch.ts routes params.source === substrate to searchSubstrateLessons using the daemon-held SubstrateConfig token; docs/integration/substrate-bridge.md documents the shared capability as intended behavior\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -49,12 +64,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "12 parts across 26 files"
+        "detail": "12 parts across 28 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.9"
+        "detail": "score 4 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -74,7 +89,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (39 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -183,36 +198,32 @@
         }
       ]
     },
-    "synthesisAt": 1797250176471,
-    "signature": "1565b25ca9e5df10edd7ade240ff77abc4031364cf2f8e6866914f6bd535d6cb"
+    "synthesisAt": 1797252201623,
+    "signature": "0f303f5b381878be295e9310e2ed16b2edf42d1dd1d82eb0b06f8c653ad075be"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 1,
     "openMinors": 1,
     "openNits": 0,
     "minorDeduction": 0.5,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 3,
     "rubricVersion": "v2",
-    "openBlockers": 1,
-    "openMajors": 0,
-    "openMinors": 0,
+    "openBlockers": 0,
+    "openMajors": 1,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "1 open blocker(s): capped at 2/5"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -229,21 +240,24 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (36 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (39 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "src/knowledge/substrate.ts|security|Loopback bearer capture: the new substrate client sends the operator bearer token as an Authorization header to whatever"
+      "src/tools/dispatch.ts|security|Confused-deputy substrate exfiltration via conflated knowledge.read: any host whose token carries knowledge.read for hos",
+      "|correctness|src/knowledge/substrate.ts rpc(): Authorization: Bearer <token> is POSTed over plain loopback HTTP to config.url with on"
     ],
     "incumbentOnly": [
-      "|correctness|The tests and docs change requiredCapability mappings for heal and the knowledge tools to realm.heal and knowledge.read,"
+      "src/knowledge/substrate.ts|security|Loopback bearer capture: rpc() sends Authorization: Bearer <token> over plain loopback HTTP to whatever listens on confi",
+      "src/knowledge/substrate.ts|security|The shared knowledge.read grant turns the daemon into a confused deputy for the substrate bearer: a host granted knowled",
+      "src/tools/dispatch.ts|security|An unauthenticated loopback listener can forge substrate lesson hits that are indistinguishable from legitimate ones, al"
     ]
   },
   "perLens": [
@@ -256,9 +270,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -284,7 +298,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-357-e918e46bf47b",
+    "runId": "ci-swcstudiospace/realm-357-8998ac78f5dc",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
