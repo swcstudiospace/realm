@@ -237,6 +237,7 @@ function canonicalCallPayload(
     case "checkpoint_restore":
     case "checkpoint_list":
     case "rollback":
+    case "heal":
     case "skills_list":
     case "skills_read":
     case "lessons_search":

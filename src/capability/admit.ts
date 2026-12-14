@@ -38,18 +38,18 @@ export function requiredCapability(rawTool: unknown): RequiredCapability {
   }
   switch (name) {
     case "read":
-    case "skills_read":
-    case "lessons_read":
-    case "lessons_search":
     case "kb_search":
       return "fs.read";
     case "list":
-    case "skills_list":
       return "fs.list";
     case "write":
       return "fs.write";
     case "edit":
       return "fs.write";
+    case "skills_read":
+    case "lessons_read":
+    case "lessons_search":
+    case "skills_list":
     case "checkpoint_create":
     case "checkpoint_restore":
     case "rollback":

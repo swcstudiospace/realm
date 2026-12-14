@@ -283,6 +283,12 @@ function walkKb(
     if (hits.length >= SEARCH_MAX_HITS || budget.files >= KB_SCAN_MAX_FILES) {
       return;
     }
+    // One component per level: a stray separator or dot entry never joins the
+    // walk path, so each intermediate directory is itself the final component of
+    // its own pinned open (O_NOFOLLOW checks the component it opens, not a span).
+    if (entry.name === "." || entry.name === ".." || entry.name.includes("/") || entry.name.includes("\\")) {
+      continue;
+    }
     const rel = relDir === "" ? entry.name : `${relDir}/${entry.name}`;
     if (entry.isSymbolicLink()) {
       continue;
