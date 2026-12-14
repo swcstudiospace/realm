@@ -4,6 +4,12 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-14
+
+### Added
+- feat(sandbox): bake git, pnpm and dev commands into sandbox image (Phase 99, SPE-48914) (#365) (050263b9)
+- feat(doctor): template registry+github egress and dev-tools readiness check (Phase 99, SPE-48914) (#364) (a797d5a4)
+
 ## [0.16.0] - 2026-12-14
 
 ### Changed
