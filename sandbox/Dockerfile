@@ -4,8 +4,9 @@
 # Build context: the repository root. All bases are pinned by digest and were
 # verified on the build host. The runtime is built from the upstream OpenShell source
 # at the commit named by OPENSHELL_REVISION.
-# The runtime image carries only glibc, Node, the runtime binary, and the
-# AgentOS runner and probe, and it has no network at run time. The runner and probe are
+# The runtime image carries only glibc, Node, the runtime binary, the
+# AgentOS runner and probe, and the baked dev tools, and it has no network at run time.
+# The runner and probe are
 # compiled from source by the agentos-builder stage, and the resolver file is copied from
 # sandbox/resolv.conf. No host build step is needed first.
 #
@@ -13,9 +14,11 @@
 # bookworm archive with apt, fetches the OpenShell source from
 # https://github.com/NVIDIA/OpenShell at one commit, and downloads the crates named by
 # that source's Cargo.lock from crates.io. The agentos-builder and runtime stages' npm ci
-# download npm packages. No stage copies compiled output, secrets or other host files:
-# .dockerignore admits only the manifests, tsconfig files, the two AgentOS source files
-# and sandbox/resolv.conf.
+# download npm packages. The runtime stage also installs its pinned dev tools from the
+# same bookworm archive with apt and fetches pnpm at PNPM_VERSION with corepack prepare,
+# so both work offline at run time. No stage copies compiled output, secrets or other
+# host files: .dockerignore admits only the manifests, tsconfig files, the two AgentOS
+# source files and sandbox/resolv.conf.
 #
 # Stages:
 #   runtime-builder   Rust 1.95.0 on bookworm. Fetches OpenShell at OPENSHELL_REVISION and
@@ -30,8 +33,11 @@
 #   runtime           Node on bookworm slim, with the runtime at
 #                     /usr/local/lib/realm/openshell-sandbox, and the AgentOS
 #                     runner and probe with the library under /usr/local/lib/realm.
-#                     Runs as the unprivileged sandbox user (uid and gid 1001). Fails
-#                     unless the four digest build arguments below match its contents.
+#                     Also carries the baked dev tools (git, curl, jq, ripgrep,
+#                     the ssh client and pnpm via corepack) and the /sandbox
+#                     HOME of the sandbox user. Runs as the unprivileged
+#                     sandbox user (uid and gid 1001). Fails unless the four
+#                     digest build arguments below match its contents.
 #
 # Build arguments:
 #   RUNTIME_SHA256                 required. sha256 of the openshell-sandbox binary. The
@@ -61,6 +67,10 @@ ARG NODE_BASE=docker.io/library/node@sha256:2dd9a4f758e173b65fee15388f7706af6fb0
 ARG OPENSHELL_REVISION=bdb956f2cd65a635f1294fccf1d138d263bf650f
 # The release tag of that commit; it is only the io.realm.openshell.tag label.
 ARG OPENSHELL_TAG=v0.1.5
+# pnpm version baked into the runtime stage with corepack prepare. Pinned to
+# the host pnpm (`pnpm --version` on the build host, 2026-12-14: 11.8.0) so
+# a lockfile written inside the realm and one on the host agree.
+ARG PNPM_VERSION=11.8.0
 
 # runtime-builder: the OpenShell sandbox runtime (package openshell-sandbox, from
 # workspace crate crates/openshell-sandbox).
@@ -211,6 +221,7 @@ ARG AGENTOS_RUNNER_SHA256
 ARG AGENTOS_PROBE_SHA256
 ARG OPENSHELL_REVISION
 ARG OPENSHELL_TAG
+ARG PNPM_VERSION
 # Provenance labels. The image is built by this repository from the upstream OpenShell
 # source, so the org.opencontainers.image labels describe the realm repository only
 # (title and source). The upstream commit and tag are the io.realm.openshell labels,
@@ -229,14 +240,50 @@ LABEL org.opencontainers.image.title="realm-sandbox-runtime" \
       io.realm.cargo-lock.sha256="${CARGO_LOCK_SHA256}" \
       io.realm.agentos.runner.sha256="${AGENTOS_RUNNER_SHA256}" \
       io.realm.agentos.probe.sha256="${AGENTOS_PROBE_SHA256}"
-# Unprivileged user for the workload. Its home is /workspace, which is the
-# writable root. It has no login shell.
+# Dev tools baked in (Phase 99) so a realm exec finds them with no install
+# step at run time. Each version is the bookworm candidate the pinned base's
+# archive offered when queried on 2026-12-14, in the runtime-builder style.
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        git=1:2.39.5-0+deb12u3 \
+        curl=7.88.1-10+deb12u15 \
+        jq=1.6-2.1+deb12u3 \
+        ripgrep=13.0.0-4+b2 \
+        openssh-client=1:9.2p1-2+deb12u10 \
+        ca-certificates=20250419~deb12u2; \
+    rm -rf /var/lib/apt/lists/*
+# Unprivileged user for the workload. Its working root is /workspace, the
+# writable bound root; HOME is /sandbox (the ENV at the end), which must
+# exist and be owned by the sandbox user or corepack and git --global fail
+# with ENOENT. It has no login shell.
 RUN set -eu; \
     groupadd --gid 1001 sandbox; \
     useradd --uid 1001 --gid 1001 --home-dir /workspace --no-create-home \
             --shell /usr/sbin/nologin sandbox; \
     install -d -o 1001 -g 1001 -m 0755 /workspace; \
+    install -d -o 1001 -g 1001 -m 0755 /sandbox; \
     install -d -o root -g root -m 0755 /usr/local/lib/realm
+# pnpm is prepared as the sandbox user, not as root, so its corepack cache
+# lands in /sandbox (the HOME above) owned by uid 1001 and pnpm resolves
+# offline at run time; preparing as root would cache it under /root, which
+# a sandbox-HOME workload never reads. `corepack enable` (as root) puts the
+# pnpm shim on PATH. git --global here writes /sandbox/.gitconfig so the
+# bound /workspace is trusted despite its different owner: the exact entry
+# covers a repository at the bind root, and '*' covers repositories nested
+# under it (git 2.39 matches no glob pattern for nested paths in
+# safe.directory; verified against this image's git). The only
+# foreign-owned tree reachable in the container is that bind.
+RUN corepack enable
+USER sandbox
+RUN set -eu; \
+    export HOME=/sandbox; \
+    corepack prepare "pnpm@${PNPM_VERSION}" --activate; \
+    git config --global --add safe.directory /workspace; \
+    git config --global --add safe.directory '*'; \
+    pnpm --version >/dev/null; \
+    corepack pnpm --version >/dev/null
+USER root
 # The runtime is root-owned and executable by the sandbox user. The label
 # io.realm.runtime.sha256 names the digest the runtime-builder stage printed.
 COPY --from=runtime-builder --chown=0:0 --chmod=0555 \
@@ -299,5 +346,6 @@ RUN --mount=type=bind,from=runtime-builder,source=/src/openshell/Cargo.lock,targ
 # and it is root-owned and read-only, so the image digest covers it. The libpod create
 # request sets use_image_resolve_conf so the container uses this file in every network mode.
 COPY --chown=0:0 --chmod=0444 sandbox/resolv.conf /etc/resolv.conf
+ENV HOME=/sandbox
 USER sandbox
 WORKDIR /workspace
