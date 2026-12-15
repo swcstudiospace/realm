@@ -5,10 +5,10 @@
 
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { StdioSignal } from "../../src/cli/stdio-host.js";
+import { socketFromDaemonFd, type StdioSignal } from "../../src/cli/stdio-host.js";
 import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
 import type { ControlReply } from "../../src/daemon/channel.js";
 import { sessionIdOfWorkspace, type EnvironmentLike } from "../../src/session/paths.js";
@@ -554,4 +554,39 @@ void test("the refusal diagnostic: the local refusal of a pending boot writes no
   assert.equal(toolOutcomeOf(await untilReply(session, 3))["code"], "POLICY_DENIED");
   assert.equal(hintLinesOf(session).length, 1);
   await finish(session);
+});
+
+void test("socketFromDaemonFd: unset, non-numeric, out-of-range, stdio and non-socket fds are ignored", () => {
+  assert.equal(socketFromDaemonFd(undefined), undefined);
+  assert.equal(socketFromDaemonFd(""), undefined);
+  assert.equal(socketFromDaemonFd("bogus"), undefined);
+  assert.equal(socketFromDaemonFd("3x"), undefined);
+  assert.equal(socketFromDaemonFd("-1"), undefined);
+  assert.equal(socketFromDaemonFd("2"), undefined, "stdio fds are never the daemon transport");
+  assert.equal(socketFromDaemonFd("1048576"), undefined, "outside the process fd range");
+  assert.equal(socketFromDaemonFd("999999"), undefined, "a closed fd is not a socket");
+  const fileFd = openSync(join(CONFIG_HOME, "fd-probe"), "w");
+  try {
+    assert.equal(socketFromDaemonFd(String(fileFd)), undefined, "a regular file is not a socket");
+  } finally {
+    closeSync(fileFd);
+  }
+});
+
+void test("REALM_DAEMON_FD naming a bogus fd falls back to path dials and the boot still completes", async () => {
+  const world = newWorld();
+  const session = start({
+    argv: ["mcp", "--workspace", WORKSPACE],
+    world,
+    env: { ...ENV, REALM_DAEMON_FD: "bogus" },
+  });
+  await untilAttached(session);
+  assert.ok(world.clients.length > 0, "the scripted daemon was dialled");
+  assert.equal(
+    world.clients.every((client) => client.options?.transport === undefined),
+    true,
+    "no client received a transport: the bogus fd was ignored and path dials were used",
+  );
+  const result = await finish(session);
+  assert.equal(result.exitCode, 0);
 });

@@ -1,8 +1,12 @@
 // Daemon control client. A typed face over the control channel: each method sends one request
 // through sendRequest (channel.ts), bounded by that method's CONTROL_TIMEOUT_MS entry, and checks
-// the reply shape before returning it. The client owns no socket: every request dials, exchanges
-// one NDJSON line, and closes. close() ends the client, so later requests refuse with
-// REALM_NOT_ACTIVE; requests already in flight finish within their own bounds. Every failure
+// the reply shape before returning it. By default the client owns no socket: every request dials, exchanges
+// one NDJSON line, and closes. With a pre-connected transport (ConnectDaemonOptions.transport, the
+// fd-inherited control socket of V18-FDPASS) requests instead pipeline over that one socket, matched
+// by wire id by the persistent transport, and close() does not destroy it: the caller owns the transport and may
+// hand the same socket to sequential clients (an ensure probe, then the real attach). close() ends
+// the client, so later requests refuse with REALM_NOT_ACTIVE; requests already in flight finish
+// within their own bounds, or fail with the transport's catalogue code when the socket ends. Every failure
 // leaves this module as a RealmError carrying a catalogue code. The module reads no environment
 // and spawns no process.
 //
@@ -14,6 +18,7 @@
 
 import { Buffer } from "node:buffer";
 import { realpathSync } from "node:fs";
+import type { Socket } from "node:net";
 import { ERROR_CODES, makeRealmError, RealmError } from "../core/errors.js";
 import { STATES } from "../core/states.js";
 import { STATUS_LABELS } from "../core/status.js";
@@ -31,6 +36,7 @@ import {
   type ControlSelection,
   type Tenancy,
 } from "./channel.js";
+import { sendRequestOnSocket } from "./persistent-channel.js";
 import { isCorrelationId } from "../observe/ids.js";
 import { isMetricsSnapshot, type MetricsSnapshot } from "../observe/metrics.js";
 import type { StatusValue, ToolOutcome } from "../tools/dispatch.js";
@@ -248,6 +254,11 @@ export interface ConnectDaemonOptions {
   readonly loadSiwsIdentity?: () => HostIdentity;
   // Milliseconds. Test seam for the renewal and the mode off cache; defaults to Date.now.
   readonly now?: () => number;
+  // A pre-connected control socket to pipeline requests over instead of dialling socketPath per
+  // request (V18-FDPASS fd inheritance). The caller owns the socket: close() never destroys it,
+  // so sequential clients may reuse it, and when it errors or closes every in-flight and later
+  // request fails with the code a dial failure would carry. Absent: one fresh dial per request.
+  readonly transport?: Socket;
 }
 
 // A token is renewed this long before its expiry, and a mode off answer is remembered for this long.
@@ -319,14 +330,16 @@ export function connectDaemon(
     pending: undefined,
   };
 
-  // One request over the channel. sendRequest dials a fresh connection per request, so concurrent
-  // calls from one client are in flight at the daemon at the same time; nothing here single-flights
-  // them (the shared capability attach below is the one deliberate exception).
+  // One request over the channel. Without a transport, sendRequest dials a fresh connection per
+  // request, so concurrent calls from one client are in flight at the daemon at the same time;
+  // with one, requests pipeline over that socket and are matched by wire id in the channel,
+  // with the same concurrency. Nothing here single-flights them (the shared capability attach
+  // below is the one deliberate exception).
   // A reply detail that passes the wire bound attaches as an own enumerable property and extends the message
   // past the catalogue reason, the same text the daemon's own refused error carries; an invalid detail is
   // SCHEMA_INVALID. Channel failures already arrive as RealmError; any other throw can only come from encoding the
   // request body (a value JSON cannot serialize), so it maps to SCHEMA_INVALID.
-  const request = async (method: ControlMethod, params?: unknown): Promise<unknown> => {
+  const request = async (method: ControlMethod, params?: unknown) => {
     if (closed) {
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
@@ -335,7 +348,10 @@ export function connectDaemon(
       params === undefined ? { id: nextId, method } : { id: nextId, method, params };
     let reply: ControlReply;
     try {
-      reply = await sendRequest(socketPath, message, { timeoutMs: CONTROL_TIMEOUT_MS[method] });
+      reply =
+        options.transport === undefined
+          ? await sendRequest(socketPath, message, { timeoutMs: CONTROL_TIMEOUT_MS[method] })
+          : await sendRequestOnSocket(options.transport, message, { timeoutMs: CONTROL_TIMEOUT_MS[method] });
     } catch (error: unknown) {
       if (error instanceof RealmError) {
         throw error;

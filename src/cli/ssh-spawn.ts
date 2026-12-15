@@ -11,6 +11,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Socket } from "node:net";
 import { makeRealmError } from "../core/errors.js";
 import { renderConfinementRulesFile, type ConfinementRules } from "../host/confinement/landlock-rules.js";
 
@@ -42,6 +43,13 @@ export interface SpawnConfinedRequest {
   readonly rules: unknown;
   readonly agent: readonly string[];
   readonly env: { readonly [key: string]: string };
+  // The pre-connected daemon control socket (V18-FDPASS), when fd passing succeeded. It is
+  // handed to the child as fd 3 through the stdio list below: libuv dup2s it onto fd 3 in the
+  // child with FD_CLOEXEC clear, which is the dup-and-keep-alive Node has no in-process API
+  // for, and the launcher then carries it across its own exec to the agent (see
+  // landlock-launch.c). This process keeps its end open and untouched for the whole spawn and
+  // closes it afterwards; it never reads or writes it.
+  readonly daemonSocket?: Socket;
   readonly cwd: string;
 }
 
@@ -59,7 +67,12 @@ export async function defaultSpawnConfined(request: SpawnConfinedRequest) {
     const child = spawn(request.launcherPath, [rulesFile, ...request.agent], {
       cwd: request.cwd,
       env: request.env,
-      stdio: "inherit",
+      // With a daemon socket, the stdio list hands it to the child as fd 3 (dup2 by the
+      // spawner, FD_CLOEXEC clear); without one, plain inheritance as before.
+      stdio:
+        request.daemonSocket === undefined
+          ? "inherit"
+          : ["inherit", "inherit", "inherit", request.daemonSocket],
     });
     let outcome: unknown[];
     try {
