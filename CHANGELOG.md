@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-15
+
+### Fixed
+- fix(runtime): grant /sandbox in the sandbox filesystem policy (Phase 100) (#369) (877dbfca)
+
 ## [0.16.3] - 2026-12-14
 
 ### Changed
