@@ -247,6 +247,64 @@ void test("ssh-session with a threaded ABI 5 keeps the CONNECT leg and audits it
   assert.match(audit, /"landlockConnect":true/);
 });
 
+void test("ssh-session threads the agent command's directory and the home state dir into the real rules", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const agentPath = join(fx.home, ".local", "bin", "muse-launcher");
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", agentPath],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: buildConfinementRules,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  const rules = call.rules as ConfinementRules;
+  const binDir = join(fx.home, ".local", "bin");
+  // The grant the SPE-48298 session lacked: the launcher's own directory, read-only
+  // (the native launcher maps RO to EXECUTE), never writable.
+  assert.equal(rules.readOnly.includes(binDir), true);
+  assert.equal(rules.readWrite.includes(binDir), false);
+  // The agent's state dir under home is the one deliberate writable grant outside the root.
+  assert.equal(rules.readWrite.includes(join(fx.home, ".local", "share", "muse")), true);
+});
+
+void test("ssh-session derives no bin grant from a relative agent command", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: buildConfinementRules,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  const rules = call.rules as ConfinementRules;
+  // No directory is derived from a bare command name: every grant stays an absolute path,
+  // and the read-only set is exactly the system paths plus the Muse config dir.
+  for (const granted of [...rules.readOnly, ...rules.readWrite, ...rules.refer]) {
+    assert.equal(granted.startsWith("/"), true, `non-absolute grant: ${granted}`);
+  }
+  assert.deepEqual(rules.readOnly, ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", join(fx.home, ".config", "muse")]);
+  assert.equal(rules.readWrite.includes(join(fx.home, ".local", "share", "muse")), true);
+});
+
 void test("ssh-session refuses when the ABI probe fails and spawns nothing", async () => {
   const fx = fixture();
   const daemon = new FakeDaemon({ root: fx.workspace });

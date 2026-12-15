@@ -173,3 +173,78 @@ void test("confinement rules: malformed inputs throw SchemaInvalidError", () => 
   assert.throws(() => buildConfinementRules({ ...BASE_INPUT, landlockAbi: -1 }), SchemaInvalidError);
   assert.throws(() => buildConfinementRules({ ...BASE_INPUT, landlockAbi: 4.5 }), SchemaInvalidError);
 });
+
+const AGENT_BIN_DIR = "/home/alice/.local/bin";
+const AGENT_STATE_DIR = "/home/alice/.local/share/muse";
+
+void test("confinement rules: the agent binary dir is granted read-only, never writable (SPE-48298)", () => {
+  const rules = rulesOf({ ...BASE_INPUT, agentBinDir: AGENT_BIN_DIR });
+  // RO is the grant the confined exec needs: the native launcher maps RO to EXECUTE.
+  assert.equal(rules.readOnly.includes(AGENT_BIN_DIR), true);
+  assert.equal(rules.readWrite.includes(AGENT_BIN_DIR), false);
+  // Traversal into the bin dir: its ancestors carry REFER.
+  assert.equal(rules.refer.includes("/home/alice/.local"), true);
+  const rendered = renderConfinementRulesFile(rules);
+  assert.equal(rendered.includes(`RO ${AGENT_BIN_DIR}\n`), true);
+  assert.equal(rendered.includes(`RW ${AGENT_BIN_DIR}\n`), false);
+});
+
+void test("confinement rules: the agent state dir joins read-write and nothing else widens", () => {
+  const rules = rulesOf({ ...BASE_INPUT, agentBinDir: AGENT_BIN_DIR, agentStateDir: AGENT_STATE_DIR });
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", AGENT_STATE_DIR]);
+  assert.deepEqual(rules.readOnly, [
+    "/usr",
+    "/bin",
+    "/lib",
+    "/lib64",
+    "/etc",
+    "/opt",
+    MUSE_CONFIG_DIR,
+    AGENT_BIN_DIR,
+  ]);
+  // The daemon stateDir stays unwritable even with both agent grants present.
+  for (const writable of rules.readWrite) {
+    assert.equal(isWithinOrEqual(STATE_DIR, writable), false, `writable inside stateDir: ${writable}`);
+    assert.equal(isWithinOrEqual(writable, STATE_DIR), false, `writable covers stateDir: ${writable}`);
+  }
+});
+
+void test("confinement rules: an agent binary dir overlapping the root or stateDir is unavailable", () => {
+  const insideRoot = buildConfinementRules({ ...BASE_INPUT, agentBinDir: `${ROOT}/bin` });
+  assert.equal(insideRoot.available, false);
+  assert.match(insideRoot.reason, /agent binary directory overlaps the writable root/);
+  const overState = buildConfinementRules({ ...BASE_INPUT, agentBinDir: "/home/alice/.local/state" });
+  assert.equal(overState.available, false);
+  assert.match(overState.reason, /agent binary directory overlaps the state directory/);
+});
+
+void test("confinement rules: an agent state dir overlapping protected paths is unavailable", () => {
+  const overDaemonState = buildConfinementRules({ ...BASE_INPUT, agentStateDir: "/home/alice/.local/state" });
+  assert.equal(overDaemonState.available, false);
+  assert.match(overDaemonState.reason, /agent state directory overlaps the daemon state directory/);
+  const overConfig = buildConfinementRules({ ...BASE_INPUT, agentStateDir: "/home/alice/.config" });
+  assert.equal(overConfig.available, false);
+  assert.match(overConfig.reason, /agent state directory overlaps the Muse config directory/);
+  const overSocket = buildConfinementRules({
+    ...BASE_INPUT,
+    controlSocket: "/home/alice/run/control.sock",
+    agentStateDir: "/home/alice/run",
+  });
+  assert.equal(overSocket.available, false);
+  assert.match(overSocket.reason, /control socket is inside the agent state directory/);
+  const overBin = buildConfinementRules({
+    ...BASE_INPUT,
+    agentBinDir: AGENT_BIN_DIR,
+    agentStateDir: AGENT_BIN_DIR,
+  });
+  assert.equal(overBin.available, false);
+  assert.match(overBin.reason, /agent state directory overlaps the agent binary directory/);
+});
+
+void test("confinement rules: malformed agent dirs throw SchemaInvalidError", () => {
+  assert.throws(() => buildConfinementRules({ ...BASE_INPUT, agentBinDir: "relative/bin" }), SchemaInvalidError);
+  assert.throws(
+    () => buildConfinementRules({ ...BASE_INPUT, agentStateDir: "/home/alice/.local/share/muse\n" }),
+    SchemaInvalidError,
+  );
+});
