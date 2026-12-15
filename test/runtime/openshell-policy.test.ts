@@ -53,6 +53,17 @@ void test("RT-03: the policy grants the scratch mount point read-write and no ot
   assert.deepEqual([...readWrite].sort(), ["/dev/null", "/tmp", "/workspace", scratch].sort());
 });
 
+void test("RT-03: HOME-scoped git config and corepack writes under /scratch/home are writable via the scratch grant", () => {
+  const { read_write: readWrite } = buildPolicyDocument(DENY, BINARY).filesystem_policy;
+  assert.ok(readWrite.includes(HARDENING_PROFILE.scratchDestination));
+  for (const path of ["/scratch/home/.gitconfig", "/scratch/home/corepack", "/scratch/home/.local/share/pnpm/store"]) {
+    assert.ok(
+      readWrite.some((grant) => path === grant || path.startsWith(`${grant}/`)),
+      `${path} is writable under the scratch grant`,
+    );
+  }
+});
+
 void test("RT-03: /dev/null is the only writable device, and /dev/zero, /dev/random, /dev/urandom are read-only", () => {
   const { read_only: readOnly, read_write: readWrite } = buildPolicyDocument(DENY, BINARY).filesystem_policy;
   assert.deepEqual(readWrite.filter((p) => p.startsWith("/dev")), ["/dev/null"]);

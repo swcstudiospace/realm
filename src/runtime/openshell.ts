@@ -89,8 +89,8 @@ const SANDBOX_SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
 ]);
 // The writable scratch paths besides the workspace: the native sidecar keeps temporary state in /tmp, and the scratch volume
 // is mounted at the profile's scratch destination, which must also be writable. The image HOME is
-// /scratch/home on that volume (Phase 100 follow-up); the read-only rootfs baked state is reached
-// by env, not by a grant here.
+// /scratch/home on that volume (Phase 100 follow-up); its gitconfig and corepack cache live under
+// HOME, so the /scratch grant above already makes them writable and no extra grant is needed.
 const SANDBOX_SCRATCH_PATHS: readonly string[] = Object.freeze(["/tmp", HARDENING_PROFILE.scratchDestination]);
 // The one writable device: shell redirects to /dev/null must succeed. No other device is writable.
 const SANDBOX_WRITABLE_DEVICE_PATHS: readonly string[] = Object.freeze(["/dev/null"]);
