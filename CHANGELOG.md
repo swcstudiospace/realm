@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.7] - 2026-12-15
+
+### Fixed
+- fix(muse-ssh): grant /dev/null in Landlock confinement rules (#385) (6151f11e)
+
 ## [0.18.6] - 2026-12-15
 
 ### Fixed
