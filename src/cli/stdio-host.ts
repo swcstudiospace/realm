@@ -144,10 +144,9 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
   // the per-session broker socket, never the daemon socket directly (under Landlock ABI
   // at least 5 the CONNECT grant names the broker path). Every other host keeps the
   // daemon socket. The one attach construction below carries this path to the ensure
-  // probe, the connect and any reattach; the observer sends over the same path. When
-  // ssh-session fell back to the daemon socket after a broker start failure, no broker
-  // socket exists and the child mirrors that degraded grant by dialing the daemon
-  // socket, so the never-blocks fallback holds on the confined agent path as well.
+  // probe, the connect and any reattach; the observer sends over the same path. A
+  // missing or untrusted broker socket fails closed (SCHEMA_INVALID): the broker is
+  // the sole dialer, so there is no daemon-socket fallback on the confined agent path.
   let attachSocketPath = input.socketPath;
   if (input.hostId === "muse-ssh") {
     let brokerPath: string;

@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StdioSignal } from "../../src/cli/stdio-host.js";
-import { brokerSocketPathFor } from "../../src/cli/ssh-broker.js";
+import { brokerSocketPathFor, startBroker } from "../../src/cli/ssh-broker.js";
 import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
 import type { ControlReply } from "../../src/daemon/channel.js";
 import { controlSocketPath, sessionIdOfWorkspace, type EnvironmentLike } from "../../src/session/paths.js";
@@ -201,8 +201,9 @@ void test("CAPT-06: realm mcp and realm acp attach as their --host id, and an un
 void test("muse-ssh connects via the derived broker socket path while other hosts keep the daemon socket", async () => {
   const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE));
   const brokerDir = expected.slice(0, expected.lastIndexOf("/"));
-  mkdirSync(brokerDir, { recursive: true });
-  writeFileSync(expected, "");
+  rmSync(brokerDir, { recursive: true, force: true });
+  const broker = await startBroker({ sessionId: sessionIdOfWorkspace(WORKSPACE), upstreamSocketPath: join(STATE_DIR, "no-upstream.sock") });
+  assert.equal(broker.socketPath, expected);
   const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE] });
   labelled.input.write(listTools(1));
   await untilReply(labelled, 1);
@@ -213,7 +214,7 @@ void test("muse-ssh connects via the derived broker socket path while other host
     assert.equal(client.socketPath, expected);
   }
   assert.equal((await finish(labelled)).exitCode, 0);
-  rmSync(brokerDir, { recursive: true, force: true });
+  await broker.close();
 
   const other = start({ argv: ["mcp", "--host", "claude", "--workspace", WORKSPACE] });
   other.input.write(listTools(1));
@@ -226,18 +227,15 @@ void test("muse-ssh connects via the derived broker socket path while other host
   assert.equal((await finish(other)).exitCode, 0);
 });
 
-void test("muse-ssh falls back to the daemon socket when no broker socket exists", async () => {
+void test("muse-ssh fails closed when no broker socket exists", async () => {
   const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE));
   rmSync(expected.slice(0, expected.lastIndexOf("/")), { recursive: true, force: true });
   const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE] });
-  labelled.input.write(listTools(1));
-  await untilReply(labelled, 1);
-  await untilAttached(labelled);
-  assert.ok(labelled.world.clients.length > 0);
-  for (const client of labelled.world.clients) {
-    assert.equal(client.socketPath, controlSocketPath(STATE_DIR));
-  }
-  assert.equal((await finish(labelled)).exitCode, 0);
+  const result = await boundedWait(labelled.result, "the muse-ssh fail-closed session", 10_000);
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /^SCHEMA_INVALID: /);
+  assert.deepEqual(labelled.world.clients, []);
+  assert.deepEqual(labelled.spawns, []);
 });
 
 // ---- (d) the reports ---------------------------------------------------------------------------------------------------------

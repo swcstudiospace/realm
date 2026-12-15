@@ -1,19 +1,19 @@
 {
-  "briefHash": "d9be8920e242ca6b2d5d56a70e6b1467ab5955fdc5d265ae99d566344968a911",
+  "briefHash": "6f40a248e122b9be2eb90cf6cd6ed13565eed1c7e31699d4c2b95a5201b8d3ec",
   "verdict": {
-    "briefHash": "d9be8920e242ca6b2d5d56a70e6b1467ab5955fdc5d265ae99d566344968a911",
+    "briefHash": "6f40a248e122b9be2eb90cf6cd6ed13565eed1c7e31699d4c2b95a5201b8d3ec",
     "repo": "swcstudiospace/realm",
     "pr": 379,
-    "headSha": "0955bc6450d87d0e4d4dd956735105ea94694fff",
+    "headSha": "b72a87cdf67b2725b7a63328dbd19d880a33ea49",
     "round": 1,
     "score": {
-      "score": 2.5,
+      "score": 2,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
-      "openMinors": 1,
+      "openMajors": 3,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 0.5,
+      "minorDeduction": 0,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/realm",
         "pr": 379,
-        "headSha": "0955bc6450d87d0e4d4dd956735105ea94694fff",
+        "headSha": "b72a87cdf67b2725b7a63328dbd19d880a33ea49",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "src/cli/stdio-host.ts: existsSync(brokerPath) gates broker vs daemon without liveness or ownership checks, so a stale or attacker-planted file at the predictable /tmp broker path makes the muse-ssh ch",
-        "body": "src/cli/stdio-host.ts: existsSync(brokerPath) gates broker vs daemon without liveness or ownership checks, so a stale or attacker-planted file at the predictable /tmp broker path makes the muse-ssh child dial a dead socket or an attacker listener instead of the daemon, mismatching the ssh-session fallback grant and enabling local MITM of the trusted daemon channel.",
+        "title": "test/cli/stdio-host.test.ts 'muse-ssh connects via the derived broker socket path' creates brokerDir via mkdirSync recursive and broker.sock via writeFileSync (0755 dir, 0644 regular file), but src/cl",
+        "body": "test/cli/stdio-host.test.ts 'muse-ssh connects via the derived broker socket path' creates brokerDir via mkdirSync recursive and broker.sock via writeFileSync (0755 dir, 0644 regular file), but src/cli/stdio-host.ts requires dir 0700, sock 0600, isSocket and same-uid; setup is untrusted and hits SCHEMA_INVALID fail-closed, so the test's attach expectations cannot hold.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/realm",
         "pr": 379,
-        "headSha": "0955bc6450d87d0e4d4dd956735105ea94694fff",
+        "headSha": "b72a87cdf67b2725b7a63328dbd19d880a33ea49",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "src/cli/ssh-session.ts: any startBroker failure including LOCK_CONFLICT falls back to controlSocket=input.socketPath with broker:false, granting direct daemon CONNECT under ABI>=5 and contradicting th",
-        "body": "src/cli/ssh-session.ts: any startBroker failure including LOCK_CONFLICT falls back to controlSocket=input.socketPath with broker:false, granting direct daemon CONNECT under ABI>=5 and contradicting the sole-dialer claim in src/cli/ssh-broker.ts that the confined agent never holds a daemon grant.",
+        "title": "test/cli/stdio-host.test.ts 'muse-ssh falls back to the daemon socket when no broker socket exists' asserts controlSocketPath fallback, but src/cli/stdio-host.ts now fails closed when broker missing/u",
+        "body": "test/cli/stdio-host.test.ts 'muse-ssh falls back to the daemon socket when no broker socket exists' asserts controlSocketPath fallback, but src/cli/stdio-host.ts now fails closed when broker missing/untrusted and src/cli/ssh-session.ts now throws on broker start failure instead of degrading; the fallback test encodes the removed vulnerable behavior and cannot pass against current code.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,18 +59,12 @@
         "id": "F-3",
         "repo": "swcstudiospace/realm",
         "pr": 379,
-        "headSha": "0955bc6450d87d0e4d4dd956735105ea94694fff",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "src/cli/ssh-session.ts",
-          "lineStart": 220,
-          "side": "RIGHT"
-        },
-        "title": "Broker failure fallback and broker-path existence check can be chained with a local squat to impersonate the daemon. startBroker throws LOCK_CONFLICT when the per-session broker path already has a liv",
-        "body": "Broker failure fallback and broker-path existence check can be chained with a local squat to impersonate the daemon. startBroker throws LOCK_CONFLICT when the per-session broker path already has a live listener, ssh-session catches any broker start error and proceeds with a fallback that grants CONNECT to the daemon socket with broker:false, while stdio-host unconditionally prefers the broker socket path when it exists. A local attacker who pre-creates that path with a live fake listener forces LOCK_CONFLICT, then the confined child still dials the broker path and reaches the attacker.\n\nChain: 1) Attacker predicts or observes the session id and creates /tmp/realm-broker-<sessionId>/broker.sock with their own listening unix socket. 2) ssh-session startBroker probes it, sees a live listener, throws LOCK_CONFLICT; the caller catches the failure, sets broker to null, audits broker:false, and continues with controlSocket daemon so under ABI>=5 the confined agent is granted direct daemon CONNECT, breaking the broker sole-dialer invariant. 3) The confined child's stdio-host checks existsSync(brokerSocketPathFor(sessionId)), sees the attacker file, and sets attachSocketPath to the attacker path with no proof a real broker is running. 4) The agent then talks to the fake listener, which can inject forged daemon replies and, where the daemon socket is also reachable, proxy and tamper with frames; under ABI>=5 with a fallback daemon grant the broker-path dial can instead be Landlock-denied, so the squat also yields a guaranteed denial or downgrade.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: ssh-session catches any startBroker failure and falls back to the daemon socket with broker:false while stdio-host uses existsSync(brokerPath) to choose the broker path, so a squatted live listener simultaneously triggers the fallback grant and the broker-path dial\" is not driver-verifiable and does not lift the ceiling",
+        "headSha": "b72a87cdf67b2725b7a63328dbd19d880a33ea49",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/cli/ssh-session.ts comment above broker start says any start failure degrades to daemon path with broker:false and never blocks launch, contradicting SshSessionOptions.startBroker comment and actu",
+        "body": "src/cli/ssh-session.ts comment above broker start says any start failure degrades to daemon path with broker:false and never blocks launch, contradicting SshSessionOptions.startBroker comment and actual fail-closed implementation (await outside try, outer catch exit 1, broker!.socketPath); stale comment misstates the sole-dialer invariant the code enforces.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -88,7 +82,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 2 confidence 0.78"
+        "detail": "score 2 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -98,7 +92,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -113,7 +107,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -217,17 +211,17 @@
         }
       ]
     },
-    "synthesisAt": 1797342904212,
-    "signature": "c40b88441c8799e38551136a43f794fb62e67c4fec029d4a0d1b5278ed88bec0"
+    "synthesisAt": 1797343239526,
+    "signature": "733110ba7752020e8cb3df5deb40b850895823be10e81646fca3ca81343a42d4"
   },
   "panelScore": {
-    "score": 2.5,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
-    "openMinors": 1,
+    "openMajors": 3,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 0,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -235,13 +229,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 1.5,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 1,
+    "openMajors": 2,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -264,21 +258,21 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "src/cli/ssh-session.ts|security|Broker failure fallback and broker-path existence check can be chained with a local squat to impersonate the daemon. sta",
-      "|correctness|src/cli/ssh-session.ts: any startBroker failure including LOCK_CONFLICT falls back to controlSocket=input.socketPath wit",
-      "|correctness|src/cli/stdio-host.ts: existsSync(brokerPath) gates broker vs daemon without liveness or ownership checks, so a stale or"
+      "|correctness|src/cli/ssh-session.ts comment above broker start says any start failure degrades to daemon path with broker:false and n",
+      "|correctness|test/cli/stdio-host.test.ts 'muse-ssh connects via the derived broker socket path' creates brokerDir via mkdirSync recur",
+      "|correctness|test/cli/stdio-host.test.ts 'muse-ssh falls back to the daemon socket when no broker socket exists' asserts controlSocke"
     ],
     "incumbentOnly": [
-      "src/cli/ssh-session.ts|correctness|Any broker start failure, including LOCK_CONFLICT from an already-live listener for the session, silently degrades to a ",
-      "src/cli/stdio-host.ts|correctness|Degraded routing is inconsistent: ssh-session grants CONNECT to the daemon socket (input.socketPath) when startBroker fa",
-      "src/cli/stdio-host.ts|security|Broker failure silently downgrades to direct daemon access while the child independently selects the broker path by mere",
-      "src/cli/stdio-host.ts|security|Broker path is predictable under shared /tmp/realm-broker-<session>/broker.sock and stdio-host trusts any file at that p"
+      "src/cli/ssh-session.ts|pattern-consistency|The comment claims any broker start failure degrades to the daemon path and never blocks the launch, and that the audit ",
+      "src/cli/stdio-host.ts|pattern-consistency|The comment claims the child mirrors a degraded daemon-socket fallback when ssh-session could not start a broker. The co",
+      "test/cli/stdio-host.test.ts|correctness|The fallback test expects muse-ssh to attach to the daemon socket when no broker socket exists, but the implementation f",
+      "test/cli/stdio-host.test.ts|test-quality|The muse-ssh broker-path test creates the broker directory with default modes and a regular empty file via writeFileSync"
     ]
   },
   "perLens": [
@@ -291,7 +285,7 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 3,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -305,9 +299,9 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -319,7 +313,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-379-0955bc6450d8",
+    "runId": "ci-swcstudiospace/realm-379-b72a87cdf67b",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

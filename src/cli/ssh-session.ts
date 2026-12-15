@@ -218,11 +218,12 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       adopted.client.close();
     }
     // The byte-proxy broker (Phase 101 revised): started only after the ACTIVE readback
-    // passes, with the daemon control socket as its upstream. Any start failure degrades
-    // to the daemon path in the rules and broker:false in the audit line; it never blocks
-    // the launch. The finally below closes it after the agent exits, and on every refusal
-    // past this point, so no listener or broker directory leaks. No environment variable
-    // is added for the child: it derives the broker path from its session id.
+    // passes, with the daemon control socket as its upstream. Any start failure fails
+    // the session closed (outer catch) and never degrades to a direct daemon CONNECT
+    // grant; the broker is the sole dialer. The admission line below therefore always
+    // records broker:true. The finally below closes it after the agent exits, and on
+    // every refusal past this point, so no listener or broker directory leaks. No
+    // environment variable is added for the child: it derives the broker path from its session id.
     let broker: BrokerHandle | null = null;
     broker = await (options.startBroker ?? startBroker)({
       sessionId: selection.sessionId,
@@ -260,9 +261,10 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         throw makeRealmError("POLICY_DENIED");
       }
       // The admission line records the confinement profile the session will actually run
-      // with: the probed ABI, whether the unix CONNECT leg is active, and whether the
-      // CONNECT grant names a running broker. Below ABI 5 landlockConnect is false and
-      // broker:false on a failed start — the reduced profile is on the record, never silent.
+      // with: the probed ABI, whether the unix CONNECT leg is active, and that the
+      // CONNECT grant names a running broker (broker:true). Below ABI 5
+      // landlockConnect is false — the reduced profile is on the record, never silent;
+      // a failed broker start fails closed before this line, so broker is never false here.
       appendAudit(input.stateDir, {
         sessionId: selection.sessionId,
         tool: "status",
