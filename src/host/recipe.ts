@@ -9,7 +9,7 @@
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
-import type { ReceiptEntry } from "./receipt.js";
+import type { Receipt, ReceiptEntry, SettingsSupersede } from "./receipt.js";
 import { ownedTomlTablePart, planTomlTableInstall, planTomlTableUninstall } from "./toml-owned.js";
 import { ownedYamlMapPart, planYamlMapInstall, planYamlMapUninstall } from "./yaml-owned.js";
 import type { InstallRecipe } from "./types.js";
@@ -102,6 +102,9 @@ export interface PlanState {
   readonly listings: ReadonlyMap<string, readonly string[]>;
   // Receipt entries (empty when there is no receipt).
   readonly receipt: readonly ReceiptEntry[];
+  // Other hosts' receipts (install only): the settings companion may supersede an
+  // entry one of them owns. Absent: no other owner is recognised.
+  readonly otherReceipts?: readonly Receipt[];
   // The files of a bundle-copy install.
   readonly bundle: readonly BundleFile[];
 }
@@ -291,6 +294,12 @@ export function entryFlags(prior: ReceiptEntry | undefined): Partial<ReceiptEntr
   if (prior?.separatorAdded === true) {
     flags.separatorAdded = true;
   }
+  if (prior?.supersedeRecord !== undefined) {
+    flags.supersedeRecord = prior.supersedeRecord;
+  }
+  if (prior?.settingsSupersede !== undefined) {
+    flags.settingsSupersede = prior.settingsSupersede;
+  }
   return flags;
 }
 
@@ -479,6 +488,54 @@ function planJsonInstall(recipe: Extract<InstallRecipe, { kind: "json-merge" }>,
   return planJsonInstallCore(recipe, state, "json-merge");
 }
 
+// The --host argument of a Realm mcp entry in the canonical realm mcp shape.
+function realmHostArg(value: unknown): string | undefined {
+  if (!isPlainObject(value) || value["command"] !== "realm") {
+    return undefined;
+  }
+  const args = value["args"];
+  if (!Array.isArray(args) || args.length !== 3 || args[0] !== "mcp" || args[1] !== "--host" || typeof args[2] !== "string") {
+    return undefined;
+  }
+  return args[2];
+}
+
+// The --host argument when the value is exactly the stripped form {command, args}
+// muse writes for muse-code/muse-ssh (no type/required), else undefined.
+function strippedRealmHostArg(value: unknown): string | undefined {
+  if (!isPlainObject(value)) {
+    return undefined;
+  }
+  const keys = Object.keys(value).sort();
+  if (keys.length !== 2 || keys[0] !== "args" || keys[1] !== "command") {
+    return undefined;
+  }
+  const hostArg = realmHostArg(value);
+  return hostArg === "muse-code" || hostArg === "muse-ssh" ? hostArg : undefined;
+}
+
+// The ssh settings companion may replace an entry it does not own only when the entry
+// is verifiably another host receipt's (its owned canonical hash matches) or the
+// known stripped form. Anything else stays foreign-content.
+function settingsSupersedeFor(
+  state: PlanState,
+  entryKind: EntryKind,
+  existingValue: unknown,
+  existingCanonical: string,
+): SettingsSupersede | undefined {
+  if (entryKind !== "ssh-forced-command") {
+    return undefined;
+  }
+  const existingHash = sha256Text(existingCanonical);
+  for (const receipt of state.otherReceipts ?? []) {
+    if (receipt.entries.some((entry) => entry.kind === "json-merge" && entry.ownedSha256 === existingHash)) {
+      return { priorOwner: receipt.hostId, priorHostArg: realmHostArg(existingValue) ?? receipt.hostId };
+    }
+  }
+  const hostArg = strippedRealmHostArg(existingValue);
+  return hostArg === undefined ? undefined : { priorOwner: "known-drifted", priorHostArg: hostArg };
+}
+
 function planJsonInstallCore(recipe: JsonMergeShape, state: PlanState, entryKind: EntryKind): RecipePlan {
   const file = requireRelPath(recipe.file);
   validateKeyPath(recipe.keyPath);
@@ -520,6 +577,7 @@ function planJsonInstallCore(recipe: JsonMergeShape, state: PlanState, entryKind
     return invalid();
   }
   const owned = (existingCanonical: string): boolean => prior?.ownedSha256 === sha256Text(existingCanonical);
+  let supersede: SettingsSupersede | undefined;
   if (Object.hasOwn(cursor, last)) {
     const existing = canonicalJson(cursor[last]);
     if (existing === desired) {
@@ -529,7 +587,10 @@ function planJsonInstallCore(recipe: JsonMergeShape, state: PlanState, entryKind
       };
     }
     if (!owned(existing)) {
-      return refuse("foreign-content");
+      supersede = settingsSupersedeFor(state, entryKind, cursor[last], existing);
+      if (supersede === undefined) {
+        return refuse("foreign-content");
+      }
     }
   }
   cursor[last] = recipe.value;
@@ -547,7 +608,13 @@ function planJsonInstallCore(recipe: JsonMergeShape, state: PlanState, entryKind
         : { ...(createdParents.length > 0 ? { createdParents } : {}) };
   return {
     changes: [writeChange(file, current, after)],
-    entries: [makeEntry(entryKind, file, current, after, { ownedSha256: desiredHash, ...flags })],
+    entries: [
+      makeEntry(entryKind, file, current, after, {
+        ownedSha256: desiredHash,
+        ...flags,
+        ...(supersede === undefined ? {} : { settingsSupersede: supersede }),
+      }),
+    ],
   };
 }
 
@@ -961,7 +1028,7 @@ const LEGACY_SSH_FILE = "authorized_keys";
 // forced uninstall (which entry is the line's) and the settings uninstall (which
 // entry is not the line's) use this one predicate, so a legacy entry is never
 // mistaken for the settings companion (and vice versa).
-function isSshForcedPath(path: string, recipeFile: string): boolean {
+export function isSshForcedPath(path: string, recipeFile: string): boolean {
   return path === recipeFile || (path === LEGACY_SSH_FILE && recipeFile === ".ssh/authorized_keys");
 }
 
@@ -1061,7 +1128,11 @@ function planSshForcedInstall(recipe: SshForcedRecipe, state: PlanState): Recipe
   const rendered = sshForcedLine(recipe);
   const desiredHash = sha256Text(rendered.line);
   const current = currentOf(state, file);
-  const prior = priorEntry(state, "ssh-forced-command", file);
+  // A legacy receipt records the forced line under the old ".ssh" home
+  // ("authorized_keys"); at the new home that same file is the recipe's file.
+  const prior = state.receipt.find(
+    (entry) => entry.kind === "ssh-forced-command" && isSshForcedPath(entry.path, file),
+  );
   const lines = current === null ? [] : sshLines(current);
   const matches = lines.filter((candidate) => sshLineKeyId(candidate.text) === rendered.keyId);
   if (matches.length > 1) {
@@ -1071,7 +1142,7 @@ function planSshForcedInstall(recipe: SshForcedRecipe, state: PlanState): Recipe
   if (owned !== undefined && current !== null) {
     if (owned.text === rendered.line) {
       if (prior !== undefined && prior.ownedSha256 === desiredHash) {
-        return { changes: [noopChange(file, current)], entries: [prior] };
+        return { changes: [noopChange(file, current)], entries: [{ ...prior, path: file }] };
       }
       throw new HostRefusal("foreign-content");
     }

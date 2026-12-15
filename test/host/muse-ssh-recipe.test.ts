@@ -12,7 +12,8 @@ import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
 import { createHostAdapter, type HostAdapterDeps, type RecipeHostAdapter } from "../../src/host/adapter.js";
 import { defaultManifestFor } from "../../src/host/manifest.js";
-import { HostRefusal, ownedPart, planRecipe, sha256Text, type PlanState } from "../../src/host/recipe.js";
+import { canonicalJson, HostRefusal, ownedPart, planRecipe, sha256Text, type PlanState } from "../../src/host/recipe.js";
+import { readReceipt, writeReceipt, type Receipt } from "../../src/host/receipt.js";
 import { HOST_RUNTIMES } from "../../src/host/runtimes.js";
 import type { InstallRecipe } from "../../src/host/types.js";
 import { captureLog, makeFixtureHost, type FixtureHost } from "../support/fixture-host.js";
@@ -38,12 +39,25 @@ function completedRecipe(): Extract<InstallRecipe, { kind: "ssh-forced-command" 
   return { ...recipe, workspace: WORKSPACE, keyLine: KEY_LINE, agent: [AGENT] };
 }
 
-function planState(operation: PlanState["operation"], files: PlanState["files"], receipt: PlanState["receipt"] = []): PlanState {
+function planState(
+  operation: PlanState["operation"],
+  files: PlanState["files"],
+  receipt: PlanState["receipt"] = [],
+  otherReceipts?: readonly Receipt[],
+): PlanState {
   const withSettings = new Map(files);
   if (!withSettings.has(SETTINGS_FILE)) {
     withSettings.set(SETTINGS_FILE, null);
   }
-  return { operation, files: withSettings, dirs: new Set([""]), listings: new Map(), receipt, bundle: [] };
+  return {
+    operation,
+    files: withSettings,
+    dirs: new Set([""]),
+    listings: new Map(),
+    receipt,
+    bundle: [],
+    ...(otherReceipts === undefined ? {} : { otherReceipts }),
+  };
 }
 
 void test("HOSTID-01 muse-ssh: the row is the ssh-forced-command shape at tier config-only, with the .config/muse and .ssh homes", () => {
@@ -291,4 +305,260 @@ void test("muse-ssh status: the forced line removed, plain lines left, is drifte
     { path: SSH_FILE, state: "drifted" },
     { path: SETTINGS_FILE, state: "ok" },
   ]);
+});
+
+// ---- settings supersede (planner) ----------------------------------------------------
+
+const MUSE_CODE_VALUE = { type: "stdio", command: "realm", args: ["mcp", "--host", "muse-code"], required: true };
+
+function settingsContent(realm: unknown): string {
+  return `${JSON.stringify({ schema_version: 1, mcpServers: { realm } }, null, 2)}\n`;
+}
+
+function otherMuseCodeReceipt(): Receipt {
+  return {
+    schemaVersion: 1,
+    hostId: "muse-code",
+    recipeKind: "json-merge",
+    state: "installed",
+    configHome: "/home/test/.config/muse",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    entries: [
+      {
+        path: "settings.json",
+        kind: "json-merge",
+        beforeSha256: null,
+        afterSha256: sha256Text(settingsContent(MUSE_CODE_VALUE)),
+        ownedSha256: sha256Text(canonicalJson(MUSE_CODE_VALUE)),
+      },
+    ],
+  };
+}
+
+void test("muse-ssh settings supersede: an entry owned by the muse-code receipt is replaced and recorded", () => {
+  const recipe = completedRecipe();
+  const plan = planRecipe(
+    recipe,
+    planState(
+      "install",
+      new Map([
+        [SSH_FILE, NEIGHBOR_LINE],
+        [SETTINGS_FILE, settingsContent(MUSE_CODE_VALUE)],
+      ]),
+      [],
+      [otherMuseCodeReceipt()],
+    ),
+  );
+  const settingsEntry = plan.entries.find((entry) => entry.path === SETTINGS_FILE);
+  assert.ok(settingsEntry !== undefined);
+  assert.deepEqual(settingsEntry.settingsSupersede, { priorOwner: "muse-code", priorHostArg: "muse-code" });
+  const after = plan.changes.find((change) => change.path === SETTINGS_FILE)?.after;
+  assert.ok(typeof after === "string");
+  const doc = JSON.parse(after) as { mcpServers: { realm: { args: string[] } } };
+  assert.deepEqual(doc.mcpServers.realm.args, ["mcp", "--host", "muse-ssh"]);
+
+  // Uninstall after the supersede removes the new entry cleanly.
+  const removed = planRecipe(
+    recipe,
+    planState(
+      "uninstall",
+      new Map([
+        [SSH_FILE, plan.changes.find((change) => change.path === SSH_FILE)?.after ?? ""],
+        [SETTINGS_FILE, after],
+      ]),
+      plan.entries,
+    ),
+  );
+  const settingsAfter = removed.changes.find((change) => change.path === SETTINGS_FILE)?.after;
+  assert.ok(typeof settingsAfter === "string");
+  assert.equal(settingsAfter.includes('"realm"'), false);
+});
+
+void test("muse-ssh settings supersede: the known stripped form is replaced and recorded", () => {
+  const recipe = completedRecipe();
+  for (const hostArg of ["muse-code", "muse-ssh"]) {
+    const stripped = { command: "realm", args: ["mcp", "--host", hostArg] };
+    const plan = planRecipe(
+      recipe,
+      planState(
+        "install",
+        new Map([
+          [SSH_FILE, NEIGHBOR_LINE],
+          [SETTINGS_FILE, settingsContent(stripped)],
+        ]),
+      ),
+    );
+    const settingsEntry = plan.entries.find((entry) => entry.path === SETTINGS_FILE);
+    assert.ok(settingsEntry !== undefined, hostArg);
+    assert.deepEqual(settingsEntry.settingsSupersede, { priorOwner: "known-drifted", priorHostArg: hostArg });
+  }
+});
+
+void test("muse-ssh settings supersede: unknown shapes stay foreign-content", () => {
+  const recipe = completedRecipe();
+  const refused: unknown[] = [
+    { command: "realm", args: ["mcp", "--host", "muse-code"], env: { A: "1" } },
+    { ...MUSE_CODE_VALUE, extra: true },
+    { command: "other", args: ["mcp", "--host", "muse-code"] },
+    { command: "realm", args: ["mcp", "--host", "claude"] },
+    { command: "realm", args: ["mcp", "--host", "muse-code", "--verbose"] },
+    "realm",
+  ];
+  for (const realm of refused) {
+    assert.throws(
+      () =>
+        planRecipe(
+          recipe,
+          planState(
+            "install",
+            new Map([
+              [SSH_FILE, NEIGHBOR_LINE],
+              [SETTINGS_FILE, settingsContent(realm)],
+            ]),
+            [],
+            [otherMuseCodeReceipt()],
+          ),
+        ),
+      (error: unknown) => error instanceof HostRefusal && error.refusal === "foreign-content",
+      JSON.stringify(realm),
+    );
+  }
+  // The plain json-merge kind never supersedes: muse-code over a stripped entry refuses.
+  const museCode = HOST_RUNTIMES["muse-code"].recipe;
+  assert.ok(museCode !== null && museCode.kind === "json-merge");
+  assert.throws(
+    () =>
+      planRecipe(museCode, {
+        operation: "install",
+        files: new Map([["settings.json", settingsContent({ command: "realm", args: ["mcp", "--host", "muse-code"] })]]),
+        dirs: new Set([""]),
+        listings: new Map(),
+        receipt: [],
+        bundle: [],
+        otherReceipts: [otherMuseCodeReceipt()],
+      }),
+    (error: unknown) => error instanceof HostRefusal && error.refusal === "foreign-content",
+  );
+});
+
+// ---- legacy-home and settings supersede (adapter, real receipts) ----------------------
+
+function sshAdapterRig(t: TestContext): { host: FixtureHost; adapter: RecipeHostAdapter; agentPath: string; agentBin: string } {
+  const host = makeFixtureHost(t);
+  const log = captureLog();
+  let counter = 0;
+  const deps: HostAdapterDeps = {
+    stateDir: host.stateDir,
+    adaptersDir: host.adaptersDir,
+    logger: log.logger,
+    now: () => new Date("2026-01-01T00:00:00.000Z"),
+    newCorrelationId: () => {
+      counter += 1;
+      return `corr-${String(counter)}`;
+    },
+    readTimeoutMs: 2000,
+  };
+  const adapter = createHostAdapter(HOST_RUNTIMES["muse-ssh"], defaultManifestFor("muse-ssh", "1.2.3"), deps);
+  mkdirSync(join(host.home, ".config", "muse"), { recursive: true });
+  mkdirSync(join(host.home, ".ssh"), { recursive: true });
+  const agentBin = join(host.home, "bin");
+  mkdirSync(agentBin, { recursive: true });
+  const agentPath = join(agentBin, "muse");
+  writeFileSync(agentPath, "#!/bin/sh\nexit 0\n");
+  chmodSync(agentPath, 0o755);
+  return { host, adapter, agentPath, agentBin };
+}
+
+void test("muse-ssh legacy home: a same-file legacy receipt supersedes and records the new home", async (t) => {
+  const { host, adapter, agentPath, agentBin } = sshAdapterRig(t);
+  const line = sshLine(agentPath);
+  const content = NEIGHBOR_LINE + line + "\n";
+  writeFileSync(join(host.home, ".ssh", "authorized_keys"), content);
+  writeReceipt(host.stateDir, {
+    schemaVersion: 1,
+    hostId: "muse-ssh",
+    recipeKind: "ssh-forced-command",
+    state: "installed",
+    configHome: join(host.home, ".ssh"),
+    createdAt: "2026-01-01T00:00:00.000Z",
+    entries: [
+      {
+        path: "authorized_keys",
+        kind: "ssh-forced-command",
+        beforeSha256: sha256Text(NEIGHBOR_LINE),
+        afterSha256: sha256Text(content),
+        ownedSha256: sha256Text(line),
+        agent: agentPath,
+      },
+    ],
+  });
+  const installed = await adapter.install({ ...host.env, pathDirs: [agentBin] }, { dryRun: false, workspace: WORKSPACE, keyLine: KEY_LINE });
+  assert.equal(installed.status, "installed");
+  const receipt = await readReceipt(host.stateDir, "muse-ssh");
+  assert.ok(receipt !== null);
+  assert.equal(receipt.receipt.configHome, host.home);
+  const forcedEntry = receipt.receipt.entries.find((entry) => entry.kind === "ssh-forced-command" && entry.path === SSH_FILE);
+  assert.ok(forcedEntry !== undefined);
+  assert.deepEqual(forcedEntry.supersedeRecord, {
+    priorConfigHome: join(host.home, ".ssh"),
+    priorEntryAbsPath: join(host.home, ".ssh", "authorized_keys"),
+    newHome: host.home,
+  });
+});
+
+void test("muse-ssh legacy home: a different-file or content-drifted legacy receipt stays drifted", async (t) => {
+  for (const variant of ["different-file", "content-drift"] as const) {
+    const { host, adapter, agentPath, agentBin } = sshAdapterRig(t);
+    const line = sshLine(agentPath);
+    const content = variant === "content-drift" ? NEIGHBOR_LINE + line.replace("/srv/ws", "/srv/wx") + "\n" : NEIGHBOR_LINE + line + "\n";
+    writeFileSync(join(host.home, ".ssh", "authorized_keys"), content);
+    writeReceipt(host.stateDir, {
+      schemaVersion: 1,
+      hostId: "muse-ssh",
+      recipeKind: "ssh-forced-command",
+      state: "installed",
+      configHome: variant === "different-file" ? join(host.home, "other") : join(host.home, ".ssh"),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      entries: [
+        {
+          path: "authorized_keys",
+          kind: "ssh-forced-command",
+          beforeSha256: sha256Text(NEIGHBOR_LINE),
+          afterSha256: sha256Text(content),
+          ownedSha256: sha256Text(line),
+          agent: agentPath,
+        },
+      ],
+    });
+    await assert.rejects(
+      adapter.install({ ...host.env, pathDirs: [agentBin] }, { dryRun: false, workspace: WORKSPACE, keyLine: KEY_LINE }),
+      (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED",
+      variant,
+    );
+    const receipt = await readReceipt(host.stateDir, "muse-ssh");
+    assert.equal(receipt?.receipt.configHome, variant === "different-file" ? join(host.home, "other") : join(host.home, ".ssh"), variant);
+  }
+});
+
+void test("muse-ssh settings supersede via adapter: muse-code-owned entry is replaced, uninstall removes it", async (t) => {
+  const { host, adapter, agentBin } = sshAdapterRig(t);
+  writeFileSync(join(host.home, ".ssh", "authorized_keys"), NEIGHBOR_LINE);
+  writeFileSync(join(host.home, ".config", "muse", "settings.json"), settingsContent(MUSE_CODE_VALUE));
+  writeReceipt(host.stateDir, {
+    ...otherMuseCodeReceipt(),
+    configHome: join(host.home, ".config", "muse"),
+  });
+  const installed = await adapter.install({ ...host.env, pathDirs: [agentBin] }, { dryRun: false, workspace: WORKSPACE, keyLine: KEY_LINE });
+  assert.equal(installed.status, "installed");
+  const receipt = await readReceipt(host.stateDir, "muse-ssh");
+  assert.ok(receipt !== null);
+  const settingsEntry = receipt.receipt.entries.find((entry) => entry.path === SETTINGS_FILE);
+  assert.ok(settingsEntry !== undefined);
+  assert.deepEqual(settingsEntry.settingsSupersede, { priorOwner: "muse-code", priorHostArg: "muse-code" });
+
+  await adapter.uninstall({ ...host.env, pathDirs: [agentBin] }, { dryRun: false });
+  const settings = JSON.parse(readFileSync(join(host.home, ".config", "muse", "settings.json"), "utf8")) as Record<string, unknown>;
+  // The pre-existing file keeps an empty mcpServers object; the realm entry is gone.
+  assert.deepEqual(settings["mcpServers"], {});
+  assert.equal(readFileSync(join(host.home, ".ssh", "authorized_keys"), "utf8"), NEIGHBOR_LINE);
 });
