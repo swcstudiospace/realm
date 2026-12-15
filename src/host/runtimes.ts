@@ -336,16 +336,30 @@ export const HOST_RUNTIMES: Readonly<Record<HostId, HostRuntimeEntry>> = Object.
     flag: "--muse-ssh",
     displayName: "Muse (SSH)",
     tier: "config-only",
-    homes: [{ rel: ".config/muse", role: "config" }, { rel: ".ssh", role: "mcp" }],
+    // The install home (role "mcp") is the user home itself: one receipt owns both the
+    // authorized_keys line (.ssh/authorized_keys) and the settings entry
+    // (.config/muse/settings.json) as paths below it. The config home stays the
+    // detection home (role "config", XDG-relocatable as for muse-code).
+    homes: [{ rel: ".config/muse", role: "config" }, { rel: ".", role: "mcp" }],
     envBase: { name: "XDG_CONFIG_HOME", sub: "muse" },
     binaries: ["muse"],
     recipe: {
       kind: "ssh-forced-command",
-      file: "authorized_keys",
+      file: ".ssh/authorized_keys",
       homeRole: "mcp",
       workspace: "",
       agent: ["muse"],
       keyLine: "",
+      // The settings companion (Phase 88 follow-up): the same entry muse-code writes,
+      // labelled --host muse-ssh so a session started through the forced command is
+      // attributed to muse-ssh, not muse-code. Same seed and rival-key refusal.
+      settings: {
+        file: ".config/muse/settings.json",
+        keyPath: ["mcpServers", "realm"],
+        value: { type: "stdio", command: "realm", args: ["mcp", "--host", "muse-ssh"], required: true },
+        seed: { schema_version: 1 },
+        refuseIfPresent: ["mcp_servers"],
+      },
     },
   }),
   // Evidence E-40-06: `prime-agent mcp add` writes settings.json of the agent directory (PRIME_AGENT_CODING_AGENT_DIR is that directory itself).

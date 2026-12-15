@@ -241,6 +241,65 @@ void test("confinement rules: an agent state dir overlapping protected paths is 
   assert.match(overBin.reason, /agent state directory overlaps the agent binary directory/);
 });
 
+const MUSE_SSH_ACTIVE_DIR = `${STATE_DIR}/hosts/muse-ssh-active`;
+
+void test("confinement rules: the muse-ssh active dir is the only writable stateDir subtree, REFER on ancestors", () => {
+  const rules = rulesOf({ ...BASE_INPUT, museSshActiveDir: MUSE_SSH_ACTIVE_DIR });
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", MUSE_SSH_ACTIVE_DIR]);
+  // Ancestors carry REFER only: the stateDir itself stays unwritable.
+  assert.equal(rules.refer.includes(STATE_DIR), true);
+  assert.equal(rules.refer.includes(`${STATE_DIR}/hosts`), true);
+  assert.equal(rules.readWrite.includes(STATE_DIR), false);
+  assert.equal(rules.readOnly.includes(STATE_DIR), false);
+  const rendered = renderConfinementRulesFile(rules);
+  assert.equal(rendered.includes(`RW ${MUSE_SSH_ACTIVE_DIR}\n`), true);
+  assert.equal(rendered.includes(`RW ${STATE_DIR}\n`), false);
+});
+
+void test("confinement rules: a muse-ssh active dir in any other shape throws SchemaInvalidError", () => {
+  // A sibling directory, the stateDir itself, and a deeper path are all refused: only
+  // the exact canonical <stateDir>/hosts/muse-ssh-active may be granted.
+  assert.throws(
+    () => buildConfinementRules({ ...BASE_INPUT, museSshActiveDir: `${STATE_DIR}/hosts/other-active` }),
+    SchemaInvalidError,
+  );
+  assert.throws(() => buildConfinementRules({ ...BASE_INPUT, museSshActiveDir: STATE_DIR }), SchemaInvalidError);
+  assert.throws(
+    () => buildConfinementRules({ ...BASE_INPUT, museSshActiveDir: `${MUSE_SSH_ACTIVE_DIR}/deeper` }),
+    SchemaInvalidError,
+  );
+  assert.throws(
+    () => buildConfinementRules({ ...BASE_INPUT, museSshActiveDir: "relative/hosts/muse-ssh-active" }),
+    SchemaInvalidError,
+  );
+});
+
+void test("confinement rules: a muse-ssh active dir overlapping the root or a read-only grant is unavailable", () => {
+  const insideRoot = buildConfinementRules({
+    ...BASE_INPUT,
+    root: "/home/alice/.local/state",
+    stateDir: "/home/alice/.local/state/realm",
+    controlSocket: "/home/alice/.local/state/realm/run/control.sock",
+    museSshActiveDir: "/home/alice/.local/state/realm/hosts/muse-ssh-active",
+  });
+  assert.equal(insideRoot.available, false);
+  const overReadOnly = buildConfinementRules({
+    ...BASE_INPUT,
+    stateDir: "/usr/local/state/realm",
+    controlSocket: "/usr/local/state/realm/run/control.sock",
+    museSshActiveDir: "/usr/local/state/realm/hosts/muse-ssh-active",
+  });
+  assert.equal(overReadOnly.available, false);
+  assert.match(overReadOnly.reason, /overlaps a read-only grant/);
+  const overSocket = buildConfinementRules({
+    ...BASE_INPUT,
+    controlSocket: `${MUSE_SSH_ACTIVE_DIR}/control.sock`,
+    museSshActiveDir: MUSE_SSH_ACTIVE_DIR,
+  });
+  assert.equal(overSocket.available, false);
+  assert.match(overSocket.reason, /control socket is inside the muse-ssh active marker directory/);
+});
+
 void test("confinement rules: malformed agent dirs throw SchemaInvalidError", () => {
   assert.throws(() => buildConfinementRules({ ...BASE_INPUT, agentBinDir: "relative/bin" }), SchemaInvalidError);
   assert.throws(

@@ -50,7 +50,7 @@ const EXPECTED_HOMES: Record<HostId, readonly (readonly [string, "config" | "ski
   zcode: [[".zcode", "config"]],
   pi: [[".pi/agent", "config"]],
   "muse-code": [[".config/muse", "config"]],
-  "muse-ssh": [[".config/muse", "config"], [".ssh", "mcp"]],
+  "muse-ssh": [[".config/muse", "config"], [".", "mcp"]],
   "prime-agent": [[".prime/agent", "config"]],
   "grok-build": [[".grok", "config"]],
 };
@@ -683,7 +683,7 @@ void test("Phases 40 and 88: the four Realm-only rows are frozen, register exact
     if (id === "muse-ssh") {
       const recipe = entry.recipe;
       assert.ok(recipe !== null && recipe.kind === "ssh-forced-command", id);
-      assert.equal(recipe.file, "authorized_keys", id);
+      assert.equal(recipe.file, ".ssh/authorized_keys", id);
       assert.equal(recipe.homeRole, "mcp", id);
       assert.deepEqual([...recipe.agent], ["muse"], id);
     } else {

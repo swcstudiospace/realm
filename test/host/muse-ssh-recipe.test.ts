@@ -7,7 +7,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
 import { createHostAdapter, type HostAdapterDeps, type RecipeHostAdapter } from "../../src/host/adapter.js";
@@ -19,8 +19,15 @@ import { captureLog, makeFixtureHost, type FixtureHost } from "../support/fixtur
 
 const WORKSPACE = "/srv/ws";
 const KEY_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test";
-const SSH_LINE =
-  'command="realm ssh-session --workspace /srv/ws -- muse",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test';
+// The resolved absolute agent the installer threads into the recipe (the table's bare
+// "muse" resolves through PATH at install time; planning a bare agent refuses).
+const AGENT = "/opt/fake/bin/muse";
+function sshLine(agent: string): string {
+  return `command="realm ssh-session --workspace /srv/ws -- ${agent}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test`;
+}
+const SSH_LINE = sshLine(AGENT);
+const SSH_FILE = ".ssh/authorized_keys";
+const SETTINGS_FILE = ".config/muse/settings.json";
 const NEIGHBOR_LINE = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7 other@test\n";
 
 // The row recipe completed with the per-deployment values the table carries empty (see
@@ -28,11 +35,15 @@ const NEIGHBOR_LINE = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7 other@test\n";
 function completedRecipe(): Extract<InstallRecipe, { kind: "ssh-forced-command" }> {
   const recipe = HOST_RUNTIMES["muse-ssh"].recipe;
   assert.ok(recipe !== null && recipe.kind === "ssh-forced-command");
-  return { ...recipe, workspace: WORKSPACE, keyLine: KEY_LINE };
+  return { ...recipe, workspace: WORKSPACE, keyLine: KEY_LINE, agent: [AGENT] };
 }
 
 function planState(operation: PlanState["operation"], files: PlanState["files"], receipt: PlanState["receipt"] = []): PlanState {
-  return { operation, files, dirs: new Set([""]), listings: new Map(), receipt, bundle: [] };
+  const withSettings = new Map(files);
+  if (!withSettings.has(SETTINGS_FILE)) {
+    withSettings.set(SETTINGS_FILE, null);
+  }
+  return { operation, files: withSettings, dirs: new Set([""]), listings: new Map(), receipt, bundle: [] };
 }
 
 void test("HOSTID-01 muse-ssh: the row is the ssh-forced-command shape at tier config-only, with the .config/muse and .ssh homes", () => {
@@ -43,35 +54,45 @@ void test("HOSTID-01 muse-ssh: the row is the ssh-forced-command shape at tier c
   assert.equal(row.integration, "mcp-config");
   assert.deepEqual(row.homes, [
     { rel: ".config/muse", role: "config" },
-    { rel: ".ssh", role: "mcp" },
+    { rel: ".", role: "mcp" },
   ]);
   assert.deepEqual(row.envBase, { name: "XDG_CONFIG_HOME", sub: "muse" });
   assert.equal(row.envOverride, null);
   assert.deepEqual([...row.binaries], ["muse"]);
   const recipe = row.recipe;
   assert.ok(recipe !== null && recipe.kind === "ssh-forced-command");
-  assert.equal(recipe.file, "authorized_keys");
+  assert.equal(recipe.file, ".ssh/authorized_keys");
   assert.equal(recipe.homeRole, "mcp");
   assert.deepEqual([...recipe.agent], ["muse"]);
+  // The settings companion: mcpServers.realm labelled --host muse-ssh, seeded like muse-code.
+  assert.deepEqual(recipe.settings, {
+    file: SETTINGS_FILE,
+    keyPath: ["mcpServers", "realm"],
+    value: { type: "stdio", command: "realm", args: ["mcp", "--host", "muse-ssh"], required: true },
+    seed: { schema_version: 1 },
+    refuseIfPresent: ["mcp_servers"],
+  });
   // The workspace folder and the Muse public key are per-deployment values the table carries empty:
   // planning directly from the row refuses them (SCHEMA_INVALID) rather than write a wrong line.
   assert.throws(
-    () => planRecipe(recipe, planState("install", new Map([["authorized_keys", NEIGHBOR_LINE]]))),
+    () => planRecipe(recipe, planState("install", new Map([[SSH_FILE, NEIGHBOR_LINE]]))),
     (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
   );
 });
 
 void test("HOSTID-01 muse-ssh: a completed recipe appends its one owned line, records hashes only, and uninstall removes only it", () => {
   const recipe = completedRecipe();
-  const plan = planRecipe(recipe, planState("install", new Map([["authorized_keys", NEIGHBOR_LINE]])));
+  const plan = planRecipe(recipe, planState("install", new Map([[SSH_FILE, NEIGHBOR_LINE]])));
   const after = plan.changes[0]?.after;
   assert.equal(after, NEIGHBOR_LINE + SSH_LINE + "\n");
   assert.ok(typeof after === "string");
   const entry = plan.entries[0];
   assert.ok(entry !== undefined);
   assert.equal(entry.kind, "ssh-forced-command");
-  assert.equal(entry.path, "authorized_keys");
+  assert.equal(entry.path, SSH_FILE);
   assert.equal(entry.ownedSha256, sha256Text(SSH_LINE));
+  // The receipt records the resolved absolute agent the forced line execs.
+  assert.equal(entry.agent, AGENT);
   assert.equal(ownedPart(recipe, after).sha256, entry.ownedSha256);
   // The receipt entry carries paths and hashes only: neither the key line, the rendered line nor the
   // workspace folder is in it.
@@ -80,15 +101,39 @@ void test("HOSTID-01 muse-ssh: a completed recipe appends its one owned line, re
   assert.equal(entryText.includes(SSH_LINE), false);
   assert.equal(entryText.includes(WORKSPACE), false);
 
-  const removed = planRecipe(recipe, planState("uninstall", new Map([["authorized_keys", after]]), [entry]));
-  assert.equal(removed.changes[0]?.after, NEIGHBOR_LINE);
+  // The settings companion is the second owned entry, labelled --host muse-ssh.
+  const settingsEntry = plan.entries[1];
+  assert.ok(settingsEntry !== undefined);
+  assert.equal(settingsEntry.kind, "ssh-forced-command");
+  assert.equal(settingsEntry.path, SETTINGS_FILE);
+  const settingsAfter = plan.changes.find((change) => change.path === SETTINGS_FILE)?.after;
+  assert.ok(typeof settingsAfter === "string");
+  const settingsDoc = JSON.parse(settingsAfter) as { mcpServers: { realm: { args: string[] } }; schema_version: number };
+  assert.equal(settingsDoc.schema_version, 1);
+  assert.deepEqual(settingsDoc.mcpServers.realm.args, ["mcp", "--host", "muse-ssh"]);
+  assert.equal(ownedPart(recipe, settingsAfter, settingsEntry.ownedSha256).sha256, settingsEntry.ownedSha256);
+
+  const removed = planRecipe(
+    recipe,
+    planState(
+      "uninstall",
+      new Map([
+        [SSH_FILE, after],
+        [SETTINGS_FILE, settingsAfter],
+      ]),
+      plan.entries,
+    ),
+  );
+  assert.equal(removed.changes.find((change) => change.path === SSH_FILE)?.after, NEIGHBOR_LINE);
+  // The settings file Realm created is removed whole once its only owned entry is gone.
+  assert.equal(removed.changes.find((change) => change.path === SETTINGS_FILE)?.action, "remove");
 });
 
 void test("HOSTID-01 muse-ssh: a completed recipe refuses a foreign line for the same key", () => {
   const recipe = completedRecipe();
   const foreign = NEIGHBOR_LINE + KEY_LINE + "\n";
   assert.throws(
-    () => planRecipe(recipe, planState("install", new Map([["authorized_keys", foreign]]))),
+    () => planRecipe(recipe, planState("install", new Map([[SSH_FILE, foreign]]))),
     (error: unknown) => error instanceof HostRefusal && error.refusal === "foreign-content",
   );
 });
@@ -124,11 +169,22 @@ async function installedSshAdapter(t: TestContext): Promise<{ host: FixtureHost;
   mkdirSync(join(host.home, ".ssh"), { recursive: true });
   const file = join(host.home, ".ssh", "authorized_keys");
   writeFileSync(file, NEIGHBOR_LINE + PLAIN_LINE);
-  const installed = await adapter.install(host.env, { dryRun: false, workspace: WORKSPACE, keyLine: KEY_LINE });
+  // The install resolves the table's bare agent name through PATH: a fixture muse
+  // executable stands on the install env's pathDirs.
+  const agentBin = join(host.home, "bin");
+  mkdirSync(agentBin, { recursive: true });
+  const agentPath = join(agentBin, "muse");
+  writeFileSync(agentPath, "#!/bin/sh\nexit 0\n");
+  chmodSync(agentPath, 0o755);
+  const installed = await adapter.install({ ...host.env, pathDirs: [agentBin] }, { dryRun: false, workspace: WORKSPACE, keyLine: KEY_LINE });
   assert.equal(installed.status, "installed");
   const content = readFileSync(file, "utf8");
-  assert.ok(content.includes(SSH_LINE), "the rendered forced line was installed alongside the plain lines");
+  assert.ok(content.includes(sshLine(agentPath)), "the rendered forced line (resolved absolute agent) was installed alongside the plain lines");
   assert.ok(content.startsWith(NEIGHBOR_LINE + PLAIN_LINE), "the pre-existing plain lines are untouched");
+  const settings = JSON.parse(readFileSync(join(host.home, ".config", "muse", "settings.json"), "utf8")) as {
+    mcpServers: { realm: { args: string[] } };
+  };
+  assert.deepEqual(settings.mcpServers.realm.args, ["mcp", "--host", "muse-ssh"]);
   return { host, adapter, file };
 }
 
@@ -136,7 +192,10 @@ void test("muse-ssh status: an intact install verifies ok against the placeholde
   const { host, adapter } = await installedSshAdapter(t);
   const found = await adapter.status(host.env);
   assert.equal(found.status, "installed");
-  assert.deepEqual(found.entries, [{ path: "authorized_keys", state: "ok" }]);
+  assert.deepEqual(found.entries, [
+    { path: SSH_FILE, state: "ok" },
+    { path: SETTINGS_FILE, state: "ok" },
+  ]);
 });
 
 void test("muse-ssh status: one tampered character in the forced line is drifted, not unreadable", async (t) => {
@@ -146,7 +205,10 @@ void test("muse-ssh status: one tampered character in the forced line is drifted
   writeFileSync(file, tampered);
   const found = await adapter.status(host.env);
   assert.equal(found.status, "drifted");
-  assert.deepEqual(found.entries, [{ path: "authorized_keys", state: "drifted" }]);
+  assert.deepEqual(found.entries, [
+    { path: SSH_FILE, state: "drifted" },
+    { path: SETTINGS_FILE, state: "ok" },
+  ]);
 });
 
 void test("muse-ssh status: the forced line removed, plain lines left, is drifted, not unreadable", async (t) => {
@@ -154,5 +216,8 @@ void test("muse-ssh status: the forced line removed, plain lines left, is drifte
   writeFileSync(file, NEIGHBOR_LINE + PLAIN_LINE);
   const found = await adapter.status(host.env);
   assert.equal(found.status, "drifted");
-  assert.deepEqual(found.entries, [{ path: "authorized_keys", state: "drifted" }]);
+  assert.deepEqual(found.entries, [
+    { path: SSH_FILE, state: "drifted" },
+    { path: SETTINGS_FILE, state: "ok" },
+  ]);
 });

@@ -13,12 +13,14 @@ const SSH_RECIPE: InstallRecipe = {
   file: "authorized_keys",
   homeRole: "mcp",
   workspace: "/srv/ws",
-  agent: ["muse"],
+  // The planner requires the resolved absolute agent (the installer resolves the
+  // table's bare name through PATH before planning).
+  agent: ["/opt/fake/bin/muse"],
   keyLine: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test",
 };
 
 const SSH_LINE =
-  'command="realm ssh-session --workspace /srv/ws -- muse",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test';
+  'command="realm ssh-session --workspace /srv/ws -- /opt/fake/bin/muse",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test';
 
 function planState(operation: PlanState["operation"], files: PlanState["files"], receipt: PlanState["receipt"] = []): PlanState {
   return { operation, files, dirs: new Set([""]), listings: new Map(), receipt, bundle: [] };
@@ -52,7 +54,7 @@ void test("ssh-forced-command updates its owned line in place and uninstall remo
   const updated = second.changes[0]?.after;
   assert.ok(updated !== null && updated !== undefined);
   assert.equal(updated.split("ssh-ed25519").length - 1, 1);
-  assert.match(updated, /--workspace \/srv\/ws2 -- muse/);
+  assert.match(updated, /--workspace \/srv\/ws2 -- \/opt\/fake\/bin\/muse/);
   assert.equal(updated.includes("/srv/ws --"), false);
   assert.ok(updated.startsWith(other));
   const removed = planRecipe(SSH_RECIPE, planState("uninstall", new Map(Object.entries({ authorized_keys: installed })), [entry]));
