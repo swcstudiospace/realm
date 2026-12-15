@@ -1,38 +1,92 @@
 {
-  "briefHash": "24490f2028b8730f9f591ae8f8af6b6f80e311de7c70ec6cf36b7c32fb64a1a0",
+  "briefHash": "ed3b3a60bfb622b7d48e9a47e716586c2c901f61fb15835cc7eaf7035d5e0115",
   "verdict": {
-    "briefHash": "24490f2028b8730f9f591ae8f8af6b6f80e311de7c70ec6cf36b7c32fb64a1a0",
+    "briefHash": "ed3b3a60bfb622b7d48e9a47e716586c2c901f61fb15835cc7eaf7035d5e0115",
     "repo": "swcstudiospace/realm",
-    "pr": 371,
-    "headSha": "c2e073554f63730353feaa61c3bc5c8eec332b5e",
+    "pr": 379,
+    "headSha": "22aaa0208557f33321be0c79a04ae9818687112c",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 2.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 0,
+      "openMajors": 2,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 0.5,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/realm",
+        "pr": 379,
+        "headSha": "22aaa0208557f33321be0c79a04ae9818687112c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/cli/ssh-session.ts falls back to controlSocket=input.socketPath and broker:false when startBroker fails, but src/cli/stdio-host.ts unconditionally routes hostId=muse-ssh to brokerSocketPathFor(ses",
+        "body": "src/cli/ssh-session.ts falls back to controlSocket=input.socketPath and broker:false when startBroker fails, but src/cli/stdio-host.ts unconditionally routes hostId=muse-ssh to brokerSocketPathFor(sessionId) with fallback only if derivation throws. A confined child granted only the daemon socket will therefore try the broker path and be denied or fail, so the tested degradation is not usable end-to-end.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/realm",
+        "pr": 379,
+        "headSha": "22aaa0208557f33321be0c79a04ae9818687112c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "That same fallback grants direct daemon CONNECT under ABI>=5, contradicting the sole-dialer invariant stated in src/cli/ssh-broker.ts that the confined agent never holds a daemon grant; broker failure",
+        "body": "That same fallback grants direct daemon CONNECT under ABI>=5, contradicting the sole-dialer invariant stated in src/cli/ssh-broker.ts that the confined agent never holds a daemon grant; broker failure, including LOCK_CONFLICT from a live broker, silently becomes direct daemon access apart from the audit broker:false field.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/realm",
+        "pr": 379,
+        "headSha": "22aaa0208557f33321be0c79a04ae9818687112c",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "src/cli/stdio-host.ts"
+        },
+        "title": "A local attacker who can predict or observe a session id can squat the per-session broker path in shared /tmp with a live fake listener before the session starts. startBroker treats that live listener",
+        "body": "A local attacker who can predict or observe a session id can squat the per-session broker path in shared /tmp with a live fake listener before the session starts. startBroker treats that live listener as another broker owning the session and throws LOCK_CONFLICT. runSshSession catches that failure, sets broker to null, and still launches the session with a direct daemon CONNECT grant and broker:false in the audit line. The stdio host, however, unconditionally derives the broker path for hostId muse-ssh and uses it for the daemon attach, so the confined agent connects to the attacker's fake listener instead of the real broker. The fake listener can impersonate the daemon to the agent, inject malicious replies into the agent's trusted channel, and, where the daemon socket is also reachable, proxy and tamper with frames in both directions.\n\nChain: 1) Attacker pre-creates /tmp/realm-broker-<sessionId>/broker.sock with their own listening unix socket (predictable per-session name in shared /tmp). 2) startBroker's ensureBrokerDir probes it, sees a live listener, and throws LOCK_CONFLICT. 3) runSshSession catches the broker failure, falls back to granting CONNECT to the daemon socket, audits broker:false, and proceeds to spawn the confined agent anyway. 4) The muse-ssh stdio host still attaches via brokerSocketPathFor(sessionId), i.e. the attacker-planted path, with no check that a real broker is running. 5) The agent's daemon channel now terminates at the attacker, who can inject forged daemon responses and MITM agent traffic.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: src/cli/stdio-host.ts unconditionally uses brokerSocketPathFor(selection.sessionId) for hostId muse-ssh (fallback to the daemon path only on an invalid id), while src/cli/ssh-session.ts treats any broker start failure as a non-blocking degrade to the daemon path; together they confirm the squatted path is used even when no broker exists\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 4 files"
+        "detail": "5 parts across 9 files"
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "score 3 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -42,7 +96,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +106,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "1 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,20 +215,18 @@
         }
       ]
     },
-    "synthesisAt": 1797316226670,
-    "signature": "608ceeac907c28052edf4b505093146401e0648c4924f3c65e9d94b267415954"
+    "synthesisAt": 1797342471978,
+    "signature": "f9dd33ea3275a2866b2fc1436c5fe97c0ab8774d83624af1179cdf4792f913b8"
   },
   "panelScore": {
-    "score": 4,
+    "score": 2.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 0,
+    "openMajors": 2,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 0.5,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
@@ -205,7 +257,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -215,9 +267,13 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "src/cli/stdio-host.ts|security|A local attacker who can predict or observe a session id can squat the per-session broker path in shared /tmp with a liv",
+      "|correctness|That same fallback grants direct daemon CONNECT under ABI>=5, contradicting the sole-dialer invariant stated in src/cli/",
+      "|correctness|src/cli/ssh-session.ts falls back to controlSocket=input.socketPath and broker:false when startBroker fails, but src/cli"
+    ],
     "incumbentOnly": [
-      "sandbox/Dockerfile|correctness|Dockerfile seeds HOME contents into image path /scratch/home (.gitconfig, corepack cache, pnpm store parent chain), but "
+      "src/cli/stdio-host.ts|correctness|Degraded fallback is inconsistent: ssh-session falls back to input.socketPath in the confinement rules with broker:false"
     ]
   },
   "perLens": [
@@ -230,9 +286,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -244,9 +300,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +314,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-371-c2e073554f63",
+    "runId": "ci-swcstudiospace/realm-379-22aaa0208557",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

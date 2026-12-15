@@ -200,6 +200,9 @@ void test("CAPT-06: realm mcp and realm acp attach as their --host id, and an un
 
 void test("muse-ssh connects via the derived broker socket path while other hosts keep the daemon socket", async () => {
   const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE));
+  const brokerDir = expected.slice(0, expected.lastIndexOf("/"));
+  mkdirSync(brokerDir, { recursive: true });
+  writeFileSync(expected, "");
   const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE] });
   labelled.input.write(listTools(1));
   await untilReply(labelled, 1);
@@ -210,6 +213,7 @@ void test("muse-ssh connects via the derived broker socket path while other host
     assert.equal(client.socketPath, expected);
   }
   assert.equal((await finish(labelled)).exitCode, 0);
+  rmSync(brokerDir, { recursive: true, force: true });
 
   const other = start({ argv: ["mcp", "--host", "claude", "--workspace", WORKSPACE] });
   other.input.write(listTools(1));
@@ -220,6 +224,20 @@ void test("muse-ssh connects via the derived broker socket path while other host
     assert.equal(client.socketPath, controlSocketPath(STATE_DIR));
   }
   assert.equal((await finish(other)).exitCode, 0);
+});
+
+void test("muse-ssh falls back to the daemon socket when no broker socket exists", async () => {
+  const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE));
+  rmSync(expected.slice(0, expected.lastIndexOf("/")), { recursive: true, force: true });
+  const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE] });
+  labelled.input.write(listTools(1));
+  await untilReply(labelled, 1);
+  await untilAttached(labelled);
+  assert.ok(labelled.world.clients.length > 0);
+  for (const client of labelled.world.clients) {
+    assert.equal(client.socketPath, controlSocketPath(STATE_DIR));
+  }
+  assert.equal((await finish(labelled)).exitCode, 0);
 });
 
 // ---- (d) the reports ---------------------------------------------------------------------------------------------------------
