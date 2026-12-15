@@ -562,10 +562,12 @@ function planJsonUninstallCore(recipe: JsonMergeShape, state: PlanState, entryKi
   // kind alone, and a path that no longer matches the recipe's file is drifted,
   // never a silent no-op. The ssh settings companion shares this core with a
   // second ssh entry in the same receipt, so there the settings entry is the
-  // ssh entry that is not the forced line's file: it is found by kind excluding
-  // that file, and a path that no longer matches is drifted, never a silent
-  // no-op. No such entry at all (a legacy receipt written before the companion
-  // existed) stays a no-op.
+  // ssh entry that is not the forced line's file (isSshForcedPath, so the legacy
+  // "authorized_keys" alias under the old .ssh home is excluded too): it is found
+  // by kind excluding that file, and a path that no longer matches is drifted,
+  // never a silent no-op. No such entry at all (a legacy receipt written before
+  // the companion existed, which holds only the forced line's entry) stays a
+  // no-op.
   const desiredPath = requireRelPath(recipe.file);
   const entry =
     entryKind === "json-merge"
@@ -573,7 +575,7 @@ function planJsonUninstallCore(recipe: JsonMergeShape, state: PlanState, entryKi
       : (state.receipt.find((candidate) => candidate.kind === entryKind && candidate.path === desiredPath) ??
         (excludePath === undefined
           ? undefined
-          : state.receipt.find((candidate) => candidate.kind === entryKind && candidate.path !== excludePath)));
+          : state.receipt.find((candidate) => candidate.kind === entryKind && !isSshForcedPath(candidate.path, excludePath))));
   if (entry === undefined) {
     return { changes: [], entries: [] };
   }
@@ -948,6 +950,20 @@ const SSH_FORCED_OPTIONS = "\",no-port-forwarding,no-agent-forwarding,no-X11-for
 const SSH_KEY_LINE = /^([A-Za-z0-9][A-Za-z0-9._-]*) ([A-Za-z0-9+/]+={0,2})(?: ([^\r\n"]*))?$/;
 const SSH_AGENT_ARG = /^[^\s"'\r\n\0]+$/;
 const SSH_WORKSPACE = /^\/[^\s"'\r\n\0]*$/;
+// The forced line's file recorded by receipts written before the home-relative
+// file path: under the old ".ssh" home that file was "authorized_keys"; under the
+// current "." home it is ".ssh/authorized_keys". It still uninstalls against the
+// current path; any other recorded path is drifted.
+const LEGACY_SSH_FILE = "authorized_keys";
+
+// True when a receipt path records the forced line's file: exactly the recipe's
+// file, or the legacy alias of the migrated ".ssh/authorized_keys". Both the
+// forced uninstall (which entry is the line's) and the settings uninstall (which
+// entry is not the line's) use this one predicate, so a legacy entry is never
+// mistaken for the settings companion (and vice versa).
+function isSshForcedPath(path: string, recipeFile: string): boolean {
+  return path === recipeFile || (path === LEGACY_SSH_FILE && recipeFile === ".ssh/authorized_keys");
+}
 
 type SshForcedRecipe = {
   readonly kind: "ssh-forced-command";
@@ -1106,25 +1122,33 @@ function planSshInstall(recipe: SshForcedRecipe, state: PlanState): RecipePlan {
 }
 
 function planSshForcedUninstall(recipe: SshForcedRecipe, state: PlanState): RecipePlan {
+  const recipeFile = requireRelPath(recipe.file);
   const entry = state.receipt.find(
-    (candidate) => candidate.kind === "ssh-forced-command" && candidate.path === requireRelPath(recipe.file),
+    (candidate) => candidate.kind === "ssh-forced-command" && candidate.path === recipeFile,
   );
-  // A receipt written before the settings companion and the home-relative file path
-  // holds one ssh entry under the old .ssh home; it uninstalls by its own recorded
-  // path. With both entries present only the exact-path entry is the forced line's.
-  const legacy =
-    entry === undefined
-      ? state.receipt.filter((candidate) => candidate.kind === "ssh-forced-command")
-      : [];
-  const locatedEntry = entry ?? (legacy.length === 1 ? legacy[0] : undefined);
+  // A receipt written before the settings companion holds one ssh entry (the
+  // forced line's, possibly under the old .ssh home); with both entries the
+  // forced line's is the one that is not the settings companion's file. It is
+  // located by the exact path first, otherwise by being the sole ssh entry
+  // that is not the companion's: any ssh entry left whose recorded path is
+  // neither is drifted, never a silent no-op.
+  const sshEntries = state.receipt.filter((candidate) => candidate.kind === "ssh-forced-command");
+  const settingsFile = recipe.settings === undefined ? undefined : requireRelPath(recipe.settings.file);
+  const forcedCandidates = sshEntries.filter((candidate) => settingsFile === undefined || candidate.path !== settingsFile);
+  const locatedEntry = entry ?? (forcedCandidates.length === 1 ? forcedCandidates[0] : undefined);
   if (locatedEntry === undefined) {
-    return { changes: [], entries: [] };
+    if (forcedCandidates.length === 0) {
+      return { changes: [], entries: [] };
+    }
+    throw new HostRefusal("drifted");
   }
   if (locatedEntry.ownedSha256 === undefined) {
     throw new HostRefusal("drifted");
   }
   const entryRef = locatedEntry;
-  const recipeFile = requireRelPath(recipe.file);
+  if (!isSshForcedPath(entryRef.path, recipeFile)) {
+    throw new HostRefusal("drifted");
+  }
   // Legacy receipts store "authorized_keys" relative to the old ".ssh" home.
   // Under the new home (".") that file is ".ssh/authorized_keys" (recipe.file).
   // PlanState is built from the new home-relative paths, so the verbatim

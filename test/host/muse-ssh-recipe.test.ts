@@ -169,6 +169,46 @@ void test("HOSTID-01 muse-ssh: uninstall with a renamed settings path is drifted
   assert.equal(legacy.changes.find((change) => change.path === SSH_FILE)?.after, NEIGHBOR_LINE);
 });
 
+void test("HOSTID-01 muse-ssh: uninstall with a renamed forced path is drifted, never a silent no-op", () => {
+  const recipe = completedRecipe();
+  const plan = planRecipe(recipe, planState("install", new Map([[SSH_FILE, NEIGHBOR_LINE]])));
+  const settingsAfter = plan.changes.find((change) => change.path === SETTINGS_FILE)?.after;
+  const sshAfter = plan.changes.find((change) => change.path === SSH_FILE)?.after;
+  assert.ok(typeof settingsAfter === "string" && typeof sshAfter === "string");
+  const renamedForced = { ...recipe, file: ".ssh/authorized_keys-renamed" };
+  assert.throws(
+    () =>
+      planRecipe(
+        renamedForced,
+        planState(
+          "uninstall",
+          new Map([
+            [SSH_FILE, sshAfter],
+            [SETTINGS_FILE, settingsAfter],
+          ]),
+          plan.entries,
+        ),
+      ),
+    (error: unknown) => error instanceof HostRefusal && error.refusal === "drifted",
+  );
+});
+
+void test("HOSTID-01 muse-ssh: a legacy authorized_keys entry uninstalls the forced line and no-ops the settings companion", () => {
+  const recipe = completedRecipe();
+  const installed = NEIGHBOR_LINE + SSH_LINE + "\n";
+  const legacyEntry = {
+    path: "authorized_keys",
+    kind: "ssh-forced-command" as const,
+    beforeSha256: null,
+    afterSha256: sha256Text(installed),
+    ownedSha256: sha256Text(SSH_LINE),
+    createdFile: false,
+  };
+  const plan = planRecipe(recipe, planState("uninstall", new Map([[SSH_FILE, installed]]), [legacyEntry as never]));
+  assert.equal(plan.changes.find((change) => change.path === SSH_FILE)?.after, NEIGHBOR_LINE);
+  assert.equal(plan.changes.find((change) => change.path === SETTINGS_FILE), undefined);
+});
+
 // ---- status against the unmodified table recipe --------------------------------------
 //
 // Status builds its adapter from the runtime table, whose muse-ssh recipe carries the empty

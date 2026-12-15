@@ -1,19 +1,19 @@
 {
-  "briefHash": "b24219bba315887696e2e7093db39f95723bde41ccf9ec79d7d1a378722cb72b",
+  "briefHash": "35d8dc7e3b8825f5ff3f10e2a11d322bc01a72219184f1a080e1a30c3d058a42",
   "verdict": {
-    "briefHash": "b24219bba315887696e2e7093db39f95723bde41ccf9ec79d7d1a378722cb72b",
+    "briefHash": "35d8dc7e3b8825f5ff3f10e2a11d322bc01a72219184f1a080e1a30c3d058a42",
     "repo": "swcstudiospace/realm",
     "pr": 381,
-    "headSha": "a26e12fd5f65ddf466daf6d02ea56f4045ea8cea",
+    "headSha": "ab6992e95e3be0ade67e89a36705eaa8b508e40d",
     "round": 1,
     "score": {
-      "score": 3,
+      "score": 2,
       "rubricVersion": "v2",
       "openBlockers": 0,
       "openMajors": 2,
-      "openMinors": 0,
+      "openMinors": 2,
       "openNits": 0,
-      "minorDeduction": 0,
+      "minorDeduction": 1,
       "caps": [],
       "missingStages": [
         "incumbent"
@@ -25,7 +25,24 @@
         "id": "F-1",
         "repo": "swcstudiospace/realm",
         "pr": 381,
-        "headSha": "a26e12fd5f65ddf466daf6d02ea56f4045ea8cea",
+        "headSha": "ab6992e95e3be0ade67e89a36705eaa8b508e40d",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/host/recipe.ts planJsonUninstallCore settings fallback: find(candidate.path!==excludePath) matches the legacy forced entry when its recorded path is \"authorized_keys\" under the old .ssh home and e",
+        "body": "src/host/recipe.ts planJsonUninstallCore settings fallback: find(candidate.path!==excludePath) matches the legacy forced entry when its recorded path is \"authorized_keys\" under the old .ssh home and excludePath is the new \".ssh/authorized_keys\". The settings uninstall then treats the forced entry as the settings entry instead of a no-op, which throws drifted/JSON-uninstall on the forced file and breaks legacy uninstall.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/realm",
+        "pr": 381,
+        "headSha": "ab6992e95e3be0ade67e89a36705eaa8b508e40d",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
@@ -39,15 +56,40 @@
         "rubricVersion": "v2"
       },
       {
-        "id": "F-2",
+        "id": "F-3",
         "repo": "swcstudiospace/realm",
         "pr": 381,
-        "headSha": "a26e12fd5f65ddf466daf6d02ea56f4045ea8cea",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "src/host/recipe.ts planJsonUninstallCore settings fallback: find(candidate.path!==excludePath) matches the legacy forced entry when its recorded path is the old authorized_keys under the old .ssh home",
-        "body": "src/host/recipe.ts planJsonUninstallCore settings fallback: find(candidate.path!==excludePath) matches the legacy forced entry when its recorded path is the old authorized_keys under the old .ssh home and excludePath is the new .ssh/authorized_keys. The settings uninstall then treats the forced entry as the settings entry instead of a no-op, which throws drifted/JSON-uninstall on the forced file and breaks legacy uninstall.",
+        "headSha": "ab6992e95e3be0ade67e89a36705eaa8b508e40d",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "src/host/adapter.ts"
+        },
+        "title": "Install-time PATH resolution pins whatever executable is first on PATH into authorized_keys, the receipt agent field, and the confined spawn's binary grant. A writable PATH directory lets a local atta",
+        "body": "Install-time PATH resolution pins whatever executable is first on PATH into authorized_keys, the receipt agent field, and the confined spawn's binary grant. A writable PATH directory lets a local attacker plant a muse wrapper; the victim install bakes its absolute path into the forced command and the session grants its directory and execs it with workspace access and daemon CONNECT.\n\nChain: 1. Attacker places executable muse in a writable directory ordered before the legitimate binary on PATH (or in the wrapper hop's literal exec target). 2. Victim runs muse-ssh install; resolveAgentPath searches env.pathDirs in order and follows the one literal exec hop, records the attacker path in authorized_keys via sshForcedLine (which requires absolute agent) and in the receipt agent field. 3. Every future ssh-forced-command login execs the attacker binary via realm ssh-session (which re-resolves absolute, grants dirname read-only/execute, and spawns confined), inheriting broker CONNECT and workspace read-write while appearing as legitimate agent activity.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: diff pairs install-time resolveAgentPath in adapter.ts and absolute-agent enforcement in recipe.ts sshForcedLine with session-time resolveAgentPath plus dirname grant and exec in ssh-session.ts\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/realm",
+        "pr": 381,
+        "headSha": "ab6992e95e3be0ade67e89a36705eaa8b508e40d",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "src/host/recipe.ts"
+        },
+        "title": "Composite uninstall can silently no-op on legacy two-entry receipts, leaving the authorized_keys forced line installed after the user believes uninstall removed access. Fresh uninstall trusts neither ",
+        "body": "Composite uninstall can silently no-op on legacy two-entry receipts, leaving the authorized_keys forced line installed after the user believes uninstall removed access. Fresh uninstall trusts neither a renamed path nor the legacy file spelling.\n\nChain: 1. Pre-companion receipt holds ssh-forced-command entries under legacy paths (authorized_keys under old .ssh home) and no entry equals the new recipe file .ssh/authorized_keys under home. 2. planSshForcedUninstall finds no exact-path entry; with two legacy entries locatedEntry stays undefined and returns empty changes; the settings core fallback separately misattributes (or also no-ops/fails) so planSshUninstall emits no removal for either file. 3. The forced line remains in authorized_keys; the previously installed SSH key retains forced-command access to the workspace and its absolute agent exec, surviving a successful uninstall audit.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: diff shows planSshForcedUninstall legacy.length===1 guard returning empty on two entries paired with planJsonUninstallCore excludePath fallback that matches the legacy forced path as the settings entry\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -65,7 +107,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.71"
+        "detail": "score 3 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -75,7 +117,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "2 trio findings"
       },
       {
         "stage": "sca",
@@ -90,7 +132,7 @@
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "2 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -194,17 +236,17 @@
         }
       ]
     },
-    "synthesisAt": 1797359071295,
-    "signature": "d7adcba1f7ccf26970e04480e5bc371fd20f176c870e74658ed70b4bff1724a5"
+    "synthesisAt": 1797359649303,
+    "signature": "245b425c56c6200d3ebafd8a367e5ac33d269d3c9ec462d783e28ed9211d19c5"
   },
   "panelScore": {
-    "score": 3,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 2,
-    "openMinors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [
       "incumbent"
@@ -212,10 +254,10 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
+    "openMajors": 2,
     "openMinors": 2,
     "openNits": 0,
     "minorDeduction": 1,
@@ -247,13 +289,16 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
+      "src/host/adapter.ts|security|Install-time PATH resolution pins whatever executable is first on PATH into authorized_keys, the receipt agent field, an",
+      "src/host/recipe.ts|security|Composite uninstall can silently no-op on legacy two-entry receipts, leaving the authorized_keys forced line installed a",
       "|correctness|src/host/recipe.ts planJsonUninstallCore settings fallback: find(candidate.path!==excludePath) matches the legacy forced",
       "|correctness|src/host/recipe.ts planSshForcedUninstall: when the receipt holds two ssh-forced-command entries and none matches recipe"
     ],
     "incumbentOnly": [
-      "src/host/agent-path.ts|security|Install-time and session-time PATH resolution persist and re-exec an absolute agent path chosen by a PATH directory an a",
-      "src/host/confinement/landlock-rules.ts|security|The muse-ssh active marker directory is the only new writable grant under stateDir, but its files are written by name by",
-      "src/host/recipe.ts|correctness|Legacy uninstall misresolves the file under the new home base: old receipts store entry path \"authorized_keys\" relative "
+      "src/host/agent-path.ts|security|Install-time PATH resolution is persisted into the durable SSH forced command. The adapter resolves the recipe's bare ag",
+      "src/host/recipe.ts|correctness|planJsonUninstallCore settings fallback find(candidate.path!==excludePath) matches the legacy forced entry when its reco",
+      "src/host/recipe.ts|correctness|planSshForcedUninstall returns an empty no-op when the receipt holds two ssh-forced-command entries (forced line + setti",
+      "src/host/recipe.ts|security|Legacy uninstall can silently leave the SSH forced command installed. The new settings companion receipts a second ssh-f"
     ]
   },
   "perLens": [
@@ -280,9 +325,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -294,7 +339,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-381-a26e12fd5f65",
+    "runId": "ci-swcstudiospace/realm-381-ab6992e95e3b",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
