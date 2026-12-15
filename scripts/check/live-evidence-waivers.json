@@ -91,13 +91,13 @@
       "file": ".planning/phases/58-kimi-recorder-fix-and-rerun/58-VERIFICATION.md"
     },
     {
-      "id": "W-2026-12-14-15",
+      "id": "W-2026-12-15-16",
       "owner": "SomeRandmGuyy",
-      "reason": "Owner HITL 2026-12-14 (bake dev tools into image, registry+github egress templates; milestone closeout): v16.0 completed with accepted limitations recorded in .planning/v16.0-MILESTONE-AUDIT.md (live realm proof pending host gateway repair, pre-existing); re-review at expiry.",
+      "reason": "Owner HITL 2026-12-15 (fix gateway fault, re-run live realm proof): v17.0 completed (live proof done in fixture + React-Framework realms); re-review at expiry.",
       "granted": "2026-12-14",
       "expires": "2027-03-10",
       "condition": "audit-status",
-      "file": ".planning/v16.0-MILESTONE-AUDIT.md"
+      "file": ".planning/v17.0-MILESTONE-AUDIT.md"
     }
   ]
 }
