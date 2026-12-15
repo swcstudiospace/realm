@@ -49,14 +49,38 @@ function errorCodeOf(error: unknown): string | undefined {
   return undefined;
 }
 
-// The broker socket for one session: tmpRoot/realm-broker-SESSION/broker.sock, with
-// tmpRoot defaulting to /tmp. An id outside the safe set, or a relative root, is
-// SCHEMA_INVALID: the id becomes a directory name under a shared tmp root.
-export function brokerSocketPathFor(sessionId: string, tmpRoot: string = "/tmp"): string {
-  if (!SESSION_ID_PATTERN.test(sessionId) || !tmpRoot.startsWith("/")) {
+// Per-user private root for broker sockets: a predictable leaf name under a shared
+// world-writable directory lets a local attacker pre-create it and DoS the session via
+// sticky-bit unlink failure or a live-listener probe. The leaf is only safe under a
+// private parent that other uids cannot write into (0700, owned by this user).
+function defaultBrokerRoot(): string {
+  const uid =
+    typeof process.getuid === "function"
+      ? process.getuid()
+      : typeof (process as unknown as { geteuid?: () => number }).geteuid === "function"
+        ? (process as unknown as { geteuid: () => number }).geteuid()
+        : 0;
+  return join("/tmp", `realm-${uid}`);
+}
+
+function resolveTmpRoot(provided: string | undefined): string {
+  if (provided !== undefined && provided !== "/tmp") {
+    return provided;
+  }
+  return defaultBrokerRoot();
+}
+
+// The broker socket for one session: resolvedRoot/realm-broker-SESSION/broker.sock. When
+// no tmpRoot is supplied (or it is the shared /tmp), the root is the per-user private
+// directory /tmp/realm-<uid> instead of the shared /tmp itself, so the predictable leaf
+// name is no longer reachable by other uids. An explicit tmpRoot (tests with temp dirs)
+// is used as-is. An id outside the safe set, or a relative root, is SCHEMA_INVALID.
+export function brokerSocketPathFor(sessionId: string, tmpRoot?: string): string {
+  const root = resolveTmpRoot(tmpRoot);
+  if (!SESSION_ID_PATTERN.test(sessionId) || !root.startsWith("/")) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  return join(tmpRoot, `realm-broker-${sessionId}`, "broker.sock");
+  return join(root, `realm-broker-${sessionId}`, "broker.sock");
 }
 
 function brokerDirFor(sessionId: string, tmpRoot: string): string {
@@ -160,7 +184,7 @@ function closeServerQuietly(server: Server): Promise<void> {
 // downstream connection at once. close() destroys every active socket, closes the
 // listener and removes the socket and its directory; it is idempotent.
 export async function startBroker(options: StartBrokerOptions): Promise<BrokerHandle> {
-  const tmpRoot = options.tmpRoot ?? "/tmp";
+  const tmpRoot = resolveTmpRoot(options.tmpRoot);
   const socketPath = brokerSocketPathFor(options.sessionId, tmpRoot);
   const dialTimeoutMs = options.dialTimeoutMs ?? DIAL_TIMEOUT_MS;
   if (!options.upstreamSocketPath.startsWith("/") || !(dialTimeoutMs > 0) || !Number.isFinite(dialTimeoutMs)) {
@@ -169,7 +193,17 @@ export async function startBroker(options: StartBrokerOptions): Promise<BrokerHa
   const dir = brokerDirFor(options.sessionId, tmpRoot);
   try {
     mkdirSync(tmpRoot, { recursive: true, mode: BROKER_DIR_MODE });
-  } catch {
+    const rootStat = lstatSync(tmpRoot);
+    const euid = typeof (process as unknown as { geteuid?: () => number }).geteuid === "function" ? (process as unknown as { geteuid: () => number }).geteuid() : undefined;
+    if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || (euid !== undefined && rootStat.uid !== euid) || (rootStat.mode & 0o777) !== BROKER_DIR_MODE) {
+      if (euid !== undefined && rootStat.uid === euid && !rootStat.isSymbolicLink() && rootStat.isDirectory()) {
+        try { chmodSync(tmpRoot, BROKER_DIR_MODE); } catch { throw makeRealmError("SCHEMA_INVALID"); }
+      } else {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+    }
+  } catch (error) {
+    if (error instanceof RealmError) throw error;
     throw makeRealmError("SCHEMA_INVALID");
   }
   await ensureBrokerDir(dir, socketPath);
