@@ -18,7 +18,7 @@
 // probed ABI and that CONNECT confinement is inactive (landlockConnect: false), so the
 // reduced profile is visible to every reader of the audit — never a silent degradation.
 
-import { statSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
@@ -41,6 +41,11 @@ export interface SshSessionInput {
   readonly env: EnvironmentLike;
   readonly stateDir: string;
   readonly socketPath: string;
+  // The process working directory the entry started in (src/cli/main.ts supplies
+  // process.cwd()). Only the pin form (`-- agent...`) needs it: when absent, pin
+  // discovery is unavailable and the pin form is a usage refusal, while the
+  // explicit `--workspace` form is unaffected.
+  readonly cwd?: string;
 }
 
 export type { SpawnConfinedRequest } from "./ssh-spawn.js";
@@ -95,7 +100,9 @@ export function sshSessionEntryOptions(): SshSessionOptions {
 }
 
 const SSH_SESSION_USAGE =
-  "usage: realm ssh-session --workspace absolute-path -- agent-command [args...]\n";
+  "usage: realm ssh-session --workspace absolute-path -- agent-command [args...]\n" +
+  "       realm ssh-session -- agent-command [args...]\n" +
+  "  pin form: the workspace is discovered from a .realm-muse-pin file in the cwd or an ancestor directory\n";
 
 function daemonEntryPath(): string {
   return decodeURIComponent(new URL("../daemon/main.js", import.meta.url).pathname);
@@ -130,11 +137,26 @@ function scrubbedEnv(env: EnvironmentLike): { readonly [key: string]: string } {
 }
 
 interface ParsedSshSession {
-  readonly workspace: string;
+  // The explicit `--workspace` value, or undefined for the pin form (`-- agent...`),
+  // where the workspace is discovered from the cwd instead (resolvePinWorkspace).
+  readonly workspace: string | undefined;
   readonly agent: readonly string[];
 }
 
+function isValidAgentWords(agent: readonly string[]): boolean {
+  return (
+    agent.length > 0 &&
+    agent.every((word) => word.length > 0 && !word.includes("\n") && !word.includes("\r") && !word.includes("\0"))
+  );
+}
+
 function parseSshSessionArgs(words: readonly string[]): ParsedSshSession | undefined {
+  // Pin form: `realm ssh-session -- agent-command [args...]`. The workspace is not
+  // named here; runSshSession discovers it from the cwd (see resolvePinWorkspace).
+  if (words[0] === "--") {
+    const agent = words.slice(1);
+    return isValidAgentWords(agent) ? { workspace: undefined, agent } : undefined;
+  }
   if (words.length === 0 || words.length === 1 || words.length === 2 || words.length === 3) {
     return undefined;
   }
@@ -145,10 +167,92 @@ function parseSshSessionArgs(words: readonly string[]): ParsedSshSession | undef
     return undefined;
   }
   const agent = words.slice(3);
-  if (agent.some((word) => word.length === 0 || word.includes("\n") || word.includes("\r") || word.includes("\0"))) {
+  if (!isValidAgentWords(agent)) {
     return undefined;
   }
   return { workspace, agent };
+}
+
+// Folder pin (Phase 102): the file `realm ssh-session -- agent...` discovers the
+// workspace from. Walk the cwd and its ancestors, at most PIN_MAX_DIRS directories
+// and stopping after the filesystem root, looking for this name.
+const PIN_FILENAME = ".realm-muse-pin";
+const PIN_MAX_DIRS = 16;
+const PIN_MAX_BYTES = 4096;
+
+function errorCodeOf(error: unknown): string | undefined {
+  return typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
+    ? error.code
+    : undefined;
+}
+
+// Resolves the workspace for the pin form from `cwd`. The nearest pin file wins:
+// the walk stops at the first `.realm-muse-pin` found, and that candidate must be
+// trustworthy on its own — a regular file (per lstat, so a symlink is refused, never
+// followed), at most PIN_MAX_BYTES bytes, and owned by the effective uid when the
+// process can report one (the ssh-broker isPrivateDir trust style: lstat plus uid).
+// A present-but-invalid pin (symlink, non-file, oversize, wrong owner, unreadable,
+// non-absolute or multi-line content, or a workspace that does not canonicalize)
+// refuses the session with SCHEMA_INVALID; it never falls through to a higher
+// ancestor pin, so a pin planted nearer the cwd cannot be skipped by ignoring it.
+// Returns undefined only when no pin exists within the search bound.
+// Content: surrounding whitespace is trimmed; an empty file names the pin's own
+// directory, a single-line absolute path names that path. The chosen workspace is
+// canonicalized with realpathSync before it reaches any downstream gate.
+function resolvePinWorkspace(cwd: string): string | undefined {
+  if (!isAbsolute(cwd)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  const geteuid = (process as unknown as { geteuid?: () => number }).geteuid;
+  let dir = cwd;
+  for (let depth = 0; depth !== PIN_MAX_DIRS; depth++) {
+    const candidate = join(dir, PIN_FILENAME);
+    let stat: Stats;
+    try {
+      stat = lstatSync(candidate);
+    } catch (error) {
+      const code = errorCodeOf(error);
+      if (code === "ENOENT" || code === "ENOTDIR") {
+        const parent = dirname(dir);
+        if (parent === dir) {
+          return undefined;
+        }
+        dir = parent;
+        continue;
+      }
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > PIN_MAX_BYTES) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    if (typeof geteuid === "function" && stat.uid !== geteuid()) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    let content: string;
+    try {
+      content = readFileSync(candidate, "utf8");
+    } catch {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const trimmed = content.trim();
+    if (trimmed.includes("\n") || trimmed.includes("\r") || trimmed.includes("\0")) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    let chosen: string;
+    if (trimmed === "") {
+      chosen = dir;
+    } else if (isAbsolute(trimmed)) {
+      chosen = trimmed;
+    } else {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    try {
+      return realpathSync(chosen);
+    } catch {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+  }
+  return undefined;
 }
 
 function realAttach(input: SshSessionInput): AttachSshSession {
@@ -188,13 +292,28 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
   if (parsed === undefined) {
     return { exitCode: 2, stdout: "", stderr: SSH_SESSION_USAGE };
   }
+  if (parsed.workspace === undefined && input.cwd === undefined) {
+    return { exitCode: 2, stdout: "", stderr: SSH_SESSION_USAGE };
+  }
   try {
     const loadPolicy = options.loadPolicy ?? loadPolicyFile;
     const policy = loadPolicy(defaultPolicyPath(input.stateDir));
     if (policy.mode !== "fail-closed") {
       throw makeRealmError("POLICY_DENIED");
     }
-    const selection = selectionOf(parsed.workspace);
+    let workspace: string;
+    if (parsed.workspace !== undefined) {
+      workspace = parsed.workspace;
+    } else if (input.cwd !== undefined) {
+      const pinned = resolvePinWorkspace(input.cwd);
+      if (pinned === undefined) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+      workspace = pinned;
+    } else {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const selection = selectionOf(workspace);
     const home = input.env["HOME"];
     if (home === undefined || !home.startsWith("/")) {
       throw makeRealmError("SCHEMA_INVALID");
