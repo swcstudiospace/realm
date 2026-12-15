@@ -366,7 +366,7 @@ HITL 2026-12-14 (owner answers): heal autonomy full_auto; heal surface CLI+Omp+M
 
 ## v17.0 Sandbox home access (found by v16 live proof, 2026-12-15)
 
-- [ ] **V17-HOME**: The sandbox image's HOME (/sandbox: gitconfig, corepack cache, pnpm store, ~/.ssh) is reachable inside a Realm: the rendered Landlock filesystem policy grants /sandbox read-write (scratch-class). Taken into Phase 100.
+- [x] **V17-HOME**: The sandbox image's HOME (/sandbox: gitconfig, corepack cache, pnpm store, ~/.ssh) is reachable inside a Realm: the rendered Landlock filesystem policy grants /sandbox read-write (scratch-class). Taken into Phase 100.
 
 ## v16.0 Dev tools inside Realm (HITL 2026-12-14)
 
