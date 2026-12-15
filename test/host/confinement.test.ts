@@ -41,6 +41,7 @@ void test("confinement rules: exact grants for a well-formed session", () => {
   const rules = rulesOf(BASE_INPUT);
   assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null"]);
   assert.deepEqual(rules.readOnly, ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", MUSE_CONFIG_DIR]);
+  assert.deepEqual(rules.listOnly, ["/", "/home/alice/.config"]);
   assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
   assert.deepEqual(rules.refer, [
     "/",
@@ -122,6 +123,7 @@ void test("confinement rules: ABI below 5 adapts — identical rules minus the C
   const full = rulesOf(BASE_INPUT);
   assert.deepEqual(result.rules.readWrite, full.readWrite);
   assert.deepEqual(result.rules.readOnly, full.readOnly);
+  assert.deepEqual(result.rules.listOnly, full.listOnly);
   assert.deepEqual(result.rules.refer, full.refer);
   const rendered = renderConfinementRulesFile(result.rules);
   assert.equal(rendered.includes("CONNECT"), false);
@@ -163,7 +165,7 @@ void test("confinement rules file: one KIND path line per grant, newline termina
   assert.equal(rendered.endsWith("\n"), true);
   const lines = rendered.slice(0, -1).split("\n");
   for (const line of lines) {
-    assert.match(line, /^(RW|RO|REFER|CONNECT) \//);
+    assert.match(line, /^(RW|RO|LIST|REFER|CONNECT) \//);
   }
   assert.equal(lines.includes(`RW ${ROOT}`), true);
   assert.equal(lines.includes(`RO ${MUSE_CONFIG_DIR}`), true);
@@ -327,6 +329,31 @@ void test("confinement rules: /dev/null is the only writable device, never the /
   assert.equal(rendered.includes("RW /dev/null\n"), true);
   assert.equal(rendered.includes("RW /dev\n"), false);
   assert.equal(rendered.includes("REFER /dev\n"), true);
+});
+
+void test("confinement rules: LIST anchors are / and the Muse config parent only, never read-file", () => {
+  const rules = rulesOf(BASE_INPUT);
+  // Exactly the two Agent Definition anchor directories, derived from the normalized config dir.
+  assert.deepEqual(rules.listOnly, ["/", "/home/alice/.config"]);
+  // File contents under the anchors stay denied: a sibling config secret is neither read-only
+  // nor writable, and neither anchor itself carries a read-file grant.
+  const siblingSecret = "/home/alice/.config/other-app/secret.txt";
+  assert.equal(rules.readOnly.includes(siblingSecret), false);
+  assert.equal(rules.readWrite.includes(siblingSecret), false);
+  assert.equal(rules.readOnly.includes("/"), false);
+  assert.equal(rules.readOnly.includes("/home/alice/.config"), false);
+  const rendered = renderConfinementRulesFile(rules);
+  assert.equal(rendered.includes("LIST /\n"), true);
+  assert.equal(rendered.includes("LIST /home/alice/.config\n"), true);
+  assert.equal(rendered.includes("RO /\n"), false);
+  assert.equal(rendered.includes("RO /home/alice/.config\n"), false);
+});
+
+void test("confinement rules: the LIST anchor follows a non-default Muse config dir and dedupes at /", () => {
+  const custom = rulesOf({ ...BASE_INPUT, museConfigDir: "/xdg/muse" });
+  assert.deepEqual(custom.listOnly, ["/", "/xdg"]);
+  const atRoot = rulesOf({ ...BASE_INPUT, museConfigDir: "/muse" });
+  assert.deepEqual(atRoot.listOnly, ["/"]);
 });
 
 void test("confinement rules: malformed agent dirs throw SchemaInvalidError", () => {

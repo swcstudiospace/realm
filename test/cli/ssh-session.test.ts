@@ -285,6 +285,9 @@ void test("ssh-session threads the agent command's directory and the home state 
   // (the native launcher maps RO to EXECUTE), never writable.
   assert.equal(rules.readOnly.includes(binDir), true);
   assert.equal(rules.readWrite.includes(binDir), false);
+  // Agent Definition anchors: list-only on / and the config parent, never read-only.
+  assert.deepEqual(rules.listOnly, ["/", join(fx.home, ".config")]);
+  assert.equal(rules.readOnly.includes(join(fx.home, ".config")), false);
   // The agent's state dir under home is the one deliberate writable grant outside the root.
   assert.equal(rules.readWrite.includes(join(fx.home, ".local", "share", "muse")), true);
 });

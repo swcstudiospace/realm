@@ -8,7 +8,10 @@
 // The grant shape is deliberately narrow: read-write only on the bound project root, /tmp and
 // /dev/null (the one writable device: shell redirects to it must succeed; no other device is
 // writable); read-only on the system paths an agent binary needs, plus the Muse config
-// directory; CONNECT (unix socket, Landlock ABI >= 5) only to the daemon control socket;
+// directory; LIST (READ_DIR only, never READ_FILE) on "/" and the parent of the Muse config
+// directory — the agent's Agent Definition source opens both anchors as O_RDONLY directories,
+// and EACCES there is fatal to it where an absent directory (ENOENT) is skipped; CONNECT
+// (unix socket, Landlock ABI >= 5) only to the daemon control socket;
 // REFER on the ancestors of
 // those paths (traversal and cross-directory links into them), never read or write there. The
 // only write anywhere under stateDir is the muse-ssh active marker directory (see
@@ -50,6 +53,9 @@ import { SchemaInvalidError } from "../../contract/validate.js";
 export interface ConfinementRules {
   readonly readWrite: readonly string[];
   readonly readOnly: readonly string[];
+  // Directories the confined agent may list (READ_DIR) but never read files from: exactly "/"
+  // and the parent of museConfigDir (the Agent Definition anchor directories).
+  readonly listOnly: readonly string[];
   readonly connect: readonly string[];
   readonly refer: readonly string[];
 }
@@ -281,6 +287,10 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       museConfigDir,
       ...(agentBinDir === undefined ? [] : [agentBinDir]),
     ]),
+    // LIST anchors derived from the normalized museConfigDir, never caller-named: "/" (the
+    // system-config probe anchor) and its parent. READ_DIR only, so file contents under either
+    // anchor stay denied unless a grant above names them.
+    listOnly: freezeDeduped(["/", posix.dirname(museConfigDir)]),
     connect: connect ? Object.freeze([controlSocket]) : Object.freeze([]),
     refer: freezeDeduped([
       ...ancestorDirs(root),
@@ -296,7 +306,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
 }
 
 // Renders rules in the line format the native launcher reads: one "KIND absolute-path" line per
-// grant, kinds RW, RO, REFER and CONNECT, each line newline-terminated.
+// grant, kinds RW, RO, LIST, REFER and CONNECT, each line newline-terminated.
 export function renderConfinementRulesFile(rules: ConfinementRules): string {
   const lines: string[] = [];
   for (const path of rules.readWrite) {
@@ -304,6 +314,9 @@ export function renderConfinementRulesFile(rules: ConfinementRules): string {
   }
   for (const path of rules.readOnly) {
     lines.push(`RO ${path}`);
+  }
+  for (const path of rules.listOnly) {
+    lines.push(`LIST ${path}`);
   }
   for (const path of rules.refer) {
     lines.push(`REFER ${path}`);

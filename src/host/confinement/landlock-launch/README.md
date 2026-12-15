@@ -33,6 +33,7 @@ RULES_FILE holds one rule per line: a kind token, one space, then an absolute pa
 
 - RW PATH — read, write, execute, create and remove inside PATH.
 - RO PATH — read, list and execute PATH; nothing written there.
+- LIST PATH — list PATH only (READ_DIR): the directory opens and lists, file contents stay denied unless separately granted.
 - REFER PATH — traverse PATH and link or rename files into or out of it; no read or write.
 - CONNECT PATH — connect to the unix socket at PATH (needs Landlock ABI 5 or later).
 
@@ -44,7 +45,7 @@ Fail-closed. Bad usage, an unreadable or malformed rules file, a missing RW or C
 CONNECT rule on a kernel below Landlock ABI 5, any Landlock syscall failure, and execvp failure
 all print the reason to stderr and exit 97, as does a failed ABI probe (including in
 `--probe-abi` mode). The command is never exec'd unconfined. The single
-tolerated miss is an RO or REFER path that does not exist: granting nothing for an absent system
+tolerated miss is an RO, LIST or REFER path that does not exist: granting nothing for an absent system
 path (for example /opt on a minimal host) is safe.
 
 ## Limits

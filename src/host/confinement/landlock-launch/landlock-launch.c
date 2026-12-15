@@ -5,7 +5,7 @@
  * Usage: landlock-launch RULES_FILE COMMAND [ARGS...]
  *        landlock-launch --probe-abi   (print the host Landlock ABI, exit 0)
  *
- * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, REFER or
+ * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, LIST, REFER or
  * CONNECT), a space, then an absolute path. It creates a Landlock ruleset
  * (deny-by-default for every handled filesystem right, plus unix-socket
  * CONNECT when CONNECT lines are present), adds one rule per line, calls
@@ -16,7 +16,7 @@
  * ruleset creation or rule failure, a CONNECT line on a kernel below
  * Landlock ABI 5, restrict_self failure, execvp failure) prints the reason
  * to stderr and exits 97. The command is never exec'd unconfined. The one
- * tolerated miss is an RO or REFER path that does not exist: granting
+ * tolerated miss is an RO, LIST or REFER path that does not exist: granting
  * nothing for a missing system path is safe, and minimal hosts lack some.
  */
 
@@ -46,6 +46,7 @@
 #define KIND_RO 1
 #define KIND_REFER 2
 #define KIND_CONNECT 3
+#define KIND_LIST 4
 
 /* enum landlock_rule_type values, spelled as literals so older headers work. */
 #define REALM_RULE_PATH_BENEATH 1
@@ -115,6 +116,9 @@ static int kind_from_token(const char *token) {
 	if (strcmp(token, "CONNECT") == 0) {
 		return KIND_CONNECT;
 	}
+	if (strcmp(token, "LIST") == 0) {
+		return KIND_LIST;
+	}
 	return -1;
 }
 
@@ -182,7 +186,9 @@ static struct realm_rule *read_rules(const char *path, size_t *count_out) {
 }
 
 /*
- * Filesystem rights granted per rule kind. REFER also carries EXECUTE so the
+ * Filesystem rights granted per rule kind. LIST carries READ_DIR only: opening
+ * the directory O_RDONLY and listing it succeed, reading files stays denied.
+ * REFER also carries EXECUTE so the
  * confined process can traverse ancestor directories to reach granted paths;
  * it never carries read or write. REFER and TRUNCATE rights are only added
  * on ABIs that know them (ABI 2 and 3 respectively): naming a right the
@@ -219,6 +225,8 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
 	case KIND_RO:
 		return LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR |
 			LANDLOCK_ACCESS_FS_EXECUTE;
+	case KIND_LIST:
+		return LANDLOCK_ACCESS_FS_READ_DIR;
 	case KIND_REFER: {
 		uint64_t access = LANDLOCK_ACCESS_FS_EXECUTE;
 		if (abi > 1) {
@@ -257,7 +265,7 @@ static void add_path_rule(int ruleset_fd, const struct realm_rule *rule, int abi
 	int fd = open(rule->path, O_PATH | O_CLOEXEC);
 	if (fd == -1) {
 		if (errno == ENOENT && rule->kind != KIND_RW) {
-			/* Missing RO or REFER path: granting nothing is the safe outcome. */
+			/* Missing RO, LIST or REFER path: granting nothing is the safe outcome. */
 			return;
 		}
 		fail_with_errno("cannot open path named in rules file");
