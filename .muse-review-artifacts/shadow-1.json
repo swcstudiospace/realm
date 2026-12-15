@@ -1,22 +1,20 @@
 {
-  "briefHash": "7076412fbf91997103f33f550a3db0f96a47aed0eb4d6ca887a2d328352d0503",
+  "briefHash": "154ba4c6c1c34553068931852890ab352860cd1a19a08a84886dee3c52964527",
   "verdict": {
-    "briefHash": "7076412fbf91997103f33f550a3db0f96a47aed0eb4d6ca887a2d328352d0503",
+    "briefHash": "154ba4c6c1c34553068931852890ab352860cd1a19a08a84886dee3c52964527",
     "repo": "swcstudiospace/realm",
     "pr": 378,
-    "headSha": "582a59d09d63c8b88445b980f2a71bac1fa79fc9",
+    "headSha": "dfbd3487814a7e8dcec4cefe2067a87e69e10158",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 2,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 1,
+      "openMajors": 3,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 0.5,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 0,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
@@ -27,18 +25,46 @@
         "id": "F-1",
         "repo": "swcstudiospace/realm",
         "pr": 378,
-        "headSha": "582a59d09d63c8b88445b980f2a71bac1fa79fc9",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "src/cli/stdio-host.ts",
-          "lineStart": 145,
-          "side": "RIGHT"
+        "headSha": "dfbd3487814a7e8dcec4cefe2067a87e69e10158",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/cli/stdio-host.ts socketFromDaemonFd accepts any socket fd >=3 with only fstat isSocket, no peer/path/identity verification, so REALM_DAEMON_FD can redirect host-identity, attach and tool traffic ",
+        "body": "src/cli/stdio-host.ts socketFromDaemonFd accepts any socket fd >=3 with only fstat isSocket, no peer/path/identity verification, so REALM_DAEMON_FD can redirect host-identity, attach and tool traffic to an attacker socket (minor security, acknowledged in shadow-1.json)",
+        "disposition": {
+          "status": "open",
+          "round": 1
         },
-        "title": "Stdio-host trusts REALM_DAEMON_FD as a raw daemon transport: main.ts threads the raw env value in, socketFromDaemonFd accepts any socket fd >=3 (only fstat isSocket, no path, peer, or identity check),",
-        "body": "Stdio-host trusts REALM_DAEMON_FD as a raw daemon transport: main.ts threads the raw env value in, socketFromDaemonFd accepts any socket fd >=3 (only fstat isSocket, no path, peer, or identity check), wraps it with new Socket({fd}), and connectWithDaemonFd injects it as the transport for every connect (ensure probe, attach, reattach). With that transport, client.ts sends host-identity/attach material, selections, and tool traffic via sendRequestOnSocket to that peer instead of dialing socketPath. Any party able to influence the realm stdio host environment and inherited fds (e.g., an untrusted host/spawner launching realm mcp/acp, or a confined agent spawning its own realm child with a self-controlled socket) can redirect credential-bearing control traffic to an attacker socket: observe/replay tokens and spoof status/tool replies, enabling control-plane impersonation. This replaces the filesystem-path credential boundary with an any-socket assumption.\n\nChain: 1. Attacker influences the realm stdio host's environment (REALM_DAEMON_FD) and provides an inherited fd pointing at an attacker-controlled connected socket. 2. cli/main.ts forwards the raw env value to StdioHostInput.daemonFd. 3. socketFromDaemonFd accepts it solely because fstat says socket (any fd >=3), without verifying it is the daemon at socketPath. 4. connectWithDaemonFd injects that socket as transport for all clients (probe, attach, reattach); client.ts pipelines attach/requests over it via sendRequestOnSocket instead of dialing socketPath. 5. Attacker captures host-identity/selection/tool traffic and can spoof daemon replies (up/status/tool done), gaining token disclosure and control-plane impersonation despite the intended socketPath trust boundary.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: transport override is applied identically in stdio-host.ts (all clients) and daemon/client.ts (sendRequestOnSocket), with no peer/path verification at either layer\" is not driver-verifiable and does not lift the ceiling",
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/realm",
+        "pr": 378,
+        "headSha": "dfbd3487814a7e8dcec4cefe2067a87e69e10158",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/daemon/persistent-channel.ts sendRequestOnSocket hardcodes TOOL_TIMEOUT for all methods via withTimeout, so status/up/attach timeouts surface the wrong catalogue code",
+        "body": "src/daemon/persistent-channel.ts sendRequestOnSocket hardcodes TOOL_TIMEOUT for all methods via withTimeout, so status/up/attach timeouts surface the wrong catalogue code",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/realm",
+        "pr": 378,
+        "headSha": "dfbd3487814a7e8dcec4cefe2067a87e69e10158",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Committed .muse-review-artifacts/shadow-1.json internal review artifact in the diff",
+        "body": "Committed .muse-review-artifacts/shadow-1.json internal review artifact in the diff",
         "disposition": {
           "status": "open",
           "round": 1
@@ -51,12 +77,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "8 parts across 16 files"
+        "detail": "10 parts across 18 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.92"
+        "detail": "score 4 confidence 0.75"
       },
       {
         "stage": "claude",
@@ -66,7 +92,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "1 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -76,12 +102,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (16 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "1 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
@@ -185,33 +211,31 @@
         }
       ]
     },
-    "synthesisAt": 1797327058333,
-    "signature": "f305ad0b5734742b3b38066465bc84fc99a0b1f39af6845a2ed06c41d1dd4745"
+    "synthesisAt": 1797332435137,
+    "signature": "c3f0017c31c30ecae47cd5a34da23866c1037168e28f841b99e5adcee625aa96"
   },
   "panelScore": {
-    "score": 4,
+    "score": 2,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openMajors": 3,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 0.5,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 0,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 4.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 2,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -229,22 +253,23 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (16 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (18 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "src/cli/stdio-host.ts|security|Stdio-host trusts REALM_DAEMON_FD as a raw daemon transport: main.ts threads the raw env value in, socketFromDaemonFd ac"
+      "|correctness|Committed .muse-review-artifacts/shadow-1.json internal review artifact in the diff",
+      "|correctness|src/cli/stdio-host.ts socketFromDaemonFd accepts any socket fd >=3 with only fstat isSocket, no peer/path/identity verif",
+      "|correctness|src/daemon/persistent-channel.ts sendRequestOnSocket hardcodes TOOL_TIMEOUT for all methods via withTimeout, so status/u"
     ],
     "incumbentOnly": [
-      "src/cli/ssh-session.ts|security|SSH session gives the confined agent a direct, already-authenticated daemon control connection. The daemon socket is pas",
-      "src/cli/stdio-host.ts|runtime|daemonTransport is never destroyed during runStdioHost shutdown. The client close() deliberately leaves the caller-owned"
+      "src/cli/stdio-host.ts|security|stdio-host trusts REALM_DAEMON_FD as daemon transport: main.ts forwards raw env, socketFromDaemonFd accepts any fd >=3 w"
     ]
   },
   "perLens": [
@@ -257,9 +282,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 3,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -271,9 +296,9 @@
     },
     {
       "lens": "security",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -285,7 +310,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-378-582a59d09d63",
+    "runId": "ci-swcstudiospace/realm-378-dfbd3487814a",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

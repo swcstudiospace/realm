@@ -810,7 +810,6 @@ function runStdio(
     upBoundMs: controlTimeoutOf(deps, "up"),
     pollMs: MCP_POLL_INTERVAL_MS,
     logLevel: deps.env["REALM_LOG_LEVEL"],
-    daemonFd: deps.env["REALM_DAEMON_FD"],
     format: stdioFormat(deps),
     signals: deps.signals,
     timers: deps.bootTimers,
