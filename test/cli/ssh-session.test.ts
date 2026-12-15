@@ -395,6 +395,7 @@ void test("ssh-session grants CONNECT to the broker path when the broker starts,
         rulesInputs.push(input);
         return { available: true, rules: { root: "ws" }, landlockAbi: 5, connect: true };
       }) as never,
+      resolveAgent: fakeResolveAgent,
       startBroker: (options: StartBrokerOptions) => {
         brokerStarts.push(options);
         return Promise.resolve({
