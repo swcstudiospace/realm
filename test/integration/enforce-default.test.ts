@@ -233,7 +233,7 @@ void test("E1: each of the 22 mcp-config hosts attaches under the default and an
     // start a real broker for this project's session (daemon socket as upstream) first.
     const broker =
       id === "muse-ssh"
-        ? await startBroker({ sessionId: world.fixture.selectionFor(project).sessionId, upstreamSocketPath: world.fixture.socketPath })
+        ? await startBroker({ sessionId: world.fixture.selectionFor(project).sessionId, upstreamSocketPath: world.fixture.socketPath, env: ENV })
         : null;
     try {
       const host = mcpHost(world, project, id);

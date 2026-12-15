@@ -199,10 +199,10 @@ void test("CAPT-06: realm mcp and realm acp attach as their --host id, and an un
 });
 
 void test("muse-ssh connects via the derived broker socket path while other hosts keep the daemon socket", async () => {
-  const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE));
+  const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE), undefined, ENV);
   const brokerDir = expected.slice(0, expected.lastIndexOf("/"));
   rmSync(brokerDir, { recursive: true, force: true });
-  const broker = await startBroker({ sessionId: sessionIdOfWorkspace(WORKSPACE), upstreamSocketPath: join(STATE_DIR, "no-upstream.sock") });
+  const broker = await startBroker({ sessionId: sessionIdOfWorkspace(WORKSPACE), upstreamSocketPath: join(STATE_DIR, "no-upstream.sock"), env: ENV });
   assert.equal(broker.socketPath, expected);
   const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE] });
   labelled.input.write(listTools(1));
@@ -228,7 +228,7 @@ void test("muse-ssh connects via the derived broker socket path while other host
 });
 
 void test("muse-ssh fails closed when no broker socket exists", async () => {
-  const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE));
+  const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE), undefined, ENV);
   rmSync(expected.slice(0, expected.lastIndexOf("/")), { recursive: true, force: true });
   const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE], brokerLayout: false });
   const result = await boundedWait(labelled.result, "the muse-ssh fail-closed session", 10_000);

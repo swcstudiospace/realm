@@ -91,7 +91,7 @@ void test("brokerSocketPathFor derives the private-root per-session path and ref
     join(runtimeDir, `realm-${String(uid)}`, `realm-broker-${SESSION_ID}`, "broker.sock"),
   );
   const notPrivate = mkdtempSync(join(tmpdir(), "realm-broker-notprivate-"));
-  chmodSync(notPrivate, 0o755);
+  chmodSync(notPrivate, 0o775);
   assert.throws(
     () => brokerSocketPathFor(SESSION_ID, undefined, { XDG_RUNTIME_DIR: notPrivate, HOME: notPrivate }),
     (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",

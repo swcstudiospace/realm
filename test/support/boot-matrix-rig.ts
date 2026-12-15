@@ -213,7 +213,7 @@ export async function startMatrixRig(index: number, id: string): Promise<MatrixR
     releases: () => released,
     project,
     async startBrokerFor(options) {
-      const broker = await startBroker(options);
+      const broker = await startBroker({ env: ENV, ...options });
       brokers.push(broker);
       return broker;
     },
