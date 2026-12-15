@@ -284,6 +284,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     connect: connect ? Object.freeze([controlSocket]) : Object.freeze([]),
     refer: freezeDeduped([
       ...ancestorDirs(root),
+      ...WRITABLE_DEVICE_PATHS.flatMap((p) => ancestorDirs(p)),
       ...ancestorDirs(museConfigDir),
       ...ancestorDirs(controlSocket),
       ...(agentBinDir === undefined ? [] : ancestorDirs(agentBinDir)),

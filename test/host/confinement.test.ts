@@ -47,6 +47,7 @@ void test("confinement rules: exact grants for a well-formed session", () => {
     "/home",
     "/home/alice",
     "/home/alice/projects",
+    "/dev",
     "/home/alice/.config",
     "/home/alice/.local",
     "/home/alice/.local/state",
@@ -312,6 +313,8 @@ void test("confinement rules: /dev/null is the only writable device, never the /
   });
   assert.equal(rules.readWrite.includes("/dev/null"), true);
   assert.equal(rules.readWrite.includes("/dev"), false);
+  // /dev needs REFER (traversal) so Landlock can reach /dev/null.
+  assert.equal(rules.refer.includes("/dev"), true);
   assert.deepEqual(
     rules.readWrite.filter((writable) => writable.startsWith("/dev")),
     ["/dev/null"],
@@ -323,6 +326,7 @@ void test("confinement rules: /dev/null is the only writable device, never the /
   const rendered = renderConfinementRulesFile(rules);
   assert.equal(rendered.includes("RW /dev/null\n"), true);
   assert.equal(rendered.includes("RW /dev\n"), false);
+  assert.equal(rendered.includes("REFER /dev\n"), true);
 });
 
 void test("confinement rules: malformed agent dirs throw SchemaInvalidError", () => {
