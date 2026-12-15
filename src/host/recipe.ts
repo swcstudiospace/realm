@@ -1149,25 +1149,11 @@ function planSshForcedUninstall(recipe: SshForcedRecipe, state: PlanState): Reci
   if (!isSshForcedPath(entryRef.path, recipeFile)) {
     throw new HostRefusal("drifted");
   }
-  // Legacy receipts store "authorized_keys" relative to the old ".ssh" home.
-  // Under the new home (".") that file is ".ssh/authorized_keys" (recipe.file).
-  // PlanState is built from the new home-relative paths, so the verbatim
-  // legacy path would resolve to ~/authorized_keys and miss. Prefer the
-  // recipe's file path when a legacy entry is located and PlanState holds it.
-  let file = entryRef.path;
-  if (entryRef.path !== recipeFile && state.files.has(recipeFile)) {
-    file = recipeFile;
-  } else if (entry !== undefined) {
-    file = recipeFile;
-  } else if (entryRef.path !== recipeFile && !state.files.has(entryRef.path) && state.files.has(recipeFile)) {
-    file = recipeFile;
-  }
-  // When PlanState was built from receipt paths only, the legacy path is present.
-  if (!state.files.has(file) && entryRef.path !== file && state.files.has(entryRef.path)) {
-    file = entryRef.path;
-  }
-  // The effective file is always the recipe's file under the new home.
-  file = recipeFile;
+  // Legacy receipts store "authorized_keys" relative to the old ".ssh" home; under the
+  // new home that file is ".ssh/authorized_keys" (recipe.file). The effective file is the
+  // recipe's file, falling back to the entry's own path only when PlanState (built from
+  // receipt paths) holds the legacy path instead.
+  let file = recipeFile;
   if (!state.files.has(file) && state.files.has(entryRef.path)) {
     file = entryRef.path;
   }
@@ -1237,15 +1223,17 @@ export function recipeTargetPaths(
         paths.add(path);
       }
     }
-  } else {
-    // Always include the recipe's files so PlanState is built from the new
+  } else if (recipe.kind === "ssh-forced-command") {
+    // Always include the ssh recipe's files so PlanState is built from the new
     // home-relative paths even on uninstall (the ssh file moved from
-    // ".ssh/authorized_keys" under the old ".ssh" home to
-    // ".ssh/authorized_keys" under "." — legacy entries need the new path).
+    // ".ssh/authorized_keys" under the old ".ssh" home to ".ssh/authorized_keys"
+    // under "." — legacy entries need the new path).
     paths.add(requireRelPath(recipe.file));
-    if (recipe.kind === "ssh-forced-command" && recipe.settings !== undefined) {
+    if (recipe.settings !== undefined) {
       paths.add(requireRelPath(recipe.settings.file));
     }
+  } else if (operation === "install") {
+    paths.add(requireRelPath(recipe.file));
   }
   return [...paths].sort();
 }

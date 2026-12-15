@@ -471,6 +471,7 @@ void test("ssh-session pin form discovers the workspace from an empty .realm-mus
       },
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
       landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
     },
@@ -481,7 +482,7 @@ void test("ssh-session pin form discovers the workspace from an empty .realm-mus
   const call = rec.calls[0];
   assert.ok(call !== undefined);
   assert.equal(call.cwd, fx.workspace);
-  assert.deepEqual([...call.agent], ["muse"]);
+  assert.deepEqual([...call.agent], ["/fake-bin/muse"]);
 });
 
 void test("ssh-session pin form accepts a single-line absolute path in the pin file", async () => {
@@ -502,6 +503,7 @@ void test("ssh-session pin form accepts a single-line absolute path in the pin f
       },
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
       landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
     },

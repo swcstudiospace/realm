@@ -204,7 +204,7 @@ void test("HOSTID-01 muse-ssh: a legacy authorized_keys entry uninstalls the for
     ownedSha256: sha256Text(SSH_LINE),
     createdFile: false,
   };
-  const plan = planRecipe(recipe, planState("uninstall", new Map([[SSH_FILE, installed]]), [legacyEntry as never]));
+  const plan = planRecipe(recipe, planState("uninstall", new Map([[SSH_FILE, installed]]), [legacyEntry]));
   assert.equal(plan.changes.find((change) => change.path === SSH_FILE)?.after, NEIGHBOR_LINE);
   assert.equal(plan.changes.find((change) => change.path === SETTINGS_FILE), undefined);
 });
