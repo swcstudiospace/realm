@@ -57,7 +57,7 @@ void test("ssh-forced-command legacy uninstall resolves old authorized_keys unde
     createdFile: false,
   };
   const migratedRecipe: InstallRecipe = { ...SSH_RECIPE, file: ".ssh/authorized_keys" };
-  const plan = planRecipe(migratedRecipe, planState("uninstall", new Map(Object.entries({ ".ssh/authorized_keys": installed })), [legacyEntry as never]));
+  const plan = planRecipe(migratedRecipe, planState("uninstall", new Map(Object.entries({ ".ssh/authorized_keys": installed })), [legacyEntry]));
   assert.equal(plan.changes.find((change) => change.path === ".ssh/authorized_keys")?.after, other);
 });
 
