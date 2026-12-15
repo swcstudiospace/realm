@@ -241,7 +241,7 @@ void test("ssh-session with a threaded ABI 5 keeps the CONNECT leg and audits it
   const call = rec.calls[0];
   assert.ok(call !== undefined);
   const rules = call.rules as ConfinementRules;
-  assert.deepEqual(rules.connect, [brokerSocketPathFor(fx.sessionId)]);
+  assert.deepEqual(rules.connect, [brokerSocketPathFor(fx.sessionId, undefined, { HOME: fx.home, PATH: "/usr/bin" })]);
   assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true });
   const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
   assert.match(audit, /"landlockAbi":5/);
@@ -365,7 +365,7 @@ void test("ssh-session grants CONNECT to the broker path when the broker starts,
   );
   assert.equal(result.exitCode, 0);
   assert.equal(rec.calls.length, 1);
-  assert.deepEqual(brokerStarts, [{ sessionId: fx.sessionId, upstreamSocketPath: fx.socketPath }]);
+  assert.deepEqual(brokerStarts, [{ sessionId: fx.sessionId, upstreamSocketPath: fx.socketPath, env: { HOME: fx.home, PATH: "/usr/bin", REALM_STATE_DIR: "/evil" } }]);
   assert.deepEqual(
     rulesInputs.map((input: ConfinementInput) => input.controlSocket),
     [brokerSocketPathFor(fx.sessionId)],

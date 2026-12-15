@@ -200,7 +200,7 @@ const argvValueOf = (argv: readonly string[], flag: string): string | undefined 
   return undefined;
 };
 
-function brokerLayoutFor(argv: readonly string[], rig: StdioRig, enabled: boolean): BrokerLayout | null {
+function brokerLayoutFor(argv: readonly string[], rig: StdioRig, enabled: boolean, env: EnvironmentLike): BrokerLayout | null {
   if (!enabled || (argv[0] !== "mcp" && argv[0] !== "acp") || argvValueOf(argv, "--host") !== "muse-ssh") {
     return null;
   }
@@ -208,7 +208,7 @@ function brokerLayoutFor(argv: readonly string[], rig: StdioRig, enabled: boolea
   let brokerPath: string;
   try {
     const workspace = realpathSync(argvValueOf(argv, "--workspace") ?? rig.workspace);
-    brokerPath = brokerSocketPathFor(sessionIdOfWorkspace(workspace));
+    brokerPath = brokerSocketPathFor(sessionIdOfWorkspace(workspace), undefined, env);
     const brokerDir = brokerPath.slice(0, brokerPath.lastIndexOf("/"));
     mkdirSync(brokerDir, { mode: 0o700, recursive: true });
     chmodSync(brokerDir, 0o700);
@@ -262,7 +262,7 @@ function brokerLayoutFor(argv: readonly string[], rig: StdioRig, enabled: boolea
 }
 
 export function startSession(options: StartOptions, rig: StdioRig): Session {
-  const broker = brokerLayoutFor(options.argv, rig, options.brokerLayout !== false);
+  const broker = brokerLayoutFor(options.argv, rig, options.brokerLayout !== false, options.env ?? rig.env);
   const closeBroker = broker?.close ?? ((): Promise<void> => Promise.resolve());
   const world = options.world ?? newWorld();
   const input = new PassThrough();

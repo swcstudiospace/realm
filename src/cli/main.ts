@@ -796,6 +796,7 @@ function runStdio(
     ...(host === undefined
       ? {}
       : { loadSiwsIdentity: () => loadOrCreateHostIdentityFile(defaultHostIdentityPath(deps.env, host)) }),
+    env: deps.env,
     reattach,
     socketPath,
     stateDir: deps.stateDir,

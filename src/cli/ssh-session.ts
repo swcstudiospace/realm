@@ -227,6 +227,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
     const broker = await (options.startBroker ?? startBroker)({
       sessionId: selection.sessionId,
       upstreamSocketPath: input.socketPath,
+      env: input.env,
     });
     try {
       const launcherPath = options.launcherPath ?? defaultLauncherPath();

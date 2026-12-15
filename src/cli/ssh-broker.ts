@@ -14,6 +14,7 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import { dialWithin } from "../core/timeout.js";
+import type { EnvironmentLike } from "../session/paths.js";
 
 // Mirrors isSessionId in src/session/paths.ts without importing it, so this module keeps its
 // node-plus-core import closure. A session id names the broker directory, so only this safe
@@ -32,6 +33,7 @@ export interface StartBrokerOptions {
   readonly sessionId: string;
   readonly upstreamSocketPath: string;
   readonly tmpRoot?: string;
+  readonly env?: EnvironmentLike;
   readonly dialTimeoutMs?: number;
 }
 
@@ -90,13 +92,13 @@ function isPrivateDir(path: string, uid: number, require700: boolean): boolean {
   }
 }
 
-function privateRootFor(uid: number): string | undefined {
-  const runtimeDir = process.env["XDG_RUNTIME_DIR"];
+function privateRootFor(uid: number, env?: EnvironmentLike): string | undefined {
+  const runtimeDir = env?.["XDG_RUNTIME_DIR"];
   if (runtimeDir !== undefined && runtimeDir.startsWith("/") && isPrivateDir(runtimeDir, uid, true)) {
     return join(runtimeDir, `realm-${String(uid)}`);
   }
-  let home: string | undefined = process.env["HOME"];
-  if (home === undefined || !home.startsWith("/")) {
+  let home: string | undefined = env?.["HOME"];
+  if (env === undefined && (home === undefined || !home.startsWith("/"))) {
     try {
       home = userInfo().homedir;
     } catch {
@@ -109,26 +111,26 @@ function privateRootFor(uid: number): string | undefined {
   return undefined;
 }
 
-function defaultBrokerRoot(): string {
+function defaultBrokerRoot(env?: EnvironmentLike): string {
   const uid = currentUid();
-  const root = privateRootFor(uid);
+  const root = privateRootFor(uid, env);
   if (root === undefined) {
     throw makeRealmError("SCHEMA_INVALID");
   }
   return root;
 }
 
-function resolveTmpRoot(provided: string | undefined): string {
+function resolveTmpRoot(provided: string | undefined, env?: EnvironmentLike): string {
   if (provided !== undefined) {
     return provided;
   }
-  return defaultBrokerRoot();
+  return defaultBrokerRoot(env);
 }
 
 // The resolved tmp root shared by the broker and the host trust check, so the two
 // components never diverge on root resolution (F-2/F-6).
-export function brokerTmpRootFor(tmpRoot?: string): string {
-  return resolveTmpRoot(tmpRoot);
+export function brokerTmpRootFor(tmpRoot?: string, env?: EnvironmentLike): string {
+  return resolveTmpRoot(tmpRoot, env);
 }
 
 // The broker socket for one session: resolvedRoot/realm-broker-SESSION/broker.sock. When
@@ -140,8 +142,8 @@ export function brokerTmpRootFor(tmpRoot?: string): string {
 // directory owned by euid, so the literal "/tmp" (1777 root-owned) is rejected with
 // SCHEMA_INVALID and cannot start a broker. An id outside the safe set, or a relative
 // root, is SCHEMA_INVALID.
-export function brokerSocketPathFor(sessionId: string, tmpRoot?: string): string {
-  const root = resolveTmpRoot(tmpRoot);
+export function brokerSocketPathFor(sessionId: string, tmpRoot?: string, env?: EnvironmentLike): string {
+  const root = resolveTmpRoot(tmpRoot, env);
   if (!SESSION_ID_PATTERN.test(sessionId) || !root.startsWith("/")) {
     throw makeRealmError("SCHEMA_INVALID");
   }
@@ -257,7 +259,7 @@ function closeServerQuietly(server: Server): Promise<void> {
 // trusted. This is inherent to a predictable path under a sticky-bit directory; the
 // per-user private root confines it to a fail-closed refusal.
 export async function startBroker(options: StartBrokerOptions): Promise<BrokerHandle> {
-  const tmpRoot = resolveTmpRoot(options.tmpRoot);
+  const tmpRoot = resolveTmpRoot(options.tmpRoot, options.env);
   const socketPath = brokerSocketPathFor(options.sessionId, tmpRoot);
   const dialTimeoutMs = options.dialTimeoutMs ?? DIAL_TIMEOUT_MS;
   if (!options.upstreamSocketPath.startsWith("/") || !(dialTimeoutMs > 0) || !Number.isFinite(dialTimeoutMs)) {

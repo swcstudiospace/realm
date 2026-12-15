@@ -44,6 +44,7 @@ import { createMcpServer } from "../mcp/server.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import { describeSettle, exitCodeAfterClose } from "./stdio-settle.js";
 import { brokerSocketPathFor, brokerTmpRootFor } from "./ssh-broker.js";
+import type { EnvironmentLike } from "../session/paths.js";
 
 export type StdioSignal = "SIGTERM" | "SIGINT" | "SIGHUP";
 
@@ -76,6 +77,8 @@ export interface StdioHostInput {
   // production derives the per-user private root). Absent: the shared default resolution
   // in src/cli/ssh-broker.ts, so the broker and this host never diverge (F-6).
   readonly brokerTmpRoot?: string;
+  // The environment for broker root resolution (XDG_RUNTIME_DIR/HOME), threaded from the CLI entry.
+  readonly env?: EnvironmentLike;
   readonly stateDir: string;
   readonly connect: (socketPath: string, selection: ControlSelection, options?: ConnectDaemonOptions) => DaemonClient;
   readonly spawnDaemon: () => void;
@@ -155,13 +158,13 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
   if (input.hostId === "muse-ssh") {
     let brokerPath: string;
     try {
-      brokerPath = brokerSocketPathFor(selection.sessionId, input.brokerTmpRoot);
+      brokerPath = brokerSocketPathFor(selection.sessionId, input.brokerTmpRoot, input.env);
     } catch (error: unknown) {
       return fail(format.attachFailure(error));
     }
     let trusted: boolean;
     try {
-      const tmpRoot = brokerTmpRootFor(input.brokerTmpRoot);
+      const tmpRoot = brokerTmpRootFor(input.brokerTmpRoot, input.env);
       const brokerDir = brokerPath.slice(0, brokerPath.lastIndexOf("/"));
       const rootStat = lstatSync(tmpRoot);
       const dirStat = lstatSync(brokerDir);

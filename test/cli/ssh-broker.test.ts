@@ -83,25 +83,21 @@ function closedWithin(socket: Socket): Promise<void> {
 }
 
 void test("brokerSocketPathFor derives the private-root per-session path and refuses unsafe session ids", () => {
-  const savedRuntime = process.env["XDG_RUNTIME_DIR"];
-  const savedHome = process.env["HOME"];
   const runtimeDir = mkdtempSync(join(tmpdir(), "realm-broker-runtime-"));
   chmodSync(runtimeDir, 0o700);
-  process.env["XDG_RUNTIME_DIR"] = runtimeDir;
-  try {
-    const uid = typeof process.getuid === "function" ? process.getuid() : 0;
-    assert.equal(brokerSocketPathFor(SESSION_ID), join(runtimeDir, `realm-${String(uid)}`, `realm-broker-${SESSION_ID}`, "broker.sock"));
-    const notPrivate = mkdtempSync(join(tmpdir(), "realm-broker-notprivate-"));
-    chmodSync(notPrivate, 0o755);
-    process.env["XDG_RUNTIME_DIR"] = notPrivate;
-    process.env["HOME"] = notPrivate;
-    assert.throws(() => brokerSocketPathFor(SESSION_ID), (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID");
-    rmSync(notPrivate, { recursive: true, force: true });
-  } finally {
-    if (savedRuntime === undefined) { delete process.env["XDG_RUNTIME_DIR"]; } else { process.env["XDG_RUNTIME_DIR"] = savedRuntime; }
-    if (savedHome === undefined) { delete process.env["HOME"]; } else { process.env["HOME"] = savedHome; }
-    rmSync(runtimeDir, { recursive: true, force: true });
-  }
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  assert.equal(
+    brokerSocketPathFor(SESSION_ID, undefined, { XDG_RUNTIME_DIR: runtimeDir }),
+    join(runtimeDir, `realm-${String(uid)}`, `realm-broker-${SESSION_ID}`, "broker.sock"),
+  );
+  const notPrivate = mkdtempSync(join(tmpdir(), "realm-broker-notprivate-"));
+  chmodSync(notPrivate, 0o755);
+  assert.throws(
+    () => brokerSocketPathFor(SESSION_ID, undefined, { XDG_RUNTIME_DIR: notPrivate, HOME: notPrivate }),
+    (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+  );
+  rmSync(notPrivate, { recursive: true, force: true });
+  rmSync(runtimeDir, { recursive: true, force: true });
   assert.equal(brokerSocketPathFor(SESSION_ID, "/tmp"), `/tmp/realm-broker-${SESSION_ID}/broker.sock`);
   assert.equal(brokerSocketPathFor(SESSION_ID, "/tmp/root"), `/tmp/root/realm-broker-${SESSION_ID}/broker.sock`);
   for (const bad of ["", "../evil", "a/b", "two words", ".hidden"]) {
