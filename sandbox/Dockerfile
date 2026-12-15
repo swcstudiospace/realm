@@ -254,25 +254,25 @@ RUN set -eu; \
         ca-certificates=20250419~deb12u2; \
     rm -rf /var/lib/apt/lists/*
 # Unprivileged user for the workload. Its working root is /workspace, the
-# writable bound root; HOME is /sandbox (the ENV at the end), which must
-# exist and be owned by the sandbox user or corepack and git --global fail
-# with ENOENT. It has no login shell.
-# The pnpm store parent chain is created here too: pnpm creates its store
-# with a non-recursive mkdir and fails ENOENT when ~/.local is absent
-# (live proof 2026-12-15).
+# writable bound root. HOME is /usr/local/share/realm-home (ENV at the end):
+# the baked git config and corepack cache live there on the read-only
+# rootfs, so they survive the scratch volume mount at /scratch (which masks
+# any build-time files under /scratch/home). Only writable home-scoped
+# state (pnpm store) lands on the scratch volume via XDG_DATA_HOME; pnpm
+# creates those directories on demand, so no seeded copy is needed there.
+# It has no login shell.
 RUN set -eu; \
     groupadd --gid 1001 sandbox; \
     useradd --uid 1001 --gid 1001 --home-dir /workspace --no-create-home \
             --shell /usr/sbin/nologin sandbox; \
     install -d -o 1001 -g 1001 -m 0755 /workspace; \
-    install -d -o 1001 -g 1001 -m 0755 /sandbox; \
-    install -d -o 1001 -g 1001 -m 0755 /sandbox/.local/share/pnpm/store; \
+    install -d -o 1001 -g 1001 -m 0755 /usr/local/share/realm-home; \
     install -d -o root -g root -m 0755 /usr/local/lib/realm
 # pnpm is prepared as the sandbox user, not as root, so its corepack cache
-# lands in /sandbox (the HOME above) owned by uid 1001 and pnpm resolves
+# lands in the baked realm-home owned by uid 1001 and pnpm resolves
 # offline at run time; preparing as root would cache it under /root, which
-# a sandbox-HOME workload never reads. `corepack enable` (as root) puts the
-# pnpm shim on PATH. git --global here writes /sandbox/.gitconfig so the
+# a sandbox workload never reads. `corepack enable` (as root) puts the
+# pnpm shim on PATH. git --global here writes the baked .gitconfig so the
 # bound /workspace is trusted despite its different owner: the exact entry
 # covers a repository at the bind root, and '*' covers repositories nested
 # under it (git 2.39 matches no glob pattern for nested paths in
@@ -281,13 +281,18 @@ RUN set -eu; \
 RUN corepack enable
 USER sandbox
 RUN set -eu; \
-    export HOME=/sandbox; \
+    export HOME=/usr/local/share/realm-home COREPACK_HOME=/usr/local/share/realm-home/corepack; \
     corepack prepare "pnpm@${PNPM_VERSION}" --activate; \
     git config --global --add safe.directory /workspace; \
     git config --global --add safe.directory '*'; \
     pnpm --version >/dev/null; \
     corepack pnpm --version >/dev/null
 USER root
+# No seeding into /scratch/home: the scratch volume is mounted at /scratch
+# at run time, so any build-time files there are masked by the volume.
+# The baked git config and corepack cache stay in /usr/local/share/realm-home
+# (read-only rootfs, never masked); the pnpm store under XDG_DATA_HOME on
+# the volume is created by pnpm on demand at run time.
 # The runtime is root-owned and executable by the sandbox user. The label
 # io.realm.runtime.sha256 names the digest the runtime-builder stage printed.
 COPY --from=runtime-builder --chown=0:0 --chmod=0555 \
@@ -350,9 +355,13 @@ RUN --mount=type=bind,from=runtime-builder,source=/src/openshell/Cargo.lock,targ
 # and it is root-owned and read-only, so the image digest covers it. The libpod create
 # request sets use_image_resolve_conf so the container uses this file in every network mode.
 COPY --chown=0:0 --chmod=0444 sandbox/resolv.conf /etc/resolv.conf
-# HOME is the sandbox-owned /sandbox (created above, owned 1001): every dev
-# tool's home-scoped state (git config, corepack cache, pnpm store, ~/.ssh,
-# ~/.curlrc) lands there, never in the host-visible /workspace bind.
-ENV HOME=/sandbox
+# HOME and its git/corepack state live on the read-only rootfs, never on
+# the scratch volume, so the volume mount at /scratch cannot mask them.
+# Writable home-scoped state (pnpm store) is redirected to the volume via
+# XDG_DATA_HOME; pnpm creates it on demand, so no seeded copy is needed.
+ENV HOME=/usr/local/share/realm-home
+ENV GIT_CONFIG_GLOBAL=/usr/local/share/realm-home/.gitconfig
+ENV COREPACK_HOME=/usr/local/share/realm-home/corepack
+ENV XDG_DATA_HOME=/scratch/home/.local/share
 USER sandbox
 WORKDIR /workspace
