@@ -39,7 +39,7 @@ function isWithinOrEqual(parent: string, child: string): boolean {
 
 void test("confinement rules: exact grants for a well-formed session", () => {
   const rules = rulesOf(BASE_INPUT);
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp"]);
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null"]);
   assert.deepEqual(rules.readOnly, ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", MUSE_CONFIG_DIR]);
   assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
   assert.deepEqual(rules.refer, [
@@ -55,10 +55,13 @@ void test("confinement rules: exact grants for a well-formed session", () => {
   ]);
 });
 
-void test("confinement rules: read-write is the root subtree and /tmp only", () => {
+void test("confinement rules: read-write is the root subtree, /tmp and /dev/null only", () => {
   const rules = rulesOf(BASE_INPUT);
   for (const writable of rules.readWrite) {
-    assert.ok(writable === ROOT || writable === "/tmp", `unexpected writable path: ${writable}`);
+    assert.ok(
+      writable === ROOT || writable === "/tmp" || writable === "/dev/null",
+      `unexpected writable path: ${writable}`,
+    );
   }
   assert.equal(rules.readWrite.includes("/home/alice"), false);
   assert.equal(rules.readWrite.includes("/home/alice/projects"), false);
@@ -151,7 +154,7 @@ void test("confinement rules: Muse config defaults under home when omitted", () 
 
 void test("confinement rules: trailing slashes normalize away", () => {
   const rules = rulesOf({ ...BASE_INPUT, root: `${ROOT}/` });
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp"]);
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null"]);
 });
 
 void test("confinement rules file: one KIND path line per grant, newline terminated", () => {
@@ -191,7 +194,7 @@ void test("confinement rules: the agent binary dir is granted read-only, never w
 
 void test("confinement rules: the agent state dir joins read-write and nothing else widens", () => {
   const rules = rulesOf({ ...BASE_INPUT, agentBinDir: AGENT_BIN_DIR, agentStateDir: AGENT_STATE_DIR });
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", AGENT_STATE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", AGENT_STATE_DIR]);
   assert.deepEqual(rules.readOnly, [
     "/usr",
     "/bin",
@@ -245,7 +248,7 @@ const MUSE_SSH_ACTIVE_DIR = `${STATE_DIR}/hosts/muse-ssh-active`;
 
 void test("confinement rules: the muse-ssh active dir is the only writable stateDir subtree, REFER on ancestors", () => {
   const rules = rulesOf({ ...BASE_INPUT, museSshActiveDir: MUSE_SSH_ACTIVE_DIR });
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", MUSE_SSH_ACTIVE_DIR]);
   // Ancestors carry REFER only: the stateDir itself stays unwritable.
   assert.equal(rules.refer.includes(STATE_DIR), true);
   assert.equal(rules.refer.includes(`${STATE_DIR}/hosts`), true);
@@ -298,6 +301,28 @@ void test("confinement rules: a muse-ssh active dir overlapping the root or a re
   });
   assert.equal(overSocket.available, false);
   assert.match(overSocket.reason, /control socket is inside the muse-ssh active marker directory/);
+});
+
+void test("confinement rules: /dev/null is the only writable device, never the /dev directory", () => {
+  const rules = rulesOf({
+    ...BASE_INPUT,
+    agentBinDir: AGENT_BIN_DIR,
+    agentStateDir: AGENT_STATE_DIR,
+    museSshActiveDir: MUSE_SSH_ACTIVE_DIR,
+  });
+  assert.equal(rules.readWrite.includes("/dev/null"), true);
+  assert.equal(rules.readWrite.includes("/dev"), false);
+  assert.deepEqual(
+    rules.readWrite.filter((writable) => writable.startsWith("/dev")),
+    ["/dev/null"],
+  );
+  // Every existing grant is unchanged alongside the device file.
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.equal(rules.readOnly.includes(AGENT_BIN_DIR), true);
+  assert.equal(rules.readWrite.includes(AGENT_BIN_DIR), false);
+  const rendered = renderConfinementRulesFile(rules);
+  assert.equal(rendered.includes("RW /dev/null\n"), true);
+  assert.equal(rendered.includes("RW /dev\n"), false);
 });
 
 void test("confinement rules: malformed agent dirs throw SchemaInvalidError", () => {

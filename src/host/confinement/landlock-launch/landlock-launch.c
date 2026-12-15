@@ -186,11 +186,21 @@ static struct realm_rule *read_rules(const char *path, size_t *count_out) {
  * confined process can traverse ancestor directories to reach granted paths;
  * it never carries read or write. REFER and TRUNCATE rights are only added
  * on ABIs that know them (ABI 2 and 3 respectively): naming a right the
- * kernel does not know makes landlock_add_rule fail with EINVAL.
+ * kernel does not know makes landlock_add_rule fail with EINVAL. A read-write
+ * grant on a non-directory (the /dev/null device file) carries only file
+ * rights: the kernel rejects directory-only rights (READ_DIR, REMOVE_DIR,
+ * MAKE_* and REFER) on a non-directory path with EINVAL.
  */
-static uint64_t fs_access_for(const struct realm_rule *rule, int abi) {
+static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_dir) {
 	switch (rule->kind) {
 	case KIND_RW: {
+		if (!is_dir) {
+			uint64_t access = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE;
+			if (abi > 2) {
+				access |= LANDLOCK_ACCESS_FS_TRUNCATE;
+			}
+			return access;
+		}
 		uint64_t access = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE |
 			LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_EXECUTE |
 			LANDLOCK_ACCESS_FS_REMOVE_DIR |
@@ -252,8 +262,12 @@ static void add_path_rule(int ruleset_fd, const struct realm_rule *rule, int abi
 		}
 		fail_with_errno("cannot open path named in rules file");
 	}
+	struct stat st;
+	if (fstat(fd, &st) == -1) {
+		fail_with_errno("cannot stat path named in rules file");
+	}
 	struct landlock_path_beneath_attr attr = {
-		.allowed_access = fs_access_for(rule, abi),
+		.allowed_access = fs_access_for(rule, abi, S_ISDIR(st.st_mode)),
 		.parent_fd = fd,
 	};
 	if (syscall(SYS_landlock_add_rule, ruleset_fd, REALM_RULE_PATH_BENEATH, &attr, 0) == -1) {

@@ -5,9 +5,11 @@
 // applies the rendered rules and execs the agent under them, so every descendant inherits the
 // restrictions, including children the agent spawns itself.
 //
-// The grant shape is deliberately narrow: read-write only on the bound project root and /tmp;
-// read-only on the system paths an agent binary needs, plus the Muse config directory; CONNECT
-// (unix socket, Landlock ABI >= 5) only to the daemon control socket; REFER on the ancestors of
+// The grant shape is deliberately narrow: read-write only on the bound project root, /tmp and
+// /dev/null (the one writable device: shell redirects to it must succeed; no other device is
+// writable); read-only on the system paths an agent binary needs, plus the Muse config
+// directory; CONNECT (unix socket, Landlock ABI >= 5) only to the daemon control socket;
+// REFER on the ancestors of
 // those paths (traversal and cross-directory links into them), never read or write there. The
 // only write anywhere under stateDir is the muse-ssh active marker directory (see
 // museSshActiveDir below), so the audit chain and the rest of daemon state stay
@@ -98,6 +100,10 @@ const SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
   "/etc",
   "/opt",
 ]);
+
+// The one writable device: shell redirects to /dev/null must succeed. No other device is writable.
+// (Same precedent as the openshell sandbox profile's SANDBOX_WRITABLE_DEVICE_PATHS.)
+const WRITABLE_DEVICE_PATHS: readonly string[] = Object.freeze(["/dev/null"]);
 
 // Validates and normalizes one absolute path input. Newlines and NUL are rejected because the
 // rules file is line-based: a path containing one would inject extra rules.
@@ -266,6 +272,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     readWrite: freezeDeduped([
       root,
       "/tmp",
+      ...WRITABLE_DEVICE_PATHS,
       ...(agentStateDir === undefined ? [] : [agentStateDir]),
       ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
     ]),
