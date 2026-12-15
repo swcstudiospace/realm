@@ -1,10 +1,10 @@
 {
-  "briefHash": "ed3b3a60bfb622b7d48e9a47e716586c2c901f61fb15835cc7eaf7035d5e0115",
+  "briefHash": "d9be8920e242ca6b2d5d56a70e6b1467ab5955fdc5d265ae99d566344968a911",
   "verdict": {
-    "briefHash": "ed3b3a60bfb622b7d48e9a47e716586c2c901f61fb15835cc7eaf7035d5e0115",
+    "briefHash": "d9be8920e242ca6b2d5d56a70e6b1467ab5955fdc5d265ae99d566344968a911",
     "repo": "swcstudiospace/realm",
     "pr": 379,
-    "headSha": "22aaa0208557f33321be0c79a04ae9818687112c",
+    "headSha": "0955bc6450d87d0e4d4dd956735105ea94694fff",
     "round": 1,
     "score": {
       "score": 2.5,
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/realm",
         "pr": 379,
-        "headSha": "22aaa0208557f33321be0c79a04ae9818687112c",
+        "headSha": "0955bc6450d87d0e4d4dd956735105ea94694fff",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "src/cli/ssh-session.ts falls back to controlSocket=input.socketPath and broker:false when startBroker fails, but src/cli/stdio-host.ts unconditionally routes hostId=muse-ssh to brokerSocketPathFor(ses",
-        "body": "src/cli/ssh-session.ts falls back to controlSocket=input.socketPath and broker:false when startBroker fails, but src/cli/stdio-host.ts unconditionally routes hostId=muse-ssh to brokerSocketPathFor(sessionId) with fallback only if derivation throws. A confined child granted only the daemon socket will therefore try the broker path and be denied or fail, so the tested degradation is not usable end-to-end.",
+        "title": "src/cli/stdio-host.ts: existsSync(brokerPath) gates broker vs daemon without liveness or ownership checks, so a stale or attacker-planted file at the predictable /tmp broker path makes the muse-ssh ch",
+        "body": "src/cli/stdio-host.ts: existsSync(brokerPath) gates broker vs daemon without liveness or ownership checks, so a stale or attacker-planted file at the predictable /tmp broker path makes the muse-ssh child dial a dead socket or an attacker listener instead of the daemon, mismatching the ssh-session fallback grant and enabling local MITM of the trusted daemon channel.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,12 +42,12 @@
         "id": "F-2",
         "repo": "swcstudiospace/realm",
         "pr": 379,
-        "headSha": "22aaa0208557f33321be0c79a04ae9818687112c",
+        "headSha": "0955bc6450d87d0e4d4dd956735105ea94694fff",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "That same fallback grants direct daemon CONNECT under ABI>=5, contradicting the sole-dialer invariant stated in src/cli/ssh-broker.ts that the confined agent never holds a daemon grant; broker failure",
-        "body": "That same fallback grants direct daemon CONNECT under ABI>=5, contradicting the sole-dialer invariant stated in src/cli/ssh-broker.ts that the confined agent never holds a daemon grant; broker failure, including LOCK_CONFLICT from a live broker, silently becomes direct daemon access apart from the audit broker:false field.",
+        "title": "src/cli/ssh-session.ts: any startBroker failure including LOCK_CONFLICT falls back to controlSocket=input.socketPath with broker:false, granting direct daemon CONNECT under ABI>=5 and contradicting th",
+        "body": "src/cli/ssh-session.ts: any startBroker failure including LOCK_CONFLICT falls back to controlSocket=input.socketPath with broker:false, granting direct daemon CONNECT under ABI>=5 and contradicting the sole-dialer claim in src/cli/ssh-broker.ts that the confined agent never holds a daemon grant.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -59,16 +59,18 @@
         "id": "F-3",
         "repo": "swcstudiospace/realm",
         "pr": 379,
-        "headSha": "22aaa0208557f33321be0c79a04ae9818687112c",
+        "headSha": "0955bc6450d87d0e4d4dd956735105ea94694fff",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "src/cli/stdio-host.ts"
+          "path": "src/cli/ssh-session.ts",
+          "lineStart": 220,
+          "side": "RIGHT"
         },
-        "title": "A local attacker who can predict or observe a session id can squat the per-session broker path in shared /tmp with a live fake listener before the session starts. startBroker treats that live listener",
-        "body": "A local attacker who can predict or observe a session id can squat the per-session broker path in shared /tmp with a live fake listener before the session starts. startBroker treats that live listener as another broker owning the session and throws LOCK_CONFLICT. runSshSession catches that failure, sets broker to null, and still launches the session with a direct daemon CONNECT grant and broker:false in the audit line. The stdio host, however, unconditionally derives the broker path for hostId muse-ssh and uses it for the daemon attach, so the confined agent connects to the attacker's fake listener instead of the real broker. The fake listener can impersonate the daemon to the agent, inject malicious replies into the agent's trusted channel, and, where the daemon socket is also reachable, proxy and tamper with frames in both directions.\n\nChain: 1) Attacker pre-creates /tmp/realm-broker-<sessionId>/broker.sock with their own listening unix socket (predictable per-session name in shared /tmp). 2) startBroker's ensureBrokerDir probes it, sees a live listener, and throws LOCK_CONFLICT. 3) runSshSession catches the broker failure, falls back to granting CONNECT to the daemon socket, audits broker:false, and proceeds to spawn the confined agent anyway. 4) The muse-ssh stdio host still attaches via brokerSocketPathFor(sessionId), i.e. the attacker-planted path, with no check that a real broker is running. 5) The agent's daemon channel now terminates at the attacker, who can inject forged daemon responses and MITM agent traffic.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: src/cli/stdio-host.ts unconditionally uses brokerSocketPathFor(selection.sessionId) for hostId muse-ssh (fallback to the daemon path only on an invalid id), while src/cli/ssh-session.ts treats any broker start failure as a non-blocking degrade to the daemon path; together they confirm the squatted path is used even when no broker exists\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Broker failure fallback and broker-path existence check can be chained with a local squat to impersonate the daemon. startBroker throws LOCK_CONFLICT when the per-session broker path already has a liv",
+        "body": "Broker failure fallback and broker-path existence check can be chained with a local squat to impersonate the daemon. startBroker throws LOCK_CONFLICT when the per-session broker path already has a live listener, ssh-session catches any broker start error and proceeds with a fallback that grants CONNECT to the daemon socket with broker:false, while stdio-host unconditionally prefers the broker socket path when it exists. A local attacker who pre-creates that path with a live fake listener forces LOCK_CONFLICT, then the confined child still dials the broker path and reaches the attacker.\n\nChain: 1) Attacker predicts or observes the session id and creates /tmp/realm-broker-<sessionId>/broker.sock with their own listening unix socket. 2) ssh-session startBroker probes it, sees a live listener, throws LOCK_CONFLICT; the caller catches the failure, sets broker to null, audits broker:false, and continues with controlSocket daemon so under ABI>=5 the confined agent is granted direct daemon CONNECT, breaking the broker sole-dialer invariant. 3) The confined child's stdio-host checks existsSync(brokerSocketPathFor(sessionId)), sees the attacker file, and sets attachSocketPath to the attacker path with no proof a real broker is running. 4) The agent then talks to the fake listener, which can inject forged daemon replies and, where the daemon socket is also reachable, proxy and tamper with frames; under ABI>=5 with a fallback daemon grant the broker-path dial can instead be Landlock-denied, so the squat also yields a guaranteed denial or downgrade.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in the same diff: ssh-session catches any startBroker failure and falls back to the daemon socket with broker:false while stdio-host uses existsSync(brokerPath) to choose the broker path, so a squatted live listener simultaneously triggers the fallback grant and the broker-path dial\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -81,12 +83,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "5 parts across 9 files"
+        "detail": "6 parts across 10 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 3 confidence 0.85"
+        "detail": "score 2 confidence 0.78"
       },
       {
         "stage": "claude",
@@ -106,7 +108,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -215,8 +217,8 @@
         }
       ]
     },
-    "synthesisAt": 1797342471978,
-    "signature": "f9dd33ea3275a2866b2fc1436c5fe97c0ab8774d83624af1179cdf4792f913b8"
+    "synthesisAt": 1797342904212,
+    "signature": "c40b88441c8799e38551136a43f794fb62e67c4fec029d4a0d1b5278ed88bec0"
   },
   "panelScore": {
     "score": 2.5,
@@ -233,13 +235,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 1.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 0,
+    "openMajors": 3,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -257,23 +259,26 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "src/cli/stdio-host.ts|security|A local attacker who can predict or observe a session id can squat the per-session broker path in shared /tmp with a liv",
-      "|correctness|That same fallback grants direct daemon CONNECT under ABI>=5, contradicting the sole-dialer invariant stated in src/cli/",
-      "|correctness|src/cli/ssh-session.ts falls back to controlSocket=input.socketPath and broker:false when startBroker fails, but src/cli"
+      "src/cli/ssh-session.ts|security|Broker failure fallback and broker-path existence check can be chained with a local squat to impersonate the daemon. sta",
+      "|correctness|src/cli/ssh-session.ts: any startBroker failure including LOCK_CONFLICT falls back to controlSocket=input.socketPath wit",
+      "|correctness|src/cli/stdio-host.ts: existsSync(brokerPath) gates broker vs daemon without liveness or ownership checks, so a stale or"
     ],
     "incumbentOnly": [
-      "src/cli/stdio-host.ts|correctness|Degraded fallback is inconsistent: ssh-session falls back to input.socketPath in the confinement rules with broker:false"
+      "src/cli/ssh-session.ts|correctness|Any broker start failure, including LOCK_CONFLICT from an already-live listener for the session, silently degrades to a ",
+      "src/cli/stdio-host.ts|correctness|Degraded routing is inconsistent: ssh-session grants CONNECT to the daemon socket (input.socketPath) when startBroker fa",
+      "src/cli/stdio-host.ts|security|Broker failure silently downgrades to direct daemon access while the child independently selects the broker path by mere",
+      "src/cli/stdio-host.ts|security|Broker path is predictable under shared /tmp/realm-broker-<session>/broker.sock and stdio-host trusts any file at that p"
     ]
   },
   "perLens": [
@@ -314,7 +319,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-379-22aaa0208557",
+    "runId": "ci-swcstudiospace/realm-379-0955bc6450d8",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

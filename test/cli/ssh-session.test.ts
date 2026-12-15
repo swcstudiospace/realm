@@ -379,32 +379,23 @@ void test("ssh-session grants CONNECT to the broker path when the broker starts,
   assert.match(audit, /"broker":true/);
 });
 
-void test("ssh-session falls back to the daemon socket with broker:false when the broker fails to start", async () => {
+void test("ssh-session fails closed without spawning when the broker fails to start", async () => {
   const fx = fixture();
   const daemon = new FakeDaemon({ root: fx.workspace });
   const rec = recorder();
-  const rulesInputs: ConfinementInput[] = [];
   const result = await runSshSession(
     ["--workspace", fx.workspace, "--", "muse"],
     { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
     {
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
-      buildRules: ((input: ConfinementInput) => {
-        rulesInputs.push(input);
-        return { available: true, rules: { root: "ws" }, landlockAbi: 5, connect: true };
-      }) as never,
+      buildRules: availableRules,
       startBroker: () => Promise.reject(makeRealmError("SCHEMA_INVALID")),
       landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
     },
   );
-  assert.equal(result.exitCode, 0);
-  assert.equal(rec.calls.length, 1);
-  assert.deepEqual(
-    rulesInputs.map((input: ConfinementInput) => input.controlSocket),
-    [fx.socketPath],
-  );
-  const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
-  assert.match(audit, /"broker":false/);
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /SCHEMA_INVALID/);
+  assert.equal(rec.calls.length, 0);
 });

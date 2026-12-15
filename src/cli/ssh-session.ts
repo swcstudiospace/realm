@@ -66,8 +66,10 @@ export interface SshSessionOptions {
   // The ABI probe seam (tests only): replaces the launcher --probe-abi call.
   readonly probeLandlockAbi?: ProbeLandlockAbi;
   // The byte-proxy broker seam (Phase 101 revised): starts the per-session broker between
-  // the confined agent and the daemon control socket. Absent: the real broker. A start
-  // failure degrades to the daemon socket in the rules and broker:false in the audit line.
+  // the confined agent and the daemon control socket. Absent: the real broker. Any start
+  // failure (LOCK_CONFLICT from a live broker or squatter, or any setup error) fails the
+  // session closed: it never degrades to a direct daemon CONNECT grant, keeping the broker
+  // the sole dialer.
   readonly startBroker?: StartBroker;
 }
 
@@ -222,14 +224,10 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
     // past this point, so no listener or broker directory leaks. No environment variable
     // is added for the child: it derives the broker path from its session id.
     let broker: BrokerHandle | null = null;
-    try {
-      broker = await (options.startBroker ?? startBroker)({
-        sessionId: selection.sessionId,
-        upstreamSocketPath: input.socketPath,
-      });
-    } catch {
-      broker = null;
-    }
+    broker = await (options.startBroker ?? startBroker)({
+      sessionId: selection.sessionId,
+      upstreamSocketPath: input.socketPath,
+    });
     try {
       const launcherPath = options.launcherPath ?? defaultLauncherPath();
       // The probed ABI: the entry's threaded value first, then the explicit test override,
@@ -248,7 +246,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       const built = buildRules({
         root: selection.workspaceRoot,
         stateDir: input.stateDir,
-        controlSocket: broker?.socketPath ?? input.socketPath,
+        controlSocket: broker!.socketPath,
         home,
         museConfigDir,
         ...(agentBinDir === undefined ? {} : { agentBinDir }),
