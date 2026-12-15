@@ -38,34 +38,29 @@ void test("RT-03: the policy declares version 1, a hard-requirement Landlock, an
   assert.notEqual(document.process.run_as_user, "0");
 });
 
-void test("RT-03: the policy grants the workspace, /tmp and the scratch mount point read-write and the system paths read-only", () => {
+void test("RT-03: the policy grants the workspace, /tmp, the scratch mount point and /sandbox read-write and the system paths read-only", () => {
   const document = buildPolicyDocument(DENY, BINARY);
   assert.deepEqual(document.filesystem_policy, {
     read_only: ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", "/proc", "/dev/urandom", "/dev/zero", "/dev/random"],
-    read_write: ["/workspace", "/tmp", HARDENING_PROFILE.scratchDestination, "/dev/null"],
+    read_write: ["/workspace", "/tmp", HARDENING_PROFILE.scratchDestination, "/sandbox", "/dev/null"],
   });
 });
 
-void test("RT-03: the policy grants the scratch mount point read-write and no other path beyond the workspace, /tmp and /dev/null", () => {
+void test("RT-03: the policy grants the scratch mount point and /sandbox read-write and no other path beyond the workspace, /tmp and /dev/null", () => {
   const scratch = HARDENING_PROFILE.scratchDestination;
   const { read_write: readWrite } = buildPolicyDocument(DENY, BINARY).filesystem_policy;
   assert.ok(readWrite.includes(scratch), `${scratch} is granted read-write`);
-  assert.deepEqual([...readWrite].sort(), ["/dev/null", "/tmp", "/workspace", scratch].sort());
+  assert.deepEqual([...readWrite].sort(), ["/dev/null", "/tmp", "/workspace", scratch, "/sandbox"].sort());
 });
 
-void test("RT-03: baked git config and corepack live on the read-only rootfs (never volume-masked), and the pnpm store under /scratch is writable via the scratch grant", () => {
-  const { read_write: readWrite, read_only: readOnly } = buildPolicyDocument(DENY, BINARY).filesystem_policy;
+void test("RT-03: the baked home is seeded onto the scratch volume (copy-up) and reached via the /sandbox symlink grant", () => {
+  const { read_write: readWrite } = buildPolicyDocument(DENY, BINARY).filesystem_policy;
+  assert.ok(readWrite.includes("/sandbox"), "the /sandbox symlink traversal is granted");
   assert.ok(readWrite.includes(HARDENING_PROFILE.scratchDestination));
-  for (const path of ["/usr/local/share/realm-home/.gitconfig", "/usr/local/share/realm-home/corepack"]) {
-    assert.ok(
-      readOnly.some((grant) => path === grant || path.startsWith(`${grant}/`)),
-      `${path} is readable on the rootfs`,
-    );
-  }
-  for (const path of ["/scratch/home/.local/share/pnpm/store"]) {
+  for (const path of ["/scratch/home/.gitconfig", "/scratch/home/.cache/node/corepack", "/scratch/home/.local/share/pnpm/store"]) {
     assert.ok(
       readWrite.some((grant) => path === grant || path.startsWith(`${grant}/`)),
-      `${path} is writable under the scratch grant`,
+      `${path} is writable via the scratch grant`,
     );
   }
 });
