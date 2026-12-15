@@ -5,8 +5,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSshSession, type SpawnConfinedRequest } from "../../src/cli/ssh-session.js";
 import { brokerSocketPathFor, type StartBrokerOptions } from "../../src/cli/ssh-broker.js";
@@ -404,4 +404,124 @@ void test("ssh-session fails closed without spawning when the broker fails to st
   assert.equal(rec.calls.length, 0, "the agent is never spawned");
   assert.equal(rulesInputs.length, 0, "no confinement rules naming a broker CONNECT grant are built");
   assert.equal(existsSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl")), false, "no admission line is written on refusal");
+});
+
+void test("ssh-session pin form discovers the workspace from an empty .realm-muse-pin above the cwd", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const attached: string[] = [];
+  writeFileSync(join(fx.workspace, ".realm-muse-pin"), "");
+  const cwd = join(fx.workspace, "sub", "deep");
+  mkdirSync(cwd, { recursive: true });
+  const result = await runSshSession(
+    ["--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath, cwd },
+    {
+      attach: (root: string) => {
+        attached.push(root);
+        return { client: daemon, refusal: null };
+      },
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(attached, [fx.workspace]);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  assert.equal(call.cwd, fx.workspace);
+  assert.deepEqual([...call.agent], ["muse"]);
+});
+
+void test("ssh-session pin form accepts a single-line absolute path in the pin file", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const attached: string[] = [];
+  const pinDir = join(fx.home, "elsewhere", "sub");
+  mkdirSync(pinDir, { recursive: true });
+  writeFileSync(join(pinDir, ".realm-muse-pin"), fx.workspace + "\n");
+  const result = await runSshSession(
+    ["--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath, cwd: pinDir },
+    {
+      attach: (root: string) => {
+        attached.push(root);
+        return { client: daemon, refusal: null };
+      },
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.deepEqual(attached, [fx.workspace]);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  assert.equal(call.cwd, fx.workspace);
+});
+
+void test("ssh-session pin form with no pin found refuses without attaching or spawning", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const attached: string[] = [];
+  const cwd = join(fx.workspace, "plain", "deep");
+  mkdirSync(cwd, { recursive: true });
+  const result = await runSshSession(
+    ["--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath, cwd },
+    {
+      attach: (root: string) => {
+        attached.push(root);
+        return { client: daemon, refusal: null };
+      },
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /SCHEMA_INVALID/);
+  assert.deepEqual(attached, []);
+  assert.equal(rec.calls.length, 0);
+});
+
+void test("ssh-session pin form refuses a symlink pin instead of falling through to a higher pin", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const attached: string[] = [];
+  writeFileSync(join(fx.workspace, ".realm-muse-pin"), "");
+  const sub = join(fx.workspace, "sub");
+  const cwd = join(sub, "deep");
+  mkdirSync(cwd, { recursive: true });
+  const target = join(fx.home, "pin-target");
+  writeFileSync(target, "");
+  symlinkSync(target, join(sub, ".realm-muse-pin"));
+  const result = await runSshSession(
+    ["--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath, cwd },
+    {
+      attach: (root: string) => {
+        attached.push(root);
+        return { client: daemon, refusal: null };
+      },
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /SCHEMA_INVALID/);
+  assert.deepEqual(attached, []);
+  assert.equal(rec.calls.length, 0);
 });

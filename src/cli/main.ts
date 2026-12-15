@@ -962,7 +962,7 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
   const socketPath = controlSocketPath(stateDir);
   switch (command) {
     case "ssh-session":
-      return runSshSession(parsed.words, { env: deps.env, stateDir, socketPath }, sshSessionEntryOptions());
+      return runSshSession(parsed.words, { env: deps.env, stateDir, socketPath, cwd: process.cwd() }, sshSessionEntryOptions());
     case "up":
     case "mcp":
     case "acp": {
