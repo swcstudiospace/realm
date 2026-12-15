@@ -39,6 +39,7 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v15.0 Self-healing, concurrent tools, knowledge in the flow** — Phases 94 to 98 (shipped 2026-12-14 with accepted limitations, release line 0.15.x; audit `.planning/v15.0-MILESTONE-AUDIT.md`)
 - ✅ **v16.0 Dev tools inside Realm** — Phase 99 (shipped 2026-12-14 with accepted limitations, release line 0.16.x; audit `.planning/v16.0-MILESTONE-AUDIT.md`)
 - ✅ **v17.0 Sandbox home access** — Phase 100 (shipped 2026-12-15, release line 0.17.x; audit `.planning/v17.0-MILESTONE-AUDIT.md`)
+- 🚧 **v18.0 Remote Muse connector** — Phases 101-102 (in progress from 2026-12-15; release line 0.18.x)
 
 ## Phases
 
@@ -359,6 +360,13 @@ Plans:
 **Milestone Goal:** git, pnpm and the everyday dev commands work inside every Realm sandbox: baked into the digest-pinned image (owner HITL 2026-12-14 'bake in all commands'), /sandbox home exists, git safe.directory for /workspace, registry.npmjs.org + github.com egress allowed by template default. Live-proven in real realms before merge.
 
 - [x] **Phase 99: Git + pnpm inside Realm** - image bake (git, pinned pnpm via corepack cache, curl, jq, ripgrep, openssh-client), template egressAllow defaults, doctor dev-tools check + adoption runbook update (V16-TOOLS)
+
+### 🚧 v18.0 Remote Muse connector (In progress, release line 0.18.x)
+
+**Milestone Goal:** A remote machine (Muse app over Tailscale+SSH) programs this host per project folder with Realm active, replicable by other Realm users: fd-passed control channel on Landlock ABI<5, folder pin-file activation, shipped launcher, runbook. Live-probed with the real Muse app.
+
+- [ ] **Phase 101: fd-passing control channel** - supervisor-mediated connect for ABI<5 launch (never unconfined on net leg without mediation) (V18-FDPASS)
+- [ ] **Phase 102: Folder pin activation + replicable install** - pin-file discovery, launcher shipping, tailscale/ssh runbook, doctor updates (V18-PIN)
 
 ## Phase Details
 
