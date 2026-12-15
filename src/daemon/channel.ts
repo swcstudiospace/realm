@@ -628,7 +628,7 @@ function isNoDaemonError(error: unknown): boolean {
 // REALM_NOT_ACTIVE: the peer is absent or went away. RealmError instances
 // (timeouts, decode refusals) pass through untouched, so every failure that
 // leaves this module carries a catalogue code only.
-function ioFailure(error: unknown): RealmError {
+export function ioFailure(error: unknown): RealmError {
   if (error instanceof RealmError) {
     return error;
   }
@@ -646,7 +646,7 @@ async function dial(socketPath: string, timeoutMs: number): Promise<Socket> {
   }
 }
 
-async function writeBounded(socket: Socket, line: string, timeoutMs: number): Promise<void> {
+export async function writeBounded(socket: Socket, line: string, timeoutMs: number) {
   const written = new Promise<void>((resolve, reject) => {
     socket.write(line, (cause: unknown) => {
       if (cause === undefined || cause === null) {
@@ -870,6 +870,15 @@ export async function sendRequest(
   } finally {
     socket.destroy();
   }
+}
+// Dials one control connection and hands the connected socket to the caller, who owns its
+// lifecycle. This is the dial the fd-inheritance channel (V18-FDPASS) hands to a confined
+// agent as fd 3: ssh-session opens one such connection, passes it through the launcher, and
+// the agent's realm child speaks the same NDJSON framing over it (sendRequestOnSocket in
+// persistent-channel.ts) instead of dialling the control socket path per request, which
+// Landlock CONNECT rules may forbid.
+export function dialDaemonSocket(socketPath: string, timeoutMs: number = SOCKET_TIMEOUT_MS) {
+  return dial(socketPath, timeoutMs);
 }
 
 // Minimal stat shape ensureSocketDir reads; node:fs Stats satisfies it.

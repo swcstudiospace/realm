@@ -208,21 +208,6 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/daemon/channel.ts",
-      "name": "MAX_CONTROL_LINE_BYTES",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/daemon/channel.ts",
-      "name": "decodeReply",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/daemon/channel.ts",
-      "name": "encodeRequest",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
       "file": "src/daemon/daemon.ts",
       "name": "buildDaemonHandle",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
@@ -290,12 +275,12 @@
     {
       "file": "src/doctor/multi-stack-check.ts",
       "name": "MultiStackReading",
-      "reason": "D-1306 test-only seam: SPE-47115 spec §2 seam shape probe reading type, referenced by probe type/tests"
+      "reason": "D-1306 test-only seam: SPE-47115 spec \u00a72 seam shape probe reading type, referenced by probe type/tests"
     },
     {
       "file": "src/doctor/anchor-check.ts",
       "name": "AnchorReading",
-      "reason": "Phase 92 test-only seam: anchor probe reading type (spec §2 seam shape), referenced by probe type/tests"
+      "reason": "Phase 92 test-only seam: anchor probe reading type (spec \u00a72 seam shape), referenced by probe type/tests"
     },
     {
       "file": "src/doctor/runtime-checks.ts",
@@ -1681,8 +1666,7 @@
       "file": "src/tools/workspace.ts",
       "name": "PreWriteObservation",
       "reason": "Rollback n2-4 test-only seam: the pre-write hook payload recorded by hook tests"
-    }
-    ,
+    },
     {
       "file": "src/audit/anchor-digests.ts",
       "name": "ANCHOR_JOB_KINDS",
@@ -1702,6 +1686,11 @@
       "file": "src/audit/checkpoint-chain.ts",
       "name": "anchorJobsOfKind",
       "reason": "Phase 93 test-only seam: the per-kind queue fold; tests pin cadence job partitioning through it"
+    },
+    {
+      "file": "src/cli/stdio-host.ts",
+      "name": "socketFromDaemonFd",
+      "reason": "V18-FDPASS test-only seam: fd validation is unit-tested directly; src importers dropped it when the entry began threading daemonFd in (Phase 101)"
     }
   ]
 }
