@@ -1,28 +1,61 @@
 {
-  "briefHash": "f16f032a6d9592c9b16e588b9e43f1285d17b2aa147e7f6704a78914fd4cf307",
+  "briefHash": "b24219bba315887696e2e7093db39f95723bde41ccf9ec79d7d1a378722cb72b",
   "verdict": {
-    "briefHash": "f16f032a6d9592c9b16e588b9e43f1285d17b2aa147e7f6704a78914fd4cf307",
+    "briefHash": "b24219bba315887696e2e7093db39f95723bde41ccf9ec79d7d1a378722cb72b",
     "repo": "swcstudiospace/realm",
     "pr": 381,
-    "headSha": "f211393c503aee0a9e4da31d3956ec95c3dfdab7",
+    "headSha": "a26e12fd5f65ddf466daf6d02ea56f4045ea8cea",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 3,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 2,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/realm",
+        "pr": 381,
+        "headSha": "a26e12fd5f65ddf466daf6d02ea56f4045ea8cea",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/host/recipe.ts planSshForcedUninstall: when the receipt holds two ssh-forced-command entries and none matches recipe.file, legacy.length===2 makes locatedEntry undefined and returns an empty no-op",
+        "body": "src/host/recipe.ts planSshForcedUninstall: when the receipt holds two ssh-forced-command entries and none matches recipe.file, legacy.length===2 makes locatedEntry undefined and returns an empty no-op instead of throwing drifted. This is asymmetric with the settings companion rename case which throws drifted, and silently leaves the authorized_keys line installed on uninstall after a forced-file rename.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/realm",
+        "pr": 381,
+        "headSha": "a26e12fd5f65ddf466daf6d02ea56f4045ea8cea",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/host/recipe.ts planJsonUninstallCore settings fallback: find(candidate.path!==excludePath) matches the legacy forced entry when its recorded path is the old authorized_keys under the old .ssh home",
+        "body": "src/host/recipe.ts planJsonUninstallCore settings fallback: find(candidate.path!==excludePath) matches the legacy forced entry when its recorded path is the old authorized_keys under the old .ssh home and excludePath is the new .ssh/authorized_keys. The settings uninstall then treats the forced entry as the settings entry instead of a no-op, which throws drifted/JSON-uninstall on the forced file and breaks legacy uninstall.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -31,8 +64,8 @@
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "score 4 confidence 0.71"
       },
       {
         "stage": "claude",
@@ -61,8 +94,8 @@
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +194,31 @@
         }
       ]
     },
-    "synthesisAt": 1797358233061,
-    "signature": "84e712339b7c38a9644c58b04c8cc320f35187a4eea29e6e3d36996cb461fea4"
+    "synthesisAt": 1797359071295,
+    "signature": "d7adcba1f7ccf26970e04480e5bc371fd20f176c870e74658ed70b4bff1724a5"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 2,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4.5,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 1,
+    "openMajors": 1,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -210,14 +241,19 @@
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "|correctness|src/host/recipe.ts planJsonUninstallCore settings fallback: find(candidate.path!==excludePath) matches the legacy forced",
+      "|correctness|src/host/recipe.ts planSshForcedUninstall: when the receipt holds two ssh-forced-command entries and none matches recipe"
+    ],
     "incumbentOnly": [
-      "src/host/recipe.ts|correctness|planJsonUninstallCore for the ssh-forced-command settings companion looks up the receipt entry by exact kind+path and re"
+      "src/host/agent-path.ts|security|Install-time and session-time PATH resolution persist and re-exec an absolute agent path chosen by a PATH directory an a",
+      "src/host/confinement/landlock-rules.ts|security|The muse-ssh active marker directory is the only new writable grant under stateDir, but its files are written by name by",
+      "src/host/recipe.ts|correctness|Legacy uninstall misresolves the file under the new home base: old receipts store entry path \"authorized_keys\" relative "
     ]
   },
   "perLens": [
@@ -230,9 +266,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +294,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-381-f211393c503a",
+    "runId": "ci-swcstudiospace/realm-381-a26e12fd5f65",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

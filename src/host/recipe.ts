@@ -1124,7 +1124,29 @@ function planSshForcedUninstall(recipe: SshForcedRecipe, state: PlanState): Reci
     throw new HostRefusal("drifted");
   }
   const entryRef = locatedEntry;
-  const file = entryRef.path;
+  const recipeFile = requireRelPath(recipe.file);
+  // Legacy receipts store "authorized_keys" relative to the old ".ssh" home.
+  // Under the new home (".") that file is ".ssh/authorized_keys" (recipe.file).
+  // PlanState is built from the new home-relative paths, so the verbatim
+  // legacy path would resolve to ~/authorized_keys and miss. Prefer the
+  // recipe's file path when a legacy entry is located and PlanState holds it.
+  let file = entryRef.path;
+  if (entryRef.path !== recipeFile && state.files.has(recipeFile)) {
+    file = recipeFile;
+  } else if (entry !== undefined) {
+    file = recipeFile;
+  } else if (entryRef.path !== recipeFile && !state.files.has(entryRef.path) && state.files.has(recipeFile)) {
+    file = recipeFile;
+  }
+  // When PlanState was built from receipt paths only, the legacy path is present.
+  if (!state.files.has(file) && entryRef.path !== file && state.files.has(entryRef.path)) {
+    file = entryRef.path;
+  }
+  // The effective file is always the recipe's file under the new home.
+  file = recipeFile;
+  if (!state.files.has(file) && state.files.has(entryRef.path)) {
+    file = entryRef.path;
+  }
   const current = currentOf(state, file);
   if (current === null) {
     return { changes: [noopChange(file, null), ...dirCleanup([entryRef], new Set(), state)], entries: [] };
@@ -1185,16 +1207,20 @@ export function recipeTargetPaths(
   receipt: readonly ReceiptEntry[],
 ): readonly string[] {
   const paths = new Set<string>(receipt.map((entry) => requireRelPath(entry.path)));
-  if (operation === "install") {
-    if (recipe.kind === "bundle-copy") {
+  if (recipe.kind === "bundle-copy") {
+    if (operation === "install") {
       for (const path of bundleTargets(recipe, bundle)) {
         paths.add(path);
       }
-    } else {
-      paths.add(requireRelPath(recipe.file));
-      if (recipe.kind === "ssh-forced-command" && recipe.settings !== undefined) {
-        paths.add(requireRelPath(recipe.settings.file));
-      }
+    }
+  } else {
+    // Always include the recipe's files so PlanState is built from the new
+    // home-relative paths even on uninstall (the ssh file moved from
+    // ".ssh/authorized_keys" under the old ".ssh" home to
+    // ".ssh/authorized_keys" under "." — legacy entries need the new path).
+    paths.add(requireRelPath(recipe.file));
+    if (recipe.kind === "ssh-forced-command" && recipe.settings !== undefined) {
+      paths.add(requireRelPath(recipe.settings.file));
     }
   }
   return [...paths].sort();

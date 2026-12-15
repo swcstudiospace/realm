@@ -43,6 +43,24 @@ void test("ssh-forced-command appends one owned line and refuses a foreign same-
   );
 });
 
+void test("ssh-forced-command legacy uninstall resolves old authorized_keys under new .ssh/authorized_keys home", () => {
+  const other = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7 other@test\n";
+  const installed = other + SSH_LINE + "\n";
+  // Legacy receipt: old ".ssh" home + "authorized_keys"; new recipe file ".ssh/authorized_keys" under ".".
+  // PlanState is built from the new home-relative paths (".ssh/authorized_keys").
+  const legacyEntry = {
+    path: "authorized_keys",
+    kind: "ssh-forced-command" as const,
+    beforeSha256: null,
+    afterSha256: sha256Text(installed),
+    ownedSha256: sha256Text(SSH_LINE),
+    createdFile: false,
+  };
+  const migratedRecipe: InstallRecipe = { ...SSH_RECIPE, file: ".ssh/authorized_keys" };
+  const plan = planRecipe(migratedRecipe, planState("uninstall", new Map(Object.entries({ ".ssh/authorized_keys": installed })), [legacyEntry as never]));
+  assert.equal(plan.changes.find((change) => change.path === ".ssh/authorized_keys")?.after, other);
+});
+
 void test("ssh-forced-command updates its owned line in place and uninstall removes only it", () => {
   const other = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7 other@test\n";
   const first = planRecipe(SSH_RECIPE, planState("install", new Map(Object.entries({ authorized_keys: other }))));
