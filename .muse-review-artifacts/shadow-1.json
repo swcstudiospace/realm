@@ -1,38 +1,71 @@
 {
-  "briefHash": "24490f2028b8730f9f591ae8f8af6b6f80e311de7c70ec6cf36b7c32fb64a1a0",
+  "briefHash": "0ff2104ff3756d803ba6216e7929b35bc69e603838462886a19598a3d43c34a8",
   "verdict": {
-    "briefHash": "24490f2028b8730f9f591ae8f8af6b6f80e311de7c70ec6cf36b7c32fb64a1a0",
+    "briefHash": "0ff2104ff3756d803ba6216e7929b35bc69e603838462886a19598a3d43c34a8",
     "repo": "swcstudiospace/realm",
-    "pr": 371,
-    "headSha": "c2e073554f63730353feaa61c3bc5c8eec332b5e",
+    "pr": 379,
+    "headSha": "f00a74077053f740d4a6d81f10feb5e905fef576",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 3,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 2,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/realm",
+        "pr": 379,
+        "headSha": "f00a74077053f740d4a6d81f10feb5e905fef576",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "test/cli/ssh-broker.test.ts asserts brokerSocketPathFor(SESSION_ID) matches ^/tmp/realm-\\d+/realm-broker-.../broker.sock$, but src/cli/ssh-broker.ts defaultBrokerRoot() prefers XDG_RUNTIME_DIR (0700) ",
+        "body": "test/cli/ssh-broker.test.ts asserts brokerSocketPathFor(SESSION_ID) matches ^/tmp/realm-\\d+/realm-broker-.../broker.sock$, but src/cli/ssh-broker.ts defaultBrokerRoot() prefers XDG_RUNTIME_DIR (0700) or HOME/.realm-broker/realm-<uid> when either qualifies, so the assertion deterministically fails on normal Linux hosts where HOME/XDG qualify and the legacy /tmp expectation is stale.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/realm",
+        "pr": 379,
+        "headSha": "f00a74077053f740d4a6d81f10feb5e905fef576",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/cli/ssh-broker.ts brokerSocketPathFor comment says an explicit tmpRoot including literal \"/tmp\" is used as-is, but startBroker enforces lstat(tmpRoot) is a non-symlink directory with mode 0700 and",
+        "body": "src/cli/ssh-broker.ts brokerSocketPathFor comment says an explicit tmpRoot including literal \"/tmp\" is used as-is, but startBroker enforces lstat(tmpRoot) is a non-symlink directory with mode 0700 and uid==euid; /tmp (1777, root-owned) can never satisfy it, so startBroker with tmpRoot \"/tmp\" always throws SCHEMA_INVALID and the brokerSocketPathFor/startBroker path-agreement invariant does not hold.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "4 parts across 4 files"
+        "detail": "7 parts across 13 files"
       },
       {
         "stage": "ember",
-        "status": "failed",
-        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "score 4 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -52,7 +85,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -61,8 +94,8 @@
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,33 +194,31 @@
         }
       ]
     },
-    "synthesisAt": 1797316226670,
-    "signature": "608ceeac907c28052edf4b505093146401e0648c4924f3c65e9d94b267415954"
+    "synthesisAt": 1797351905759,
+    "signature": "f2f8b5a4485ef2c2906e9c1b5054e7709bade886a0da950e927a086b65170456"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 2,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,7 +236,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (13 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -215,9 +246,14 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "|correctness|src/cli/ssh-broker.ts brokerSocketPathFor comment says an explicit tmpRoot including literal \"/tmp\" is used as-is, but s",
+      "|correctness|test/cli/ssh-broker.test.ts asserts brokerSocketPathFor(SESSION_ID) matches ^/tmp/realm-\\d+/realm-broker-.../broker.sock"
+    ],
     "incumbentOnly": [
-      "sandbox/Dockerfile|correctness|Dockerfile seeds HOME contents into image path /scratch/home (.gitconfig, corepack cache, pnpm store parent chain), but "
+      "src/cli/ssh-broker.ts|correctness|Comment says explicit tmpRoot is used as-is including literal \"/tmp\", but startBroker rejects \"/tmp\" because its root ch",
+      "src/cli/ssh-broker.ts|security|Default root falls back to predictable /tmp/realm-<uid> when XDG_RUNTIME_DIR and HOME are not private. Another uid can p",
+      "test/cli/ssh-broker.test.ts|test-quality|brokerSocketPathFor default is env-dependent (XDG_RUNTIME_DIR/HOME private roots) but this test hard-codes ^/tmp/realm-\\"
     ]
   },
   "perLens": [
@@ -230,9 +266,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +294,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-371-c2e073554f63",
+    "runId": "ci-swcstudiospace/realm-379-f00a74077053",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -290,12 +290,12 @@
     {
       "file": "src/doctor/multi-stack-check.ts",
       "name": "MultiStackReading",
-      "reason": "D-1306 test-only seam: SPE-47115 spec §2 seam shape probe reading type, referenced by probe type/tests"
+      "reason": "D-1306 test-only seam: SPE-47115 spec \u00a72 seam shape probe reading type, referenced by probe type/tests"
     },
     {
       "file": "src/doctor/anchor-check.ts",
       "name": "AnchorReading",
-      "reason": "Phase 92 test-only seam: anchor probe reading type (spec §2 seam shape), referenced by probe type/tests"
+      "reason": "Phase 92 test-only seam: anchor probe reading type (spec \u00a72 seam shape), referenced by probe type/tests"
     },
     {
       "file": "src/doctor/runtime-checks.ts",
@@ -1681,8 +1681,7 @@
       "file": "src/tools/workspace.ts",
       "name": "PreWriteObservation",
       "reason": "Rollback n2-4 test-only seam: the pre-write hook payload recorded by hook tests"
-    }
-    ,
+    },
     {
       "file": "src/audit/anchor-digests.ts",
       "name": "ANCHOR_JOB_KINDS",
@@ -1702,6 +1701,16 @@
       "file": "src/audit/checkpoint-chain.ts",
       "name": "anchorJobsOfKind",
       "reason": "Phase 93 test-only seam: the per-kind queue fold; tests pin cadence job partitioning through it"
+    },
+    {
+      "file": "src/cli/ssh-broker.ts",
+      "name": "StartBrokerOptions",
+      "reason": "V18-FDPASS test-only seam: the broker start options named by the ssh-session fake starter; src importers pass options inline (Phase 101 broker pivot)"
+    },
+    {
+      "file": "src/cli/ssh-broker.ts",
+      "name": "BrokerHandle",
+      "reason": "V18-FDPASS test-only seam: the broker handle type named by broker tests; ssh-session infers it from startBroker (Phase 101 broker pivot)"
     }
   ]
 }

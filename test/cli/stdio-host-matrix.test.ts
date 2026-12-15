@@ -6,7 +6,7 @@
 
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StdioSignal } from "../../src/cli/stdio-host.js";
@@ -46,7 +46,9 @@ writeFileSync(
 );
 const WORKSPACE = realpathSync(mkdtempSync(join(tmpdir(), "realm-stdio-matrix-ws-")));
 const DAEMON_ENTRY = `${STATE_DIR}/daemon/daemon.js`;
-const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: "/run/user/0", XDG_CONFIG_HOME: CONFIG_HOME };
+const RUNTIME_DIR = mkdtempSync(join(tmpdir(), "realm-test-runtime-"));
+chmodSync(RUNTIME_DIR, 0o700);
+const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: RUNTIME_DIR, XDG_CONFIG_HOME: CONFIG_HOME };
 const RIG: StdioRig = { env: ENV, stateDir: STATE_DIR, workspace: WORKSPACE, daemonEntry: DAEMON_ENTRY };
 
 after(() => {

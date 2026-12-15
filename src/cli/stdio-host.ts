@@ -22,6 +22,7 @@
 // This module reads no environment. The CLI entry hands it the raw log level, the host id, the flags and every seam, so tests
 // raise no real signal and arm no real timer.
 
+import { lstatSync } from "node:fs";
 import type { Readable, Writable } from "node:stream";
 import { runAcpOverStdio } from "../acp/stdio.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
@@ -42,6 +43,8 @@ import { createStderrSink } from "../observe/log-file.js";
 import { createMcpServer } from "../mcp/server.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import { describeSettle, exitCodeAfterClose } from "./stdio-settle.js";
+import { brokerSocketPathFor, brokerTmpRootFor } from "./ssh-broker.js";
+import type { EnvironmentLike } from "../session/paths.js";
 
 export type StdioSignal = "SIGTERM" | "SIGINT" | "SIGHUP";
 
@@ -70,6 +73,12 @@ export interface StdioHostInput {
   readonly loadSiwsIdentity?: () => HostIdentity;
   readonly reattach: boolean;
   readonly socketPath: string;
+  // The broker tmp root a muse-ssh session's broker was started with (tests-only seam;
+  // production derives the per-user private root). Absent: the shared default resolution
+  // in src/cli/ssh-broker.ts, so the broker and this host never diverge (F-6).
+  readonly brokerTmpRoot?: string;
+  // The environment for broker root resolution (XDG_RUNTIME_DIR/HOME), threaded from the CLI entry.
+  readonly env?: EnvironmentLike;
   readonly stateDir: string;
   readonly connect: (socketPath: string, selection: ControlSelection, options?: ConnectDaemonOptions) => DaemonClient;
   readonly spawnDaemon: () => void;
@@ -138,6 +147,50 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
   } catch (error: unknown) {
     return fail(format.attachFailure(error));
   }
+  // The byte-proxy broker (Phase 101 revised): a designated muse-ssh session dials only
+  // the per-session broker socket, never the daemon socket directly (under Landlock ABI
+  // at least 5 the CONNECT grant names the broker path). Every other host keeps the
+  // daemon socket. The one attach construction below carries this path to the ensure
+  // probe, the connect and any reattach; the observer sends over the same path. A
+  // missing or untrusted broker socket fails closed (SCHEMA_INVALID): the broker is
+  // the sole dialer, so there is no daemon-socket fallback on the confined agent path.
+  let attachSocketPath = input.socketPath;
+  if (input.hostId === "muse-ssh") {
+    let brokerPath: string;
+    try {
+      brokerPath = brokerSocketPathFor(selection.sessionId, input.brokerTmpRoot, input.env);
+    } catch (error: unknown) {
+      return fail(format.attachFailure(error));
+    }
+    let trusted: boolean;
+    try {
+      const tmpRoot = brokerTmpRootFor(input.brokerTmpRoot, input.env);
+      const brokerDir = brokerPath.slice(0, brokerPath.lastIndexOf("/"));
+      const rootStat = lstatSync(tmpRoot);
+      const dirStat = lstatSync(brokerDir);
+      const sockStat = lstatSync(brokerPath);
+      const uid =
+        typeof process.geteuid === "function"
+          ? process.geteuid()
+          : typeof process.getuid === "function"
+            ? process.getuid()
+            : undefined;
+      trusted =
+        rootStat.isDirectory() && !rootStat.isSymbolicLink() && (rootStat.mode & 0o777) === 0o700 &&
+        dirStat.isDirectory() && !dirStat.isSymbolicLink() && (dirStat.mode & 0o777) === 0o700 &&
+        sockStat.isSocket() && !sockStat.isSymbolicLink() && (sockStat.mode & 0o777) === 0o600 &&
+        (uid === undefined || (rootStat.uid === uid && dirStat.uid === uid && sockStat.uid === uid));
+    } catch {
+      // Missing or unreadable broker fails closed: the broker is the sole dialer on the confined
+      // path and ssh-session never degrades to a direct daemon CONNECT grant, so there is no
+      // daemon-socket fallback.
+      return fail(format.attachFailure(makeRealmError("SCHEMA_INVALID")));
+    }
+    if (!trusted) {
+      return fail(format.attachFailure(makeRealmError("SCHEMA_INVALID")));
+    }
+    attachSocketPath = brokerPath;
+  }
   const raw = input.logLevel;
   const level: LogLevel = raw === undefined || raw.trim() === "" ? "error" : parseLogLevel(raw).level;
   const logger = createLogger({ sink: createStderrSink(input.diagnostics), level, now: input.now });
@@ -153,7 +206,7 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
     transport: input.transport,
     bootId,
     stateDir: input.stateDir,
-    socketPath: input.socketPath,
+    socketPath: attachSocketPath,
     logger,
     diagnostics: input.diagnostics,
     send: input.send,
@@ -180,7 +233,7 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
       ? format.diagnosticFor(lastAttachError)
       : format.attachFailure(makeRealmError(code));
   const attach = createDaemonAttach({
-    socketPath: input.socketPath,
+    socketPath: attachSocketPath,
     stateDir: input.stateDir,
     connect: input.connect,
     // The host id it was given, never the unlabelled placeholder: an unlabelled session attaches as no host (CAPT-06).

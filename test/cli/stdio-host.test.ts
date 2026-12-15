@@ -5,13 +5,14 @@
 
 import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StdioSignal } from "../../src/cli/stdio-host.js";
+import { brokerSocketPathFor, startBroker } from "../../src/cli/ssh-broker.js";
 import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
 import type { ControlReply } from "../../src/daemon/channel.js";
-import { sessionIdOfWorkspace, type EnvironmentLike } from "../../src/session/paths.js";
+import { controlSocketPath, sessionIdOfWorkspace, type EnvironmentLike } from "../../src/session/paths.js";
 import { callStatus, frame, framesOf, listTools, toolOutcomeOf, untilPresence } from "../support/stdio-host-harness.js";
 import {
   adopted,
@@ -43,7 +44,9 @@ writeFileSync(
 );
 const WORKSPACE = realpathSync(mkdtempSync(join(tmpdir(), "realm-stdio-host-ws-")));
 const DAEMON_ENTRY = `${STATE_DIR}/daemon/daemon.js`;
-const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: "/run/user/0", XDG_CONFIG_HOME: CONFIG_HOME };
+const RUNTIME_DIR = mkdtempSync(join(tmpdir(), "realm-test-runtime-"));
+chmodSync(RUNTIME_DIR, 0o700);
+const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: RUNTIME_DIR, XDG_CONFIG_HOME: CONFIG_HOME };
 const MARKER_DIR = (host: string): string => join(STATE_DIR, "hosts", `${host}-active`);
 const RIG: StdioRig = { env: ENV, stateDir: STATE_DIR, workspace: WORKSPACE, daemonEntry: DAEMON_ENTRY };
 
@@ -195,6 +198,46 @@ void test("CAPT-06: realm mcp and realm acp attach as their --host id, and an un
   await untilAttached(unlabelled);
   assert.deepEqual(adopted(unlabelled.world).map((client) => client.options), [undefined], "no host is passed, not the unlabelled placeholder");
   assert.equal((await finish(unlabelled)).exitCode, 0);
+});
+
+void test("muse-ssh connects via the derived broker socket path while other hosts keep the daemon socket", async () => {
+  const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE), undefined, ENV);
+  const brokerDir = expected.slice(0, expected.lastIndexOf("/"));
+  rmSync(brokerDir, { recursive: true, force: true });
+  const broker = await startBroker({ sessionId: sessionIdOfWorkspace(WORKSPACE), upstreamSocketPath: join(STATE_DIR, "no-upstream.sock"), env: ENV });
+  assert.equal(broker.socketPath, expected);
+  const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE] });
+  labelled.input.write(listTools(1));
+  await untilReply(labelled, 1);
+  await untilAttached(labelled);
+  assert.ok(adopted(labelled.world).length > 0);
+  assert.ok(labelled.world.clients.length > 0);
+  for (const client of labelled.world.clients) {
+    assert.equal(client.socketPath, expected);
+  }
+  assert.equal((await finish(labelled)).exitCode, 0);
+  await broker.close();
+
+  const other = start({ argv: ["mcp", "--host", "claude", "--workspace", WORKSPACE] });
+  other.input.write(listTools(1));
+  await untilReply(other, 1);
+  await untilAttached(other);
+  assert.ok(other.world.clients.length > 0);
+  for (const client of other.world.clients) {
+    assert.equal(client.socketPath, controlSocketPath(STATE_DIR));
+  }
+  assert.equal((await finish(other)).exitCode, 0);
+});
+
+void test("muse-ssh fails closed when no broker socket exists", async () => {
+  const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE), undefined, ENV);
+  rmSync(expected.slice(0, expected.lastIndexOf("/")), { recursive: true, force: true });
+  const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE], brokerLayout: false });
+  const result = await boundedWait(labelled.result, "the muse-ssh fail-closed session", 10_000);
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /^SCHEMA_INVALID: /);
+  assert.deepEqual(labelled.world.clients, []);
+  assert.deepEqual(labelled.spawns, []);
 });
 
 // ---- (d) the reports ---------------------------------------------------------------------------------------------------------

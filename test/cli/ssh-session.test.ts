@@ -9,8 +9,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runSshSession, type SpawnConfinedRequest } from "../../src/cli/ssh-session.js";
+import { brokerSocketPathFor, type StartBrokerOptions } from "../../src/cli/ssh-broker.js";
 import { makeRealmError } from "../../src/core/errors.js";
-import { buildConfinementRules, type ConfinementRules } from "../../src/host/confinement/landlock-rules.js";
+import { buildConfinementRules, type ConfinementInput, type ConfinementRules } from "../../src/host/confinement/landlock-rules.js";
 import { selectionOf } from "../../src/daemon/client.js";
 import { defaultPolicyPath } from "../../src/runtime/host-paths.js";
 import { FakeDaemon } from "../support/fake-host-daemon.js";
@@ -240,11 +241,12 @@ void test("ssh-session with a threaded ABI 5 keeps the CONNECT leg and audits it
   const call = rec.calls[0];
   assert.ok(call !== undefined);
   const rules = call.rules as ConfinementRules;
-  assert.deepEqual(rules.connect, [fx.socketPath]);
+  assert.deepEqual(rules.connect, [brokerSocketPathFor(fx.sessionId, undefined, { HOME: fx.home, PATH: "/usr/bin" })]);
   assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true });
   const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
   assert.match(audit, /"landlockAbi":5/);
   assert.match(audit, /"landlockConnect":true/);
+  assert.match(audit, /"broker":true/);
 });
 
 void test("ssh-session threads the agent command's directory and the home state dir into the real rules", async () => {
@@ -325,4 +327,81 @@ void test("ssh-session refuses when the ABI probe fails and spawns nothing", asy
   assert.match(result.stderr, /POLICY_DENIED/);
   assert.equal(rec.calls.length, 0);
   assert.equal(existsSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl")), false);
+});
+
+void test("ssh-session grants CONNECT to the broker path when the broker starts, audits broker:true and closes it after the agent", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const events: string[] = [];
+  const brokerStarts: StartBrokerOptions[] = [];
+  const rulesInputs: ConfinementInput[] = [];
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin", REALM_STATE_DIR: "/evil" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: (request: SpawnConfinedRequest) => {
+        events.push("spawn");
+        return rec.spawnConfined(request);
+      },
+      buildRules: ((input: ConfinementInput) => {
+        rulesInputs.push(input);
+        return { available: true, rules: { root: "ws" }, landlockAbi: 5, connect: true };
+      }) as never,
+      startBroker: (options: StartBrokerOptions) => {
+        brokerStarts.push(options);
+        return Promise.resolve({
+          socketPath: brokerSocketPathFor(fx.sessionId),
+          close: () => {
+            events.push("close");
+            return Promise.resolve();
+          },
+        });
+      },
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(rec.calls.length, 1);
+  assert.deepEqual(brokerStarts, [{ sessionId: fx.sessionId, upstreamSocketPath: fx.socketPath, env: { HOME: fx.home, PATH: "/usr/bin", REALM_STATE_DIR: "/evil" } }]);
+  assert.deepEqual(
+    rulesInputs.map((input: ConfinementInput) => input.controlSocket),
+    [brokerSocketPathFor(fx.sessionId)],
+  );
+  assert.deepEqual(events, ["spawn", "close"]);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  assert.deepEqual(Object.keys(call.env).filter((key: string) => key.startsWith("REALM_")), []);
+  const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
+  assert.match(audit, /"landlockConnect":true/);
+  assert.match(audit, /"broker":true/);
+});
+
+void test("ssh-session fails closed without spawning when the broker fails to start", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const rulesInputs: ConfinementInput[] = [];
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: ((input: ConfinementInput) => {
+        rulesInputs.push(input);
+        return { available: true, rules: { root: "ws" }, landlockAbi: 5, connect: true };
+      }) as never,
+      startBroker: () => Promise.reject(makeRealmError("SCHEMA_INVALID")),
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /SCHEMA_INVALID/);
+  assert.equal(rec.calls.length, 0, "the agent is never spawned");
+  assert.equal(rulesInputs.length, 0, "no confinement rules naming a broker CONNECT grant are built");
+  assert.equal(existsSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl")), false, "no admission line is written on refusal");
 });

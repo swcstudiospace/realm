@@ -20,13 +20,14 @@
 
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import { verifyAuditFile } from "../../src/audit/chain.js";
 import { keyringPathOf } from "../../src/capability/keyring.js";
 import { runCli, type CliResult } from "../../src/cli/main.js";
+import { startBroker } from "../../src/cli/ssh-broker.js";
 import type { SpawnDaemon } from "../../src/daemon/launch.js";
 import { sendRequest, type ControlReply } from "../../src/daemon/channel.js";
 import { connectDaemon } from "../../src/daemon/client.js";
@@ -42,7 +43,9 @@ import { boundedWait, testTimeout } from "../support/timing.js";
 
 const IMAGE = `registry.example.com/realm/workload@sha256:${"0".repeat(64)}`;
 const BOUND_MS = 5000;
-const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: "/run/user/0" };
+const RUNTIME_DIR = mkdtempSync(join(tmpdir(), "realm-test-runtime-"));
+chmodSync(RUNTIME_DIR, 0o700);
+const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: RUNTIME_DIR };
 // The 22 ids a stdio session may name with --host, from the runtime table, so a new host id is covered automatically.
 const MCP_HOSTS: readonly HostId[] = HOST_IDS.filter((id) => HOST_RUNTIMES[id].integration === "mcp-config");
 const WRITE_CALL = (id: number): string => frame(id, "tools/call", { name: "write", arguments: { path: "from-unlabelled.txt", content: "x" } });
@@ -228,12 +231,22 @@ void test("E1: each of the 22 mcp-config hosts attaches under the default and an
   await world.fixture.up(world.project("anchor"));
   const project = world.project("e1");
   for (const id of MCP_HOSTS) {
-    const host = mcpHost(world, project, id);
-    const outcome = await mcpCall(world, host, 1, callStatus);
-    assert.equal(outcome["outcome"], "done", `${id}: the call is admitted`);
-    assert.equal(stateOf(outcome), "active", `${id}: the sandbox is active`);
-    assert.equal(hintLinesOf(host).length, 0, `${id}: no refusal diagnostic`);
-    assert.equal((await end(host)).exitCode, 0, `${id}: clean exit`);
+    // muse-ssh dials only its per-session broker and fails closed when none exists, so
+    // start a real broker for this project's session (daemon socket as upstream) first.
+    const broker =
+      id === "muse-ssh"
+        ? await startBroker({ sessionId: world.fixture.selectionFor(project).sessionId, upstreamSocketPath: world.fixture.socketPath, env: ENV })
+        : null;
+    try {
+      const host = mcpHost(world, project, id);
+      const outcome = await mcpCall(world, host, 1, callStatus);
+      assert.equal(outcome["outcome"], "done", `${id}: the call is admitted`);
+      assert.equal(stateOf(outcome), "active", `${id}: the sandbox is active`);
+      assert.equal(hintLinesOf(host).length, 0, `${id}: no refusal diagnostic`);
+      assert.equal((await end(host)).exitCode, 0, `${id}: clean exit`);
+    } finally {
+      await broker?.close();
+    }
   }
   const lines = auditLinesOf(world, project);
   const attaches = attachLinesOf(lines);
