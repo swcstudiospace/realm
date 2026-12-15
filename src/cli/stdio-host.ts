@@ -167,13 +167,11 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
         dirStat.isDirectory() && !dirStat.isSymbolicLink() && (dirStat.mode & 0o777) === 0o700 &&
         sockStat.isSocket() && !sockStat.isSymbolicLink() && (sockStat.mode & 0o777) === 0o600 &&
         (uid === undefined || (dirStat.uid === uid && sockStat.uid === uid));
-    } catch (error: unknown) {
-      // Absent broker (plain muse-ssh attach outside ssh-session, or the broker-failed
-      // fallback): keep the daemon socket path, mirroring the degraded grant. A present
-      // but unreadable/untrusted broker still fails closed below.
-      if (!(error instanceof Error) || (error as { code?: unknown }).code !== "ENOENT") {
-        present = true;
-      }
+    } catch {
+      // Missing or unreadable broker fails closed: the broker is the sole dialer on the confined
+      // path and ssh-session never degrades to a direct daemon CONNECT grant, so there is no
+      // daemon-socket fallback.
+      present = true;
     }
     if (present && !trusted) {
       return fail(format.attachFailure(makeRealmError("SCHEMA_INVALID")));
