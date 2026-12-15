@@ -6,7 +6,8 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { inspect } from "node:util";
-import { createServer, type Server, type Socket } from "node:net";
+import { once } from "node:events";
+import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
@@ -100,6 +101,56 @@ async function startStub(
     });
   });
   return { socketPath, requests };
+}
+// A stub that keeps each connection open and answers every frame on it, so pipelined requests
+// over one persistent transport can be observed (V18-FDPASS).
+async function startPersistentStub(t: TestContext) {
+  const socketPath = join(scratchDir(t), "control.sock");
+  const requests: ControlRequest[] = [];
+  const sockets: Socket[] = [];
+  let connections = 0;
+  let lastSocket: Socket | undefined;
+  const server: Server = createServer((socket) => {
+    connections += 1;
+    lastSocket = socket;
+    sockets.push(socket);
+    socket.once("close", () => {
+      const at = sockets.indexOf(socket);
+      if (at !== -1) {
+        sockets.splice(at, 1);
+      }
+    });
+    let text = "";
+    socket.on("data", (chunk) => {
+      text += String(chunk);
+      let end = text.indexOf("\n");
+      while (end !== -1) {
+        const request = decodeRequest(text.slice(0, end));
+        text = text.slice(end + 1);
+        requests.push(request);
+        socket.write(echoSelection(request));
+        end = text.indexOf("\n");
+      }
+    });
+  });
+  t.after(() => {
+    for (const socket of sockets) {
+      socket.destroy();
+    }
+    server.close();
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(socketPath, () => {
+      resolve(undefined);
+    });
+  });
+  return {
+    socketPath,
+    requests,
+    connections: () => connections,
+    closeLast: () => lastSocket?.destroy(),
+  };
 }
 
 // A stub that answers each method as the daemon would for the selection on the request: status and up with
@@ -751,4 +802,27 @@ void test("siws: with a loader, a label daemon's immediate token reply is used a
   assert.equal(attaches.length, 1);
   assert.deepEqual(attaches[0]?.params, { selection, host: "claude", address: identity.address });
   assert.equal(tokenMember(framesOf(stub, "tool")[0]), TOKEN_ONE);
+});
+
+void test("persistent transport: pipelined requests share one connection, a sequential client reuses it, and a peer close fails later requests REALM_NOT_ACTIVE", async (t) => {
+  const selection = projectSelection(t);
+  const stub = await startPersistentStub(t);
+  const transport = createConnection(stub.socketPath);
+  t.after(() => {
+    transport.destroy();
+  });
+  await once(transport, "connect");
+  const client = connectDaemon(stub.socketPath, selection, { transport });
+  const both = await Promise.all([client.status(), client.status()]);
+  assert.equal(both[0].sessionId, selection.sessionId);
+  assert.equal(both[1].sessionId, selection.sessionId);
+  assert.equal(stub.connections(), 1, "both pipelined requests crossed one connection");
+  assert.equal(stub.requests.length, 2);
+  client.close();
+  assert.equal(transport.destroyed, false, "close() leaves the caller-owned transport open");
+  const next = connectDaemon(stub.socketPath, selection, { transport });
+  assert.equal((await next.status()).sessionId, selection.sessionId);
+  assert.equal(stub.connections(), 1, "the sequential client reused the same connection");
+  stub.closeLast();
+  await assert.rejects(next.status(), assertRealmError("REALM_NOT_ACTIVE"));
 });

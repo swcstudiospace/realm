@@ -4,6 +4,6 @@
   "src/audit/checkpoint-chain.ts": 1039,
   "src/runtime/driver/compute-driver.ts": 1068,
   "src/host/recipe.ts": 1165,
-  "src/cli/main.ts": 1064,
+  "src/cli/main.ts": 1065,
   "src/omp/plugin.ts": 1033
 }

@@ -7,6 +7,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { once } from "node:events";
+import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { runSshSession, type SpawnConfinedRequest } from "../../src/cli/ssh-session.js";
 import { makeRealmError } from "../../src/core/errors.js";
@@ -96,7 +98,8 @@ void test("ssh-session spawns the agent once, confined and env-scrubbed, after e
   assert.match(audit, /"host":"muse-ssh"/);
   assert.match(audit, /"landlockAbi":5/);
   assert.match(audit, /"landlockConnect":true/);
-  assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true });
+  assert.match(audit, /"fdPassing":false/);
+  assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true, fdPassing: false });
 });
 
 void test("ssh-session refuses an advisory policy without attaching or spawning", async () => {
@@ -215,7 +218,7 @@ void test("ssh-session threads a probed ABI 4 into the real rules: no CONNECT le
   const rules = call.rules as ConfinementRules;
   assert.deepEqual(rules.connect, []);
   assert.ok(rules.readWrite.includes(fx.workspace));
-  assert.deepEqual(result.confinement, { landlockAbi: 4, connect: false });
+  assert.deepEqual(result.confinement, { landlockAbi: 4, connect: false, fdPassing: false });
   const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
   assert.match(audit, /"landlockAbi":4/);
   assert.match(audit, /"landlockConnect":false/);
@@ -241,7 +244,7 @@ void test("ssh-session with a threaded ABI 5 keeps the CONNECT leg and audits it
   assert.ok(call !== undefined);
   const rules = call.rules as ConfinementRules;
   assert.deepEqual(rules.connect, [fx.socketPath]);
-  assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true });
+  assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true, fdPassing: false });
   const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
   assert.match(audit, /"landlockAbi":5/);
   assert.match(audit, /"landlockConnect":true/);
@@ -267,4 +270,75 @@ void test("ssh-session refuses when the ABI probe fails and spawns nothing", asy
   assert.match(result.stderr, /POLICY_DENIED/);
   assert.equal(rec.calls.length, 0);
   assert.equal(existsSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl")), false);
+});
+
+void test("ssh-session hands a persistent daemon socket to the spawn as fd 3, audits fdPassing true, and closes it after the agent exits", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const fdPath = join(fx.stateDir, "fd.sock");
+  const server = createServer(() => undefined);
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(fdPath, () => {
+      resolve(undefined);
+    });
+  });
+  const socket = createConnection(fdPath);
+  await once(socket, "connect");
+  try {
+    const result = await runSshSession(
+      ["--workspace", fx.workspace, "--", "muse"],
+      { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+      {
+        attach: () => ({ client: daemon, refusal: null }),
+        spawnConfined: rec.spawnConfined,
+        buildRules: availableRules,
+        landlockAbiTestOverride: 5,
+        launcherPath: fx.launcherPath,
+        dialDaemonSocket: () => Promise.resolve(socket),
+      },
+    );
+    assert.equal(result.exitCode, 0);
+    assert.equal(rec.calls.length, 1);
+    const call = rec.calls[0];
+    assert.ok(call !== undefined);
+    assert.equal(call.daemonSocket, socket);
+    assert.equal(call.env["REALM_DAEMON_FD"], "3");
+    assert.deepEqual(Object.keys(call.env).filter((key) => key.startsWith("REALM_")), ["REALM_DAEMON_FD"]);
+    assert.equal(socket.destroyed, true, "the parent end is closed once the agent has exited");
+    assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true, fdPassing: true });
+    const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
+    assert.match(audit, /"fdPassing":true/);
+  } finally {
+    socket.destroy();
+    server.close();
+  }
+});
+
+void test("ssh-session still spawns when the persistent dial fails, without REALM_DAEMON_FD, and audits fdPassing false", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin", REALM_DAEMON_FD: "9" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+      dialDaemonSocket: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  assert.equal(call.daemonSocket, undefined);
+  assert.equal(call.env["REALM_DAEMON_FD"], undefined, "an inherited REALM_DAEMON_FD is scrubbed, never honoured");
+  assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true, fdPassing: false });
+  const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
+  assert.match(audit, /"fdPassing":false/);
 });

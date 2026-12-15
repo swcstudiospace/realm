@@ -102,6 +102,11 @@ export interface AuditEntryInput {
   // confinement profile visible in the audit rather than silent.
   readonly landlockAbi?: number;
   readonly landlockConnect?: boolean;
+  // Whether the ssh-session admission handed the agent a persistent daemon connection over
+  // fd inheritance (V18-FDPASS): true when REALM_DAEMON_FD was set for the spawned agent,
+  // false when fd setup failed and the session degraded to path dials. Written only on that
+  // admission line, beside the Landlock profile, so every other line keeps its prior shape.
+  readonly fdPassing?: boolean;
   // Optional tenancy (R3): written only when present, so a line without one is the pre-tenancy shape.
   readonly tenancy?: AuditTenancy;
 }
@@ -207,6 +212,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     (input.graphId !== undefined && !SAFE_SESSION_ID.test(input.graphId)) ||
     (input.landlockAbi !== undefined && (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0))) ||
     (input.landlockConnect !== undefined && typeof input.landlockConnect !== "boolean") ||
+    (input.fdPassing !== undefined && typeof input.fdPassing !== "boolean") ||
     (input.tenancy !== undefined && auditTenancyOf(input.tenancy) === undefined)
   ) {
     throw makeRealmError("SCHEMA_INVALID");
@@ -222,6 +228,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     ...(input.graphId === undefined ? {} : { graphId: input.graphId }),
     ...(input.landlockAbi === undefined ? {} : { landlockAbi: input.landlockAbi }),
     ...(input.landlockConnect === undefined ? {} : { landlockConnect: input.landlockConnect }),
+    ...(input.fdPassing === undefined ? {} : { fdPassing: input.fdPassing }),
     ...(input.tenancy === undefined ? {} : { tenancy: input.tenancy }),
     tool: input.tool,
     outcome: input.outcome,

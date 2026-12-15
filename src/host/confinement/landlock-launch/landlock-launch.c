@@ -347,6 +347,23 @@ int main(int argc, char **argv) {
 		fail_with_errno("landlock_restrict_self failed");
 	}
 	close(ruleset_fd);
+	/*
+	 * fd-inheritance control channel (V18-FDPASS): when ssh-session passed its persistent
+	 * daemon connection to this process as fd 3 and set REALM_DAEMON_FD=3 in the env, make
+	 * sure fd 3 survives the exec below into the agent. This launcher closes no inherited
+	 * fds (there is no close_range over them), and fds handed over through the spawn stdio
+	 * list arrive with FD_CLOEXEC already clear; clearing it again here, only for the fd the
+	 * env names, keeps that guarantee explicit and local to the fd channel. A missing or
+	 * invalid fd 3 is not an error: the agent's own entry validates it, falls back to dialling
+	 * the control socket path, and the admission audit already recorded fdPassing accordingly.
+	 */
+	const char *daemon_fd = getenv("REALM_DAEMON_FD");
+	if (daemon_fd != NULL && strcmp(daemon_fd, "3") == 0) {
+		int flags = fcntl(3, F_GETFD);
+		if (flags != -1) {
+			(void)fcntl(3, F_SETFD, flags & ~FD_CLOEXEC);
+		}
+	}
 	execvp(argv[2], &argv[2]);
 	fail_with_errno("execvp failed");
 }

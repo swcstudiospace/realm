@@ -38,6 +38,15 @@ RULES_FILE holds one rule per line: a kind token, one space, then an absolute pa
 
 Blank lines are skipped. Any other line shape is a hard error.
 
+When the environment carries `REALM_DAEMON_FD=3`, the launcher treats fd 3 as the
+fd-inherited daemon control socket (V18-FDPASS): ssh-session opens one persistent daemon
+connection, passes it to the launcher as fd 3 through the spawn stdio list, and the launcher
+clears `FD_CLOEXEC` on fd 3 before exec so the same connection reaches the agent, whose realm
+child then speaks the control channel over it instead of dialling the socket path. The launcher
+closes no inherited fds, so fd 3 would survive regardless; the explicit clear keeps the
+guarantee local to the fd channel. Any other fd value, and a missing fd 3, change nothing: the
+agent entry validates the fd itself and falls back to path dials.
+
 ## Failure contract
 
 Fail-closed. Bad usage, an unreadable or malformed rules file, a missing RW or CONNECT path, a

@@ -19,10 +19,14 @@
 // shuts down (timers cleared, client closed, marker removed, a `closed` report sent) and the observer flushes within one second.
 // No code path here, or in the driver, the attach or the observer, sends `down`: the sandbox lasts until `realm down`.
 //
-// This module reads no environment. The CLI entry hands it the raw log level, the host id, the flags and every seam, so tests
+// This module reads no environment. The fd-inherited daemon socket of V18-FDPASS arrives as
+// StdioHostInput.daemonFd (the CLI entry threads REALM_DAEMON_FD from its own environment).
+// The CLI entry hands it the raw log level, the host id, the flags and every seam, so tests
 // raise no real signal and arm no real timer.
 
 import type { Readable, Writable } from "node:stream";
+import { fstatSync } from "node:fs";
+import { Socket } from "node:net";
 import { runAcpOverStdio } from "../acp/stdio.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { ControlReply, ControlRequest, ControlSelection } from "../daemon/channel.js";
@@ -71,6 +75,11 @@ export interface StdioHostInput {
   readonly reattach: boolean;
   readonly socketPath: string;
   readonly stateDir: string;
+  // The raw REALM_DAEMON_FD value: a decimal fd inherited from ssh-session naming the daemon
+  // control socket (V18-FDPASS), threaded in by the CLI entry from its environment. Undefined
+  // means no inherited transport; an invalid value, or an fd that is not a socket, is ignored
+  // and the session dials socketPath.
+  readonly daemonFd?: string | undefined;
   readonly connect: (socketPath: string, selection: ControlSelection, options?: ConnectDaemonOptions) => DaemonClient;
   readonly spawnDaemon: () => void;
   readonly send: (socketPath: string, request: ControlRequest, timeoutMs: number) => Promise<ControlReply>;
@@ -127,6 +136,37 @@ function driverOf(input: StdioHostInput, deps: HostBootDeps, bounds: ResolvedBoo
   );
 }
 
+// The fd-inherited daemon transport (V18-FDPASS): ssh-session passes its one persistent daemon
+// connection to the confined agent as fd 3 and names it in REALM_DAEMON_FD. The raw value is
+// validated here and nowhere else: a decimal fd of 3 or more within the process fd range, and
+// fstat must say the fd is a socket. Any other value (unset, non-numeric, out of range, closed,
+// or not a socket) returns undefined and the caller falls back to dialling the socket path: a
+// bogus inherited fd must never fail the boot. The returned Socket owns the inherited fd (Node
+// has no dup of an arbitrary fd to hand it instead, so it wraps the fd directly, half-open
+// refused); the daemon client never destroys a transport it does not own, so the ensure probe
+// and the attach that follows share this one connection, token renewal included.
+export function socketFromDaemonFd(raw: string | undefined): Socket | undefined {
+  if (raw === undefined || !/^\d+$/.test(raw)) {
+    return undefined;
+  }
+  const fd = Number(raw);
+  if (!Number.isSafeInteger(fd) || 3 > fd || fd > 1048575) {
+    return undefined;
+  }
+  try {
+    if (!fstatSync(fd).isSocket()) {
+      return undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  try {
+    return new Socket({ fd });
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResult> {
   const { format } = input;
   const fail = (stderr: string): StdioHostResult => ({ exitCode: 1, stdout: "", stderr });
@@ -179,10 +219,21 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
     lastAttachError !== null && !(lastAttachError instanceof RealmError)
       ? format.diagnosticFor(lastAttachError)
       : format.attachFailure(makeRealmError(code));
+  // The fd-inherited transport, when REALM_DAEMON_FD names a real socket: every client this
+  // session builds (the ensure probe inside the attach, the attach itself, and any reattach)
+  // pipelines over that one connection instead of dialling the path. The wrapper injects it
+  // beside whatever options the attach passes (host, identity), so token renewal crosses the
+  // same connection. An invalid fd leaves the connect seam untouched: path dials, as today.
+  const daemonTransport = socketFromDaemonFd(input.daemonFd);
+  const connectWithDaemonFd =
+    daemonTransport === undefined
+      ? input.connect
+      : (socketPath: string, selection: ControlSelection, options?: ConnectDaemonOptions) =>
+          input.connect(socketPath, selection, { ...options, transport: daemonTransport });
   const attach = createDaemonAttach({
     socketPath: input.socketPath,
     stateDir: input.stateDir,
-    connect: input.connect,
+    connect: connectWithDaemonFd,
     // The host id it was given, never the unlabelled placeholder: an unlabelled session attaches as no host (CAPT-06).
     ...(input.hostId === null ? {} : { host: input.hostId }),
     ...(input.loadSiwsIdentity === undefined ? {} : { loadSiwsIdentity: input.loadSiwsIdentity }),

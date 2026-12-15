@@ -19,13 +19,14 @@
 // reduced profile is visible to every reader of the audit — never a silent degradation.
 
 import { statSync } from "node:fs";
+import type { Socket } from "node:net";
 import { join } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
 import type { Policy } from "../contract/validate.js";
 import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { loadPolicyFile } from "../core/policy.js";
-import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
+import { CONTROL_TIMEOUT_MS, dialDaemonSocket } from "../daemon/channel.js";
 import { connectDaemon, selectionOf } from "../daemon/client.js";
 import { launchFilteredDaemon } from "../daemon/launch.js";
 import { createDaemonAttach, type DaemonAttachResult } from "../host/attach.js";
@@ -64,6 +65,11 @@ export interface SshSessionOptions {
   readonly landlockAbiTestOverride?: number;
   // The ABI probe seam (tests only): replaces the launcher --probe-abi call.
   readonly probeLandlockAbi?: ProbeLandlockAbi;
+  // The persistent-connection dial (V18-FDPASS): opens the one daemon connection handed to
+  // the agent as fd 3. The default dials the control socket bounded by the status timeout;
+  // tests inject a scripted socket or a failing dial. A failure here never refuses the
+  // session: the agent spawns without fd passing and dials the path as before.
+  readonly dialDaemonSocket?: typeof dialDaemonSocket;
 }
 
 // Probes the host Landlock ABI through the launcher at launcherPath (its --probe-abi mode is
@@ -110,7 +116,9 @@ function launcherPresent(path: string): boolean {
 // Every inherited REALM_* variable is dropped: the agent session must not be able to point
 // its own realm child at a spoofed state directory or socket. Values this verb itself needs
 // (the state directory, the control socket) travel in-process to the attach and the rules
-// builder, never through the agent environment; no code in src reads them from the env.
+// builder, never through the agent environment; no code in src reads them from the env. The
+// one trusted exception is REALM_DAEMON_FD, set by this verb after the scrub when fd passing
+// succeeded (see the admission flow).
 function scrubbedEnv(env: EnvironmentLike): { readonly [key: string]: string } {
   const out: { [key: string]: string } = {};
   for (const key of Object.keys(env)) {
@@ -233,9 +241,28 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
     if (!launcherPresent(launcherPath)) {
       throw makeRealmError("POLICY_DENIED");
     }
+    // The fd-inheritance leg (V18-FDPASS): after the ACTIVE readback, open ONE persistent
+    // connection to the daemon and hand it to the agent as fd 3 (the spawn dup2s it there;
+    // see ssh-spawn.ts), so the agent's realm child speaks the control channel over the
+    // inherited socket instead of dialling the path the CONNECT rules may forbid. Any failure
+    // here degrades to today's path dials: the session still spawns, and the admission line
+    // records fdPassing: false. The socket stays open and untouched in this process for the
+    // whole spawn and is closed when the agent exits.
+    let daemonSocket: Socket | undefined;
+    try {
+      const dial = options.dialDaemonSocket ?? ((path: string) => dialDaemonSocket(path, CONTROL_TIMEOUT_MS.status));
+      daemonSocket = await dial(input.socketPath);
+      if (daemonSocket.destroyed) {
+        daemonSocket = undefined;
+      }
+    } catch {
+      daemonSocket = undefined;
+    }
+    const fdPassing = daemonSocket !== undefined;
     // The admission line records the confinement profile the session will actually run
-    // with: the probed ABI and whether the unix CONNECT leg is active. On an ABI < 5 host
-    // landlockConnect is false — the reduced profile is on the record, never silent.
+    // with: the probed ABI, whether the unix CONNECT leg is active, and whether fd passing
+    // succeeded. On a below-ABI-5 host landlockConnect is false, and on a failed fd dial
+    // fdPassing is false: either reduced profile is on the record, never silent.
     appendAudit(input.stateDir, {
       sessionId: selection.sessionId,
       tool: "status",
@@ -244,21 +271,30 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       host: "muse-ssh",
       landlockAbi: built.landlockAbi,
       landlockConnect: built.connect,
+      fdPassing,
     });
     const spawnConfined = options.spawnConfined ?? defaultSpawnConfined;
-    const code = await spawnConfined({
-      launcherPath,
-      rules: built.rules,
-      agent: parsed.agent,
-      env: scrubbedEnv(input.env),
-      cwd: selection.workspaceRoot,
-    });
+    let code: number;
+    try {
+      code = await spawnConfined({
+        launcherPath,
+        rules: built.rules,
+        agent: parsed.agent,
+        // REALM_DAEMON_FD is set only here, after the scrub, from this verb's own trusted
+        // state: an inherited REALM_* value never survives, and none is honoured.
+        env: fdPassing ? { ...scrubbedEnv(input.env), REALM_DAEMON_FD: "3" } : scrubbedEnv(input.env),
+        ...(daemonSocket === undefined ? {} : { daemonSocket }),
+        cwd: selection.workspaceRoot,
+      });
+    } finally {
+      daemonSocket?.destroy();
+    }
     // The surfaced status of the session carries the same profile as the audit line.
     return {
       exitCode: code,
       stdout: "",
       stderr: "",
-      confinement: { landlockAbi: built.landlockAbi, connect: built.connect },
+      confinement: { landlockAbi: built.landlockAbi, connect: built.connect, fdPassing },
     };
   } catch (error) {
     const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
