@@ -196,7 +196,9 @@ void test("json-merge uninstall keeps keys the user added after install and a pa
 
 void test("json-merge uninstall refuses a receipt entry whose path no longer matches the recipe file as drifted", () => {
   const first = installed(json, { "settings.json": null });
-  const moved: ReceiptEntry = { ...first.plan.entries[0]!, path: "moved.json" };
+  const originalEntry = first.plan.entries[0];
+  assert.ok(originalEntry !== undefined);
+  const moved: ReceiptEntry = { ...originalEntry, path: "moved.json" };
   refused(() => planRecipe(json, state("uninstall", first.files, { receipt: [moved] })), "drifted", "POLICY_DENIED");
 });
 
