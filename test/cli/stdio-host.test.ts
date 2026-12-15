@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createServer, connect as netConnect, type Socket } from "node:net";
 import { socketFromDaemonFd, type StdioSignal } from "../../src/cli/stdio-host.js";
 import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
 import type { ControlReply } from "../../src/daemon/channel.js";
@@ -589,4 +590,47 @@ void test("REALM_DAEMON_FD naming a bogus fd falls back to path dials and the bo
   );
   const result = await finish(session);
   assert.equal(result.exitCode, 0);
+});
+
+void test("the fd-inherited daemon transport is destroyed on stdin-end teardown so the session exits", async () => {
+  const socketPath = join(CONFIG_HOME, "daemon-fd-probe.sock");
+  const server = createServer(() => undefined);
+  await new Promise<void>((resolve) => {
+    server.listen(socketPath, () => {
+      resolve();
+    });
+  });
+  const peer = netConnect(socketPath);
+  await new Promise<void>((resolve) => {
+    peer.once("connect", () => {
+      resolve();
+    });
+  });
+  const fd = (peer as unknown as { _handle: { fd: number } })._handle.fd;
+  assert.ok(fd >= 3, "the probe peer owns a socket fd the session may inherit");
+  try {
+    const world = newWorld();
+    const session = start({
+      argv: ["mcp", "--workspace", WORKSPACE],
+      world,
+      env: { ...ENV, REALM_DAEMON_FD: String(fd) },
+    });
+    await untilAttached(session);
+    const transports = world.clients
+      .map((client) => client.options?.transport)
+      .filter((transport): transport is Socket => transport !== undefined);
+    assert.ok(transports.length > 0, "the clients share the fd-inherited transport");
+    const [transport] = transports;
+    assert.equal(transport?.destroyed, false, "the transport is open while the session runs");
+    const result = await finish(session);
+    assert.equal(result.exitCode, 0);
+    assert.equal(transport?.destroyed, true, "teardown destroys the caller-owned daemon transport");
+  } finally {
+    peer.destroy();
+    await new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+  }
 });

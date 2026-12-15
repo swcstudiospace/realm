@@ -347,6 +347,9 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
           error instanceof RealmError ? { code: error.code } : {},
         );
       }
+      // The daemon client never destroys a transport it does not own, so the session that
+      // created the fd-inherited transport destroys it here, after the clients are closed.
+      daemonTransport?.destroy();
       await observer.flush(FLUSH_MS);
     })();
     return tornDown;
