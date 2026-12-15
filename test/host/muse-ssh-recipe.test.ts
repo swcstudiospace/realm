@@ -144,7 +144,9 @@ void test("HOSTID-01 muse-ssh: uninstall with a renamed settings path is drifted
   const settingsAfter = plan.changes.find((change) => change.path === SETTINGS_FILE)?.after;
   const sshAfter = plan.changes.find((change) => change.path === SSH_FILE)?.after;
   assert.ok(typeof settingsAfter === "string" && typeof sshAfter === "string");
-  const renamed = { ...recipe, settings: { ...recipe.settings!, file: ".config/muse/settings-renamed.json" } };
+  const completedSettings = recipe.settings;
+  assert.ok(completedSettings !== undefined);
+  const renamed = { ...recipe, settings: { ...completedSettings, file: ".config/muse/settings-renamed.json" } };
   assert.throws(
     () =>
       planRecipe(
