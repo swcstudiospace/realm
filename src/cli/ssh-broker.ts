@@ -75,7 +75,7 @@ function defaultBrokerRoot(): string {
   if (uid === undefined) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  return join("/tmp", `realm-${uid}`);
+  return join("/tmp", `realm-${String(uid)}`);
 }
 
 function resolveTmpRoot(provided: string | undefined): string {
