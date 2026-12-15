@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.6] - 2026-12-15
+
+### Fixed
+- fix(muse-ssh): allow legacy-home and settings supersede on reinstall (#384) (9139a30c)
+
 ## [0.18.5] - 2026-12-15
 
 ### Changed
