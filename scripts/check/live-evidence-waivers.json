@@ -89,15 +89,6 @@
       "expires": "2027-03-10",
       "condition": "verification-status",
       "file": ".planning/phases/58-kimi-recorder-fix-and-rerun/58-VERIFICATION.md"
-    },
-    {
-      "id": "W-2026-12-15-16",
-      "owner": "SomeRandmGuyy",
-      "reason": "Owner HITL 2026-12-15 (fix gateway fault, re-run live realm proof): v17.0 completed (live proof done in fixture + React-Framework realms); re-review at expiry.",
-      "granted": "2026-12-14",
-      "expires": "2027-03-10",
-      "condition": "audit-status",
-      "file": ".planning/v17.0-MILESTONE-AUDIT.md"
     }
   ]
 }
