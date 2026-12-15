@@ -156,22 +156,31 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
       return fail(format.attachFailure(error));
     }
     let trusted = false;
+    let present = false;
     try {
       const brokerDir = brokerPath.slice(0, brokerPath.lastIndexOf("/"));
       const dirStat = lstatSync(brokerDir);
+      present = true;
       const sockStat = lstatSync(brokerPath);
       const uid = typeof process.geteuid === "function" ? process.geteuid() : undefined;
       trusted =
         dirStat.isDirectory() && !dirStat.isSymbolicLink() && (dirStat.mode & 0o777) === 0o700 &&
         sockStat.isSocket() && !sockStat.isSymbolicLink() && (sockStat.mode & 0o777) === 0o600 &&
         (uid === undefined || (dirStat.uid === uid && sockStat.uid === uid));
-    } catch {
-      trusted = false;
+    } catch (error: unknown) {
+      // Absent broker (plain muse-ssh attach outside ssh-session, or the broker-failed
+      // fallback): keep the daemon socket path, mirroring the degraded grant. A present
+      // but unreadable/untrusted broker still fails closed below.
+      if (!(error instanceof Error) || (error as { code?: unknown }).code !== "ENOENT") {
+        present = true;
+      }
     }
-    if (!trusted) {
+    if (present && !trusted) {
       return fail(format.attachFailure(makeRealmError("SCHEMA_INVALID")));
     }
-    attachSocketPath = brokerPath;
+    if (trusted) {
+      attachSocketPath = brokerPath;
+    }
   }
   const raw = input.logLevel;
   const level: LogLevel = raw === undefined || raw.trim() === "" ? "error" : parseLogLevel(raw).level;
