@@ -10,6 +10,7 @@
 
 import { chmodSync, lstatSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import { dialWithin } from "../core/timeout.js";
@@ -53,28 +54,49 @@ function errorCodeOf(error: unknown): string | undefined {
 // world-writable directory lets a local attacker pre-create it and DoS the session via
 // sticky-bit unlink failure or a live-listener probe. The leaf is only safe under a
 // private parent that other uids cannot write into (0700, owned by this user).
+// Fails closed (SCHEMA_INVALID) when no uid can be determined: falling back to a shared
+// uid-0 root would reintroduce the predictable shared-/tmp DoS.
 function defaultBrokerRoot(): string {
-  const uid =
-    typeof process.getuid === "function"
-      ? process.getuid()
-      : typeof (process as unknown as { geteuid?: () => number }).geteuid === "function"
-        ? (process as unknown as { geteuid: () => number }).geteuid()
-        : 0;
+  let uid: number | undefined;
+  if (typeof process.getuid === "function") {
+    uid = process.getuid();
+  } else if (typeof (process as unknown as { geteuid?: () => number }).geteuid === "function") {
+    uid = (process as unknown as { geteuid: () => number }).geteuid();
+  } else {
+    try {
+      const info = userInfo();
+      if (typeof info.uid === "number" && Number.isFinite(info.uid)) {
+        uid = info.uid;
+      }
+    } catch {
+      uid = undefined;
+    }
+  }
+  if (uid === undefined) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
   return join("/tmp", `realm-${uid}`);
 }
 
 function resolveTmpRoot(provided: string | undefined): string {
-  if (provided !== undefined && provided !== "/tmp") {
+  if (provided !== undefined) {
     return provided;
   }
   return defaultBrokerRoot();
 }
 
+// The resolved tmp root shared by the broker and the host trust check, so the two
+// components never diverge on root resolution (F-2/F-6).
+export function brokerTmpRootFor(tmpRoot?: string): string {
+  return resolveTmpRoot(tmpRoot);
+}
+
 // The broker socket for one session: resolvedRoot/realm-broker-SESSION/broker.sock. When
-// no tmpRoot is supplied (or it is the shared /tmp), the root is the per-user private
-// directory /tmp/realm-<uid> instead of the shared /tmp itself, so the predictable leaf
-// name is no longer reachable by other uids. An explicit tmpRoot (tests with temp dirs)
-// is used as-is. An id outside the safe set, or a relative root, is SCHEMA_INVALID.
+// no tmpRoot is supplied, the root is the per-user private directory /tmp/realm-<uid>
+// instead of the shared /tmp itself, so the predictable leaf name is no longer reachable
+// by other uids. An explicit tmpRoot (tests with temp dirs) is used as-is, including the
+// literal "/tmp" when a caller truly means the shared root. An id outside the safe set,
+// or a relative root, is SCHEMA_INVALID.
 export function brokerSocketPathFor(sessionId: string, tmpRoot?: string): string {
   const root = resolveTmpRoot(tmpRoot);
   if (!SESSION_ID_PATTERN.test(sessionId) || !root.startsWith("/")) {
@@ -103,16 +125,16 @@ function removeBrokerPath(path: string): void {
   }
 }
 
-// True when a listener answers at socketPath. A bounded dial that times out (a RealmError
-// from dialWithin) means something is there but too slow to accept: treat it as live and
-// refuse to steal the session. A refusal or a missing socket means the directory is stale.
-function brokerListenerLive(socketPath: string) {
+// True only when a listener answers at socketPath (a successful dial). Any failure —
+// including a dial timeout — means the directory is stale: a hung socket stub must not
+// cause a permanent LOCK_CONFLICT by being treated as a live broker.
+function brokerListenerLive(socketPath: string): Promise<boolean> {
   return dialWithin(socketPath, PROBE_TIMEOUT_MS, "TOOL_TIMEOUT").then(
     (socket) => {
       socket.destroy();
       return true;
     },
-    (error: unknown) => error instanceof RealmError,
+    () => false,
   );
 }
 
@@ -182,7 +204,15 @@ function closeServerQuietly(server: Server): Promise<void> {
 // accepted connection dials the upstream daemon socket within the dial bound and pipes
 // bytes both ways with half-close propagation. An upstream dial failure destroys the
 // downstream connection at once. close() destroys every active socket, closes the
-// listener and removes the socket and its directory; it is idempotent.
+// listener and removes the socket and its directory; it is idempotent and never throws:
+// a cleanup failure must not mask the agent exit code (F-7).
+//
+// Residual availability note (F-5): if the private root under sticky /tmp is pre-created
+// by another uid, startup fails closed with SCHEMA_INVALID and the foreign directory is
+// left in place (the victim cannot remove another uid's directory), so that uid's
+// session is DoS'd — but no hijack is possible because the foreign root is never
+// trusted. This is inherent to a predictable path under a sticky-bit directory; the
+// per-user private root confines it to a fail-closed refusal.
 export async function startBroker(options: StartBrokerOptions): Promise<BrokerHandle> {
   const tmpRoot = resolveTmpRoot(options.tmpRoot);
   const socketPath = brokerSocketPathFor(options.sessionId, tmpRoot);
@@ -274,14 +304,14 @@ export async function startBroker(options: StartBrokerOptions): Promise<BrokerHa
     if (errorCodeOf(error) === "EADDRINUSE") {
       throw makeRealmError("LOCK_CONFLICT");
     }
-    removeBrokerPath(dir);
+    try { removeBrokerPath(dir); } catch { /* start error already decided */ }
     throw makeRealmError("SCHEMA_INVALID");
   }
   try {
     chmodSync(socketPath, BROKER_SOCKET_MODE);
   } catch {
     await closeServerQuietly(server);
-    removeBrokerPath(dir);
+    try { removeBrokerPath(dir); } catch { /* start error already decided */ }
     throw makeRealmError("SCHEMA_INVALID");
   }
   let closePromise: Promise<void> | null = null;
@@ -293,11 +323,15 @@ export async function startBroker(options: StartBrokerOptions): Promise<BrokerHa
       }
       actives.clear();
       const done = closeServerQuietly(server);
-      removeBrokerPath(dir);
+      try {
+        removeBrokerPath(dir);
+      } catch {
+        // Cleanup failure must not throw from close(): it would mask the agent exit
+        // code the caller already decided.
+      }
       return done;
     })();
     return closePromise;
   };
   return { socketPath, close };
 }
-

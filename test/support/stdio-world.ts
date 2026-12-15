@@ -212,6 +212,12 @@ function brokerLayoutFor(argv: readonly string[], rig: StdioRig, enabled: boolea
     const brokerDir = brokerPath.slice(0, brokerPath.lastIndexOf("/"));
     mkdirSync(brokerDir, { mode: 0o700, recursive: true });
     chmodSync(brokerDir, 0o700);
+    try {
+      chmodSync(brokerDir.slice(0, brokerDir.lastIndexOf("/")), 0o700);
+    } catch {
+      // The private root must satisfy the host trust check (0700); best-effort here,
+      // the session fails closed exactly as it would with no broker.
+    }
     server = createServer((socket) => {
       socket.destroy();
     });

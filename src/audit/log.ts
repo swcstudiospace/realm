@@ -212,6 +212,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     (input.landlockAbi !== undefined && (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0))) ||
     (input.landlockConnect !== undefined && typeof input.landlockConnect !== "boolean") ||
     (input.broker !== undefined && typeof input.broker !== "boolean") ||
+    (input.broker !== undefined && !(input.host === "muse-ssh" && input.phase === "admission")) ||
     (input.tenancy !== undefined && auditTenancyOf(input.tenancy) === undefined)
   ) {
     throw makeRealmError("SCHEMA_INVALID");

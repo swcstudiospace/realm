@@ -83,7 +83,8 @@ function closedWithin(socket: Socket): Promise<void> {
 }
 
 void test("brokerSocketPathFor derives the /tmp per-session path and refuses unsafe session ids", () => {
-  assert.equal(brokerSocketPathFor(SESSION_ID), `/tmp/realm-broker-${SESSION_ID}/broker.sock`);
+  assert.match(brokerSocketPathFor(SESSION_ID), new RegExp(`^/tmp/realm-\\d+/realm-broker-${SESSION_ID}/broker\\.sock$`));
+  assert.equal(brokerSocketPathFor(SESSION_ID, "/tmp"), `/tmp/realm-broker-${SESSION_ID}/broker.sock`);
   assert.equal(brokerSocketPathFor(SESSION_ID, "/tmp/root"), `/tmp/root/realm-broker-${SESSION_ID}/broker.sock`);
   for (const bad of ["", "../evil", "a/b", "two words", ".hidden"]) {
     assert.throws(

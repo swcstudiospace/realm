@@ -43,7 +43,7 @@ import { createStderrSink } from "../observe/log-file.js";
 import { createMcpServer } from "../mcp/server.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import { describeSettle, exitCodeAfterClose } from "./stdio-settle.js";
-import { brokerSocketPathFor } from "./ssh-broker.js";
+import { brokerSocketPathFor, brokerTmpRootFor } from "./ssh-broker.js";
 
 export type StdioSignal = "SIGTERM" | "SIGINT" | "SIGHUP";
 
@@ -72,6 +72,10 @@ export interface StdioHostInput {
   readonly loadSiwsIdentity?: () => HostIdentity;
   readonly reattach: boolean;
   readonly socketPath: string;
+  // The broker tmp root a muse-ssh session's broker was started with (tests-only seam;
+  // production derives the per-user private root). Absent: the shared default resolution
+  // in src/cli/ssh-broker.ts, so the broker and this host never diverge (F-6).
+  readonly brokerTmpRoot?: string;
   readonly stateDir: string;
   readonly connect: (socketPath: string, selection: ControlSelection, options?: ConnectDaemonOptions) => DaemonClient;
   readonly spawnDaemon: () => void;
@@ -151,20 +155,28 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
   if (input.hostId === "muse-ssh") {
     let brokerPath: string;
     try {
-      brokerPath = brokerSocketPathFor(selection.sessionId);
+      brokerPath = brokerSocketPathFor(selection.sessionId, input.brokerTmpRoot);
     } catch (error: unknown) {
       return fail(format.attachFailure(error));
     }
     let trusted: boolean;
     try {
+      const tmpRoot = brokerTmpRootFor(input.brokerTmpRoot);
       const brokerDir = brokerPath.slice(0, brokerPath.lastIndexOf("/"));
+      const rootStat = lstatSync(tmpRoot);
       const dirStat = lstatSync(brokerDir);
       const sockStat = lstatSync(brokerPath);
-      const uid = typeof process.geteuid === "function" ? process.geteuid() : undefined;
+      const uid =
+        typeof process.geteuid === "function"
+          ? process.geteuid()
+          : typeof process.getuid === "function"
+            ? process.getuid()
+            : undefined;
       trusted =
+        rootStat.isDirectory() && !rootStat.isSymbolicLink() && (rootStat.mode & 0o777) === 0o700 &&
         dirStat.isDirectory() && !dirStat.isSymbolicLink() && (dirStat.mode & 0o777) === 0o700 &&
         sockStat.isSocket() && !sockStat.isSymbolicLink() && (sockStat.mode & 0o777) === 0o600 &&
-        (uid === undefined || (dirStat.uid === uid && sockStat.uid === uid));
+        (uid === undefined || (rootStat.uid === uid && dirStat.uid === uid && sockStat.uid === uid));
     } catch {
       // Missing or unreadable broker fails closed: the broker is the sole dialer on the confined
       // path and ssh-session never degrades to a direct daemon CONNECT grant, so there is no

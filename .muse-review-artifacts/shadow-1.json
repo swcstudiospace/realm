@@ -1,16 +1,16 @@
 {
-  "briefHash": "b27792996a8e954c37fb58e1e64ec37846113668e6478c1ed1d1bcfbf12e240c",
+  "briefHash": "a0f42ab4d3e862a73cb9fb23c0326cf1f20717b20aa68c636f83bcf17bf966cd",
   "verdict": {
-    "briefHash": "b27792996a8e954c37fb58e1e64ec37846113668e6478c1ed1d1bcfbf12e240c",
+    "briefHash": "a0f42ab4d3e862a73cb9fb23c0326cf1f20717b20aa68c636f83bcf17bf966cd",
     "repo": "swcstudiospace/realm",
     "pr": 379,
-    "headSha": "eccbd6dabdfc1dcdad58ad0541cbae12ddb2464c",
+    "headSha": "9ed723f4830f5c3bcd1d89517023d23c40714592",
     "round": 1,
     "score": {
-      "score": 3.5,
+      "score": 2.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 1,
+      "openMajors": 2,
       "openMinors": 1,
       "openNits": 0,
       "minorDeduction": 0.5,
@@ -25,12 +25,12 @@
         "id": "F-1",
         "repo": "swcstudiospace/realm",
         "pr": 379,
-        "headSha": "eccbd6dabdfc1dcdad58ad0541cbae12ddb2464c",
+        "headSha": "9ed723f4830f5c3bcd1d89517023d23c40714592",
         "kind": "correctness",
         "severity": "major",
         "provenance": "panel:ember",
-        "title": "src/cli/ssh-broker.ts brokerSocketPathFor + ensureBrokerDir + removeBrokerPath: predictable shared-/tmp per-session dir lets a different local uid pre-create realm-broker-<sessionId> (sessionId deriva",
-        "body": "src/cli/ssh-broker.ts brokerSocketPathFor + ensureBrokerDir + removeBrokerPath: predictable shared-/tmp per-session dir lets a different local uid pre-create realm-broker-<sessionId> (sessionId derivable from workspace) causing startBroker to fail closed with SCHEMA_INVALID (EPERM on sticky /tmp) or LOCK_CONFLICT (live squatter socket) until the squatter removes it; victim cannot clean another uid's entry. Availability DoS; fails closed with no bypass. Use per-user private dir or random suffix.",
+        "title": "test/cli/ssh-broker.test.ts asserts brokerSocketPathFor(SESSION_ID) equals /tmp/realm-broker-<sessionId>/broker.sock, but src/cli/ssh-broker.ts now resolves the default root to /tmp/realm-<uid> so the",
+        "body": "test/cli/ssh-broker.test.ts asserts brokerSocketPathFor(SESSION_ID) equals /tmp/realm-broker-<sessionId>/broker.sock, but src/cli/ssh-broker.ts now resolves the default root to /tmp/realm-<uid> so the actual path is /tmp/realm-<uid>/realm-broker-<sessionId>/broker.sock; the new test fails deterministically and the suite does not pass as shipped.",
         "disposition": {
           "status": "open",
           "round": 1
@@ -42,16 +42,33 @@
         "id": "F-2",
         "repo": "swcstudiospace/realm",
         "pr": 379,
-        "headSha": "eccbd6dabdfc1dcdad58ad0541cbae12ddb2464c",
+        "headSha": "9ed723f4830f5c3bcd1d89517023d23c40714592",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/cli/ssh-broker.ts resolveTmpRoot only redirects the exact string /tmp to the per-user root, so brokerSocketPathFor(sessionId, '/tmp/') (and equivalent spellings such as /tmp/.) still returns the s",
+        "body": "src/cli/ssh-broker.ts resolveTmpRoot only redirects the exact string /tmp to the per-user root, so brokerSocketPathFor(sessionId, '/tmp/') (and equivalent spellings such as /tmp/.) still returns the shared predictable path, partially defeating the stated per-user isolation for that spelling.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/realm",
+        "pr": 379,
+        "headSha": "9ed723f4830f5c3bcd1d89517023d23c40714592",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
           "path": "src/cli/ssh-broker.ts"
         },
-        "title": "Predictable per-session broker path under shared /tmp plus mandatory fail-closed broker start allows local DoS. Attacker derives victim sessionId from known workspace path and pre-creates /tmp/realm-b",
-        "body": "Predictable per-session broker path under shared /tmp plus mandatory fail-closed broker start allows local DoS. Attacker derives victim sessionId from known workspace path and pre-creates /tmp/realm-broker-<sessionId>/broker.sock layout before victim ssh-session starts. Victim ensureBrokerDir mkdir EEXIST probes live listener -> LOCK_CONFLICT, or attempts to remove sticky-bit attacker-owned dir -> EPERM mapped to SCHEMA_INVALID. In both cases runSshSession fails closed exit 1 and never spawns agent, and removal failure persists across retries until manual cleanup, giving permanent DoS.\n\nChain: 1) Attacker derives victim sessionId via known workspace and pre-creates broker directory/socket 2) Victim runSshSession calls startBroker: mkdir EEXIST, liveness probe sees attacker listener -> LOCK_CONFLICT or dead entry triggers removeBrokerPath which cannot unlink in sticky /tmp -> SCHEMA_INVALID 3) ssh-session fails closed, no agent, no audit admission; attacker repeats",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: stdio-host.ts treats present-but-foreign-owned broker dir/socket as untrusted SCHEMA_INVALID fail-closed, confirming shared /tmp path is unowned before broker creation\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Per-user private root /tmp/realm-<uid> is still predictable and first-writer squattable under shared sticky /tmp. A different local uid who wins the first-writer race (uid predictable from ps /proc /h",
+        "body": "Per-user private root /tmp/realm-<uid> is still predictable and first-writer squattable under shared sticky /tmp. A different local uid who wins the first-writer race (uid predictable from ps /proc /home) pre-creates /tmp/realm-<victimUid> owned by attacker. Victim startBroker does mkdir recursive then lstat ownership/mode check and throws SCHEMA_INVALID on uid mismatch without removing foreign-owned entry. ssh-session consequently fails closed exit 1 before audit admission and spawn, and stdio-host fails closed on missing/untrusted broker. Victim cannot unlink another uid entry in sticky /tmp, so DoS persists across retries until attacker removes it or admin intervenes. No bypass: broker still sole dialer, daemon unreachable without it.\n\nChain: 1) Attacker predicts victim uid (e.g. ps, /proc/*/status, home listing) and pre-creates /tmp/realm-<victimUid> as attacker-owned dir before victim ever runs ssh-session (mkdir under world-writable sticky /tmp has no ownership guard). 2) Victim runSshSession calls startBroker: mkdirSync recursive succeeds on existing dir, lstatSync finds uid mismatch (and/or non-0700 mode) -> SCHEMA_INVALID, no broker dir/socket created. 3) ssh-session catches and returns exit 1 SCHEMA_INVALID, never builds CONNECT rules, writes no admission audit, spawns no agent; any later muse-ssh stdio-host also lstat-fails closed SCHEMA_INVALID. 4) Victim cannot remove attacker-owned /tmp/realm-<uid> (sticky-bit EPERM), attacker repeats or leaves it -> permanent availability DoS of all muse-ssh sessions for that user.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"cross-change fail-closed pair: ssh-session runSshSession fails closed on any startBroker error with no daemon-CONNECT fallback, and stdio-host fails closed on missing or untrusted broker dir/socket, so a squatted root yields no degraded path\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -69,7 +86,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.85"
+        "detail": "score 3 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -198,14 +215,14 @@
         }
       ]
     },
-    "synthesisAt": 1797350493932,
-    "signature": "96ce6495547ffd8a4cf881b599729a74ee231bab966f8e79fa156b8ebbdfadbd"
+    "synthesisAt": 1797350849279,
+    "signature": "606f5502f0c2f1949fc29e8124d2e832e9ca2a00ff8eb4750e349a2908f132a6"
   },
   "panelScore": {
-    "score": 3.5,
+    "score": 2.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
+    "openMajors": 2,
     "openMinors": 1,
     "openNits": 0,
     "minorDeduction": 0.5,
@@ -216,12 +233,12 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 0,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 6,
     "openMinors": 2,
-    "openNits": 0,
+    "openNits": 1,
     "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
@@ -251,12 +268,20 @@
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "src/cli/ssh-broker.ts|security|Predictable per-session broker path under shared /tmp plus mandatory fail-closed broker start allows local DoS. Attacker",
-      "|correctness|src/cli/ssh-broker.ts brokerSocketPathFor + ensureBrokerDir + removeBrokerPath: predictable shared-/tmp per-session dir "
+      "src/cli/ssh-broker.ts|security|Per-user private root /tmp/realm-<uid> is still predictable and first-writer squattable under shared sticky /tmp. A diff",
+      "|correctness|src/cli/ssh-broker.ts resolveTmpRoot only redirects the exact string /tmp to the per-user root, so brokerSocketPathFor(s",
+      "|correctness|test/cli/ssh-broker.test.ts asserts brokerSocketPathFor(SESSION_ID) equals /tmp/realm-broker-<sessionId>/broker.sock, bu"
     ],
     "incumbentOnly": [
-      "src/cli/ssh-broker.ts|security|Predictable per-session broker path (/tmp/realm-broker-<sessionId>/broker.sock) combined with entry's fail-closed start ",
-      "src/cli/ssh-broker.ts|security|Predictable per-session broker path under shared /tmp plus fail-closed start gives persistent local DoS: brokerSocketPat"
+      "src/audit/log.ts|security|Audit log adds broker?: boolean with boolean check but never validates that broker:true only appears with muse-ssh admis",
+      "src/cli/ssh-broker.ts|correctness|brokerListenerLive treats any RealmError from dialWithin as \"live\" including TOOL_TIMEOUT, AUTH_FAILED etc. A hung daemo",
+      "src/cli/ssh-broker.ts|correctness|brokerSocketPathFor called without tmpRoot in stdio-host.test.ts expectation still uses old /tmp path in old test assert",
+      "src/cli/ssh-broker.ts|runtime|close() calls removeBrokerPath(dir) which is sync and can throw SCHEMA_INVALID; close() is awaited in finally of ssh-ses",
+      "src/cli/ssh-broker.ts|security|Broker per-user private root uses /tmp/realm-<uid> with join() but defaultBrokerRoot returns /tmp/realm-uid; trust check",
+      "src/cli/ssh-broker.ts|security|The new per-user root /tmp/realm-<uid> only moves the predictable squat one level up: /tmp is shared and sticky, so a di",
+      "src/cli/ssh-broker.ts|security|defaultBrokerRoot falls back to uid 0 when getuid unavailable (Windows, sandboxed), causing all users to share /tmp/real",
+      "src/cli/ssh-broker.ts|security|startBroker root-stat check: if root exists with wrong mode but owned by euid, it chmods to 0700, but if root was pre-cr",
+      "src/cli/stdio-host.ts|correctness|stdio-host.ts trust check slices brokerPath string and lstatSync dir+socket but does not follow the same resolveTmpRoot "
     ]
   },
   "perLens": [
@@ -269,7 +294,7 @@
     },
     {
       "lens": "ember",
-      "raised": 1,
+      "raised": 2,
       "matched": 0,
       "precision": 0,
       "recall": 0
@@ -297,7 +322,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-379-eccbd6dabdfc",
+    "runId": "ci-swcstudiospace/realm-379-9ed723f4830f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
