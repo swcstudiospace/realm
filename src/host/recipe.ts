@@ -555,17 +555,25 @@ function planJsonUninstall(recipe: Extract<InstallRecipe, { kind: "json-merge" }
   return planJsonUninstallCore(recipe, state, "json-merge");
 }
 
-function planJsonUninstallCore(recipe: JsonMergeShape, state: PlanState, entryKind: EntryKind): RecipePlan {
+function planJsonUninstallCore(recipe: JsonMergeShape, state: PlanState, entryKind: EntryKind, excludePath?: string): RecipePlan {
   validateKeyPath(recipe.keyPath);
   validateJsonMembers(recipe);
   // For plain json-merge the receipt holds one entry of the kind: it is found by
   // kind alone, and a path that no longer matches the recipe's file is drifted,
   // never a silent no-op. The ssh settings companion shares this core with a
-  // second ssh entry in the same receipt, so there the exact path selects it.
+  // second ssh entry in the same receipt, so there the settings entry is the
+  // ssh entry that is not the forced line's file: it is found by kind excluding
+  // that file, and a path that no longer matches is drifted, never a silent
+  // no-op. No such entry at all (a legacy receipt written before the companion
+  // existed) stays a no-op.
+  const desiredPath = requireRelPath(recipe.file);
   const entry =
     entryKind === "json-merge"
       ? state.receipt.find((candidate) => candidate.kind === entryKind)
-      : state.receipt.find((candidate) => candidate.kind === entryKind && candidate.path === requireRelPath(recipe.file));
+      : (state.receipt.find((candidate) => candidate.kind === entryKind && candidate.path === desiredPath) ??
+        (excludePath === undefined
+          ? undefined
+          : state.receipt.find((candidate) => candidate.kind === entryKind && candidate.path !== excludePath)));
   if (entry === undefined) {
     return { changes: [], entries: [] };
   }
@@ -1154,7 +1162,7 @@ function planSshUninstall(recipe: SshForcedRecipe, state: PlanState): RecipePlan
   if (recipe.settings === undefined) {
     return forced;
   }
-  const settings = planJsonUninstallCore(recipe.settings, state, "ssh-forced-command");
+  const settings = planJsonUninstallCore(recipe.settings, state, "ssh-forced-command", requireRelPath(recipe.file));
   return { changes: [...forced.changes, ...settings.changes], entries: [] };
 }
 

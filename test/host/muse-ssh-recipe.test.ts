@@ -138,6 +138,35 @@ void test("HOSTID-01 muse-ssh: a completed recipe refuses a foreign line for the
   );
 });
 
+void test("HOSTID-01 muse-ssh: uninstall with a renamed settings path is drifted, never a silent no-op", () => {
+  const recipe = completedRecipe();
+  const plan = planRecipe(recipe, planState("install", new Map([[SSH_FILE, NEIGHBOR_LINE]])));
+  const settingsAfter = plan.changes.find((change) => change.path === SETTINGS_FILE)?.after;
+  const sshAfter = plan.changes.find((change) => change.path === SSH_FILE)?.after;
+  assert.ok(typeof settingsAfter === "string" && typeof sshAfter === "string");
+  const renamed = { ...recipe, settings: { ...recipe.settings!, file: ".config/muse/settings-renamed.json" } };
+  assert.throws(
+    () =>
+      planRecipe(
+        renamed,
+        planState(
+          "uninstall",
+          new Map([
+            [SSH_FILE, sshAfter],
+            [SETTINGS_FILE, settingsAfter],
+          ]),
+          plan.entries,
+        ),
+      ),
+    (error: unknown) => error instanceof HostRefusal && error.refusal === "drifted",
+  );
+  // A legacy receipt with no settings entry still uninstalls as a no-op for the companion.
+  const forcedOnly = plan.entries.filter((entry) => entry.path === SSH_FILE);
+  const legacy = planRecipe(recipe, planState("uninstall", new Map([[SSH_FILE, sshAfter]]), forcedOnly));
+  assert.equal(legacy.changes.find((change) => change.path === SETTINGS_FILE), undefined);
+  assert.equal(legacy.changes.find((change) => change.path === SSH_FILE)?.after, NEIGHBOR_LINE);
+});
+
 // ---- status against the unmodified table recipe --------------------------------------
 //
 // Status builds its adapter from the runtime table, whose muse-ssh recipe carries the empty
