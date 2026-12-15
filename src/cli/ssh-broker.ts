@@ -50,32 +50,67 @@ function errorCodeOf(error: unknown): string | undefined {
   return undefined;
 }
 
-// Per-user private root for broker sockets: a predictable leaf name under a shared
-// world-writable directory lets a local attacker pre-create it and DoS the session via
-// sticky-bit unlink failure or a live-listener probe. The leaf is only safe under a
-// private parent that other uids cannot write into (0700, owned by this user).
-// Fails closed (SCHEMA_INVALID) when no uid can be determined: falling back to a shared
-// uid-0 root would reintroduce the predictable shared-/tmp DoS.
-function defaultBrokerRoot(): string {
-  let uid: number | undefined;
+// F-2: the per-user root must not be a predictable leaf under shared sticky /tmp,
+// where another local uid can pre-create /tmp/realm-<uid> and every startBroker then
+// fails closed with SCHEMA_INVALID while the foreign directory (which the victim
+// cannot unlink under the sticky bit) stays in place, persistently DoS-ing all
+// muse-ssh sessions for that uid. The default root is therefore a leaf under a
+// private parent other uids cannot write into: XDG_RUNTIME_DIR (/run/user/<uid>,
+// 0700) when present and private, else a 0700 leaf under HOME. Only when neither
+// private parent is usable does it fall back to the legacy /tmp/realm-<uid> leaf.
+// Fails closed (SCHEMA_INVALID) when no uid can be determined.
+function currentUid(): number {
   if (typeof process.getuid === "function") {
-    uid = process.getuid();
-  } else if (typeof (process as unknown as { geteuid?: () => number }).geteuid === "function") {
-    uid = (process as unknown as { geteuid: () => number }).geteuid();
-  } else {
+    return process.getuid();
+  }
+  if (typeof (process as unknown as { geteuid?: () => number }).geteuid === "function") {
+    return (process as unknown as { geteuid: () => number }).geteuid();
+  }
+  try {
+    const info = userInfo();
+    if (typeof info.uid === "number" && Number.isFinite(info.uid)) {
+      return info.uid;
+    }
+  } catch {
+    // fall through to the refusal below
+  }
+  throw makeRealmError("SCHEMA_INVALID");
+}
+
+function isPrivateDir(path: string, uid: number, require700: boolean): boolean {
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== uid) {
+      return false;
+    }
+    return require700 ? (stat.mode & 0o777) === 0o700 : (stat.mode & 0o022) === 0;
+  } catch {
+    return false;
+  }
+}
+
+function privateRootFor(uid: number): string | undefined {
+  const runtimeDir = process.env["XDG_RUNTIME_DIR"];
+  if (runtimeDir !== undefined && runtimeDir.startsWith("/") && isPrivateDir(runtimeDir, uid, true)) {
+    return join(runtimeDir, `realm-${String(uid)}`);
+  }
+  let home: string | undefined = process.env["HOME"];
+  if (home === undefined || !home.startsWith("/")) {
     try {
-      const info = userInfo();
-      if (typeof info.uid === "number" && Number.isFinite(info.uid)) {
-        uid = info.uid;
-      }
+      home = userInfo().homedir;
     } catch {
-      uid = undefined;
+      home = undefined;
     }
   }
-  if (uid === undefined) {
-    throw makeRealmError("SCHEMA_INVALID");
+  if (home !== undefined && home.startsWith("/") && isPrivateDir(home, uid, false)) {
+    return join(home, ".realm-broker", `realm-${String(uid)}`);
   }
-  return join("/tmp", `realm-${String(uid)}`);
+  return undefined;
+}
+
+function defaultBrokerRoot(): string {
+  const uid = currentUid();
+  return privateRootFor(uid) ?? join("/tmp", `realm-${String(uid)}`);
 }
 
 function resolveTmpRoot(provided: string | undefined): string {
@@ -92,11 +127,11 @@ export function brokerTmpRootFor(tmpRoot?: string): string {
 }
 
 // The broker socket for one session: resolvedRoot/realm-broker-SESSION/broker.sock. When
-// no tmpRoot is supplied, the root is the per-user private directory /tmp/realm-<uid>
-// instead of the shared /tmp itself, so the predictable leaf name is no longer reachable
-// by other uids. An explicit tmpRoot (tests with temp dirs) is used as-is, including the
-// literal "/tmp" when a caller truly means the shared root. An id outside the safe set,
-// or a relative root, is SCHEMA_INVALID.
+// no tmpRoot is supplied, the root is the per-user private directory under
+// XDG_RUNTIME_DIR or HOME (see defaultBrokerRoot), so a predictable leaf under shared
+// sticky /tmp is not reachable by other uids (F-2). An explicit tmpRoot (tests with
+// temp dirs) is used as-is, including the literal "/tmp" when a caller truly means
+// the shared root. An id outside the safe set, or a relative root, is SCHEMA_INVALID.
 export function brokerSocketPathFor(sessionId: string, tmpRoot?: string): string {
   const root = resolveTmpRoot(tmpRoot);
   if (!SESSION_ID_PATTERN.test(sessionId) || !root.startsWith("/")) {
