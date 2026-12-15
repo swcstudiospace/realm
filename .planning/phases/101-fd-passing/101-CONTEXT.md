@@ -1,0 +1,2 @@
+# Phase 101 Context: fd-passing control channel
+HITL 2026-12-15: fd_passing. Phase 89 shipped Landlock pre-exec confinement whose CONNECT leg needs ABI>=5; this host kernel 6.8 = ABI4, launcher exits 97, ssh-session refuses launch closed. Design spike in flight (FdPassingDesign): who holds control connection today, what mediation buys on ABI4 vs degrade, smallest shape under gate-closure + ssh-spawn allowlist constraints.

@@ -364,6 +364,13 @@ HITL 2026-12-14 (owner answers): heal autonomy full_auto; heal surface CLI+Omp+M
 - [x] **V15-SUB**: Env-configured Substrate MCP reader backs knowledge tools with memory/docs search, fail-closed when unset/down — taken into Phase 97
 - [x] **V15-ADOPT**: Per-cause detectors + fixes for projects that don't use Realm tools, surfaced in doctor + runbook — taken into Phase 98
 
+## v18.0 Remote Muse connector (HITL 2026-12-15)
+
+HITL 2026-12-15 (owner answers): abi5=fd_passing; folder_shape=folder_pin_file; live_probe=muse_app_real (owner connects Muse app after fix; host-side evidence verified here).
+
+- [ ] **V18-FDPASS**: On Landlock ABI<5 hosts, ssh-session launches with the control channel mediated by fd-passing through the supervisor (never a plain unconfined launch); FS confinement intact; residual documented — Phase 101
+- [ ] **V18-PIN**: Folder pin-file activation (per-folder, policy-gated), launcher binary shipped in release, tailscale+ssh replicable runbook + install/doctor coherence — Phase 102
+
 ## v17.0 Sandbox home access (found by v16 live proof, 2026-12-15)
 
 - [x] **V17-HOME**: The sandbox image's HOME (/sandbox: gitconfig, corepack cache, pnpm store, ~/.ssh) is reachable inside a Realm: the rendered Landlock filesystem policy grants /sandbox read-write (scratch-class). Taken into Phase 100.

@@ -1,0 +1,2 @@
+# Phase 102 Context: folder pin activation + replicable install
+HITL 2026-12-15: folder_pin_file + muse_app_real probe. Today: per-key forced command pins one --workspace at install. Target: folder-local pin selects workspace at session start (policy workspaceRoots + ACTIVE conjunction still gate), launcher binary shipped in release tarball, runbook for other users (tailscale join, sshd key-only, install muse-ssh, egress for tailnet peers), doctor coherence. PinFileDesign spike in flight.
