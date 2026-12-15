@@ -660,7 +660,6 @@ void test("the fd-inherited daemon transport is destroyed on stdin-end teardown 
     });
   });
   let child: ChildProcess | undefined;
-  let childExited = false;
   let stdout = "";
   try {
     const spawned = spawn(process.execPath, [entry, "mcp", "--workspace", WORKSPACE], {
@@ -684,7 +683,6 @@ void test("the fd-inherited daemon transport is destroyed on stdin-end teardown 
     const exited = new Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>((resolve, reject) => {
       spawned.once("error", reject);
       spawned.once("close", (code: number | null, signal: NodeJS.Signals | null) => {
-        childExited = true;
         resolve({ code, signal });
       });
     });
