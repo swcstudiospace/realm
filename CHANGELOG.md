@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.17.3] - 2026-12-15
+
+### Fixed
+- fix(sandbox): /sandbox symlink to baked home on scratch volume (Phase 100 follow-up) (#372) (0409918c)
+
 ## [0.17.2] - 2026-12-15
 
 ### Fixed
