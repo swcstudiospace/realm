@@ -56,9 +56,10 @@ function errorCodeOf(error: unknown): string | undefined {
 // cannot unlink under the sticky bit) stays in place, persistently DoS-ing all
 // muse-ssh sessions for that uid. The default root is therefore a leaf under a
 // private parent other uids cannot write into: XDG_RUNTIME_DIR (/run/user/<uid>,
-// 0700) when present and private, else a 0700 leaf under HOME. Only when neither
-// private parent is usable does it fall back to the legacy /tmp/realm-<uid> leaf.
-// Fails closed (SCHEMA_INVALID) when no uid can be determined.
+// 0700) when present and private, else a 0700 leaf under HOME. When neither private
+// parent is usable the default fails closed (SCHEMA_INVALID) instead of falling back
+// to the predictable /tmp/realm-<uid> leaf. Also fails closed when no uid can be
+// determined.
 function currentUid(): number {
   if (typeof process.getuid === "function") {
     return process.getuid();
@@ -110,7 +111,11 @@ function privateRootFor(uid: number): string | undefined {
 
 function defaultBrokerRoot(): string {
   const uid = currentUid();
-  return privateRootFor(uid) ?? join("/tmp", `realm-${String(uid)}`);
+  const root = privateRootFor(uid);
+  if (root === undefined) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return root;
 }
 
 function resolveTmpRoot(provided: string | undefined): string {
@@ -129,9 +134,12 @@ export function brokerTmpRootFor(tmpRoot?: string): string {
 // The broker socket for one session: resolvedRoot/realm-broker-SESSION/broker.sock. When
 // no tmpRoot is supplied, the root is the per-user private directory under
 // XDG_RUNTIME_DIR or HOME (see defaultBrokerRoot), so a predictable leaf under shared
-// sticky /tmp is not reachable by other uids (F-2). An explicit tmpRoot (tests with
-// temp dirs) is used as-is, including the literal "/tmp" when a caller truly means
-// the shared root. An id outside the safe set, or a relative root, is SCHEMA_INVALID.
+// sticky /tmp is not reachable by other uids (F-2); when neither private parent is
+// usable the default fails closed instead of using /tmp. An explicit tmpRoot is used
+// as-is for path derivation, but startBroker additionally requires it to be a 0700
+// directory owned by euid, so the literal "/tmp" (1777 root-owned) is rejected with
+// SCHEMA_INVALID and cannot start a broker. An id outside the safe set, or a relative
+// root, is SCHEMA_INVALID.
 export function brokerSocketPathFor(sessionId: string, tmpRoot?: string): string {
   const root = resolveTmpRoot(tmpRoot);
   if (!SESSION_ID_PATTERN.test(sessionId) || !root.startsWith("/")) {
