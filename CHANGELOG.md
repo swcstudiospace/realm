@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-15
+
+### Fixed
+- fix(confinement): grant the agent binary dir (RO) and agent state dir (RW) in Landlock rules (#380) (eeaee853)
+
 ## [0.18.0] - 2026-12-15
 
 ### Changed
