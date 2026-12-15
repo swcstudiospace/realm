@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.2] - 2026-12-15
+
+### Added
+- feat(ssh): byte-proxy broker for the muse-ssh control channel (Phase 101) (#379) (53185b63)
+
 ## [0.18.1] - 2026-12-15
 
 ### Fixed
