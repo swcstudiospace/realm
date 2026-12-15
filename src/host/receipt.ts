@@ -38,6 +38,9 @@ export interface ReceiptEntry {
   readonly createdDirs?: readonly (readonly string[])[];
   // text-block, toml-table, yaml-map: the newline or blank line Realm added before its block, table or parent.
   readonly separatorAdded?: boolean;
+  // ssh-forced-command: the resolved absolute agent path the forced line execs
+  // (recorded at install time, when PATH resolution ran).
+  readonly agent?: string;
 }
 
 export interface Receipt {
@@ -63,7 +66,7 @@ const MAX_DIR_DEPTH = 16;
 const HASH = /^[0-9a-f]{64}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 const RECIPE_KINDS: readonly string[] = ["json-merge", "text-block", "toml-table", "yaml-map", "bundle-copy", "ssh-forced-command"];
-const ENTRY_KEYS = ["path", "kind", "beforeSha256", "afterSha256", "ownedSha256", "createdFile", "createdParents", "createdDirs", "separatorAdded"];
+const ENTRY_KEYS = ["path", "kind", "beforeSha256", "afterSha256", "ownedSha256", "createdFile", "createdParents", "createdDirs", "separatorAdded", "agent"];
 const RECEIPT_KEYS = ["schemaVersion", "hostId", "recipeKind", "state", "configHome", "createdAt", "entries"];
 
 function reject(): never {
@@ -136,6 +139,21 @@ function parseEntry(value: unknown, recipeKind: string): ReceiptEntry {
   if (obj["createdDirs"] !== undefined) {
     entry.createdDirs = segmentLists(obj["createdDirs"], MAX_DIR_LISTS, MAX_DIR_DEPTH, (segment) => isSafeRelPath(segment));
   }
+  if (obj["agent"] !== undefined) {
+    const agent = obj["agent"];
+    if (
+      recipeKind !== "ssh-forced-command" ||
+      typeof agent !== "string" ||
+      !isAbsolute(agent) ||
+      agent.length > 4096 ||
+      agent.includes("\0") ||
+      agent.includes("\n") ||
+      agent.includes("\r")
+    ) {
+      return reject();
+    }
+    entry.agent = agent;
+  }
   return entry;
 }
 
@@ -197,6 +215,7 @@ function entryRecord(entry: ReceiptEntry): Record<string, unknown> {
     ...(entry.createdParents === undefined ? {} : { createdParents: entry.createdParents }),
     ...(entry.createdDirs === undefined ? {} : { createdDirs: entry.createdDirs }),
     ...(entry.separatorAdded === undefined ? {} : { separatorAdded: entry.separatorAdded }),
+    ...(entry.agent === undefined ? {} : { agent: entry.agent }),
   };
 }
 

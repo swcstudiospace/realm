@@ -6,7 +6,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync, mkdirSync } from "node:fs";
+import { chmodSync, readFileSync, readdirSync, statSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHostAdapter } from "../../src/host/adapter.js";
 import { defaultManifestFor } from "../../src/host/manifest.js";
@@ -35,6 +35,7 @@ const ALLOWED: readonly Allowed[] = [
   // install replaces; it holds no Realm secret, token or env value. The filename is likewise the file Realm owns one line in.
   { text: '"keyLine":', hosts: ["muse-ssh"], reason: "the structural member naming the public key line the forced command binds; the table value is empty and no Realm secret rides it" },
   { text: "authorized_keys", hosts: ["muse-ssh"], reason: "the filename of the one line the ssh-forced-command recipe owns; a name, not key material" },
+  { text: '"keyPath":', hosts: ["muse-ssh"], reason: "the structural member naming where the settings companion entry lives in settings.json; it holds no value of Realm's" },
 ];
 
 const MCP_CONFIG: readonly HostId[] = HOST_IDS.filter((id) => HOST_RUNTIMES[id].integration === "mcp-config");
@@ -143,7 +144,18 @@ for (const id of WITH_RECIPE) {
       entry.recipe?.kind === "ssh-forced-command"
         ? { workspace: "/workspace", keyLine: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHostKeyMaterial0000 fixture-host" }
         : {};
-    const result = await adapter.install(host.env, { dryRun: false, configHome, ...sshValues });
+    // An ssh-forced-command install resolves its bare agent name through PATH: stand a
+    // fixture muse executable on the env's pathDirs for that host.
+    let installEnv = host.env;
+    if (entry.recipe?.kind === "ssh-forced-command") {
+      const agentBin = join(host.root, "agent-bin");
+      mkdirSync(agentBin, { recursive: true });
+      const agentPath = join(agentBin, "muse");
+      writeFileSync(agentPath, "#!/bin/sh\nexit 0\n");
+      chmodSync(agentPath, 0o755);
+      installEnv = { ...host.env, pathDirs: [agentBin] };
+    }
+    const result = await adapter.install(installEnv, { dryRun: false, configHome, ...sshValues });
     assert.equal(result.outcome, "installed", id);
     const written = filesUnder(configHome);
     assert.ok(written.length > 0, `${id}: the install wrote at least one file`);

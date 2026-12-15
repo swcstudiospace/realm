@@ -28,6 +28,7 @@ import { loadPolicyFile } from "../core/policy.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { connectDaemon, selectionOf } from "../daemon/client.js";
 import { launchFilteredDaemon } from "../daemon/launch.js";
+import { resolveAgentPath } from "../host/agent-path.js";
 import { createDaemonAttach, type DaemonAttachResult } from "../host/attach.js";
 import { BOOT_BOUNDS, withStartupBudget } from "../host/boot.js";
 import { buildConfinementRules } from "../host/confinement/landlock-rules.js";
@@ -76,6 +77,9 @@ export interface SshSessionOptions {
   // session closed: it never degrades to a direct daemon CONNECT grant, keeping the broker
   // the sole dialer.
   readonly startBroker?: StartBroker;
+  // The agent resolution seam (tests only): replaces the PATH/wrapper-hop lookup
+  // (default: resolveAgentPath over this verb's PATH).
+  readonly resolveAgent?: (agent: string, pathDirs: readonly string[]) => string;
 }
 
 // Probes the host Landlock ABI through the launcher at launcherPath (its --probe-abi mode is
@@ -358,19 +362,35 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         options.landlockAbiTestOverride ??
         (options.probeLandlockAbi ?? defaultProbeLandlockAbi)(launcherPath);
       const buildRules = options.buildRules ?? buildConfinementRules;
-      // The agent's own directories, threaded into the rules (main #380): agent bin dir RO,
-      // agent state dir (~/.local/share/muse) RW. A relative agent command names no dir.
+      // The agent command resolves to an absolute executable path before the rules are
+      // built (a bare name through this verb's PATH, following the one wrapper hop to the
+      // real binary: the grant must cover the binary the confined exec actually reaches,
+      // not the wrapper on PATH). An unresolvable agent refuses the session. The directory
+      // holding the resolved agent is granted read-only (the native launcher maps RO to
+      // EXECUTE): agent installs live outside the system paths (~/.local/bin for Muse),
+      // so without the grant the confined exec dies with Landlock EACCES (ssh exit 126,
+      // SPE-48298). The agent's per-user state directory under home
+      // (~/.local/share/muse) is granted read-write: the agent writes its session state
+      // there continuously, and a read-only state dir would trade the exec failure for a
+      // later write failure. The muse-ssh active marker directory under stateDir is the
+      // one stateDir subtree granted read-write (the confined MCP process writes its
+      // live marker there); the rules builder validates its exact shape.
       const agentCommand = parsed.agent[0];
-      const agentBinDir =
-        agentCommand !== undefined && isAbsolute(agentCommand) ? dirname(agentCommand) : undefined;
+      if (agentCommand === undefined) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+      const resolveAgent = options.resolveAgent ?? resolveAgentPath;
+      const resolvedAgent = resolveAgent(agentCommand, (input.env["PATH"] ?? "").split(":"));
+      const agentBinDir = dirname(resolvedAgent);
       const built = buildRules({
         root: selection.workspaceRoot,
         stateDir: input.stateDir,
         controlSocket: broker.socketPath,
         home,
         museConfigDir,
-        ...(agentBinDir === undefined ? {} : { agentBinDir }),
+        agentBinDir,
         agentStateDir: join(home, ".local", "share", "muse"),
+        museSshActiveDir: join(input.stateDir, "hosts", "muse-ssh-active"),
         landlockAbi,
       });
       if (!built.available) {
@@ -398,7 +418,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       const code = await spawnConfined({
         launcherPath,
         rules: built.rules,
-        agent: parsed.agent,
+        agent: [resolvedAgent, ...parsed.agent.slice(1)],
         env: scrubbedEnv(input.env),
         cwd: selection.workspaceRoot,
       });

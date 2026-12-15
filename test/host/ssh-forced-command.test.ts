@@ -13,12 +13,14 @@ const SSH_RECIPE: InstallRecipe = {
   file: "authorized_keys",
   homeRole: "mcp",
   workspace: "/srv/ws",
-  agent: ["muse"],
+  // The planner requires the resolved absolute agent (the installer resolves the
+  // table's bare name through PATH before planning).
+  agent: ["/opt/fake/bin/muse"],
   keyLine: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test",
 };
 
 const SSH_LINE =
-  'command="realm ssh-session --workspace /srv/ws -- muse",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test';
+  'command="realm ssh-session --workspace /srv/ws -- /opt/fake/bin/muse",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test';
 
 function planState(operation: PlanState["operation"], files: PlanState["files"], receipt: PlanState["receipt"] = []): PlanState {
   return { operation, files, dirs: new Set([""]), listings: new Map(), receipt, bundle: [] };
@@ -41,6 +43,24 @@ void test("ssh-forced-command appends one owned line and refuses a foreign same-
   );
 });
 
+void test("ssh-forced-command legacy uninstall resolves old authorized_keys under new .ssh/authorized_keys home", () => {
+  const other = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7 other@test\n";
+  const installed = other + SSH_LINE + "\n";
+  // Legacy receipt: old ".ssh" home + "authorized_keys"; new recipe file ".ssh/authorized_keys" under ".".
+  // PlanState is built from the new home-relative paths (".ssh/authorized_keys").
+  const legacyEntry = {
+    path: "authorized_keys",
+    kind: "ssh-forced-command" as const,
+    beforeSha256: null,
+    afterSha256: sha256Text(installed),
+    ownedSha256: sha256Text(SSH_LINE),
+    createdFile: false,
+  };
+  const migratedRecipe: InstallRecipe = { ...SSH_RECIPE, file: ".ssh/authorized_keys" };
+  const plan = planRecipe(migratedRecipe, planState("uninstall", new Map(Object.entries({ ".ssh/authorized_keys": installed })), [legacyEntry]));
+  assert.equal(plan.changes.find((change) => change.path === ".ssh/authorized_keys")?.after, other);
+});
+
 void test("ssh-forced-command updates its owned line in place and uninstall removes only it", () => {
   const other = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC7 other@test\n";
   const first = planRecipe(SSH_RECIPE, planState("install", new Map(Object.entries({ authorized_keys: other }))));
@@ -52,7 +72,7 @@ void test("ssh-forced-command updates its owned line in place and uninstall remo
   const updated = second.changes[0]?.after;
   assert.ok(updated !== null && updated !== undefined);
   assert.equal(updated.split("ssh-ed25519").length - 1, 1);
-  assert.match(updated, /--workspace \/srv\/ws2 -- muse/);
+  assert.match(updated, /--workspace \/srv\/ws2 -- \/opt\/fake\/bin\/muse/);
   assert.equal(updated.includes("/srv/ws --"), false);
   assert.ok(updated.startsWith(other));
   const removed = planRecipe(SSH_RECIPE, planState("uninstall", new Map(Object.entries({ authorized_keys: installed })), [entry]));

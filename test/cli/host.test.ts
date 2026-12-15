@@ -179,6 +179,14 @@ void test("HOST-07: muse-ssh install requires --workspace and --key-line as a us
   assert.equal(r.reads.count, 0, "no config was read");
   const keyFile = join(r.host.configHome, "authorized_keys");
   assert.equal(existsSync(keyFile), false);
+  // The install resolves the recipe's bare agent name through PATH: stand a fixture
+  // fixture-host executable on the rig env's PATH.
+  const agentBin = join(r.host.home, "agent-bin");
+  mkdirSync(agentBin, { recursive: true });
+  const agentPath = join(agentBin, "fixture-host");
+  writeFileSync(agentPath, "#!/bin/sh\nexit 0\n");
+  chmodSync(agentPath, 0o755);
+  (r.deps.env as { PATH: string }).PATH = agentBin;
   const installed = await realmHost(r, "install", "muse-ssh", "--workspace", "/srv/ws", "--key-line", keyLine);
   const row = json(installed) as { id: string; status: string; dryRun: boolean; actions: unknown[] };
   assert.equal(row.id, "muse-ssh");
@@ -186,7 +194,7 @@ void test("HOST-07: muse-ssh install requires --workspace and --key-line as a us
   assert.equal(row.dryRun, false);
   assert.equal(
     readFileSync(keyFile, "utf8"),
-    `command="realm ssh-session --workspace /srv/ws -- fixture-host",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${keyLine}\n`,
+    `command="realm ssh-session --workspace /srv/ws -- ${agentPath}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${keyLine}\n`,
   );
 });
 

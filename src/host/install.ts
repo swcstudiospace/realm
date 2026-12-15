@@ -160,6 +160,10 @@ export interface HostOperationRequest {
   // which the shipped table leaves empty, so planning then refuses SCHEMA_INVALID.
   readonly workspace?: string;
   readonly keyLine?: string;
+  // The resolved absolute agent path for an ssh-forced-command install (the adapter
+  // resolves the recipe's bare agent name through PATH before planning, so the forced
+  // line and the receipt entry record the absolute path the confined spawn execs).
+  readonly resolvedAgent?: string;
 }
 
 export interface HostPlan {
@@ -299,8 +303,16 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
   // line replace the table's empty placeholders; every other recipe is untouched.
   const declared = request.recipe;
   const recipe =
-    declared?.kind === "ssh-forced-command" && (request.workspace !== undefined || request.keyLine !== undefined)
-      ? { ...declared, workspace: request.workspace ?? declared.workspace, keyLine: request.keyLine ?? declared.keyLine }
+    declared?.kind === "ssh-forced-command" &&
+    (request.workspace !== undefined || request.keyLine !== undefined || request.resolvedAgent !== undefined)
+      ? {
+          ...declared,
+          workspace: request.workspace ?? declared.workspace,
+          keyLine: request.keyLine ?? declared.keyLine,
+          ...(request.resolvedAgent === undefined
+            ? {}
+            : { agent: [request.resolvedAgent, ...declared.agent.slice(1)] }),
+        }
       : declared;
   if (recipe === null) {
     throw new HostRefusal("recipe-pending");

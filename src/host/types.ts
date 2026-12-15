@@ -105,6 +105,17 @@ export type InstallRecipe =
       // The public key line whose key the forced command binds.
       readonly keyLine: string;
       readonly homeRole?: HostHomeSpec["role"];
+      // Optional companion json-merge entry the same install writes (muse-ssh: the
+      // mcpServers.realm settings entry labelling the session --host muse-ssh), planned
+      // and owned through the json-merge machinery but receipted under this recipe's
+      // kind. `file` is relative to the same install home as `file` above.
+      readonly settings?: {
+        readonly file: string;
+        readonly keyPath: readonly string[];
+        readonly value: unknown;
+        readonly seed?: Readonly<Record<string, unknown>>;
+        readonly refuseIfPresent?: readonly string[];
+      };
     };
 
 // A path whose presence means a new recipe file would hide older host content: below the user's home ("home") or below the

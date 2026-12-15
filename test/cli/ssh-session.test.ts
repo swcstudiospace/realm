@@ -63,6 +63,11 @@ const availableRules = (() => ({
   connect: true,
 })) as never;
 
+// The resolution seam for hermetic tests whose agent names no real executable: a bare
+// name resolves under /fake-bin, an absolute path passes through. The real resolver
+// is exercised by the PATH-fixture tests below.
+const fakeResolveAgent = (agent: string): string => (agent.startsWith("/") ? agent : `/fake-bin/${agent}`);
+
 void test("ssh-session spawns the agent once, confined and env-scrubbed, after every check", async () => {
   const fx = fixture();
   const daemon = new FakeDaemon({ root: fx.workspace });
@@ -78,6 +83,7 @@ void test("ssh-session spawns the agent once, confined and env-scrubbed, after e
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
     landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
     },
@@ -86,7 +92,7 @@ void test("ssh-session spawns the agent once, confined and env-scrubbed, after e
   assert.equal(rec.calls.length, 1);
   const call = rec.calls[0];
   assert.ok(call !== undefined);
-  assert.deepEqual([...call.agent], ["muse"]);
+  assert.deepEqual([...call.agent], ["/fake-bin/muse"]);
   assert.equal(call.cwd, fx.workspace);
   assert.equal(call.launcherPath, fx.launcherPath);
   assert.deepEqual(Object.keys(call.env).filter((key) => key.startsWith("REALM_")), []);
@@ -158,6 +164,7 @@ void test("ssh-session refuses when the launcher binary is absent and spawns not
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
     landlockAbiTestOverride: 5,
       launcherPath: join(fx.stateDir, "no-such-launcher"),
     },
@@ -201,6 +208,7 @@ void test("ssh-session threads a probed ABI 4 into the real rules: no CONNECT le
       spawnConfined: rec.spawnConfined,
       // No buildRules fake and no landlockAbi value: the session must probe through the
       // injected probe seam and build the real rules from the probed value.
+      resolveAgent: fakeResolveAgent,
       probeLandlockAbi: (launcherPath: string) => {
         probedWith.push(launcherPath);
         return 4;
@@ -233,6 +241,7 @@ void test("ssh-session with a threaded ABI 5 keeps the CONNECT leg and audits it
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
       buildRules: buildConfinementRules,
+      resolveAgent: fakeResolveAgent,
       landlockAbi: 5,
       launcherPath: fx.launcherPath,
     },
@@ -261,6 +270,7 @@ void test("ssh-session threads the agent command's directory and the home state 
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
       buildRules: buildConfinementRules,
+      resolveAgent: fakeResolveAgent,
       landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
     },
@@ -279,13 +289,25 @@ void test("ssh-session threads the agent command's directory and the home state 
   assert.equal(rules.readWrite.includes(join(fx.home, ".local", "share", "muse")), true);
 });
 
-void test("ssh-session derives no bin grant from a relative agent command", async () => {
+void test("ssh-session resolves a bare agent through PATH (wrapper hop) and grants its bin dir and the marker dir", async () => {
   const fx = fixture();
   const daemon = new FakeDaemon({ root: fx.workspace });
   const rec = recorder();
+  // The reference-host shape: PATH finds a wrapper script whose exec line invokes the
+  // real launcher in another directory. The confined spawn must exec the launcher and
+  // the rules must grant the launcher's directory — the wrapper's dir is never granted.
+  const realBin = join(fx.home, ".local", "bin");
+  mkdirSync(realBin, { recursive: true });
+  const launcher = join(realBin, "muse-launcher");
+  writeFileSync(launcher, "#!/bin/sh\nexit 0\n");
+  chmodSync(launcher, 0o755);
+  const wrapperBin = join(fx.home, "wrapper-bin");
+  mkdirSync(wrapperBin, { recursive: true });
+  writeFileSync(join(wrapperBin, "muse"), `#!/usr/bin/env bash\nexec ${launcher} "$@"\n`);
+  chmodSync(join(wrapperBin, "muse"), 0o755);
   const result = await runSshSession(
     ["--workspace", fx.workspace, "--", "muse"],
-    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    { env: { HOME: fx.home, PATH: wrapperBin }, stateDir: fx.stateDir, socketPath: fx.socketPath },
     {
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
@@ -294,17 +316,41 @@ void test("ssh-session derives no bin grant from a relative agent command", asyn
       launcherPath: fx.launcherPath,
     },
   );
-  assert.equal(result.exitCode, 0);
+  assert.equal(result.exitCode, 0, result.stderr);
   const call = rec.calls[0];
   assert.ok(call !== undefined);
   const rules = call.rules as ConfinementRules;
-  // No directory is derived from a bare command name: every grant stays an absolute path,
-  // and the read-only set is exactly the system paths plus the Muse config dir.
-  for (const granted of [...rules.readOnly, ...rules.readWrite, ...rules.refer]) {
-    assert.equal(granted.startsWith("/"), true, `non-absolute grant: ${granted}`);
-  }
-  assert.deepEqual(rules.readOnly, ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", join(fx.home, ".config", "muse")]);
+  assert.deepEqual([...call.agent], [launcher]);
+  assert.equal(rules.readOnly.includes(realBin), true);
+  assert.equal(rules.readOnly.includes(wrapperBin), false);
+  // The live marker directory is writable (exactly that dir, never the stateDir).
+  const markerDir = join(fx.stateDir, "hosts", "muse-ssh-active");
+  assert.equal(rules.readWrite.includes(markerDir), true);
+  assert.equal(rules.readWrite.includes(fx.stateDir), false);
+  assert.equal(rules.refer.includes(fx.stateDir), true);
   assert.equal(rules.readWrite.includes(join(fx.home, ".local", "share", "muse")), true);
+});
+
+void test("ssh-session refuses an unresolvable bare agent and spawns nothing", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const emptyBin = join(fx.home, "empty-bin");
+  mkdirSync(emptyBin, { recursive: true });
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: emptyBin }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: buildConfinementRules,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /SCHEMA_INVALID/);
+  assert.equal(rec.calls.length, 0);
 });
 
 void test("ssh-session refuses when the ABI probe fails and spawns nothing", async () => {
@@ -349,6 +395,7 @@ void test("ssh-session grants CONNECT to the broker path when the broker starts,
         rulesInputs.push(input);
         return { available: true, rules: { root: "ws" }, landlockAbi: 5, connect: true };
       }) as never,
+      resolveAgent: fakeResolveAgent,
       startBroker: (options: StartBrokerOptions) => {
         brokerStarts.push(options);
         return Promise.resolve({
@@ -424,6 +471,7 @@ void test("ssh-session pin form discovers the workspace from an empty .realm-mus
       },
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
       landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
     },
@@ -434,7 +482,7 @@ void test("ssh-session pin form discovers the workspace from an empty .realm-mus
   const call = rec.calls[0];
   assert.ok(call !== undefined);
   assert.equal(call.cwd, fx.workspace);
-  assert.deepEqual([...call.agent], ["muse"]);
+  assert.deepEqual([...call.agent], ["/fake-bin/muse"]);
 });
 
 void test("ssh-session pin form accepts a single-line absolute path in the pin file", async () => {
@@ -455,6 +503,7 @@ void test("ssh-session pin form accepts a single-line absolute path in the pin f
       },
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
       landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
     },

@@ -8,8 +8,9 @@
 // The grant shape is deliberately narrow: read-write only on the bound project root and /tmp;
 // read-only on the system paths an agent binary needs, plus the Muse config directory; CONNECT
 // (unix socket, Landlock ABI >= 5) only to the daemon control socket; REFER on the ancestors of
-// those paths (traversal and cross-directory links into them), never read or write there. There
-// is no rule granting write anywhere under stateDir, so the audit chain and daemon state stay
+// those paths (traversal and cross-directory links into them), never read or write there. The
+// only write anywhere under stateDir is the muse-ssh active marker directory (see
+// museSshActiveDir below), so the audit chain and the rest of daemon state stay
 // writable only by processes outside the confined tree. If the writable root would swallow
 // stateDir or the Muse config, the confinement cannot be honoured and the result is unavailable
 // rather than a weaker ruleset.
@@ -28,7 +29,11 @@
 // writes there continuously through a session; it is the one deliberate writable grant
 // outside the project root, and it is refused on any overlap with the daemon stateDir, the
 // Muse config directory, the control socket or agentBinDir, each of which must keep its own
-// stricter profile.
+// stricter profile. museSshActiveDir is the one further writable grant under stateDir
+// itself: exactly <stateDir>/hosts/muse-ssh-active, the directory holding the live
+// presence markers (<pid>.json) the confined MCP process writes through the session.
+// It is the only stateDir path ever granted write access, and only in that exact
+// canonical shape — its ancestors (stateDir included) get REFER (traverse) only.
 //
 // On a host whose kernel reports Landlock ABI < 5 the CONNECT grant cannot exist (the right
 // itself arrived with ABI 5), so the rules are built identically minus the CONNECT leg — the
@@ -61,6 +66,9 @@ export interface ConfinementInput {
   readonly museConfigDir?: string;
   readonly agentBinDir?: string;
   readonly agentStateDir?: string;
+  // Exactly <stateDir>/hosts/muse-ssh-active when supplied (validated in
+  // buildConfinementRules); the one stateDir subtree granted read-write.
+  readonly museSshActiveDir?: string;
   readonly landlockAbi: number;
 }
 
@@ -141,6 +149,15 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     input.agentBinDir === undefined ? undefined : normalizeAbsolutePath(input.agentBinDir, "agentBinDir");
   const agentStateDir =
     input.agentStateDir === undefined ? undefined : normalizeAbsolutePath(input.agentStateDir, "agentStateDir");
+  const museSshActiveDir =
+    input.museSshActiveDir === undefined ? undefined : normalizeAbsolutePath(input.museSshActiveDir, "museSshActiveDir");
+  // The marker directory is not a caller-chosen grant: it must be exactly the canonical
+  // <stateDir>/hosts/muse-ssh-active (the presence module's dir for a muse-ssh session),
+  // so no caller can widen stateDir write access by naming a sibling or the stateDir
+  // itself. A wrong shape is a malformed input, refused like a relative path.
+  if (museSshActiveDir !== undefined && museSshActiveDir !== posix.join(stateDir, "hosts", "muse-ssh-active")) {
+    throw new SchemaInvalidError("museSshActiveDir must be exactly <stateDir>/hosts/muse-ssh-active");
+  }
   if (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0)) {
     throw new SchemaInvalidError("landlockAbi must be a non-negative integer");
   }
@@ -208,8 +225,50 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       };
     }
   }
+  if (museSshActiveDir !== undefined) {
+    if (isWithinOrEqual(root, museSshActiveDir) || isWithinOrEqual(museSshActiveDir, root)) {
+      return {
+        available: false,
+        reason: "the muse-ssh active marker directory overlaps the writable root; daemon state cannot stay unwritable",
+      };
+    }
+    const readOnlyOverlaps = [
+      ...SYSTEM_READ_ONLY_PATHS,
+      museConfigDir,
+      ...(agentBinDir === undefined ? [] : [agentBinDir]),
+    ].some(
+      (readOnly) =>
+        isWithinOrEqual(readOnly, museSshActiveDir) || isWithinOrEqual(museSshActiveDir, readOnly),
+    );
+    if (readOnlyOverlaps) {
+      return {
+        available: false,
+        reason: "the muse-ssh active marker directory overlaps a read-only grant; it must stay the only writable stateDir subtree",
+      };
+    }
+    if (
+      agentStateDir !== undefined &&
+      (isWithinOrEqual(agentStateDir, museSshActiveDir) || isWithinOrEqual(museSshActiveDir, agentStateDir))
+    ) {
+      return {
+        available: false,
+        reason: "the muse-ssh active marker directory overlaps the agent state directory; daemon state cannot stay unwritable",
+      };
+    }
+    if (isWithinOrEqual(museSshActiveDir, controlSocket)) {
+      return {
+        available: false,
+        reason: "the control socket is inside the muse-ssh active marker directory; refusing filesystem write to it",
+      };
+    }
+  }
   const rules: ConfinementRules = {
-    readWrite: freezeDeduped([root, "/tmp", ...(agentStateDir === undefined ? [] : [agentStateDir])]),
+    readWrite: freezeDeduped([
+      root,
+      "/tmp",
+      ...(agentStateDir === undefined ? [] : [agentStateDir]),
+      ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
+    ]),
     readOnly: freezeDeduped([
       ...SYSTEM_READ_ONLY_PATHS,
       museConfigDir,
@@ -222,6 +281,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       ...ancestorDirs(controlSocket),
       ...(agentBinDir === undefined ? [] : ancestorDirs(agentBinDir)),
       ...(agentStateDir === undefined ? [] : ancestorDirs(agentStateDir)),
+      ...(museSshActiveDir === undefined ? [] : ancestorDirs(museSshActiveDir)),
     ]),
   };
   return { available: true, rules, landlockAbi: input.landlockAbi, connect };
