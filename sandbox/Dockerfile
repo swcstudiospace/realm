@@ -257,12 +257,16 @@ RUN set -eu; \
 # writable bound root; HOME is /sandbox (the ENV at the end), which must
 # exist and be owned by the sandbox user or corepack and git --global fail
 # with ENOENT. It has no login shell.
+# The pnpm store parent chain is created here too: pnpm creates its store
+# with a non-recursive mkdir and fails ENOENT when ~/.local is absent
+# (live proof 2026-12-15).
 RUN set -eu; \
     groupadd --gid 1001 sandbox; \
     useradd --uid 1001 --gid 1001 --home-dir /workspace --no-create-home \
             --shell /usr/sbin/nologin sandbox; \
     install -d -o 1001 -g 1001 -m 0755 /workspace; \
     install -d -o 1001 -g 1001 -m 0755 /sandbox; \
+    install -d -o 1001 -g 1001 -m 0755 /sandbox/.local/share/pnpm/store; \
     install -d -o root -g root -m 0755 /usr/local/lib/realm
 # pnpm is prepared as the sandbox user, not as root, so its corepack cache
 # lands in /sandbox (the HOME above) owned by uid 1001 and pnpm resolves
