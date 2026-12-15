@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.3] - 2026-12-15
+
+### Added
+- feat(ssh): folder pin activation for ssh-session (Phase 102) (#382) (a8af0b30)
+
 ## [0.18.2] - 2026-12-15
 
 ### Added
