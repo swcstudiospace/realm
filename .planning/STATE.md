@@ -1,9 +1,9 @@
 ---
 gsd_state_version: "1.0"
-milestone: v16.0
-milestone_name: Dev tools inside Realm (git, pnpm, egress)
+milestone: v17.0
+milestone_name: Sandbox home access (Landlock /sandbox)
 current_phase: 99
-status: completed
+status: in_progress
 stopped_at: v15.0 shipped 2026-12-14 with accepted limitations — audit `.planning/v15.0-MILESTONE-AUDIT.md` (live Substrate proof pending operator token/server; heal bounds documented)
 last_updated: "2026-12-14T13:30:00.000Z"
 last_activity: 2026-12-14
