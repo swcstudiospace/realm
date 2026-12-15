@@ -353,6 +353,71 @@ void test("ssh-session resolves a bare agent through PATH (wrapper hop) and gran
   assert.equal(rules.readWrite.includes(join(fx.home, ".local", "share", "muse")), true);
 });
 
+void test("ssh-session derives the realm install read dirs and pre-creates the active marker dir", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const rulesInputs: ConfinementInput[] = [];
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin:/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: (input: ConfinementInput) => {
+        rulesInputs.push(input);
+        return buildConfinementRules(input);
+      },
+      resolveAgent: fakeResolveAgent,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(rulesInputs.length, 1);
+  const derived = rulesInputs[0]?.installReadDirs ?? [];
+  // The built layout derives the dist tree and its sibling node_modules from this
+  // module's realpath: two directories under one install root, never a fixture path.
+  assert.equal(derived.length, 2);
+  const [distDir, nmDir] = derived as [string, string];
+  assert.equal(distDir.endsWith("/dist"), true);
+  assert.equal(nmDir.endsWith("/node_modules"), true);
+  assert.equal(distDir.startsWith(nmDir.replace(/\/node_modules$/, "/")), true);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  const rules = call.rules as ConfinementRules;
+  for (const dir of derived) {
+    assert.equal(rules.readOnly.includes(dir), true, `install dir not granted read-only: ${dir}`);
+  }
+  // The fixture stateDir held no hosts tree: the session created it host-side
+  // (the launcher fails closed on a missing RW path) before building its rules.
+  assert.equal(existsSync(join(fx.stateDir, "hosts", "muse-ssh-active")), true);
+});
+
+void test("ssh-session refuses a symlinked hosts component and spawns nothing", async () => {
+  const fx = fixture();
+  const target = join(fx.stateDir, "elsewhere");
+  mkdirSync(target);
+  symlinkSync(target, join(fx.stateDir, "hosts"));
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin:/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: buildConfinementRules,
+      resolveAgent: fakeResolveAgent,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /SCHEMA_INVALID/);
+  assert.equal(rec.calls.length, 0);
+});
+
 void test("ssh-session refuses an unresolvable bare agent and spawns nothing", async () => {
   const fx = fixture();
   const daemon = new FakeDaemon({ root: fx.workspace });

@@ -18,8 +18,8 @@
 // probed ABI and that CONNECT confinement is inactive (landlockConnect: false), so the
 // reduced profile is visible to every reader of the audit — never a silent degradation.
 
-import { lstatSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
 import type { Policy } from "../contract/validate.js";
@@ -160,6 +160,67 @@ function startupReadFilesOf(home: string): readonly string[] {
     }
   }
   return [...new Set(files)].sort();
+}
+
+// The running realm install's own code subtrees, derived host-side from this module's
+// realpath (the built layout is <install>/dist/src/cli/ssh-session.js, so the dist tree
+// is two levels above this file's directory and node_modules sits beside it under the
+// install root). Only real directories under the install root are returned, and only in
+// that dist layout (a source-tree run names no dist directory and grants nothing):
+// no repository path is hardcoded. The confined realm MCP child loads exactly these
+// trees under node, and without the read-only grants the load dies with EACCES.
+function realmInstallReadDirs(): readonly string[] {
+  let moduleReal: string;
+  try {
+    moduleReal = realpathSync(decodeURIComponent(new URL(import.meta.url).pathname));
+  } catch {
+    return [];
+  }
+  const moduleDir = dirname(moduleReal);
+  const distDir = join(moduleDir, "..", "..");
+  if (basename(distDir) !== "dist") {
+    return [];
+  }
+  let installRoot: string;
+  try {
+    installRoot = realpathSync(join(distDir, ".."));
+  } catch {
+    return [];
+  }
+  const within = (parent: string, child: string): boolean =>
+    child === parent || child.startsWith(parent === "/" ? "/" : `${parent}/`);
+  const dirs: string[] = [];
+  for (const candidate of [distDir, join(installRoot, "node_modules")]) {
+    try {
+      const real = realpathSync(candidate);
+      if (statSync(real).isDirectory() && within(installRoot, real)) {
+        dirs.push(real);
+      }
+    } catch {
+      // Absent install subtree (a bundled install has no node_modules): grant nothing.
+    }
+  }
+  return dirs;
+}
+
+// Creates <stateDir>/hosts/muse-ssh-active host-side when absent, refusing a symlinked
+// or non-directory component (the presence module's trust style). The launcher requires
+// every RW path to exist and fails closed (exit 97) otherwise, so without this the
+// first-ever session on a fresh state directory would die before the agent starts; the
+// confined MCP child then only writes inside the already-existing directory.
+function ensureMuseSshActiveDir(stateDir: string): void {
+  for (const dir of [join(stateDir, "hosts"), join(stateDir, "hosts", "muse-ssh-active")]) {
+    let stat: Stats;
+    try {
+      stat = lstatSync(dir);
+    } catch {
+      mkdirSync(dir, { mode: 0o700 });
+      continue;
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+  }
 }
 
 // Every inherited REALM_* variable is dropped: the agent session must not be able to point
@@ -411,7 +472,12 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       // there continuously, and a read-only state dir would trade the exec failure for a
       // later write failure. The muse-ssh active marker directory under stateDir is the
       // one stateDir subtree granted read-write (the confined MCP process writes its
-      // live marker there); the rules builder validates its exact shape.
+      // live marker there); the rules builder validates its exact shape, and it is
+      // created host-side below because the launcher fails closed on a missing RW
+      // path. The running install's own dist and node_modules trees are granted
+      // read-only (derived from this module's realpath): the confined realm MCP
+      // child loads its module graph from them and dies with EACCES without the
+      // grant. The /proc subtree grant rides the builder's system read-only paths.
       const agentCommand = parsed.agent[0];
       if (agentCommand === undefined) {
         throw makeRealmError("SCHEMA_INVALID");
@@ -419,6 +485,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       const resolveAgent = options.resolveAgent ?? resolveAgentPath;
       const resolvedAgent = resolveAgent(agentCommand, (input.env["PATH"] ?? "").split(":"));
       const agentBinDir = dirname(resolvedAgent);
+      ensureMuseSshActiveDir(input.stateDir);
       const built = buildRules({
         root: selection.workspaceRoot,
         stateDir: input.stateDir,
@@ -429,6 +496,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         agentStateDir: join(home, ".local", "share", "muse"),
         museSshActiveDir: join(input.stateDir, "hosts", "muse-ssh-active"),
         startupReadFiles: startupReadFilesOf(home),
+        installReadDirs: realmInstallReadDirs(),
         landlockAbi,
       });
       if (!built.available) {

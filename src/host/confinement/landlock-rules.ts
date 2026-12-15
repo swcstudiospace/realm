@@ -14,7 +14,16 @@
 // (READ_FILE only, on exact files, never a subtree) on the agent's startup config sources
 // under home — its personal rules file and the SKILL.md files under the closed home skill
 // roots — because EACCES reading any of them is fatal at startup while every other denied
-// startup probe (proc/sys, devices, benign paths) is continued past; CONNECT
+// startup probe (sys paths, devices, benign paths) is continued past; RO on the
+// /proc subtree (inside SYSTEM_READ_ONLY_PATHS) because the agent's MCP startup
+// thread enumerates every pid's stat file there and the first EACCES is fatal at
+// mcp_startup (full-syscall trace: ~969 denied opens confined, all succeeding
+// unconfined; Landlock has no per-pid glob and a future pid can never be named by
+// an exact FILE_RO grant, so the subtree is the only shape that reaches dynamic
+// pid entries) — disclose: a same-uid confined agent can read other processes'
+// proc files (stat, status, environ); EXECUTE and READ_DIR on the subtree add
+// nothing, REFER / and LIST / already grant them beneath /, so READ_FILE is the
+// only exercised right; CONNECT
 // (unix socket, Landlock ABI >= 5) only to the daemon control socket;
 // REFER on the ancestors of
 // those paths (traversal and cross-directory links into them), never read or write there. The
@@ -43,6 +52,16 @@
 // presence markers (<pid>.json) the confined MCP process writes through the session.
 // It is the only stateDir path ever granted write access, and only in that exact
 // canonical shape — its ancestors (stateDir included) get REFER (traverse) only.
+//
+// installReadDirs adds the running realm install's own code subtrees (the compiled
+// dist tree and its node_modules) as read-only grants: the confined agent spawns the
+// realm MCP child under the same ruleset, and node loading that child's module graph
+// dies with EACCES without them (confined-launcher probe: the load fails inside
+// node_modules with dist alone granted, and succeeds with both). The caller derives
+// the directories host-side from its own module realpath; the builder drops any
+// entry already covered by a wider grant and refuses (unavailable) any entry that
+// overlaps the state directory or covers the root, the Muse config directory, an
+// agent directory or the control socket.
 //
 // On a host whose kernel reports Landlock ABI < 5 the CONNECT grant cannot exist (the right
 // itself arrived with ABI 5), so the rules are built identically minus the CONNECT leg — the
@@ -91,6 +110,13 @@ export interface ConfinementInput {
   // validated against those shapes in buildConfinementRules; anything else throws. Omitted
   // gets exactly the pre-FILE_RO grant set.
   readonly startupReadFiles?: readonly string[];
+  // Host-derived read-only subtrees of the running realm install (the compiled dist
+  // tree and its node_modules), so the confined realm MCP child can load its own
+  // code. Entries already covered by a wider grant drop silently; an entry that
+  // overlaps stateDir or covers the root, the Muse config directory, an agent
+  // directory or the control socket reports unavailable. Omitted gets exactly the
+  // pre-install grant set.
+  readonly installReadDirs?: readonly string[];
   readonly landlockAbi: number;
 }
 
@@ -111,7 +137,9 @@ export type ConfinementAvailability =
 export const LANDLOCK_ABI_UNIX_CONNECT_MIN = 5;
 
 // System paths a confined agent binary reads and executes. Missing entries are skipped by the
-// launcher; a present one is never writable.
+// launcher; a present one is never writable. "/proc" rides the same list: RO on the procfs
+// subtree is the only Landlock shape that reaches dynamic pid entries (see the header note),
+// and the launcher's missing-path skip is the host-side stat check for a host without procfs.
 const SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
   "/usr",
   "/bin",
@@ -119,6 +147,7 @@ const SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
   "/lib64",
   "/etc",
   "/opt",
+  "/proc",
 ]);
 
 // The closed set of home-relative skill roots whose <name>/SKILL.md files are startup config
@@ -238,6 +267,63 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       reason: "a startup read source sits inside the state directory; daemon state cannot be readable there",
     };
   }
+  // Install read directories are host-derived subtrees (the compiled dist tree and
+  // its node_modules), never a caller-chosen widening: each must be a clean absolute
+  // path, an entry already covered by a wider grant drops (the wider grant wins,
+  // exactly like a covered startup source), and any other overlap with the protected
+  // layout below reports unavailable rather than a weaker ruleset.
+  const installDirs = freezeDeduped(
+    (input.installReadDirs ?? []).map((value) => normalizeAbsolutePath(value, "installReadDirs")),
+  );
+  const installCoveringGrants = [
+    root,
+    ...SYSTEM_READ_ONLY_PATHS,
+    museConfigDir,
+    ...(agentBinDir === undefined ? [] : [agentBinDir]),
+    ...(agentStateDir === undefined ? [] : [agentStateDir]),
+    ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
+  ];
+  const keptInstallDirs = installDirs.filter(
+    (entry) => !installCoveringGrants.some((grant) => isWithinOrEqual(grant, entry)),
+  );
+  for (const entry of keptInstallDirs) {
+    if (isWithinOrEqual(entry, stateDir) || isWithinOrEqual(stateDir, entry)) {
+      return {
+        available: false,
+        reason: "a realm install read directory overlaps the state directory; daemon state cannot stay unreadable there",
+      };
+    }
+    if (isWithinOrEqual(entry, root)) {
+      return {
+        available: false,
+        reason: "a realm install read directory covers the writable root; refusing a wider read-only grant there",
+      };
+    }
+    if (isWithinOrEqual(entry, museConfigDir)) {
+      return {
+        available: false,
+        reason: "a realm install read directory covers the Muse config directory; refusing a wider grant there",
+      };
+    }
+    if (agentBinDir !== undefined && isWithinOrEqual(entry, agentBinDir)) {
+      return {
+        available: false,
+        reason: "a realm install read directory covers the agent binary directory; refusing a wider grant there",
+      };
+    }
+    if (agentStateDir !== undefined && isWithinOrEqual(entry, agentStateDir)) {
+      return {
+        available: false,
+        reason: "a realm install read directory covers the agent state directory; refusing a wider grant there",
+      };
+    }
+    if (isWithinOrEqual(entry, controlSocket)) {
+      return {
+        available: false,
+        reason: "the control socket is inside a realm install read directory; refusing filesystem read to it",
+      };
+    }
+  }
   // ABI < LANDLOCK_ABI_UNIX_CONNECT_MIN: the rules below are built without the CONNECT leg
   // (connect: false on the result); every other grant is unchanged.
   const connect = input.landlockAbi >= LANDLOCK_ABI_UNIX_CONNECT_MIN;
@@ -313,6 +399,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       ...SYSTEM_READ_ONLY_PATHS,
       museConfigDir,
       ...(agentBinDir === undefined ? [] : [agentBinDir]),
+      ...keptInstallDirs,
     ].some(
       (readOnly) =>
         isWithinOrEqual(readOnly, museSshActiveDir) || isWithinOrEqual(museSshActiveDir, readOnly),
@@ -350,6 +437,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     ...SYSTEM_READ_ONLY_PATHS,
     museConfigDir,
     ...(agentBinDir === undefined ? [] : [agentBinDir]),
+    ...keptInstallDirs,
   ]);
   // A startup source already covered by the writable root, another deliberate writable
   // grant, or a read-only subtree needs no FILE_RO line: the wider grant wins (the
@@ -381,6 +469,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       ...(agentBinDir === undefined ? [] : ancestorDirs(agentBinDir)),
       ...(agentStateDir === undefined ? [] : ancestorDirs(agentStateDir)),
       ...(museSshActiveDir === undefined ? [] : ancestorDirs(museSshActiveDir)),
+      ...keptInstallDirs.flatMap((entry) => ancestorDirs(entry)),
       // Traversal to each exact startup file: REFER (EXECUTE) on its ancestors, never read.
       ...readFileGrants.flatMap((source) => ancestorDirs(source)),
     ]),

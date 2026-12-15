@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SchemaInvalidError } from "../../src/contract/validate.js";
 import {
@@ -43,7 +43,7 @@ function isWithinOrEqual(parent: string, child: string): boolean {
 void test("confinement rules: exact grants for a well-formed session", () => {
   const rules = rulesOf(BASE_INPUT);
   assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null"]);
-  assert.deepEqual(rules.readOnly, ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", MUSE_CONFIG_DIR]);
+  assert.deepEqual(rules.readOnly, ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", "/proc", MUSE_CONFIG_DIR]);
   assert.deepEqual(rules.listOnly, ["/", "/home/alice/.config"]);
   assert.deepEqual(rules.readFiles, []);
   assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
@@ -210,6 +210,7 @@ void test("confinement rules: the agent state dir joins read-write and nothing e
     "/lib64",
     "/etc",
     "/opt",
+    "/proc",
     MUSE_CONFIG_DIR,
     AGENT_BIN_DIR,
   ]);
@@ -446,6 +447,107 @@ void test("confinement rules: a startup source inside the writable root drops, i
   assert.match(result.reason, /state directory/);
 });
 
+void test("confinement rules: /proc is a read-only subtree grant at every ABI, never writable", () => {
+  const rules = rulesOf(BASE_INPUT);
+  assert.equal(rules.readOnly.includes("/proc"), true);
+  assert.equal(rules.readWrite.includes("/proc"), false);
+  const rendered = renderConfinementRulesFile(rules);
+  assert.equal(rendered.includes("RO /proc\n"), true);
+  assert.equal(rendered.includes("RW /proc\n"), false);
+  // ABI 4 parity: the procfs grant needs no newer ABI, only the CONNECT leg drops.
+  const abi4 = availableOf({ ...BASE_INPUT, landlockAbi: 4 });
+  assert.equal(abi4.rules.readOnly.includes("/proc"), true);
+  assert.equal(renderConfinementRulesFile(abi4.rules).includes("RO /proc\n"), true);
+  assert.equal(renderConfinementRulesFile(abi4.rules).includes("CONNECT"), false);
+});
+
+const INSTALL_DIST = "/home/alice/realm-install/dist";
+const INSTALL_NM = "/home/alice/realm-install/node_modules";
+
+void test("confinement rules: install read dirs are read-only subtrees, deduped, REFER on ancestors", () => {
+  const rules = rulesOf({ ...BASE_INPUT, installReadDirs: [INSTALL_DIST, INSTALL_NM, INSTALL_DIST] });
+  assert.deepEqual(rules.readOnly.filter((p) => p.startsWith("/home/alice/realm-install")), [INSTALL_DIST, INSTALL_NM]);
+  assert.equal(rules.readWrite.includes(INSTALL_DIST), false);
+  assert.equal(rules.readWrite.includes(INSTALL_NM), false);
+  // Traversal only above the install root.
+  assert.equal(rules.refer.includes("/home/alice/realm-install"), true);
+  const rendered = renderConfinementRulesFile(rules);
+  assert.equal(rendered.includes(`RO ${INSTALL_DIST}\n`), true);
+  assert.equal(rendered.includes(`RO ${INSTALL_NM}\n`), true);
+  assert.equal(rendered.includes(`RW ${INSTALL_DIST}\n`), false);
+});
+
+void test("confinement rules: an install read dir already covered by a wider grant drops", () => {
+  const rules = rulesOf({
+    ...BASE_INPUT,
+    agentStateDir: AGENT_STATE_DIR,
+    installReadDirs: ["/usr/local/lib/realm/dist", `${ROOT}/dist`, `${AGENT_STATE_DIR}/dist`],
+  });
+  // Under RO /usr, under the writable root, and under the agent state dir: the wider
+  // grant already covers each read, so no install line is restated.
+  assert.equal(rules.readOnly.includes("/usr/local/lib/realm/dist"), false);
+  assert.equal(rules.readOnly.includes(`${ROOT}/dist`), false);
+  assert.equal(rules.readOnly.includes(`${AGENT_STATE_DIR}/dist`), false);
+  const rendered = renderConfinementRulesFile(rules);
+  assert.equal(rendered.includes("RO /usr/local/lib/realm/dist\n"), false);
+  assert.equal(rendered.includes(`RO ${ROOT}/dist\n`), false);
+});
+
+void test("confinement rules: an install read dir overlapping the protected layout is unavailable", () => {
+  const overState = buildConfinementRules({ ...BASE_INPUT, installReadDirs: ["/home/alice"] });
+  if (overState.available) {
+    assert.fail("expected unavailable when an install read dir covers the state directory");
+  }
+  assert.match(overState.reason, /state directory/);
+  const insideState = buildConfinementRules({ ...BASE_INPUT, installReadDirs: [`${STATE_DIR}/audit`] });
+  if (insideState.available) {
+    assert.fail("expected unavailable when an install read dir sits inside the state directory");
+  }
+  assert.match(insideState.reason, /state directory/);
+  const overRoot = buildConfinementRules({ ...BASE_INPUT, installReadDirs: ["/home/alice/projects"] });
+  if (overRoot.available) {
+    assert.fail("expected unavailable when an install read dir covers the writable root");
+  }
+  assert.match(overRoot.reason, /covers the writable root/);
+  const overConfig = buildConfinementRules({ ...BASE_INPUT, installReadDirs: ["/home/alice/.config"] });
+  if (overConfig.available) {
+    assert.fail("expected unavailable when an install read dir covers the Muse config directory");
+  }
+  assert.match(overConfig.reason, /Muse config/);
+  const overAgentState = buildConfinementRules({
+    ...BASE_INPUT,
+    agentStateDir: AGENT_STATE_DIR,
+    installReadDirs: ["/home/alice/.local/share"],
+  });
+  if (overAgentState.available) {
+    assert.fail("expected unavailable when an install read dir covers the agent state directory");
+  }
+  assert.match(overAgentState.reason, /agent state/);
+  const overSocket = buildConfinementRules({
+    ...BASE_INPUT,
+    controlSocket: "/home/alice/run/control.sock",
+    installReadDirs: ["/home/alice/run"],
+  });
+  if (overSocket.available) {
+    assert.fail("expected unavailable when an install read dir covers the control socket");
+  }
+  assert.match(overSocket.reason, /control socket/);
+  // "/" covers everything protected, so it can never be an install read dir.
+  const everything = buildConfinementRules({ ...BASE_INPUT, installReadDirs: ["/"] });
+  assert.equal(everything.available, false);
+});
+
+void test("confinement rules: malformed install read dirs throw SchemaInvalidError", () => {
+  assert.throws(
+    () => buildConfinementRules({ ...BASE_INPUT, installReadDirs: ["relative/dist"] }),
+    SchemaInvalidError,
+  );
+  assert.throws(
+    () => buildConfinementRules({ ...BASE_INPUT, installReadDirs: ["/home/alice/realm\ndist"] }),
+    SchemaInvalidError,
+  );
+});
+
 void test("confined launcher: FILE_RO reads exact startup files; sibling secret and ungranted control stay denied", (t) => {
   const compiler = spawnSync("cc", ["--version"], { encoding: "utf8" });
   if (compiler.status !== 0) {
@@ -511,6 +613,84 @@ void test("confined launcher: FILE_RO reads exact startup files; sibling secret 
     // FILE_RO on a directory fails closed (exit 97), never widened to a subtree read.
     const onDir = runCat(`FILE_RO ${skillDir}\n`, skill);
     assert.equal(onDir.status, 97);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+void test("confined launcher: RO /proc and install dirs read; sibling secret and writes stay denied", (t) => {
+  const compiler = spawnSync("cc", ["--version"], { encoding: "utf8" });
+  if (compiler.status !== 0) {
+    t.skip("no C compiler for the real-artifact launcher probe");
+    return;
+  }
+  // The fixture home must sit outside every read-write grant the rules render (root, /tmp),
+  // or the sibling-secret denial below would be masked by the wider grant.
+  const home = mkdtempSync(join(process.cwd(), ".confinement-procprobe-"));
+  try {
+    const installDist = join(home, "install", "dist");
+    mkdirSync(installDist, { recursive: true });
+    mkdirSync(join(home, "ws"), { recursive: true });
+    mkdirSync(join(home, "state", "run"), { recursive: true });
+    const codeFile = join(installDist, "main.js");
+    const siblingSecret = join(home, "install", "secret.txt");
+    writeFileSync(codeFile, "PUBLIC-CODE\n");
+    writeFileSync(siblingSecret, "SIBLING-SECRET\n");
+    const controlSocket = join(home, "state", "run", "control.sock");
+    writeFileSync(controlSocket, "");
+    const launcher = join(home, "landlock-launch");
+    const source = join(process.cwd(), "src/host/confinement/landlock-launch/landlock-launch.c");
+    const build = spawnSync("cc", ["-O2", "-Wall", "-Wextra", "-o", launcher, source], { encoding: "utf8" });
+    if (build.status !== 0) {
+      t.skip(`launcher compile failed: ${build.stderr.slice(0, 200)}`);
+      return;
+    }
+    const probe = spawnSync(launcher, ["--probe-abi"], { encoding: "utf8" });
+    const abi = Number.parseInt(probe.stdout.trim(), 10);
+    if (probe.status !== 0 || !Number.isInteger(abi)) {
+      t.skip("Landlock unavailable on this host");
+      return;
+    }
+    const input: ConfinementInput = {
+      root: join(home, "ws"),
+      stateDir: join(home, "state"),
+      controlSocket,
+      home,
+      landlockAbi: abi,
+      installReadDirs: [installDist],
+    };
+    const runWith = (rendered: string, argv: readonly string[]) => {
+      const rulesPath = join(home, "rules.txt");
+      writeFileSync(rulesPath, rendered);
+      return spawnSync(launcher, [rulesPath, ...argv], { encoding: "utf8" });
+    };
+    const granted = renderConfinementRulesFile(rulesOf(input));
+    const noProc = granted.replace("RO /proc\n", "");
+    const noInstall = renderConfinementRulesFile(rulesOf({ ...input, installReadDirs: [] }));
+    // The install subtree (the confined MCP child's code tree) reads only with its grant.
+    const grantedCode = runWith(granted, ["/bin/cat", codeFile]);
+    assert.equal(grantedCode.status, 0, grantedCode.stderr);
+    assert.match(grantedCode.stdout, /PUBLIC-CODE/);
+    const deniedCode = runWith(noInstall, ["/bin/cat", codeFile]);
+    assert.notEqual(deniedCode.status, 0);
+    assert.equal(deniedCode.stdout.includes("PUBLIC-CODE"), false);
+    // Sibling files outside the granted subtree stay denied, and the grant is never writable.
+    const deniedSecret = runWith(granted, ["/bin/cat", siblingSecret]);
+    assert.notEqual(deniedSecret.status, 0);
+    assert.equal(deniedSecret.stdout.includes("SIBLING-SECRET"), false);
+    const deniedWrite = runWith(granted, ["/bin/sh", "-c", `echo x >> ${codeFile}`]);
+    assert.notEqual(deniedWrite.status, 0);
+    // procfs pid entries are dynamic: the RO subtree grant reads them, and without
+    // the grant line the same read is denied. Skipped on hosts without procfs.
+    if (existsSync("/proc/self/cgroup")) {
+      const deniedProc = runWith(noProc, ["/bin/cat", "/proc/self/cgroup"]);
+      assert.notEqual(deniedProc.status, 0);
+      const grantedProc = runWith(granted, ["/bin/cat", "/proc/self/cgroup"]);
+      assert.equal(grantedProc.status, 0, grantedProc.stderr);
+      assert.ok(grantedProc.stdout.length > 0);
+      const deniedProcWrite = runWith(granted, ["/bin/sh", "-c", "echo x > /proc/sys/kernel/hostname"]);
+      assert.notEqual(deniedProcWrite.status, 0);
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

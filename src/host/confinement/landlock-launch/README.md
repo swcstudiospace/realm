@@ -58,3 +58,7 @@ path (for example /opt on a minimal host) is safe.
 - The ABI 5 unix-connect attribute layout is mirrored locally in the C source; it still needs
   verification on a live ABI 5 or later kernel, since the development host for this change has an
   ABI 4 kernel and header.
+- Subtree rules reach dynamically created entries: an RO grant on /proc covers pid entries
+  created after the ruleset is built (verified with a confined probe), where an exact-file
+  grant can only name entries that exist at build time. The muse-ssh policy relies on the
+  subtree shape for /proc; see the header note in ../landlock-rules.ts for the disclosure.
