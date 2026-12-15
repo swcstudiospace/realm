@@ -10,7 +10,11 @@
 // writable); read-only on the system paths an agent binary needs, plus the Muse config
 // directory; LIST (READ_DIR only, never READ_FILE) on "/" and the parent of the Muse config
 // directory — the agent's Agent Definition source opens both anchors as O_RDONLY directories,
-// and EACCES there is fatal to it where an absent directory (ENOENT) is skipped; CONNECT
+// and EACCES there is fatal to it where an absent directory (ENOENT) is skipped; FILE_RO
+// (READ_FILE only, on exact files, never a subtree) on the agent's startup config sources
+// under home — its personal rules file and the SKILL.md files under the closed home skill
+// roots — because EACCES reading any of them is fatal at startup while every other denied
+// startup probe (proc/sys, devices, benign paths) is continued past; CONNECT
 // (unix socket, Landlock ABI >= 5) only to the daemon control socket;
 // REFER on the ancestors of
 // those paths (traversal and cross-directory links into them), never read or write there. The
@@ -56,6 +60,11 @@ export interface ConfinementRules {
   // Directories the confined agent may list (READ_DIR) but never read files from: exactly "/"
   // and the parent of museConfigDir (the Agent Definition anchor directories).
   readonly listOnly: readonly string[];
+  // Exact files the confined agent may read (READ_FILE only, never a subtree): the startup
+  // config sources enumerated by the caller under the closed home-derived shapes (see
+  // STARTUP_SKILL_ROOTS and isStartupReadSource). Sibling files under the same directories
+  // stay denied.
+  readonly readFiles: readonly string[];
   readonly connect: readonly string[];
   readonly refer: readonly string[];
 }
@@ -77,6 +86,11 @@ export interface ConfinementInput {
   // Exactly <stateDir>/hosts/muse-ssh-active when supplied (validated in
   // buildConfinementRules); the one stateDir subtree granted read-write.
   readonly museSshActiveDir?: string;
+  // Exact startup config files to grant read-only, enumerated by the caller from the closed
+  // home-derived roots (STARTUP_SKILL_ROOTS plus the personal rules file). Every entry is
+  // validated against those shapes in buildConfinementRules; anything else throws. Omitted
+  // gets exactly the pre-FILE_RO grant set.
+  readonly startupReadFiles?: readonly string[];
   readonly landlockAbi: number;
 }
 
@@ -106,6 +120,38 @@ const SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
   "/etc",
   "/opt",
 ]);
+
+// The closed set of home-relative skill roots whose <name>/SKILL.md files are startup config
+// sources (posix segments under home). The last entry is the one plugin skill tree outside the
+// usual roots that the agent loads at startup. Anything outside these roots plus the personal
+// rules file (<home>/.claude/CLAUDE.md) is never a startup read source.
+export const STARTUP_SKILL_ROOTS: readonly string[] = Object.freeze([
+  ".claude/skills",
+  ".agents/skills",
+  "agent-skills",
+  ".codex/skills",
+  "src/repos/gsd-pstack/omp-plugin/skills",
+]);
+
+// True when a normalized absolute path is exactly a startup config source under the normalized
+// home: the personal rules file, or <root>/<one segment>/SKILL.md for a closed skill root.
+// Sibling files (secrets included) under the same directories never match.
+function isStartupReadSource(home: string, path: string): boolean {
+  if (path === posix.join(home, ".claude", "CLAUDE.md")) {
+    return true;
+  }
+  for (const root of STARTUP_SKILL_ROOTS) {
+    const base = posix.join(home, root);
+    if (!path.startsWith(`${base}/`)) {
+      continue;
+    }
+    const rest = path.slice(base.length + 1).split("/");
+    if (rest.length === 2 && rest[0] !== "" && rest[1] === "SKILL.md") {
+      return true;
+    }
+  }
+  return false;
+}
 
 // The one writable device: shell redirects to /dev/null must succeed. No other device is writable.
 // (Same precedent as the openshell sandbox profile's SANDBOX_WRITABLE_DEVICE_PATHS.)
@@ -172,6 +218,25 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   }
   if (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0)) {
     throw new SchemaInvalidError("landlockAbi must be a non-negative integer");
+  }
+  // Startup files are never caller-named arbitrary paths: each must match a closed
+  // home-derived shape (the personal rules file, or <closed skill root>/<name>/SKILL.md).
+  // A sibling secret, a deeper or shallower SKILL.md, or a path outside home is malformed.
+  const startupSources = (input.startupReadFiles ?? []).map((value) =>
+    normalizeAbsolutePath(value, "startupReadFiles"),
+  );
+  for (const source of startupSources) {
+    if (!isStartupReadSource(home, source)) {
+      throw new SchemaInvalidError(
+        `startupReadFiles entry is not a closed home-derived startup source: ${source}`,
+      );
+    }
+  }
+  if (startupSources.some((source) => isWithinOrEqual(stateDir, source))) {
+    return {
+      available: false,
+      reason: "a startup read source sits inside the state directory; daemon state cannot be readable there",
+    };
   }
   // ABI < LANDLOCK_ABI_UNIX_CONNECT_MIN: the rules below are built without the CONNECT leg
   // (connect: false on the result); every other grant is unchanged.
@@ -274,23 +339,39 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       };
     }
   }
+  const readWriteGrants = freezeDeduped([
+    root,
+    "/tmp",
+    ...WRITABLE_DEVICE_PATHS,
+    ...(agentStateDir === undefined ? [] : [agentStateDir]),
+    ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
+  ]);
+  const readOnlyGrants = freezeDeduped([
+    ...SYSTEM_READ_ONLY_PATHS,
+    museConfigDir,
+    ...(agentBinDir === undefined ? [] : [agentBinDir]),
+  ]);
+  // A startup source already covered by the writable root, another deliberate writable
+  // grant, or a read-only subtree needs no FILE_RO line: the wider grant wins (the
+  // workspace read-write grant first), and a restated exact-file grant would add nothing.
+  // The blanket /tmp and /dev/null grants do not suppress FILE_RO lines.
+  const coveringGrants = [
+    root,
+    ...(agentStateDir === undefined ? [] : [agentStateDir]),
+    ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
+    ...readOnlyGrants,
+  ];
+  const readFileGrants = freezeDeduped(
+    startupSources.filter((source) => !coveringGrants.some((grant) => isWithinOrEqual(grant, source))),
+  );
   const rules: ConfinementRules = {
-    readWrite: freezeDeduped([
-      root,
-      "/tmp",
-      ...WRITABLE_DEVICE_PATHS,
-      ...(agentStateDir === undefined ? [] : [agentStateDir]),
-      ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
-    ]),
-    readOnly: freezeDeduped([
-      ...SYSTEM_READ_ONLY_PATHS,
-      museConfigDir,
-      ...(agentBinDir === undefined ? [] : [agentBinDir]),
-    ]),
+    readWrite: readWriteGrants,
+    readOnly: readOnlyGrants,
     // LIST anchors derived from the normalized museConfigDir, never caller-named: "/" (the
     // system-config probe anchor) and its parent. READ_DIR only, so file contents under either
     // anchor stay denied unless a grant above names them.
     listOnly: freezeDeduped(["/", posix.dirname(museConfigDir)]),
+    readFiles: readFileGrants,
     connect: connect ? Object.freeze([controlSocket]) : Object.freeze([]),
     refer: freezeDeduped([
       ...ancestorDirs(root),
@@ -300,13 +381,15 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       ...(agentBinDir === undefined ? [] : ancestorDirs(agentBinDir)),
       ...(agentStateDir === undefined ? [] : ancestorDirs(agentStateDir)),
       ...(museSshActiveDir === undefined ? [] : ancestorDirs(museSshActiveDir)),
+      // Traversal to each exact startup file: REFER (EXECUTE) on its ancestors, never read.
+      ...readFileGrants.flatMap((source) => ancestorDirs(source)),
     ]),
   };
   return { available: true, rules, landlockAbi: input.landlockAbi, connect };
 }
 
 // Renders rules in the line format the native launcher reads: one "KIND absolute-path" line per
-// grant, kinds RW, RO, LIST, REFER and CONNECT, each line newline-terminated.
+// grant, kinds RW, RO, FILE_RO, LIST, REFER and CONNECT, each line newline-terminated.
 export function renderConfinementRulesFile(rules: ConfinementRules): string {
   const lines: string[] = [];
   for (const path of rules.readWrite) {
@@ -314,6 +397,9 @@ export function renderConfinementRulesFile(rules: ConfinementRules): string {
   }
   for (const path of rules.readOnly) {
     lines.push(`RO ${path}`);
+  }
+  for (const path of rules.readFiles) {
+    lines.push(`FILE_RO ${path}`);
   }
   for (const path of rules.listOnly) {
     lines.push(`LIST ${path}`);

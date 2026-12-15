@@ -18,7 +18,7 @@
 // probed ABI and that CONNECT confinement is inactive (landlockConnect: false), so the
 // reduced profile is visible to every reader of the audit — never a silent degradation.
 
-import { lstatSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
@@ -31,7 +31,7 @@ import { launchFilteredDaemon } from "../daemon/launch.js";
 import { resolveAgentPath } from "../host/agent-path.js";
 import { createDaemonAttach, type DaemonAttachResult } from "../host/attach.js";
 import { BOOT_BOUNDS, withStartupBudget } from "../host/boot.js";
-import { buildConfinementRules } from "../host/confinement/landlock-rules.js";
+import { buildConfinementRules, STARTUP_SKILL_ROOTS } from "../host/confinement/landlock-rules.js";
 import { defaultPolicyPath } from "../runtime/host-paths.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { defaultProbeLandlockAbi, defaultSpawnConfined, type ProbeLandlockAbi } from "./ssh-spawn.js";
@@ -123,6 +123,43 @@ function launcherPresent(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+// The agent's exact startup config files under home, enumerated host-side before confinement:
+// the personal rules file plus <closed skill root>/<name>/SKILL.md for every installed skill
+// (STARTUP_SKILL_ROOTS, the same closed set the rules builder validates against). A missing
+// root or file grants nothing; symlinked skill dirs count (stat follows links). Names with
+// control characters are skipped here — the rules file is line-based and the builder would
+// refuse them. No env-skip is used instead: the agent's foreign-personal-context kill switch
+// covers only the .claude/.codex roots, leaving the remaining roots' denied reads fatal.
+function startupReadFilesOf(home: string): readonly string[] {
+  const files: string[] = [];
+  const pushIfFile = (path: string): void => {
+    try {
+      if (statSync(path).isFile()) {
+        files.push(path);
+      }
+    } catch {
+      // Absent startup source: granting nothing is the safe outcome.
+    }
+  };
+  pushIfFile(join(home, ".claude", "CLAUDE.md"));
+  for (const root of STARTUP_SKILL_ROOTS) {
+    const dir = join(home, ...root.split("/"));
+    let names: readonly string[];
+    try {
+      names = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of [...names].sort()) {
+      if (name.includes("\n") || name.includes("\r") || name.includes("\0")) {
+        continue;
+      }
+      pushIfFile(join(dir, name, "SKILL.md"));
+    }
+  }
+  return [...new Set(files)].sort();
 }
 
 // Every inherited REALM_* variable is dropped: the agent session must not be able to point
@@ -391,6 +428,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         agentBinDir,
         agentStateDir: join(home, ".local", "share", "muse"),
         museSshActiveDir: join(input.stateDir, "hosts", "muse-ssh-active"),
+        startupReadFiles: startupReadFilesOf(home),
         landlockAbi,
       });
       if (!built.available) {

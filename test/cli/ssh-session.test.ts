@@ -260,6 +260,16 @@ void test("ssh-session with a threaded ABI 5 keeps the CONNECT leg and audits it
 
 void test("ssh-session threads the agent command's directory and the home state dir into the real rules", async () => {
   const fx = fixture();
+  // Startup sources under the fixture home: the personal rules file and one SKILL.md per
+  // populated root, plus a sibling secret that must never be granted and a skill dir with
+  // no SKILL.md that must never be enumerated.
+  mkdirSync(join(fx.home, ".claude", "skills", "demo"), { recursive: true });
+  mkdirSync(join(fx.home, ".agents", "skills", "demo"), { recursive: true });
+  mkdirSync(join(fx.home, ".codex", "skills", "empty"), { recursive: true });
+  writeFileSync(join(fx.home, ".claude", "CLAUDE.md"), "rules\n");
+  writeFileSync(join(fx.home, ".claude", "skills", "demo", "SKILL.md"), "claude skill\n");
+  writeFileSync(join(fx.home, ".agents", "skills", "demo", "SKILL.md"), "agents skill\n");
+  writeFileSync(join(fx.home, ".claude", "skills", "demo", "secret.txt"), "sibling secret\n");
   const daemon = new FakeDaemon({ root: fx.workspace });
   const rec = recorder();
   const agentPath = join(fx.home, ".local", "bin", "muse-launcher");
@@ -290,6 +300,15 @@ void test("ssh-session threads the agent command's directory and the home state 
   assert.equal(rules.readOnly.includes(join(fx.home, ".config")), false);
   // The agent's state dir under home is the one deliberate writable grant outside the root.
   assert.equal(rules.readWrite.includes(join(fx.home, ".local", "share", "muse")), true);
+  // Startup sources enumerated host-side from the closed home roots, exact files only:
+  // the sibling secret and the SKILL.md-less skill dir are never granted.
+  assert.deepEqual(rules.readFiles, [
+    join(fx.home, ".agents", "skills", "demo", "SKILL.md"),
+    join(fx.home, ".claude", "CLAUDE.md"),
+    join(fx.home, ".claude", "skills", "demo", "SKILL.md"),
+  ]);
+  assert.equal(rules.readFiles.includes(join(fx.home, ".claude", "skills", "demo", "secret.txt")), false);
+  assert.equal(rules.readOnly.includes(join(fx.home, ".claude", "skills")), false);
 });
 
 void test("ssh-session resolves a bare agent through PATH (wrapper hop) and grants its bin dir and the marker dir", async () => {

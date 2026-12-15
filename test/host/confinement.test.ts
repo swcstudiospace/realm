@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { SchemaInvalidError } from "../../src/contract/validate.js";
 import {
   buildConfinementRules,
@@ -42,6 +45,7 @@ void test("confinement rules: exact grants for a well-formed session", () => {
   assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null"]);
   assert.deepEqual(rules.readOnly, ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", MUSE_CONFIG_DIR]);
   assert.deepEqual(rules.listOnly, ["/", "/home/alice/.config"]);
+  assert.deepEqual(rules.readFiles, []);
   assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
   assert.deepEqual(rules.refer, [
     "/",
@@ -124,6 +128,7 @@ void test("confinement rules: ABI below 5 adapts — identical rules minus the C
   assert.deepEqual(result.rules.readWrite, full.readWrite);
   assert.deepEqual(result.rules.readOnly, full.readOnly);
   assert.deepEqual(result.rules.listOnly, full.listOnly);
+  assert.deepEqual(result.rules.readFiles, full.readFiles);
   assert.deepEqual(result.rules.refer, full.refer);
   const rendered = renderConfinementRulesFile(result.rules);
   assert.equal(rendered.includes("CONNECT"), false);
@@ -165,7 +170,7 @@ void test("confinement rules file: one KIND path line per grant, newline termina
   assert.equal(rendered.endsWith("\n"), true);
   const lines = rendered.slice(0, -1).split("\n");
   for (const line of lines) {
-    assert.match(line, /^(RW|RO|LIST|REFER|CONNECT) \//);
+    assert.match(line, /^(RW|RO|FILE_RO|LIST|REFER|CONNECT) \//);
   }
   assert.equal(lines.includes(`RW ${ROOT}`), true);
   assert.equal(lines.includes(`RO ${MUSE_CONFIG_DIR}`), true);
@@ -362,4 +367,151 @@ void test("confinement rules: malformed agent dirs throw SchemaInvalidError", ()
     () => buildConfinementRules({ ...BASE_INPUT, agentStateDir: "/home/alice/.local/share/muse\n" }),
     SchemaInvalidError,
   );
+});
+
+// One exact startup source per closed shape: the personal rules file and one SKILL.md under
+// each home skill root (the last being the single plugin skill tree outside the usual roots).
+const STARTUP_FILES = [
+  "/home/alice/.claude/CLAUDE.md",
+  "/home/alice/.claude/skills/demo/SKILL.md",
+  "/home/alice/.agents/skills/demo/SKILL.md",
+  "/home/alice/agent-skills/demo/SKILL.md",
+  "/home/alice/.codex/skills/demo/SKILL.md",
+  "/home/alice/src/repos/gsd-pstack/omp-plugin/skills/gsd-poteto/SKILL.md",
+];
+
+void test("confinement rules: startup sources are exact FILE_RO grants, deduped, never a subtree", () => {
+  const rules = rulesOf({ ...BASE_INPUT, startupReadFiles: [...STARTUP_FILES, STARTUP_FILES[1] as string] });
+  assert.deepEqual(rules.readFiles, STARTUP_FILES);
+  // No subtree grant widens to the containing directories: sibling files stay denied.
+  for (const dir of ["/home/alice/.claude", "/home/alice/.claude/skills", "/home/alice/.agents/skills"]) {
+    assert.equal(rules.readOnly.includes(dir), false, `read-only subtree widened to ${dir}`);
+    assert.equal(rules.readWrite.includes(dir), false, `writable subtree widened to ${dir}`);
+  }
+  assert.equal(rules.readWrite.includes(HOME), false);
+  // Traversal only: ancestors of each exact file carry REFER.
+  assert.equal(rules.refer.includes("/home/alice/.claude/skills/demo"), true);
+  assert.equal(rules.refer.includes("/home/alice/src/repos/gsd-pstack/omp-plugin/skills/gsd-poteto"), true);
+  const rendered = renderConfinementRulesFile(rules);
+  for (const file of STARTUP_FILES) {
+    assert.equal(rendered.includes(`FILE_RO ${file}\n`), true, `missing FILE_RO line for ${file}`);
+    assert.equal(rendered.includes(`\nRO ${file}\n`), false, `subtree RO line for exact file ${file}`);
+  }
+  // ABI 4 parity: FILE_RO needs no newer ABI, only the CONNECT leg drops.
+  const abi4 = availableOf({ ...BASE_INPUT, landlockAbi: 4, startupReadFiles: STARTUP_FILES });
+  assert.deepEqual(abi4.rules.readFiles, STARTUP_FILES);
+  assert.equal(renderConfinementRulesFile(abi4.rules).includes("FILE_RO"), true);
+  assert.equal(renderConfinementRulesFile(abi4.rules).includes("CONNECT"), false);
+});
+
+void test("confinement rules: non-closed startup shapes throw SchemaInvalidError", () => {
+  const bad = [
+    "/home/alice/.claude/skills/demo/secret.txt",
+    "/home/alice/.claude/secret.txt",
+    "/home/alice/.ssh/id_rsa",
+    "/etc/passwd",
+    "/home/alice/.claude/skills/SKILL.md",
+    "/home/alice/.claude/skills/a/b/SKILL.md",
+    "/home/alice/.agents/skills/demo/README.md",
+    "/home/bob/.claude/CLAUDE.md",
+    "skills/demo/SKILL.md",
+    "/home/alice/.claude/skills/demo/SKILL.md\nRO /etc",
+  ];
+  for (const path of bad) {
+    assert.throws(
+      () => buildConfinementRules({ ...BASE_INPUT, startupReadFiles: [path] }),
+      SchemaInvalidError,
+      `accepted bad startup source: ${JSON.stringify(path)}`,
+    );
+  }
+});
+
+void test("confinement rules: a startup source inside the writable root drops, inside stateDir is unavailable", () => {
+  // Workspace read-write wins: sources under the root need no FILE_RO line.
+  const covered = rulesOf({
+    ...BASE_INPUT,
+    root: "/home/alice/.claude",
+    startupReadFiles: STARTUP_FILES,
+  });
+  assert.deepEqual(covered.readFiles, [STARTUP_FILES[2], STARTUP_FILES[3], STARTUP_FILES[4], STARTUP_FILES[5]]);
+  // A source inside the daemon state directory can never be granted readable there.
+  const result = buildConfinementRules({
+    ...BASE_INPUT,
+    stateDir: "/home/alice/.claude",
+    startupReadFiles: ["/home/alice/.claude/CLAUDE.md"],
+  });
+  if (result.available) {
+    assert.fail("expected unavailable when a startup source sits inside stateDir");
+  }
+  assert.match(result.reason, /state directory/);
+});
+
+void test("confined launcher: FILE_RO reads exact startup files; sibling secret and ungranted control stay denied", (t) => {
+  const compiler = spawnSync("cc", ["--version"], { encoding: "utf8" });
+  if (compiler.status !== 0) {
+    t.skip("no C compiler for the real-artifact launcher probe");
+    return;
+  }
+  // The fixture home must sit outside every read-write grant the rules render (root, /tmp),
+  // or the sibling-secret denial below would be masked by the wider grant.
+  const home = mkdtempSync(join(process.cwd(), ".confinement-fileroprobe-"));
+  try {
+    const skillDir = join(home, ".claude", "skills", "demo");
+    mkdirSync(skillDir, { recursive: true });
+    mkdirSync(join(home, "ws"), { recursive: true });
+    mkdirSync(join(home, "state", "run"), { recursive: true });
+    const skill = join(skillDir, "SKILL.md");
+    const secret = join(skillDir, "secret.txt");
+    const rulesMd = join(home, ".claude", "CLAUDE.md");
+    writeFileSync(skill, "PUBLIC-SKILL\n");
+    writeFileSync(secret, "SIBLING-SECRET\n");
+    writeFileSync(rulesMd, "PUBLIC-RULES\n");
+    const controlSocket = join(home, "state", "run", "control.sock");
+    writeFileSync(controlSocket, "");
+    const launcher = join(home, "landlock-launch");
+    const source = join(process.cwd(), "src/host/confinement/landlock-launch/landlock-launch.c");
+    const build = spawnSync("cc", ["-O2", "-Wall", "-Wextra", "-o", launcher, source], { encoding: "utf8" });
+    if (build.status !== 0) {
+      t.skip(`launcher compile failed: ${build.stderr.slice(0, 200)}`);
+      return;
+    }
+    const probe = spawnSync(launcher, ["--probe-abi"], { encoding: "utf8" });
+    const abi = Number.parseInt(probe.stdout.trim(), 10);
+    if (probe.status !== 0 || !Number.isInteger(abi)) {
+      t.skip("Landlock unavailable on this host");
+      return;
+    }
+    const input: ConfinementInput = {
+      root: join(home, "ws"),
+      stateDir: join(home, "state"),
+      controlSocket,
+      home,
+      landlockAbi: abi,
+    };
+    const runCat = (rendered: string, target: string) => {
+      const rulesPath = join(home, "rules.txt");
+      writeFileSync(rulesPath, rendered);
+      return spawnSync(launcher, [rulesPath, "/bin/cat", target], { encoding: "utf8" });
+    };
+    const granted = renderConfinementRulesFile(rulesOf({ ...input, startupReadFiles: [rulesMd, skill] }));
+    const grantedSkill = runCat(granted, skill);
+    assert.equal(grantedSkill.status, 0, grantedSkill.stderr);
+    assert.match(grantedSkill.stdout, /PUBLIC-SKILL/);
+    const grantedRules = runCat(granted, rulesMd);
+    assert.equal(grantedRules.status, 0, grantedRules.stderr);
+    assert.match(grantedRules.stdout, /PUBLIC-RULES/);
+    // Sibling secret under the same granted directory: still denied, byte for byte absent.
+    const deniedSecret = runCat(granted, secret);
+    assert.notEqual(deniedSecret.status, 0);
+    assert.equal(deniedSecret.stdout.includes("SIBLING-SECRET"), false);
+    // Control without the new grants: the exact file itself is denied.
+    const control = runCat(renderConfinementRulesFile(rulesOf(input)), skill);
+    assert.notEqual(control.status, 0);
+    assert.equal(control.stdout.includes("PUBLIC-SKILL"), false);
+    // FILE_RO on a directory fails closed (exit 97), never widened to a subtree read.
+    const onDir = runCat(`FILE_RO ${skillDir}\n`, skill);
+    assert.equal(onDir.status, 97);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
