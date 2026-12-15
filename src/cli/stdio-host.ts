@@ -42,6 +42,7 @@ import { createStderrSink } from "../observe/log-file.js";
 import { createMcpServer } from "../mcp/server.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import { describeSettle, exitCodeAfterClose } from "./stdio-settle.js";
+import { brokerSocketPathFor } from "./ssh-broker.js";
 
 export type StdioSignal = "SIGTERM" | "SIGINT" | "SIGHUP";
 
@@ -138,6 +139,19 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
   } catch (error: unknown) {
     return fail(format.attachFailure(error));
   }
+  // The byte-proxy broker (Phase 101 revised): a designated muse-ssh session dials only
+  // the per-session broker socket, never the daemon socket directly (under Landlock ABI
+  // at least 5 the CONNECT grant names the broker path). Every other host keeps the
+  // daemon socket. The one attach construction below carries this path to the ensure
+  // probe, the connect and any reattach; the observer sends over the same path.
+  let attachSocketPath = input.socketPath;
+  if (input.hostId === "muse-ssh") {
+    try {
+      attachSocketPath = brokerSocketPathFor(selection.sessionId);
+    } catch {
+      attachSocketPath = input.socketPath;
+    }
+  }
   const raw = input.logLevel;
   const level: LogLevel = raw === undefined || raw.trim() === "" ? "error" : parseLogLevel(raw).level;
   const logger = createLogger({ sink: createStderrSink(input.diagnostics), level, now: input.now });
@@ -153,7 +167,7 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
     transport: input.transport,
     bootId,
     stateDir: input.stateDir,
-    socketPath: input.socketPath,
+    socketPath: attachSocketPath,
     logger,
     diagnostics: input.diagnostics,
     send: input.send,
@@ -180,7 +194,7 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
       ? format.diagnosticFor(lastAttachError)
       : format.attachFailure(makeRealmError(code));
   const attach = createDaemonAttach({
-    socketPath: input.socketPath,
+    socketPath: attachSocketPath,
     stateDir: input.stateDir,
     connect: input.connect,
     // The host id it was given, never the unlabelled placeholder: an unlabelled session attaches as no host (CAPT-06).

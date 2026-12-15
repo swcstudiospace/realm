@@ -34,6 +34,7 @@ import { buildConfinementRules } from "../host/confinement/landlock-rules.js";
 import { defaultPolicyPath } from "../runtime/host-paths.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { defaultProbeLandlockAbi, defaultSpawnConfined, type ProbeLandlockAbi } from "./ssh-spawn.js";
+import { startBroker, type BrokerHandle, type StartBroker } from "./ssh-broker.js";
 
 
 export interface SshSessionInput {
@@ -64,6 +65,10 @@ export interface SshSessionOptions {
   readonly landlockAbiTestOverride?: number;
   // The ABI probe seam (tests only): replaces the launcher --probe-abi call.
   readonly probeLandlockAbi?: ProbeLandlockAbi;
+  // The byte-proxy broker seam (Phase 101 revised): starts the per-session broker between
+  // the confined agent and the daemon control socket. Absent: the real broker. A start
+  // failure degrades to the daemon socket in the rules and broker:false in the audit line.
+  readonly startBroker?: StartBroker;
 }
 
 // Probes the host Landlock ABI through the launcher at launcherPath (its --probe-abi mode is
@@ -210,70 +215,91 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
     } finally {
       adopted.client.close();
     }
-    const launcherPath = options.launcherPath ?? defaultLauncherPath();
-    // The probed ABI: the entry's threaded value first, then the explicit test override,
-    // then this verb's own probe of the same launcher that will apply the rules. A probe
-    // failure throws POLICY_DENIED (defaultProbeLandlockAbi) — no constant is ever assumed.
-    const landlockAbi =
-      options.landlockAbi ??
-      options.landlockAbiTestOverride ??
-      (options.probeLandlockAbi ?? defaultProbeLandlockAbi)(launcherPath);
-    const buildRules = options.buildRules ?? buildConfinementRules;
-    // The agent's own directories, threaded into the rules. The directory holding the agent
-    // command is granted read-only (the native launcher maps RO to EXECUTE): agent installs
-    // live outside the system paths (~/.local/bin for Muse), so without the grant the
-    // confined exec dies with Landlock EACCES (ssh exit 126, SPE-48298). A relative agent
-    // command names no directory to grant — it resolves through PATH inside the already
-    // granted system paths — so no bin grant is derived from one. The agent's per-user state
-    // directory under home (~/.local/share/muse) is granted read-write: the agent writes
-    // its session state there continuously, and a read-only state dir would trade the exec
-    // failure for a later write failure.
-    const agentCommand = parsed.agent[0];
-    const agentBinDir =
-      agentCommand !== undefined && isAbsolute(agentCommand) ? dirname(agentCommand) : undefined;
-    const built = buildRules({
-      root: selection.workspaceRoot,
-      stateDir: input.stateDir,
-      controlSocket: input.socketPath,
-      home,
-      museConfigDir,
-      ...(agentBinDir === undefined ? {} : { agentBinDir }),
-      agentStateDir: join(home, ".local", "share", "muse"),
-      landlockAbi,
-    });
-    if (!built.available) {
-      throw makeRealmError("POLICY_DENIED");
+    // The byte-proxy broker (Phase 101 revised): started only after the ACTIVE readback
+    // passes, with the daemon control socket as its upstream. Any start failure degrades
+    // to the daemon path in the rules and broker:false in the audit line; it never blocks
+    // the launch. The finally below closes it after the agent exits, and on every refusal
+    // past this point, so no listener or broker directory leaks. No environment variable
+    // is added for the child: it derives the broker path from its session id.
+    let broker: BrokerHandle | null = null;
+    try {
+      broker = await (options.startBroker ?? startBroker)({
+        sessionId: selection.sessionId,
+        upstreamSocketPath: input.socketPath,
+      });
+    } catch {
+      broker = null;
     }
-    if (!launcherPresent(launcherPath)) {
-      throw makeRealmError("POLICY_DENIED");
+    try {
+      const launcherPath = options.launcherPath ?? defaultLauncherPath();
+      // The probed ABI: the entry's threaded value first, then the explicit test override,
+      // then this verb's own probe of the same launcher that will apply the rules. A probe
+      // failure throws POLICY_DENIED (defaultProbeLandlockAbi) — no constant is ever assumed.
+      const landlockAbi =
+        options.landlockAbi ??
+        options.landlockAbiTestOverride ??
+        (options.probeLandlockAbi ?? defaultProbeLandlockAbi)(launcherPath);
+      const buildRules = options.buildRules ?? buildConfinementRules;
+      // The agent's own directories, threaded into the rules (main #380): agent bin dir RO,
+      // agent state dir (~/.local/share/muse) RW. A relative agent command names no dir.
+      const agentCommand = parsed.agent[0];
+      const agentBinDir =
+        agentCommand !== undefined && isAbsolute(agentCommand) ? dirname(agentCommand) : undefined;
+      const built = buildRules({
+        root: selection.workspaceRoot,
+        stateDir: input.stateDir,
+        controlSocket: broker?.socketPath ?? input.socketPath,
+        home,
+        museConfigDir,
+        ...(agentBinDir === undefined ? {} : { agentBinDir }),
+        agentStateDir: join(home, ".local", "share", "muse"),
+        landlockAbi,
+      });
+      if (!built.available) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      if (!launcherPresent(launcherPath)) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      // The admission line records the confinement profile the session will actually run
+      // with: the probed ABI, whether the unix CONNECT leg is active, and whether the
+      // CONNECT grant names a running broker. Below ABI 5 landlockConnect is false and
+      // broker:false on a failed start — the reduced profile is on the record, never silent.
+      appendAudit(input.stateDir, {
+        sessionId: selection.sessionId,
+        tool: "status",
+        outcome: "ok",
+        phase: "admission",
+        host: "muse-ssh",
+        landlockAbi: built.landlockAbi,
+        landlockConnect: built.connect,
+        broker: broker !== null,
+      });
+      const spawnConfined = options.spawnConfined ?? defaultSpawnConfined;
+      const code = await spawnConfined({
+        launcherPath,
+        rules: built.rules,
+        agent: parsed.agent,
+        env: scrubbedEnv(input.env),
+        cwd: selection.workspaceRoot,
+      });
+      // The surfaced status of the session carries the same profile as the audit line.
+      return {
+        exitCode: code,
+        stdout: "",
+        stderr: "",
+        confinement: { landlockAbi: built.landlockAbi, connect: built.connect },
+      };
+    } finally {
+      if (broker !== null) {
+        try {
+          await broker.close();
+        } catch {
+          // A close failure must not mask the session outcome already decided above.
+          broker = null;
+        }
+      }
     }
-    // The admission line records the confinement profile the session will actually run
-    // with: the probed ABI and whether the unix CONNECT leg is active. On an ABI < 5 host
-    // landlockConnect is false — the reduced profile is on the record, never silent.
-    appendAudit(input.stateDir, {
-      sessionId: selection.sessionId,
-      tool: "status",
-      outcome: "ok",
-      phase: "admission",
-      host: "muse-ssh",
-      landlockAbi: built.landlockAbi,
-      landlockConnect: built.connect,
-    });
-    const spawnConfined = options.spawnConfined ?? defaultSpawnConfined;
-    const code = await spawnConfined({
-      launcherPath,
-      rules: built.rules,
-      agent: parsed.agent,
-      env: scrubbedEnv(input.env),
-      cwd: selection.workspaceRoot,
-    });
-    // The surfaced status of the session carries the same profile as the audit line.
-    return {
-      exitCode: code,
-      stdout: "",
-      stderr: "",
-      confinement: { landlockAbi: built.landlockAbi, connect: built.connect },
-    };
   } catch (error) {
     const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
     return { exitCode: 1, stdout: "", stderr: code + ": " + ERROR_CATALOGUE[code].reason + "\n" };

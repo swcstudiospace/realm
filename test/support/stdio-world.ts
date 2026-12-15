@@ -88,6 +88,8 @@ export class ScriptedClient implements DaemonClient {
     private readonly selection: ControlSelection,
     // The third argument the host passed to connect (CAPT-06): undefined when it passed two.
     readonly options?: ConnectDaemonOptions,
+    // The socket path connect was handed: the derived broker path for muse-ssh, else the daemon control socket.
+    readonly socketPath?: string,
   ) {}
 
   async status(): Promise<DaemonStatus> {
@@ -178,8 +180,8 @@ export function startSession(options: StartOptions, rig: StdioRig): Session {
   const spawns: string[] = [];
   const signals = new FakeSignals();
   const timers = options.timers ?? new FakeTimers();
-  const connect: ConnectDaemon = (_socketPath, selection, options) => {
-    const client = new ScriptedClient(world, selection, options);
+  const connect: ConnectDaemon = (socketPath, selection, options) => {
+    const client = new ScriptedClient(world, selection, options, socketPath);
     world.clients.push(client);
     return client;
   };

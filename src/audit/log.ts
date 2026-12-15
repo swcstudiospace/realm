@@ -102,6 +102,10 @@ export interface AuditEntryInput {
   // confinement profile visible in the audit rather than silent.
   readonly landlockAbi?: number;
   readonly landlockConnect?: boolean;
+  // Optional byte-proxy broker state of a designated ssh-session admission (Phase 101
+  // revised): whether a running broker grants the CONNECT leg its socket. Written only on
+  // that admission line beside the Landlock profile, so a degraded launch is on the record.
+  readonly broker?: boolean;
   // Optional tenancy (R3): written only when present, so a line without one is the pre-tenancy shape.
   readonly tenancy?: AuditTenancy;
 }
@@ -207,6 +211,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     (input.graphId !== undefined && !SAFE_SESSION_ID.test(input.graphId)) ||
     (input.landlockAbi !== undefined && (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0))) ||
     (input.landlockConnect !== undefined && typeof input.landlockConnect !== "boolean") ||
+    (input.broker !== undefined && typeof input.broker !== "boolean") ||
     (input.tenancy !== undefined && auditTenancyOf(input.tenancy) === undefined)
   ) {
     throw makeRealmError("SCHEMA_INVALID");
@@ -223,6 +228,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     ...(input.landlockAbi === undefined ? {} : { landlockAbi: input.landlockAbi }),
     ...(input.landlockConnect === undefined ? {} : { landlockConnect: input.landlockConnect }),
     ...(input.tenancy === undefined ? {} : { tenancy: input.tenancy }),
+    ...(input.broker === undefined ? {} : { broker: input.broker }),
     tool: input.tool,
     outcome: input.outcome,
     phase: input.phase,

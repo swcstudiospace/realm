@@ -9,9 +9,10 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StdioSignal } from "../../src/cli/stdio-host.js";
+import { brokerSocketPathFor } from "../../src/cli/ssh-broker.js";
 import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
 import type { ControlReply } from "../../src/daemon/channel.js";
-import { sessionIdOfWorkspace, type EnvironmentLike } from "../../src/session/paths.js";
+import { controlSocketPath, sessionIdOfWorkspace, type EnvironmentLike } from "../../src/session/paths.js";
 import { callStatus, frame, framesOf, listTools, toolOutcomeOf, untilPresence } from "../support/stdio-host-harness.js";
 import {
   adopted,
@@ -195,6 +196,30 @@ void test("CAPT-06: realm mcp and realm acp attach as their --host id, and an un
   await untilAttached(unlabelled);
   assert.deepEqual(adopted(unlabelled.world).map((client) => client.options), [undefined], "no host is passed, not the unlabelled placeholder");
   assert.equal((await finish(unlabelled)).exitCode, 0);
+});
+
+void test("muse-ssh connects via the derived broker socket path while other hosts keep the daemon socket", async () => {
+  const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE));
+  const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE] });
+  labelled.input.write(listTools(1));
+  await untilReply(labelled, 1);
+  await untilAttached(labelled);
+  assert.ok(adopted(labelled.world).length > 0);
+  assert.ok(labelled.world.clients.length > 0);
+  for (const client of labelled.world.clients) {
+    assert.equal(client.socketPath, expected);
+  }
+  assert.equal((await finish(labelled)).exitCode, 0);
+
+  const other = start({ argv: ["mcp", "--host", "claude", "--workspace", WORKSPACE] });
+  other.input.write(listTools(1));
+  await untilReply(other, 1);
+  await untilAttached(other);
+  assert.ok(other.world.clients.length > 0);
+  for (const client of other.world.clients) {
+    assert.equal(client.socketPath, controlSocketPath(STATE_DIR));
+  }
+  assert.equal((await finish(other)).exitCode, 0);
 });
 
 // ---- (d) the reports ---------------------------------------------------------------------------------------------------------
