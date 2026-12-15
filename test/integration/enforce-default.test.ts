@@ -27,6 +27,7 @@ import { PassThrough } from "node:stream";
 import { verifyAuditFile } from "../../src/audit/chain.js";
 import { keyringPathOf } from "../../src/capability/keyring.js";
 import { runCli, type CliResult } from "../../src/cli/main.js";
+import { startBroker } from "../../src/cli/ssh-broker.js";
 import type { SpawnDaemon } from "../../src/daemon/launch.js";
 import { sendRequest, type ControlReply } from "../../src/daemon/channel.js";
 import { connectDaemon } from "../../src/daemon/client.js";
@@ -228,12 +229,22 @@ void test("E1: each of the 22 mcp-config hosts attaches under the default and an
   await world.fixture.up(world.project("anchor"));
   const project = world.project("e1");
   for (const id of MCP_HOSTS) {
-    const host = mcpHost(world, project, id);
-    const outcome = await mcpCall(world, host, 1, callStatus);
-    assert.equal(outcome["outcome"], "done", `${id}: the call is admitted`);
-    assert.equal(stateOf(outcome), "active", `${id}: the sandbox is active`);
-    assert.equal(hintLinesOf(host).length, 0, `${id}: no refusal diagnostic`);
-    assert.equal((await end(host)).exitCode, 0, `${id}: clean exit`);
+    // muse-ssh dials only its per-session broker and fails closed when none exists, so
+    // start a real broker for this project's session (daemon socket as upstream) first.
+    const broker =
+      id === "muse-ssh"
+        ? await startBroker({ sessionId: world.fixture.selectionFor(project).sessionId, upstreamSocketPath: world.fixture.socketPath })
+        : null;
+    try {
+      const host = mcpHost(world, project, id);
+      const outcome = await mcpCall(world, host, 1, callStatus);
+      assert.equal(outcome["outcome"], "done", `${id}: the call is admitted`);
+      assert.equal(stateOf(outcome), "active", `${id}: the sandbox is active`);
+      assert.equal(hintLinesOf(host).length, 0, `${id}: no refusal diagnostic`);
+      assert.equal((await end(host)).exitCode, 0, `${id}: clean exit`);
+    } finally {
+      await broker?.close();
+    }
   }
   const lines = auditLinesOf(world, project);
   const attaches = attachLinesOf(lines);

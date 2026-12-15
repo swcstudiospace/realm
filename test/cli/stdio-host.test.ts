@@ -230,7 +230,7 @@ void test("muse-ssh connects via the derived broker socket path while other host
 void test("muse-ssh fails closed when no broker socket exists", async () => {
   const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE));
   rmSync(expected.slice(0, expected.lastIndexOf("/")), { recursive: true, force: true });
-  const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE] });
+  const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE], brokerLayout: false });
   const result = await boundedWait(labelled.result, "the muse-ssh fail-closed session", 10_000);
   assert.equal(result.exitCode, 1);
   assert.match(result.stderr, /^SCHEMA_INVALID: /);

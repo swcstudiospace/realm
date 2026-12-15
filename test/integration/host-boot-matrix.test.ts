@@ -23,6 +23,7 @@ import { performance } from "node:perf_hooks";
 import { verifyAuditFile } from "../../src/audit/chain.js";
 import type { CliResult } from "../../src/cli/main.js";
 import { BOOT_BOUNDS, equalJitterDelayMs } from "../../src/host/boot.js";
+import { selectionOf } from "../../src/daemon/client.js";
 import { BOOT_REPORT_HOSTS, HOST_BOOT_PHASES, HOST_BOOT_TRANSPORTS } from "../../src/host/boot-report.js";
 import { HOST_RUNTIMES } from "../../src/host/runtimes.js";
 import { HOST_IDS, type HostId } from "../../src/host/types.js";
@@ -118,6 +119,14 @@ async function runMatrixFor(index: number, id: HostId): Promise<void> {
     assert.equal(await rig.sandboxState(project), "active", tag(`${step}: the project's sandbox outlives its host`));
     assert.equal(await rig.downCount(), rig.releases(), tag(`${step}: no boot path issued down, only the test's own releases are counted`));
   };
+  // muse-ssh dials only its per-session broker and fails closed when none exists, so each
+  // scenario project this host boots gets a real broker (daemon socket as upstream) first;
+  // rig.stop() closes every broker during teardown.
+  const brokerFor = async (projectPath: string) => {
+    if (id === "muse-ssh") {
+      await rig.startBrokerFor({ sessionId: selectionOf(projectPath).sessionId, upstreamSocketPath: rig.socketPath });
+    }
+  };
   let markerText: string | undefined;
   try {
     // The standing sibling: another id on its own project, kept until the end. It is the daemon's one standing session, so the
@@ -129,6 +138,7 @@ async function runMatrixFor(index: number, id: HostId): Promise<void> {
 
     // R1 readiness, MCP, on the project with the hostile name (R5).
     const hostile = rig.project(HOSTILE_NAME);
+    await brokerFor(hostile);
     const mcp = track(rig.mcpHost(id, hostile, { logLevel: "debug" }));
     assert.equal(await boundedWait(rig.serveStatus(mcp, 1), tag("the MCP status call"), MATRIX_BOUND_MS), "active", tag("R1 mcp: the project is active"));
     assert.equal(await rig.sandboxState(hostile), "active", tag("R1 mcp: the daemon reports the project active"));
@@ -142,6 +152,7 @@ async function runMatrixFor(index: number, id: HostId): Promise<void> {
 
     // R1 readiness, ACP.
     const acpProject = rig.project("acp");
+    await brokerFor(acpProject);
     const acp = track(rig.acpHost(id, acpProject));
     acp.input.write(toolFrames());
     const acpReply = await boundedWait(untilReplyOn(acp.output, 2), tag("the ACP status call"), MATRIX_BOUND_MS);
@@ -158,6 +169,7 @@ async function runMatrixFor(index: number, id: HostId): Promise<void> {
     const retryProject = rig.project("retry");
     const timers = new FakeTimers();
     const flaky = rig.flakyConnect(1);
+    await brokerFor(retryProject);
     const retried = track(rig.mcpHost(id, retryProject, { connect: flaky.connect, bootTimers: timers, reattach: true }));
     const refusedCall = await rig.statusOutcome(retried, 1);
     assert.equal(refusedCall["outcome"], "refused", tag("R2: the first call is refused while unlinked"));
@@ -188,6 +200,7 @@ async function runMatrixFor(index: number, id: HostId): Promise<void> {
 
     // R3 failure isolation: a hung up of this host leaves the sibling, the sandbox and the daemon answering.
     const hungProject = rig.project("hung");
+    await brokerFor(hungProject);
     const hung = track(rig.mcpHost(id, hungProject, { connect: rig.hangingUp() }));
     assert.equal(await rig.serveStatus(sibling, siblingCall), "active", tag("R3: the sibling answers while the host is pending"));
     siblingCall += 1;

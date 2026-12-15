@@ -383,13 +383,17 @@ void test("ssh-session fails closed without spawning when the broker fails to st
   const fx = fixture();
   const daemon = new FakeDaemon({ root: fx.workspace });
   const rec = recorder();
+  const rulesInputs: ConfinementInput[] = [];
   const result = await runSshSession(
     ["--workspace", fx.workspace, "--", "muse"],
     { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
     {
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
-      buildRules: availableRules,
+      buildRules: ((input: ConfinementInput) => {
+        rulesInputs.push(input);
+        return { available: true, rules: { root: "ws" }, landlockAbi: 5, connect: true };
+      }) as never,
       startBroker: () => Promise.reject(makeRealmError("SCHEMA_INVALID")),
       landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
@@ -397,5 +401,7 @@ void test("ssh-session fails closed without spawning when the broker fails to st
   );
   assert.equal(result.exitCode, 1);
   assert.match(result.stderr, /SCHEMA_INVALID/);
-  assert.equal(rec.calls.length, 0);
+  assert.equal(rec.calls.length, 0, "the agent is never spawned");
+  assert.equal(rulesInputs.length, 0, "no confinement rules naming a broker CONNECT grant are built");
+  assert.equal(existsSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl")), false, "no admission line is written on refusal");
 });

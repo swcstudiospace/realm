@@ -34,7 +34,7 @@ import { buildConfinementRules } from "../host/confinement/landlock-rules.js";
 import { defaultPolicyPath } from "../runtime/host-paths.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { defaultProbeLandlockAbi, defaultSpawnConfined, type ProbeLandlockAbi } from "./ssh-spawn.js";
-import { startBroker, type BrokerHandle, type StartBroker } from "./ssh-broker.js";
+import { startBroker, type StartBroker } from "./ssh-broker.js";
 
 
 export interface SshSessionInput {
@@ -224,8 +224,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
     // records broker:true. The finally below closes it after the agent exits, and on
     // every refusal past this point, so no listener or broker directory leaks. No
     // environment variable is added for the child: it derives the broker path from its session id.
-    let broker: BrokerHandle | null = null;
-    broker = await (options.startBroker ?? startBroker)({
+    const broker = await (options.startBroker ?? startBroker)({
       sessionId: selection.sessionId,
       upstreamSocketPath: input.socketPath,
     });
@@ -247,7 +246,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       const built = buildRules({
         root: selection.workspaceRoot,
         stateDir: input.stateDir,
-        controlSocket: broker!.socketPath,
+        controlSocket: broker.socketPath,
         home,
         museConfigDir,
         ...(agentBinDir === undefined ? {} : { agentBinDir }),
@@ -273,7 +272,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         host: "muse-ssh",
         landlockAbi: built.landlockAbi,
         landlockConnect: built.connect,
-        broker: broker !== null,
+        broker: true,
       });
       const spawnConfined = options.spawnConfined ?? defaultSpawnConfined;
       const code = await spawnConfined({
@@ -291,13 +290,10 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         confinement: { landlockAbi: built.landlockAbi, connect: built.connect },
       };
     } finally {
-      if (broker !== null) {
-        try {
-          await broker.close();
-        } catch {
-          // A close failure must not mask the session outcome already decided above.
-          broker = null;
-        }
+      try {
+        await broker.close();
+      } catch {
+        // A close failure must not mask the session outcome already decided above.
       }
     }
   } catch (error) {

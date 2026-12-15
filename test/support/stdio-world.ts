@@ -4,10 +4,12 @@
 // or raises a real signal. What the helpers read from a test file's scope is one argument, the StdioRig.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:net";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { runCli, type CliDeps, type CliResult, type ConnectDaemon, type SendControlRequest } from "../../src/cli/main.js";
+import { brokerSocketPathFor } from "../../src/cli/ssh-broker.js";
 import type { SpawnDaemon } from "../../src/daemon/launch.js";
 import { RealmError, type ErrorCode } from "../../src/core/errors.js";
 import type { State } from "../../src/core/states.js";
@@ -159,6 +161,9 @@ export interface Session {
   readonly timers: FakeTimers;
   readonly spawns: string[];
   readonly world: World;
+  // Closes the trusted broker layout this session created (a no-op when it created none); finish() calls it
+  // once the result has settled.
+  readonly closeBroker: () => Promise<void>;
 }
 
 export interface StartOptions {
@@ -169,9 +174,90 @@ export interface StartOptions {
   readonly send?: SendControlRequest;
   // The injected boot timers (default: a fresh FakeTimers).
   readonly timers?: FakeTimers;
+  // Creates the trusted broker layout a muse-ssh session needs before runCli runs (default true); a session
+  // that must fail closed for want of a broker passes false.
+  readonly brokerLayout?: boolean;
+}
+
+// The trusted broker layout a muse-ssh session dials: stdio-host fails closed unless the per-session broker
+// socket exists in a 0700 directory at 0600 owned by this user. The scripted daemon never dials it, so the
+// listener accepts and destroys; it is here so the trust check sees a real socket. Creation is best-effort:
+// any failure leaves the session to fail closed exactly as it would with no broker at all.
+interface BrokerLayout {
+  readonly close: () => Promise<void>;
+}
+
+const argvValueOf = (argv: readonly string[], flag: string): string | undefined => {
+  for (let index = 0; index < argv.length; index += 1) {
+    const word = argv[index];
+    if (word === flag) {
+      return argv[index + 1];
+    }
+    if (word !== undefined && word.startsWith(`${flag}=`)) {
+      return word.slice(flag.length + 1);
+    }
+  }
+  return undefined;
+};
+
+function brokerLayoutFor(argv: readonly string[], rig: StdioRig, enabled: boolean): BrokerLayout | null {
+  if (!enabled || (argv[0] !== "mcp" && argv[0] !== "acp") || argvValueOf(argv, "--host") !== "muse-ssh") {
+    return null;
+  }
+  let server: Server;
+  let brokerPath: string;
+  try {
+    const workspace = realpathSync(argvValueOf(argv, "--workspace") ?? rig.workspace);
+    brokerPath = brokerSocketPathFor(sessionIdOfWorkspace(workspace));
+    const brokerDir = brokerPath.slice(0, brokerPath.lastIndexOf("/"));
+    mkdirSync(brokerDir, { mode: 0o700, recursive: true });
+    chmodSync(brokerDir, 0o700);
+    server = createServer((socket) => {
+      socket.destroy();
+    });
+  } catch {
+    return null;
+  }
+  let owned = false;
+  const settled = new Promise<void>((resolve) => {
+    server.once("error", () => { resolve(); });
+    server.once("listening", () => {
+      owned = true;
+      try {
+        chmodSync(brokerPath, 0o600);
+      } catch {
+        // The synchronous chmod below already ran; a failure here leaves the session to fail closed.
+      }
+      resolve();
+    });
+  });
+  server.on("error", () => undefined);
+  server.listen(brokerPath);
+  try {
+    chmodSync(brokerPath, 0o600);
+  } catch {
+    // Bound asynchronously: the listening handler chmods again once the socket file exists.
+  }
+  let closePromise: Promise<void> | null = null;
+  const close = (): Promise<void> => {
+    closePromise ??= (async (): Promise<void> => {
+      await settled;
+      if (!owned) {
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        server.close(() => { resolve(); });
+      });
+      rmSync(brokerPath.slice(0, brokerPath.lastIndexOf("/")), { recursive: true, force: true });
+    })();
+    return closePromise;
+  };
+  return { close };
 }
 
 export function startSession(options: StartOptions, rig: StdioRig): Session {
+  const broker = brokerLayoutFor(options.argv, rig, options.brokerLayout !== false);
+  const closeBroker = broker?.close ?? ((): Promise<void> => Promise.resolve());
   const world = options.world ?? newWorld();
   const input = new PassThrough();
   const output = capture();
@@ -213,14 +299,17 @@ export function startSession(options: StartOptions, rig: StdioRig): Session {
     now: timers.now,
   };
   const result = runCli(options.argv, deps);
-  return { result, input, output, diagnostics, sent, signals, timers, spawns, world };
+  void result.then(closeBroker, closeBroker);
+  return { result, input, output, diagnostics, sent, signals, timers, spawns, world, closeBroker };
 }
 
 export const untilReply = (session: Session, id: number): Promise<Record<string, unknown>> => untilReplyOn(session.output, id);
 
 export async function finish(session: Session): Promise<CliResult> {
   session.input.end();
-  return boundedWait(session.result, "the session ending after stdin closed", 10_000);
+  const result = await boundedWait(session.result, "the session ending after stdin closed", 10_000);
+  await session.closeBroker();
+  return result;
 }
 
 // The directory a host's markers live in.

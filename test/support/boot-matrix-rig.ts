@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { runCli, type CliResult, type ConnectDaemon } from "../../src/cli/main.js";
+import { startBroker, type BrokerHandle } from "../../src/cli/ssh-broker.js";
 import type { SpawnDaemon } from "../../src/daemon/launch.js";
 import { RealmError } from "../../src/core/errors.js";
 import { sendRequest } from "../../src/daemon/channel.js";
@@ -63,6 +64,7 @@ export interface FlakyConnect {
 export interface MatrixRig {
   readonly root: string;
   readonly stateDir: string;
+  readonly socketPath: string;
   // Every line the daemon logged, at the debug level.
   readonly daemonLines: readonly string[];
   // The host-boot audit chain file the daemon writes.
@@ -70,6 +72,9 @@ export interface MatrixRig {
   // The projects released by the test itself so far; each is one down the daemon counts.
   releases(): number;
   project(name: string): string;
+  // Starts a real per-session broker (the caller names the session and the daemon socket
+  // as its upstream); tracked here and closed by stop().
+  startBrokerFor: typeof startBroker;
   bootHost(argv: readonly string[], options?: MatrixHostOptions): MatrixHost;
   mcpHost(host: string, workspace: string, options?: MatrixHostOptions): MatrixHost;
   acpHost(host: string, workspace: string, options?: MatrixHostOptions): MatrixHost;
@@ -107,6 +112,7 @@ export async function startMatrixRig(index: number, id: string): Promise<MatrixR
   const daemonLines: string[] = [];
   const projects: string[] = [];
   const outputs: Capture[] = [];
+  const brokers: BrokerHandle[] = [];
   let released = 0;
   const logger = createLogger({
     sink: {
@@ -128,7 +134,14 @@ export async function startMatrixRig(index: number, id: string): Promise<MatrixR
     return real;
   };
 
-  const stop = async (): Promise<void> => {
+  const stop = async () => {
+    for (const broker of brokers.splice(0)) {
+      try {
+        await broker.close();
+      } catch {
+        // Teardown: a broker that will not close must not mask the daemon release below.
+      }
+    }
     for (const path of projects) {
       await fixture.release(path).catch(() => undefined);
     }
@@ -194,10 +207,16 @@ export async function startMatrixRig(index: number, id: string): Promise<MatrixR
   return {
     root,
     stateDir,
+    socketPath: fixture.socketPath,
     daemonLines,
     auditPath: join(stateDir, "audit", "host-boot.jsonl"),
     releases: () => released,
     project,
+    async startBrokerFor(options) {
+      const broker = await startBroker(options);
+      brokers.push(broker);
+      return broker;
+    },
     bootHost,
     mcpHost: (host, workspace, options) =>
       bootHost(["mcp", "--host", host, ...(options?.reattach === true ? ["--reattach"] : []), "--workspace", workspace], options),
