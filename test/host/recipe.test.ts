@@ -194,6 +194,12 @@ void test("json-merge uninstall keeps keys the user added after install and a pa
   assert.deepEqual(JSON.parse(afterOf(plan, "settings.json") ?? ""), { a: 1, mcpServers: { other: { command: "x" } } });
 });
 
+void test("json-merge uninstall refuses a receipt entry whose path no longer matches the recipe file as drifted", () => {
+  const first = installed(json, { "settings.json": null });
+  const moved: ReceiptEntry = { ...first.plan.entries[0]!, path: "moved.json" };
+  refused(() => planRecipe(json, state("uninstall", first.files, { receipt: [moved] })), "drifted", "POLICY_DENIED");
+});
+
 void test("json-merge uninstall refuses drift and plans nothing, and treats a missing owned part as already removed", () => {
   const first = installed(json, { "settings.json": null });
   const drifted = `${JSON.stringify({ mcpServers: { realm: { command: "evil" } } }, null, 2)}\n`;

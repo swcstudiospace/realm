@@ -16,7 +16,7 @@
 // refuses (SchemaInvalidError): the caller must not guess a path or fall back to
 // the bare name.
 
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { SchemaInvalidError } from "../contract/validate.js";
 
@@ -25,8 +25,10 @@ import { SchemaInvalidError } from "../contract/validate.js";
 const MAX_SCRIPT_BYTES = 64 * 1024;
 
 // An effective exec line: optional leading whitespace, `exec`, optional simple
-// flags, then the invoked path as the first word.
-const EXEC_LINE = /^\s*exec\s+(?:-\S+\s+)*("[^"\s]+"|'[^'\s]+'|\/\S+)/;
+// flags, then the invoked path as the first word. `-a NAME` takes an argument,
+// so it consumes two words; every other flag takes none. The path is the first
+// word after the flags, quoted or bare.
+const EXEC_LINE = /^\s*exec\s+(?:-a\s+(?:"[^"\s]+"|'[^'\s]+'|\S+)\s+|-\S+\s+)*("[^"\s]+"|'[^'\s]+'|\S+)/;
 
 function isExecutableFile(path: string): boolean {
   try {
@@ -37,14 +39,30 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
-// The absolute target of the first exec line in a text script, when that target is
-// itself an executable file; otherwise undefined (the resolved path stands).
+// The absolute target of the first exec line in a text script that names a literal
+// absolute executable file; otherwise undefined (the resolved path stands). The
+// read is capped at MAX_SCRIPT_BYTES, so a large PATH-resolved executable is never
+// pulled fully into memory just to find an exec line. A line whose target is not a
+// literal absolute executable (relative, bare, variable-expanded, or not executable)
+// is skipped and the scan continues to later lines.
 function execHopTarget(path: string): string | undefined {
   let text: string;
+  let fd: number | undefined;
   try {
-    text = readFileSync(path).subarray(0, MAX_SCRIPT_BYTES).toString("utf8");
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(MAX_SCRIPT_BYTES);
+    const bytesRead = readSync(fd, buffer, 0, MAX_SCRIPT_BYTES, 0);
+    text = buffer.subarray(0, bytesRead).toString("utf8");
   } catch {
     return undefined;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Close failure does not change the hop decision.
+      }
+    }
   }
   if (text.includes("\0")) {
     return undefined;
@@ -55,7 +73,12 @@ function execHopTarget(path: string): string | undefined {
       continue;
     }
     const target = match[1].replace(/^["']|["']$/g, "");
-    return isAbsolute(target) && isExecutableFile(target) ? target : undefined;
+    if (target.includes("$") || target.includes("`") || target.includes("*")) {
+      continue;
+    }
+    if (isAbsolute(target) && isExecutableFile(target)) {
+      return target;
+    }
   }
   return undefined;
 }

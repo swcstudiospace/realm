@@ -65,6 +65,19 @@ void test("agent-path: PATH order wins and non-executable entries are skipped", 
   assert.equal(resolveAgentPath("muse", ["", "relative", second]), winner);
 });
 
+void test("agent-path: exec with an argument-taking flag and a later literal hop are followed", () => {
+  const base = fixtureDir();
+  const realBin = join(base, "real", "bin");
+  const launcher = executable(realBin, "muse-launcher", "#!/bin/sh\nexit 0\n");
+  const wrapperBin = join(base, "wrapper", "bin");
+  // `exec -a NAME` takes an argument: the hop target is the word after it.
+  executable(wrapperBin, "muse", `#!/usr/bin/env bash\nexec -a muse ${launcher} "$@"\n`);
+  assert.equal(resolveAgentPath("muse", [wrapperBin]), launcher);
+  // A first exec line with a non-literal or non-executable target is skipped, not final.
+  executable(wrapperBin, "skipped", `#!/usr/bin/env bash\nexec $APPLEBIN/muse "$@"\nexec /nonexistent/muse-launcher "$@"\nexec ${launcher} "$@"\n`);
+  assert.equal(resolveAgentPath(join(wrapperBin, "skipped"), []), launcher);
+});
+
 void test("agent-path: an unresolvable agent refuses fail-closed", () => {
   const base = fixtureDir();
   const bin = join(base, "bin");

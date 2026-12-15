@@ -558,11 +558,18 @@ function planJsonUninstall(recipe: Extract<InstallRecipe, { kind: "json-merge" }
 function planJsonUninstallCore(recipe: JsonMergeShape, state: PlanState, entryKind: EntryKind): RecipePlan {
   validateKeyPath(recipe.keyPath);
   validateJsonMembers(recipe);
-  const entry = state.receipt.find((candidate) => candidate.kind === entryKind && candidate.path === requireRelPath(recipe.file));
+  // For plain json-merge the receipt holds one entry of the kind: it is found by
+  // kind alone, and a path that no longer matches the recipe's file is drifted,
+  // never a silent no-op. The ssh settings companion shares this core with a
+  // second ssh entry in the same receipt, so there the exact path selects it.
+  const entry =
+    entryKind === "json-merge"
+      ? state.receipt.find((candidate) => candidate.kind === entryKind)
+      : state.receipt.find((candidate) => candidate.kind === entryKind && candidate.path === requireRelPath(recipe.file));
   if (entry === undefined) {
     return { changes: [], entries: [] };
   }
-  if (entry.ownedSha256 === undefined) {
+  if (entry.path !== requireRelPath(recipe.file) || entry.ownedSha256 === undefined) {
     return refuse("drifted");
   }
   const file = entry.path;
