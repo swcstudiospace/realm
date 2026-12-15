@@ -1706,6 +1706,11 @@
       "file": "src/cli/ssh-broker.ts",
       "name": "StartBrokerOptions",
       "reason": "V18-FDPASS test-only seam: the broker start options named by the ssh-session fake starter; src importers pass options inline (Phase 101 broker pivot)"
+    },
+    {
+      "file": "src/cli/ssh-broker.ts",
+      "name": "BrokerHandle",
+      "reason": "V18-FDPASS test-only seam: the broker handle type named by broker tests; ssh-session infers it from startBroker (Phase 101 broker pivot)"
     }
   ]
 }

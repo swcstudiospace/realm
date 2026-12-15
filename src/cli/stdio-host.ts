@@ -155,12 +155,10 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
     } catch (error: unknown) {
       return fail(format.attachFailure(error));
     }
-    let trusted = false;
-    let present = false;
+    let trusted: boolean;
     try {
       const brokerDir = brokerPath.slice(0, brokerPath.lastIndexOf("/"));
       const dirStat = lstatSync(brokerDir);
-      present = true;
       const sockStat = lstatSync(brokerPath);
       const uid = typeof process.geteuid === "function" ? process.geteuid() : undefined;
       trusted =
@@ -171,14 +169,12 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
       // Missing or unreadable broker fails closed: the broker is the sole dialer on the confined
       // path and ssh-session never degrades to a direct daemon CONNECT grant, so there is no
       // daemon-socket fallback.
-      present = true;
-    }
-    if (present && !trusted) {
       return fail(format.attachFailure(makeRealmError("SCHEMA_INVALID")));
     }
-    if (trusted) {
-      attachSocketPath = brokerPath;
+    if (!trusted) {
+      return fail(format.attachFailure(makeRealmError("SCHEMA_INVALID")));
     }
+    attachSocketPath = brokerPath;
   }
   const raw = input.logLevel;
   const level: LogLevel = raw === undefined || raw.trim() === "" ? "error" : parseLogLevel(raw).level;
