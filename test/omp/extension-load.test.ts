@@ -51,7 +51,8 @@ void test("OMPR-05: the Omp extension's closure reaches no CLI, doctor, MCP, ACP
   // The exact size of the closure: a change that grows it is a decision, not a drift. It was 98 modules before the move.
   // (43 -> 44: src/omp/status-render.ts extracted from plugin.ts for the widget-only paint.)
   // (48 -> 49: src/daemon/confinement.ts, the seccomp guard launch.ts calls before any spawn; node:fs and core/errors only.)
-  assert.equal(modules.size, 49);
+  // (49 -> 50: src/daemon/persistent-channel.ts, split from channel.ts for the fd-inherited transport; node:net/fs and channel framing only.)
+  assert.equal(modules.size, 50);
 });
 
 void test("OMPR-05: src/daemon/launch.ts is the only module of the extension's closure that imports node:child_process", async () => {
@@ -66,7 +67,7 @@ void test("OMPR-05: the plugin and the shared attach reach none of those modules
   const expected = [
     // plugin.ts 9 -> 10: src/omp/status-render.ts extracted for the widget-only paint.
     ["src/omp/plugin.ts", 10],
-    ["src/host/attach.ts", 13],
+    ["src/host/attach.ts", 14],
   ] as const;
   for (const [entry, size] of expected) {
     const { modules } = await valueClosure(entry);
