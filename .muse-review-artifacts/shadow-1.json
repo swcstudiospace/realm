@@ -1,71 +1,38 @@
 {
-  "briefHash": "7e1dca519605b137d7c232924c2070596478ec42faa19a86496ca51b996f37c1",
+  "briefHash": "24490f2028b8730f9f591ae8f8af6b6f80e311de7c70ec6cf36b7c32fb64a1a0",
   "verdict": {
-    "briefHash": "7e1dca519605b137d7c232924c2070596478ec42faa19a86496ca51b996f37c1",
+    "briefHash": "24490f2028b8730f9f591ae8f8af6b6f80e311de7c70ec6cf36b7c32fb64a1a0",
     "repo": "swcstudiospace/realm",
     "pr": 371,
-    "headSha": "45459d167bbc8df6d6523e3778f12c2c4c3f440f",
+    "headSha": "c2e073554f63730353feaa61c3bc5c8eec332b5e",
     "round": 1,
     "score": {
-      "score": 3,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
+      "openMajors": 0,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [],
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/realm",
-        "pr": 371,
-        "headSha": "45459d167bbc8df6d6523e3778f12c2c4c3f440f",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "Dockerfile removes install of /sandbox/.local/share/pnpm/store with no replacement for /scratch/home/.local/share/pnpm/store; on a fresh scratch volume ~/.local is absent and pnpm's non-recursive mkdi",
-        "body": "Dockerfile removes install of /sandbox/.local/share/pnpm/store with no replacement for /scratch/home/.local/share/pnpm/store; on a fresh scratch volume ~/.local is absent and pnpm's non-recursive mkdir fails ENOENT per the removed comment",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/realm",
-        "pr": 371,
-        "headSha": "45459d167bbc8df6d6523e3778f12c2c4c3f440f",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "No directory is created for new HOME /scratch/home (previously /sandbox was install -d created); a fresh scratch mount has no HOME, so tools expecting it to exist fail ENOENT unless runtime creates it",
-        "body": "No directory is created for new HOME /scratch/home (previously /sandbox was install -d created); a fresh scratch mount has no HOME, so tools expecting it to exist fail ENOENT unless runtime creates it, which the diff does not show",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "3 parts across 3 files"
+        "detail": "4 parts across 4 files"
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 3 confidence 0.65"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       },
       {
         "stage": "claude",
@@ -85,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (3 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -94,8 +61,8 @@
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -194,34 +161,34 @@
         }
       ]
     },
-    "synthesisAt": 1797315914185,
-    "signature": "e57a359e576cd4c6dc4cb6ce27c09c6cc3d7592c1659ce11c034742ee60f4efb"
+    "synthesisAt": 1797316226670,
+    "signature": "608ceeac907c28052edf4b505093146401e0648c4924f3c65e9d94b267415954"
   },
   "panelScore": {
-    "score": 3,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
+    "openMajors": 0,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [],
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 4,
     "rubricVersion": "v2",
-    "openBlockers": 1,
+    "openBlockers": 0,
     "openMajors": 1,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [
-      "1 open blocker(s): capped at 2/5"
-    ],
+    "caps": [],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -238,7 +205,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (3 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (4 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -248,13 +215,9 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "|correctness|Dockerfile removes install of /sandbox/.local/share/pnpm/store with no replacement for /scratch/home/.local/share/pnpm/s",
-      "|correctness|No directory is created for new HOME /scratch/home (previously /sandbox was install -d created); a fresh scratch mount h"
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "sandbox/Dockerfile|correctness|HOME was moved from the image-created /sandbox (with /sandbox/.local/share/pnpm/store pre-created) to /scratch/home, but",
-      "sandbox/Dockerfile|runtime|GIT_CONFIG_GLOBAL and COREPACK_HOME are pointed at the baked files under /usr/local/share/realm-home, which is on the re"
+      "sandbox/Dockerfile|correctness|Dockerfile seeds HOME contents into image path /scratch/home (.gitconfig, corepack cache, pnpm store parent chain), but "
     ]
   },
   "perLens": [
@@ -267,9 +230,9 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -295,7 +258,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-371-45459d167bbc",
+    "runId": "ci-swcstudiospace/realm-371-c2e073554f63",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

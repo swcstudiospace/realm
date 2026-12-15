@@ -53,10 +53,16 @@ void test("RT-03: the policy grants the scratch mount point read-write and no ot
   assert.deepEqual([...readWrite].sort(), ["/dev/null", "/tmp", "/workspace", scratch].sort());
 });
 
-void test("RT-03: HOME-scoped git config and corepack writes under /scratch/home are writable via the scratch grant", () => {
-  const { read_write: readWrite } = buildPolicyDocument(DENY, BINARY).filesystem_policy;
+void test("RT-03: baked git config and corepack live on the read-only rootfs (never volume-masked), and the pnpm store under /scratch is writable via the scratch grant", () => {
+  const { read_write: readWrite, read_only: readOnly } = buildPolicyDocument(DENY, BINARY).filesystem_policy;
   assert.ok(readWrite.includes(HARDENING_PROFILE.scratchDestination));
-  for (const path of ["/scratch/home/.gitconfig", "/scratch/home/corepack", "/scratch/home/.local/share/pnpm/store"]) {
+  for (const path of ["/usr/local/share/realm-home/.gitconfig", "/usr/local/share/realm-home/corepack"]) {
+    assert.ok(
+      readOnly.some((grant) => path === grant || path.startsWith(`${grant}/`)),
+      `${path} is readable on the rootfs`,
+    );
+  }
+  for (const path of ["/scratch/home/.local/share/pnpm/store"]) {
     assert.ok(
       readWrite.some((grant) => path === grant || path.startsWith(`${grant}/`)),
       `${path} is writable under the scratch grant`,

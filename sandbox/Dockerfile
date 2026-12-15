@@ -254,20 +254,19 @@ RUN set -eu; \
         ca-certificates=20250419~deb12u2; \
     rm -rf /var/lib/apt/lists/*
 # Unprivileged user for the workload. Its working root is /workspace, the
-# writable bound root. HOME is /scratch/home (ENV at the end): the container
-# rootfs is read-only, so home-scoped writes (pnpm store, caches) must land
-# on a writable mount, and the scratch volume is the per-session one.
-# Baked state (git config, corepack cache) is prepared under
-# /usr/local/share/realm-home then seeded into /scratch/home below, so the
-# runtime env points at the writable scratch copies rather than read-only
-# rootfs files. It has no login shell.
+# writable bound root. HOME is /usr/local/share/realm-home (ENV at the end):
+# the baked git config and corepack cache live there on the read-only
+# rootfs, so they survive the scratch volume mount at /scratch (which masks
+# any build-time files under /scratch/home). Only writable home-scoped
+# state (pnpm store) lands on the scratch volume via XDG_DATA_HOME; pnpm
+# creates those directories on demand, so no seeded copy is needed there.
+# It has no login shell.
 RUN set -eu; \
     groupadd --gid 1001 sandbox; \
     useradd --uid 1001 --gid 1001 --home-dir /workspace --no-create-home \
             --shell /usr/sbin/nologin sandbox; \
     install -d -o 1001 -g 1001 -m 0755 /workspace; \
     install -d -o 1001 -g 1001 -m 0755 /usr/local/share/realm-home; \
-    install -d -o 1001 -g 1001 -m 0755 /scratch/home/.local/share/pnpm/store; \
     install -d -o root -g root -m 0755 /usr/local/lib/realm
 # pnpm is prepared as the sandbox user, not as root, so its corepack cache
 # lands in the baked realm-home owned by uid 1001 and pnpm resolves
@@ -289,17 +288,11 @@ RUN set -eu; \
     pnpm --version >/dev/null; \
     corepack pnpm --version >/dev/null
 USER root
-# Seed the writable HOME from the baked realm-home: the scratch volume's
-# home carries the git config and corepack cache so runtime writes to
-# GIT_CONFIG_GLOBAL and COREPACK_HOME land on the writable scratch volume,
-# not the read-only rootfs files.
-RUN set -eu; \
-    install -d -o 1001 -g 1001 -m 0755 /scratch/home; \
-    cp /usr/local/share/realm-home/.gitconfig /scratch/home/.gitconfig; \
-    chown 1001:1001 /scratch/home/.gitconfig; \
-    cp -a /usr/local/share/realm-home/corepack /scratch/home/corepack; \
-    chown -R 1001:1001 /scratch/home/corepack; \
-    install -d -o 1001 -g 1001 -m 0755 /scratch/home/.local/share/pnpm/store
+# No seeding into /scratch/home: the scratch volume is mounted at /scratch
+# at run time, so any build-time files there are masked by the volume.
+# The baked git config and corepack cache stay in /usr/local/share/realm-home
+# (read-only rootfs, never masked); the pnpm store under XDG_DATA_HOME on
+# the volume is created by pnpm on demand at run time.
 # The runtime is root-owned and executable by the sandbox user. The label
 # io.realm.runtime.sha256 names the digest the runtime-builder stage printed.
 COPY --from=runtime-builder --chown=0:0 --chmod=0555 \
@@ -362,12 +355,13 @@ RUN --mount=type=bind,from=runtime-builder,source=/src/openshell/Cargo.lock,targ
 # and it is root-owned and read-only, so the image digest covers it. The libpod create
 # request sets use_image_resolve_conf so the container uses this file in every network mode.
 COPY --chown=0:0 --chmod=0444 sandbox/resolv.conf /etc/resolv.conf
-# HOME and its git/corepack state live on the writable scratch volume (the
-# rootfs is read-only; live proof 2026-12-15). The seeded copies under
-# /scratch/home are used at run time so git config --global and corepack
-# activation can write.
-ENV HOME=/scratch/home
-ENV GIT_CONFIG_GLOBAL=/scratch/home/.gitconfig
-ENV COREPACK_HOME=/scratch/home/corepack
+# HOME and its git/corepack state live on the read-only rootfs, never on
+# the scratch volume, so the volume mount at /scratch cannot mask them.
+# Writable home-scoped state (pnpm store) is redirected to the volume via
+# XDG_DATA_HOME; pnpm creates it on demand, so no seeded copy is needed.
+ENV HOME=/usr/local/share/realm-home
+ENV GIT_CONFIG_GLOBAL=/usr/local/share/realm-home/.gitconfig
+ENV COREPACK_HOME=/usr/local/share/realm-home/corepack
+ENV XDG_DATA_HOME=/scratch/home/.local/share
 USER sandbox
 WORKDIR /workspace

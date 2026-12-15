@@ -89,8 +89,9 @@ const SANDBOX_SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
 ]);
 // The writable scratch paths besides the workspace: the native sidecar keeps temporary state in /tmp, and the scratch volume
 // is mounted at the profile's scratch destination, which must also be writable. The image HOME is
-// /scratch/home on that volume (Phase 100 follow-up); its gitconfig and corepack cache live under
-// HOME, so the /scratch grant above already makes them writable and no extra grant is needed.
+// /usr/local/share/realm-home on the read-only rootfs so the volume mount cannot mask the gitconfig
+// and corepack cache; writable home-scoped state (pnpm store via XDG_DATA_HOME) lands under the
+// scratch destination, so the /scratch grant above already makes it writable.
 const SANDBOX_SCRATCH_PATHS: readonly string[] = Object.freeze(["/tmp", HARDENING_PROFILE.scratchDestination]);
 // The one writable device: shell redirects to /dev/null must succeed. No other device is writable.
 const SANDBOX_WRITABLE_DEVICE_PATHS: readonly string[] = Object.freeze(["/dev/null"]);
