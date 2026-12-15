@@ -88,8 +88,10 @@ const SANDBOX_SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
   "/dev/random",
 ]);
 // The writable scratch paths besides the workspace: the native sidecar keeps temporary state in /tmp, and the scratch volume
-// is mounted at the profile's scratch destination, which must also be writable.
-const SANDBOX_SCRATCH_PATHS: readonly string[] = Object.freeze(["/tmp", HARDENING_PROFILE.scratchDestination]);
+// is mounted at the profile's scratch destination, which must also be writable. /sandbox is the image HOME
+// (gitconfig, corepack cache, pnpm store, ~/.ssh; Phase 99 bake); without the grant Landlock denies it
+// inside the realm (live proof 2026-12-15).
+const SANDBOX_SCRATCH_PATHS: readonly string[] = Object.freeze(["/tmp", HARDENING_PROFILE.scratchDestination, "/sandbox"]);
 // The one writable device: shell redirects to /dev/null must succeed. No other device is writable.
 const SANDBOX_WRITABLE_DEVICE_PATHS: readonly string[] = Object.freeze(["/dev/null"]);
 

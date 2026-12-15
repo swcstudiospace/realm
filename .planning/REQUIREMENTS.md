@@ -364,6 +364,10 @@ HITL 2026-12-14 (owner answers): heal autonomy full_auto; heal surface CLI+Omp+M
 - [x] **V15-SUB**: Env-configured Substrate MCP reader backs knowledge tools with memory/docs search, fail-closed when unset/down — taken into Phase 97
 - [x] **V15-ADOPT**: Per-cause detectors + fixes for projects that don't use Realm tools, surfaced in doctor + runbook — taken into Phase 98
 
+## v17.0 Sandbox home access (found by v16 live proof, 2026-12-15)
+
+- [ ] **V17-HOME**: The sandbox image's HOME (/sandbox: gitconfig, corepack cache, pnpm store, ~/.ssh) is reachable inside a Realm: the rendered Landlock filesystem policy grants /sandbox read-write (scratch-class). Taken into Phase 100.
+
 ## v16.0 Dev tools inside Realm (HITL 2026-12-14)
 
 HITL 2026-12-14 (owner answers): egress registry_plus_github (default template egressAllow registry.npmjs.org + github.com); image_tools bake in all commands.

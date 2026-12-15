@@ -37,7 +37,8 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v13.0 Hardening, live proof and the Muse connector** — Phases 85 to 89 (shipped 2026-12-10 with accepted limitations, release line 0.13.x; audit `.planning/v13.0-MILESTONE-AUDIT.md`)
 - ✅ **v14.0 Capacity, command suite, WEB3 checkpointing and TEE hardening** — Phases 90 to 93 (shipped 2026-12-11 with accepted limitations, release line 0.14.x; audit `.planning/v14.0-MILESTONE-AUDIT.md`)
 - ✅ **v15.0 Self-healing, concurrent tools, knowledge in the flow** — Phases 94 to 98 (shipped 2026-12-14 with accepted limitations, release line 0.15.x; audit `.planning/v15.0-MILESTONE-AUDIT.md`)
-- ✅ **v16.0 Dev tools inside Realm** — Phase 99 (shipped 2026-12-14 with accepted limitations, release line 0.16.x; live realm proof pending host gateway repair; audit `.planning/v16.0-MILESTONE-AUDIT.md`)
+- ✅ **v16.0 Dev tools inside Realm** — Phase 99 (shipped 2026-12-14 with accepted limitations, release line 0.16.x; audit `.planning/v16.0-MILESTONE-AUDIT.md`)
+- 🚧 **v17.0 Sandbox home access** — Phase 100 (in progress from 2026-12-15; release line 0.17.x)
 
 ## Phases
 
