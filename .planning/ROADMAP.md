@@ -361,12 +361,14 @@ Plans:
 
 - [x] **Phase 99: Git + pnpm inside Realm** - image bake (git, pinned pnpm via corepack cache, curl, jq, ripgrep, openssh-client), template egressAllow defaults, doctor dev-tools check + adoption runbook update (V16-TOOLS)
 
-### 🚧 v18.0 Remote Muse connector (In progress, release line 0.18.x)
+### ✅ v18.0 Remote Muse connector (phases shipped, release line 0.18.x; milestone audit pending)
 
-**Milestone Goal:** A remote machine (Muse app over Tailscale+SSH) programs this host per project folder with Realm active, replicable by other Realm users: fd-passed control channel on Landlock ABI<5, folder pin-file activation, shipped launcher, runbook. Live-probed with the real Muse app.
+**Milestone Goal:** A remote machine (Muse app over Tailscale+SSH) programs this host per project folder with Realm active, replicable by other Realm users: mediated control channel on Landlock ABI<5, folder pin-file activation, shipped launcher, runbook. Live-probed with the real SSH forced-command path as a second account (2026-12-15); in-sandbox agent exec on this ABI4 host remains launcher-refused by design.
 
-- [ ] **Phase 101: fd-passing control channel** - supervisor-mediated connect for ABI<5 launch (never unconfined on net leg without mediation) (V18-FDPASS)
-- [ ] **Phase 102: Folder pin activation + replicable install** - pin-file discovery, launcher shipping, tailscale/ssh runbook, doctor updates (V18-PIN)
+- [x] **Phase 101: mediated control channel (byte-proxy broker pivot)** - fd-passing spike (#376) superseded and closed after review: a trusted per-session broker is the sole dialer of the daemon socket under a CONNECT grant; absent/untrusted broker fails closed, never degrades to a direct grant. Absolute agent resolution + marker-dir grant landed with it (#379 broker, #381 agent-path) (V18-FDPASS)
+- [x] **Phase 102: Folder pin activation + replicable install** - `.realm-muse-pin` discovery (nearest wins, invalid refuses closed), tailscale/ssh runbook at `docs/integration/muse-ssh.md`, launcher already shipped in the release tarball; doctor muse-ssh item pre-existing from Phase 88 (#382) (V18-PIN)
+
+
 
 ## Phase Details
 

@@ -2,19 +2,19 @@
 gsd_state_version: "1.0"
 milestone: v18.0
 milestone_name: Remote Muse connector (SSH+Tailscale, per-folder activation)
-current_phase: 99
+current_phase: 102
 status: in_progress
-stopped_at: v15.0 shipped 2026-12-14 with accepted limitations — audit `.planning/v15.0-MILESTONE-AUDIT.md` (live Substrate proof pending operator token/server; heal bounds documented)
-last_updated: "2026-12-14T13:30:00.000Z"
-last_activity: 2026-12-14
-last_activity_desc: Milestone v15.0 shipped (PRs #354/#355/#356/#358/#359 merged); closeout audit recorded
+stopped_at: v18.0 phases 101-102 shipped 2026-12-15 (PRs #379/#380/#381/#382; releases 0.18.2/0.18.3); milestone audit pending
+last_updated: "2026-12-15T19:30:00.000Z"
+last_activity: 2026-12-15
+last_activity_desc: v18.0 Remote Muse connector phases 101-102 shipped (byte-proxy broker #379, agent-path #381, folder pin #382); live SSH forced-command proof as realmdev recorded (ABI4 launcher refusal by design); milestone audit pending
 state_head: e6bc94d5
 progress:
   total_phases: 2
-  completed_phases: 0
+  completed_phases: 2
   total_plans: 0
   completed_plans: 0
-  percent: 0
+  percent: 100
 ---
 
 # Project State
