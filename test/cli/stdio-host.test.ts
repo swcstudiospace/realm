@@ -7,8 +7,10 @@ import { after, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createServer, connect as netConnect, type Socket } from "node:net";
+import { spawn, type ChildProcess } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { socketFromDaemonFd, type StdioSignal } from "../../src/cli/stdio-host.js";
 import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
 import type { ControlReply } from "../../src/daemon/channel.js";
@@ -593,45 +595,139 @@ void test("REALM_DAEMON_FD naming a bogus fd falls back to path dials and the bo
 });
 
 void test("the fd-inherited daemon transport is destroyed on stdin-end teardown so the session exits", async () => {
-  const socketPath = join(CONFIG_HOME, "daemon-fd-probe.sock");
-  const server = createServer(() => undefined);
+  // Subprocess form: the in-process form wrapped this process's own peer socket in a second
+  // Socket, which Node refuses (EEXIST) because the peer already owns that fd here. The child
+  // alone owns its fd 3 dup, so it wraps it as its daemon transport exactly as in production;
+  // this process observes only the server end of that one connection.
+  const AT = "2026-10-22T00:00:00.000Z";
+  const entry = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "dist", "src", "cli", "main.js");
+  const socketPath = join(CONFIG_HOME, "daemon-fd-subprocess.sock");
+  const sessionId = sessionIdOfWorkspace(WORKSPACE);
+  const statusResult = (): Record<string, unknown> => ({
+    snapshot: { state: "active", reason: "realm active", lastTransitionAt: AT },
+    display: { label: "realm active", reason: "realm active", lastTransitionAt: AT },
+    mode: "advisory",
+    boundRoot: WORKSPACE,
+    sessionId,
+  });
+  let acceptedCount = 0;
+  let acceptedClosed = false;
+  let acceptedSocket: Socket | undefined;
+  const methodsSeen: string[] = [];
+  const server = createServer((socket) => {
+    acceptedCount += 1;
+    acceptedSocket = socket;
+    socket.setEncoding("utf8");
+    socket.on("error", () => undefined);
+    socket.on("close", () => {
+      acceptedClosed = true;
+    });
+    let buffered = "";
+    socket.on("data", (chunk: string) => {
+      buffered += chunk;
+      let newline = buffered.indexOf("\n");
+      while (newline !== -1) {
+        const line = buffered.slice(0, newline);
+        buffered = buffered.slice(newline + 1);
+        if (line !== "") {
+          const request = JSON.parse(line) as { id?: unknown; method?: unknown };
+          const method = typeof request.method === "string" ? request.method : "";
+          methodsSeen.push(method);
+          const result =
+            method === "status" || method === "up"
+              ? statusResult()
+              : method === "capability-attach"
+                ? { mode: "off" }
+                : method === "tool" || method === "call"
+                  ? { outcome: "refused", tool: "status", code: "REALM_NOT_ACTIVE", retryable: true }
+                  : {};
+          socket.write(`${JSON.stringify({ id: request.id ?? null, result })}\n`);
+        }
+        newline = buffered.indexOf("\n");
+      }
+    });
+  });
   await new Promise<void>((resolve) => {
     server.listen(socketPath, () => {
       resolve();
     });
   });
   const peer = netConnect(socketPath);
+  peer.on("error", () => undefined);
   await new Promise<void>((resolve) => {
     peer.once("connect", () => {
       resolve();
     });
   });
-  const fd = (peer as unknown as { _handle: { fd: number } })._handle.fd;
-  assert.ok(fd >= 3, "the probe peer owns a socket fd the session may inherit");
+  let child: ChildProcess | undefined;
+  let childExited = false;
+  let stdout = "";
   try {
-    const world = newWorld();
-    const session = start({
-      argv: ["mcp", "--workspace", WORKSPACE],
-      world,
-      env: { ...ENV, REALM_DAEMON_FD: String(fd) },
+    const spawned = spawn(process.execPath, [entry, "mcp", "--workspace", WORKSPACE], {
+      cwd: WORKSPACE,
+      env: { ...ENV, REALM_DAEMON_FD: "3" },
+      stdio: ["pipe", "pipe", "pipe", peer],
     });
-    await untilAttached(session);
-    const transports = world.clients
-      .map((client) => client.options?.transport)
-      .filter((transport): transport is Socket => transport !== undefined);
-    assert.ok(transports.length > 0, "the clients share the fd-inherited transport");
-    const [transport] = transports;
-    assert.ok(transport !== undefined, "a transport was captured");
-    assert.equal(transport.destroyed, false, "the transport is open while the session runs");
-    const result = await finish(session);
-    assert.equal(result.exitCode, 0);
-    assert.equal(transport.destroyed, true, "teardown destroys the caller-owned daemon transport");
-  } finally {
+    child = spawned;
+    const input = spawned.stdin;
+    const output = spawned.stdout;
+    const diagnostics = spawned.stderr;
+    if (input === null || output === null || diagnostics === null) {
+      throw new Error("the child stdio streams are pipes");
+    }
+    output.setEncoding("utf8");
+    diagnostics.setEncoding("utf8");
+    diagnostics.on("data", () => undefined);
+    output.on("data", (chunk: string) => {
+      stdout += chunk;
+    });
+    const exited = new Promise<{ readonly code: number | null; readonly signal: NodeJS.Signals | null }>((resolve, reject) => {
+      spawned.once("error", reject);
+      spawned.once("close", (code: number | null, signal: NodeJS.Signals | null) => {
+        childExited = true;
+        resolve({ code, signal });
+      });
+    });
+    input.write(frame(1, "initialize", { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } }));
+    input.write(listTools(2));
+    const completeFrames = (): Record<string, unknown>[] => {
+      const lines = stdout.split("\n");
+      lines.pop();
+      return framesOf(lines.join("\n"));
+    };
+    await pollUntil(
+      () => completeFrames().some((reply) => reply["id"] === 2),
+      "the tools/list reply of the fd session",
+      { timeoutMs: 15_000 },
+    );
+    assert.equal(acceptedCount, 1, "only the inherited peer connected; the child dialled no control socket by path");
+    await pollUntil(
+      () => methodsSeen.filter((method) => method === "status").length >= 2,
+      "the probe, up and readback over the inherited fd",
+      { timeoutMs: 15_000 },
+    );
+    input.end();
+    const { code, signal } = await boundedWait(exited, "the fd session exiting on stdin end", 15_000);
+    assert.equal(signal, null, "the child exited, it was not signalled");
+    // mcp sets its exit code and returns without process.exit, so an open inherited transport
+    // would hold the event loop and this wait would time out: exiting 0 proves teardown
+    // destroyed the transport (stdio-host.ts, the daemonTransport destroy in teardown).
+    assert.equal(code, 0, "stdin-end teardown exits 0 instead of lingering on the inherited transport");
+    assert.ok(methodsSeen.includes("status") && methodsSeen.includes("up"), "the boot spoke to the server over the inherited fd");
+    // The server end closes only once every dup of the peer end is gone: the child's exit
+    // closed its fd 3, and this process now releases its own copy.
     peer.destroy();
+    await pollUntil(() => acceptedClosed, "the server-side socket closing after teardown", { timeoutMs: 5_000 });
+    assert.equal(acceptedClosed, true, "teardown destroyed the inherited transport");
+  } finally {
+    child?.kill("SIGKILL");
+    peer.destroy();
+    acceptedSocket?.destroy();
     await new Promise<void>((resolve) => {
       server.close(() => {
         resolve();
       });
     });
+    rmSync(socketPath, { force: true });
   }
 });
