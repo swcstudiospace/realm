@@ -621,10 +621,10 @@ void test("the fd-inherited daemon transport is destroyed on stdin-end teardown 
       .filter((transport): transport is Socket => transport !== undefined);
     assert.ok(transports.length > 0, "the clients share the fd-inherited transport");
     const [transport] = transports;
-    assert.equal(transport?.destroyed, false, "the transport is open while the session runs");
+    assert.equal(transport.destroyed, false, "the transport is open while the session runs");
     const result = await finish(session);
     assert.equal(result.exitCode, 0);
-    assert.equal(transport?.destroyed, true, "teardown destroys the caller-owned daemon transport");
+    assert.equal(transport.destroyed, true, "teardown destroys the caller-owned daemon transport");
   } finally {
     peer.destroy();
     await new Promise<void>((resolve) => {
