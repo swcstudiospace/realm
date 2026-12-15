@@ -19,7 +19,7 @@
 // reduced profile is visible to every reader of the audit — never a silent degradation.
 
 import { statSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
 import type { Policy } from "../contract/validate.js";
@@ -219,12 +219,26 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       options.landlockAbiTestOverride ??
       (options.probeLandlockAbi ?? defaultProbeLandlockAbi)(launcherPath);
     const buildRules = options.buildRules ?? buildConfinementRules;
+    // The agent's own directories, threaded into the rules. The directory holding the agent
+    // command is granted read-only (the native launcher maps RO to EXECUTE): agent installs
+    // live outside the system paths (~/.local/bin for Muse), so without the grant the
+    // confined exec dies with Landlock EACCES (ssh exit 126, SPE-48298). A relative agent
+    // command names no directory to grant — it resolves through PATH inside the already
+    // granted system paths — so no bin grant is derived from one. The agent's per-user state
+    // directory under home (~/.local/share/muse) is granted read-write: the agent writes
+    // its session state there continuously, and a read-only state dir would trade the exec
+    // failure for a later write failure.
+    const agentCommand = parsed.agent[0];
+    const agentBinDir =
+      agentCommand !== undefined && isAbsolute(agentCommand) ? dirname(agentCommand) : undefined;
     const built = buildRules({
       root: selection.workspaceRoot,
       stateDir: input.stateDir,
       controlSocket: input.socketPath,
       home,
       museConfigDir,
+      ...(agentBinDir === undefined ? {} : { agentBinDir }),
+      agentStateDir: join(home, ".local", "share", "muse"),
       landlockAbi,
     });
     if (!built.available) {

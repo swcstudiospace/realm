@@ -14,6 +14,22 @@
 // stateDir or the Muse config, the confinement cannot be honoured and the result is unavailable
 // rather than a weaker ruleset.
 //
+// Two caller-supplied agent directories extend the shape without widening it. agentBinDir is
+// the directory holding the agent command the session will exec: agent installs live outside
+// the system paths (the Muse install is ~/.local/bin), so without a grant there the confined
+// exec itself dies with Landlock EACCES (the SPE-48298 exit-126 defect). It is granted
+// read-only — the native launcher maps RO to READ_FILE | READ_DIR | EXECUTE, which is all an
+// exec needs — and never writable, so a confined agent cannot replace the binary it or a
+// later session runs. The launcher keeps its update bookkeeping inside that directory
+// (.muse-release-info.json, .muse-update-checked-at); under a read-only grant those writes
+// fail and the launcher proceeds on its cached release info — a degraded update check, not
+// a failed session. agentStateDir is the agent's own per-user state directory
+// (~/.local/share/muse: session index, runtime state), granted read-write because the agent
+// writes there continuously through a session; it is the one deliberate writable grant
+// outside the project root, and it is refused on any overlap with the daemon stateDir, the
+// Muse config directory, the control socket or agentBinDir, each of which must keep its own
+// stricter profile.
+//
 // On a host whose kernel reports Landlock ABI < 5 the CONNECT grant cannot exist (the right
 // itself arrived with ABI 5), so the rules are built identically minus the CONNECT leg — the
 // owner-ruled adaptation for ABI 4 hosts (P-SPE-26, 2026-12-15). That reduction is never
@@ -34,12 +50,17 @@ export interface ConfinementRules {
 // Inputs to buildConfinementRules. landlockAbi is the highest Landlock ABI the host kernel reports
 // (sys_landlock_create_ruleset with LANDLOCK_CREATE_RULESET_VERSION); unix-socket CONNECT needs
 // ABI >= 5. museConfigDir defaults to the .config/muse directory under home when omitted.
+// agentBinDir (the directory of the agent command being spawned) and agentStateDir (the agent's
+// per-user state directory) are optional: a caller that does not know them gets exactly the
+// pre-agent grant set, and the ssh-session caller always supplies both.
 export interface ConfinementInput {
   readonly root: string;
   readonly stateDir: string;
   readonly controlSocket: string;
   readonly home: string;
   readonly museConfigDir?: string;
+  readonly agentBinDir?: string;
+  readonly agentStateDir?: string;
   readonly landlockAbi: number;
 }
 
@@ -116,6 +137,10 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     input.museConfigDir ?? posix.join(home, ".config", "muse"),
     "museConfigDir",
   );
+  const agentBinDir =
+    input.agentBinDir === undefined ? undefined : normalizeAbsolutePath(input.agentBinDir, "agentBinDir");
+  const agentStateDir =
+    input.agentStateDir === undefined ? undefined : normalizeAbsolutePath(input.agentStateDir, "agentStateDir");
   if (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0)) {
     throw new SchemaInvalidError("landlockAbi must be a non-negative integer");
   }
@@ -140,14 +165,63 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       reason: "the control socket is inside the writable root; refusing filesystem write to it",
     };
   }
+  if (agentBinDir !== undefined) {
+    if (isWithinOrEqual(root, agentBinDir) || isWithinOrEqual(agentBinDir, root)) {
+      return {
+        available: false,
+        reason: "the agent binary directory overlaps the writable root; it cannot stay read-only",
+      };
+    }
+    if (isWithinOrEqual(stateDir, agentBinDir) || isWithinOrEqual(agentBinDir, stateDir)) {
+      return {
+        available: false,
+        reason: "the agent binary directory overlaps the state directory; daemon state cannot stay unwritable",
+      };
+    }
+  }
+  if (agentStateDir !== undefined) {
+    if (isWithinOrEqual(agentStateDir, stateDir) || isWithinOrEqual(stateDir, agentStateDir)) {
+      return {
+        available: false,
+        reason: "the agent state directory overlaps the daemon state directory; daemon state cannot stay unwritable",
+      };
+    }
+    if (isWithinOrEqual(agentStateDir, museConfigDir) || isWithinOrEqual(museConfigDir, agentStateDir)) {
+      return {
+        available: false,
+        reason: "the agent state directory overlaps the Muse config directory; it cannot stay read-only",
+      };
+    }
+    if (isWithinOrEqual(agentStateDir, controlSocket)) {
+      return {
+        available: false,
+        reason: "the control socket is inside the agent state directory; refusing filesystem write to it",
+      };
+    }
+    if (
+      agentBinDir !== undefined &&
+      (isWithinOrEqual(agentStateDir, agentBinDir) || isWithinOrEqual(agentBinDir, agentStateDir))
+    ) {
+      return {
+        available: false,
+        reason: "the agent state directory overlaps the agent binary directory; it cannot stay read-only",
+      };
+    }
+  }
   const rules: ConfinementRules = {
-    readWrite: freezeDeduped([root, "/tmp"]),
-    readOnly: freezeDeduped([...SYSTEM_READ_ONLY_PATHS, museConfigDir]),
+    readWrite: freezeDeduped([root, "/tmp", ...(agentStateDir === undefined ? [] : [agentStateDir])]),
+    readOnly: freezeDeduped([
+      ...SYSTEM_READ_ONLY_PATHS,
+      museConfigDir,
+      ...(agentBinDir === undefined ? [] : [agentBinDir]),
+    ]),
     connect: connect ? Object.freeze([controlSocket]) : Object.freeze([]),
     refer: freezeDeduped([
       ...ancestorDirs(root),
       ...ancestorDirs(museConfigDir),
       ...ancestorDirs(controlSocket),
+      ...(agentBinDir === undefined ? [] : ancestorDirs(agentBinDir)),
+      ...(agentStateDir === undefined ? [] : ancestorDirs(agentStateDir)),
     ]),
   };
   return { available: true, rules, landlockAbi: input.landlockAbi, connect };
