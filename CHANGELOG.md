@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.4] - 2026-12-15
+
+### Fixed
+- fix(muse-ssh): resolve absolute agent, grant marker dir, label settings host (#381) (b0d05c8a)
+
 ## [0.18.3] - 2026-12-15
 
 ### Added
