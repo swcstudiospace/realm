@@ -20,7 +20,7 @@
 
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -43,7 +43,9 @@ import { boundedWait, testTimeout } from "../support/timing.js";
 
 const IMAGE = `registry.example.com/realm/workload@sha256:${"0".repeat(64)}`;
 const BOUND_MS = 5000;
-const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: "/run/user/0" };
+const RUNTIME_DIR = mkdtempSync(join(tmpdir(), "realm-test-runtime-"));
+chmodSync(RUNTIME_DIR, 0o700);
+const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: RUNTIME_DIR };
 // The 22 ids a stdio session may name with --host, from the runtime table, so a new host id is covered automatically.
 const MCP_HOSTS: readonly HostId[] = HOST_IDS.filter((id) => HOST_RUNTIMES[id].integration === "mcp-config");
 const WRITE_CALL = (id: number): string => frame(id, "tools/call", { name: "write", arguments: { path: "from-unlabelled.txt", content: "x" } });

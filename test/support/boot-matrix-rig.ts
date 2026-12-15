@@ -8,7 +8,7 @@
 // Fixtures and fakes: a real daemon over fakes, no Podman, no real host. `spawn` records and starts nothing.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -30,7 +30,9 @@ const IMAGE = `registry.example.com/realm/workload@sha256:${"0".repeat(64)}`;
 const CLOCK_ISO = "2026-10-21T09:30:00.000Z";
 // The bound on one control request, and on one host call that the daemon answers.
 export const MATRIX_BOUND_MS = 5000;
-const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: "/run/user/0" };
+const RUNTIME_DIR = mkdtempSync(join(tmpdir(), "realm-test-runtime-"));
+chmodSync(RUNTIME_DIR, 0o700);
+const ENV: EnvironmentLike = { PATH: "/usr/bin", HOME: "/root", XDG_RUNTIME_DIR: RUNTIME_DIR };
 
 // One host process: realm mcp or realm acp on injected streams and signals.
 export interface MatrixHost {
