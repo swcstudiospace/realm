@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-15
+
+### Fixed
+- fix(sandbox): create pnpm store parent chain in image (Phase 100 follow-up) (#370) (f776939c)
+
 ## [0.17.0] - 2026-12-15
 
 ### Fixed
