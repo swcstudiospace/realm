@@ -41,6 +41,27 @@ export interface ReceiptEntry {
   // ssh-forced-command: the resolved absolute agent path the forced line execs
   // (recorded at install time, when PATH resolution ran).
   readonly agent?: string;
+  // ssh-forced-command: set when a reinstall superseded a legacy receipt whose
+  // config home differs from the new install home but names the same file.
+  readonly supersedeRecord?: SupersedeRecord;
+  // ssh-forced-command settings companion: set when a reinstall superseded a
+  // settings entry owned by another host receipt or in the known stripped form.
+  readonly settingsSupersede?: SettingsSupersede;
+}
+
+// A legacy-home supersede: the prior receipt's config home and entry absolute
+// path, and the new home that replaced it. Paths and hashes only.
+export interface SupersedeRecord {
+  readonly priorConfigHome: string;
+  readonly priorEntryAbsPath: string;
+  readonly newHome: string;
+}
+
+// A settings supersede: who owned the replaced mcpServers.realm entry (another
+// host id, or "known-drifted" for the stripped form) and its --host argument.
+export interface SettingsSupersede {
+  readonly priorOwner: string;
+  readonly priorHostArg: string;
 }
 
 export interface Receipt {
@@ -66,7 +87,44 @@ const MAX_DIR_DEPTH = 16;
 const HASH = /^[0-9a-f]{64}$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 const RECIPE_KINDS: readonly string[] = ["json-merge", "text-block", "toml-table", "yaml-map", "bundle-copy", "ssh-forced-command"];
-const ENTRY_KEYS = ["path", "kind", "beforeSha256", "afterSha256", "ownedSha256", "createdFile", "createdParents", "createdDirs", "separatorAdded", "agent"];
+const ENTRY_KEYS = ["path", "kind", "beforeSha256", "afterSha256", "ownedSha256", "createdFile", "createdParents", "createdDirs", "separatorAdded", "agent", "supersedeRecord", "settingsSupersede"];
+const SUPERSEDE_KEYS = ["priorConfigHome", "priorEntryAbsPath", "newHome"];
+const SETTINGS_SUPERSEDE_KEYS = ["priorOwner", "priorHostArg"];
+const OWNER_LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+function absPathValue(value: unknown): string {
+  return typeof value === "string" && isAbsolute(value) && value.length <= 4096 && !value.includes("\0") ? value : reject();
+}
+
+function parseSupersedeRecord(value: unknown, recipeKind: string): SupersedeRecord {
+  if (recipeKind !== "ssh-forced-command") {
+    return reject();
+  }
+  const obj = strictKeys(value, SUPERSEDE_KEYS);
+  const priorConfigHome = absPathValue(obj["priorConfigHome"]);
+  const priorEntryAbsPath = absPathValue(obj["priorEntryAbsPath"]);
+  const newHome = absPathValue(obj["newHome"]);
+  if (!priorEntryAbsPath.startsWith(`${priorConfigHome}/`) && priorEntryAbsPath !== priorConfigHome) {
+    return reject();
+  }
+  return { priorConfigHome, priorEntryAbsPath, newHome };
+}
+
+function parseSettingsSupersede(value: unknown, recipeKind: string): SettingsSupersede {
+  if (recipeKind !== "ssh-forced-command") {
+    return reject();
+  }
+  const obj = strictKeys(value, SETTINGS_SUPERSEDE_KEYS);
+  const priorOwner = obj["priorOwner"];
+  const priorHostArg = obj["priorHostArg"];
+  if (typeof priorOwner !== "string" || typeof priorHostArg !== "string" || !OWNER_LABEL.test(priorHostArg)) {
+    return reject();
+  }
+  if (!(HOST_IDS as readonly string[]).includes(priorOwner) && priorOwner !== "known-drifted") {
+    return reject();
+  }
+  return { priorOwner, priorHostArg };
+}
 const RECEIPT_KEYS = ["schemaVersion", "hostId", "recipeKind", "state", "configHome", "createdAt", "entries"];
 
 function reject(): never {
@@ -154,6 +212,12 @@ function parseEntry(value: unknown, recipeKind: string): ReceiptEntry {
     }
     entry.agent = agent;
   }
+  if (obj["supersedeRecord"] !== undefined) {
+    entry.supersedeRecord = parseSupersedeRecord(obj["supersedeRecord"], recipeKind);
+  }
+  if (obj["settingsSupersede"] !== undefined) {
+    entry.settingsSupersede = parseSettingsSupersede(obj["settingsSupersede"], recipeKind);
+  }
   return entry;
 }
 
@@ -216,6 +280,8 @@ function entryRecord(entry: ReceiptEntry): Record<string, unknown> {
     ...(entry.createdDirs === undefined ? {} : { createdDirs: entry.createdDirs }),
     ...(entry.separatorAdded === undefined ? {} : { separatorAdded: entry.separatorAdded }),
     ...(entry.agent === undefined ? {} : { agent: entry.agent }),
+    ...(entry.supersedeRecord === undefined ? {} : { supersedeRecord: entry.supersedeRecord }),
+    ...(entry.settingsSupersede === undefined ? {} : { settingsSupersede: entry.settingsSupersede }),
   };
 }
 

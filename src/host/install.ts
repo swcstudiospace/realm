@@ -24,7 +24,9 @@ import type { AuditOutcome } from "../audit/log.js";
 import { recordHostOperation, type HostAuditFn, type HostAuditTool } from "./host-audit.js";
 import {
   HostRefusal,
+  isSshForcedPath,
   MAX_FILE_BYTES,
+  ownedPart,
   planRecipe,
   receiptDirPaths,
   recipeTargetPaths,
@@ -34,7 +36,7 @@ import {
   type PlannedChange,
 } from "./recipe.js";
 import { readReceipt, removeReceipt, serializeReceipt, writeReceipt, type Receipt, type ReceiptEntry, type ReceiptRead } from "./receipt.js";
-import type { HostId, InstallRecipe } from "./types.js";
+import { HOST_IDS, type HostId, type InstallRecipe } from "./types.js";
 
 export type HostOperation = HostOperationKind;
 
@@ -339,13 +341,45 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
     const changes = planRecipe(recipe, { operation: "uninstall", files, dirs, listings, receipt: priorEntries, bundle: [] }).changes;
     return { op: request.op, hostId: request.hostId, recipeKind: recipe.kind, configHome: homeInput, changes, entries: [], prior };
   }
-  if (prior !== null && !uninstall && prior.receipt.configHome !== home) {
-    throw new HostRefusal("drifted");
-  }
-
   for (const path of recipeTargetPaths(recipe, request.op, request.bundle, priorEntries)) {
     files.set(path, await readHostFile(ctx, home, path, dirs));
   }
+
+  // Legacy-home supersede (ssh-forced-command only): a prior receipt under the old
+  // ".ssh" home names the same absolute file as the new install home when every
+  // prior entry maps onto the new home and its owned part is still intact there.
+  // Anything else under a different home stays drifted.
+  let supersedeForcedAbsPath: string | null = null;
+  if (prior !== null && !uninstall) {
+    const priorHomeReal =
+      (await bounded(ctx, ctx.reader.realpath(prior.receipt.configHome))) ?? prior.receipt.configHome;
+    if (priorHomeReal !== home) {
+      if (recipe.kind !== "ssh-forced-command" || priorEntries.length === 0) {
+        throw new HostRefusal("drifted");
+      }
+      let eligible = true;
+      for (const entry of priorEntries) {
+        const newPath = isSshForcedPath(entry.path, recipe.file) ? recipe.file : entry.path;
+        if (join(priorHomeReal, entry.path) !== join(home, newPath)) {
+          eligible = false;
+          break;
+        }
+        const content = files.get(newPath) ?? null;
+        const part = content === null ? null : ownedPart(recipe, content, entry.ownedSha256);
+        if (part === null || !part.parsed || part.sha256 !== (entry.ownedSha256 ?? entry.afterSha256)) {
+          eligible = false;
+          break;
+        }
+        if (isSshForcedPath(entry.path, recipe.file)) {
+          supersedeForcedAbsPath = join(prior.receipt.configHome, entry.path);
+        }
+      }
+      if (!eligible || supersedeForcedAbsPath === null) {
+        throw new HostRefusal("drifted");
+      }
+    }
+  }
+
   if (uninstall) {
     for (const dir of receiptDirPaths(priorEntries)) {
       const names = await listCreatedDir(ctx, home, dir);
@@ -354,14 +388,57 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
       }
     }
   }
-  const plan = planRecipe(recipe, { operation: request.op, files, dirs, listings, receipt: priorEntries, bundle: request.bundle });
+  // The settings companion may supersede an entry another host's receipt owns:
+  // gather those receipts (an unreadable one simply cannot prove ownership).
+  let otherReceipts: readonly Receipt[] | undefined;
+  if (!uninstall && recipe.kind === "ssh-forced-command" && recipe.settings !== undefined) {
+    const others: Receipt[] = [];
+    for (const id of HOST_IDS) {
+      if (id === request.hostId) {
+        continue;
+      }
+      try {
+        const other = await readReceipt(ctx.stateDir, id, ctx.readTimeoutMs);
+        if (other !== null) {
+          others.push(other.receipt);
+        }
+      } catch {
+        continue;
+      }
+    }
+    otherReceipts = others;
+  }
+  const plan = planRecipe(recipe, {
+    operation: request.op,
+    files,
+    dirs,
+    listings,
+    receipt: priorEntries,
+    bundle: request.bundle,
+    ...(otherReceipts === undefined ? {} : { otherReceipts }),
+  });
+  const entries =
+    supersedeForcedAbsPath !== null && prior !== null && recipe.kind === "ssh-forced-command"
+      ? plan.entries.map((entry) =>
+          isSshForcedPath(entry.path, recipe.file)
+            ? {
+                ...entry,
+                supersedeRecord: {
+                  priorConfigHome: prior.receipt.configHome,
+                  priorEntryAbsPath: supersedeForcedAbsPath,
+                  newHome: home,
+                },
+              }
+            : entry,
+        )
+      : plan.entries;
   return {
     op: request.op,
     hostId: request.hostId,
     recipeKind: recipe.kind,
     configHome: home,
     changes: plan.changes,
-    entries: plan.entries,
+    entries,
     prior,
   };
 }
@@ -578,7 +655,12 @@ function settleWithoutChange(plan: HostPlan, ctx: HostEngineContext): void {
     }
     return;
   }
-  if (plan.prior !== null && plan.prior.receipt.state === "pending" && plan.entries.length > 0) {
+  if (
+    plan.prior !== null &&
+    plan.entries.length > 0 &&
+    (plan.prior.receipt.state === "pending" ||
+      (plan.configHome !== null && plan.configHome !== plan.prior.receipt.configHome))
+  ) {
     writeReceipt(ctx.stateDir, buildReceipt(plan, "installed", plan.prior.receipt.createdAt), {
       expectedPriorSha256: plan.prior.sha256,
     });
