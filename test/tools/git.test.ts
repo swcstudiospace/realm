@@ -44,7 +44,7 @@ void test("git status runs its constructed argv between the audit pair", async (
   }
   assert.equal(outcome.value.exitCode, 0);
   assert.equal(outcome.value.output, "## main\n");
-  assert.deepEqual(h.gitRuns, [["status", "--porcelain=v2", "--branch"]]);
+  assert.deepEqual(h.gitRuns, [["config", "--local", "--list"], ["status", "--porcelain=v2", "--branch"]]);
   assert.deepEqual(h.phases(), ["admission", "result"]);
   const lines = h.auditLines();
   const first = lines[0];
@@ -69,14 +69,15 @@ void test("git argv construction: diff, log, branch_create, checkout, add, commi
   await h.dispatcher.call({ git: { op: "add", paths: ["doc.txt", "sub"] } });
   await h.dispatcher.call({ git: { op: "commit", message: "a change", paths: ["doc.txt"] } });
   await h.dispatcher.call({ git: { op: "commit", message: "all of it" } });
+  const configCheck = ["config", "--local", "--list"] as const;
   assert.deepEqual(h.gitRuns, [
-    ["diff", "--cached", "--", "doc.txt"],
-    ["log", "--oneline", "-3"],
-    ["branch", "feat/x", "main"],
-    ["checkout", "feat/x"],
-    ["add", "--", "doc.txt", "sub"],
-    ["commit", "-m", "a change", "--", "doc.txt"],
-    ["commit", "-m", "all of it"],
+    [...configCheck], ["diff", "--cached", "--", "doc.txt"],
+    [...configCheck], ["log", "--oneline", "-3"],
+    [...configCheck], ["branch", "feat/x", "main"],
+    [...configCheck], ["checkout", "feat/x"],
+    [...configCheck], ["add", "--", "doc.txt", "sub"],
+    [...configCheck], ["commit", "-m", "a change", "--", "doc.txt"],
+    [...configCheck], ["commit", "-m", "all of it"],
   ]);
 });
 
@@ -131,7 +132,7 @@ void test("git push runs origin's current branch only, against the allowlisted r
     policy: NETWORK_POLICY,
     gitRunner: fakeRunner({
       "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
-      "remote get-url origin": { exitCode: 0, stdout: "https://github.com/swcstudiospace/agent-realm.git\n" },
+      "remote get-url --push origin": { exitCode: 0, stdout: "https://github.com/swcstudiospace/agent-realm.git\n" },
       push: { exitCode: 0, stdout: "" },
     }),
   });
@@ -141,8 +142,9 @@ void test("git push runs origin's current branch only, against the allowlisted r
   }
   assert.equal(outcome.value.branch, "feat/x");
   assert.deepEqual(h.gitRuns, [
+    ["config", "--local", "--list"],
     ["symbolic-ref", "--short", "HEAD"],
-    ["remote", "get-url", "origin"],
+    ["remote", "get-url", "--push", "origin"],
     ["push", "origin", "feat/x"],
   ]);
   const lines = h.auditLines();
@@ -154,14 +156,15 @@ void test("git push refuses an unlisted repository and never runs the push argv"
     policy: NETWORK_POLICY,
     gitRunner: fakeRunner({
       "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
-      "remote get-url origin": { exitCode: 0, stdout: "git@github.com:someone/else.git\n" },
+      "remote get-url --push origin": { exitCode: 0, stdout: "git@github.com:someone/else.git\n" },
     }),
   });
   const outcome = await h.dispatcher.call({ git: { op: "push" } });
   assert.deepEqual(outcome, refusal("git", "POLICY_DENIED", false));
   assert.deepEqual(h.gitRuns, [
+    ["config", "--local", "--list"],
     ["symbolic-ref", "--short", "HEAD"],
-    ["remote", "get-url", "origin"],
+    ["remote", "get-url", "--push", "origin"],
   ]);
 });
 

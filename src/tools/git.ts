@@ -73,6 +73,55 @@ export function gitClassOf(op: string): GitClass {
   }
 }
 
+// One local-config command the workspace could steer. The bound workspace's .git/config is writable
+// through the host-side file tools, and the daemon spawns git with cwd there, so a local entry can run
+// a host command (a credential helper, a filter driver, a diff driver, an askPass) or, for network
+// ops, rewrite the remote URL. git itself never executes `git config --list`, so reading the local
+// config is safe even when it is hostile, and an include.path it pulls in is caught too because the
+// list follows includes. Single-valued exec keys (core.sshCommand, core.fsmonitor, core.hooksPath)
+// are neutralized by the runner's -c overrides (src/daemon/git-broker-host.ts) instead, so their
+// local presence does not refuse the op; the multi-valued or arbitrarily-named helpers below cannot
+// be overridden with one -c, so their local presence refuses the whole op.
+function isDangerousLocalKey(key: string, isNetwork: boolean): boolean {
+  const lower = key.toLowerCase();
+  if (lower === "credential.helper" || (lower.startsWith("credential.") && lower.endsWith(".helper"))) {
+    return true;
+  }
+  if (lower === "core.askpass") {
+    return true;
+  }
+  if (lower.startsWith("filter.")) {
+    return true;
+  }
+  if (lower.startsWith("diff.") && (lower.endsWith(".command") || lower.endsWith(".textconv"))) {
+    return true;
+  }
+  if (isNetwork && lower.startsWith("url.") && (lower.endsWith(".insteadof") || lower.endsWith(".pushinsteadof"))) {
+    return true;
+  }
+  return false;
+}
+
+// Refuses when the local config defines a workspace-controlled command that an op would execute.
+// A non-zero exit means there is no local config to judge (not a repository, for example); the op's
+// own outcome then reports the failure, so this check stays out of the way.
+async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<GitRunOutcome>, isNetwork: boolean): Promise<void> {
+  const outcome = await run(["config", "--local", "--list"]);
+  if (outcome.exitCode !== 0) {
+    return;
+  }
+  for (const line of outcome.stdout.split("\n")) {
+    if (line === "") {
+      continue;
+    }
+    const equals = line.indexOf("=");
+    const key = equals === -1 ? line : line.slice(0, equals);
+    if (isDangerousLocalKey(key, isNetwork)) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+  }
+}
+
 const OUTPUT_MAX_CHARS = 65_536;
 const STDERR_MAX_CHARS = 2_048;
 const MESSAGE_MAX_CHARS = 4_096;
@@ -286,6 +335,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
   const run = async (argv: readonly string[]): Promise<GitRunOutcome> => runGit(argv, cwd);
 
   if (gitClassOf(params.op) !== "network") {
+    await assertLocalConfigSafe(run, false);
     const argv = localArgv(params);
     const path = params.op === "checkout" || params.op === "branch_create" ? `git ${params.op} ${params.name ?? ""}` : `git ${params.op}`;
     return deps.audited(path, async () => valueOf(params.op, undefined, await run(argv)));
@@ -297,6 +347,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
   if (credentials === undefined || !credentials.enabled) {
     throw makeRealmError("POLICY_DENIED");
   }
+  await assertLocalConfigSafe(run, true);
   const branchOutcome = await run(["symbolic-ref", "--short", "HEAD"]);
   const branch = branchOutcome.exitCode === 0 ? branchOutcome.stdout.trim() : "";
   if (branch === "") {
@@ -304,7 +355,9 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
     throw makeRealmError("POLICY_DENIED");
   }
   assertRefName(branch);
-  const urlOutcome = await run(["remote", "get-url", "origin"]);
+  // Push goes to remote.origin.pushurl (with url rewrites) when set, so the allowlist must
+  // judge the effective push URL for push, not the fetch URL.
+  const urlOutcome = await run(params.op === "push" ? ["remote", "get-url", "--push", "origin"] : ["remote", "get-url", "origin"]);
   const remote = urlOutcome.exitCode === 0 ? parseGitRemote(urlOutcome.stdout) : undefined;
   if (remote === undefined || !credentials.hosts.includes(remote.host) || !credentials.repos.includes(remote.repo)) {
     throw makeRealmError("POLICY_DENIED");

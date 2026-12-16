@@ -147,9 +147,21 @@ const GIT_STDERR_MAX_CHARS = 4_096;
 
 export type HostGitRunner = (argv: readonly string[], cwd: string, sourceEnv: EnvironmentLike) => Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>;
 
+// Command-line config that outranks the workspace's .git/config (writable through the host-side file
+// tools) for the single-valued keys that run host commands: hooks, fsmonitor, a custom ssh command
+// and the pager. The multi-valued or arbitrarily-named helpers (credential.helper, filter drivers,
+// diff drivers, url rewrites) cannot be fixed with one -c and are refused on their local presence in
+// src/tools/git.ts instead, so the host's own global helper chain and SSH keys still answer here.
+const SAFE_GIT_CONFIG: readonly string[] = Object.freeze([
+  "-c", "core.hooksPath=/dev/null",
+  "-c", "core.fsmonitor=false",
+  "-c", "core.sshCommand=ssh",
+  "-c", "core.pager=cat",
+]);
+
 export const runHostGit: HostGitRunner = (argv, cwd, sourceEnv) =>
   new Promise((resolve, reject) => {
-    const child = spawn("git", [...argv], { shell: false, cwd, env: { ...childEnvironment(sourceEnv) }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("git", [...SAFE_GIT_CONFIG, ...argv], { shell: false, cwd, env: { ...childEnvironment(sourceEnv) }, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderrTail = "";
     let over = false;

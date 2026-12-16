@@ -213,7 +213,7 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
       name: { type: "string", minLength: 1, maxLength: 255, description: "Branch or ref name (branch_create, checkout)." },
       from: { type: "string", minLength: 1, maxLength: 255, description: "Start point of a new branch (branch_create)." },
       message: { type: "string", minLength: 1, maxLength: 4096, description: "The whole commit message (commit)." },
-      paths: { type: "array", minItems: 1, maxItems: 100, items: { $ref: "#/$defs/workspacePath" }, description: "Workspace-relative paths (add, commit)." },
+      paths: { type: "array", minItems: 1, maxItems: 100, items: WORKSPACE_PATH, description: "Workspace-relative paths (add, commit)." },
       path: { ...WORKSPACE_PATH, description: "Workspace-relative path (diff)." },
       staged: { type: "boolean", description: "Diff the index instead of the worktree (diff)." },
       limit: { type: "integer", minimum: 1, maximum: 50, description: "Most log entries to return (log)." },

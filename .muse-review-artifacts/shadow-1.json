@@ -1,38 +1,109 @@
 {
-  "briefHash": "0587986cbd686f51678476785a37981a732695104bb2888063062ae15f55d88c",
+  "briefHash": "59c8a2c1f3864f18f6058c15f5077dbfb6c077096e99a4c9db97608215767540",
   "verdict": {
-    "briefHash": "0587986cbd686f51678476785a37981a732695104bb2888063062ae15f55d88c",
+    "briefHash": "59c8a2c1f3864f18f6058c15f5077dbfb6c077096e99a4c9db97608215767540",
     "repo": "swcstudiospace/realm",
-    "pr": 385,
-    "headSha": "b22c2593b28d96425d71939f89fc4a891906b460",
+    "pr": 398,
+    "headSha": "9b948f4ccfba2bd4ee1c48ec82eee84f74e531e7",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 1.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
-      "openMinors": 0,
+      "openMajors": 3,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "minorDeduction": 0.5,
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/realm",
+        "pr": 398,
+        "headSha": "9b948f4ccfba2bd4ee1c48ec82eee84f74e531e7",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Critical host code execution / sandbox escape: src/tools/git.ts constructs plain git argv (status, diff, log, branch, checkout, add, commit, fetch, pull, push) and src/daemon/git-broker-host.ts runHos",
+        "body": "Critical host code execution / sandbox escape: src/tools/git.ts constructs plain git argv (status, diff, log, branch, checkout, add, commit, fetch, pull, push) and src/daemon/git-broker-host.ts runHostGit spawns them in the bound workspace with only a stripped environment, with no hardening such as -c core.hooksPath, --no-verify, filter/fsmonitor/pager disables, or credential.helper and url.insteadOf overrides. Workspace or repo config writable via the file tools or sandbox exec (for example core.sshCommand, a filter clean/smudge driver named by a tracked .gitattributes, credential.helper, hooksPath, or url.*.insteadOf) is therefore executed host-side by the daemon on the next git call, outside the sandbox. The same insteadOf mechanism also rewrites the origin URL after parseGitRemote judges it, bypassing the gitCredentials host/repo allowlist.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/realm",
+        "pr": 398,
+        "headSha": "9b948f4ccfba2bd4ee1c48ec82eee84f74e531e7",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "No timeout in runHostGit: the only kill is on stdout exceeding 1 MiB, so a hung fetch, pull, or push (unreachable network or a credential/SSH prompt) blocks the daemon tool call indefinitely, unlike t",
+        "body": "No timeout in runHostGit: the only kill is on stdout exceeding 1 MiB, so a hung fetch, pull, or push (unreachable network or a credential/SSH prompt) blocks the daemon tool call indefinitely, unlike the exec watchdog and the broker resolver timeout.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-3",
+        "repo": "swcstudiospace/realm",
+        "pr": 398,
+        "headSha": "9b948f4ccfba2bd4ee1c48ec82eee84f74e531e7",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "Documentation mismatch: the docs state network ops act on origin's current branch only, but fetch uses argv ['fetch', 'origin'], which updates all remote-tracking refs configured in the fetch refspec,",
+        "body": "Documentation mismatch: the docs state network ops act on origin's current branch only, but fetch uses argv ['fetch', 'origin'], which updates all remote-tracking refs configured in the fetch refspec, not only the current branch.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-4",
+        "repo": "swcstudiospace/realm",
+        "pr": 398,
+        "headSha": "9b948f4ccfba2bd4ee1c48ec82eee84f74e531e7",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "src/tools/git.ts"
+        },
+        "title": "Daemon-side git trusts workspace-controlled .git/config and hooks: a caller with fs.write can plant executable config, then a git op runs it host-side with daemon privileges, breaching sandbox/host bo",
+        "body": "Daemon-side git trusts workspace-controlled .git/config and hooks: a caller with fs.write can plant executable config, then a git op runs it host-side with daemon privileges, breaching sandbox/host boundary.\n\nChain: 1) Attacker obtains file-write via write/edit tool (workspacePath permits .git/config, .git/hooks, .gitattributes since only absolute/.. are rejected). 2) Attacker overwrites .git/config with hostile keys such as core.sshCommand, core.fsmonitor, credential.helper, core.pager, filter.<x>.clean/smudge, diff.<x>.textconv, or core.hooksPath pointing into workspace, and/or adds .gitattributes mapping files to those drivers. 3) Attacker (or same model session with fs.read/fs.list) calls git status/diff/log or commit, which the daemon executes host-side in the bound workspace (src/tools/git.ts: executeGitCall, src/daemon/git-broker-host.ts: runHostGit spawn with shell:false but no -c overrides, no hooks disabling, no config isolation). Git honors repo-local config/hooks and spawns the attacker string via sh -c with childEnvironment retaining PATH/HOME/XDG_CONFIG_HOME. 4) Attacker code runs as daemon/host user outside sandbox cwd, can read HOME files, SSH keys, host credential/helper state, state directory, and use network egress to fetch/push via credential helper, exfiltrating secrets or pushing attacker refs within allowlisted host/repo if network op is used.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: src/contract/tools.schema.json workspacePath permits dot paths and src/daemon/git-broker-host.ts spawn passes no git -c safety overrides or GIT_CONFIG/GIT_DIR isolation, so config/helper are both writable and honored\" is not driver-verifiable and does not lift the ceiling",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "2 parts across 3 files"
+        "detail": "12 parts across 23 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.95"
+        "detail": "score 1 confidence 0.88"
       },
       {
         "stage": "claude",
@@ -42,7 +113,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -52,17 +123,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (3 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "1 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,34 +232,34 @@
         }
       ]
     },
-    "synthesisAt": 1797367186464,
-    "signature": "65d40f2b4b6bfa2abf70717d9fb695b89d378c1873703df30b9d946bc38d67fc"
+    "synthesisAt": 1797456724262,
+    "signature": "ff310b08f78bf7bb0efd412f74061b8136386df0def662c83b0edee5f3f58ce2"
   },
   "panelScore": {
-    "score": 4,
+    "score": 1.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 0,
+    "openMajors": 3,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "minorDeduction": 0.5,
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 2,
     "rubricVersion": "v2",
-    "openBlockers": 0,
+    "openBlockers": 1,
     "openMajors": 1,
-    "openMinors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [],
+    "minorDeduction": 1,
+    "caps": [
+      "1 open blocker(s): capped at 2/5"
+    ],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -205,19 +276,27 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (3 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (25 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "2 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "src/tools/git.ts|security|Daemon-side git trusts workspace-controlled .git/config and hooks: a caller with fs.write can plant executable config, t",
+      "|correctness|Critical host code execution / sandbox escape: src/tools/git.ts constructs plain git argv (status, diff, log, branch, ch",
+      "|correctness|Documentation mismatch: the docs state network ops act on origin's current branch only, but fetch uses argv ['fetch', 'o",
+      "|correctness|No timeout in runHostGit: the only kill is on stdout exceeding 1 MiB, so a hung fetch, pull, or push (unreachable networ"
+    ],
     "incumbentOnly": [
-      "src/host/confinement/landlock-rules.ts|correctness|/dev/null is granted read-write but its parent /dev receives no REFER (ancestor traversal) grant: rules.refer is unchang"
+      "src/daemon/git-broker-host.ts|security|Daemon-side git executes attacker-controlled repo config/hooks on the host: file-write places executable git config/hook",
+      "src/mcp/server.ts|correctness|MCP input schema for git.paths.items uses a $ref to #/$defs/workspacePath with no $defs in the descriptor, while git.pat",
+      "src/tools/git.ts|security|Git allowlist judges logical origin URL only; git's url.insteadOf / credential helper in attacker-controlled .git/config",
+      "src/tools/git.ts|security|Network allowlist is checked with git remote get-url origin (the fetch URL) for push as well, but git pushes to remote.o"
     ]
   },
   "perLens": [
@@ -230,9 +309,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 3,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -244,9 +323,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -258,7 +337,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-385-b22c2593b28d",
+    "runId": "ci-swcstudiospace/realm-398-9b948f4ccfba",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

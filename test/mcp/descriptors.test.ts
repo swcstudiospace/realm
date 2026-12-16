@@ -82,6 +82,13 @@ for (const tool of Object.keys(rootProperties)) {
         if (keyword === "pattern" && key === "path") {
           continue;
         }
+        if (keyword === "items" && key === "paths") {
+          const frozenItems = resolve(frozenKey["items"]);
+          const describedItems = record(describedKey["items"], `${tool}.${key}.items`);
+          assert.equal(describedItems["type"], frozenItems["type"], `${tool}.${key}.items: type`);
+          assert.equal(describedItems["minLength"], frozenItems["minLength"], `${tool}.${key}.items: minLength`);
+          continue;
+        }
         assert.deepEqual(describedKey[keyword], frozenKey[keyword], `${tool}.${key}: ${keyword}`);
       }
     }
