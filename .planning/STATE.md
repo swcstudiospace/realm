@@ -4,11 +4,11 @@ milestone: v18.0
 milestone_name: Remote Muse connector (SSH+Tailscale, per-folder activation)
 current_phase: 106
 status: in_progress
-stopped_at: v18.0 phases 101-106 shipped 2026-12-15/16 (PRs #379-#382, #387-#389); owed: sandbox image rebuild + live OpenShell check for the git credential broker; milestone audit pending
-last_updated: "2026-12-15T19:30:00.000Z"
-last_activity: 2026-12-15
-last_activity_desc: v18.0 Remote Muse connector phases 101-102 shipped (byte-proxy broker #379, agent-path #381, folder pin #382); live SSH forced-command proof as realmdev recorded (ABI4 launcher refusal by design); milestone audit pending
-state_head: e6bc94d5
+stopped_at: v18.0 phases 101-106 shipped 2026-12-15/16 (PRs #379-#382, #387-#389); 0.18.x follow-ons #393 (polyglot toolchains + run_code), #394 (sandbox image CI smoke), #395 (muse-bin 1.5.0 confinement grants) and #396 (broker write createMode) landed 2026-12-16; owed: sandbox image rebuild + live OpenShell check for the git credential broker; milestone audit pending
+last_updated: "2026-12-16T21:00:00.000Z"
+last_activity: 2026-12-16
+last_activity_desc: Broker write createMode fix (#396) merged at Muse Code Review 5/5 and live-proven — a file created through the muse-ssh write surface lands 0644 (was root:root 0600); #393/#394/#395 recorded in ROADMAP
+state_head: 29acf624
 progress:
   total_phases: 6
   completed_phases: 6
@@ -24,14 +24,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** Every file mutation by an agent either lands inside the realm under policy or fails closed, and the user can always see whether the realm is active or disconnected.
-**Current focus:** Milestone v14.0 phases 90-93 shipped 2026-12-11 with accepted limitations (PRs #342/#343/#344/#345 merged; audit `.planning/v14.0-MILESTONE-AUDIT.md`). Next: fund devnet anchor + live publish proof, wire doctor/principal/equivocation cadence sources.
+**Current focus:** Milestone v18.0 phases 101-106 shipped 2026-12-15/16; 0.18.x follow-on fixes landing through the review gate (#393-#396, latest: broker write createMode, live-proven 2026-12-16). Next: sandbox image rebuild + live OpenShell check for the Phase 106 git credential broker; v18.0 milestone audit.
 
 ## Current Position
 
-Phase: 93
+Phase: 106
 Plan: Complete
-Status: Milestone v14.0 complete with accepted limitations
-Last activity: 2026-12-11 — v14.0 closeout audit recorded
+Status: Milestone v18.0 phases shipped (audit pending); 0.18.x follow-ons #393-#396 landed
+Last activity: 2026-12-16 — broker write createMode (#396) merged at review 5/5, deployed to the live checkout and live-proven (broker-created file lands 0644)
 
 ## Current Recovery Boundaries
 
