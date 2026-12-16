@@ -9,6 +9,7 @@
 import { spawn } from "node:child_process";
 import { makeRealmError } from "../core/errors.js";
 import { selectOpenShellEnvironment } from "../runtime/session-execution.js";
+import { childEnvironment } from "./git-credential-source.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import type { RelaySpawner } from "./git-broker-relay.js";
 
@@ -133,3 +134,83 @@ export function spawnGitBrokerRelay(environment: EnvironmentLike): RelaySpawner 
     };
   };
 }
+
+// The daemon-side git tool's runner (P-SPE-26, ruling B): runs one constructed git argv in the
+// bound workspace directory, with the credential resolver's child environment discipline
+// (childEnvironment in git-credential-source.ts: only PATH, HOME and XDG_CONFIG_HOME pass, so
+// the host's own credential-helper chain or SSH keys answer and nothing else leaks in). The
+// argv is built by src/tools/git.ts from structured params; this module only spawns it, with
+// no shell. stdout is capped at the tool's output bound; stderr is kept only as a bounded
+// summary (the last bytes, where git puts its refusal), and neither stream is ever logged here.
+const GIT_STDOUT_MAX_CHARS = 1_048_576;
+const GIT_STDERR_MAX_CHARS = 4_096;
+const GIT_TIMEOUT_MS = 120_000;
+
+export type HostGitRunner = (argv: readonly string[], cwd: string, sourceEnv: EnvironmentLike) => Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>;
+
+// The worktree and the discovery ceiling are pinned to the bound root (the spawn cwd) through
+// the environment, which outranks config: a workspace-written core.worktree cannot move the
+// tree, and repository discovery cannot ascend above the bound root (F-3/F-4).
+// Command-line config that outranks the workspace's .git/config (writable through the host-side file
+// tools) for the single-valued keys that run host commands: hooks, fsmonitor, a custom ssh command
+// and the pager. The multi-valued or arbitrarily-named helpers (credential.helper, filter drivers,
+// diff drivers, url rewrites) cannot be fixed with one -c and are refused on their local presence in
+// src/tools/git.ts instead, so the host's own global helper chain and SSH keys still answer here.
+const SAFE_GIT_CONFIG: readonly string[] = Object.freeze([
+  "-c", "core.hooksPath=/dev/null",
+  "-c", "core.fsmonitor=false",
+  "-c", "core.sshCommand=ssh",
+  "-c", "core.pager=cat",
+  "-c", "diff.external=",
+  "-c", "commit.gpgsign=false",
+  "-c", "gpg.program=gpg",
+  "-c", "gpg.ssh.program=ssh-keygen",
+  "-c", "gpg.format=openpgp",
+  "-c", "extensions.worktreeConfig=false",
+  "-c", "submodule.recurse=false",
+  "-c", "fetch.recurseSubmodules=false",
+  "-c", "push.recurseSubmodules=false",
+  "-c", "protocol.ext.allow=never",
+]);
+
+export const runHostGit: HostGitRunner = (argv, cwd, sourceEnv) =>
+  new Promise((resolve, reject) => {
+    const child = spawn("git", [...SAFE_GIT_CONFIG, ...argv], { shell: false, cwd, env: { ...childEnvironment(sourceEnv), GIT_WORK_TREE: cwd, GIT_CEILING_DIRECTORIES: cwd }, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderrTail = "";
+    let over = false;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, GIT_TIMEOUT_MS);
+    timer.unref();
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+      if (stdout.length > GIT_STDOUT_MAX_CHARS) {
+        over = true;
+        child.kill("SIGKILL");
+      }
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderrTail = (stderrTail + chunk).slice(-GIT_STDERR_MAX_CHARS);
+    });
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(makeRealmError("TOOL_TIMEOUT"));
+        return;
+      }
+      if (over) {
+        reject(makeRealmError("POLICY_DENIED"));
+        return;
+      }
+      resolve({ exitCode: code ?? 1, stdout, stderr: stderrTail });
+    });
+  });

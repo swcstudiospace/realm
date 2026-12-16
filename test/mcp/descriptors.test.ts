@@ -43,7 +43,7 @@ function sorted(value: unknown): string[] {
 // too. A bound only the frozen side names must also be on the descriptor.
 const SHARED_KEYWORDS = ["type", "const", "minimum", "maximum", "minLength", "minItems", "items", "pattern"] as const;
 
-void test("TOOL-05: the descriptors list exactly the eighteen tools the frozen schema defines", () => {
+void test("TOOL-05: the descriptors list exactly the nineteen tools the frozen schema defines", () => {
   assert.deepEqual(MCP_TOOL_DESCRIPTORS.map((descriptor) => descriptor.name).sort(), Object.keys(rootProperties).sort());
   for (const descriptor of MCP_TOOL_DESCRIPTORS) {
     assert.equal(typeof descriptor.description, "string");
@@ -80,6 +80,13 @@ for (const tool of Object.keys(rootProperties)) {
       for (const keyword of SHARED_KEYWORDS) {
         // The workspace path's pattern is a lookahead the descriptor states in prose; every other keyword must agree.
         if (keyword === "pattern" && key === "path") {
+          continue;
+        }
+        if (keyword === "items" && key === "paths") {
+          const frozenItems = resolve(frozenKey["items"]);
+          const describedItems = record(describedKey["items"], `${tool}.${key}.items`);
+          assert.equal(describedItems["type"], frozenItems["type"], `${tool}.${key}.items: type`);
+          assert.equal(describedItems["minLength"], frozenItems["minLength"], `${tool}.${key}.items: minLength`);
           continue;
         }
         assert.deepEqual(describedKey[keyword], frozenKey[keyword], `${tool}.${key}: ${keyword}`);

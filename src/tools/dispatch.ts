@@ -1,7 +1,7 @@
 // Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the eighteen
 // tools (the frozen six, run_code (exec through the in-image language launcher) plus, since Phase 91, edit, checkpoint_create, checkpoint_restore, checkpoint_list
 // and rollback, heal since Phase 94, and, since Phase 96, the read-only host-local knowledge tools
-// skills_list, skills_read, lessons_search, lessons_read and kb_search). Every call runs these stages in
+// skills_list, skills_read, lessons_search, lessons_read and kb_search, and, since P-SPE-26 ruling B, git). Every call runs these stages in
 // this order, and a refusal at any stage returns a structured result and runs no later stage and no
 // execution (D-89):
 //   1. schema: validate("tools", raw). The shell form then runs checkExecPolicy, so SHELL_NOT_ALLOWED
@@ -19,6 +19,7 @@
 // The file tools write their own audit lines, so the dispatcher writes them only for exec, status, retry,
 // edit (around its inner write pair), the checkpoint tools, rollback, heal, and the knowledge tools. The
 // knowledge tools are host-local and read-only: they are not state-gated and never reach the sandbox.
+// The git tool's handler lives in src/tools/git.ts; the dispatcher runs its state and mutation-gate stages.
 // The dispatcher reads no process.env. It uses the controller's lock table (D-96), and it
 // subscribes to the controller's event bus for one queue wait and removes that subscription when the
 // wait settles (D-105).
@@ -31,6 +32,7 @@ import {
   type CheckpointIdParams,
   type EditParams,
   type ExecParams,
+  type GitParams,
   type HealParams,
   type KnowledgeNameParams,
   type KnowledgeSearchParams,
@@ -44,7 +46,6 @@ import {
   type WriteParams,
 } from "../contract/validate.js";
 import { ERROR_CATALOGUE, ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
-import type { EventBus } from "../core/events.js";
 import { checkExecPolicy } from "../core/policy.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { displayStatus, type DisplayStatus } from "../core/status.js";
@@ -84,6 +85,8 @@ import {
   type WorkspaceDeps,
   type WriteOutcome,
 } from "./workspace.js";
+import { executeGitCall, type GitRunner, type GitValue } from "./git.js";
+import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
 
 // The controller members the dispatcher reads. Pick keeps the dispatcher off the controller's private
 // state, so it can be composed with any object that offers these members.
@@ -135,6 +138,9 @@ export interface ToolDispatcherDeps {
   // POLICY_DENIED (substrate not configured); the local source is unaffected. The config's
   // token never reaches an audit line: the knowledge calls audit no parameter summary.
   readonly substrate?: SubstrateConfig;
+  // The daemon-side git runner (P-SPE-26, ruling B): one constructed git argv in the bound
+  // workspace, run host-side. Absent, the git tool refuses POLICY_DENIED (not configured).
+  readonly runGit?: GitRunner;
 }
 
 export interface StatusValue {
@@ -191,6 +197,7 @@ export type ToolOutcome =
   | { readonly outcome: "done"; readonly tool: "kb_search"; readonly value: KnowledgeSearchValue }
   | { readonly outcome: "done"; readonly tool: "rollback"; readonly value: RollbackToolValue }
   | { readonly outcome: "done"; readonly tool: "heal"; readonly value: HealReport }
+  | { readonly outcome: "done"; readonly tool: "git"; readonly value: GitValue }
   | {
       readonly outcome: "refused";
       readonly tool: ToolName | null;
@@ -535,6 +542,9 @@ export class ToolDispatcher {
     if ("kb_search" in call) {
       return this.#kbSearch(call.kb_search, scope, markAudited);
     }
+    if ("git" in call) {
+      return this.#git(call.git, scope, markAudited);
+    }
     return refused(null, "SCHEMA_INVALID");
   }
 
@@ -815,6 +825,22 @@ export class ToolDispatcher {
     return { outcome: "done", tool: "heal", value };
   }
 
+  // The git tool (P-SPE-26, ruling B): its state and gate stages run inside its handler
+  // (src/tools/git.ts) with the dispatcher's audit pair supplied here.
+  async #git(params: GitParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await executeGitCall(
+      {
+        boundRoot: this.deps.boundRoot,
+        policy: this.deps.policy,
+        controller: this.deps.controller,
+        ...(this.deps.runGit === undefined ? {} : { runGit: this.deps.runGit }),
+        audited: (path, execute) => this.#audited("git", null, scope, execute, markAudited, path),
+      },
+      params,
+    );
+    return { outcome: "done", tool: "git", value };
+  }
+
   // exec runs only while active, in both modes (D-89, D-109). The argv form and the shell form both
   // reach the runner through runSandboxExec, which runs the workload under the in-sandbox watchdog and
   // builds the pinned exec argv. The audit summary below comes from the caller's params, so the watchdog
@@ -945,36 +971,4 @@ function runCodeArgv(params: RunCodeParams): readonly string[] {
   const source = params.code === undefined ? ["--file", params.path ?? ""] : ["--code", params.code];
   const args = params.args ?? [];
   return [RUN_CODE_LAUNCHER, params.language, ...source, ...(args.length === 0 ? [] : ["--", ...args])];
-}
-
-// The refusal an exec receives outside active (D-89, D-91). Only connecting waits, so the other
-// non-active states return at once.
-function execRefusalCode(state: Exclude<State, "active">): ErrorCode {
-  switch (state) {
-    case "unbound":
-      return "REALM_UNBOUND";
-    case "stopping":
-      return "REALM_STOPPING";
-    case "connecting":
-    case "error":
-      return "REALM_NOT_ACTIVE";
-  }
-}
-
-// Resolves when the state leaves connecting, or when toolQueueMs has passed, whichever comes first
-// (D-91). Either outcome clears the timer and removes the listener (C-2, D-105).
-function waitLeavingConnecting(events: EventBus, toolQueueMs: number): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const timer = setTimeout(finish, toolQueueMs);
-    const unsubscribe = events.subscribe((event) => {
-      if (event.from === "connecting") {
-        finish();
-      }
-    });
-    function finish(): void {
-      clearTimeout(timer);
-      unsubscribe();
-      resolve();
-    }
-  });
 }

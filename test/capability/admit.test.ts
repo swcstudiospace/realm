@@ -25,7 +25,7 @@ function policyOf(input: unknown): Policy {
   return result.value;
 }
 
-void test("requiredCapability maps the eighteen tools", () => {
+void test("requiredCapability maps the nineteen tools", () => {
   assert.equal(requiredCapability({ run_code: { language: "python", code: "print(1)" } }), "exec.argv");
   assert.equal(requiredCapability({ run_code: { language: "rust", path: "a.rs", args: ["x"] } }), "exec.argv");
   assert.equal(requiredCapability({ read: { path: "a", maxBytes: 1 } }), "fs.read");
@@ -46,6 +46,19 @@ void test("requiredCapability maps the eighteen tools", () => {
   assert.equal(requiredCapability({ exec: { shell: true, script: "ls" } }), "exec.shell");
   assert.equal(requiredCapability({ retry: {} }), "daemon.attach");
   assert.equal(requiredCapability({ status: {} }), "none");
+  assert.equal(requiredCapability({ git: { op: "status" } }), "fs.read");
+  assert.equal(requiredCapability({ git: { op: "diff" } }), "fs.read");
+  assert.equal(requiredCapability({ git: { op: "log" } }), "fs.read");
+  assert.equal(requiredCapability({ git: { op: "branch_list" } }), "fs.list");
+  assert.equal(requiredCapability({ git: { op: "branch_create" } }), "fs.write");
+  assert.equal(requiredCapability({ git: { op: "checkout" } }), "fs.write");
+  assert.equal(requiredCapability({ git: { op: "add" } }), "fs.write");
+  assert.equal(requiredCapability({ git: { op: "commit" } }), "fs.write");
+  assert.equal(requiredCapability({ git: { op: "fetch" } }), "fs.destructive");
+  assert.equal(requiredCapability({ git: { op: "pull" } }), "fs.destructive");
+  assert.equal(requiredCapability({ git: { op: "push" } }), "fs.destructive");
+  assert.equal(requiredCapability({ git: { op: "obliterate" } }), "fs.destructive");
+  assert.equal(requiredCapability({ git: {} }), "fs.destructive");
 });
 
 void test("requiredCapability reads the key only: the member of a mapped tool is never validated", () => {
