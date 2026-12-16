@@ -213,7 +213,16 @@ void test("stop ends the child and ignores later lines, and a start after stop r
 // wait a fixed 25 ms after the last start; every positive step awaits the spawn itself.
 const NO_FURTHER_START_MS = 25;
 
+// The relay's restart timer is unref'd, so a test that awaits it holds the loop open itself.
+function holdEventLoop(t: TestContext): void {
+  const keepAlive = setInterval(() => undefined, 1_000);
+  t.after(() => {
+    clearInterval(keepAlive);
+  });
+}
+
 void test("a child that exits is started again after the delay, at most maxRestarts times, and never after stop", async (t) => {
+  holdEventLoop(t);
   const processes: Fake[] = [];
   let announce: (() => void) | undefined;
   const spawned = (): Promise<void> =>
@@ -254,6 +263,7 @@ void test("a child that exits is started again after the delay, at most maxResta
 });
 
 void test("a spawn that throws is retried like an exit and never escapes start", async (t) => {
+  holdEventLoop(t);
   let attempts = 0;
   let announce: (() => void) | undefined;
   const third = new Promise<void>((resolve) => {
