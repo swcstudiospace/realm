@@ -45,6 +45,15 @@ Two command forms name the workspace:
   (see "Pin file" below). The entry supplies the process cwd; without
   one the pin form is a usage refusal and the explicit form is unaffected.
 
+The confined agent argv carries the probe-skip flag `--disable-sandbox`,
+inserted by `ssh-session` at spawn, ahead of the caller's own args and
+never duplicated when the caller already passed it. Inside Landlock
+confinement the agent's inner bwrap probe cannot write `uid_map`
+(EACCES), so the probe is skipped; realm's Landlock rules remain the
+confinement for the session. The flag exists only on this confined
+muse-ssh path: the install recipe rendering and every unconfined host
+launch are unchanged.
+
 The broker is the byte proxy between the confined agent and the daemon
 (Phase 101 revised, `src/cli/ssh-broker.ts`). The trusted `ssh-session`
 process listens on a per-session socket and, for every accepted

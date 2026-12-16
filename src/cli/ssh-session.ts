@@ -238,6 +238,19 @@ function scrubbedEnv(env: EnvironmentLike): { readonly [key: string]: string } {
   return out;
 }
 
+// The confined agent's sandbox-probe skip: under Landlock confinement the agent's bwrap
+// probe helper dies writing uid_map (EACCES), so the confined argv carries exactly this
+// flag, ahead of the caller's own args. Realm's Landlock rules remain the confinement;
+// this only skips the agent's inner probe. This verb is the muse-ssh entry, so no other
+// host or launch path gains the flag. An exact flag already present is not duplicated.
+const CONFINED_AGENT_DISABLE_SANDBOX_FLAG = "--disable-sandbox";
+
+function confinedAgentArgv(resolvedAgent: string, agentArgs: readonly string[]): readonly string[] {
+  return agentArgs.includes(CONFINED_AGENT_DISABLE_SANDBOX_FLAG)
+    ? [resolvedAgent, ...agentArgs]
+    : [resolvedAgent, CONFINED_AGENT_DISABLE_SANDBOX_FLAG, ...agentArgs];
+}
+
 interface ParsedSshSession {
   // The explicit `--workspace` value, or undefined for the pin form (`-- agent...`),
   // where the workspace is discovered from the cwd instead (resolvePinWorkspace).
@@ -532,7 +545,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       const code = await spawnConfined({
         launcherPath,
         rules: built.rules,
-        agent: [resolvedAgent, ...parsed.agent.slice(1)],
+        agent: confinedAgentArgv(resolvedAgent, parsed.agent.slice(1)),
         env: scrubbedEnv(input.env),
         cwd: selection.workspaceRoot,
       });

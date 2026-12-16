@@ -92,7 +92,7 @@ void test("ssh-session spawns the agent once, confined and env-scrubbed, after e
   assert.equal(rec.calls.length, 1);
   const call = rec.calls[0];
   assert.ok(call !== undefined);
-  assert.deepEqual([...call.agent], ["/fake-bin/muse"]);
+  assert.deepEqual([...call.agent], ["/fake-bin/muse", "--disable-sandbox"]);
   assert.equal(call.cwd, fx.workspace);
   assert.equal(call.launcherPath, fx.launcherPath);
   assert.deepEqual(Object.keys(call.env).filter((key) => key.startsWith("REALM_")), []);
@@ -104,6 +104,53 @@ void test("ssh-session spawns the agent once, confined and env-scrubbed, after e
   assert.match(audit, /"landlockAbi":5/);
   assert.match(audit, /"landlockConnect":true/);
   assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true });
+});
+
+void test("ssh-session puts the confined probe-skip flag ahead of the caller's args", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse", "--model", "probe-model"],
+    { env: { HOME: fx.home, PATH: "/usr/bin:/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  assert.deepEqual([...call.agent], ["/fake-bin/muse", "--disable-sandbox", "--model", "probe-model"]);
+});
+
+void test("ssh-session does not duplicate the probe-skip flag the caller already passed", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse", "--disable-sandbox"],
+    { env: { HOME: fx.home, PATH: "/usr/bin:/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  assert.deepEqual([...call.agent], ["/fake-bin/muse", "--disable-sandbox"]);
+  assert.equal([...call.agent].filter((word) => word === "--disable-sandbox").length, 1);
 });
 
 void test("ssh-session refuses an advisory policy without attaching or spawning", async () => {
@@ -353,7 +400,7 @@ void test("ssh-session resolves a bare agent through PATH (wrapper hop) and gran
   const call = rec.calls[0];
   assert.ok(call !== undefined);
   const rules = call.rules as ConfinementRules;
-  assert.deepEqual([...call.agent], [launcher]);
+  assert.deepEqual([...call.agent], [launcher, "--disable-sandbox"]);
   // Write-deny: RO / grants EXECUTE on the real launcher's directory (the SPE-48298
   // requirement); no per-directory read line names either bin dir, and neither is writable.
   assert.deepEqual(rules.readOnly, ["/"]);
@@ -585,7 +632,7 @@ void test("ssh-session pin form discovers the workspace from an empty .realm-mus
   const call = rec.calls[0];
   assert.ok(call !== undefined);
   assert.equal(call.cwd, fx.workspace);
-  assert.deepEqual([...call.agent], ["/fake-bin/muse"]);
+  assert.deepEqual([...call.agent], ["/fake-bin/muse", "--disable-sandbox"]);
 });
 
 void test("ssh-session pin form accepts a single-line absolute path in the pin file", async () => {
