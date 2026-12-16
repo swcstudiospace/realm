@@ -169,7 +169,7 @@ const SPECS: readonly ToolSpec[] = [
   {
     name: "exec",
     description:
-      "Run a command in the realm sandbox. Pass argv (preferred, no shell), or {shell: true, script} when the policy enables the shell.",
+      "Run a command in the realm sandbox. Pass argv (preferred), or {shell: true, script} when the policy sets shellEnabled to true; argv [\"sh\", \"-c\", script] runs a shell without that setting.",
     approval: "exec",
     parameters: {
       type: "object",

@@ -23,7 +23,9 @@ import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
 import { CLI_COMMANDS, runCli, type CliResult } from "../../src/cli/main.js";
 import { autoInstallHosts, InitRefusal, parseInitArgs, runInit as runInitDirect, runInitWithHosts } from "../../src/cli/init.js";
+import { ERROR_CATALOGUE } from "../../src/core/errors.js";
 import { loadPolicyFileDetailed } from "../../src/core/policy.js";
+import { makeHarness, refusal } from "../support/fake-tools.js";
 import { HOST_RUNTIMES } from "../../src/host/runtimes.js";
 import { loadRuntimeConfig, runtimeRootsOf } from "../../src/runtime/config.js";
 import { resolveConfigPath } from "../../src/runtime/host-paths.js";
@@ -151,6 +153,7 @@ void test("realm init writes config.json and policy.json with the exact template
   assert.deepEqual(JSON.parse(readFileSync(f.policyPath, "utf8")), {
     mode: "fail-closed",
     workspaceRoots: [f.workspace],
+    shellEnabled: true,
     egressAllow: [
       { host: "registry.npmjs.org", port: 443 },
       { host: "github.com", port: 443 },
@@ -177,6 +180,26 @@ void test("the written files load through the daemon's own loaders (ONB-01)", as
     { host: "registry.npmjs.org", port: 443 },
     { host: "github.com", port: 443 },
   ]);
+});
+
+void test("the init policy loads with the shell form of exec permitted, and the same policy with shellEnabled false refuses it (P103)", async (t) => {
+  const f = fixture();
+  assert.equal((await runInit(f, explicitArgs(f))).exitCode, 0);
+  const loaded = loadPolicyFileDetailed(f.policyPath).policy;
+  assert.equal(loaded.shellEnabled, true);
+
+  const allowed = makeHarness(t, { policy: loaded });
+  const done = await allowed.dispatcher.call({ exec: { shell: true, script: "echo hi" } });
+  assert.equal(done.outcome, "done");
+  assert.deepEqual(allowed.runs[0]?.argv.slice(-3), ["/bin/sh", "-c", "echo hi"]);
+
+  const refused = makeHarness(t, { policy: { ...loaded, shellEnabled: false } });
+  assert.deepEqual(
+    await refused.dispatcher.call({ exec: { shell: true, script: "echo hi" } }),
+    refusal("exec", "SHELL_NOT_ALLOWED", false),
+  );
+  assert.equal(refused.runs.length, 0);
+  assert.match(ERROR_CATALOGUE["SHELL_NOT_ALLOWED"].reason, /shellEnabled.*"sh", "-c"/);
 });
 
 void test("the state directory is created at mode 0700 without changing existing ancestor modes (ONB-01)", async () => {

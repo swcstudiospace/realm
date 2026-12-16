@@ -203,7 +203,7 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
 };
 
 const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
-  exec: "Run a sandboxed workload while the realm is active.",
+  exec: "Run a sandboxed workload while the realm is active. Pass argv, or {shell: true, script} when the policy sets shellEnabled to true; argv [\"sh\", \"-c\", script] runs a shell without that setting.",
   read: "Read a workspace file, capped at maxBytes.",
   write: "Atomically write a workspace file.",
   list: "List a workspace directory to the given depth.",
