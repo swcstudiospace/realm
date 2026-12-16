@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.10] - 2026-12-16
+
+### Added
+- feat(git-broker): opt-in host-side git credential broker for sandbox pushes (#389) (27675869)
+
 ## [0.18.9] - 2026-12-16
 
 ### Added
