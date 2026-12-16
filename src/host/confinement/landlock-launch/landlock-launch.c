@@ -5,8 +5,8 @@
  * Usage: landlock-launch RULES_FILE COMMAND [ARGS...]
  *        landlock-launch --probe-abi   (print the host Landlock ABI, exit 0)
  *
- * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, REFER or
- * CONNECT), a space, then an absolute path. It creates a Landlock ruleset
+ * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, REFER,
+ * LIST, FILE_RO or CONNECT), a space, then an absolute path. It creates a Landlock ruleset
  * (deny-by-default for every handled filesystem right, plus unix-socket
  * CONNECT when CONNECT lines are present), adds one rule per line, calls
  * landlock_restrict_self, and execvp(3)s the remaining arguments. The
@@ -16,7 +16,7 @@
  * ruleset creation or rule failure, a CONNECT line on a kernel below
  * Landlock ABI 5, restrict_self failure, execvp failure) prints the reason
  * to stderr and exits 97. The command is never exec'd unconfined. The one
- * tolerated miss is an RO or REFER path that does not exist: granting
+ * tolerated miss is an RO, REFER, LIST or FILE_RO path that does not exist: granting
  * nothing for a missing system path is safe, and minimal hosts lack some.
  */
 
@@ -46,6 +46,8 @@
 #define KIND_RO 1
 #define KIND_REFER 2
 #define KIND_CONNECT 3
+#define KIND_LIST 4
+#define KIND_FILE_RO 5
 
 /* enum landlock_rule_type values, spelled as literals so older headers work. */
 #define REALM_RULE_PATH_BENEATH 1
@@ -111,6 +113,12 @@ static int kind_from_token(const char *token) {
 	}
 	if (strcmp(token, "REFER") == 0) {
 		return KIND_REFER;
+	}
+	if (strcmp(token, "LIST") == 0) {
+		return KIND_LIST;
+	}
+	if (strcmp(token, "FILE_RO") == 0) {
+		return KIND_FILE_RO;
 	}
 	if (strcmp(token, "CONNECT") == 0) {
 		return KIND_CONNECT;
@@ -189,7 +197,11 @@ static struct realm_rule *read_rules(const char *path, size_t *count_out) {
  * kernel does not know makes landlock_add_rule fail with EINVAL. A read-write
  * grant on a non-directory (the /dev/null device file) carries only file
  * rights: the kernel rejects directory-only rights (READ_DIR, REMOVE_DIR,
- * MAKE_* and REFER) on a non-directory path with EINVAL.
+ * MAKE_* and REFER) on a non-directory path with EINVAL. LIST is directory
+ * listing + traversal only (READ_DIR | EXECUTE, plus REFER on ABI > 1) —
+ * never file contents; file reads still need their own grants. FILE_RO is
+ * the inverse shape: READ_FILE on one exact file, no directory rights at
+ * all, so it is the only read kind the kernel accepts on a regular file.
  */
 static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_dir) {
 	switch (rule->kind) {
@@ -226,6 +238,15 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
 		}
 		return access;
 	}
+	case KIND_LIST: {
+		uint64_t access = LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_EXECUTE;
+		if (abi > 1) {
+			access |= LANDLOCK_ACCESS_FS_REFER;
+		}
+		return access;
+	}
+	case KIND_FILE_RO:
+		return LANDLOCK_ACCESS_FS_READ_FILE;
 	default:
 		fail("internal error: bad rule kind");
 	}
@@ -257,7 +278,7 @@ static void add_path_rule(int ruleset_fd, const struct realm_rule *rule, int abi
 	int fd = open(rule->path, O_PATH | O_CLOEXEC);
 	if (fd == -1) {
 		if (errno == ENOENT && rule->kind != KIND_RW) {
-			/* Missing RO or REFER path: granting nothing is the safe outcome. */
+			/* Missing RO, REFER, LIST or FILE_RO path: granting nothing is safe. */
 			return;
 		}
 		fail_with_errno("cannot open path named in rules file");
