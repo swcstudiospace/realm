@@ -16,6 +16,7 @@ export interface AnnotationPin {
 
 export const ANNOTATION_PINS: Readonly<Record<string, AnnotationPin>> = {
   exec: { title: "Run command", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  run_code: { title: "Run code", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   read: { title: "Read file", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   write: { title: "Write file", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   edit: { title: "Edit file", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
@@ -187,7 +188,8 @@ function derivedViolations(name: string, annotations: JsonRecord, frozen: Readon
   }
   // edit takes a path and no content, but it mutates through the write path: the anchored replace is named
   // by find/replace, not content, so the path-alone rule would misclassify it as read-only.
-  if (has("path") && !has("content") && name !== "edit" && annotations["readOnlyHint"] !== true) {
+  // run_code takes a path too, but it runs that file as a program through exec.
+  if (has("path") && !has("content") && name !== "edit" && name !== "run_code" && annotations["readOnlyHint"] !== true) {
     violations.push(`${name}: readOnlyHint must be true because the frozen definition takes a path and no content`);
   }
   if (has("argv")) {
@@ -208,8 +210,8 @@ function derivedViolations(name: string, annotations: JsonRecord, frozen: Readon
       violations.push(`${name}: a read-only tool must have idempotentHint true`);
     }
   }
-  if (annotations["openWorldHint"] === true && name !== "exec" && name !== "lessons_search") {
-    violations.push(`${name}: only exec and lessons_search may be open world`);
+  if (annotations["openWorldHint"] === true && name !== "exec" && name !== "run_code" && name !== "lessons_search") {
+    violations.push(`${name}: only exec, run_code and lessons_search may be open world`);
   }
   return violations;
 }

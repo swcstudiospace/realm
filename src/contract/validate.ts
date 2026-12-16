@@ -93,6 +93,18 @@ export type ExecParams =
   | { readonly argv: readonly string[] }
   | { readonly shell: true; readonly script: string };
 
+// The languages the in-image run-code launcher accepts.
+export type RunCodeLanguage = "typescript" | "python" | "rust" | "elixir" | "php" | "csharp";
+
+// The arguments of a run_code call: a language, exactly one of an inline snippet or a workspace-relative file, and
+// optional program arguments.
+export interface RunCodeParams {
+  readonly language: RunCodeLanguage;
+  readonly code?: string;
+  readonly path?: string;
+  readonly args?: readonly string[];
+}
+
 // The arguments of a read call: a path and the most bytes to return.
 export interface ReadParams {
   readonly path: string;
@@ -166,6 +178,7 @@ export type NoParams = Readonly<Record<string, never>>;
 // The arguments of each tool, keyed by tool name.
 export interface ToolParams {
   readonly exec: ExecParams;
+  readonly run_code: RunCodeParams;
   readonly read: ReadParams;
   readonly write: WriteParams;
   readonly edit: EditParams;

@@ -3,7 +3,7 @@
 // validates the input, takes the lock, writes the audit lines and applies the state gate, so none of that
 // is repeated here. The Omp parameter schemas are hints for the model; the daemon schema is the authority.
 //
-// Names. The fifteen names are the frozen ToolCall keys a model needs (retry and heal stay command-only). Omp gives an extension tool that
+// Names. The sixteen names are the frozen ToolCall keys a model needs (retry and heal stay command-only). Omp gives an extension tool that
 // shares a built-in's name the built-in's place (spike S1), so the Realm read, write and edit replace the
 // built-ins of the same name. There is no glob tool, and retry and heal are commands, not tools.
 
@@ -13,7 +13,7 @@ import type { ToolOutcome } from "../tools/dispatch.js";
 
 export type RealmToolName = Exclude<ToolName, "retry" | "heal">;
 
-export const REALM_TOOL_NAMES: readonly RealmToolName[] = Object.freeze(["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"] as const);
+export const REALM_TOOL_NAMES: readonly RealmToolName[] = Object.freeze(["exec", "run_code", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"] as const);
 
 // Built-in tools that only read (spike rule 1): none writes a workspace file or runs a command by its own
 // description. read is also a Realm tool name and appears once in the allowlist.
@@ -195,6 +195,24 @@ const SPECS: readonly ToolSpec[] = [
       },
     },
     toCall: (input) => callOf("exec", input),
+  },
+  {
+    name: "run_code",
+    description:
+      "Run code in the realm sandbox in TypeScript, Python, Rust, Elixir, PHP or C#. Give exactly one of code (an inline snippet) or path (a workspace file). The toolchains are baked into the sandbox image and run offline. Rust is compile-checked only: execution is unavailable in the noexec sandbox.",
+    approval: "exec",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["language"],
+      properties: {
+        language: { type: "string", enum: ["typescript", "python", "rust", "elixir", "php", "csharp"] },
+        code: { type: "string", minLength: 1, maxLength: 65536, description: "An inline snippet. Do not combine with path." },
+        path: { ...WORKSPACE_PATH, maxLength: 4096, description: "Workspace-relative file to run: no leading slash, no drive letter, no '..' segment. Do not combine with code." },
+        args: { type: "array", maxItems: 32, items: { type: "string", maxLength: 4096 }, description: "Arguments passed to the program." },
+      },
+    },
+    toCall: (input) => callOf("run_code", input),
   },
   {
     name: "read",
@@ -391,7 +409,7 @@ const SPECS: readonly ToolSpec[] = [
   },
 ];
 
-// The fifteen Realm tools, bound to one daemon call. The plugin registers each with pi.registerTool.
+// The sixteen Realm tools, bound to one daemon call. The plugin registers each with pi.registerTool.
 export function realmToolDefinitions(call: DaemonCall): readonly HostToolDefinition[] {
   return SPECS.map((spec) => definitionOf(spec, call));
 }

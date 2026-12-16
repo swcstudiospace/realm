@@ -1,5 +1,5 @@
-// Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the seventeen
-// tools (the frozen six plus, since Phase 91, edit, checkpoint_create, checkpoint_restore, checkpoint_list
+// Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the eighteen
+// tools (the frozen six, run_code (exec through the in-image language launcher) plus, since Phase 91, edit, checkpoint_create, checkpoint_restore, checkpoint_list
 // and rollback, heal since Phase 94, and, since Phase 96, the read-only host-local knowledge tools
 // skills_list, skills_read, lessons_search, lessons_read and kb_search). Every call runs these stages in
 // this order, and a refusal at any stage returns a structured result and runs no later stage and no
@@ -24,7 +24,7 @@
 // wait settles (D-105).
 
 import { join } from "node:path";
-import { appendAudit, summarizeExec, type AuditEntryInput, type AuditTenancy, type AuditTenancyWork, type ExecSummary } from "../audit/log.js";
+import { appendAudit, summarizeExec, summarizeRunCode, type AuditEntryInput, type AuditTenancy, type AuditTenancyWork, type ExecSummary } from "../audit/log.js";
 import { isCorrelationId, newCorrelationId } from "../observe/ids.js";
 import {
   validate,
@@ -37,6 +37,7 @@ import {
   type LessonsSearchParams,
   type Policy,
   type RollbackParams,
+  type RunCodeParams,
   type SkillsListParams,
   type ToolCall,
   type ToolName,
@@ -173,6 +174,7 @@ export type RollbackToolValue =
   | { readonly dryRun: false; readonly receipt: RollbackReceipt };
 export type ToolOutcome =
   | { readonly outcome: "done"; readonly tool: "exec"; readonly value: OpenShellRunOutcome }
+  | { readonly outcome: "done"; readonly tool: "run_code"; readonly value: OpenShellRunOutcome }
   | { readonly outcome: "done"; readonly tool: "read"; readonly value: ReadResult }
   | { readonly outcome: "done"; readonly tool: "write"; readonly value: WriteOutcome }
   | { readonly outcome: "done"; readonly tool: "edit"; readonly value: WriteOutcome }
@@ -478,7 +480,12 @@ export class ToolDispatcher {
   async #run(call: ToolCall, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
     const workspace = this.#workspace(scope, markAudited);
     if ("exec" in call) {
-      return this.#exec(call.exec, scope, markAudited);
+      return { outcome: "done", tool: "exec", value: await this.#exec("exec", call.exec, summarizeExec(call.exec), scope, markAudited) };
+    }
+    if ("run_code" in call) {
+      const argv = runCodeArgv(call.run_code);
+      const value = await this.#exec("run_code", { argv }, summarizeRunCode(call.run_code), scope, markAudited);
+      return { outcome: "done", tool: "run_code", value };
     }
     if ("read" in call) {
       return { outcome: "done", tool: "read", value: readWorkspaceFile(workspace, call.read) };
@@ -812,8 +819,15 @@ export class ToolDispatcher {
   // reach the runner through runSandboxExec, which runs the workload under the in-sandbox watchdog and
   // builds the pinned exec argv. The audit summary below comes from the caller's params, so the watchdog
   // never appears in an audit line. The dispatcher also bounds the call with TOOL_CALL_TIMEOUT_MS, so a
-  // runner that ignores its own deadline still returns TOOL_TIMEOUT.
-  async #exec(params: ExecParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  // runner that ignores its own deadline still returns TOOL_TIMEOUT. run_code reaches the same path with the
+  // argv of the in-image launcher and its own audit summary, which never carries the code text.
+  async #exec(
+    tool: "exec" | "run_code",
+    params: ExecParams,
+    summary: ExecSummary,
+    scope: CallScope,
+    markAudited: () => void,
+  ): Promise<OpenShellRunOutcome> {
     checkExecPolicy(this.deps.policy, params);
     const workload: readonly string[] = "argv" in params ? params.argv : ["/bin/sh", "-c", params.script];
     // Refuses a malformed workload before admission. runSandboxExec adds the watchdog prefix and builds the argv.
@@ -826,7 +840,7 @@ export class ToolDispatcher {
     if (state !== "active") {
       throw makeRealmError(execRefusalCode(state));
     }
-    const value = await this.#audited("exec", summarizeExec(params), scope, () =>
+    return this.#audited(tool, summary, scope, () =>
       withTimeout(
         runSandboxExec(
           this.deps.runOpenShell,
@@ -838,7 +852,6 @@ export class ToolDispatcher {
         "TOOL_TIMEOUT",
       )
     , markAudited);
-    return { outcome: "done", tool: "exec", value };
   }
 
   // status is not gated. It returns the controller snapshot with its display mapping (D-27).
@@ -923,6 +936,15 @@ function refuseRetryIn(state: State): void {
   if (state === "stopping") {
     throw makeRealmError("REALM_STOPPING");
   }
+}
+
+// The in-image launcher that run_code invokes: language, then --code <text> or --file <path>, then -- and the program args.
+const RUN_CODE_LAUNCHER = "/usr/local/lib/realm/run-code";
+
+function runCodeArgv(params: RunCodeParams): readonly string[] {
+  const source = params.code === undefined ? ["--file", params.path ?? ""] : ["--code", params.code];
+  const args = params.args ?? [];
+  return [RUN_CODE_LAUNCHER, params.language, ...source, ...(args.length === 0 ? [] : ["--", ...args])];
 }
 
 // The refusal an exec receives outside active (D-89, D-91). Only connecting waits, so the other

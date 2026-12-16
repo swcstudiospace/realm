@@ -63,6 +63,8 @@ export function requiredCapability(rawTool: unknown): RequiredCapability {
       return "daemon.attach";
     case "status":
       return "none";
+    case "run_code":
+      return "exec.argv";
     case "exec":
       return execCapability(Reflect.getOwnPropertyDescriptor(rawTool, name)?.value);
     default:

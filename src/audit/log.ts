@@ -20,9 +20,20 @@ export type AuditOutcome = "ok" | ErrorCode;
 
 // An exec entry records argv after redaction. The shell form records only the
 // script's UTF-8 byte length and its sha256, never the script text (D-42).
+// A run_code entry records the language, then for an inline snippet its UTF-8 byte length and sha256 (never the
+// code text), or for a workspace file its path.
 export type ExecSummary =
   | { readonly argv: readonly string[] }
-  | { readonly shell: true; readonly scriptBytes: number; readonly sha256: string };
+  | { readonly shell: true; readonly scriptBytes: number; readonly sha256: string }
+  | { readonly language: string; readonly codeBytes: number; readonly sha256: string }
+  | { readonly language: string; readonly path: string };
+
+// The run_code input shape, declared structurally for the same reason as ExecShape.
+export interface RunCodeShape {
+  readonly language: string;
+  readonly code?: string;
+  readonly path?: string;
+}
 
 // The exec input shape, declared structurally so this module does not import the
 // contract layer (D-20).
@@ -118,6 +129,17 @@ export function summarizeExec(exec: ExecShape): ExecSummary {
     shell: true,
     scriptBytes: Buffer.byteLength(exec.script, "utf8"),
     sha256: createHash("sha256").update(exec.script, "utf8").digest("hex"),
+  };
+}
+
+export function summarizeRunCode(run: RunCodeShape): ExecSummary {
+  if (run.code === undefined) {
+    return { language: run.language, path: redactString(run.path ?? "") };
+  }
+  return {
+    language: run.language,
+    codeBytes: Buffer.byteLength(run.code, "utf8"),
+    sha256: createHash("sha256").update(run.code, "utf8").digest("hex"),
   };
 }
 

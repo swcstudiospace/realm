@@ -558,13 +558,13 @@ function loadHost(t: TestContext, base: string, env: Readonly<Record<string, str
 
 void test("P104: unset REALM_OMP_ENABLED with an installed boot.enabled true registers the Realm tools", (t) => {
   const host = loadHost(t, configBase(t), {}, { enabled: true });
-  assert.equal(host.tools.size, 15, "the installed setting turns the plugin on");
+  assert.equal(host.tools.size, 16, "the installed setting turns the plugin on");
   assert.ok(host.handlers.has("tool_call"), "the guard is registered");
 });
 
 void test("P104: REALM_OMP_ENABLED beats the installed setting in both directions", (t) => {
   const base = configBase(t);
-  assert.equal(loadHost(t, base, { REALM_OMP_ENABLED: "1" }, { enabled: false }).tools.size, 15, "1 turns an installed-off plugin on");
+  assert.equal(loadHost(t, base, { REALM_OMP_ENABLED: "1" }, { enabled: false }).tools.size, 16, "1 turns an installed-off plugin on");
   assert.equal(loadHost(t, base, { REALM_OMP_ENABLED: "0" }, { enabled: true }).tools.size, 0, "0 turns an installed-on plugin off");
 });
 
@@ -665,7 +665,7 @@ void test("P105: the omp-sandbox-off marker in the state directory starts the se
   assert.deepEqual(startShown(off, base).widgets, ["○ realm sandbox OFF"]);
   handlersShutdown(off);
   const on = loadHost(t, base, { REALM_OMP_ENABLED: "1", REALM_OMP_SANDBOX: "on" });
-  assert.equal(on.tools.size, 15);
+  assert.equal(on.tools.size, 16);
   assert.equal(on.handlers.has("tool_call"), true);
 });
 

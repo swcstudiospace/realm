@@ -36,7 +36,7 @@ import {
 // The dispatcher surface this module may touch: `call` only (P5-D11, D-88).
 export type McpDispatcher = Pick<ToolDispatcher, "call">;
 
-const TOOL_NAMES: readonly ToolName[] = ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"];
+const TOOL_NAMES: readonly ToolName[] = ["exec", "run_code", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"];
 
 function isToolName(value: string): value is ToolName {
   return (TOOL_NAMES as readonly string[]).includes(value);
@@ -80,6 +80,19 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
       argv: { type: "array", minItems: 1, items: { type: "string" }, description: "Argv form: the program and its arguments. Do not combine with shell or script." },
       shell: { const: true, description: "Shell form: set to true, and give script. Do not combine with argv." },
       script: { type: "string", minLength: 1, description: "Shell form: the script to run." },
+    },
+  },
+  run_code: {
+    type: "object",
+    description:
+      "Run code in one language. Give exactly one of code (an inline snippet) or path (a workspace file); the dispatcher refuses both or neither.",
+    additionalProperties: false,
+    required: ["language"],
+    properties: {
+      language: { type: "string", enum: ["typescript", "python", "rust", "elixir", "php", "csharp"], description: "The language to run." },
+      code: { type: "string", minLength: 1, maxLength: 65536, description: "An inline snippet to run. Do not combine with path." },
+      path: { ...WORKSPACE_PATH, maxLength: 4096, description: "A workspace-relative file to run: no leading slash or drive, no .. segment. Do not combine with code." },
+      args: { type: "array", maxItems: 32, items: { type: "string", maxLength: 4096 }, description: "Arguments passed to the program." },
     },
   },
   read: {
@@ -204,6 +217,8 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
 
 const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   exec: "Run a sandboxed workload while the realm is active. Pass argv, or {shell: true, script} when the policy sets shellEnabled to true; argv [\"sh\", \"-c\", script] runs a shell without that setting.",
+  run_code:
+    "Run a snippet (code) or a workspace file (path) in TypeScript, Python, Rust, Elixir, PHP or C#, while the realm is active. The toolchains are baked into the sandbox image and run offline. Rust is compile-checked only: execution is unavailable in the noexec sandbox.",
   read: "Read a workspace file, capped at maxBytes.",
   write: "Atomically write a workspace file.",
   list: "List a workspace directory to the given depth.",
@@ -231,6 +246,7 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
 // session); Realm's own audit and metric bookkeeping is excluded, otherwise no tool could be read-only. Basis per tool:
 //   exec:   runs an arbitrary workload with the workspace mounted read-write (it can delete or overwrite any file) and
 //           the policy may open network egress, so destructive and open world; two runs can differ, so not idempotent.
+//   run_code: exec through the in-image language launcher: the same workspace and egress reach, so the same hints.
 //   read:   returns a workspace file, changes nothing; closed domain (the bound workspace).
 //   write:  replaces the whole content of the target (overwrite is destructive); the same path and content again leaves
 //           the same file, so idempotent; closed domain.
@@ -255,6 +271,13 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
 const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
   exec: Object.freeze({
     title: "Run command",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  }),
+  run_code: Object.freeze({
+    title: "Run code",
     readOnlyHint: false,
     destructiveHint: true,
     idempotentHint: false,

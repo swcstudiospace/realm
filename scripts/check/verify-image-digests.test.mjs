@@ -25,7 +25,22 @@ const FILES = {
   runtime: { path: "usr/local/lib/realm/openshell-sandbox", content: "runtime bytes" },
   agentosRunner: { path: "usr/local/lib/realm/agentos-runner.js", content: "runner bytes" },
   agentosProbe: { path: "usr/local/lib/realm/agentos-probe.js", content: "probe bytes" },
+  runCode: { path: "usr/local/lib/realm/run-code", content: "launcher bytes" },
 };
+
+const INTEGRITY = `sha512-${"A".repeat(86)}==`;
+const TOOLCHAINS_LABEL = "typescript=5.9.3,python=3.11.2,rust=1.98.1,elixir=1.14.0,php=8.2.36,csharp=10.0.405";
+
+function toolchainsJson() {
+  return {
+    typescript: { version: "5.9.3", integrity: INTEGRITY },
+    python: { version: "3.11.2" },
+    rust: { version: "1.98.1", sha256: "c".repeat(64) },
+    elixir: { version: "1.14.0" },
+    php: { version: "8.2.36" },
+    csharp: { version: "10.0.405", sha512: "d".repeat(128) },
+  };
+}
 
 function digest(content) {
   return createHash("sha256").update(content).digest("hex");
@@ -40,6 +55,8 @@ function fixtureJson() {
     runtime: entry(FILES.runtime),
     agentosRunner: entry(FILES.agentosRunner),
     agentosProbe: entry(FILES.agentosProbe),
+    runCode: entry(FILES.runCode),
+    toolchains: toolchainsJson(),
   };
 }
 
@@ -119,6 +136,28 @@ test("parseExpected rejects malformed JSON and every invalid field", () => {
   const { agentosRunner, ...withoutRunner } = fixtureJson();
   assert.ok(agentosRunner);
   assert.throws(() => parseExpected(JSON.stringify(withoutRunner)), /agentosRunner/);
+  const { runCode, ...withoutLauncher } = fixtureJson();
+  assert.ok(runCode);
+  assert.throws(() => parseExpected(JSON.stringify(withoutLauncher)), /runCode/);
+});
+
+test("parseExpected requires every toolchain pin and derives the io.realm.toolchains label", () => {
+  assert.equal(parseExpected(JSON.stringify(fixtureJson())).toolchainsLabel, TOOLCHAINS_LABEL);
+  const { toolchains, ...withoutToolchains } = fixtureJson();
+  assert.ok(toolchains);
+  assert.throws(() => parseExpected(JSON.stringify(withoutToolchains)), /toolchains must be an object/);
+  const withToolchain = (name, value) => JSON.stringify({ ...fixtureJson(), toolchains: { ...toolchainsJson(), [name]: value } });
+  assert.throws(() => parseExpected(withToolchain("rust", { version: "1.98.1" })), /toolchains\.rust\.sha256/);
+  assert.throws(
+    () => parseExpected(withToolchain("csharp", { version: "10.0.405", sha512: "d".repeat(64) })),
+    /toolchains\.csharp\.sha512/,
+  );
+  assert.throws(
+    () => parseExpected(withToolchain("typescript", { version: "5.9.3", integrity: "sha512-short" })),
+    /toolchains\.typescript\.integrity/,
+  );
+  assert.throws(() => parseExpected(withToolchain("python", { version: "3.11" })), /toolchains\.python\.version/);
+  assert.throws(() => parseExpected(withToolchain("php", undefined)), /toolchains\.php must be an object/);
 });
 
 test("compareLabels reports an absent and a differing label", () => {
@@ -134,7 +173,18 @@ test("compareLabels reports an absent and a differing label", () => {
     [
       ["io.realm.cargo-lock.sha256", "mismatch"],
       ["io.realm.agentos.probe.sha256", "missing"],
+      ["io.realm.run-code.sha256", "missing"],
+      ["io.realm.toolchains", "missing"],
     ],
+  );
+});
+
+test("compareLabels reports a toolchains label that names another version", () => {
+  const expected = parseExpected(JSON.stringify(fixtureJson()));
+  const labels = { ...matchingLabels(), "io.realm.toolchains": TOOLCHAINS_LABEL.replace("php=8.2.36", "php=8.3.0") };
+  assert.deepEqual(
+    compareLabels(expected, labels).map((finding) => [finding.name, finding.kind]),
+    [["io.realm.toolchains", "mismatch"]],
   );
 });
 
@@ -179,6 +229,8 @@ function matchingLabels() {
     "io.realm.cargo-lock.sha256": CARGO_LOCK,
     "io.realm.agentos.runner.sha256": digest(FILES.agentosRunner.content),
     "io.realm.agentos.probe.sha256": digest(FILES.agentosProbe.content),
+    "io.realm.run-code.sha256": digest(FILES.runCode.content),
+    "io.realm.toolchains": TOOLCHAINS_LABEL,
   };
 }
 
@@ -189,7 +241,7 @@ function imageFiles() {
 // The digests file names in-image absolute paths, as the real file does.
 function imageExpected() {
   const json = fixtureJson();
-  for (const name of ["runtime", "agentosRunner", "agentosProbe"]) {
+  for (const name of ["runtime", "agentosRunner", "agentosProbe", "runCode"]) {
     json[name].path = `/${json[name].path}`;
   }
   return parseExpected(JSON.stringify(json));
@@ -321,7 +373,7 @@ test("verifyImage counts only the no-such-file stderr of podman as a missing fil
   );
   assert.deepEqual(
     findings.filter((finding) => finding.kind === "missing").map((finding) => finding.name),
-    ["runtime", "agentosRunner", "agentosProbe"],
+    ["runtime", "agentosRunner", "agentosProbe", "runCode"],
   );
 });
 

@@ -162,6 +162,7 @@ Realm's behaviour. Each tool lists these values, in this order:
 | Tool | Title | readOnlyHint | destructiveHint | idempotentHint | openWorldHint | Basis |
 | --- | --- | --- | --- | --- | --- | --- |
 | `exec` | Run command | false | true | false | true | Runs an arbitrary workload with the workspace mounted read-write: it can delete or overwrite any workspace file, so destructive. Two identical runs can have different effects (appending, counters): not idempotent. Egress is closed by default but policy can open it, and the descriptor cannot see the policy: open world (D-29-05). |
+| `run_code` | Run code | false | true | false | true | Runs a caller-supplied program in one of six languages (typescript, python, rust, elixir, php, csharp) with the workspace mounted read-write through the same exec path as `exec`, so it can delete or overwrite any workspace file: destructive. Two identical runs can differ (appending, counters): not idempotent. Egress is closed by default but policy can open it, as for `exec`: open world. The toolchains are baked into the image and run offline; Rust is compile-checked only because every writable mount is noexec. |
 | `read` | Read file | true | false | true | false | Returns file content, changes nothing in the workspace. Reads a closed domain (the bound workspace). |
 | `write` | Write file | false | true | true | false | Replaces the whole content of the target file (and creates it if absent); an existing file's old content is overwritten, so destructive. The same path and content again leaves the same file, so idempotent (with `ifMatchSha256` a repeat is refused rather than applied; still no additional effect). Closed domain: only the bound workspace, and the credential check and path lock refuse the rest. |
 | `edit` | Edit file | false | true | false | false | Replaces the single occurrence of `find` in a workspace file through the write path, so the overwrite is destructive. A repeat finds nothing to replace, so not idempotent. Closed domain: only the bound workspace. |
@@ -232,6 +233,7 @@ It gives no defence against a same-user reader of the token, the process environ
 | `edit` | `fs.write` |
 | `exec`, argv form | `exec.argv` |
 | `exec`, shell form (`shell` is `true`) | `exec.shell` |
+| `run_code` | `exec.argv` |
 | `retry` | `daemon.attach` |
 | `status` | none (a valid token for the session is enough) |
 | `checkpoint_create` | `fs.destructive` |

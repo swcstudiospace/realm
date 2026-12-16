@@ -23,7 +23,7 @@ const PODMAN_TIMEOUT_MS = 120_000;
 const PREFIX_LENGTH = 12;
 
 // Expected-file entries in the digests file. Each names a file path inside the image.
-export const FILE_ENTRIES = ["runtime", "agentosRunner", "agentosProbe"];
+export const FILE_ENTRIES = ["runtime", "agentosRunner", "agentosProbe", "runCode"];
 
 // Image labels that must repeat values of the digests file (label name, digests-file field).
 export const LABEL_CHECKS = [
@@ -32,9 +32,27 @@ export const LABEL_CHECKS = [
   ["io.realm.cargo-lock.sha256", "cargoLockSha256"],
   ["io.realm.agentos.runner.sha256", "agentosRunner"],
   ["io.realm.agentos.probe.sha256", "agentosProbe"],
+  ["io.realm.run-code.sha256", "runCode"],
+  ["io.realm.toolchains", "toolchainsLabel"],
+];
+
+// The run_code toolchains in the order of the io.realm.toolchains label, with the checksum
+// field each one pins (none for the apt-installed interpreters, whose apt pins live in the
+// Dockerfile). The Dockerfile joins "<name>=<version>" in this order.
+export const TOOLCHAINS = [
+  ["typescript", "integrity"],
+  ["python", null],
+  ["rust", "sha256"],
+  ["elixir", null],
+  ["php", null],
+  ["csharp", "sha512"],
 ];
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
+const SHA512_PATTERN = /^[0-9a-f]{128}$/;
+const INTEGRITY_PATTERN = /^sha512-[A-Za-z0-9+/]{86}==$/;
+const CHECKSUM_PATTERNS = { sha256: SHA256_PATTERN, sha512: SHA512_PATTERN, integrity: INTEGRITY_PATTERN };
+const VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 const REVISION_PATTERN = /^[0-9a-f]{40}$/;
 
 function fail(message) {
@@ -59,6 +77,41 @@ function requireFileEntry(value, field) {
   return { path, sha256: requireDigest(value.sha256, `${field}.sha256`) };
 }
 
+function requireToolchain(value, field, checksumField) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    fail(`${field} must be an object with version${checksumField === null ? "" : ` and ${checksumField}`}`);
+  }
+  if (typeof value.version !== "string" || !VERSION_PATTERN.test(value.version)) {
+    fail(`${field}.version must be a release version such as 1.2.3`);
+  }
+  const entry = { version: value.version };
+  if (checksumField !== null) {
+    const checksum = value[checksumField];
+    if (typeof checksum !== "string" || !CHECKSUM_PATTERNS[checksumField].test(checksum)) {
+      fail(`${field}.${checksumField} must be a valid ${checksumField === "integrity" ? "npm sha512 integrity" : checksumField}`);
+    }
+    entry[checksumField] = checksum;
+  }
+  return entry;
+}
+
+function requireToolchains(value) {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    fail("toolchains must be an object");
+  }
+  return Object.fromEntries(
+    TOOLCHAINS.map(([name, checksumField]) => [
+      name,
+      requireToolchain(value[name], `toolchains.${name}`, checksumField),
+    ]),
+  );
+}
+
+// The io.realm.toolchains label value: "<name>=<version>" per toolchain, comma-separated.
+export function toolchainsLabel(toolchains) {
+  return TOOLCHAINS.map(([name]) => `${name}=${toolchains[name].version}`).join(",");
+}
+
 // Parses and validates the digests file text. Throws an Error naming the first bad field.
 export function parseExpected(text) {
   let data;
@@ -76,12 +129,16 @@ export function parseExpected(text) {
   if (typeof data.openshellRevision !== "string" || !REVISION_PATTERN.test(data.openshellRevision)) {
     fail("openshellRevision must be a 40-character lowercase hex commit id");
   }
+  const toolchains = requireToolchains(data.toolchains);
   return {
     openshellRevision: data.openshellRevision,
     cargoLockSha256: requireDigest(data.cargoLockSha256, "cargoLockSha256"),
     runtime: requireFileEntry(data.runtime, "runtime"),
     agentosRunner: requireFileEntry(data.agentosRunner, "agentosRunner"),
     agentosProbe: requireFileEntry(data.agentosProbe, "agentosProbe"),
+    runCode: requireFileEntry(data.runCode, "runCode"),
+    toolchains,
+    toolchainsLabel: toolchainsLabel(toolchains),
   };
 }
 

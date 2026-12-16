@@ -60,7 +60,7 @@ import { isAnchorJobKind, type AnchorJobKind } from "./anchor-digests.js";
 const SAFE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 
-// All sixteen distilled dispatcher tools (Phase 91 added edit, checkpoint_create, checkpoint_restore,
+// All seventeen distilled dispatcher tools (run_code distils like exec, from its audit summary; Phase 91 added edit, checkpoint_create, checkpoint_restore,
 // checkpoint_list and rollback to the frozen six; Phase 96 added the five knowledge tools; heal is not
 // distilled — it repairs host Realm state, not workspace files). An edit's inner write pair runs under the
 // same correlation id and overwrites the outer edit admission in the pending map, so the inner
@@ -68,6 +68,7 @@ const HEX64 = /^[0-9a-f]{64}$/;
 // distilled exactly once, as its write, and never double-counted.
 const TOOL_NAMES: readonly string[] = [
   "exec",
+  "run_code",
   "read",
   "write",
   "list",
@@ -224,7 +225,8 @@ function canonicalCallPayload(
       }
       return { tool, path };
     }
-    case "exec": {
+    case "exec":
+    case "run_code": {
       const summary = result.execSummary ?? admission.execSummary;
       if (summary === undefined) {
         return undefined;
@@ -259,7 +261,7 @@ function canonicalCallPayload(
 }
 
 // Distils one completed audit pair into a checkpoint draft. Undefined unless the
-// result line closes a pair of one of the sixteen distilled tools: a result or reconciliation
+// result line closes a pair of one of the seventeen distilled tools: a result or reconciliation
 // phase, a correlation id, a seq and a timestamp, and the payload its tool needs.
 export function distillCheckpointDraft(
   admission: AuditPairLine,
