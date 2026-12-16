@@ -243,9 +243,22 @@ function scrubbedEnv(env: EnvironmentLike): { readonly [key: string]: string } {
 // flag, ahead of the caller's own args. Realm's Landlock rules remain the confinement;
 // this only skips the agent's inner probe. This verb is the muse-ssh entry, so no other
 // host or launch path gains the flag. An exact flag already present is not duplicated.
+// The flag is Muse-specific (a bystander binary refuses on the unknown switch when it
+// arrives through an env hop), so it is inserted only for the closed Muse family: the
+// resolved agent's basename is `muse`, `muse-launcher`, or a `muse-bin` build binary.
+// Every other resolved agent (an `/usr/bin/env` hop, another agent entirely) spawns
+// with its argv unchanged.
 const CONFINED_AGENT_DISABLE_SANDBOX_FLAG = "--disable-sandbox";
 
+function isSandboxSkipAgent(resolvedAgent: string): boolean {
+  const base = basename(resolvedAgent);
+  return base === "muse" || base === "muse-launcher" || base.startsWith("muse-bin");
+}
+
 function confinedAgentArgv(resolvedAgent: string, agentArgs: readonly string[]): readonly string[] {
+  if (!isSandboxSkipAgent(resolvedAgent)) {
+    return [resolvedAgent, ...agentArgs];
+  }
   return agentArgs.includes(CONFINED_AGENT_DISABLE_SANDBOX_FLAG)
     ? [resolvedAgent, ...agentArgs]
     : [resolvedAgent, CONFINED_AGENT_DISABLE_SANDBOX_FLAG, ...agentArgs];

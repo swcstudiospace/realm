@@ -233,7 +233,10 @@ void test("HOSTID-01 muse-ssh: a legacy authorized_keys entry uninstalls the for
 
 const PLAIN_LINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIplain plain@test\n";
 
-async function installedSshAdapter(t: TestContext): Promise<{ host: FixtureHost; adapter: RecipeHostAdapter; file: string }> {
+async function installedSshAdapter(
+  t: TestContext,
+  runtimeDir?: string,
+): Promise<{ host: FixtureHost; adapter: RecipeHostAdapter; file: string }> {
   const host = makeFixtureHost(t);
   const log = captureLog();
   let counter = 0;
@@ -261,7 +264,10 @@ async function installedSshAdapter(t: TestContext): Promise<{ host: FixtureHost;
   const agentPath = join(agentBin, "muse");
   writeFileSync(agentPath, "#!/bin/sh\nexit 0\n");
   chmodSync(agentPath, 0o755);
-  const installed = await adapter.install({ ...host.env, pathDirs: [agentBin] }, { dryRun: false, workspace: WORKSPACE, keyLine: KEY_LINE });
+  const installed = await adapter.install(
+    { ...host.env, pathDirs: [agentBin] },
+    { dryRun: false, workspace: WORKSPACE, keyLine: KEY_LINE, ...(runtimeDir === undefined ? {} : { runtimeDir }) },
+  );
   assert.equal(installed.status, "installed");
   const content = readFileSync(file, "utf8");
   assert.ok(content.includes(sshLine(agentPath)), "the rendered forced line (resolved absolute agent) was installed alongside the plain lines");
@@ -272,6 +278,74 @@ async function installedSshAdapter(t: TestContext): Promise<{ host: FixtureHost;
   assert.deepEqual(settings.mcpServers.realm.args, ["mcp", "--host", "muse-ssh"]);
   return { host, adapter, file };
 }
+
+void test("muse-ssh install threads the broker runtime dir into the settings companion env, verifies, and uninstalls clean", async (t) => {
+  const { host, adapter } = await installedSshAdapter(t, "/run/user/0");
+  const settings = JSON.parse(readFileSync(join(host.home, ".config", "muse", "settings.json"), "utf8")) as {
+    mcpServers: { realm: { args: string[]; env?: Record<string, string> } };
+  };
+  assert.deepEqual(settings.mcpServers.realm.env, { XDG_RUNTIME_DIR: "/run/user/0" });
+  assert.deepEqual(settings.mcpServers.realm.args, ["mcp", "--host", "muse-ssh"]);
+  const found = await adapter.status(host.env);
+  assert.equal(found.status, "installed");
+  assert.deepEqual(found.entries, [
+    { path: SSH_FILE, state: "ok" },
+    { path: SETTINGS_FILE, state: "ok" },
+  ]);
+  const removed = await adapter.uninstall(host.env, { dryRun: false });
+  assert.equal(removed.outcome, "removed");
+  let realm: unknown;
+  try {
+    realm = (JSON.parse(readFileSync(join(host.home, ".config", "muse", "settings.json"), "utf8")) as {
+      mcpServers?: { realm?: unknown };
+    }).mcpServers?.realm;
+  } catch {
+    realm = undefined;
+  }
+  assert.equal(realm, undefined);
+});
+
+void test("muse-ssh install without a runtime dir writes no settings env", async (t) => {
+  const { host } = await installedSshAdapter(t);
+  const settings = JSON.parse(readFileSync(join(host.home, ".config", "muse", "settings.json"), "utf8")) as {
+    mcpServers: { realm: { env?: unknown } };
+  };
+  assert.equal(settings.mcpServers.realm.env, undefined);
+});
+
+void test("muse-code install ignores a threaded runtime dir: its settings entry never gains env", async (t) => {
+  const host = makeFixtureHost(t);
+  const log = captureLog();
+  let counter = 0;
+  const deps: HostAdapterDeps = {
+    stateDir: host.stateDir,
+    adaptersDir: host.adaptersDir,
+    logger: log.logger,
+    now: () => new Date("2026-01-01T00:00:00.000Z"),
+    newCorrelationId: () => {
+      counter += 1;
+      return `corr-${String(counter)}`;
+    },
+    readTimeoutMs: 2000,
+  };
+  const adapter = createHostAdapter(HOST_RUNTIMES["muse-code"], defaultManifestFor("muse-code", "1.2.3"), deps);
+  mkdirSync(join(host.home, ".config", "muse"), { recursive: true });
+  const agentBin = join(host.home, "bin");
+  mkdirSync(agentBin, { recursive: true });
+  const agentPath = join(agentBin, "muse");
+  writeFileSync(agentPath, "#!/bin/sh\nexit 0\n");
+  chmodSync(agentPath, 0o755);
+  const installed = await adapter.install(
+    { ...host.env, pathDirs: [agentBin] },
+    { dryRun: false, runtimeDir: "/run/user/0" },
+  );
+  assert.equal(installed.status, "installed");
+  const settings = JSON.parse(readFileSync(join(host.home, ".config", "muse", "settings.json"), "utf8")) as {
+    mcpServers: { realm: { args: string[]; env?: unknown } };
+  };
+  assert.deepEqual(settings.mcpServers.realm.args, ["mcp", "--host", "muse-code"]);
+  assert.equal(settings.mcpServers.realm.env, undefined);
+});
 
 void test("muse-ssh status: an intact install verifies ok against the placeholder table recipe", async (t) => {
   const { host, adapter } = await installedSshAdapter(t);

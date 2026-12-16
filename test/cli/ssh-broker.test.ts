@@ -8,7 +8,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeF
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { brokerSocketPathFor, startBroker } from "../../src/cli/ssh-broker.js";
+import { brokerRuntimeDirFor, brokerSocketPathFor, startBroker } from "../../src/cli/ssh-broker.js";
 import { RealmError } from "../../src/core/errors.js";
 
 const SESSION_ID = "p0123456789ab";
@@ -106,6 +106,21 @@ void test("brokerSocketPathFor derives the private-root per-session path and ref
       (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
     );
   }
+});
+
+void test("brokerRuntimeDirFor returns only the private XDG branch value, else undefined", () => {
+  const runtimeDir = mkdtempSync(join(tmpdir(), "realm-broker-runtime-"));
+  chmodSync(runtimeDir, 0o700);
+  assert.equal(brokerRuntimeDirFor({ XDG_RUNTIME_DIR: runtimeDir }), runtimeDir);
+  const notPrivate = mkdtempSync(join(tmpdir(), "realm-broker-notprivate-"));
+  chmodSync(notPrivate, 0o775);
+  assert.equal(brokerRuntimeDirFor({ XDG_RUNTIME_DIR: notPrivate }), undefined);
+  assert.equal(brokerRuntimeDirFor({}), undefined);
+  assert.equal(brokerRuntimeDirFor({ XDG_RUNTIME_DIR: "relative/dir" }), undefined);
+  assert.equal(brokerRuntimeDirFor({ XDG_RUNTIME_DIR: "/no/such/realm-dir-xyz" }), undefined);
+  assert.equal(brokerRuntimeDirFor(undefined), undefined);
+  rmSync(notPrivate, { recursive: true, force: true });
+  rmSync(runtimeDir, { recursive: true, force: true });
 });
 
 void test("broker echoes bytes through the upstream on repeated connections, guards modes, and close removes socket and dir", async () => {

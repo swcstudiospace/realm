@@ -31,6 +31,7 @@ import { loadRuntimeConfig } from "../runtime/config.js";
 import { readRuntimeConfigFile } from "../runtime/config-file.js";
 import { defaultPolicyPath, resolveConfigPath } from "../runtime/host-paths.js";
 import type { EnvironmentLike } from "../session/paths.js";
+import { brokerRuntimeDirFor } from "./ssh-broker.js";
 import type { CliResult } from "./main.js";
 
 const HOST_USAGE =
@@ -368,11 +369,17 @@ async function runStatus(host: HostId | undefined, ports: Ports): Promise<CliRes
 
 async function runMutation(args: MutateArgs, ports: Ports): Promise<CliResult> {
   const adapter = adapterOf(args.host, ports);
+  // The broker runtime dir for an ssh-forced-command (muse-ssh) install: derived here
+  // from the install env with the broker's own closed-set check, then threaded into
+  // the settings companion env by the planner. Undefined when this env has no usable
+  // XDG_RUNTIME_DIR (the broker takes the HOME root then, and so does the child).
+  const runtimeDir = args.op === "install" ? brokerRuntimeDirFor(ports.env.env) : undefined;
   const options: HostOperationOptions = {
     dryRun: args.dryRun,
     ...(args.configHome === undefined ? {} : { configHome: args.configHome }),
     ...(args.workspace === undefined ? {} : { workspace: args.workspace }),
     ...(args.keyLine === undefined ? {} : { keyLine: args.keyLine }),
+    ...(runtimeDir === undefined ? {} : { runtimeDir }),
   };
   const result = args.op === "install" ? await adapter.install(ports.env, options) : await adapter.uninstall(ports.env, options);
   return success({
@@ -409,11 +416,15 @@ async function runSetup(args: SetupArgs, ports: Ports): Promise<CliResult> {
     targets = detected;
   }
   const rows: unknown[] = [];
+  const runtimeDir = brokerRuntimeDirFor(ports.env.env);
   for (const id of targets) {
     const adapter = adapterOf(id, ports);
     let installed: HostOperationDetail;
     try {
-      installed = await adapter.install(ports.env, { dryRun: false });
+      installed = await adapter.install(ports.env, {
+        dryRun: false,
+        ...(runtimeDir === undefined ? {} : { runtimeDir }),
+      });
     } catch (error: unknown) {
       const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
       const reason = error instanceof HostRefusal ? error.refusal : code;

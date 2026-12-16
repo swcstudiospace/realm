@@ -218,6 +218,9 @@ export interface HostOperationOptions {
   // such an install; ignored by every other recipe.
   readonly workspace?: string;
   readonly keyLine?: string;
+  // The broker runtime dir (XDG_RUNTIME_DIR) an ssh-forced-command install threads into its
+  // settings companion env (see HostOperationRequest.runtimeDir). Ignored by every other recipe.
+  readonly runtimeDir?: string;
 }
 
 export interface HostOperationResult {

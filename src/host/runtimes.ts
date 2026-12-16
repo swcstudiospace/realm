@@ -352,7 +352,11 @@ export const HOST_RUNTIMES: Readonly<Record<HostId, HostRuntimeEntry>> = Object.
       keyLine: "",
       // The settings companion (Phase 88 follow-up): the same entry muse-code writes,
       // labelled --host muse-ssh so a session started through the forced command is
-      // attributed to muse-ssh, not muse-code. Same seed and rival-key refusal.
+      // attributed to muse-ssh, not muse-code. Same seed and rival-key refusal. The
+      // install threads env.XDG_RUNTIME_DIR (the broker runtime dir, derived by the CLI
+      // with the broker's own check) into this entry: Muse drops the inherited
+      // XDG_RUNTIME_DIR for MCP children, so without it the confined realm child derives
+      // the HOME broker root and fails closed (see src/host/install.ts).
       settings: {
         file: ".config/muse/settings.json",
         keyPath: ["mcpServers", "realm"],

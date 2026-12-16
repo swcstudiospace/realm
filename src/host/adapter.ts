@@ -479,6 +479,7 @@ export function createHostAdapter(
         bundle,
         ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
         ...(options.keyLine === undefined ? {} : { keyLine: options.keyLine }),
+        ...(op === "install" && options.runtimeDir !== undefined ? { runtimeDir: options.runtimeDir } : {}),
         ...(resolvedAgent === undefined ? {} : { resolvedAgent }),
       },
       ctx,

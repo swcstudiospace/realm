@@ -133,6 +133,29 @@ export function brokerTmpRootFor(tmpRoot?: string, env?: EnvironmentLike): strin
   return resolveTmpRoot(tmpRoot, env);
 }
 
+// The XDG_RUNTIME_DIR the broker root derives from, when the XDG branch of
+// privateRootFor is the one taken for this env; otherwise undefined (the HOME
+// branch, which every process with the same HOME derives identically). The
+// muse-ssh host install threads this value into the settings companion's
+// mcpServers.realm env: Muse drops the inherited XDG_RUNTIME_DIR before
+// spawning its MCP children, so without it the confined child derives the HOME
+// broker root while the broker listens under the XDG root and the child fails
+// closed (SCHEMA_INVALID) before initialize. Never throws: an install-time
+// derivation failure simply omits the env entry, matching the HOME branch.
+export function brokerRuntimeDirFor(env?: EnvironmentLike): string | undefined {
+  const runtimeDir = env?.["XDG_RUNTIME_DIR"];
+  if (runtimeDir === undefined || !runtimeDir.startsWith("/")) {
+    return undefined;
+  }
+  let uid: number;
+  try {
+    uid = currentUid();
+  } catch {
+    return undefined;
+  }
+  return isPrivateDir(runtimeDir, uid, true) ? runtimeDir : undefined;
+}
+
 // The broker socket for one session: resolvedRoot/realm-broker-SESSION/broker.sock. When
 // no tmpRoot is supplied, the root is the per-user private directory under
 // XDG_RUNTIME_DIR or HOME (see defaultBrokerRoot), so a predictable leaf under shared

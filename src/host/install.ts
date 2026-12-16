@@ -166,6 +166,14 @@ export interface HostOperationRequest {
   // resolves the recipe's bare agent name through PATH before planning, so the forced
   // line and the receipt entry record the absolute path the confined spawn execs).
   readonly resolvedAgent?: string;
+  // The broker runtime dir (XDG_RUNTIME_DIR) for an ssh-forced-command install: the CLI
+  // derives it from the install env (brokerRuntimeDirFor in src/cli/ssh-broker.ts, the
+  // same closed-set check the broker root derivation takes) and the planner threads it
+  // into the settings companion's mcpServers.realm env, so the confined MCP child —
+  // whose inherited XDG_RUNTIME_DIR Muse drops — derives the broker root the broker
+  // actually listens under. Absent: no env entry, and the child derives the HOME root
+  // the broker also takes when no usable XDG dir exists. Ignored by every other recipe.
+  readonly runtimeDir?: string;
 }
 
 export interface HostPlan {
@@ -294,6 +302,41 @@ function emptyPlan(request: HostOperationRequest, prior: ReceiptRead | null): Ho
   return { op: request.op, hostId: request.hostId, recipeKind: request.recipe?.kind ?? null, configHome: null, changes: [], entries: [], prior };
 }
 
+type SshSettingsCompanion = NonNullable<Extract<InstallRecipe, { kind: "ssh-forced-command" }>["settings"]>;
+
+// The settings companion value with the broker runtime dir threaded into its MCP env
+// (muse-ssh only): Muse drops the inherited XDG_RUNTIME_DIR before spawning MCP
+// children, so the confined realm child derives the broker root from this settings
+// env instead; without it the child falls back to the HOME broker root the broker
+// never listens under and fails closed. The value arrives install-time derived (the
+// CLI passes brokerRuntimeDirFor's closed-set result); anything but a plain settings
+// object or a safe absolute path refuses SCHEMA_INVALID rather than write a guess.
+// An existing env object keeps its other entries; the runtime dir alone is set here.
+function withBrokerRuntimeDirEnv(settings: SshSettingsCompanion, runtimeDir: string): SshSettingsCompanion {
+  let unsafe = false;
+  for (const ch of runtimeDir) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 0x20 || code === 0x7f || ch === '"' || ch === "\\") {
+      unsafe = true;
+      break;
+    }
+  }
+  if (!runtimeDir.startsWith("/") || unsafe) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  const value = settings.value;
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  const record = value as Record<string, unknown>;
+  const existing = record["env"];
+  const envRecord =
+    typeof existing === "object" && existing !== null && !Array.isArray(existing)
+      ? (existing as Record<string, unknown>)
+      : {};
+  return { ...settings, value: { ...record, env: { ...envRecord, XDG_RUNTIME_DIR: runtimeDir } } };
+}
+
 // Resolves the home and reads every file the recipe and the receipt name. Nothing is written.
 export async function planHostOperation(request: HostOperationRequest, ctx: HostEngineContext): Promise<HostPlan> {
   const prior = await readReceipt(ctx.stateDir, request.hostId, ctx.readTimeoutMs);
@@ -306,7 +349,10 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
   const declared = request.recipe;
   const recipe =
     declared?.kind === "ssh-forced-command" &&
-    (request.workspace !== undefined || request.keyLine !== undefined || request.resolvedAgent !== undefined)
+    (request.workspace !== undefined ||
+      request.keyLine !== undefined ||
+      request.resolvedAgent !== undefined ||
+      request.runtimeDir !== undefined)
       ? {
           ...declared,
           workspace: request.workspace ?? declared.workspace,
@@ -314,6 +360,9 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
           ...(request.resolvedAgent === undefined
             ? {}
             : { agent: [request.resolvedAgent, ...declared.agent.slice(1)] }),
+          ...(declared.settings === undefined || request.runtimeDir === undefined
+            ? {}
+            : { settings: withBrokerRuntimeDirEnv(declared.settings, request.runtimeDir) }),
         }
       : declared;
   if (recipe === null) {

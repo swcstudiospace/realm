@@ -153,6 +153,75 @@ void test("ssh-session does not duplicate the probe-skip flag the caller already
   assert.equal([...call.agent].filter((word) => word === "--disable-sandbox").length, 1);
 });
 
+void test("ssh-session does not insert the probe-skip flag through an env hop", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "/usr/bin/env", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin:/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  assert.deepEqual([...call.agent], ["/usr/bin/env", "muse"]);
+});
+
+void test("ssh-session does not insert the probe-skip flag for a non-Muse agent", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "codex", "--model", "probe-model"],
+    { env: { HOME: fx.home, PATH: "/usr/bin:/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  assert.deepEqual([...call.agent], ["/fake-bin/codex", "--model", "probe-model"]);
+});
+
+void test("ssh-session inserts the probe-skip flag for a muse-bin build binary", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "/fake-bin/muse-bin-1.5.0-R11039.1"],
+    { env: { HOME: fx.home, PATH: "/usr/bin:/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      buildRules: availableRules,
+      resolveAgent: fakeResolveAgent,
+      landlockAbiTestOverride: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0);
+  assert.equal(rec.calls.length, 1);
+  const call = rec.calls[0];
+  assert.ok(call !== undefined);
+  assert.deepEqual([...call.agent], ["/fake-bin/muse-bin-1.5.0-R11039.1", "--disable-sandbox"]);
+});
+
 void test("ssh-session refuses an advisory policy without attaching or spawning", async () => {
   const fx = fixture();
   writeFileSync(defaultPolicyPath(fx.stateDir), JSON.stringify({ mode: "advisory" }) + "\n");
