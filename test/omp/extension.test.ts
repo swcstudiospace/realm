@@ -5,7 +5,7 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../../src/cli/main.js";
-import realmExtension, { pluginEnabledOf, reattachEnabledOf, sandboxOffOf } from "../../src/omp/extension.js";
+import realmExtension, { pluginEnabledOf, reattachEnabledOf, pluginToolsOf, sandboxOffOf } from "../../src/omp/extension.js";
 import type { OmpExtensionApi, OmpSessionContext } from "../../src/omp/plugin.js";
 import type { HostToolDefinition } from "../../src/omp/tools.js";
 import { controlSocketPath, sessionIdOfWorkspace } from "../../src/session/paths.js";
@@ -1140,4 +1140,10 @@ void test("OMPR-05: the real entry starts the attach through setImmediate, one t
   recorded[0]?.();
   await pollUntil(() => statuses.some((text) => text.includes("realm active")), "the attach proceeds once the deferral runs");
   assert.ok(hits.length > 0, "the stand-in answered the attach");
+});
+
+void test("P107: REALM_OMP_ALLOW_TOOLS extends the default mcp__* patterns, drops blanks and refuses a bare *", () => {
+  assert.deepEqual(pluginToolsOf(undefined), ["mcp__*"]);
+  assert.deepEqual(pluginToolsOf(" a_tool, ,b_*"), ["mcp__*", "a_tool", "b_*"]);
+  assert.throws(() => pluginToolsOf("a,*"), (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID");
 });

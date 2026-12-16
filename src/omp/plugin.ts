@@ -28,6 +28,7 @@ import type { PolicyMode } from "../contract/validate.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import {
   PASS_THROUGH_HOST_TOOLS,
+  isPluginToolAllowed,
   REALM_WRITE_NAME,
   REALM_EDIT_NAME,
   REALM_ROLLBACK_NAME,
@@ -136,6 +137,8 @@ export interface RealmPluginOptions {
   // Starts the registration in sandbox-off (P105): the edge sets it from REALM_OMP_SANDBOX=off or the marker file. Absent, the plugin
   // starts sandboxed, as before. A sandbox-off session attaches nothing and polls nothing until /realm-on or /realm-up.
   readonly startSandboxOff?: boolean;
+  // Plugin tool patterns kept callable in fail-closed mode (P107). Absent, the MCP tools (`mcp__*`) only. The edge builds this from REALM_OMP_ALLOW_TOOLS.
+  readonly pluginTools?: readonly string[];
   // Sends `down` for the workspace to the daemon (the /realm-down command). Rejects with the daemon's catalogue code. Absent, the
   // command refuses and the sandbox stays as it is. The plugin reads no socket itself: the edge builds this.
   readonly bringDown?: (workspaceRoot: string) => Promise<void>;
@@ -344,7 +347,7 @@ type AttachOutcome =
 // and paints 0 times (NFR-S2, AC-37). Toggling never sends up/down and never touches the sandbox.
 export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptions): RealmPluginHandle {
   // The host tool set, shared by every session of this registration.
-  const hostTools = hostToolSetOf(pi);
+  const hostTools = hostToolSetOf(pi, options.pluginTools);
   // Every bound comes from src/host/boot.ts. The default is the Phase 21 BOOT_BOUNDS, so a plugin built without bounds behaves as before.
   const bounds = options.bounds ?? BOOT_BOUNDS;
   if (!bounds.enabled) {
@@ -1047,6 +1050,10 @@ export async function guardHostToolCall(
   if (typeof toolName !== "string") {
     // A call the guard cannot classify is refused, never waved through (LOW-01).
     return backstopVerdict(toolName, null, PASS_THROUGH_HOST_TOOLS);
+  }
+  if (isPluginToolAllowed(toolName, tools.plugins)) {
+    // An allowed plugin tool is out of the realm by the operator's choice (P107): the guard neither reads the daemon nor refuses it.
+    return undefined;
   }
   if (session === null) {
     if (GUARDED_HOST_TOOLS.includes(toolName)) {

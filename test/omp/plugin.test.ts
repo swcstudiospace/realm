@@ -961,6 +961,13 @@ void test("OMP-05 / LOW-01: a tool name the guard cannot classify is refused, ne
   assert.equal(await guardHostToolCall("read", null, toolSetOf(new FakePi())), undefined);
 });
 
+void test("P107: the guard lets an MCP tool through with no session and no daemon read, but still blocks bash and an unlisted tool", async () => {
+  const tools = toolSetOf(new FakePi());
+  assert.equal(await guardHostToolCall("mcp__linear_list_issues", null, tools), undefined);
+  assert.notEqual(await guardHostToolCall("bash", null, tools), undefined);
+  assert.notEqual(await guardHostToolCall("web_search", null, tools), undefined);
+});
+
 void test("OMP-05: the package manifest points at the compiled edge entry (P5-D4)", () => {
   // The compiled test runs from dist/test/omp/, so the repository root is three levels up.
   const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");

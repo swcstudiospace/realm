@@ -36,8 +36,21 @@ export const PASS_THROUGH_HOST_TOOLS: readonly string[] = Object.freeze([
 // egress policy. Every other tool is removed, including tools another extension or an MCP server registers later.
 const FAIL_CLOSED_KEEP: readonly string[] = Object.freeze([...READ_ONLY_HOST_TOOLS, ...REALM_TOOL_NAMES, "bash"]);
 
-export function failClosedToolNames(registered: readonly string[]): string[] {
-  return [...new Set(registered)].filter((name) => FAIL_CLOSED_KEEP.includes(name));
+// Plugin tools stay callable in fail-closed mode (P107): every MCP tool (`mcp__<server>_<tool>`) plus the extra names the operator lists
+// in REALM_OMP_ALLOW_TOOLS. A pattern is an exact tool name or a prefix ending in `*`. They run out of process, so the realm cannot
+// contain them; the allowance is the operator's explicit choice, not containment. bash and the Realm tool names never match, so no
+// pattern can reopen a host shell or a host write.
+export const DEFAULT_PLUGIN_TOOL_PATTERNS: readonly string[] = Object.freeze(["mcp__*"]);
+
+export function isPluginToolAllowed(name: string, patterns: readonly string[]): boolean {
+  if (name === "bash" || REALM_TOOL_NAMES.some((tool) => tool === name)) {
+    return false;
+  }
+  return patterns.some((pattern) => (pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern));
+}
+
+export function failClosedToolNames(registered: readonly string[], plugins: readonly string[] = DEFAULT_PLUGIN_TOOL_PATTERNS): string[] {
+  return [...new Set(registered)].filter((name) => FAIL_CLOSED_KEEP.includes(name) || isPluginToolAllowed(name, plugins));
 }
 
 // Order-insensitive comparison of two tool name lists. A duplicate on either side is a difference.
@@ -85,9 +98,10 @@ export function planHostTools(
   registered: readonly string[],
   active: readonly string[],
   owed: readonly string[],
+  plugins: readonly string[] = DEFAULT_PLUGIN_TOOL_PATTERNS,
 ): HostToolPlan {
   if (mode === "fail-closed") {
-    const wanted = failClosedToolNames(registered).filter(
+    const wanted = failClosedToolNames(registered, plugins).filter(
       (name) => active.includes(name) || REALM_TOOL_NAMES.some((tool) => tool === name),
     );
     const owedNow = unionOf(owed, active).filter((name) => registered.includes(name) && !wanted.includes(name));
