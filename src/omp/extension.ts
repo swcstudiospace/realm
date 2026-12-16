@@ -22,6 +22,7 @@ import { startDetachedDaemon } from "../daemon/launch.js";
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DEFAULT_PLUGIN_TOOL_PATTERNS } from "./tools.js";
 import { connectDaemon, sendDown } from "../daemon/client.js";
 import { CONTROL_TIMEOUT_MS, sendRequest } from "../daemon/channel.js";
 import { readHostRuntime } from "../runtime/host-paths.js";
@@ -89,6 +90,16 @@ function disabledReasonOf(value: string | undefined, installed: boolean | undefi
 // beats the marker file), any other value is a bad setting and fails the load with SCHEMA_INVALID. Unset, the marker file decides: its presence
 // in the state directory starts every session in sandbox-off. The opt-out is only ever explicit: nothing here reads a daemon failure or a
 // realm down as a reason to switch off.
+// REALM_OMP_ALLOW_TOOLS (P107): comma-separated extra plugin tool names or `prefix*` patterns kept callable in fail-closed mode, added to
+// the default `mcp__*`. Blank entries are dropped; a bare `*` is refused because it would also match every built-in.
+export function pluginToolsOf(value: string | undefined): readonly string[] {
+  const extra = (value ?? "").split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
+  if (extra.includes("*")) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return [...DEFAULT_PLUGIN_TOOL_PATTERNS, ...extra];
+}
+
 export function sandboxOffOf(value: string | undefined, markerPresent: boolean): boolean {
   if (value === undefined) {
     return markerPresent;
@@ -210,6 +221,7 @@ export default function realmExtension(pi: OmpExtensionApi, installed?: unknown)
     attachDaemon,
     bounds,
     startSandboxOff: sandboxOff,
+    pluginTools: pluginToolsOf(process.env.REALM_OMP_ALLOW_TOOLS),
     bringDown,
     reattach: { enabled: bounds.reattach.enabled, random: Math.random },
     // The attach starts one event-loop turn after session_start returns (the plugin skips it when the session ended or was superseded).

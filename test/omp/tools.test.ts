@@ -9,7 +9,9 @@ import {
   PASS_THROUGH_HOST_TOOLS,
   READ_ONLY_HOST_TOOLS,
   REALM_TOOL_NAMES,
+  DEFAULT_PLUGIN_TOOL_PATTERNS,
   failClosedToolNames,
+  isPluginToolAllowed,
   planHostTools,
   realmToolDefinitions,
   sameToolNames,
@@ -186,7 +188,22 @@ void test("OMPX-03: failClosedToolNames keeps bash, the read-only built-ins and 
     "wait",
     "write",
   ]);
-  assert.deepEqual(failClosedToolNames(["bash", "bash", "edit", "mcp__other__tool"]), ["bash", "edit"]);
+  assert.deepEqual(failClosedToolNames(["bash", "bash", "edit", "web_search"]), ["bash", "edit"]);
+});
+
+void test("P107: fail-closed keeps MCP tools and operator-listed plugin names, never a host shell or a Realm tool name", () => {
+  const registered = ["bash", "edit", "mcp__linear_list_issues", "web_search", "my_plugin_tool", "my_other_tool"];
+  assert.deepEqual(failClosedToolNames(registered), ["bash", "edit", "mcp__linear_list_issues"]);
+  assert.deepEqual(failClosedToolNames(registered, ["mcp__*", "my_plugin_tool", "my_other_*"]), [
+    "bash",
+    "edit",
+    "mcp__linear_list_issues",
+    "my_plugin_tool",
+    "my_other_tool",
+  ]);
+  assert.equal(isPluginToolAllowed("bash", ["*", "bash", "ba*"]), false);
+  assert.equal(isPluginToolAllowed("write", ["write", "wr*"]), false);
+  assert.equal(isPluginToolAllowed("mcp__x_y", DEFAULT_PLUGIN_TOOL_PATTERNS), true);
 });
 
 void test("OMPX-03: sameToolNames compares the set of names, not their order, and counts a duplicate as a difference", () => {
