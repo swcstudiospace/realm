@@ -33,6 +33,25 @@
 // stateDir or the Muse config, the confinement cannot be honoured and the result is unavailable
 // rather than a weaker ruleset.
 //
+// The write-deny variant (writeDenyRootRead, passed only by the muse-ssh ssh-session caller)
+// replaces the per-path read-only sets with one read-only subtree on "/": READ_FILE | READ_DIR |
+// EXECUTE everywhere (the native launcher's RO mapping), while WRITE stays exactly on the
+// read-write set (workspace root, /tmp, /dev/null, the agent state dir, the marker dir).
+// System dirs, /proc, the install trees, the agent binary dir and the startup files need no
+// per-path grants under this shape — each is already readable beneath RO / — so the builder
+// drops every covered RO/FILE_RO/LIST entry at build time (the existing covered-drop logic,
+// with "/" as the covering grant). The closed-set validations above still run unchanged:
+// malformed startup/install shapes throw, and every overlap that would widen WRITE (the root
+// or the agent state dir swallowing stateDir, the Muse config, the control socket or the
+// binary dir) still reports unavailable; only the read-privacy refusals this model retires
+// stop applying (a marker dir or install tree sitting beneath the RO / grant is covered, not
+// a conflict — Landlock unions overlapping rules, so the RW subtree still writes).
+// SECURITY POSTURE (user-approved design decision, 2026-12-15): the confined agent runs as
+// the same uid, so under this model it can READ any file the user can read — including
+// ~/.config/realm, daemon state under stateDir, and other processes' proc files (environ
+// included). Confinement protects WRITES outside the read-write set only; it is not a
+// read-discretion boundary. This ends the per-file grant rounds the narrow shape required.
+//
 // Two caller-supplied agent directories extend the shape without widening it. agentBinDir is
 // the directory holding the agent command the session will exec: agent installs live outside
 // the system paths (the Muse install is ~/.local/bin), so without a grant there the confined
@@ -117,6 +136,11 @@ export interface ConfinementInput {
   // directory or the control socket reports unavailable. Omitted gets exactly the
   // pre-install grant set.
   readonly installReadDirs?: readonly string[];
+  // Write-deny model (muse-ssh host only; ssh-session passes true): one read-only subtree on
+  // "/" replaces every per-path read grant, while writes stay on the read-write set. Covered
+  // read-only, FILE_RO and LIST entries drop at build time; all closed-set validations still
+  // run. Omitted/false gets exactly the narrow per-path grant set described above.
+  readonly writeDenyRootRead?: boolean;
   readonly landlockAbi: number;
 }
 
@@ -248,6 +272,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   if (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0)) {
     throw new SchemaInvalidError("landlockAbi must be a non-negative integer");
   }
+  const writeDenyRootRead = input.writeDenyRootRead === true;
   // Startup files are never caller-named arbitrary paths: each must match a closed
   // home-derived shape (the personal rules file, or <closed skill root>/<name>/SKILL.md).
   // A sibling secret, a deeper or shallower SKILL.md, or a path outside home is malformed.
@@ -276,6 +301,9 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     (input.installReadDirs ?? []).map((value) => normalizeAbsolutePath(value, "installReadDirs")),
   );
   const installCoveringGrants = [
+    // Under the write-deny model RO / covers every install tree, so each entry drops below
+    // instead of reporting unavailable for sitting beneath a read-only grant.
+    ...(writeDenyRootRead ? ["/"] : []),
     root,
     ...SYSTEM_READ_ONLY_PATHS,
     museConfigDir,
@@ -395,12 +423,17 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
         reason: "the muse-ssh active marker directory overlaps the writable root; daemon state cannot stay unwritable",
       };
     }
-    const readOnlyOverlaps = [
-      ...SYSTEM_READ_ONLY_PATHS,
-      museConfigDir,
-      ...(agentBinDir === undefined ? [] : [agentBinDir]),
-      ...keptInstallDirs,
-    ].some(
+    // Under the write-deny model RO / covers the marker dir by design and the read-write
+    // union still grants the write there, so a read-only overlap refuses only outside it.
+    const readOnlyOverlaps = (writeDenyRootRead
+      ? []
+      : [
+          ...SYSTEM_READ_ONLY_PATHS,
+          museConfigDir,
+          ...(agentBinDir === undefined ? [] : [agentBinDir]),
+          ...keptInstallDirs,
+        ]
+    ).some(
       (readOnly) =>
         isWithinOrEqual(readOnly, museSshActiveDir) || isWithinOrEqual(museSshActiveDir, readOnly),
     );
@@ -433,12 +466,17 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     ...(agentStateDir === undefined ? [] : [agentStateDir]),
     ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
   ]);
-  const readOnlyGrants = freezeDeduped([
-    ...SYSTEM_READ_ONLY_PATHS,
-    museConfigDir,
-    ...(agentBinDir === undefined ? [] : [agentBinDir]),
-    ...keptInstallDirs,
-  ]);
+  // Write-deny: the single RO / subtree carries every read; the per-path read-only sets
+  // (system dirs, /proc, Muse config, agent binary dir, install trees) are covered by it
+  // and drop here. Writes are unaffected — they live only on readWriteGrants above.
+  const readOnlyGrants = writeDenyRootRead
+    ? freezeDeduped(["/"])
+    : freezeDeduped([
+        ...SYSTEM_READ_ONLY_PATHS,
+        museConfigDir,
+        ...(agentBinDir === undefined ? [] : [agentBinDir]),
+        ...keptInstallDirs,
+      ]);
   // A startup source already covered by the writable root, another deliberate writable
   // grant, or a read-only subtree needs no FILE_RO line: the wider grant wins (the
   // workspace read-write grant first), and a restated exact-file grant would add nothing.
@@ -457,8 +495,9 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     readOnly: readOnlyGrants,
     // LIST anchors derived from the normalized museConfigDir, never caller-named: "/" (the
     // system-config probe anchor) and its parent. READ_DIR only, so file contents under either
-    // anchor stay denied unless a grant above names them.
-    listOnly: freezeDeduped(["/", posix.dirname(museConfigDir)]),
+    // anchor stay denied unless a grant above names them. Under write-deny RO / already grants
+    // READ_DIR everywhere, so both anchors are covered and drop.
+    listOnly: writeDenyRootRead ? Object.freeze([]) : freezeDeduped(["/", posix.dirname(museConfigDir)]),
     readFiles: readFileGrants,
     connect: connect ? Object.freeze([controlSocket]) : Object.freeze([]),
     refer: freezeDeduped([

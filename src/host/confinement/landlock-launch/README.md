@@ -40,6 +40,22 @@ RULES_FILE holds one rule per line: a kind token, one space, then an absolute pa
 
 Blank lines are skipped. Any other line shape is a hard error.
 
+## Write-deny profile (muse-ssh)
+
+The muse-ssh session (`realm ssh-session`) uses one shape from this vocabulary: a single
+`RO /` line (READ_FILE | READ_DIR | EXECUTE on the whole filesystem), with `RW` lines only on
+the workspace root, `/tmp`, `/dev/null` (exact file), the agent state dir and the
+`hosts/muse-ssh-active` marker dir. Per-path read grants (system dirs, `/proc`, install trees,
+startup files) are covered by `RO /` and dropped by the rules builder. Overlapping rules union
+in Landlock, so writes under the `RW` subtrees still succeed beneath `RO /` (probe-verified
+with this launcher; the C source is unchanged — the existing `RO` kind carries the grant).
+
+Security posture: the confined agent runs as the same uid and can therefore READ any file the
+user can read — including `~/.config/realm`, daemon state, and other processes' proc files
+(`environ` included). Confinement protects writes outside the `RW` set only; it is not a
+read-discretion boundary. This is the user-approved design decision recorded in the header of
+`../landlock-rules.ts`; callers that omit the write-deny input keep the narrow per-path shape.
+
 ## Failure contract
 
 Fail-closed. Bad usage, an unreadable or malformed rules file, a missing RW or CONNECT path, a

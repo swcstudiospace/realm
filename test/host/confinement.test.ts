@@ -548,6 +548,92 @@ void test("confinement rules: malformed install read dirs throw SchemaInvalidErr
   );
 });
 
+void test("confinement rules: write-deny model grants RO / and drops every covered read grant, writes unchanged", () => {
+  const input: ConfinementInput = {
+    ...BASE_INPUT,
+    agentBinDir: AGENT_BIN_DIR,
+    agentStateDir: AGENT_STATE_DIR,
+    museSshActiveDir: MUSE_SSH_ACTIVE_DIR,
+    startupReadFiles: STARTUP_FILES,
+    installReadDirs: [INSTALL_DIST, INSTALL_NM],
+    writeDenyRootRead: true,
+  };
+  const rules = rulesOf(input);
+  assert.deepEqual(rules.readOnly, ["/"]);
+  assert.deepEqual(rules.readFiles, []);
+  assert.deepEqual(rules.listOnly, []);
+  // The write set is exactly the pre-model RW set: the model widens reads only.
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
+  assert.equal(rules.refer.includes("/"), true);
+  assert.equal(rules.refer.includes(STATE_DIR), true);
+  assert.equal(rules.refer.includes("/dev"), true);
+  const rendered = renderConfinementRulesFile(rules);
+  assert.equal(rendered.includes("RO /\n"), true);
+  assert.equal(rendered.includes("RO /usr\n"), false);
+  assert.equal(rendered.includes("RO /proc\n"), false);
+  assert.equal(rendered.includes(`RO ${MUSE_CONFIG_DIR}\n`), false);
+  assert.equal(rendered.includes(`RO ${AGENT_BIN_DIR}\n`), false);
+  assert.equal(rendered.includes(`RO ${INSTALL_DIST}\n`), false);
+  assert.equal(rendered.includes("FILE_RO"), false);
+  assert.equal(rendered.includes("LIST "), false);
+  assert.equal(rendered.includes(`RW ${ROOT}\n`), true);
+  assert.equal(rendered.includes(`RW ${MUSE_SSH_ACTIVE_DIR}\n`), true);
+  assert.equal(rendered.includes("RW /dev/null\n"), true);
+  assert.equal(rendered.includes("RW /\n"), false);
+  // Control: the same input without the flag keeps the narrow per-path shape exactly.
+  const narrow = rulesOf({ ...input, writeDenyRootRead: false });
+  assert.deepEqual(narrow.readFiles, STARTUP_FILES);
+  assert.deepEqual(narrow.listOnly, ["/", "/home/alice/.config"]);
+  for (const path of ["/usr", "/proc", MUSE_CONFIG_DIR, AGENT_BIN_DIR, INSTALL_DIST, INSTALL_NM]) {
+    assert.equal(narrow.readOnly.includes(path), true, `narrow shape lost read-only grant: ${path}`);
+  }
+  assert.deepEqual(narrow.readWrite, rules.readWrite);
+});
+
+void test("confinement rules: write-deny model keeps closed-set validation and the write-overlap refusals", () => {
+  // Malformed closed-set shapes still throw under the model; covering never rescues them.
+  assert.throws(
+    () => buildConfinementRules({ ...BASE_INPUT, writeDenyRootRead: true, startupReadFiles: ["/home/alice/.ssh/id_rsa"] }),
+    SchemaInvalidError,
+  );
+  assert.throws(
+    () => buildConfinementRules({ ...BASE_INPUT, writeDenyRootRead: true, museSshActiveDir: `${STATE_DIR}/hosts/other-active` }),
+    SchemaInvalidError,
+  );
+  assert.throws(
+    () => buildConfinementRules({ ...BASE_INPUT, writeDenyRootRead: true, installReadDirs: ["relative/dist"] }),
+    SchemaInvalidError,
+  );
+  // An install entry already covered by RO / drops instead of refusing as covering protected paths.
+  const covered = rulesOf({ ...BASE_INPUT, writeDenyRootRead: true, installReadDirs: ["/"] });
+  assert.deepEqual(covered.readOnly, ["/"]);
+  // Overlaps that would widen WRITE still report unavailable under the model.
+  const rootOverState = buildConfinementRules({ ...BASE_INPUT, writeDenyRootRead: true, stateDir: `${ROOT}/.realm-state` });
+  assert.equal(rootOverState.available, false);
+  const agentStateOverState = buildConfinementRules({
+    ...BASE_INPUT,
+    writeDenyRootRead: true,
+    agentStateDir: "/home/alice/.local/state",
+  });
+  assert.equal(agentStateOverState.available, false);
+  const startupInState = buildConfinementRules({
+    ...BASE_INPUT,
+    writeDenyRootRead: true,
+    stateDir: "/home/alice/.claude",
+    startupReadFiles: ["/home/alice/.claude/CLAUDE.md"],
+  });
+  assert.equal(startupInState.available, false);
+  // ABI 4 parity under the model: identical rules minus the CONNECT leg.
+  const abi4 = availableOf({ ...BASE_INPUT, landlockAbi: 4, writeDenyRootRead: true, startupReadFiles: STARTUP_FILES });
+  assert.equal(abi4.connect, false);
+  assert.deepEqual(abi4.rules.readOnly, ["/"]);
+  assert.deepEqual(abi4.rules.readFiles, []);
+  const rendered4 = renderConfinementRulesFile(abi4.rules);
+  assert.equal(rendered4.includes("RO /\n"), true);
+  assert.equal(rendered4.includes("CONNECT"), false);
+});
+
 void test("confined launcher: FILE_RO reads exact startup files; sibling secret and ungranted control stay denied", (t) => {
   const compiler = spawnSync("cc", ["--version"], { encoding: "utf8" });
   if (compiler.status !== 0) {
@@ -693,5 +779,110 @@ void test("confined launcher: RO /proc and install dirs read; sibling secret and
     }
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+void test("confined launcher: write-deny RO / reads everywhere, writes union onto the RW set only", (t) => {
+  const compiler = spawnSync("cc", ["--version"], { encoding: "utf8" });
+  if (compiler.status !== 0) {
+    t.skip("no C compiler for the real-artifact launcher probe");
+    return;
+  }
+  // Fixture dirs mimic the host layout: a config-like tree and a settings-like tree sit
+  // outside every RW grant, beneath the RO / subtree the model grants.
+  const home = mkdtempSync(join(process.cwd(), ".confinement-writedenyprobe-"));
+  const tmpProbe = `/tmp/realm-writedeny-probe-${String(process.pid)}`;
+  try {
+    const ws = join(home, "ws");
+    const stateDir = join(home, "state");
+    const markerDir = join(stateDir, "hosts", "muse-ssh-active");
+    const agentStateDir = join(home, ".local", "share", "muse");
+    const museConfigDir = join(home, ".config", "muse");
+    const realmConfigFile = join(home, ".config", "realm", "probe.txt");
+    const settingsProbe = join(museConfigDir, "settings-probe.txt");
+    const skillDir = join(home, ".claude", "skills", "demo");
+    const skill = join(skillDir, "SKILL.md");
+    const rulesMd = join(home, ".claude", "CLAUDE.md");
+    const installDist = join(home, "install", "dist");
+    for (const dir of [ws, join(stateDir, "run"), markerDir, agentStateDir, museConfigDir, skillDir, installDist]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    mkdirSync(join(home, ".config", "realm"), { recursive: true });
+    writeFileSync(realmConfigFile, "CONFIG-PROBE\n");
+    writeFileSync(settingsProbe, "SETTINGS-PROBE\n");
+    writeFileSync(skill, "PUBLIC-SKILL\n");
+    writeFileSync(rulesMd, "PUBLIC-RULES\n");
+    writeFileSync(join(installDist, "main.js"), "PUBLIC-CODE\n");
+    const controlSocket = join(stateDir, "run", "control.sock");
+    writeFileSync(controlSocket, "");
+    const launcher = join(home, "landlock-launch");
+    const source = join(process.cwd(), "src/host/confinement/landlock-launch/landlock-launch.c");
+    const build = spawnSync("cc", ["-O2", "-Wall", "-Wextra", "-o", launcher, source], { encoding: "utf8" });
+    if (build.status !== 0) {
+      t.skip(`launcher compile failed: ${build.stderr.slice(0, 200)}`);
+      return;
+    }
+    const probe = spawnSync(launcher, ["--probe-abi"], { encoding: "utf8" });
+    const abi = Number.parseInt(probe.stdout.trim(), 10);
+    if (probe.status !== 0 || !Number.isInteger(abi)) {
+      t.skip("Landlock unavailable on this host");
+      return;
+    }
+    const input: ConfinementInput = {
+      root: ws,
+      stateDir,
+      controlSocket,
+      home,
+      museConfigDir,
+      agentStateDir,
+      museSshActiveDir: markerDir,
+      startupReadFiles: [rulesMd, skill],
+      installReadDirs: [installDist],
+      writeDenyRootRead: true,
+      landlockAbi: abi,
+    };
+    const runWith = (rendered: string, argv: readonly string[]) => {
+      const rulesPath = join(home, "rules.txt");
+      writeFileSync(rulesPath, rendered);
+      return spawnSync(launcher, [rulesPath, ...argv], { encoding: "utf8" });
+    };
+    const granted = renderConfinementRulesFile(rulesOf(input));
+    assert.equal(granted.includes("RO /\n"), true);
+    assert.equal(granted.includes("FILE_RO"), false);
+    const narrow = renderConfinementRulesFile(rulesOf({ ...input, writeDenyRootRead: false }));
+    // Union semantics, reads: RO / reads the config-like file the narrow shape denies.
+    // A confined read of a write-denied path succeeding is the model property, asserted here.
+    const readConfig = runWith(granted, ["/bin/cat", realmConfigFile]);
+    assert.equal(readConfig.status, 0, readConfig.stderr);
+    const narrowReadConfig = runWith(narrow, ["/bin/cat", realmConfigFile]);
+    assert.notEqual(narrowReadConfig.status, 0);
+    // Startup and install reads ride RO / with no FILE_RO or install RO line at all.
+    const readSkill = runWith(granted, ["/bin/cat", skill]);
+    assert.equal(readSkill.status, 0, readSkill.stderr);
+    const readCode = runWith(granted, ["/bin/cat", join(installDist, "main.js")]);
+    assert.equal(readCode.status, 0, readCode.stderr);
+    // Union semantics, writes: every RW subtree still writes beneath RO /, everything else denies.
+    for (const target of [
+      join(ws, "probe.txt"),
+      join(markerDir, "probe.txt"),
+      join(agentStateDir, "probe.txt"),
+      tmpProbe,
+    ]) {
+      const allowed = runWith(granted, ["/bin/sh", "-c", `echo x > ${target}`]);
+      assert.equal(allowed.status, 0, `${target}: ${allowed.stderr}`);
+    }
+    const devNull = runWith(granted, ["/bin/sh", "-c", "echo x > /dev/null"]);
+    assert.equal(devNull.status, 0, devNull.stderr);
+    for (const target of [realmConfigFile, settingsProbe, join(museConfigDir, "new-file.txt"), join(stateDir, "probe.txt")]) {
+      const denied = runWith(granted, ["/bin/sh", "-c", `echo x >> ${target}`]);
+      assert.notEqual(denied.status, 0, `write unexpectedly allowed: ${target}`);
+    }
+    if (existsSync("/proc/self/stat")) {
+      const readProc = runWith(granted, ["/bin/cat", "/proc/self/stat"]);
+      assert.equal(readProc.status, 0, readProc.stderr);
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(tmpProbe, { force: true });
   }
 });

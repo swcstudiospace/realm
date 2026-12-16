@@ -478,6 +478,13 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       // read-only (derived from this module's realpath): the confined realm MCP
       // child loads its module graph from them and dies with EACCES without the
       // grant. The /proc subtree grant rides the builder's system read-only paths.
+      // This session runs the write-deny model (writeDenyRootRead below): the builder
+      // grants one RO subtree on "/" and drops every covered per-path read grant (system
+      // dirs, /proc, install trees, agent binary dir, startup files, LIST anchors), while
+      // writes stay only on the RW set. The derivations above are still passed so the
+      // closed-set validations run; the covered entries drop at build time. Same-uid
+      // disclosure: the confined agent can read any file the user can read — confinement
+      // protects writes outside the RW set only (see the builder header).
       const agentCommand = parsed.agent[0];
       if (agentCommand === undefined) {
         throw makeRealmError("SCHEMA_INVALID");
@@ -497,6 +504,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         museSshActiveDir: join(input.stateDir, "hosts", "muse-ssh-active"),
         startupReadFiles: startupReadFilesOf(home),
         installReadDirs: realmInstallReadDirs(),
+        writeDenyRootRead: true,
         landlockAbi,
       });
       if (!built.available) {

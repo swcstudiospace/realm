@@ -272,6 +272,7 @@ void test("ssh-session threads the agent command's directory and the home state 
   writeFileSync(join(fx.home, ".claude", "skills", "demo", "secret.txt"), "sibling secret\n");
   const daemon = new FakeDaemon({ root: fx.workspace });
   const rec = recorder();
+  const rulesInputs: ConfinementInput[] = [];
   const agentPath = join(fx.home, ".local", "bin", "muse-launcher");
   const result = await runSshSession(
     ["--workspace", fx.workspace, "--", agentPath],
@@ -279,7 +280,10 @@ void test("ssh-session threads the agent command's directory and the home state 
     {
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
-      buildRules: buildConfinementRules,
+      buildRules: (input: ConfinementInput) => {
+        rulesInputs.push(input);
+        return buildConfinementRules(input);
+      },
       resolveAgent: fakeResolveAgent,
       landlockAbiTestOverride: 5,
       launcherPath: fx.launcherPath,
@@ -291,24 +295,31 @@ void test("ssh-session threads the agent command's directory and the home state 
   assert.ok(call !== undefined);
   const rules = call.rules as ConfinementRules;
   const binDir = join(fx.home, ".local", "bin");
-  // The grant the SPE-48298 session lacked: the launcher's own directory, read-only
-  // (the native launcher maps RO to EXECUTE), never writable.
-  assert.equal(rules.readOnly.includes(binDir), true);
+  // Write-deny model: one RO / subtree carries every read — the grant the SPE-48298
+  // session lacked (the launcher's own directory, executable via RO) included — and the
+  // bin dir is never writable. The session passes the model flag to the builder.
+  const builtInput = rulesInputs[0];
+  assert.ok(builtInput !== undefined);
+  assert.equal(builtInput.writeDenyRootRead, true);
+  assert.deepEqual(rules.readOnly, ["/"]);
   assert.equal(rules.readWrite.includes(binDir), false);
-  // Agent Definition anchors: list-only on / and the config parent, never read-only.
-  assert.deepEqual(rules.listOnly, ["/", join(fx.home, ".config")]);
-  assert.equal(rules.readOnly.includes(join(fx.home, ".config")), false);
+  // Agent Definition LIST anchors are covered by RO / and drop at build time.
+  assert.deepEqual(rules.listOnly, []);
   // The agent's state dir under home is the one deliberate writable grant outside the root.
   assert.equal(rules.readWrite.includes(join(fx.home, ".local", "share", "muse")), true);
-  // Startup sources enumerated host-side from the closed home roots, exact files only:
-  // the sibling secret and the SKILL.md-less skill dir are never granted.
-  assert.deepEqual(rules.readFiles, [
+  // Startup sources are still enumerated host-side from the closed home roots and passed
+  // as validated builder input (the sibling secret and the SKILL.md-less skill dir are
+  // never enumerated); their FILE_RO grants then drop as covered by RO /.
+  assert.deepEqual(builtInput.startupReadFiles, [
     join(fx.home, ".agents", "skills", "demo", "SKILL.md"),
     join(fx.home, ".claude", "CLAUDE.md"),
     join(fx.home, ".claude", "skills", "demo", "SKILL.md"),
   ]);
-  assert.equal(rules.readFiles.includes(join(fx.home, ".claude", "skills", "demo", "secret.txt")), false);
-  assert.equal(rules.readOnly.includes(join(fx.home, ".claude", "skills")), false);
+  assert.equal(
+    (builtInput.startupReadFiles ?? []).includes(join(fx.home, ".claude", "skills", "demo", "secret.txt")),
+    false,
+  );
+  assert.deepEqual(rules.readFiles, []);
 });
 
 void test("ssh-session resolves a bare agent through PATH (wrapper hop) and grants its bin dir and the marker dir", async () => {
@@ -343,8 +354,11 @@ void test("ssh-session resolves a bare agent through PATH (wrapper hop) and gran
   assert.ok(call !== undefined);
   const rules = call.rules as ConfinementRules;
   assert.deepEqual([...call.agent], [launcher]);
-  assert.equal(rules.readOnly.includes(realBin), true);
-  assert.equal(rules.readOnly.includes(wrapperBin), false);
+  // Write-deny: RO / grants EXECUTE on the real launcher's directory (the SPE-48298
+  // requirement); no per-directory read line names either bin dir, and neither is writable.
+  assert.deepEqual(rules.readOnly, ["/"]);
+  assert.equal(rules.readWrite.includes(realBin), false);
+  assert.equal(rules.readWrite.includes(wrapperBin), false);
   // The live marker directory is writable (exactly that dir, never the stateDir).
   const markerDir = join(fx.stateDir, "hosts", "muse-ssh-active");
   assert.equal(rules.readWrite.includes(markerDir), true);
@@ -386,9 +400,11 @@ void test("ssh-session derives the realm install read dirs and pre-creates the a
   const call = rec.calls[0];
   assert.ok(call !== undefined);
   const rules = call.rules as ConfinementRules;
-  for (const dir of derived) {
-    assert.equal(rules.readOnly.includes(dir), true, `install dir not granted read-only: ${dir}`);
-  }
+  // The install trees are still derived host-side and passed as validated builder input;
+  // under the write-deny model their read-only lines drop as covered by RO / (which is
+  // what lets the confined MCP child load them), leaving the single RO / grant.
+  assert.equal(rulesInputs[0]?.writeDenyRootRead, true);
+  assert.deepEqual(rules.readOnly, ["/"]);
   // The fixture stateDir held no hosts tree: the session created it host-side
   // (the launcher fails closed on a missing RW path) before building its rules.
   assert.equal(existsSync(join(fx.stateDir, "hosts", "muse-ssh-active")), true);
