@@ -2,6 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -220,4 +222,34 @@ void test("a directory at the target is PATH_ESCAPE and the lock taken for it is
     "PATH_ESCAPE",
   );
   assert.equal(locks.acquire(join(ws, "sub"), "B").owner, "B");
+});
+
+void test("lockedWrite passes createMode through: a new file lands at the requested mode (D-34, FS-04)", (t) => {
+  const { ws, root } = fixture(t);
+  lockedWrite(root, "new.txt", "x", { owner: "A", locks: new LockTable(), credentialAllow: [], createMode: 0o644 });
+  assert.equal(readFileSync(join(ws, "new.txt"), "utf8"), "x");
+  assert.equal(statSync(join(ws, "new.txt")).mode & 0o777, 0o644);
+  assert.deepEqual(tempFiles(ws), []);
+});
+
+void test("lockedWrite without createMode creates a new file at the fail-closed 0600 default (D-34, FS-04)", (t) => {
+  const { ws, root } = fixture(t);
+  lockedWrite(root, "new.txt", "x", { owner: "A", locks: new LockTable(), credentialAllow: [] });
+  assert.equal(statSync(join(ws, "new.txt")).mode & 0o777, 0o600);
+  assert.deepEqual(tempFiles(ws), []);
+});
+
+void test("lockedWrite with createMode still preserves an existing file's mode (D-34, FS-04)", (t) => {
+  const { ws, root } = fixture(t);
+  chmodSync(join(ws, "doc.txt"), 0o640);
+  lockedWrite(root, "doc.txt", "updated", {
+    owner: "A",
+    locks: new LockTable(),
+    credentialAllow: [],
+    ifMatchSha256: sha256Of("original"),
+    createMode: 0o644,
+  });
+  assert.equal(readFileSync(join(ws, "doc.txt"), "utf8"), "updated");
+  assert.equal(statSync(join(ws, "doc.txt")).mode & 0o777, 0o640);
+  assert.deepEqual(tempFiles(ws), []);
 });

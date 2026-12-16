@@ -38,6 +38,11 @@ export type StageHook = (stage: AtomicWriteStage) => void;
 export interface AtomicWriteOptions {
   // SHA-256 hex of the content the caller observed, or null when the target was absent.
   readonly expectedPriorSha256: string | null;
+  // Permission bits for a NEW file (target absent). Ignored when the target exists: an
+  // existing file's bits always carry over. Absent means TEMP_FILE_MODE (0600), the
+  // fail-closed default every internal store relies on; only a surface whose created
+  // files must be readable beyond the writer (the workspace write tool) opts in.
+  readonly createMode?: number;
   // Test seam. "after-recheck" fires after the pin and prior-hash re-check, immediately before the rename.
   readonly stageHook?: StageHook;
   // Overrides /proc/self/fd, as in canonicalize.ts. A missing directory fails closed with PATH_ESCAPE.
@@ -181,7 +186,9 @@ function replaceInPinnedDirectory(
     throw makeRealmError("PATH_ESCAPE");
   }
   // Only permission bits carry over; setuid and setgid are never copied to the replacement.
-  const mode = existing === null ? TEMP_FILE_MODE : existing.mode & 0o777;
+  // A new file takes the caller's createMode when one was given, else TEMP_FILE_MODE. The
+  // temp file itself is still created at TEMP_FILE_MODE; the fchmod below sets the final mode.
+  const mode = existing === null ? (options.createMode ?? TEMP_FILE_MODE) : existing.mode & 0o777;
 
   const tempName = tempFileName(name);
   const tempVia = through(tempName);

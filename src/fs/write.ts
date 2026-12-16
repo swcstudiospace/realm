@@ -31,6 +31,9 @@ export interface LockedWriteOptions {
   // When present, the write proceeds only if the observed hash equals it. An absent target
   // counts as a mismatch.
   readonly ifMatchSha256?: string;
+  // Permission bits for a NEW file, passed through to atomicWriteFile. Absent keeps the
+  // atomic layer's fail-closed default (0600); only the workspace write surface opts in.
+  readonly createMode?: number;
   // Fault-injection seam (D-35), passed through to atomicWriteFile. Production callers do
   // not pass it.
   readonly stageHook?: StageHook;
@@ -62,10 +65,11 @@ export function lockedWrite(
     if (options.ifMatchSha256 !== undefined && options.ifMatchSha256 !== observed) {
       throw makeRealmError("LOCK_CONFLICT");
     }
-    const writeOptions: AtomicWriteOptions =
-      options.stageHook === undefined
-        ? { expectedPriorSha256: observed }
-        : { expectedPriorSha256: observed, stageHook: options.stageHook };
+    const writeOptions: AtomicWriteOptions = {
+      expectedPriorSha256: observed,
+      ...(options.createMode === undefined ? {} : { createMode: options.createMode }),
+      ...(options.stageHook === undefined ? {} : { stageHook: options.stageHook }),
+    };
     atomicWriteFile(target, content, writeOptions);
   } finally {
     // A write by an owner that already held the path must not drop the lock it took earlier.
