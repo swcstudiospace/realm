@@ -1,0 +1,49 @@
+name: Sandbox image
+
+on:
+  pull_request:
+    paths:
+      - "sandbox/**"
+      - "scripts/image/**"
+      - "scripts/check/verify-image-digests.mjs"
+      - ".github/workflows/sandbox-image.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sandbox-image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Build and smoke code must not read the token.
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.x
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+
+      - name: Install podman
+        run: |
+          command -v podman >/dev/null || { sudo apt-get update && sudo apt-get install -y podman; }
+          podman --version
+
+      - name: Build sandbox image
+        run: node scripts/image/build-image.mjs --tag localhost/realm-sandbox:ci
+
+      - name: Smoke toolchains
+        run: node scripts/image/smoke-toolchains.mjs --tag localhost/realm-sandbox:ci
