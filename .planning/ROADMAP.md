@@ -372,6 +372,13 @@ Plans:
 - [x] **Phase 105: Omp sandbox-off commands** - `/realm-off`, `/realm-on`, `/realm-down`, `/realm-up`, `REALM_OMP_SANDBOX=off` and the `omp-sandbox-off` marker; `REALM_SANDBOX_OFF` refusal; never automatic (#388, SPE-50025)
 - [x] **Phase 106: Host-side git credential broker** - opt-in `gitCredentials` policy key, per-session relay, in-image `git-credential-realm` helper; image rebuild and live Podman/OpenShell check owed (#389, SPE-50018)
 
+Post-phase follow-ons on the 0.18.x line (landed after the phase records above; recorded 2026-12-17):
+
+- [x] **Polyglot toolchains in the sandbox image + `run_code` tool** - language toolchains baked into the digest-pinned image (#393)
+- [x] **Sandbox image CI smoke + review gate naming** - CI builds and smokes the polyglot image on sandbox changes; Muse Code Review named as the 5/5 merge gate (#394)
+- [x] **muse-ssh confinement grants for muse-bin 1.5.0** - LIST `/`, FILE_RO for the agent's rules file, `/dev/tty` as a writable device; designated sessions stay up under the 1.5.0 agent (#395)
+- [x] **Broker write createMode** - files created through the workspace write surface land 0644 (were root-only 0600, unreadable to the sandbox workload uid 1001); the atomic write default stays 0600 and internal stores are unchanged (#396)
+
 
 
 ## Phase Details
