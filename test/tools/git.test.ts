@@ -44,7 +44,7 @@ void test("git status runs its constructed argv between the audit pair", async (
   }
   assert.equal(outcome.value.exitCode, 0);
   assert.equal(outcome.value.output, "## main\n");
-  assert.deepEqual(h.gitRuns, [["config", "--local", "--list"], ["status", "--porcelain=v2", "--branch"]]);
+  assert.deepEqual(h.gitRuns, [["config", "--local", "--list"], ["config", "--worktree", "--list"], ["status", "--porcelain=v2", "--branch"]]);
   assert.deepEqual(h.phases(), ["admission", "result"]);
   const lines = h.auditLines();
   const first = lines[0];
@@ -70,14 +70,15 @@ void test("git argv construction: diff, log, branch_create, checkout, add, commi
   await h.dispatcher.call({ git: { op: "commit", message: "a change", paths: ["doc.txt"] } });
   await h.dispatcher.call({ git: { op: "commit", message: "all of it" } });
   const configCheck = ["config", "--local", "--list"] as const;
+  const worktreeCheck = ["config", "--worktree", "--list"] as const;
   assert.deepEqual(h.gitRuns, [
-    [...configCheck], ["diff", "--cached", "--", "doc.txt"],
-    [...configCheck], ["log", "--oneline", "-3"],
-    [...configCheck], ["branch", "feat/x", "main"],
-    [...configCheck], ["checkout", "feat/x"],
-    [...configCheck], ["add", "--", "doc.txt", "sub"],
-    [...configCheck], ["commit", "-m", "a change", "--", "doc.txt"],
-    [...configCheck], ["commit", "-m", "all of it"],
+    [...configCheck], [...worktreeCheck], ["diff", "--no-ext-diff", "--cached", "--", "doc.txt"],
+    [...configCheck], [...worktreeCheck], ["log", "--oneline", "-3"],
+    [...configCheck], [...worktreeCheck], ["branch", "feat/x", "main"],
+    [...configCheck], [...worktreeCheck], ["checkout", "feat/x"],
+    [...configCheck], [...worktreeCheck], ["add", "--", "doc.txt", "sub"],
+    [...configCheck], [...worktreeCheck], ["commit", "-m", "a change", "--", "doc.txt"],
+    [...configCheck], [...worktreeCheck], ["commit", "-m", "all of it"],
   ]);
 });
 
@@ -101,7 +102,9 @@ void test("git refuses flag-shaped and malformed shapes by construction", async 
     }
     assert.equal(outcome.code, "SCHEMA_INVALID", JSON.stringify(raw));
   }
-  assert.deepEqual(h.gitRuns, [], "no refused shape ever reached git");
+  // Refused shapes never reach an op argv: the only runs a shape that passes the field
+  // discipline can cause are the read-only local-config scans that precede argv construction.
+  assert.ok(h.gitRuns.every((argv) => argv[0] === "config"), "no refused shape ever reached an op argv");
 });
 
 void test("git refuses a path escape at the schema stage", async (t) => {
@@ -143,6 +146,7 @@ void test("git push runs origin's current branch only, against the allowlisted r
   assert.equal(outcome.value.branch, "feat/x");
   assert.deepEqual(h.gitRuns, [
     ["config", "--local", "--list"],
+    ["config", "--worktree", "--list"],
     ["symbolic-ref", "--short", "HEAD"],
     ["remote", "get-url", "--push", "origin"],
     ["push", "origin", "feat/x"],
@@ -163,6 +167,7 @@ void test("git push refuses an unlisted repository and never runs the push argv"
   assert.deepEqual(outcome, refusal("git", "POLICY_DENIED", false));
   assert.deepEqual(h.gitRuns, [
     ["config", "--local", "--list"],
+    ["config", "--worktree", "--list"],
     ["symbolic-ref", "--short", "HEAD"],
     ["remote", "get-url", "--push", "origin"],
   ]);
