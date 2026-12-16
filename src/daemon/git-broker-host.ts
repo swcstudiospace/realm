@@ -1,0 +1,135 @@
+// The two process spawns of the git credential broker, kept in one allowlisted module so every other broker module stays
+// free of child_process (eslint.config.js, TOOL-02):
+//   runHostCommand       runs the host's `git credential fill` or `gh auth token` for the resolver (git-credential-source.ts);
+//   spawnGitBrokerRelay  starts the relay child, `openshell sandbox exec ... git-credential-realm relay`, with piped stdio
+//                        (git-broker-relay.ts drives it).
+// Both spawn an explicit argv with no shell and an explicit environment. Neither reads the process environment, and neither
+// logs or returns child stderr, which is discarded.
+
+import { spawn } from "node:child_process";
+import { makeRealmError } from "../core/errors.js";
+import { selectOpenShellEnvironment } from "../runtime/session-execution.js";
+import type { EnvironmentLike } from "../session/paths.js";
+import type { RelaySpawner } from "./git-broker-relay.js";
+
+const MAX_STDOUT_BYTES = 16 * 1024;
+// The longest relay stdout line kept while waiting for its newline. A child that overruns it is killed.
+const MAX_RELAY_LINE_CHARS = 2048;
+const RELAY_KILL_GRACE_MS = 2000;
+
+// Runs one host command to completion: its exit code and stdout. stdout is capped; the child is killed when the cap is passed.
+export type HostCommandRunner = (
+  file: string,
+  args: readonly string[],
+  input: string,
+  env: Readonly<Record<string, string>>,
+) => Promise<{ readonly exitCode: number; readonly stdout: string }>;
+
+export const runHostCommand: HostCommandRunner = (file, args, input, env) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(file, [...args], { shell: false, env: { ...env }, stdio: ["pipe", "pipe", "ignore"] });
+    let stdout = "";
+    let over = false;
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+      if (stdout.length > MAX_STDOUT_BYTES) {
+        over = true;
+        child.kill("SIGKILL");
+      }
+    });
+    child.stdin.on("error", () => {
+      // A child that exits before reading its input closes the pipe; the exit code reports the outcome.
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (over) {
+        reject(makeRealmError("POLICY_DENIED"));
+        return;
+      }
+      resolve({ exitCode: code ?? 1, stdout });
+    });
+    child.stdin.end(input);
+  });
+
+// The production relay spawner: `openshell sandbox exec` with piped stdin and stdout, the environment names every OpenShell
+// call gets, and its own process group so a stop reaches what the exec forks.
+export function spawnGitBrokerRelay(environment: EnvironmentLike): RelaySpawner {
+  const env = selectOpenShellEnvironment(environment);
+  return (argv) => {
+    const [file, ...args] = argv;
+    if (file === undefined) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const ownGroup = process.platform !== "win32";
+    const proc = spawn(file, args, { shell: false, env: { ...env }, stdio: ["pipe", "pipe", "ignore"], detached: ownGroup });
+    let exited = false;
+    const exitListeners: Array<() => void> = [];
+    const finish = (): void => {
+      if (!exited) {
+        exited = true;
+        for (const listener of exitListeners) {
+          listener();
+        }
+      }
+    };
+    proc.on("exit", finish);
+    proc.on("error", () => {
+      if (proc.pid === undefined) {
+        finish();
+      }
+    });
+    proc.stdin.on("error", () => {
+      // The child closed its stdin; its exit is reported through onExit.
+    });
+    const signal = (name: NodeJS.Signals): void => {
+      if (ownGroup && proc.pid !== undefined) {
+        try {
+          process.kill(-proc.pid, name);
+          return;
+        } catch {
+          // The group is gone or cannot be signalled; the child alone gets the signal below.
+        }
+      }
+      proc.kill(name);
+    };
+    return {
+      onLine(listener): void {
+        let buffer = "";
+        proc.stdout.setEncoding("utf8");
+        proc.stdout.on("data", (chunk: string) => {
+          buffer += chunk;
+          for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
+            listener(buffer.slice(0, end));
+            buffer = buffer.slice(end + 1);
+          }
+          if (buffer.length > MAX_RELAY_LINE_CHARS) {
+            buffer = "";
+            signal("SIGKILL");
+          }
+        });
+      },
+      write(line): void {
+        if (!exited && proc.stdin.writable) {
+          proc.stdin.write(line);
+        }
+      },
+      onExit(listener): void {
+        if (exited) {
+          listener();
+          return;
+        }
+        exitListeners.push(listener);
+      },
+      kill(): void {
+        proc.stdin.end();
+        signal("SIGTERM");
+        setTimeout(() => {
+          if (!exited) {
+            signal("SIGKILL");
+          }
+        }, RELAY_KILL_GRACE_MS).unref();
+      },
+    };
+  };
+}

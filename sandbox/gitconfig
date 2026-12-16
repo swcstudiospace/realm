@@ -1,0 +1,7 @@
+# Realm sandbox system git configuration (read-only, root-owned in the image). The helper asks the host-side credential
+# broker, which refuses every request unless the policy sets gitCredentials.enabled and allows the host and repository.
+# useHttpPath makes git report the repository path, which the broker checks against its repository allowlist. Nothing
+# is stored: git-credential-realm store and erase do nothing.
+[credential]
+	helper = realm
+	useHttpPath = true

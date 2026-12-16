@@ -51,6 +51,22 @@ export interface CapabilityTokenPolicy {
   readonly profiles: Readonly<Record<string, readonly string[]>>;
 }
 
+// Where the host-side git credential broker resolves a credential from: the host's own `git credential fill` chain
+// (whatever helper the operator configured, for example a repo-scoped fine-grained token), or `gh auth token`.
+export type GitCredentialSource = "git-helper" | "gh";
+
+// The gitCredentials policy key: the opt-in host-side git credential broker. Off by default. When enabled, a request from
+// the session's own sandbox is answered only for a host in hosts and a repository (owner/name) in repos, only while the
+// session is active; both lists are lowercase and empty lists allow nothing. ttlSeconds is the lifetime a grant is
+// advertised to git (password_expiry_utc); it does not shorten the host credential's own lifetime.
+export interface GitCredentialsPolicy {
+  readonly enabled: boolean;
+  readonly source: GitCredentialSource;
+  readonly hosts: readonly string[];
+  readonly repos: readonly string[];
+  readonly ttlSeconds: number;
+}
+
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
@@ -67,6 +83,9 @@ export interface Policy {
   // hand-built Policy literals keep compiling. Read it through capabilityPolicyOf (src/capability/admit.ts), which
   // applies the same default (DEFAULT_CAPABILITY_POLICY).
   readonly capabilityTokens?: CapabilityTokenPolicy;
+  // Always present on a validated policy (the schema fills the default, enabled false). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means off.
+  readonly gitCredentials?: GitCredentialsPolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.

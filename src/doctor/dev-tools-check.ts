@@ -10,13 +10,15 @@
 // fails: existing installs predate the template change, and warn is the legacy shape (as on
 // policy-file absent and workspace-traversable unbound). An unreadable or invalid policy warns
 // that it was not evaluated; the policy-file item already fails that fault, so this item does
-// not restate it. Read-only and manual-only: heal has no repair for this item and never edits
+// not restate it. The item also reports the git credential broker (policy key gitCredentials, default off) as a
+// sentence of the detail, and warns, never fails, when an enabled broker allows nothing or names a host that
+// egressAllow does not cover at port 443; it adds no check id. Read-only and manual-only: heal has no repair for this item and never edits
 // the policy file (see CHECK_REPAIRS in heal.ts), so the fix text is an operator step. Details
 // name only the required hosts, never a value read from the policy file. See
 // docs/integration/tool-adoption-runbook.md.
 
 import { existsSync } from "node:fs";
-import type { EgressRule } from "../contract/validate.js";
+import type { EgressRule, GitCredentialsPolicy } from "../contract/validate.js";
 import { loadPolicyFileDetailed } from "../core/policy.js";
 import type { CheckResult } from "./checks.js";
 
@@ -45,7 +47,7 @@ const MANUAL_EGRESS_FIX =
 // egressAllow the policy loader returns (the schema default [] when the file names none).
 export type DevToolsReading =
   | { readonly present: false }
-  | { readonly present: true; readonly egressAllow: readonly EgressRule[] };
+  | { readonly present: true; readonly egressAllow: readonly EgressRule[]; readonly gitCredentials?: GitCredentialsPolicy };
 export type DevToolsProbe = () => DevToolsReading;
 
 export interface DevToolsCheckOptions {
@@ -60,7 +62,51 @@ function defaultReading(policyPath: string | undefined): DevToolsReading {
   if (policyPath === undefined || !existsSync(policyPath)) {
     return { present: false };
   }
-  return { present: true, egressAllow: loadPolicyFileDetailed(policyPath).policy.egressAllow };
+  const policy = loadPolicyFileDetailed(policyPath).policy;
+  return {
+    present: true,
+    egressAllow: policy.egressAllow,
+    ...(policy.gitCredentials === undefined ? {} : { gitCredentials: policy.gitCredentials }),
+  };
+}
+
+// The git credential broker half of the item (policy key gitCredentials, default off). Counts only: no host, repository or
+// other value read from the policy file is named. warn is set when an enabled broker cannot work as configured.
+interface BrokerFinding {
+  readonly note: string;
+  readonly warn: boolean;
+  readonly fix: string | null;
+}
+
+function brokerFinding(reading: Extract<DevToolsReading, { present: true }>): BrokerFinding {
+  const broker = reading.gitCredentials;
+  if (broker === undefined || !broker.enabled) {
+    return {
+      note: "the git credential broker is off (policy gitCredentials.enabled), so git inside the realm has no credentials for private repositories and a push fails with no credentials; see docs/integration/tool-adoption-runbook.md, git push has no credentials",
+      warn: false,
+      fix: null,
+    };
+  }
+  if (broker.hosts.length === 0 || broker.repos.length === 0) {
+    return {
+      note: "policy gitCredentials is enabled but its hosts or repos list is empty, so the broker allows no request",
+      warn: true,
+      fix: "list the allowed hosts and repositories (owner/name) under gitCredentials in the policy file yourself (heal never edits the policy file), then realm down and realm up.",
+    };
+  }
+  const unreachable = broker.hosts.filter((host) => !covers(reading.egressAllow, { host, port: 443 }));
+  if (unreachable.length > 0) {
+    return {
+      note: `policy gitCredentials allows ${String(unreachable.length)} host(s) that egressAllow does not cover at port 443, so git cannot reach them even with a credential`,
+      warn: true,
+      fix: "add the host at port 443 to egressAllow in the policy file yourself (heal never edits the policy file), then realm down and realm up.",
+    };
+  }
+  return {
+    note: `the git credential broker is on for ${String(broker.hosts.length)} host(s) and ${String(broker.repos.length)} repository(ies), resolved on the host from source ${broker.source} at request time; doctor does not probe that source, and the sandbox image must carry git-credential-realm (rebuild it if git reports the helper missing)`,
+    warn: false,
+    fix: null,
+  };
 }
 
 function covers(rules: readonly EgressRule[], required: EgressRule): boolean {
@@ -92,19 +138,20 @@ export function devToolsCheck(options: DevToolsCheckOptions): CheckResult {
     };
   }
   const missing = REQUIRED_EGRESS.filter((required) => !covers(reading.egressAllow, required));
+  const broker = brokerFinding(reading);
   if (missing.length === 0) {
     return {
       id: ID,
-      status: "pass",
-      detail: `policy egressAllow covers registry.npmjs.org:443 and github.com:443 for in-sandbox dev tools, so pnpm installs and git fetches can leave the realm; ${IMAGE_REQUIREMENT}`,
-      fix: null,
+      status: broker.warn ? "warn" : "pass",
+      detail: `policy egressAllow covers registry.npmjs.org:443 and github.com:443 for in-sandbox dev tools, so pnpm installs and git fetches can leave the realm; ${IMAGE_REQUIREMENT}; ${broker.note}`,
+      fix: broker.fix,
     };
   }
   const missingText = missing.map((rule) => `${rule.host}:${String(rule.port)}`).join(", ");
   return {
     id: ID,
     status: "warn",
-    detail: `policy egressAllow does not cover ${missingText}, so in-sandbox pnpm installs or git fetches to it fail with EACCES until the realm is restarted under a policy that allows it`,
+    detail: `policy egressAllow does not cover ${missingText}, so in-sandbox pnpm installs or git fetches to it fail with EACCES until the realm is restarted under a policy that allows it; ${broker.note}`,
     fix: MANUAL_EGRESS_FIX,
   };
 }

@@ -67,6 +67,30 @@
         }
       },
       "default": {}
+    },
+    "gitCredentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "source": { "type": "string", "enum": ["git-helper", "gh"], "default": "git-helper" },
+        "hosts": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$" },
+          "default": []
+        },
+        "repos": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 64,
+          "items": { "type": "string", "pattern": "^[a-z0-9._-]{1,100}/[a-z0-9._-]{1,100}$" },
+          "default": []
+        },
+        "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 300, "default": 300 }
+      },
+      "default": {}
     }
   },
   "$defs": {
