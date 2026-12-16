@@ -4,6 +4,14 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.13] - 2026-12-16
+
+### Added
+- feat(sandbox): polyglot toolchains in the image and run_code tool (#393) (b9ff3282)
+
+### Fixed
+- fix(muse-ssh): grant muse-bin 1.5.0 its startup enumeration, rules file and /dev/tty (#395) (c5b466a7)
+
 ## [0.18.12] - 2026-12-16
 
 ### Added
