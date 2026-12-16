@@ -39,7 +39,7 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v15.0 Self-healing, concurrent tools, knowledge in the flow** — Phases 94 to 98 (shipped 2026-12-14 with accepted limitations, release line 0.15.x; audit `.planning/v15.0-MILESTONE-AUDIT.md`)
 - ✅ **v16.0 Dev tools inside Realm** — Phase 99 (shipped 2026-12-14 with accepted limitations, release line 0.16.x; audit `.planning/v16.0-MILESTONE-AUDIT.md`)
 - ✅ **v17.0 Sandbox home access** — Phase 100 (shipped 2026-12-15, release line 0.17.x; audit `.planning/v17.0-MILESTONE-AUDIT.md`)
-- 🚧 **v18.0 Remote Muse connector** — Phases 101-102 (in progress from 2026-12-15; release line 0.18.x)
+- 🚧 **v18.0 Remote Muse connector** — Phases 101-106 (in progress from 2026-12-15; release line 0.18.x)
 
 ## Phases
 
@@ -367,6 +367,10 @@ Plans:
 
 - [x] **Phase 101: mediated control channel (byte-proxy broker pivot)** - fd-passing spike (#376) superseded and closed after review: a trusted per-session broker is the sole dialer of the daemon socket under a CONNECT grant; absent/untrusted broker fails closed, never degrades to a direct grant. Absolute agent resolution + marker-dir grant landed with it (#379 broker, #381 agent-path) (V18-FDPASS)
 - [x] **Phase 102: Folder pin activation + replicable install** - `.realm-muse-pin` discovery (nearest wins, invalid refuses closed), tailscale/ssh runbook at `docs/integration/muse-ssh.md`, launcher already shipped in the release tarball; doctor muse-ssh item pre-existing from Phase 88 (#382) (V18-PIN)
+- [x] **Phase 103: Shell in the init policy template** - `realm init` writes `shellEnabled: true`; `SHELL_NOT_ALLOWED` names the policy key and the argv `sh -c` form (#387, SPE-50019)
+- [x] **Phase 104: Omp plugin enablement persisted by install** - installed shim carries `enabled:true`, `REALM_OMP_ENABLED` overrides, a disabled plugin reports why (#388, SPE-50026)
+- [x] **Phase 105: Omp sandbox-off commands** - `/realm-off`, `/realm-on`, `/realm-down`, `/realm-up`, `REALM_OMP_SANDBOX=off` and the `omp-sandbox-off` marker; `REALM_SANDBOX_OFF` refusal; never automatic (#388, SPE-50025)
+- [x] **Phase 106: Host-side git credential broker** - opt-in `gitCredentials` policy key, per-session relay, in-image `git-credential-realm` helper; image rebuild and live Podman/OpenShell check owed (#389, SPE-50018)
 
 
 
