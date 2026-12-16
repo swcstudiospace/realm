@@ -39,6 +39,7 @@ export const ANNOTATION_PINS: Readonly<Record<string, AnnotationPin>> = {
   lessons_search: { title: "Search lessons", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   lessons_read: { title: "Read lesson", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   kb_search: { title: "Search workspace knowledge", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  git: { title: "Git operation", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 };
 
 export const HINT_KEYS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const;
@@ -189,7 +190,9 @@ function derivedViolations(name: string, annotations: JsonRecord, frozen: Readon
   // edit takes a path and no content, but it mutates through the write path: the anchored replace is named
   // by find/replace, not content, so the path-alone rule would misclassify it as read-only.
   // run_code takes a path too, but it runs that file as a program through exec.
-  if (has("path") && !has("content") && name !== "edit" && name !== "run_code" && annotations["readOnlyHint"] !== true) {
+  // git takes a path (diff) and no content, but its op set rewrites the workspace's git state
+  // and reaches the network, so the path-alone rule would misclassify it too.
+  if (has("path") && !has("content") && name !== "edit" && name !== "run_code" && name !== "git" && annotations["readOnlyHint"] !== true) {
     violations.push(`${name}: readOnlyHint must be true because the frozen definition takes a path and no content`);
   }
   if (has("argv")) {
@@ -210,8 +213,8 @@ function derivedViolations(name: string, annotations: JsonRecord, frozen: Readon
       violations.push(`${name}: a read-only tool must have idempotentHint true`);
     }
   }
-  if (annotations["openWorldHint"] === true && name !== "exec" && name !== "run_code" && name !== "lessons_search") {
-    violations.push(`${name}: only exec, run_code and lessons_search may be open world`);
+  if (annotations["openWorldHint"] === true && name !== "exec" && name !== "run_code" && name !== "lessons_search" && name !== "git") {
+    violations.push(`${name}: only exec, run_code, lessons_search and git may be open world`);
   }
   return violations;
 }

@@ -36,7 +36,7 @@ import {
 // The dispatcher surface this module may touch: `call` only (P5-D11, D-88).
 export type McpDispatcher = Pick<ToolDispatcher, "call">;
 
-const TOOL_NAMES: readonly ToolName[] = ["exec", "run_code", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"];
+const TOOL_NAMES: readonly ToolName[] = ["exec", "run_code", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search", "git"];
 
 function isToolName(value: string): value is ToolName {
   return (TOOL_NAMES as readonly string[]).includes(value);
@@ -202,6 +202,23 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
       query: KNOWLEDGE_QUERY,
     },
   },
+  git: {
+    type: "object",
+    description:
+      "Daemon-side git on the bound workspace. Give op and exactly that op's fields: status, diff (staged, path), log (limit), branch_list take no other fields; branch_create takes name and optional from; checkout takes name; add takes paths; commit takes message and optional paths; fetch, pull and push take none and act on origin's current branch only. No other operation exists: no merge, rebase, reset or force-push.",
+    additionalProperties: false,
+    required: ["op"],
+    properties: {
+      op: { type: "string", enum: ["status", "diff", "log", "branch_list", "branch_create", "checkout", "add", "commit", "fetch", "pull", "push"] },
+      name: { type: "string", minLength: 1, maxLength: 255, description: "Branch or ref name (branch_create, checkout)." },
+      from: { type: "string", minLength: 1, maxLength: 255, description: "Start point of a new branch (branch_create)." },
+      message: { type: "string", minLength: 1, maxLength: 4096, description: "The whole commit message (commit)." },
+      paths: { type: "array", minItems: 1, maxItems: 100, items: { $ref: "#/$defs/workspacePath" }, description: "Workspace-relative paths (add, commit)." },
+      path: { ...WORKSPACE_PATH, description: "Workspace-relative path (diff)." },
+      staged: { type: "boolean", description: "Diff the index instead of the worktree (diff)." },
+      limit: { type: "integer", minimum: 1, maximum: 50, description: "Most log entries to return (log)." },
+    },
+  },
   list: {
     type: "object",
     additionalProperties: false,
@@ -235,6 +252,7 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   lessons_search: "Search lessons for a literal query: host-local by default, or substrate memory with source \"substrate\".",
   lessons_read: "Read one host-local lesson by name, capped at 64 KiB.",
   kb_search: "Search the bound workspace's markdown files for a literal query.",
+  git: "Run one git operation on the bound workspace, daemon-side: status, diff, log, branch_list, branch_create, checkout, add, commit, fetch, pull (fast-forward only) or push. Network ops act on origin's current branch and require the gitCredentials allowlist.",
 };
 
 // Tool annotations (MCPA-01). These are hints for a host that chooses to use them (MCP specification: "all properties
@@ -266,6 +284,8 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
 //           head, so not idempotent. The dryRun form only plans, but the broader value asks once for both.
 //   heal:   mutates Realm state (directory modes, private roots, daemon/session seams), so destructive;
 //           a repeat on a healthy realm changes nothing, so idempotent; closed domain.
+//   git:   spans read-only ops (status, diff, log, branch_list) and ops that rewrite the workspace's git state
+//           or reach the network (push), so the broader hints: destructive and open world; a repeat can differ.
 //   skills_list, skills_read, lessons_search, lessons_read, kb_search: the host-local knowledge tools
 //           (Phase 96): each only reads pinned host files and returns capped content, so as read.
 const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
@@ -394,6 +414,13 @@ const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
     destructiveHint: false,
     idempotentHint: true,
     openWorldHint: false,
+  }),
+  git: Object.freeze({
+    title: "Git operation",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
   }),
 };
 

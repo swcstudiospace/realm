@@ -9,6 +9,7 @@
 import { spawn } from "node:child_process";
 import { makeRealmError } from "../core/errors.js";
 import { selectOpenShellEnvironment } from "../runtime/session-execution.js";
+import { childEnvironment } from "./git-credential-source.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import type { RelaySpawner } from "./git-broker-relay.js";
 
@@ -133,3 +134,43 @@ export function spawnGitBrokerRelay(environment: EnvironmentLike): RelaySpawner 
     };
   };
 }
+
+// The daemon-side git tool's runner (P-SPE-26, ruling B): runs one constructed git argv in the
+// bound workspace directory, with the credential resolver's child environment discipline
+// (childEnvironment in git-credential-source.ts: only PATH, HOME and XDG_CONFIG_HOME pass, so
+// the host's own credential-helper chain or SSH keys answer and nothing else leaks in). The
+// argv is built by src/tools/git.ts from structured params; this module only spawns it, with
+// no shell. stdout is capped at the tool's output bound; stderr is kept only as a bounded
+// summary (the last bytes, where git puts its refusal), and neither stream is ever logged here.
+const GIT_STDOUT_MAX_CHARS = 1_048_576;
+const GIT_STDERR_MAX_CHARS = 4_096;
+
+export type HostGitRunner = (argv: readonly string[], cwd: string, sourceEnv: EnvironmentLike) => Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>;
+
+export const runHostGit: HostGitRunner = (argv, cwd, sourceEnv) =>
+  new Promise((resolve, reject) => {
+    const child = spawn("git", [...argv], { shell: false, cwd, env: { ...childEnvironment(sourceEnv) }, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderrTail = "";
+    let over = false;
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+      if (stdout.length > GIT_STDOUT_MAX_CHARS) {
+        over = true;
+        child.kill("SIGKILL");
+      }
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      stderrTail = (stderrTail + chunk).slice(-GIT_STDERR_MAX_CHARS);
+    });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (over) {
+        reject(makeRealmError("POLICY_DENIED"));
+        return;
+      }
+      resolve({ exitCode: code ?? 1, stdout, stderr: stderrTail });
+    });
+  });

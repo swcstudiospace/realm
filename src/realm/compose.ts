@@ -18,7 +18,7 @@ import { loadRuntimeConfig } from "../runtime/config.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
 import { runHeal } from "../doctor/heal.js";
 import { createGitBroker, type GitCredentialResolver } from "../daemon/git-broker.js";
-import { spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
+import { runHostGit, spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
 import { createGitBrokerRelay, type RelaySpawner } from "../daemon/git-broker-relay.js";
 import { createHostCredentialResolver } from "../daemon/git-credential-source.js";
 import type { EnvironmentLike } from "../session/paths.js";
@@ -151,6 +151,10 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
         dryRun,
       }),
     ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
+    // The daemon-side git tool's production runner (P-SPE-26, ruling B): host git in the bound
+    // workspace with the credential broker's stripped child environment, from the one
+    // spawn-allowlisted host module. The environment is the entry edge's, never process.env read here.
+    runGit: (argv, cwd) => runHostGit(argv, cwd, options.env ?? {}),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
     onAuditLine: () => {
       ledger.observe();

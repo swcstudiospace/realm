@@ -34,7 +34,7 @@ export const ABLATION_NAMES: readonly string[] = Object.freeze(["XDG_CONFIG_HOME
 
 // The eighteen tools `realm mcp` lists, sorted (src/mcp/server.ts). The export keeps its D-47 name; its
 // value is the full current list, so a tools/list reply still classifies by exact equality.
-export const SIX_TOOLS: readonly string[] = Object.freeze(["checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "heal", "kb_search", "lessons_read", "lessons_search", "list", "read", "retry", "rollback", "run_code", "skills_list", "skills_read", "status", "write"]);
+export const SIX_TOOLS: readonly string[] = Object.freeze(["checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "git", "heal", "kb_search", "lessons_read", "lessons_search", "list", "read", "retry", "rollback", "run_code", "skills_list", "skills_read", "status", "write"]);
 
 // ---- The timeline ----------------------------------------------------------------------------------------------------------
 

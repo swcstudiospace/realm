@@ -104,6 +104,7 @@ export const EXPECTED_ANNOTATIONS = {
   lessons_search: { title: "Search lessons", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   lessons_read: { title: "Read lesson", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   kb_search: { title: "Search workspace knowledge", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  git: { title: "Git operation", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 };
 
 const HINT_KEYS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"];

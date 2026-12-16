@@ -155,7 +155,7 @@ void test("CAPT-09: the Q10 policy table equals the schema: defaults, bounds, ho
   assert.equal(capabilities.length, 9);
 });
 
-void test("CAPT-09: the Q10 mapping table equals requiredCapability for all eighteen tools and both exec forms", () => {
+void test("CAPT-09: the Q10 mapping table equals requiredCapability for all nineteen tools, both exec forms and the git op classes", () => {
   const calls: Readonly<Record<string, unknown>> = {
     "`read`": { read: {} },
     "`list`": { list: {} },
@@ -176,6 +176,10 @@ void test("CAPT-09: the Q10 mapping table equals requiredCapability for all eigh
     "`lessons_search`": { lessons_search: {} },
     "`lessons_read`": { lessons_read: {} },
     "`kb_search`": { kb_search: {} },
+    "`git`, read ops (`status`, `diff`, `log`)": { git: { op: "status" } },
+    "`git`, `branch_list`": { git: { op: "branch_list" } },
+    "`git`, local write ops (`branch_create`, `checkout`, `add`, `commit`)": { git: { op: "commit" } },
+    "`git`, network ops (`fetch`, `pull`, `push`)": { git: { op: "push" } },
   };
   const rows = rowsOf(tableOf(q10Section(), MAPPING_HEADER));
   assert.deepEqual(

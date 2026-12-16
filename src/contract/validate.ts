@@ -172,6 +172,35 @@ export interface LessonsSearchParams {
   readonly source?: "local" | "substrate";
 }
 
+// The operations of the git tool (P-SPE-26, ruling B): the minimum set that unblocks real
+// work in a bound workspace. Local reads, local writes, and network ops against origin only.
+export type GitOp =
+  | "status"
+  | "diff"
+  | "log"
+  | "branch_list"
+  | "branch_create"
+  | "checkout"
+  | "add"
+  | "commit"
+  | "fetch"
+  | "pull"
+  | "push";
+
+// The arguments of a git call: one op and exactly that op's fields (the handler enforces the
+// per-op field set, the rollback exactly-one precedent). name/from are branch or ref names,
+// paths are workspace-relative, message is the whole commit message as one string.
+export interface GitParams {
+  readonly op: GitOp;
+  readonly name?: string;
+  readonly from?: string;
+  readonly message?: string;
+  readonly paths?: readonly string[];
+  readonly path?: string;
+  readonly staged?: boolean;
+  readonly limit?: number;
+}
+
 // The arguments of a call that takes none.
 export type NoParams = Readonly<Record<string, never>>;
 
@@ -195,6 +224,7 @@ export interface ToolParams {
   readonly lessons_search: LessonsSearchParams;
   readonly lessons_read: KnowledgeNameParams;
   readonly kb_search: KnowledgeSearchParams;
+  readonly git: GitParams;
 }
 
 // The name of a tool, one of the keys of ToolParams.

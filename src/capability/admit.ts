@@ -5,6 +5,7 @@
 import type { CapabilityTokenPolicy, Policy } from "../contract/validate.js";
 import type { HostId } from "../host/types.js";
 import { TOKEN_CAPABILITIES, type TokenCapability } from "./token.js";
+import { gitClassOf } from "../tools/git.js";
 
 // What a call needs: a capability, nothing (status: a valid token for the session is enough), or the marker for a
 // call the mapping does not know (a valid token is still required, and the dispatcher then refuses the call).
@@ -67,8 +68,33 @@ export function requiredCapability(rawTool: unknown): RequiredCapability {
       return "exec.argv";
     case "exec":
       return execCapability(Reflect.getOwnPropertyDescriptor(rawTool, name)?.value);
+    case "git":
+      return gitCapability(Reflect.getOwnPropertyDescriptor(rawTool, name)?.value);
     default:
       return "unmapped";
+  }
+}
+
+// The git tool's capability follows its op (P-SPE-26, ruling B), read from the params the same
+// way as the exec shell form: the op class comes from the tool's own mapping (gitClassOf) —
+// reads take fs.read, branch_list fs.list, local writes fs.write, and network ops
+// fs.destructive (the highest tier: egress plus mutation). An op the mapping does not know
+// classifies as network, so an unrecognised shape never maps low.
+function gitCapability(params: unknown): TokenCapability {
+  if (typeof params !== "object" || params === null || Array.isArray(params)) {
+    return "fs.destructive";
+  }
+  const op: unknown = Reflect.getOwnPropertyDescriptor(params, "op")?.value;
+  if (op === "branch_list") {
+    return "fs.list";
+  }
+  switch (gitClassOf(typeof op === "string" ? op : "")) {
+    case "read":
+      return "fs.read";
+    case "write":
+      return "fs.write";
+    case "network":
+      return "fs.destructive";
   }
 }
 

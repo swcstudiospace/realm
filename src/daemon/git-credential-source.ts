@@ -29,7 +29,7 @@ const RESOLVE_TIMEOUT_MS = 15_000;
 const MAX_VALUE_CHARS = 4096;
 const GH_USERNAME = "x-access-token";
 
-function childEnvironment(source: EnvironmentLike): Readonly<Record<string, string>> {
+export function childEnvironment(source: EnvironmentLike): Readonly<Record<string, string>> {
   const env: Record<string, string> = {};
   for (const name of CHILD_ENV_NAMES) {
     const value = source[name];
