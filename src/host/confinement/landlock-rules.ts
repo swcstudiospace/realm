@@ -6,11 +6,22 @@
 // restrictions, including children the agent spawns itself.
 //
 // The grant shape is deliberately narrow: read-write only on the bound project root, /tmp and
-// /dev/null (the one writable device: shell redirects to it must succeed; no other device is
-// writable); read-only on the system paths an agent binary needs, plus the Muse config
+// the writable devices /dev/null and /dev/tty (shell redirects to /dev/null must succeed,
+// and the agent opens its controlling terminal /dev/tty O_RDWR from startup through
+// teardown — denied, a no-terminal arrival hangs to EOF and dies with a fatal
+// "Permission denied (os error 13)" crash instead of the unconfined clean exit; no other
+// device is writable); read-only on the system paths an agent binary needs, plus the Muse config
 // directory; CONNECT (unix socket, Landlock ABI >= 5) only to the daemon control socket;
 // REFER on the ancestors of
-// those paths (traversal and cross-directory links into them), never read or write there. The
+// those paths (traversal and cross-directory links into them), never read or write there; and
+// LIST (READ_DIR only, never READ_FILE) on exactly one anchor — the filesystem root —
+// which the agent's Agent Definition filesystem source enumerates at startup, and FILE_RO
+// (READ_FILE on one exact file, never a directory) on the personal rules file
+// (<home>/.claude/CLAUDE.md) the runtime host reads at startup. muse-bin 1.5.0 dies without
+// both: a denied root listing is "Agent Definition filesystem source failed: IoError", and
+// a denied rules file is "runtime host failed to start: failed to read rules file at
+// .../.claude/CLAUDE.md: Permission denied" (each strace-isolated one grant at a time
+// against the 1.4.28-era ruleset, which carried neither grant). The
 // only write anywhere under stateDir is the muse-ssh active marker directory (see
 // museSshActiveDir below), so the audit chain and the rest of daemon state stay
 // writable only by processes outside the confined tree. If the writable root would swallow
@@ -52,6 +63,12 @@ export interface ConfinementRules {
   readonly readOnly: readonly string[];
   readonly connect: readonly string[];
   readonly refer: readonly string[];
+  // Directory listing only (READ_DIR | EXECUTE in the launcher): never file contents.
+  // Exactly the one Agent Definition enumeration anchor — see the header comment.
+  readonly listOnly: readonly string[];
+  // Single exact files granted READ_FILE only (the launcher's FILE_RO kind): never a
+  // directory, never a subtree. Exactly the personal rules file — see the header comment.
+  readonly fileReadOnly: readonly string[];
 }
 
 // Inputs to buildConfinementRules. landlockAbi is the highest Landlock ABI the host kernel reports
@@ -101,9 +118,11 @@ const SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
   "/opt",
 ]);
 
-// The one writable device: shell redirects to /dev/null must succeed. No other device is writable.
+// The writable devices: shell redirects to /dev/null must succeed, and the agent opens its
+// controlling terminal (/dev/tty) O_RDWR throughout the session. No other device is
+// writable. Both are non-directories, so the launcher gives them file-only rights.
 // (Same precedent as the openshell sandbox profile's SANDBOX_WRITABLE_DEVICE_PATHS.)
-const WRITABLE_DEVICE_PATHS: readonly string[] = Object.freeze(["/dev/null"]);
+const WRITABLE_DEVICE_PATHS: readonly string[] = Object.freeze(["/dev/null", "/dev/tty"]);
 
 // Validates and normalizes one absolute path input. Newlines and NUL are rejected because the
 // rules file is line-based: a path containing one would inject extra rules.
@@ -291,12 +310,20 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       ...(agentStateDir === undefined ? [] : ancestorDirs(agentStateDir)),
       ...(museSshActiveDir === undefined ? [] : ancestorDirs(museSshActiveDir)),
     ]),
+    // LIST is neither a read nor a write grant — it exposes directory names, never file
+    // contents — so the anchor deliberately takes no part in the overlap refusals above:
+    // "/" ancestors every path by construction and cannot swallow any protected subtree.
+    listOnly: freezeDeduped(["/"]),
+    // The personal rules file is an exact file under home, outside every other grant
+    // (home itself is never granted), so it needs its own file-only grant; a missing file
+    // is tolerated by the launcher, so hosts without one are unaffected.
+    fileReadOnly: freezeDeduped([posix.join(home, ".claude", "CLAUDE.md")]),
   };
   return { available: true, rules, landlockAbi: input.landlockAbi, connect };
 }
 
 // Renders rules in the line format the native launcher reads: one "KIND absolute-path" line per
-// grant, kinds RW, RO, REFER and CONNECT, each line newline-terminated.
+// grant, kinds RW, RO, REFER, LIST, FILE_RO and CONNECT, each line newline-terminated.
 export function renderConfinementRulesFile(rules: ConfinementRules): string {
   const lines: string[] = [];
   for (const path of rules.readWrite) {
@@ -307,6 +334,12 @@ export function renderConfinementRulesFile(rules: ConfinementRules): string {
   }
   for (const path of rules.refer) {
     lines.push(`REFER ${path}`);
+  }
+  for (const path of rules.listOnly) {
+    lines.push(`LIST ${path}`);
+  }
+  for (const path of rules.fileReadOnly) {
+    lines.push(`FILE_RO ${path}`);
   }
   for (const path of rules.connect) {
     lines.push(`CONNECT ${path}`);

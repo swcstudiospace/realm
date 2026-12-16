@@ -39,9 +39,11 @@ function isWithinOrEqual(parent: string, child: string): boolean {
 
 void test("confinement rules: exact grants for a well-formed session", () => {
   const rules = rulesOf(BASE_INPUT);
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null"]);
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", "/dev/tty"]);
   assert.deepEqual(rules.readOnly, ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", MUSE_CONFIG_DIR]);
   assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
+  assert.deepEqual(rules.listOnly, ["/"]);
+  assert.deepEqual(rules.fileReadOnly, ["/home/alice/.claude/CLAUDE.md"]);
   assert.deepEqual(rules.refer, [
     "/",
     "/home",
@@ -56,11 +58,33 @@ void test("confinement rules: exact grants for a well-formed session", () => {
   ]);
 });
 
-void test("confinement rules: read-write is the root subtree, /tmp and /dev/null only", () => {
+void test("confinement rules: LIST anchor is exactly / and FILE_RO is exactly the personal rules file (muse-bin 1.5.0)", () => {
+  const rules = rulesOf(BASE_INPUT);
+  // The Agent Definition filesystem source enumerates / at startup; a denied listing is
+  // the "Agent Definition filesystem source failed: IoError" death. LIST is listing
+  // only: / joins neither read-only nor read-write, so no file contents widen.
+  assert.deepEqual(rules.listOnly, ["/"]);
+  assert.equal(rules.readOnly.includes("/"), false);
+  assert.equal(rules.readWrite.includes("/"), false);
+  // The runtime host reads <home>/.claude/CLAUDE.md at startup and dies on a denial.
+  // FILE_RO names that one exact file: home and ~/.claude themselves stay ungranted.
+  assert.deepEqual(rules.fileReadOnly, ["/home/alice/.claude/CLAUDE.md"]);
+  assert.equal(rules.readOnly.includes("/home/alice/.claude"), false);
+  assert.equal(rules.readOnly.includes("/home/alice"), false);
+  assert.equal(rules.readWrite.includes("/home/alice/.claude/CLAUDE.md"), false);
+});
+
+void test("confinement rules: the FILE_RO rules file follows home, not museConfigDir", () => {
+  const custom = rulesOf({ ...BASE_INPUT, home: "/srv/home", museConfigDir: "/srv/muse/settings" });
+  assert.deepEqual(custom.fileReadOnly, ["/srv/home/.claude/CLAUDE.md"]);
+  assert.deepEqual(custom.listOnly, ["/"]);
+});
+
+void test("confinement rules: read-write is the root subtree, /tmp and the two device files only", () => {
   const rules = rulesOf(BASE_INPUT);
   for (const writable of rules.readWrite) {
     assert.ok(
-      writable === ROOT || writable === "/tmp" || writable === "/dev/null",
+      writable === ROOT || writable === "/tmp" || writable === "/dev/null" || writable === "/dev/tty",
       `unexpected writable path: ${writable}`,
     );
   }
@@ -155,7 +179,7 @@ void test("confinement rules: Muse config defaults under home when omitted", () 
 
 void test("confinement rules: trailing slashes normalize away", () => {
   const rules = rulesOf({ ...BASE_INPUT, root: `${ROOT}/` });
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null"]);
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", "/dev/tty"]);
 });
 
 void test("confinement rules file: one KIND path line per grant, newline terminated", () => {
@@ -163,12 +187,14 @@ void test("confinement rules file: one KIND path line per grant, newline termina
   assert.equal(rendered.endsWith("\n"), true);
   const lines = rendered.slice(0, -1).split("\n");
   for (const line of lines) {
-    assert.match(line, /^(RW|RO|REFER|CONNECT) \//);
+    assert.match(line, /^(RW|RO|REFER|LIST|FILE_RO|CONNECT) \//);
   }
   assert.equal(lines.includes(`RW ${ROOT}`), true);
   assert.equal(lines.includes(`RO ${MUSE_CONFIG_DIR}`), true);
   assert.equal(lines.includes(`CONNECT ${CONTROL_SOCKET}`), true);
   assert.equal(lines.includes("REFER /"), true);
+  assert.equal(lines.includes("LIST /"), true);
+  assert.equal(lines.includes("FILE_RO /home/alice/.claude/CLAUDE.md"), true);
 });
 
 void test("confinement rules: malformed inputs throw SchemaInvalidError", () => {
@@ -195,7 +221,7 @@ void test("confinement rules: the agent binary dir is granted read-only, never w
 
 void test("confinement rules: the agent state dir joins read-write and nothing else widens", () => {
   const rules = rulesOf({ ...BASE_INPUT, agentBinDir: AGENT_BIN_DIR, agentStateDir: AGENT_STATE_DIR });
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", AGENT_STATE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", "/dev/tty", AGENT_STATE_DIR]);
   assert.deepEqual(rules.readOnly, [
     "/usr",
     "/bin",
@@ -249,7 +275,7 @@ const MUSE_SSH_ACTIVE_DIR = `${STATE_DIR}/hosts/muse-ssh-active`;
 
 void test("confinement rules: the muse-ssh active dir is the only writable stateDir subtree, REFER on ancestors", () => {
   const rules = rulesOf({ ...BASE_INPUT, museSshActiveDir: MUSE_SSH_ACTIVE_DIR });
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", "/dev/tty", MUSE_SSH_ACTIVE_DIR]);
   // Ancestors carry REFER only: the stateDir itself stays unwritable.
   assert.equal(rules.refer.includes(STATE_DIR), true);
   assert.equal(rules.refer.includes(`${STATE_DIR}/hosts`), true);
@@ -304,7 +330,7 @@ void test("confinement rules: a muse-ssh active dir overlapping the root or a re
   assert.match(overSocket.reason, /control socket is inside the muse-ssh active marker directory/);
 });
 
-void test("confinement rules: /dev/null is the only writable device, never the /dev directory", () => {
+void test("confinement rules: /dev/null and /dev/tty are the only writable devices, never the /dev directory", () => {
   const rules = rulesOf({
     ...BASE_INPUT,
     agentBinDir: AGENT_BIN_DIR,
@@ -312,19 +338,24 @@ void test("confinement rules: /dev/null is the only writable device, never the /
     museSshActiveDir: MUSE_SSH_ACTIVE_DIR,
   });
   assert.equal(rules.readWrite.includes("/dev/null"), true);
+  // /dev/tty: the agent opens its controlling terminal O_RDWR from startup through
+  // teardown; denied, a no-terminal arrival dies with a fatal os error 13 crash at EOF
+  // instead of exiting cleanly (muse-bin 1.5.0, strace + crash-report evidence).
+  assert.equal(rules.readWrite.includes("/dev/tty"), true);
   assert.equal(rules.readWrite.includes("/dev"), false);
-  // /dev needs REFER (traversal) so Landlock can reach /dev/null.
+  // /dev needs REFER (traversal) so Landlock can reach the device files.
   assert.equal(rules.refer.includes("/dev"), true);
   assert.deepEqual(
     rules.readWrite.filter((writable) => writable.startsWith("/dev")),
-    ["/dev/null"],
+    ["/dev/null", "/dev/tty"],
   );
   // Every existing grant is unchanged alongside the device file.
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", "/dev/tty", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
   assert.equal(rules.readOnly.includes(AGENT_BIN_DIR), true);
   assert.equal(rules.readWrite.includes(AGENT_BIN_DIR), false);
   const rendered = renderConfinementRulesFile(rules);
   assert.equal(rendered.includes("RW /dev/null\n"), true);
+  assert.equal(rendered.includes("RW /dev/tty\n"), true);
   assert.equal(rendered.includes("RW /dev\n"), false);
   assert.equal(rendered.includes("REFER /dev\n"), true);
 });
