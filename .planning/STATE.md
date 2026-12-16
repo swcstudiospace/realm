@@ -2,10 +2,10 @@
 gsd_state_version: "1.0"
 milestone: v18.0
 milestone_name: Remote Muse connector (SSH+Tailscale, per-folder activation)
-current_phase: 106
+current_phase: 107
 status: in_progress
 stopped_at: v18.0 phases 101-106 shipped 2026-12-15/16 (PRs #379-#382, #387-#389); 0.18.x follow-ons #393 (polyglot toolchains + run_code), #394 (sandbox image CI smoke), #395 (muse-bin 1.5.0 confinement grants) and #396 (broker write createMode) landed 2026-12-16; owed: sandbox image rebuild + live OpenShell check for the git credential broker; milestone audit pending
-last_updated: "2026-12-16T21:00:00.000Z"
+last_updated: "2026-12-16T22:40:00.000Z"
 last_activity: 2026-12-16
 last_activity_desc: Broker write createMode fix (#396) merged at Muse Code Review 5/5 and live-proven — a file created through the muse-ssh write surface lands 0644 (was root:root 0600); #393/#394/#395 recorded in ROADMAP
 state_head: 29acf624
@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 
 ## Current Position
 
-Phase: 106
+Phase: 107
 Plan: Complete
-Status: Milestone v18.0 phases shipped (audit pending); 0.18.x follow-ons #393-#396 landed
-Last activity: 2026-12-16 — broker write createMode (#396) merged at review 5/5, deployed to the live checkout and live-proven (broker-created file lands 0644)
+Status: Milestone v18.0 phases shipped (audit pending); 0.18.x follow-ons #393-#396 landed; Phase 107 daemon-side git tool (#398, SPE-51174) merged at review 5/5 with all CI green
+Last activity: 2026-12-16 — daemon-side git tool (#398) merged (eb15e499); merged main builds clean (npm ci + build exit 0, dist carries the git tool). NOT yet live: the resident daemon (live checkout dist) serves the tool only after the live checkout is ff'd to main, rebuilt and the daemon restarted — the restart is the open HITL step; the in-sandbox proof (git status + scratch-branch commit through the daemon surface, audit lines cited) is owed after it
 
 ## Current Recovery Boundaries
 
