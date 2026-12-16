@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.14] - 2026-12-16
+
+### Maintenance
+- ci(sandbox): smoke the polyglot image in CI and name Muse as the review gate (#394) (c9cf7d33)
+
 ## [0.18.13] - 2026-12-16
 
 ### Added
