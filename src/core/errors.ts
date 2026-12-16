@@ -160,7 +160,7 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
       retryable: false,
     },
     SHELL_NOT_ALLOWED: {
-      reason: "Shell execution is disabled by policy; use the argv form.",
+      reason: "Shell execution is disabled by policy; set shellEnabled to true in the policy, or pass the argv form [\"sh\", \"-c\", script].",
       retryable: false,
     },
     SCHEMA_INVALID: {

@@ -529,7 +529,9 @@ export function runInit(args: InitArgs, deps: InitDeps): InitSummary {
   // Phase 99 (HITL 2026-12-14): the template also allows egress to the npm registry and github.com
   // at 443, so in-sandbox pnpm installs and git fetches work out of the box; both rules satisfy
   // validateEgressAllow (exact multi-label hostnames, no wildcard or IPv6 form).
-  const policyText = `${JSON.stringify({ mode: "fail-closed", workspaceRoots: [workspaceRoot], egressAllow: [{ host: "registry.npmjs.org", port: 443 }, { host: "github.com", port: 443 }] }, null, 2)}\n`;
+  // Phase 103 (HITL 2026-12-16): the template also enables the shell form of exec. The schema default
+  // stays false, and the argv form ["sh", "-c", script] already runs a shell, so the gate is not a boundary.
+  const policyText = `${JSON.stringify({ mode: "fail-closed", workspaceRoots: [workspaceRoot], shellEnabled: true, egressAllow: [{ host: "registry.npmjs.org", port: 443 }, { host: "github.com", port: 443 }] }, null, 2)}\n`;
   writeFiles({ configPath, configText, policyPath, policyText }, stateDir, roots, deps.afterLink);
   return { config: configPath, policy: policyPath, stateDir, mode: "fail-closed" };
 }
