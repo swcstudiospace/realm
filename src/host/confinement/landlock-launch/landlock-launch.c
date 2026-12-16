@@ -17,7 +17,10 @@
  * Landlock ABI 5, restrict_self failure, execvp failure) prints the reason
  * to stderr and exits 97. The command is never exec'd unconfined. The one
  * tolerated miss is an RO, FILE_RO, LIST or REFER path that does not exist: granting
- * nothing for a missing system path is safe, and minimal hosts lack some.
+ * nothing for a missing system path is safe, and minimal hosts lack some. One
+ * RW exception: an RW rule naming exactly /dev/tty is also skipped when the
+ * terminal device cannot be opened (ENOENT or ENXIO — no device node, or no
+ * controlling terminal at launch); every other missing RW path still fails.
  */
 
 #define _GNU_SOURCE 1
@@ -200,7 +203,7 @@ static struct realm_rule *read_rules(const char *path, size_t *count_out) {
  * it never carries read or write. REFER and TRUNCATE rights are only added
  * on ABIs that know them (ABI 2 and 3 respectively): naming a right the
  * kernel does not know makes landlock_add_rule fail with EINVAL. A read-write
- * grant on a non-directory (the /dev/null device file) carries only file
+ * grant on a non-directory (the /dev/null and /dev/tty device files) carries only file
  * rights: the kernel rejects directory-only rights (READ_DIR, REMOVE_DIR,
  * MAKE_* and REFER) on a non-directory path with EINVAL.
  */
@@ -278,6 +281,16 @@ static void add_path_rule(int ruleset_fd, const struct realm_rule *rule, int abi
 	if (fd == -1) {
 		if (errno == ENOENT && rule->kind != KIND_RW) {
 			/* Missing RO, FILE_RO, LIST or REFER path: granting nothing is the safe outcome. */
+			return;
+		}
+		if (
+			rule->kind == KIND_RW && strcmp(rule->path, "/dev/tty") == 0 &&
+			(errno == ENOENT || errno == ENXIO)
+		) {
+			/* Optional terminal device: no device node (ENOENT) or no controlling
+			 * terminal at launch (ENXIO) skips this one grant instead of failing
+			 * the session; the confined open then answers ENXIO, which the
+			 * wrapped agent tolerates. No other RW path is skippable. */
 			return;
 		}
 		fail_with_errno("cannot open path named in rules file");

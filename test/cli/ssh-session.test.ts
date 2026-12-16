@@ -271,6 +271,8 @@ void test("ssh-session threads a probed ABI 4 into the real rules: no CONNECT le
   const rules = call.rules as ConfinementRules;
   assert.deepEqual(rules.connect, []);
   assert.ok(rules.readWrite.includes(fx.workspace));
+  // The muse-ssh caller passes the terminal grant: exact /dev/tty joins read-write.
+  assert.ok(rules.readWrite.includes("/dev/tty"));
   assert.deepEqual(result.confinement, { landlockAbi: 4, connect: false });
   const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
   assert.match(audit, /"landlockAbi":4/);

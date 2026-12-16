@@ -497,7 +497,11 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       // writes stay only on the RW set. The derivations above are still passed so the
       // closed-set validations run; the covered entries drop at build time. Same-uid
       // disclosure: the confined agent can read any file the user can read — confinement
-      // protects writes outside the RW set only (see the builder header).
+      // protects writes outside the RW set only (see the builder header). The terminal
+      // device grant (grantTerminalDevice below) adds RW on the exact /dev/tty beside
+      // /dev/null: the confined agent opens its controlling terminal RDWR at teardown,
+      // where Landlock EACCES is fatal and ENXIO (no controlling terminal) is tolerated;
+      // the launcher skips that one rule when no terminal device can be opened at launch.
       const agentCommand = parsed.agent[0];
       if (agentCommand === undefined) {
         throw makeRealmError("SCHEMA_INVALID");
@@ -518,6 +522,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         startupReadFiles: startupReadFilesOf(home),
         installReadDirs: realmInstallReadDirs(),
         writeDenyRootRead: true,
+        grantTerminalDevice: true,
         landlockAbi,
       });
       if (!built.available) {

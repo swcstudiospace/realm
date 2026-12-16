@@ -158,6 +158,16 @@ not canonicalize refuses the session.
   the bound workspace root are allowed by design. Audit tamper by a
   same-uid process outside the confined tree remains possible; inside
   the tree Landlock denies write to the audit directory.
+- Terminal device: the confined agent holds read-write on the exact
+  `/dev/tty` device file (muse-ssh sessions only). Without it, the
+  agent's teardown open of its controlling terminal RDWR answers
+  Landlock EACCES and crashes the session, where ENXIO (no controlling
+  terminal) is tolerated. The grant names only that one device file —
+  never `/dev` and never a `/dev/pts` subtree — and the launcher skips
+  the rule when no terminal device can be opened at launch, so a host
+  without one still starts the session. Accepted risk, stated plainly:
+  a confined same-uid agent can write arbitrary bytes, escape
+  sequences included, to the user's terminal through this grant.
 
 ## Verification checklist
 

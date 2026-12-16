@@ -337,6 +337,34 @@ void test("confinement rules: /dev/null is the only writable device, never the /
   assert.equal(rendered.includes("REFER /dev\n"), true);
 });
 
+void test("confinement rules: /dev/tty joins read-write only under the muse-ssh terminal grant, exact file only", () => {
+  // Without the grant the narrow shape is unchanged: /dev/null stays the only writable device.
+  const base = rulesOf(BASE_INPUT);
+  assert.equal(base.readWrite.includes("/dev/tty"), false);
+  assert.deepEqual(
+    rulesOf({ ...BASE_INPUT, grantTerminalDevice: false }).readWrite,
+    [ROOT, "/tmp", "/dev/null"],
+  );
+  // With the grant (the muse-ssh ssh-session shape) the exact terminal device sits beside
+  // /dev/null; never the /dev directory and never a /dev/pts subtree.
+  const rules = rulesOf({
+    ...BASE_INPUT,
+    agentBinDir: AGENT_BIN_DIR,
+    agentStateDir: AGENT_STATE_DIR,
+    museSshActiveDir: MUSE_SSH_ACTIVE_DIR,
+    writeDenyRootRead: true,
+    grantTerminalDevice: true,
+  });
+  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", "/dev/tty", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.equal(rules.readWrite.includes("/dev"), false);
+  assert.equal(rules.readWrite.some((writable) => writable.startsWith("/dev/pts")), false);
+  assert.equal(rules.refer.includes("/dev"), true);
+  const rendered = renderConfinementRulesFile(rules);
+  assert.equal(rendered.includes("RW /dev/tty\n"), true);
+  assert.equal(rendered.includes("RW /dev\n"), false);
+  assert.equal(rendered.includes("/dev/pts"), false);
+});
+
 void test("confinement rules: LIST anchors are / and the Muse config parent only, never read-file", () => {
   const rules = rulesOf(BASE_INPUT);
   // Exactly the two Agent Definition anchor directories, derived from the normalized config dir.
@@ -884,5 +912,82 @@ void test("confined launcher: write-deny RO / reads everywhere, writes union ont
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(tmpProbe, { force: true });
+  }
+});
+
+void test("confined launcher: RW /dev/tty restores the tolerated ENXIO path without a controlling terminal", (t) => {
+  const compiler = spawnSync("cc", ["--version"], { encoding: "utf8" });
+  if (compiler.status !== 0) {
+    t.skip("no C compiler for the real-artifact launcher probe");
+    return;
+  }
+  const setsidProbe = spawnSync("setsid", ["-w", "/bin/true"], { encoding: "utf8" });
+  if (setsidProbe.status !== 0) {
+    t.skip("no setsid for the no-controlling-terminal probe");
+    return;
+  }
+  if (!existsSync("/dev/tty")) {
+    t.skip("no /dev/tty device node on this host");
+    return;
+  }
+  const home = mkdtempSync(join(process.cwd(), ".confinement-ttyprobe-"));
+  try {
+    const ws = join(home, "ws");
+    const stateDir = join(home, "state");
+    const museConfigDir = join(home, ".config", "muse");
+    for (const dir of [ws, join(stateDir, "run"), museConfigDir]) {
+      mkdirSync(dir, { recursive: true });
+    }
+    const controlSocket = join(stateDir, "run", "control.sock");
+    writeFileSync(controlSocket, "");
+    const launcher = join(home, "landlock-launch");
+    const source = join(process.cwd(), "src/host/confinement/landlock-launch/landlock-launch.c");
+    const build = spawnSync("cc", ["-O2", "-Wall", "-Wextra", "-o", launcher, source], { encoding: "utf8" });
+    if (build.status !== 0) {
+      t.skip(`launcher compile failed: ${build.stderr.slice(0, 200)}`);
+      return;
+    }
+    const probe = spawnSync(launcher, ["--probe-abi"], { encoding: "utf8" });
+    const abi = Number.parseInt(probe.stdout.trim(), 10);
+    if (probe.status !== 0 || !Number.isInteger(abi)) {
+      t.skip("Landlock unavailable on this host");
+      return;
+    }
+    const baseInput: ConfinementInput = {
+      root: ws,
+      stateDir,
+      controlSocket,
+      home,
+      museConfigDir,
+      writeDenyRootRead: true,
+      landlockAbi: abi,
+    };
+    const runOpeningTty = (rendered: string) => {
+      const rulesPath = join(home, "rules.txt");
+      writeFileSync(rulesPath, rendered);
+      // setsid -w: a fresh session with no controlling terminal, so the confined
+      // open answers ENXIO (tolerated by the agent) when the grant is present and
+      // Landlock EACCES (fatal) when it is absent. The launcher itself must exec
+      // either way — never its exit-97 confinement failure.
+      return spawnSync(
+        "setsid",
+        ["-w", launcher, rulesPath, "/bin/sh", "-c", "exec 3<>/dev/tty"],
+        { encoding: "utf8" },
+      );
+    };
+    const denied = runOpeningTty(renderConfinementRulesFile(rulesOf(baseInput)));
+    assert.notEqual(denied.status, 0);
+    assert.notEqual(denied.status, 97, denied.stderr);
+    assert.match(denied.stderr, /Permission denied/);
+    const granted = runOpeningTty(
+      renderConfinementRulesFile(rulesOf({ ...baseInput, grantTerminalDevice: true })),
+    );
+    assert.notEqual(granted.status, 0);
+    assert.notEqual(granted.status, 97, granted.stderr);
+    assert.equal(granted.stderr.includes("landlock-launch:"), false, granted.stderr);
+    assert.match(granted.stderr, /No such device or address/);
+    assert.equal(granted.stderr.includes("Permission denied"), false, granted.stderr);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

@@ -44,8 +44,9 @@ Blank lines are skipped. Any other line shape is a hard error.
 
 The muse-ssh session (`realm ssh-session`) uses one shape from this vocabulary: a single
 `RO /` line (READ_FILE | READ_DIR | EXECUTE on the whole filesystem), with `RW` lines only on
-the workspace root, `/tmp`, `/dev/null` (exact file), the agent state dir and the
-`hosts/muse-ssh-active` marker dir. Per-path read grants (system dirs, `/proc`, install trees,
+the workspace root, `/tmp`, `/dev/null` (exact file), `/dev/tty` (exact file, muse-ssh
+only; the rule is skipped at launch when no terminal device can be opened — see the failure
+contract), the agent state dir and the `hosts/muse-ssh-active` marker dir. Per-path read grants (system dirs, `/proc`, install trees,
 startup files) are covered by `RO /` and dropped by the rules builder. Overlapping rules union
 in Landlock, so writes under the `RW` subtrees still succeed beneath `RO /` (probe-verified
 with this launcher; the C source is unchanged — the existing `RO` kind carries the grant).
@@ -63,7 +64,10 @@ CONNECT rule on a kernel below Landlock ABI 5, any Landlock syscall failure, and
 all print the reason to stderr and exit 97, as does a failed ABI probe (including in
 `--probe-abi` mode). The command is never exec'd unconfined. The single
 tolerated miss is an RO, FILE_RO, LIST or REFER path that does not exist: granting nothing for an absent system
-path (for example /opt on a minimal host) is safe.
+path (for example /opt on a minimal host) is safe. One RW exception: an RW rule naming exactly
+`/dev/tty` is skipped when the device cannot be opened at launch (ENOENT, or ENXIO with no
+controlling terminal); the wrapped process then gets ENXIO from its own open, which its caller
+tolerates. Every other missing RW path still exits 97.
 
 ## Limits
 

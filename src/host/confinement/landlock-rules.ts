@@ -6,8 +6,10 @@
 // restrictions, including children the agent spawns itself.
 //
 // The grant shape is deliberately narrow: read-write only on the bound project root, /tmp and
-// /dev/null (the one writable device: shell redirects to it must succeed; no other device is
-// writable); read-only on the system paths an agent binary needs, plus the Muse config
+// /dev/null (the one writable device in the narrow shape: shell redirects to it must succeed; no
+// other device is writable there — the controlling-terminal device /dev/tty joins the read-write
+// set only under the muse-ssh-only grantTerminalDevice input, see the TERMINAL DEVICE note
+// below); read-only on the system paths an agent binary needs, plus the Muse config
 // directory; LIST (READ_DIR only, never READ_FILE) on "/" and the parent of the Muse config
 // directory — the agent's Agent Definition source opens both anchors as O_RDONLY directories,
 // and EACCES there is fatal to it where an absent directory (ENOENT) is skipped; FILE_RO
@@ -36,7 +38,8 @@
 // The write-deny variant (writeDenyRootRead, passed only by the muse-ssh ssh-session caller)
 // replaces the per-path read-only sets with one read-only subtree on "/": READ_FILE | READ_DIR |
 // EXECUTE everywhere (the native launcher's RO mapping), while WRITE stays exactly on the
-// read-write set (workspace root, /tmp, /dev/null, the agent state dir, the marker dir).
+// read-write set (workspace root, /tmp, /dev/null, /dev/tty when grantTerminalDevice is set,
+// the agent state dir, the marker dir).
 // System dirs, /proc, the install trees, the agent binary dir and the startup files need no
 // per-path grants under this shape — each is already readable beneath RO / — so the builder
 // drops every covered RO/FILE_RO/LIST entry at build time (the existing covered-drop logic,
@@ -51,6 +54,22 @@
 // ~/.config/realm, daemon state under stateDir, and other processes' proc files (environ
 // included). Confinement protects WRITES outside the read-write set only; it is not a
 // read-discretion boundary. This ends the per-file grant rounds the narrow shape required.
+//
+// TERMINAL DEVICE (user-approved waiver, 2026-12-16): grantTerminalDevice (passed only by the
+// muse-ssh ssh-session caller) adds read-write on the exact /dev/tty device file. Confined, the
+// agent opens its controlling terminal RDWR at teardown; without this grant Landlock answers
+// EACCES and the session crashes (exit 1), where the unconfined open answers ENXIO (no
+// controlling terminal) and is tolerated — a confined full-syscall trace showed the six
+// /dev/tty EACCES denials as the only confined-only denials. The exact device path is the whole
+// grant: never the /dev directory and never a /dev/pts subtree — opening /dev/tty reaches the
+// session's own pts slave through the kernel tty layer, and a PTY launcher probe proved the
+// confined write lands on the terminal with no pts grant. The grant is optional at launch
+// time: the native launcher skips the /dev/tty rule when the device cannot be opened
+// (ENOENT/ENXIO, e.g. a launch with no controlling terminal) instead of exiting 97, so a host
+// without a terminal device still launches and the confined open then answers ENXIO. Disclose
+// the residual risk: a confined same-uid agent granted RW /dev/tty can write arbitrary bytes
+// (escape sequences included) to the user's terminal — the accepted cost of this waiver; the
+// grant still names only the session's own controlling terminal, reached through /dev/tty.
 //
 // Two caller-supplied agent directories extend the shape without widening it. agentBinDir is
 // the directory holding the agent command the session will exec: agent installs live outside
@@ -141,6 +160,12 @@ export interface ConfinementInput {
   // read-only, FILE_RO and LIST entries drop at build time; all closed-set validations still
   // run. Omitted/false gets exactly the narrow per-path grant set described above.
   readonly writeDenyRootRead?: boolean;
+  // Terminal device grant (muse-ssh host only; ssh-session passes true): read-write on the
+  // exact /dev/tty device file beside /dev/null, so the confined agent's teardown open of
+  // its controlling terminal answers ENXIO (tolerated) instead of Landlock EACCES (fatal).
+  // Omitted/false gets exactly the pre-terminal read-write set; the narrow shape never
+  // grants a terminal device. See the TERMINAL DEVICE note in the header.
+  readonly grantTerminalDevice?: boolean;
   readonly landlockAbi: number;
 }
 
@@ -210,6 +235,12 @@ function isStartupReadSource(home: string, path: string): boolean {
 // (Same precedent as the openshell sandbox profile's SANDBOX_WRITABLE_DEVICE_PATHS.)
 const WRITABLE_DEVICE_PATHS: readonly string[] = Object.freeze(["/dev/null"]);
 
+// The controlling-terminal device, granted read-write only under grantTerminalDevice
+// (muse-ssh only): the confined agent opens /dev/tty RDWR at teardown, and Landlock EACCES
+// there is fatal where ENXIO (no controlling terminal) is tolerated. Exact path only — never
+// the /dev directory and never a /dev/pts subtree (see the header TERMINAL DEVICE note).
+const TERMINAL_DEVICE_PATH: string = "/dev/tty";
+
 // Validates and normalizes one absolute path input. Newlines and NUL are rejected because the
 // rules file is line-based: a path containing one would inject extra rules.
 function normalizeAbsolutePath(value: string, field: string): string {
@@ -273,6 +304,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     throw new SchemaInvalidError("landlockAbi must be a non-negative integer");
   }
   const writeDenyRootRead = input.writeDenyRootRead === true;
+  const grantTerminalDevice = input.grantTerminalDevice === true;
   // Startup files are never caller-named arbitrary paths: each must match a closed
   // home-derived shape (the personal rules file, or <closed skill root>/<name>/SKILL.md).
   // A sibling secret, a deeper or shallower SKILL.md, or a path outside home is malformed.
@@ -463,6 +495,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     root,
     "/tmp",
     ...WRITABLE_DEVICE_PATHS,
+    ...(grantTerminalDevice ? [TERMINAL_DEVICE_PATH] : []),
     ...(agentStateDir === undefined ? [] : [agentStateDir]),
     ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
   ]);
@@ -503,6 +536,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     refer: freezeDeduped([
       ...ancestorDirs(root),
       ...WRITABLE_DEVICE_PATHS.flatMap((p) => ancestorDirs(p)),
+      ...(grantTerminalDevice ? ancestorDirs(TERMINAL_DEVICE_PATH) : []),
       ...ancestorDirs(museConfigDir),
       ...ancestorDirs(controlSocket),
       ...(agentBinDir === undefined ? [] : ancestorDirs(agentBinDir)),
