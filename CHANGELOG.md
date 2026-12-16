@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.8] - 2026-12-16
+
+### Added
+- feat(init): enable shell in the init policy template and name the fix in SHELL_NOT_ALLOWED (#387) (4584b8ff)
+
 ## [0.18.7] - 2026-12-15
 
 ### Fixed
