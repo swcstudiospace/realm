@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.17] - 2026-12-16
+
+### Added
+- feat(tools): daemon-side git tool on the bound workspace (P-SPE-26, ruling B) (#398) (eb15e499)
+
 ## [0.18.16] - 2026-12-16
 
 ### Changed
