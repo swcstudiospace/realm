@@ -67,10 +67,31 @@ export function paintToggleOnce(session: ActiveSession, text: string): boolean {
 
 const lastPainted = new WeakMap<OmpStatusUi, string>();
 
-export function renderRealmStatus(ui: OmpStatusUi, snapshot: StateSnapshot, _mode: PolicyMode | null, _confirmed: boolean, reconnectCode?: string): boolean {
+// The one line a sandbox-off session shows (P105): the realm is deliberately not consulted, so nothing here is a daemon reading.
+const SANDBOX_OFF_TEXT = "○ realm sandbox OFF";
+
+// What follows the label while the realm is unbound under fail-closed (P105): after a `realm down` the guard keeps refusing host
+// mutations, and nothing re-binds or switches the sandbox off on its own, so the operator is told the two ways out.
+const REALM_DOWN_HINT = "realm down — /realm-up to rebind or /realm-off for native Omp";
+
+export function renderRealmStatus(ui: OmpStatusUi, snapshot: StateSnapshot, mode: PolicyMode | null, _confirmed: boolean, reconnectCode?: string): boolean {
   const display = displayStatus(snapshot);
   const marker = display.label === STATUS_LABELS.active ? "●" : "○";
-  const text = `${marker} ${display.label}${reconnectCode === undefined ? "" : ` (${reconnectCode})`}`;
+  const hint = snapshot.state === "unbound" && mode === "fail-closed" && reconnectCode === undefined ? `: ${REALM_DOWN_HINT}` : "";
+  const text = `${marker} ${display.label}${reconnectCode === undefined ? "" : ` (${reconnectCode})`}${hint}`;
+  return writeWidget(ui, text);
+}
+
+// Paints the sandbox-off line and records it as the session's shown state, so view() and the poll stay in step with it.
+export function paintSandboxOff(session: ActiveSession): boolean {
+  const painted = writeWidget(session.ctx.ui, SANDBOX_OFF_TEXT);
+  if (painted) {
+    shownBySession.set(session, { state: "unbound", code: undefined });
+  }
+  return painted;
+}
+
+function writeWidget(ui: OmpStatusUi, text: string): boolean {
   if (lastPainted.get(ui) === text) {
     return true;
   }

@@ -49,7 +49,7 @@ import {
   type ResolvedBoot,
 } from "../host/boot.js";
 import { hostToolSetOf, modeOf, setHostMode, type HostToolSet } from "./host-tools.js";
-import { nowIso, notifyPaintTransition, paint, paintError, paintRefusal, paintStatusRead, shownBySession } from "./status-render.js";
+import { nowIso, notifyPaintTransition, paint, paintError, paintRefusal, paintSandboxOff, paintStatusRead, shownBySession } from "./status-render.js";
 
 // Status rendering lives in ./status-render.js (extracted to keep this module under the size
 // ratchet); the names below stay importable from here, unchanged.
@@ -133,6 +133,12 @@ export interface RealmPluginOptions {
   readonly onAttach?: (outcome: PluginAttachOutcome) => void;
   // Called once when a live session ends, after its timers are cleared and its client closed. A throw is routed to the notice surface.
   readonly onSessionEnd?: () => void;
+  // Starts the registration in sandbox-off (P105): the edge sets it from REALM_OMP_SANDBOX=off or the marker file. Absent, the plugin
+  // starts sandboxed, as before. A sandbox-off session attaches nothing and polls nothing until /realm-on or /realm-up.
+  readonly startSandboxOff?: boolean;
+  // Sends `down` for the workspace to the daemon (the /realm-down command). Rejects with the daemon's catalogue code. Absent, the
+  // command refuses and the sandbox stays as it is. The plugin reads no socket itself: the edge builds this.
+  readonly bringDown?: (workspaceRoot: string) => Promise<void>;
 }
 
 // What one settled attach reports: the state the daemon reported, or the catalogue code that failed it. Never a path or daemon text.
@@ -147,6 +153,8 @@ export interface RealmPluginView {
   readonly mode: PolicyMode | null;
   readonly link: BootLink;
   readonly code?: string;
+  // Present, and true, only while the session is in sandbox-off (P105).
+  readonly sandboxOff?: true;
 }
 
 export interface RealmPluginHandle {
@@ -160,6 +168,9 @@ export interface ActiveSession {
   readonly attachedCwd: string;
   // The host tool set this plugin shares across sessions (see HostToolSet).
   readonly tools: HostToolSet;
+  // True while the operator has switched the sandbox off for this session (P105): the guard passes host tools, the Realm tools
+  // refuse with REALM_SANDBOX_OFF, and nothing talks to the daemon. Only /realm-off, /realm-down and the load-time opt-out set it.
+  sandboxOff: boolean;
   // Live client, or null while the host is disconnected.
   client: DaemonClient | null;
   // Last mode successfully applied and read back for this session; null until the first success.
@@ -192,6 +203,13 @@ export const REALM_RETRY_COMMAND = "realm-retry";
 
 // The heal command (Phase 94): command-only like retry, never a model tool.
 const REALM_HEAL_COMMAND = "realm-heal";
+
+// The sandbox-control commands (P104/P105): all command-only, none a model tool. /realm-down sends `down` and then enters sandbox-off;
+// /realm-up re-ups the session and leaves it; /realm-off and /realm-on switch the sandbox off and on without the daemon sending down.
+const REALM_DOWN_COMMAND = "realm-down";
+const REALM_UP_COMMAND = "realm-up";
+const REALM_OFF_COMMAND = "realm-off";
+const REALM_ON_COMMAND = "realm-on";
 
 // The Omp plugin toggle text line (SCR-OmpPluginToggle, AC-36/AC-37): exactly two states, text never
 // position/color alone; switch target 48x28 px (WCAG 2.2 SC 2.5.8). The plugin never paints this line;
@@ -300,15 +318,15 @@ function runCallback(session: ActiveSession, callback: () => void): void {
   }
 }
 
-// The retry command's reply for one attach outcome.
-function describeRetry(outcome: AttachOutcome): string {
+// The reply of a command that re-runs the attach path (retry, up, on) for one attach outcome. verb names the command in the text.
+function describeRetry(outcome: AttachOutcome, verb = "retry"): string {
   if (outcome.outcome === "attached") {
-    return `realm retry: ${outcome.snapshot.state} (${outcome.snapshot.reason})`;
+    return `realm ${verb}: ${outcome.snapshot.state} (${outcome.snapshot.reason})`;
   }
   if (outcome.outcome === "failed") {
-    return `realm retry refused: ${withRefusalCause(outcome.code, outcome.causeCode)}`;
+    return `realm ${verb} refused: ${withRefusalCause(outcome.code, outcome.causeCode)}`;
   }
-  return "realm retry superseded";
+  return `realm ${verb} superseded`;
 }
 
 
@@ -339,6 +357,10 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
   // after shutdown, or after a newer attach started, releases its client and paints nothing.
   let live: ActiveSession | null = null;
   let attempt = 0;
+  // Whether the sandbox is switched off (P105). It belongs to the registration, not to one session: the host tool set it restores is
+  // shared by every session of the process, so a new session starts the way the last one left it. Only an explicit operator action
+  // changes it (the load-time opt-out, /realm-off, /realm-down, /realm-on, /realm-up); a daemon failure or an external `realm down` never does.
+  let sandboxOff = options.startSandboxOff === true;
   // The re-attach policy, or null while re-attach is off (the default). The plugin reads no environment: the edge passes the switch.
   const reattachOption = options.reattach;
   const reattach = reattachOption !== undefined && reattachOption.enabled ? { random: reattachOption.random } : null;
@@ -675,33 +697,151 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     }
   };
 
-  // Dispatcher-owned retry: the command re-runs the attach path and reports its outcome. A manual
-  // retry starts clean: any stale adopted-after-refusal client is released and the error stamp is
-  // reset, so the connecting paint carries no stale code and the old client terminates exactly
+  // Re-runs the attach path for a session and reports its outcome. A manual rebind starts clean: any stale adopted-after-refusal
+  // client is released and the error stamp is reset, so the connecting paint carries no stale code and the old client terminates exactly
   // once. The in-flight attach refusal above stays untouched, as do the wait cancel and the
   // counter reset below. attach() would close the client itself; the release here only moves the
   // termination before the new attempt, and the stamp reset only clears what the new paints rewrite.
-  const retryRealm = async (): Promise<string> => {
-    const session = live;
-    if (session === null) {
-      return "realm not started";
-    }
+  const rebind = async (session: ActiveSession, verb: string): Promise<string> => {
     if (reattach === null) {
       releaseClient(session);
       session.errorStamp = null;
-      return describeRetry(await attachAndReport(session));
+      return describeRetry(await attachAndReport(session), verb);
     }
     if (session.link === "attaching") {
       // An attach is already in flight, and a second one would race it. The move is refused and reported by moveLink.
       moveLink(session, "attaching");
-      return "realm retry: an attach is already in progress";
+      return `realm ${verb}: an attach is already in progress`;
     }
     releaseClient(session);
     session.errorStamp = null;
     cancelWait(session);
     session.reattachCount = 0;
     moveLink(session, "attaching");
-    return describeRetry(await attachCycle(session));
+    return describeRetry(await attachCycle(session), verb);
+  };
+
+  // Dispatcher-owned retry: the command re-runs the attach path and reports its outcome. A sandbox-off session has no attach to retry.
+  const retryRealm = async (): Promise<string> => {
+    const session = live;
+    if (session === null) {
+      return "realm not started";
+    }
+    if (session.sandboxOff) {
+      return "realm sandbox is OFF; run /realm-on to use the realm";
+    }
+    return rebind(session, "retry");
+  };
+
+  // Arms the repaint poll of a session that has none.
+  const armPoll = (session: ActiveSession): void => {
+    session.poll = {
+      handle: session.ctx.setInterval(() => {
+        runDetached(session, repaint(session));
+      }, bounds.statusPollMs),
+    };
+  };
+
+  // Puts the session in sandbox-off (P105). Everything that talks to the daemon stops: in-flight attaches are superseded, the
+  // re-attach wait and the repaint poll are cleared, and the client is closed (closed, never taken down: no `down` is sent here). Then every
+  // built-in the plugin removed is given back, the same restore the advisory mode does, and the off line is painted. Resolves to the
+  // catalogue code that stopped the restore, or null when the host tool set read back as restored. Calling it again re-runs the restore.
+  const settleOff = async (session: ActiveSession): Promise<string | null> => {
+    attempt += 1;
+    sandboxOff = true;
+    session.sandboxOff = true;
+    cancelWait(session);
+    if (session.poll !== null) {
+      session.ctx.clearTimer(session.poll.handle);
+      session.poll = null;
+    }
+    releaseClient(session);
+    session.mode = null;
+    session.refusal = null;
+    session.errorStamp = null;
+    session.link = "off";
+    paintSandboxOff(session);
+    try {
+      await setHostMode(session.tools, "advisory", () => live === session && session.sandboxOff);
+      return null;
+    } catch (error: unknown) {
+      return codeOfError(error);
+    }
+  };
+
+  // Leaves sandbox-off: the next attach re-applies the daemon's mode, fail-closed removal included. The link goes to "failed", the one
+  // sub-state the table lets an attach leave without a wait, so the shared rebind path runs unchanged.
+  const leaveOff = (session: ActiveSession): void => {
+    sandboxOff = false;
+    session.sandboxOff = false;
+    session.link = reattach === null ? "off" : "failed";
+    if (session.poll === null) {
+      armPoll(session);
+    }
+  };
+
+  const OFF_DONE = "realm sandbox OFF: host tools restored and no longer refused; Realm tools refuse with REALM_SANDBOX_OFF; /realm-on returns to the sandbox";
+  const offReply = (failure: string | null): string =>
+    failure === null ? OFF_DONE : `realm sandbox OFF, but the host tools could not be restored (${failure}); run /realm-off again`;
+
+  // /realm-off: enter sandbox-off. Never sends `down` and never needs the daemon.
+  const offRealm = async (): Promise<string> => {
+    const session = live;
+    if (session === null) {
+      return "realm not started";
+    }
+    return offReply(await settleOff(session));
+  };
+
+  // /realm-down: `down` for this session through the daemon, then sandbox-off. A `down` that fails leaves the sandbox on: a failed
+  // daemon never switches the guard off by itself.
+  const downRealm = async (): Promise<string> => {
+    const session = live;
+    if (session === null) {
+      return "realm not started";
+    }
+    if (session.sandboxOff) {
+      return "realm sandbox is already OFF; run /realm-on to use the realm";
+    }
+    const bringDown = options.bringDown;
+    if (bringDown === undefined) {
+      return "realm down is not available";
+    }
+    try {
+      await bringDown(session.attachedCwd);
+    } catch (error: unknown) {
+      return `realm down failed (${codeOfError(error)}); the sandbox stays on; /realm-off switches it off without the daemon`;
+    }
+    if (live !== session) {
+      return "realm down superseded";
+    }
+    const failure = await settleOff(session);
+    return failure === null ? `realm down: ${OFF_DONE}` : `realm down: ${offReply(failure)}`;
+  };
+
+  // /realm-on: leave sandbox-off and attach, which re-applies fail-closed removal. /realm-up does the same, and also rebinds a session that
+  // an external `realm down` unbound while the sandbox was still on.
+  const onRealm = async (): Promise<string> => {
+    const session = live;
+    if (session === null) {
+      return "realm not started";
+    }
+    if (!session.sandboxOff) {
+      return "realm sandbox is already ON";
+    }
+    leaveOff(session);
+    return `realm sandbox ON; ${await rebind(session, "on")}`;
+  };
+
+  const upRealm = async (): Promise<string> => {
+    const session = live;
+    if (session === null) {
+      return "realm not started";
+    }
+    if (session.sandboxOff) {
+      leaveOff(session);
+    }
+    return rebind(session, "up");
   };
 
   // Begins a session for the context's working directory: a second begin replaces the first, so the previous client and its
@@ -712,6 +852,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       ctx,
       attachedCwd: ctx.cwd,
       tools: hostTools,
+      sandboxOff,
       client: null,
       mode: null,
       timers: new Map(),
@@ -727,11 +868,20 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       },
     };
     live = session;
-    session.poll = {
-      handle: ctx.setInterval(() => {
-        runDetached(session, repaint(session));
-      }, bounds.statusPollMs),
-    };
+    if (sandboxOff) {
+      // A session that starts in sandbox-off arms no poll and attaches nothing; it only restores whatever an earlier session removed.
+      ctx.ui.notify("realm sandbox OFF at session start; /realm-on to use the realm");
+      runDetached(
+        session,
+        settleOff(session).then((failure) => {
+          if (failure !== null) {
+            ctx.ui.notify(offReply(failure));
+          }
+        }),
+      );
+      return;
+    }
+    armPoll(session);
     // Detached: the handler returns while the attach runs, and the outcome paints itself.
     if (reattach === null) {
       runDetached(session, attachAndReport(session));
@@ -765,6 +915,10 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
   const callDaemon: DaemonCall = async (call) => {
     const session = live;
     const client = session?.client ?? null;
+    if (session !== null && session.sandboxOff) {
+      // No Realm tool reaches the daemon while the sandbox is off, so nothing is written under the realm's name and none is refused as a lost link.
+      throw makeRealmError("REALM_SANDBOX_OFF");
+    }
     if (session === null || client === null) {
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
@@ -803,7 +957,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       return { state: "unbound", mode: null, link: "off" };
     }
     const shown = shownBySession.get(session);
-    const base = { state: shown?.state ?? "unbound", mode: session.mode, link: session.link };
+    const base = { state: shown?.state ?? "unbound", mode: session.mode, link: session.link, ...(session.sandboxOff ? { sandboxOff: true as const } : {}) };
     return shown?.code === undefined ? base : { ...base, code: shown.code };
   };
 
@@ -835,6 +989,22 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
   pi.registerCommand(REALM_HEAL_COMMAND, {
     description: "Diagnose the realm and apply its typed repairs through the daemon heal tool.",
     handler: healRealm,
+  });
+  pi.registerCommand(REALM_DOWN_COMMAND, {
+    description: "Take this session's realm down through the daemon, then switch the sandbox off for native Omp tools.",
+    handler: downRealm,
+  });
+  pi.registerCommand(REALM_UP_COMMAND, {
+    description: "Bring this session's realm up again (rebinds after a realm down) and leave sandbox-off.",
+    handler: upRealm,
+  });
+  pi.registerCommand(REALM_OFF_COMMAND, {
+    description: "Switch the sandbox off for this session: restore the native Omp tools; the daemon is not touched.",
+    handler: offRealm,
+  });
+  pi.registerCommand(REALM_ON_COMMAND, {
+    description: "Switch the sandbox back on: re-apply the fail-closed tool set and attach to the daemon.",
+    handler: onRealm,
   });
   return { tools: hostTools, view };
 }
@@ -883,6 +1053,11 @@ export async function guardHostToolCall(
       return { block: true, reason: "realm not started" };
     }
     return backstopVerdict(toolName, null, PASS_THROUGH_HOST_TOOLS);
+  }
+  if (session.sandboxOff) {
+    // The operator switched the sandbox off (P105): host tools run natively. The Realm tools that share a built-in's name still reach
+    // callDaemon, which refuses them with REALM_SANDBOX_OFF, so nothing is mistaken for a sandboxed write.
+    return undefined;
   }
   if (PASS_THROUGH_HOST_TOOLS.includes(toolName) && toolName !== REALM_WRITE_NAME && toolName !== REALM_EDIT_NAME && toolName !== REALM_ROLLBACK_NAME && toolName !== REALM_CHECKPOINT_CREATE_NAME && toolName !== REALM_CHECKPOINT_RESTORE_NAME) {
     return undefined;

@@ -44,3 +44,14 @@ explicit `REALM_OMP_ENABLED=1` turns the plugin on; unset and `0` keep it
 fully disconnected (0 tools, 0 handlers, no attach). The persisted
 manifest default (`BOOT_BOUNDS.enabled`) is unchanged. No other file in
 this decision changes.
+
+## Amended 2026-12-16: the installed setting decides when the variable is unset
+
+`REALM_OMP_ENABLED`, when set, still decides (`1` on, `0` off, anything else
+`SCHEMA_INVALID`). When it is unset, the boot setting `realm host install omp`
+persisted decides: the installed shim carries `boot.enabled: true`, so an
+installed Realm is on. A plugin with no installed setting (a linked checkout)
+stays off. An off plugin now writes one stderr line and shows one notice per
+session start, `realm plugin disabled: <reason>`. The persisted-manifest default
+and the fail-closed policy default are unchanged. The sandbox-off commands that
+sit beside this toggle are in `docs/integration/omp.md`.

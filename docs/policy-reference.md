@@ -198,6 +198,10 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
 - **Type:** `boolean` (the `shellEnabled` property of `src/core/policy.schema.json`;
   `Policy.shellEnabled` in `src/contract/validate.ts`).
 - **Default:** `false` (the `shellEnabled` property of `src/core/policy.schema.json`).
+  The schema default is unchanged, so a policy file that omits the key, and a
+  missing policy file, refuse the shell form. The policy template that
+  `realm init` writes sets `"shellEnabled": true` (`src/cli/init.ts`), so a
+  freshly initialised install permits it; set `false` there to turn it off.
 - **Effect:** `false` refuses the shell form of `exec`; `true` permits it.
   The argv form always passes this gate. The check decides only and never
   spawns a process; it runs on input that already passed `validate("tools",
@@ -209,6 +213,11 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   (`ToolDispatcher.#exec`, `src/tools/dispatch.ts`; stage order in the
   header comment of `src/tools/dispatch.ts`). The shell form then runs as
   `["/bin/sh", "-c", script]` (`ToolDispatcher.#exec`).
+- **Not a containment boundary:** the argv form `["sh", "-c", script]` is
+  equivalent and always passes this gate, so the flag only decides which form
+  of `exec` is accepted. The `SHELL_NOT_ALLOWED` reason says to set
+  `shellEnabled` to `true` or to pass that argv form. Containment comes from
+  the sandbox, not from this gate.
 
 ## `startupBudgetMs`
 
