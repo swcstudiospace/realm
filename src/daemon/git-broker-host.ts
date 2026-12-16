@@ -144,6 +144,7 @@ export function spawnGitBrokerRelay(environment: EnvironmentLike): RelaySpawner 
 // summary (the last bytes, where git puts its refusal), and neither stream is ever logged here.
 const GIT_STDOUT_MAX_CHARS = 1_048_576;
 const GIT_STDERR_MAX_CHARS = 4_096;
+const GIT_TIMEOUT_MS = 120_000;
 
 export type HostGitRunner = (argv: readonly string[], cwd: string, sourceEnv: EnvironmentLike) => Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>;
 
@@ -157,6 +158,12 @@ const SAFE_GIT_CONFIG: readonly string[] = Object.freeze([
   "-c", "core.fsmonitor=false",
   "-c", "core.sshCommand=ssh",
   "-c", "core.pager=cat",
+  "-c", "diff.external=",
+  "-c", "commit.gpgsign=false",
+  "-c", "gpg.program=gpg",
+  "-c", "gpg.ssh.program=ssh-keygen",
+  "-c", "gpg.format=openpgp",
+  "-c", "extensions.worktreeConfig=false",
 ]);
 
 export const runHostGit: HostGitRunner = (argv, cwd, sourceEnv) =>
@@ -165,6 +172,12 @@ export const runHostGit: HostGitRunner = (argv, cwd, sourceEnv) =>
     let stdout = "";
     let stderrTail = "";
     let over = false;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, GIT_TIMEOUT_MS);
+    timer.unref();
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       stdout += chunk;
@@ -177,8 +190,16 @@ export const runHostGit: HostGitRunner = (argv, cwd, sourceEnv) =>
     child.stderr.on("data", (chunk: string) => {
       stderrTail = (stderrTail + chunk).slice(-GIT_STDERR_MAX_CHARS);
     });
-    child.on("error", reject);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
     child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(makeRealmError("TOOL_TIMEOUT"));
+        return;
+      }
       if (over) {
         reject(makeRealmError("POLICY_DENIED"));
         return;

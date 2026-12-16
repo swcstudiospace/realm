@@ -93,7 +93,13 @@ function isDangerousLocalKey(key: string, isNetwork: boolean): boolean {
   if (lower.startsWith("filter.")) {
     return true;
   }
-  if (lower.startsWith("diff.") && (lower.endsWith(".command") || lower.endsWith(".textconv"))) {
+  if (lower.startsWith("diff.") && (lower.endsWith(".command") || lower.endsWith(".textconv") || lower === "diff.external")) {
+    return true;
+  }
+  if (lower === "gpg.program" || lower === "gpg.ssh.program" || lower === "commit.gpgsign" || lower === "gpg.format" || (lower.startsWith("gpg.") && lower.endsWith(".program"))) {
+    return true;
+  }
+  if (lower === "extensions.worktreeconfig") {
     return true;
   }
   if (isNetwork && lower.startsWith("url.") && (lower.endsWith(".insteadof") || lower.endsWith(".pushinsteadof"))) {
@@ -110,15 +116,24 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   if (outcome.exitCode !== 0) {
     return;
   }
-  for (const line of outcome.stdout.split("\n")) {
-    if (line === "") {
-      continue;
+  const scan = (stdout: string): void => {
+    for (const line of stdout.split("\n")) {
+      if (line === "") {
+        continue;
+      }
+      const equals = line.indexOf("=");
+      const key = equals === -1 ? line : line.slice(0, equals);
+      if (isDangerousLocalKey(key, isNetwork)) {
+        throw makeRealmError("POLICY_DENIED");
+      }
     }
-    const equals = line.indexOf("=");
-    const key = equals === -1 ? line : line.slice(0, equals);
-    if (isDangerousLocalKey(key, isNetwork)) {
-      throw makeRealmError("POLICY_DENIED");
-    }
+  };
+  scan(outcome.stdout);
+  // With extensions.worktreeConfig=true the later git invocation also reads .git/config.worktree,
+  // which `--local` alone never lists. Scan that scope too so exec keys planted there are caught.
+  const worktreeOutcome = await run(["config", "--worktree", "--list"]);
+  if (worktreeOutcome.exitCode === 0) {
+    scan(worktreeOutcome.stdout);
   }
 }
 
@@ -253,7 +268,7 @@ function localArgv(params: GitParams): readonly string[] {
     case "status":
       return ["status", "--porcelain=v2", "--branch"];
     case "diff": {
-      const argv = ["diff"];
+      const argv = ["diff", "--no-ext-diff"];
       if (params.staged === true) {
         argv.push("--cached");
       }
@@ -363,7 +378,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
     throw makeRealmError("POLICY_DENIED");
   }
   const argv: readonly string[] =
-    params.op === "fetch" ? ["fetch", "origin"] : params.op === "pull" ? ["pull", "--ff-only", "origin", branch] : ["push", "origin", branch];
+    params.op === "fetch" ? ["fetch", "origin", branch] : params.op === "pull" ? ["pull", "--ff-only", "origin", branch] : ["push", "origin", branch];
   const summary = `git ${params.op} ${remote.host}/${remote.repo}`;
   return deps.audited(summary, async () => valueOf(params.op, branch, await run(argv)));
 }
