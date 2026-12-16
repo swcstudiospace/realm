@@ -82,7 +82,7 @@ export function gitClassOf(op: string): GitClass {
 // are neutralized by the runner's -c overrides (src/daemon/git-broker-host.ts) instead, so their
 // local presence does not refuse the op; the multi-valued or arbitrarily-named helpers below cannot
 // be overridden with one -c, so their local presence refuses the whole op.
-function isDangerousLocalKey(key: string, isNetwork: boolean): boolean {
+function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, boundRoot: string): boolean {
   const lower = key.toLowerCase();
   if (lower === "credential.helper" || (lower.startsWith("credential.") && lower.endsWith(".helper"))) {
     return true;
@@ -102,6 +102,32 @@ function isDangerousLocalKey(key: string, isNetwork: boolean): boolean {
   if (lower === "extensions.worktreeconfig") {
     return true;
   }
+  // Working-tree and repository redirection (F-4): a bare repository or a worktree pointing
+  // anywhere but the bound root would move every later op's tree outside it. The judgement is
+  // value-aware because every ordinary repository's local config carries core.bare=false.
+  // The runner also pins GIT_WORK_TREE/GIT_CEILING_DIRECTORIES to the bound root, so a value
+  // that slips judgement still cannot move the tree; the refusal keeps the two in agreement.
+  if (lower === "core.bare") {
+    return value.toLowerCase() === "true";
+  }
+  if (lower === "core.worktree") {
+    return value !== boundRoot;
+  }
+  // The submodule family (F-1): a submodule update command, a recurse switch or an unjudged
+  // submodule URL must never come from the workspace's own config; the runner's -c overrides
+  // also force recurse off for every op.
+  if (lower.startsWith("submodule.")) {
+    return true;
+  }
+  // Includes pull further config files into every git invocation; the scan follows them, but
+  // a bound workspace's repository has no need to define them locally.
+  if (lower === "include.path" || lower.startsWith("includeif.")) {
+    return true;
+  }
+  // Transport protocol policy is the host's, never the workspace's.
+  if (lower.startsWith("protocol.") && lower.endsWith(".allow")) {
+    return true;
+  }
   if (isNetwork && lower.startsWith("url.") && (lower.endsWith(".insteadof") || lower.endsWith(".pushinsteadof"))) {
     return true;
   }
@@ -111,7 +137,7 @@ function isDangerousLocalKey(key: string, isNetwork: boolean): boolean {
 // Refuses when the local config defines a workspace-controlled command that an op would execute.
 // A non-zero exit means there is no local config to judge (not a repository, for example); the op's
 // own outcome then reports the failure, so this check stays out of the way.
-async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<GitRunOutcome>, isNetwork: boolean): Promise<void> {
+async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<GitRunOutcome>, isNetwork: boolean, boundRoot: string): Promise<void> {
   const outcome = await run(["config", "--local", "--list"]);
   if (outcome.exitCode !== 0) {
     return;
@@ -123,7 +149,8 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       }
       const equals = line.indexOf("=");
       const key = equals === -1 ? line : line.slice(0, equals);
-      if (isDangerousLocalKey(key, isNetwork)) {
+      const value = equals === -1 ? "" : line.slice(equals + 1);
+      if (isDangerousLocalKey(key, value, isNetwork, boundRoot)) {
         throw makeRealmError("POLICY_DENIED");
       }
     }
@@ -350,7 +377,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
   const run = async (argv: readonly string[]): Promise<GitRunOutcome> => runGit(argv, cwd);
 
   if (gitClassOf(params.op) !== "network") {
-    await assertLocalConfigSafe(run, false);
+    await assertLocalConfigSafe(run, false, cwd);
     const argv = localArgv(params);
     const path = params.op === "checkout" || params.op === "branch_create" ? `git ${params.op} ${params.name ?? ""}` : `git ${params.op}`;
     return deps.audited(path, async () => valueOf(params.op, undefined, await run(argv)));
@@ -362,7 +389,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
   if (credentials === undefined || !credentials.enabled) {
     throw makeRealmError("POLICY_DENIED");
   }
-  await assertLocalConfigSafe(run, true);
+  await assertLocalConfigSafe(run, true, cwd);
   const branchOutcome = await run(["symbolic-ref", "--short", "HEAD"]);
   const branch = branchOutcome.exitCode === 0 ? branchOutcome.stdout.trim() : "";
   if (branch === "") {

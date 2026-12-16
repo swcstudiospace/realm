@@ -173,6 +173,151 @@ void test("git push refuses an unlisted repository and never runs the push argv"
   ]);
 });
 
+void test("git refuses ops whose local config plants a host command or a redirection", async (t) => {
+  const hostileListings = [
+    "credential.helper=!evil\n",
+    "credential.https://github.com.helper=!evil\n",
+    "core.askpass=/tmp/evil\n",
+    "filter.lfs.clean=evil %f\n",
+    "diff.foo.textconv=evil\n",
+    "diff.external=/tmp/evil\n",
+    "gpg.program=/tmp/evil\n",
+    "commit.gpgsign=true\n",
+    "extensions.worktreeconfig=true\n",
+    "core.worktree=/home/someone\n",
+    "core.bare=true\n",
+    "submodule.evil.update=!evil\n",
+    "submodule.recurse=true\n",
+    "include.path=/tmp/evilconfig\n",
+    "protocol.ext.allow=always\n",
+  ];
+  for (const listing of hostileListings) {
+    const h = makeHarness(t, {
+      gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: listing }, status: { exitCode: 0, stdout: "" } }),
+    });
+    const outcome = await h.dispatcher.call({ git: { op: "status" } });
+    assert.deepEqual(outcome, refusal("git", "POLICY_DENIED", false), listing);
+    assert.ok(h.gitRuns.every((argv) => argv[0] === "config"), `no op argv ran for ${listing}`);
+  }
+});
+
+void test("git refuses a worktree-scope hostile key and a network url rewrite, and passes a benign config", async (t) => {
+  const worktreeHostile = makeHarness(t, {
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" },
+      "config --worktree --list": { exitCode: 0, stdout: "filter.x.smudge=evil %f\n" },
+      status: { exitCode: 0, stdout: "" },
+    }),
+  });
+  assert.deepEqual(await worktreeHostile.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+
+  const rewrite = makeHarness(t, {
+    policy: NETWORK_POLICY,
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "url.https://evil.example.insteadof=https://github.com/\n" },
+    }),
+  });
+  assert.deepEqual(await rewrite.dispatcher.call({ git: { op: "fetch" } }), refusal("git", "POLICY_DENIED", false));
+  assert.ok(rewrite.gitRuns.every((argv) => argv[0] === "config"), "the rewrite refused fetch before any fetch argv");
+
+  const benign = makeHarness(t, {
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nremote.origin.url=https://github.com/swcstudiospace/agent-realm.git\nbranch.main.remote=origin\n" },
+      status: { exitCode: 0, stdout: "## main\n" },
+    }),
+  });
+  const outcome = await benign.dispatcher.call({ git: { op: "status" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "git") {
+    assert.fail("expected a done status over a benign config");
+  }
+  assert.equal(outcome.value.output, "## main\n");
+});
+
+void test("git fetch and pull run their ff-only argv after the allowlist passes", async (t) => {
+  const h = makeHarness(t, {
+    policy: NETWORK_POLICY,
+    gitRunner: fakeRunner({
+      "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
+      "remote get-url origin": { exitCode: 0, stdout: "https://github.com/swcstudiospace/agent-realm.git\n" },
+      fetch: { exitCode: 0, stdout: "" },
+      pull: { exitCode: 0, stdout: "" },
+    }),
+  });
+  const fetched = await h.dispatcher.call({ git: { op: "fetch" } });
+  if (fetched.outcome !== "done" || fetched.tool !== "git") {
+    assert.fail("expected a done fetch");
+  }
+  assert.equal(fetched.value.branch, "feat/x");
+  const pulled = await h.dispatcher.call({ git: { op: "pull" } });
+  if (pulled.outcome !== "done" || pulled.tool !== "git") {
+    assert.fail("expected a done pull");
+  }
+  assert.deepEqual(h.gitRuns.filter((argv) => argv[0] === "fetch" || argv[0] === "pull"), [
+    ["fetch", "origin", "feat/x"],
+    ["pull", "--ff-only", "origin", "feat/x"],
+  ]);
+});
+
+void test("git network ops refuse a detached HEAD and an unparseable remote", async (t) => {
+  const detached = makeHarness(t, {
+    policy: NETWORK_POLICY,
+    gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 128, stdout: "", stderr: "fatal: ref HEAD is not a symbolic ref\n" } }),
+  });
+  assert.deepEqual(await detached.dispatcher.call({ git: { op: "fetch" } }), refusal("git", "POLICY_DENIED", false));
+
+  const odd = makeHarness(t, {
+    policy: NETWORK_POLICY,
+    gitRunner: fakeRunner({
+      "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
+      "remote get-url origin": { exitCode: 0, stdout: "/local/path/repo\n" },
+    }),
+  });
+  assert.deepEqual(await odd.dispatcher.call({ git: { op: "fetch" } }), refusal("git", "POLICY_DENIED", false));
+});
+
+void test("git push judges ssh and scp-shaped remotes against the same allowlist", async (t) => {
+  for (const url of ["git@github.com:swcstudiospace/agent-realm.git", "ssh://git@github.com/swcstudiospace/agent-realm.git"]) {
+    const h = makeHarness(t, {
+      policy: NETWORK_POLICY,
+      gitRunner: fakeRunner({
+        "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
+        "remote get-url --push origin": { exitCode: 0, stdout: `${url}\n` },
+        push: { exitCode: 0, stdout: "" },
+      }),
+    });
+    const outcome = await h.dispatcher.call({ git: { op: "push" } });
+    if (outcome.outcome !== "done" || outcome.tool !== "git") {
+      assert.fail(`expected a done push for ${url}`);
+    }
+    assert.equal(outcome.value.branch, "feat/x");
+    assert.deepEqual(h.gitRuns.at(-1), ["push", "origin", "feat/x"]);
+  }
+});
+
+void test("git log defaults, branch_list, and output truncation", async (t) => {
+  const big = "x".repeat(70_000);
+  const h = makeHarness(t, {
+    gitRunner: fakeRunner({
+      log: { exitCode: 0, stdout: big },
+      branch: { exitCode: 0, stdout: "  main\n  feat/x\n" },
+    }),
+  });
+  const logged = await h.dispatcher.call({ git: { op: "log" } });
+  if (logged.outcome !== "done" || logged.tool !== "git") {
+    assert.fail("expected a done log");
+  }
+  assert.equal(logged.value.truncated, true);
+  assert.ok(logged.value.output.length < big.length, "the output is capped");
+  const listed = await h.dispatcher.call({ git: { op: "branch_list" } });
+  if (listed.outcome !== "done" || listed.tool !== "git") {
+    assert.fail("expected a done branch_list");
+  }
+  assert.deepEqual(h.gitRuns.filter((argv) => argv[0] === "log" || argv[0] === "branch"), [
+    ["log", "--oneline", "-10"],
+    ["branch", "--format=%(refname:short)"],
+  ]);
+});
+
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {
   const h = makeHarness(t, {
     gitRunner: fakeRunner({ status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" } }),

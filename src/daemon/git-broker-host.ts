@@ -148,6 +148,9 @@ const GIT_TIMEOUT_MS = 120_000;
 
 export type HostGitRunner = (argv: readonly string[], cwd: string, sourceEnv: EnvironmentLike) => Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>;
 
+// The worktree and the discovery ceiling are pinned to the bound root (the spawn cwd) through
+// the environment, which outranks config: a workspace-written core.worktree cannot move the
+// tree, and repository discovery cannot ascend above the bound root (F-3/F-4).
 // Command-line config that outranks the workspace's .git/config (writable through the host-side file
 // tools) for the single-valued keys that run host commands: hooks, fsmonitor, a custom ssh command
 // and the pager. The multi-valued or arbitrarily-named helpers (credential.helper, filter drivers,
@@ -164,11 +167,15 @@ const SAFE_GIT_CONFIG: readonly string[] = Object.freeze([
   "-c", "gpg.ssh.program=ssh-keygen",
   "-c", "gpg.format=openpgp",
   "-c", "extensions.worktreeConfig=false",
+  "-c", "submodule.recurse=false",
+  "-c", "fetch.recurseSubmodules=false",
+  "-c", "push.recurseSubmodules=false",
+  "-c", "protocol.ext.allow=never",
 ]);
 
 export const runHostGit: HostGitRunner = (argv, cwd, sourceEnv) =>
   new Promise((resolve, reject) => {
-    const child = spawn("git", [...SAFE_GIT_CONFIG, ...argv], { shell: false, cwd, env: { ...childEnvironment(sourceEnv) }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("git", [...SAFE_GIT_CONFIG, ...argv], { shell: false, cwd, env: { ...childEnvironment(sourceEnv), GIT_WORK_TREE: cwd, GIT_CEILING_DIRECTORIES: cwd }, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderrTail = "";
     let over = false;
