@@ -114,6 +114,16 @@ interface AuditFacts {
   readonly sha256?: string;
 }
 
+// Permission bits for a file the workspace write surface creates new. The broker runs
+// host-side as root while the sandbox workload runs as uid 1001, so the atomic layer's
+// 0600 default would leave a created file unreadable to the workload that must build and
+// test it. 0644 matches the bound checkouts themselves (root-owned 0644/0755), and the
+// credential-path check (write.ts step 2) refuses credential paths before any write, so
+// readability never widens secret access. Internal stores never pass through here and
+// keep the 0600 default. Edits are unaffected: editWorkspaceFile requires an existing
+// target, so the existing-mode branch always applies on that path.
+const WORKSPACE_CREATE_MODE = 0o644;
+
 export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): WriteOutcome {
   const gate = deps.mutationGate();
   if (gate.outcome === "refused") {
@@ -142,6 +152,7 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
         owner: deps.sessionId,
         locks: deps.locks,
         credentialAllow: deps.credentialAllow,
+        createMode: WORKSPACE_CREATE_MODE,
         ...(params.ifMatchSha256 === undefined ? {} : { ifMatchSha256: params.ifMatchSha256 }),
       }),
     (result) => ({ bytes, sha256: result.sha256 }),
