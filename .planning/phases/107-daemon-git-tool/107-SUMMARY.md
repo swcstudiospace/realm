@@ -28,5 +28,5 @@ merge, rebase, reset, stash, tag, branch delete, remote management, arbitrary pl
 
 ## Owed
 
-1. Deploy: ff the live checkout (/root/src/repos/agent-realm, currently on the merged ci/muse-review-gate-sandbox-smoke branch) to main, npm ci + build, restart the resident daemon. The restart is HITL by the commission's terms.
+1. Deploy: ff the live checkout (currently on the merged ci/muse-review-gate-sandbox-smoke branch) to main, npm ci + build, restart the resident daemon. The restart is HITL by the commission's terms.
 2. Proof after deploy: git status + a scratch-branch commit through the new daemon surface inside a bound sandbox, audit lines cited, recorded here and on SPE-51174.
