@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.15] - 2026-12-16
+
+### Fixed
+- fix(fs): opt-in createMode on the atomic write path; workspace writes create new files 0644 (#396) (29acf624)
+
 ## [0.18.14] - 2026-12-16
 
 ### Maintenance
