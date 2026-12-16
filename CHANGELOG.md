@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.12] - 2026-12-16
+
+### Added
+- feat(omp): keep MCP and operator-listed plugin tools callable in fail-closed mode (#392) (6f5734e0)
+
 ## [0.18.11] - 2026-12-16
 
 ### Changed
