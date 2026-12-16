@@ -17,6 +17,10 @@ import { LifecycleController } from "../lifecycle/controller.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
 import { runHeal } from "../doctor/heal.js";
+import { createGitBroker, type GitCredentialResolver } from "../daemon/git-broker.js";
+import { spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
+import { createGitBrokerRelay, type RelaySpawner } from "../daemon/git-broker-relay.js";
+import { createHostCredentialResolver } from "../daemon/git-credential-source.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { SessionStore } from "../session/store.js";
 import { ToolDispatcher } from "../tools/dispatch.js";
@@ -71,6 +75,13 @@ export interface CreateRealmHandleOptions {
   // The substrate endpoint of lessons_search source "substrate" (Phase 97), resolved by an
   // entry edge. Absent, that source refuses POLICY_DENIED (substrate not configured).
   readonly substrate?: SubstrateConfig;
+  // The host-side git credential broker's adapters. Used only when the policy's gitCredentials.enabled is true; absent,
+  // the production resolver (the host's own git or gh, over options.env) and the production relay spawner (an
+  // `openshell sandbox exec` child) are used.
+  readonly gitBroker?: {
+    readonly resolve?: GitCredentialResolver;
+    readonly startRelay?: RelaySpawner;
+  };
 }
 
 // Builds the controller and the dispatcher from the runtime input with one
@@ -145,6 +156,36 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       ledger.observe();
     },
   });
+  // The git credential broker (opt-in): the relay runs while the session is active, so a credential is only ever
+  // answered for an active session, and it is ended with every other state.
+  const gitCredentials = policy.gitCredentials;
+  let stopRelay: (() => void) | undefined;
+  if (gitCredentials?.enabled === true) {
+    const broker = createGitBroker({
+      sessionId: options.sessionId,
+      stateDir: config.stateDir,
+      policy: gitCredentials,
+      readState: () => controller.snapshot().state,
+      resolve: options.gitBroker?.resolve ?? createHostCredentialResolver(gitCredentials.source, options.env ?? {}),
+      nowMs: () => options.clock().getTime(),
+    });
+    const relay = createGitBrokerRelay({
+      sessionId: options.sessionId,
+      broker,
+      startRelay: options.gitBroker?.startRelay ?? spawnGitBrokerRelay(options.env ?? {}),
+    });
+    const unsubscribe = controller.events.subscribe((event) => {
+      if (event.to === "active") {
+        relay.start();
+      } else {
+        relay.stop();
+      }
+    });
+    stopRelay = (): void => {
+      unsubscribe();
+      relay.stop();
+    };
+  }
   return {
     controller,
     dispatcher,
@@ -156,6 +197,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     // anchor publish pass stays on the ledger's worker/flush path so shutdown
     // cannot block on network RPC/backoff.
     close: async () => {
+      stopRelay?.();
       ledger.stop();
       return controller.stop();
     },

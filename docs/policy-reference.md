@@ -372,6 +372,69 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   error code: every token refusal is `POLICY_DENIED`. See Q10 of
   `docs/integration/mcp.md`.
 
+## `gitCredentials`
+
+- **Type:** `object` with the members `enabled`, `source`, `hosts`, `repos` and `ttlSeconds`, and no
+  other key (the `gitCredentials` property of `src/core/policy.schema.json`; `GitCredentialsPolicy` and
+  the optional `Policy.gitCredentials` in `src/contract/validate.ts`). A loaded policy always has it,
+  because the schema fills the default.
+  - `enabled`: `boolean`.
+  - `source`: `"git-helper" | "gh"`, where the host resolves the credential. `git-helper` runs
+    `git credential fill` on the host, so the answer is whatever credential helper chain you configured
+    there: the place to keep a fine-grained token limited to the allowlisted repositories. `gh` runs
+    `gh auth token --hostname <host>` and hands out the token `gh` holds, with `gh`'s own scopes.
+  - `hosts`: up to 8 unique lowercase DNS names (for example `github.com`).
+  - `repos`: up to 64 unique lowercase `owner/name` entries. No wildcard is accepted.
+  - `ttlSeconds`: `integer`, minimum 30, maximum 300. It is the lifetime Realm advertises to git for a
+    grant (`password_expiry_utc`), so git discards it. It does not shorten the host credential's own
+    lifetime: a `gh` token or a long-lived token behind `git-helper` stays valid on GitHub. For a
+    credential that is genuinely short-lived and repository-scoped, make the host helper return one.
+- **Default:** `{ "enabled": false, "source": "git-helper", "hosts": [], "repos": [], "ttlSeconds": 300 }`.
+  Off. A policy with no `gitCredentials` key, a missing policy file and an object with only some members
+  all load with the defaults of the members they leave out. Empty `hosts` or `repos` allow nothing.
+- **Effect:** with the default, nothing credential-bearing reaches the sandbox, and `git push` or a
+  fetch of a private repository from `realm exec` fails with no credentials. With `enabled: true`, while
+  the session is active the daemon starts one relay child in the session's sandbox
+  (`git-credential-realm relay`, baked in the image with a system `gitconfig` that names it the git
+  credential helper). When git in the sandbox asks for a credential, the helper sends the host and the
+  repository path to the relay, the relay sends them to the daemon over the pipes of that exec child,
+  and the daemon answers only when all of these hold: `enabled` is true, the session state is `active`,
+  the host is in `hosts`, the repository (`owner/name`, lowercased, `.git` removed) is in `repos`, and
+  fewer than 20 requests were made in the last minute. The daemon then resolves the credential on the
+  host from `source` and returns it for that one request. Any refusal reaches the sandbox as "no
+  credential" with no code, and git falls through exactly as if no helper existed. `store` and `erase`
+  do nothing.
+  - The credential is never written to disk: not in the sandbox (the helper and relay hold it in
+    memory and the helper's stdout to git), not on the host (the daemon holds it in a local variable).
+    It is never logged. The audit chain gets an admission and a result line per request with the tool
+    name `git.credential`, the path `host/owner/name` and the outcome (`ok` or a refusal code), never
+    the credential; the audit redactor also redacts the `gh*_` and `github_pat_` token shapes wherever
+    they appear. A request is not a tool call: no MCP, ACP or Omp surface lists it, and a capability
+    token does not reach it.
+  - The host's environment reaches the resolver only as `PATH`, `HOME` and `XDG_CONFIG_HOME`
+    (plus switches that turn prompting off), so a `GH_TOKEN` or `GITHUB_TOKEN` in the daemon's
+    environment is not used. Egress is unchanged: git still reaches only the hosts and ports in
+    `egressAllow` (the template allows `github.com:443`; an SSH remote is not served).
+- **What it does not do:** it is an opt-in widening of the core guarantee, not containment. While a
+  session is active, any process in the sandbox can ask the relay for a credential for an allowlisted
+  repository, and the credential it receives can be sent to any host `egressAllow` permits for the
+  length of its validity on GitHub, which `ttlSeconds` does not bound. Scope the credential on the host
+  to the repositories in `repos`, keep `hosts` and `repos` to what the work needs, and leave the key off
+  otherwise. There is no control-socket method that returns a credential, so a host process cannot ask the
+  daemon for one, but a process of the same user that can run `openshell sandbox exec` can run the helper
+  in the sandbox and obtain the same grant, and one that can read the host's credential store needs no
+  broker at all.
+  See Q10 of `docs/integration/mcp.md` and the runbook row in
+  `docs/integration/tool-adoption-runbook.md`.
+- **Enforced by:** `createGitBroker` (`src/daemon/git-broker.ts`: the order of checks, the rate window
+  and the audit pair), `createHostCredentialResolver` (`src/daemon/git-credential-source.ts`: the fixed
+  argv and the explicit environment), `createGitBrokerRelay` (`src/daemon/git-broker-relay.ts`: the
+  framing and the relay's life, started and stopped with the session's state in `createRealmHandle`,
+  `src/realm/compose.ts`) and `sandbox/git-credential-realm` (the helper and the relay).
+  `realm doctor` reports the broker in the `dev-tools` item: it warns, never fails, when the broker is
+  enabled with empty lists or with a host that `egressAllow` does not cover at port 443, and it says
+  that the host source is not probed and that the image must carry the helper.
+
 ## What is not a policy key
 
 These look budget-like but are fixed constants, not policy keys (there is no

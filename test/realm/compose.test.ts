@@ -177,3 +177,67 @@ void test("MED-04: a pre-loaded policy is the policy the handle enforces, and po
   const handle = createRealmHandle({ ...advisoryOptions(fixture), policyPath: corrupt, policy });
   assert.equal(handle.controller.snapshot().state, "unbound");
 });
+
+// The git credential broker's relay follows the session: it runs while the session is active and only then, and only when
+// the policy opts in. The state events are published on the controller's own bus; no sandbox or process is started.
+function relayRecorder(): { readonly spawned: string[][]; readonly killed: number[]; readonly startRelay: NonNullable<NonNullable<CreateRealmHandleOptions["gitBroker"]>["startRelay"]> } {
+  const spawned: string[][] = [];
+  const killed: number[] = [];
+  return {
+    spawned,
+    killed,
+    startRelay: (argv) => {
+      spawned.push([...argv]);
+      const index = spawned.length - 1;
+      return {
+        onLine: () => undefined,
+        write: () => undefined,
+        onExit: () => undefined,
+        kill: () => {
+          killed.push(index);
+        },
+      };
+    },
+  };
+}
+
+function transition(handle: ReturnType<typeof createRealmHandle>, from: "connecting" | "active", to: "active" | "error" | "stopping"): void {
+  handle.controller.events.publish({ type: "state.transition", sessionId: "sess-compose", from, to, reason: "test", at: CLOCK_ISO });
+}
+
+void test("GITCRED: with the broker enabled the relay starts when the session becomes active and stops on every other state and on close", async (t) => {
+  const fixture = makeDirs(t);
+  const recorder = relayRecorder();
+  const policyPath = writePolicy(fixture, "broker-policy.json", {
+    mode: "fail-closed",
+    workspaceRoots: [fixture.ws],
+    gitCredentials: { enabled: true, hosts: ["github.com"], repos: ["acme/widgets"] },
+  });
+  const handle = createRealmHandle({ ...advisoryOptions(fixture), policyPath, gitBroker: { startRelay: recorder.startRelay } });
+  assert.equal(recorder.spawned.length, 0, "no relay before the session is active");
+  transition(handle, "connecting", "active");
+  assert.equal(recorder.spawned.length, 1);
+  assert.deepEqual(recorder.spawned[0]?.slice(-3), ["--", "/usr/local/bin/git-credential-realm", "relay"]);
+  transition(handle, "active", "error");
+  assert.deepEqual(recorder.killed, [0]);
+  transition(handle, "connecting", "active");
+  assert.equal(recorder.spawned.length, 2);
+  await handle.close();
+  assert.deepEqual(recorder.killed, [0, 1]);
+  transition(handle, "connecting", "active");
+  assert.equal(recorder.spawned.length, 2, "a closed handle starts no relay");
+});
+
+void test("GITCRED: a policy without the opt-in, or with it off, never starts a relay", (t) => {
+  const fixture = makeDirs(t);
+  for (const [name, extra] of [
+    ["absent", {}],
+    ["off", { gitCredentials: { enabled: false, hosts: ["github.com"], repos: ["acme/widgets"] } }],
+  ] as const) {
+    const recorder = relayRecorder();
+    const policyPath = writePolicy(fixture, `${name}-policy.json`, { mode: "fail-closed", workspaceRoots: [fixture.ws], ...extra });
+    const handle = createRealmHandle({ ...advisoryOptions(fixture), policyPath, gitBroker: { startRelay: recorder.startRelay } });
+    transition(handle, "connecting", "active");
+    assert.deepEqual(recorder.spawned, [], name);
+  }
+});

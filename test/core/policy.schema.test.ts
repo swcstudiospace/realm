@@ -36,6 +36,7 @@ const DEFAULTS = {
   startupBudgetMs: 200000,
   toolQueueMs: 2000,
   capabilityTokens: { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} },
+  gitCredentials: { enabled: false, source: "git-helper", hosts: [], repos: [], ttlSeconds: 300 },
 };
 
 void test("an empty object resolves to the D-15 defaults", () => {
@@ -291,4 +292,34 @@ void test("every host id of the schema is accepted with every capability of the 
     const profiles = { [host]: [...integrationCeiling("mcp-config")] };
     assert.deepEqual(value(validate("policy", { capabilityTokens: { profiles } })).capabilityTokens?.profiles, profiles);
   }
+});
+
+void test("gitCredentials: absent loads as off, and a named broker keeps its lists with the schema defaults for the rest", () => {
+  assert.deepEqual(value(validate("policy", {})).gitCredentials, { enabled: false, source: "git-helper", hosts: [], repos: [], ttlSeconds: 300 });
+  const named = value(validate("policy", { gitCredentials: { enabled: true, hosts: ["github.com"], repos: ["acme/widgets"] } }));
+  assert.deepEqual(named.gitCredentials, { enabled: true, source: "git-helper", hosts: ["github.com"], repos: ["acme/widgets"], ttlSeconds: 300 });
+  assert.equal(value(validate("policy", { gitCredentials: { source: "gh", ttlSeconds: 30 } })).gitCredentials?.source, "gh");
+});
+
+void test("gitCredentials: an unknown key, a wrong type, a mixed-case or wildcard host or repository, a bad source and a ttl outside 30..300 are refused", () => {
+  const refused: unknown[] = [
+    { extra: true },
+    { enabled: "yes" },
+    { source: "netrc" },
+    { hosts: ["GitHub.com"] },
+    { hosts: ["*.github.com"] },
+    { hosts: ["github.com", "github.com"] },
+    { hosts: [""] },
+    { repos: ["acme"] },
+    { repos: ["Acme/Widgets"] },
+    { repos: ["acme/*"] },
+    { repos: ["acme/widgets/extra"] },
+    { ttlSeconds: 29 },
+    { ttlSeconds: 301 },
+    { ttlSeconds: 60.5 },
+  ];
+  for (const gitCredentials of refused) {
+    assert.equal(validate("policy", { gitCredentials }).ok, false, JSON.stringify(gitCredentials));
+  }
+  assert.equal(validate("policy", { gitCredentials: [] }).ok, false);
 });

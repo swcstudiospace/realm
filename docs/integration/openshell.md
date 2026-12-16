@@ -762,3 +762,14 @@ token expiry, but a second OpenShell gateway sharing Realm's gateway store.
   than the previous ~362s lifetime when the watch began, and still on
   the same container at its end. `realm doctor` (local checks) reports
   the `gateway-store` item passing on that host.
+
+### Git credential relay: open questions (policy key `gitCredentials`, not yet live-verified)
+
+The opt-in host-side git credential broker (`docs/policy-reference.md`, `gitCredentials`) rests on one long-lived `openshell sandbox exec` child per active session that runs `git-credential-realm relay` in the sandbox, with its stdin and stdout piped to the daemon (`src/daemon/git-broker-host.ts`, `src/daemon/git-broker-relay.ts`). The daemon-side logic and the helper protocol are covered by hermetic tests that run the real helper script against a real unix socket. These facts about OpenShell 0.1.5 and the image are not yet observed and are open until a live run records them:
+
+- Whether `openshell sandbox exec --no-tty` forwards the CLI's stdin to the workload and its stdout back, byte for byte and line-buffered, for a child that stays open. The in-sandbox exec watchdog (`src/runtime/exec-watchdog.ts`) assumes stdin passes through, and the runner child ignores both streams, so neither is proof.
+- Whether the sandbox policy lets the workload user create and connect to a unix socket under the scratch volume's home directory (the `.realm-git-broker` directory of the sandbox user's `HOME`, which is `/sandbox`).
+- Whether the exec child's `PATH` finds `node` for the helper's `#!/usr/bin/env node` line. The runner is started as `node <path>` by the same exec form, which suggests it does.
+- Whether git 2.39 in the image, which ignores `password_expiry_utc`, is the only git version the broker needs to serve.
+
+A Podman-gated live case that pushes to a scratch repository is owed and should record these four answers. Until then, a failure of the relay shows as `git-credential-realm: no credential from the realm broker` on the helper's stderr and as refused or missing `git.credential` audit lines.

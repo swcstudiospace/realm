@@ -353,6 +353,12 @@ RUN --mount=type=bind,from=runtime-builder,source=/src/openshell/Cargo.lock,targ
 # and it is root-owned and read-only, so the image digest covers it. The libpod create
 # request sets use_image_resolve_conf so the container uses this file in every network mode.
 COPY --chown=0:0 --chmod=0444 sandbox/resolv.conf /etc/resolv.conf
+# Host-side git credential broker, the in-sandbox end (policy key gitCredentials, off by default). The helper is a
+# dependency-free node script: `git-credential-realm get` asks the relay the daemon starts for a credential for one
+# allowlisted host and repository, `store` and `erase` do nothing, and nothing is written to disk. The system gitconfig
+# names it as the credential helper. Both files are root-owned and read-only, so the image digest covers them.
+COPY --chown=0:0 --chmod=0555 sandbox/git-credential-realm.cjs /usr/local/bin/git-credential-realm
+COPY --chown=0:0 --chmod=0444 sandbox/gitconfig /etc/gitconfig
 # No HOME/GIT_CONFIG_GLOBAL/COREPACK_HOME env: the sandbox runtime clears
 # the workload environment to an allowlist and forces HOME=/sandbox,
 # which symlinks to /scratch/home (above) — git and corepack find their

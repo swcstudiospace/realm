@@ -45,6 +45,7 @@ const POLICY_KEYS = [
   "startupBudgetMs",
   "toolQueueMs",
   "capabilityTokens",
+  "gitCredentials",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -123,6 +124,16 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
           maxKeys: 4,
           noNullPrototype: true,
         }),
+      },
+      PLAIN,
+    ),
+    gitCredentials: fc.record(
+      {
+        enabled: fc.boolean(),
+        source: fc.constantFrom("git-helper" as const, "gh" as const),
+        hosts: fc.uniqueArray(fc.constantFrom("github.com", "git.example.org"), { maxLength: 2 }),
+        repos: fc.uniqueArray(fc.constantFrom("acme/widgets", "acme/gadgets"), { maxLength: 2 }),
+        ttlSeconds: fc.integer({ min: 30, max: 300 }),
       },
       PLAIN,
     ),
