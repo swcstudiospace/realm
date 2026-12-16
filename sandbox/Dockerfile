@@ -16,7 +16,10 @@
 # that source's Cargo.lock from crates.io. The agentos-builder and runtime stages' npm ci
 # download npm packages. The runtime stage also installs its pinned dev tools from the
 # same bookworm archive with apt and fetches pnpm at PNPM_VERSION with corepack prepare,
-# so both work offline at run time. No stage copies compiled output, secrets or other
+# so both work offline at run time. The toolchain stages download the rust archive from
+# static.rust-lang.org, the .NET SDK from builds.dotnet.microsoft.com and typescript from
+# the npm registry, each checked against a pinned checksum, and the runtime stage installs
+# python3, php8.2-cli and elixir with apt. No stage copies compiled output, secrets or other
 # host files: .dockerignore admits only the manifests, tsconfig files, the two AgentOS
 # source files and sandbox/resolv.conf.
 #
@@ -37,7 +40,16 @@
 #                     the ssh client and pnpm via corepack) and the /sandbox
 #                     symlink to the baked home on the scratch volume. Runs as the unprivileged
 #                     sandbox user (uid and gid 1001). Fails unless the four
-#                     digest build arguments below match its contents.
+#                     digest build arguments below match its contents. Also carries the
+#                     polyglot toolchains of the run_code tool (typescript, python, rust,
+#                     elixir, php, csharp) and its launcher /usr/local/lib/realm/run-code.
+#   toolchain-fetch   Node on bookworm slim with curl and xz-utils: the download base of
+#   rust-toolchain    the next two stages. They fetch rust and the .NET SDK, verify the
+#   dotnet-toolchain  sha256 and sha512 build arguments and unpack to /opt/rust and
+#                     /opt/dotnet.
+#   typescript-toolchain
+#                     npm pack of typescript, verified against TYPESCRIPT_INTEGRITY, then
+#                     installed to /opt/typescript.
 #
 # Build arguments:
 #   RUNTIME_SHA256                 required. sha256 of the openshell-sandbox binary. The
@@ -49,6 +61,16 @@
 #   AGENTOS_RUNNER_SHA256          required. sha256 of the compiled agentos-runner.js,
 #   AGENTOS_PROBE_SHA256           required. and of agentos-probe.js, printed by the
 #                                  agentos-builder stage (--target agentos-builder).
+#   RUN_CODE_SHA256                required. sha256 of sandbox/run-code.
+#   RUST_SHA256                    required. sha256 of the rust standalone installer
+#                                  archive of RUST_VERSION.
+#   DOTNET_SDK_SHA512              required. sha512 of the .NET SDK tarball of
+#                                  DOTNET_SDK_VERSION.
+#   TYPESCRIPT_INTEGRITY           required. npm dist.integrity of TYPESCRIPT_VERSION.
+#   RUST_VERSION, DOTNET_SDK_VERSION, TYPESCRIPT_VERSION, PYTHON_VERSION, PHP_VERSION,
+#   ELIXIR_VERSION                 optional. Default to the pinned versions; they form
+#                                  the io.realm.toolchains label, and the runtime stage
+#                                  fails unless each toolchain reports its version.
 #   OPENSHELL_REVISION             optional. Defaults to the pinned commit. It must be a full
 #                                  40-character commit id; every stage takes the same value.
 #   OPENSHELL_TAG                  optional. Only labels the image (io.realm.openshell.tag).
@@ -71,6 +93,19 @@ ARG OPENSHELL_TAG=v0.1.5
 # the host pnpm (`pnpm --version` on the build host, 2026-12-14: 11.8.0) so
 # a lockfile written inside the realm and one on the host agree.
 ARG PNPM_VERSION=11.8.0
+# Polyglot toolchains for the run_code tool (query-verified 2026-12-16). Versions have
+# defaults; the checksum arguments below have none and are required (they come from
+# sandbox/expected-digests.json through scripts/image/build-image.mjs).
+# RUST_VERSION is the user-facing rustc (compile-check only), not the RUST_BASE image
+# that builds the OpenShell runtime above. PYTHON_VERSION, PHP_VERSION and
+# ELIXIR_VERSION name the upstream version of the pinned bookworm apt packages in the
+# runtime stage; the runtime stage fails unless the installed program reports it.
+ARG RUST_VERSION=1.98.1
+ARG DOTNET_SDK_VERSION=10.0.405
+ARG TYPESCRIPT_VERSION=5.9.3
+ARG PYTHON_VERSION=3.11.2
+ARG PHP_VERSION=8.2.36
+ARG ELIXIR_VERSION=1.14.0
 
 # runtime-builder: the OpenShell sandbox runtime (package openshell-sandbox, from
 # workspace crate crates/openshell-sandbox).
@@ -214,6 +249,99 @@ RUN set -eu; \
     ./node_modules/.bin/tsc -p tsconfig.agentos.json; \
     sha256sum dist/src/runtime/agentos-runner.js dist/src/runtime/agentos-probe.js
 
+# toolchain-fetch: the download tools of the three toolchain builder stages. Only the
+# finished toolchain directories are copied into the runtime stage, so none of these
+# packages, archives or caches reaches the image. Versions are the bookworm candidates
+# the pinned base's archive offered on 2026-12-16.
+FROM ${NODE_BASE} AS toolchain-fetch
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        curl=7.88.1-10+deb12u15 \
+        ca-certificates=20250419~deb12u2 \
+        xz-utils=5.4.1-1+deb12u2; \
+    rm -rf /var/lib/apt/lists/*
+
+# rust-toolchain: rustc, the x86_64 standard library and cargo from the standalone
+# installer, under /opt/rust (Landlock grants execute under /opt only). The archive is
+# verified against RUST_SHA256 before it is unpacked; a mismatch or a missing checksum
+# fails the build. The sandbox runs rustc as a compile check only: it cannot execute a
+# binary built in a writable mount, and no linker is installed.
+FROM toolchain-fetch AS rust-toolchain
+ARG RUST_VERSION
+ARG RUST_SHA256
+RUN set -eu; \
+    if ! printf '%s' "${RUST_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then \
+        echo "rust-toolchain: RUST_VERSION must be a release version such as 1.98.1" >&2; \
+        exit 1; \
+    fi; \
+    if ! printf '%s' "${RUST_SHA256}" | grep -Eq '^[0-9a-f]{64}$'; then \
+        echo "rust-toolchain: RUST_SHA256 build arg is required and must be a sha256 hex digest" >&2; \
+        exit 1; \
+    fi; \
+    archive="rust-${RUST_VERSION}-x86_64-unknown-linux-gnu"; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "/tmp/${archive}.tar.xz" \
+        "https://static.rust-lang.org/dist/${archive}.tar.xz"; \
+    printf '%s  %s\n' "${RUST_SHA256}" "/tmp/${archive}.tar.xz" | sha256sum -c -; \
+    tar -xJf "/tmp/${archive}.tar.xz" -C /tmp --no-same-owner; \
+    "/tmp/${archive}/install.sh" --prefix=/opt/rust \
+        --components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo --disable-ldconfig; \
+    chown -R 0:0 /opt/rust; \
+    chmod -R go-w /opt/rust; \
+    rm -rf "/tmp/${archive}" "/tmp/${archive}.tar.xz"
+
+# dotnet-toolchain: the .NET SDK under /opt/dotnet, verified against DOTNET_SDK_SHA512
+# before it is unpacked.
+FROM toolchain-fetch AS dotnet-toolchain
+ARG DOTNET_SDK_VERSION
+ARG DOTNET_SDK_SHA512
+RUN set -eu; \
+    if ! printf '%s' "${DOTNET_SDK_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then \
+        echo "dotnet-toolchain: DOTNET_SDK_VERSION must be a release version such as 10.0.405" >&2; \
+        exit 1; \
+    fi; \
+    if ! printf '%s' "${DOTNET_SDK_SHA512}" | grep -Eq '^[0-9a-f]{128}$'; then \
+        echo "dotnet-toolchain: DOTNET_SDK_SHA512 build arg is required and must be a sha512 hex digest" >&2; \
+        exit 1; \
+    fi; \
+    archive="dotnet-sdk-${DOTNET_SDK_VERSION}-linux-x64.tar.gz"; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "/tmp/${archive}" \
+        "https://builds.dotnet.microsoft.com/dotnet/Sdk/${DOTNET_SDK_VERSION}/${archive}"; \
+    printf '%s  %s\n' "${DOTNET_SDK_SHA512}" "/tmp/${archive}" | sha512sum -c -; \
+    mkdir -p /opt/dotnet; \
+    tar -xzf "/tmp/${archive}" -C /opt/dotnet --no-same-owner; \
+    chown -R 0:0 /opt/dotnet; \
+    chmod -R go-w /opt/dotnet; \
+    rm -f "/tmp/${archive}"
+
+# typescript-toolchain: the tsc compiler under /opt/typescript. The tarball is fetched
+# with npm pack, its sha512 is checked against TYPESCRIPT_INTEGRITY (the registry's
+# dist.integrity of that version), and only then installed from the local file with no
+# lifecycle script. run_code runs .ts files with node's own type stripping, so tsc is
+# there for the user, not for the launcher.
+FROM ${NODE_BASE} AS typescript-toolchain
+ARG TYPESCRIPT_VERSION
+ARG TYPESCRIPT_INTEGRITY
+RUN set -eu; \
+    if ! printf '%s' "${TYPESCRIPT_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then \
+        echo "typescript-toolchain: TYPESCRIPT_VERSION must be a release version such as 5.9.3" >&2; \
+        exit 1; \
+    fi; \
+    if ! printf '%s' "${TYPESCRIPT_INTEGRITY}" | grep -Eq '^sha512-[A-Za-z0-9+/]{86}==$'; then \
+        echo "typescript-toolchain: TYPESCRIPT_INTEGRITY build arg is required and must be an npm sha512 integrity" >&2; \
+        exit 1; \
+    fi; \
+    cd /tmp; \
+    npm pack "typescript@${TYPESCRIPT_VERSION}" --silent --no-audit --no-fund; \
+    node -e 'const c=require("node:crypto"),fs=require("node:fs");const got="sha512-"+c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64");if(got!==process.argv[2]){console.error("typescript-toolchain: tarball integrity mismatch");process.exit(1)}' \
+        "/tmp/typescript-${TYPESCRIPT_VERSION}.tgz" "${TYPESCRIPT_INTEGRITY}"; \
+    npm install -g --prefix /opt/typescript --ignore-scripts --no-audit --no-fund \
+        "/tmp/typescript-${TYPESCRIPT_VERSION}.tgz"; \
+    npm cache clean --force; \
+    chown -R 0:0 /opt/typescript; \
+    chmod -R go-w /opt/typescript; \
+    rm -f "/tmp/typescript-${TYPESCRIPT_VERSION}.tgz"
+
 FROM ${NODE_BASE} AS runtime
 ARG RUNTIME_SHA256
 ARG CARGO_LOCK_SHA256
@@ -222,6 +350,13 @@ ARG AGENTOS_PROBE_SHA256
 ARG OPENSHELL_REVISION
 ARG OPENSHELL_TAG
 ARG PNPM_VERSION
+ARG RUN_CODE_SHA256
+ARG RUST_VERSION
+ARG DOTNET_SDK_VERSION
+ARG TYPESCRIPT_VERSION
+ARG PYTHON_VERSION
+ARG PHP_VERSION
+ARG ELIXIR_VERSION
 # Provenance labels. The image is built by this repository from the upstream OpenShell
 # source, so the org.opencontainers.image labels describe the realm repository only
 # (title and source). The upstream commit and tag are the io.realm.openshell labels,
@@ -239,7 +374,9 @@ LABEL org.opencontainers.image.title="realm-sandbox-runtime" \
       io.realm.runtime.revision="${OPENSHELL_REVISION}" \
       io.realm.cargo-lock.sha256="${CARGO_LOCK_SHA256}" \
       io.realm.agentos.runner.sha256="${AGENTOS_RUNNER_SHA256}" \
-      io.realm.agentos.probe.sha256="${AGENTOS_PROBE_SHA256}"
+      io.realm.agentos.probe.sha256="${AGENTOS_PROBE_SHA256}" \
+      io.realm.run-code.sha256="${RUN_CODE_SHA256}" \
+      io.realm.toolchains="typescript=${TYPESCRIPT_VERSION},python=${PYTHON_VERSION},rust=${RUST_VERSION},elixir=${ELIXIR_VERSION},php=${PHP_VERSION},csharp=${DOTNET_SDK_VERSION}"
 # Dev tools baked in (Phase 99) so a realm exec finds them with no install
 # step at run time. Each version is the bookworm candidate the pinned base's
 # archive offered when queried on 2026-12-14, in the runtime-builder style.
@@ -288,6 +425,63 @@ RUN set -eu; \
     pnpm --version >/dev/null; \
     corepack pnpm --version >/dev/null
 USER root
+# Polyglot toolchains for the run_code tool. Every writable mount of the sandbox is
+# noexec and Landlock grants execute only under /usr, /bin, /lib, /lib64, /etc and /opt,
+# so the interpreters come from apt (under /usr) and the Rust, .NET and TypeScript
+# toolchains sit under /opt, root-owned and not writable by others. The boundary exec
+# environment is an allowlist, so image ENV does not reach workloads: the launcher
+# /usr/local/lib/realm/run-code sets PATH and the toolchain variables itself. One layer
+# with the apt lists removed. Versions are the bookworm candidates of the pinned base's
+# archive on 2026-12-16. No compiler or linker is installed: rust is compile-checked
+# only (rustc --emit=metadata). elixir pulls the erlang runtime it needs through its own
+# dependencies, and the explicit erlang pins keep that runtime at one version. libicu72,
+# libssl3, zlib1g and libstdc++6 are the shared libraries .NET and rustc load.
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        python3=3.11.2-1+b1 \
+        php8.2-cli=8.2.36-1~deb12u1 \
+        elixir=1.14.0.dfsg-2 \
+        erlang-base=1:25.2.3+dfsg-1+deb12u4 \
+        erlang-crypto=1:25.2.3+dfsg-1+deb12u4 \
+        libicu72=72.1-3+deb12u1 \
+        libssl3=3.0.22-1~deb12u2 \
+        zlib1g=1:1.2.13.dfsg-1+deb12u1 \
+        libstdc++6=12.2.0-14+deb12u1; \
+    rm -rf /var/lib/apt/lists/*
+COPY --from=rust-toolchain /opt/rust /opt/rust
+COPY --from=dotnet-toolchain /opt/dotnet /opt/dotnet
+COPY --from=typescript-toolchain /opt/typescript /opt/typescript
+# The launcher is root-owned and read-only, so the image digest covers it.
+COPY --chown=0:0 --chmod=0555 sandbox/run-code /usr/local/lib/realm/run-code
+# Fail closed: RUN_CODE_SHA256 must be supplied and must match the launcher, and every
+# toolchain must report the version that the io.realm.toolchains label names. rustc
+# compiles one file to metadata, which proves it runs with no linker. HOME and the .NET
+# state stay under one scratch directory that is removed again.
+RUN set -eu; \
+    if ! printf '%s' "${RUN_CODE_SHA256}" | grep -Eq '^[0-9a-f]{64}$'; then \
+        echo "run-code: RUN_CODE_SHA256 build arg is required and must be a sha256 hex digest" >&2; \
+        exit 1; \
+    fi; \
+    printf '%s  %s\n' "${RUN_CODE_SHA256}" /usr/local/lib/realm/run-code | sha256sum -c -; \
+    gate="$(mktemp -d)"; \
+    export HOME="$gate" DOTNET_CLI_HOME="$gate/dotnet" DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+        DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false; \
+    check() { \
+        if [ "$2" != "$3" ]; then \
+            echo "toolchains: $1 reports '$3', expected '$2'" >&2; \
+            exit 1; \
+        fi; \
+    }; \
+    check python "Python ${PYTHON_VERSION}" "$(/usr/bin/python3 --version)"; \
+    check php "${PHP_VERSION}" "$(/usr/bin/php -r 'echo PHP_VERSION;')"; \
+    check elixir "${ELIXIR_VERSION}" "$(/usr/bin/elixir -e 'IO.write(System.version())')"; \
+    check rust "rustc ${RUST_VERSION}" "$(/opt/rust/bin/rustc --version | cut -d' ' -f1,2)"; \
+    check csharp "${DOTNET_SDK_VERSION}" "$(/opt/dotnet/dotnet --version)"; \
+    check typescript "Version ${TYPESCRIPT_VERSION}" "$(/opt/typescript/bin/tsc --version)"; \
+    printf 'fn main() { let x: u32 = 1; println!("{x}"); }\n' > "$gate/main.rs"; \
+    /opt/rust/bin/rustc --edition 2021 --crate-type bin --emit=metadata --out-dir "$gate" "$gate/main.rs"; \
+    rm -rf "$gate"
 # The baked home under /scratch/home reaches the session's scratch volume
 # by podman volume copy-up on first mount (verified 2026-12-15); the
 # /sandbox symlink (above) makes the runtime-forced HOME land there.

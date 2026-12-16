@@ -1,0 +1,190 @@
+#!/usr/bin/bash
+# run-code: runs one program in one of six languages inside the Realm sandbox.
+#
+#   run-code <language> (--code <text> | --file <path>) [-- <arg>...]
+#
+#   language  typescript | python | rust | elixir | php | csharp
+#   --code    the program text.
+#   --file    a path relative to /workspace (no leading "/", no ".." segment).
+#   -- <arg>  arguments handed to the program.
+#
+# The source is copied to a private directory under /tmp and removed on exit. The
+# sandbox mounts /workspace, /scratch, /tmp and /run noexec and Landlock grants execute
+# only under /usr, /bin, /lib, /lib64, /etc and /opt, so every toolchain lives there and
+# runs from there. The boundary exec environment is an allowlist: this launcher sets
+# PATH and every toolchain variable itself and uses absolute paths. Offline only.
+#
+# Exit status: the program's (or the compiler's) own status. 64: bad usage, nothing was
+# executed. 66: the --file input is not a readable regular file under /workspace.
+# 70: the launcher cannot run (bash older than 5, no temporary directory).
+#
+# Rust is compile-checked only: rustc emits metadata into the temporary directory, prints
+# its diagnostics and the program is never linked or run, because the sandbox cannot
+# execute a binary built in a writable mount.
+
+set -euo pipefail
+
+if (( BASH_VERSINFO[0] < 5 )); then
+    echo "run-code: bash 5 or newer is required" >&2
+    exit 70
+fi
+
+# csharp mode. "run" executes the program with `dotnet run` (verified 2026-12-16 under a
+# read-only rootfs, noexec writable mounts, no network and no capabilities). Set this to
+# "build" if a future .NET or mount change stops assemblies from mapping: csharp is then
+# compile-checked only, like rust.
+readonly CSHARP_MODE="run"
+
+readonly NODE=/usr/local/bin/node
+readonly PYTHON=/usr/bin/python3
+readonly PHP=/usr/bin/php
+readonly ELIXIR=/usr/bin/elixir
+readonly RUSTC=/opt/rust/bin/rustc
+readonly DOTNET_BIN=/opt/dotnet/dotnet
+
+usage() {
+    echo "usage: run-code <typescript|python|rust|elixir|php|csharp> (--code <text> | --file <path>) [-- <arg>...]" >&2
+    exit 64
+}
+
+# ---- argument validation: nothing is executed until every check has passed ----
+(( $# >= 3 )) || usage
+language=$1
+mode=$2
+value=$3
+shift 3
+
+case "$language" in
+    typescript | python | rust | elixir | php | csharp) ;;
+    *) usage ;;
+esac
+case "$mode" in
+    --code | --file) ;;
+    *) usage ;;
+esac
+[[ -n "$value" ]] || usage
+if (( $# > 0 )); then
+    [[ "$1" == "--" ]] || usage
+    shift
+fi
+
+if [[ "$mode" == "--file" ]]; then
+    case "$value" in
+        /*) usage ;;
+    esac
+    case "/$value/" in
+        */../*) usage ;;
+    esac
+fi
+
+# ---- the private working directory ----
+tmp=$(mktemp -d /tmp/realm-run-code.XXXXXX) || { echo "run-code: cannot create a temporary directory" >&2; exit 70; }
+cleanup() {
+    rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT HUP
+
+case "$language" in
+    typescript) source_name=main.ts ;;
+    python) source_name=main.py ;;
+    rust) source_name=main.rs ;;
+    elixir) source_name=main.exs ;;
+    php) source_name=main.php ;;
+    csharp) source_name=main.cs ;;
+esac
+source_path="$tmp/$source_name"
+
+if [[ "$mode" == "--code" ]]; then
+    printf '%s\n' "$value" > "$source_path"
+else
+    resolved=$(realpath -e -- "/workspace/$value" 2>/dev/null) || resolved=""
+    case "$resolved" in
+        /workspace/*) ;;
+        *)
+            echo "run-code: $value is not a file under /workspace" >&2
+            exit 66
+            ;;
+    esac
+    if [[ ! -f "$resolved" || ! -r "$resolved" ]]; then
+        echo "run-code: $value is not a readable regular file" >&2
+        exit 66
+    fi
+    cp -- "$resolved" "$source_path"
+fi
+
+# ---- the environment: set here, because the boundary exec env does not carry the image's ----
+export PATH=/usr/local/bin:/usr/bin:/bin:/opt/rust/bin:/opt/dotnet:/opt/typescript/bin
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
+export TMPDIR="$tmp"
+export PYTHONDONTWRITEBYTECODE=1
+export PYTHONUNBUFFERED=1
+export DOTNET_ROOT=/opt/dotnet
+export DOTNET_CLI_HOME=/tmp/dotnet-home
+export DOTNET_NOLOGO=1
+export DOTNET_CLI_TELEMETRY_OPTOUT=1
+export DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
+export DOTNET_GENERATE_ASPNET_CERTIFICATE=false
+export DOTNET_MULTILEVEL_LOOKUP=0
+export DOTNET_CLI_USE_MSBUILD_SERVER=0
+export DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=0
+export MSBUILDDISABLENODEREUSE=1
+export NUGET_PACKAGES=/tmp/dotnet-home/.nuget/packages
+# Offline: no workload update checks. The run flags below keep restore off the network: no AOT or apphost packs, no vulnerability audit.
+export DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE=1
+
+run_typescript() {
+    "$NODE" --disable-warning=ExperimentalWarning --experimental-transform-types "$source_path" "$@"
+}
+
+run_python() {
+    "$PYTHON" "$source_path" "$@"
+}
+
+run_php() {
+    "$PHP" -d display_errors=stderr -d error_reporting=E_ALL -f "$source_path" -- "$@"
+}
+
+run_elixir() {
+    "$ELIXIR" "$source_path" "$@"
+}
+
+# Compile-check only: the output is metadata, never a linked binary, and arguments are not used.
+run_rust() {
+    local out="$tmp/out"
+    mkdir -p "$out"
+    local status=0
+    "$RUSTC" --edition 2021 --crate-type bin --crate-name main --emit=metadata \
+        --out-dir "$out" "$source_path" || status=$?
+    if (( status != 0 )); then
+        return "$status"
+    fi
+    echo "rust: compiled OK; execution is unavailable in the noexec sandbox" >&2
+}
+
+run_csharp() {
+    mkdir -p -m 0700 "$DOTNET_CLI_HOME"
+    case "$CSHARP_MODE" in
+        run)
+            "$DOTNET_BIN" run --file "$source_path" --no-launch-profile -p:PublishAot=false -p:UseAppHost=false -p:NuGetAudit=false -- "$@"
+            ;;
+        build)
+            local status=0
+            "$DOTNET_BIN" build "$source_path" --nologo --output "$tmp/out" || status=$?
+            if (( status != 0 )); then
+                return "$status"
+            fi
+            echo "csharp: built OK; execution is unavailable in the noexec sandbox" >&2
+            ;;
+        *)
+            echo "run-code: invalid CSHARP_MODE" >&2
+            return 70
+            ;;
+    esac
+}
+
+# The language runner is the last command, so its status is the launcher's status; the
+# EXIT trap removes the temporary directory without changing it.
+"run_$language" "$@"

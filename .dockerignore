@@ -11,3 +11,4 @@
 !sandbox/Dockerfile.desktop
 !sandbox/git-credential-realm.cjs
 !sandbox/gitconfig
+!sandbox/run-code

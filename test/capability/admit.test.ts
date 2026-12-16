@@ -25,7 +25,9 @@ function policyOf(input: unknown): Policy {
   return result.value;
 }
 
-void test("requiredCapability maps the seventeen tools", () => {
+void test("requiredCapability maps the eighteen tools", () => {
+  assert.equal(requiredCapability({ run_code: { language: "python", code: "print(1)" } }), "exec.argv");
+  assert.equal(requiredCapability({ run_code: { language: "rust", path: "a.rs", args: ["x"] } }), "exec.argv");
   assert.equal(requiredCapability({ read: { path: "a", maxBytes: 1 } }), "fs.read");
   assert.equal(requiredCapability({ list: { path: "a", depth: 1 } }), "fs.list");
   assert.equal(requiredCapability({ write: { path: "a", content: "x" } }), "fs.write");

@@ -932,7 +932,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       if (session.onLinkLost !== null && isLinkLostCode(codeOfError(error))) {
         reportLinkLoss(session, codeOfError(error), () => live === session && session.client === client);
       }
-      if (("write" in call || "edit" in call || "rollback" in call || "heal" in call || "checkpoint_create" in call || "checkpoint_restore" in call || "exec" in call) && error instanceof SentRequestError) {
+      if (("write" in call || "edit" in call || "rollback" in call || "heal" in call || "checkpoint_create" in call || "checkpoint_restore" in call || "exec" in call || "run_code" in call) && error instanceof SentRequestError) {
         throw makeRealmError("AUDIT_OUTCOME_UNKNOWN");
       }
       throw error;

@@ -11,6 +11,10 @@ const CARGO_LOCK = "b".repeat(64);
 const RUNTIME = "c".repeat(64);
 const RUNNER = "d".repeat(64);
 const PROBE = "e".repeat(64);
+const RUN_CODE = "1".repeat(64);
+const RUST = "2".repeat(64);
+const DOTNET = "3".repeat(128);
+const INTEGRITY = `sha512-${"A".repeat(86)}==`;
 
 function fixture() {
   return {
@@ -20,6 +24,15 @@ function fixture() {
     runtime: { path: "/usr/local/lib/realm/openshell-sandbox", sha256: RUNTIME },
     agentosRunner: { path: "/usr/local/lib/realm/agentos-runner.js", sha256: RUNNER },
     agentosProbe: { path: "/usr/local/lib/realm/agentos-probe.js", sha256: PROBE },
+    runCode: { path: "/usr/local/lib/realm/run-code", sha256: RUN_CODE },
+    toolchains: {
+      typescript: { version: "5.9.3", integrity: INTEGRITY },
+      python: { version: "3.11.2" },
+      rust: { version: "1.98.1", sha256: RUST },
+      elixir: { version: "1.14.0" },
+      php: { version: "8.2.36" },
+      csharp: { version: "10.0.405", sha512: DOTNET },
+    },
   };
 }
 
@@ -106,6 +119,26 @@ test("a clean run builds with the exact argv taken from the digests file and exi
       `AGENTOS_PROBE_SHA256=${PROBE}`,
       "--build-arg",
       `OPENSHELL_REVISION=${REVISION}`,
+      "--build-arg",
+      `RUN_CODE_SHA256=${RUN_CODE}`,
+      "--build-arg",
+      "TYPESCRIPT_VERSION=5.9.3",
+      "--build-arg",
+      `TYPESCRIPT_INTEGRITY=${INTEGRITY}`,
+      "--build-arg",
+      "PYTHON_VERSION=3.11.2",
+      "--build-arg",
+      "RUST_VERSION=1.98.1",
+      "--build-arg",
+      `RUST_SHA256=${RUST}`,
+      "--build-arg",
+      "ELIXIR_VERSION=1.14.0",
+      "--build-arg",
+      "PHP_VERSION=8.2.36",
+      "--build-arg",
+      "DOTNET_SDK_VERSION=10.0.405",
+      "--build-arg",
+      `DOTNET_SDK_SHA512=${DOTNET}`,
       "-t",
       "realm:t",
       dir,

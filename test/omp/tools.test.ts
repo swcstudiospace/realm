@@ -40,6 +40,7 @@ const OMP_NAMES_WITH_REALM_TOOLS = [
   "web_search",
   "wait",
   "exec",
+  "run_code",
   "list",
   "read",
   "status",
@@ -69,8 +70,8 @@ function definitionNamed(defs: readonly HostToolDefinition[], name: string): Hos
   return found;
 }
 
-void test("OMPX-02: the Realm tool names are the fifteen model tools, with no glob, no retry and no heal", () => {
-  assert.deepEqual([...REALM_TOOL_NAMES], ["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"]);
+void test("OMPX-02: the Realm tool names are the sixteen model tools, with no glob, no retry and no heal", () => {
+  assert.deepEqual([...REALM_TOOL_NAMES], ["exec", "run_code", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"]);
   const names: readonly string[] = REALM_TOOL_NAMES;
   assert.ok(!names.includes("glob"), "no glob tool");
   assert.ok(!names.includes("retry"), "retry is the realm-retry command, not a tool");
@@ -81,10 +82,11 @@ void test("OMPX-02: realmToolDefinitions defines one tool per Realm name, with i
   const defs = realmToolDefinitions(() => Promise.resolve(REFUSAL));
   assert.deepEqual(
     defs.map((tool) => tool.name),
-    ["exec", "read", "write", "list", "status", "edit", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"],
+    ["exec", "run_code", "read", "write", "list", "status", "edit", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"],
   );
   assert.deepEqual(Object.fromEntries(defs.map((tool) => [tool.name, tool.approval])), {
     exec: "exec",
+    run_code: "exec",
     read: "read",
     write: "write",
     edit: "write",
@@ -110,6 +112,7 @@ void test("OMPX-02: realmToolDefinitions defines one tool per Realm name, with i
   assert.deepEqual(definitionNamed(defs, "write").parameters["required"], ["path", "content"]);
   assert.deepEqual(definitionNamed(defs, "edit").parameters["required"], ["path", "find", "replace"]);
   assert.deepEqual(definitionNamed(defs, "list").parameters["required"], ["path", "depth"]);
+  assert.deepEqual(definitionNamed(defs, "run_code").parameters["required"], ["language"]);
 });
 
 void test("OMPX-02: each Realm tool sends its input under its own key as one frozen ToolCall, and status sends an empty input", async () => {
@@ -123,12 +126,14 @@ void test("OMPX-02: each Realm tool sends its input under its own key as one fro
   await definitionNamed(defs, "write").execute("call-3", { path: "a.txt", content: "x", ifMatchSha256: "a".repeat(64) });
   await definitionNamed(defs, "list").execute("call-4", { path: ".", depth: 0 });
   await definitionNamed(defs, "status").execute("call-5", {});
+  await definitionNamed(defs, "run_code").execute("call-6", { language: "python", code: "print(1)", args: ["a"] });
   assert.deepEqual(sent, [
     { exec: { argv: ["ls"] } },
     { read: { path: "a.txt", maxBytes: 4 } },
     { write: { path: "a.txt", content: "x", ifMatchSha256: "a".repeat(64) } },
     { list: { path: ".", depth: 0 } },
     { status: {} },
+    { run_code: { language: "python", code: "print(1)", args: ["a"] } },
   ]);
   for (const call of sent) {
     assert.equal(Object.keys(call).length, 1, "a ToolCall has exactly one key, the tool name");
@@ -181,6 +186,7 @@ void test("OMPX-03: failClosedToolNames keeps bash, the read-only built-ins and 
     "list",
     "read",
     "rollback",
+    "run_code",
     "skills_list",
     "skills_read",
     "status",
@@ -230,6 +236,7 @@ void test("OMPX-02: the pass-through names are the Realm tools, the read-only bu
     "read",
     "retry",
     "rollback",
+    "run_code",
     "skills_list",
     "skills_read",
     "status",

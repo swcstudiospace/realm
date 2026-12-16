@@ -48,9 +48,9 @@ import { buildSiwsMessage, nonceFromBytes, verifySiwsSignature, type SiwsFields 
 import { mintToken, verifyToken, type RefusalClass, type TokenPrincipal, type VerifyResult } from "./token.js";
 import { issuerSignerFromKeyringKey, mintRootToken, verifyUcanToken } from "./token-v2.js";
 
-// What a refused call is recorded under: its tool name when it names one of the seventeen tools, `unknown` otherwise. A raw key
+// What a refused call is recorded under: its tool name when it names one of the eighteen tools, `unknown` otherwise. A raw key
 // from the wire is never echoed into the audit file, the log or the metrics.
-const TOOL_NAMES: readonly string[] = ["read", "list", "write", "edit", "exec", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"];
+const TOOL_NAMES: readonly string[] = ["read", "list", "write", "edit", "exec", "run_code", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"];
 const UNKNOWN_TOOL = "unknown";
 
 export interface CapabilityGateOptions {

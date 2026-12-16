@@ -8,6 +8,7 @@
   "maxProperties": 1,
   "properties": {
     "exec": { "$ref": "#/$defs/exec" },
+    "run_code": { "$ref": "#/$defs/runCode" },
     "read": { "$ref": "#/$defs/read" },
     "write": { "$ref": "#/$defs/write" },
     "edit": { "$ref": "#/$defs/edit" },
@@ -56,6 +57,32 @@
         "properties": { "argv": true },
         "additionalProperties": false
       }
+    },
+    "runCode": {
+      "description": "Run a snippet or a workspace file in one of six languages through the in-image launcher. Exactly one of code or path.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["language"],
+      "properties": {
+        "language": { "type": "string", "enum": ["typescript", "python", "rust", "elixir", "php", "csharp"] },
+        "code": { "type": "string", "minLength": 1, "maxLength": 65536 },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096,
+          "pattern": "^(?![/\\\\]|[A-Za-z]:)",
+          "not": { "pattern": "(^|[/\\\\])\\.\\.([/\\\\]|$)" }
+        },
+        "args": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "type": "string", "maxLength": 4096 }
+        }
+      },
+      "oneOf": [
+        { "required": ["code"], "not": { "required": ["path"] } },
+        { "required": ["path"], "not": { "required": ["code"] } }
+      ]
     },
     "read": {
       "type": "object",
