@@ -112,7 +112,7 @@ void test("toggle on (explicit 1): 15 tools registered, widget paints, 0 under-b
     },
   });
   assert.equal(pi.registrations.length, 15, "on registers all 15 Realm tools");
-  assert.deepEqual(pi.commands, ["realm-retry", "realm-heal"]);
+  assert.deepEqual(pi.commands, ["realm-retry", "realm-heal", "realm-down", "realm-up", "realm-off", "realm-on"]);
   // renderRealmStatus is the paint funnel: widget only, compact label text, 0 under-bar.
   renderRealmStatus(ui, snapshot, "fail-closed", true);
   assert.equal(ui.widgetCalls.length, 1);
@@ -152,7 +152,8 @@ void test("4 truthful daemon states paint snapshot-matching text with 1 label pe
     { snapshot: { state: "active", reason: "container running", lastTransitionAt: CLOCK }, marker: "● realm active" },
     { snapshot: { state: "connecting", reason: "connecting", lastTransitionAt: CLOCK }, marker: "○ realm disconnected" },
     { snapshot: { state: "error", reason: "TOOL_TIMEOUT", lastTransitionAt: CLOCK }, marker: "○ realm disconnected" },
-    { snapshot: { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK }, marker: "○ realm disconnected" },
+    // Unbound under fail-closed also names the two ways out of a realm that is down (P105).
+    { snapshot: { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK }, marker: "○ realm disconnected: realm down — /realm-up to rebind or /realm-off for native Omp" },
   ];
   for (const { snapshot, marker } of cases) {
     const ui = new WidgetUi();

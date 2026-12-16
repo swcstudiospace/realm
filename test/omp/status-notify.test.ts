@@ -34,6 +34,7 @@ function makeSession(ui: OmpStatusUi): ActiveSession {
     ctx,
     attachedCwd: "/tmp/realm-notify",
     tools: {} as unknown as ActiveSession["tools"],
+    sandboxOff: false,
     client: null,
     mode: "fail-closed",
     timers: new Map(),

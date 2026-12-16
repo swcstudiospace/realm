@@ -236,6 +236,19 @@ export function selectionOf(workspaceRoot: string): ControlSelection {
   return { workspaceRoot: real, sessionId: sessionIdOfWorkspace(real) };
 }
 
+// The control-channel `down` for one workspace, as the CLI sends it. A daemon refusal rethrows as its catalogue code. A host
+// boot path never calls it; the Omp /realm-down command does, on the user's explicit action.
+export async function sendDown(socketPath: string, workspaceRoot: string): Promise<void> {
+  const reply = await sendRequest(
+    socketPath,
+    { id: 1, method: "down", params: { selection: selectionOf(workspaceRoot) } },
+    { timeoutMs: CONTROL_TIMEOUT_MS.down },
+  );
+  if (reply.error !== undefined) {
+    throw makeRealmError(reply.error.code);
+  }
+}
+
 // What a host client adds to the plain one (CAPT-06, D-32-08). Without a host the client never attaches and never sends a
 // token member, so its behaviour is the behaviour of a client from before capability tokens.
 export interface ConnectDaemonOptions {

@@ -97,8 +97,13 @@ Per-phase ship record (`listShipRecords`). Returns 200 with an array of
 
 ## Realm Omp plugin (`api-realm-omp-plugin.yaml`, 1.0.0)
 
-Server: `internal://realm-omp-plugin`. The plugin toggle defaults on and is
-orthogonal to the earlier `reattach.enabled` flag, which is unchanged.
+Server: `internal://realm-omp-plugin`. The persisted toggle resolves to on when
+the manifest stores no setting, but the Omp entry applies a stricter rule: an
+explicit `REALM_OMP_ENABLED` decides, else the setting `realm host install omp`
+persisted (`boot.enabled: true`), else the plugin stays off (default-off,
+`docs/adr/0001-optional-omp-plugin-toggle-defaults-on.md`, amended 2026-12-01 and
+2026-12-16). The toggle is orthogonal to the earlier `reattach.enabled` flag,
+which is unchanged.
 Paints land in the additional UI region rendered by the Omp host, never on
 the under-bar status surface.
 
