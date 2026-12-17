@@ -7,7 +7,7 @@ status: in_progress
 stopped_at: v18.0 phases 101-106 shipped 2026-12-15/16 (PRs #379-#382, #387-#389); 0.18.x follow-ons #393 (polyglot toolchains + run_code), #394 (sandbox image CI smoke), #395 (muse-bin 1.5.0 confinement grants) and #396 (broker write createMode) landed 2026-12-16; owed: sandbox image rebuild + live OpenShell check for the git credential broker; milestone audit pending
 last_updated: "2026-12-17T08:20:00.000Z"
 last_activity: 2026-12-17
-last_activity_desc: Phase 109 bun bake-in (#407, SPE-48101) merged at Muse Code Review 5/5 round 1 with all CI green: bun 1.4.0 baked into the sandbox image (env-parity gap G2), image built and verified locally (digest sha256:6ae23ea9, bun --version 1.4.0 in a throwaway container); image deploy (both storages, pin update, proof up) is the sequenced next step
+last_activity_desc: "Phase 109 bun bake-in (#407, SPE-48101) merged at Muse Code Review 5/5 round 1 with all CI green: bun 1.4.0 baked into the sandbox image (env-parity gap G2), image built and verified locally (digest sha256:6ae23ea9, bun --version 1.4.0 in a throwaway container); image deploy (both storages, pin update, proof up) is the sequenced next step"
 state_head: 41c86aa8
 progress:
   total_phases: 6
