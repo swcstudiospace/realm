@@ -255,12 +255,13 @@ interface LockStatKey {
 
 interface CachedLockProbe {
   readonly key: LockStatKey;
-  readonly gone: boolean;
+  readonly owner: OwnerRecord;
 }
 
 // Stats the lock first. Only when that stat changes from the cached probe does it re-run the full
-// read (readLockFile) and owner checks (parseOwner, ownerProvablyGone with its proc reads); an
-// unchanged stat reuses the cached verdict, so polling a live holder costs one lstat per poll.
+// read (readLockFile) and owner parse (parseOwner); an unchanged stat reuses the cached owner record, so
+// polling a live holder costs one lstat plus the liveness proof per poll. The proof (ownerProvablyGone, with
+// its proc reads) is never cached: a holder can die without its lock file changing.
 // "absent" is ENOENT. A lock that is not a regular file is LOCK_CONFLICT, never taken over.
 function probeBindingLock(
   lockPath: string,
@@ -293,7 +294,10 @@ function probeBindingLock(
     cached.key.mtimeMs === key.mtimeMs &&
     cached.key.size === key.size
   ) {
-    return cached.gone ? "gone" : "live";
+    // The owner record is reused, but its liveness is re-proven on every probe: a holder can die without its
+    // lock file changing, and a waiter that kept the first "live" verdict would wait out its whole budget over a
+    // dead holder (SPE-51270 — the seed flight's create did exactly that over the previous generation's binding).
+    return ownerProvablyGone(cached.owner) ? "gone" : "live";
   }
   const text = readLockFile(lockPath);
   if (text === undefined) {
@@ -306,7 +310,7 @@ function probeBindingLock(
     throw makeRealmError("LOCK_CONFLICT");
   }
   const gone = ownerProvablyGone(owner);
-  cache.current = { key, gone };
+  cache.current = { key, owner };
   return gone ? "gone" : "live";
 }
 

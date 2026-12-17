@@ -120,13 +120,19 @@ void test("SPE-51270: kept records and failed hydrations are seeded, and the rep
     hydrate: () => Promise.resolve(snap("error", "OPENSHELL_START_FAILED")),
     reconcileSeed: (sessionIds) => {
       seeded.push(...sessionIds);
-      return Promise.resolve({ recovered: 1, failed: 1, failureCodes: ["OPENSHELL_START_FAILED"] });
+      return Promise.resolve({
+        recovered: 1,
+        failed: 1,
+        failureCodes: ["OPENSHELL_START_FAILED"],
+        failures: [{ sessionId: ADOPTED, code: "OPENSHELL_START_FAILED" }],
+      });
     },
   });
   assert.deepEqual(seeded, [KEPT, ADOPTED], "kept first, then the hydration failure");
   assert.equal(report.reconciled, 1);
   assert.equal(report.reconcileFailed, 1);
   assert.deepEqual(report.reconcileFailureCodes, ["OPENSHELL_START_FAILED"]);
+  assert.deepEqual(report.reconcileFailures, [`${ADOPTED} OPENSHELL_START_FAILED`], "the failed seed is named per session");
 });
 
 void test("SPE-51270: a session hydration leaves active is not seeded", async () => {
@@ -136,13 +142,14 @@ void test("SPE-51270: a session hydration leaves active is not seeded", async ()
     hydrate: () => Promise.resolve(snap("active")),
     reconcileSeed: (sessionIds) => {
       seeded.push(...sessionIds);
-      return Promise.resolve({ recovered: 1, failed: 0, failureCodes: [] });
+      return Promise.resolve({ recovered: 1, failed: 0, failureCodes: [], failures: [] });
     },
   });
   assert.deepEqual(seeded, [KEPT], "only the kept record is seeded");
   assert.equal(report.reconciled, 1);
   assert.equal(report.reconcileFailed, 0);
   assert.deepEqual(report.reconcileFailureCodes, []);
+  assert.deepEqual(report.reconcileFailures, []);
 });
 
 void test("SPE-51270: without a reconcileSeed dep the report's reconcile fields are zero", async () => {
@@ -153,6 +160,7 @@ void test("SPE-51270: without a reconcileSeed dep the report's reconcile fields 
   assert.equal(report.reconciled, 0);
   assert.equal(report.reconcileFailed, 0);
   assert.deepEqual(report.reconcileFailureCodes, []);
+  assert.deepEqual(report.reconcileFailures, []);
 });
 
 void test("SPE-51270: a handover that throws fails every seed with its code, named in the report", async () => {
@@ -164,4 +172,9 @@ void test("SPE-51270: a handover that throws fails every seed with its code, nam
   assert.equal(report.reconciled, 0);
   assert.equal(report.reconcileFailed, 2, "both seeded sessions are counted failed");
   assert.deepEqual(report.reconcileFailureCodes, ["PODMAN_MACHINE_DOWN", "PODMAN_MACHINE_DOWN"]);
+  assert.deepEqual(
+    report.reconcileFailures,
+    [`${KEPT} PODMAN_MACHINE_DOWN`, `${ADOPTED} PODMAN_MACHINE_DOWN`],
+    "each failed seed is named with its code, in seed order",
+  );
 });

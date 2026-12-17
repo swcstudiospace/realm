@@ -78,6 +78,10 @@ export interface ReconcileSeedOutcome {
   readonly recovered: number;
   readonly failed: number;
   readonly failureCodes: readonly ErrorCode[];
+  // The failure of each session counted in failed, in seed order: its id beside its final code. A flight failure names
+  // itself in its log line and audit pair; a handover failure (the session reconciler could not be produced, so no
+  // flight ran) is named only here, so the startup report can name it per session.
+  readonly failures: readonly { readonly sessionId: string; readonly code: ErrorCode }[];
 }
 
 const defaultSleep = (ms: number): Promise<void> =>
@@ -296,20 +300,32 @@ export async function runReconcileSeeds(
       if (sessionId === undefined) {
         break;
       }
-      const reconciler = reconcilerOf(sessionId);
-      outcomes[index] =
-        reconciler === undefined ? { ok: false, code: "SCHEMA_INVALID" } : await reconciler.reconcile();
+      // The handover itself can fail for one session (its entry cannot be built from its stored pin): that session
+      // counts failed with the handover's own code, and the remaining seeds are still driven.
+      try {
+        const reconciler = reconcilerOf(sessionId);
+        outcomes[index] =
+          reconciler === undefined ? { ok: false, code: "SCHEMA_INVALID" } : await reconciler.reconcile();
+      } catch (error: unknown) {
+        outcomes[index] = { ok: false, code: codeOf(error) };
+      }
     }
   };
   await Promise.all(Array.from({ length: Math.min(RECONCILE_SEED_CONCURRENCY, sessionIds.length) }, worker));
   let recovered = 0;
   const failureCodes: ErrorCode[] = [];
-  for (const outcome of outcomes) {
+  const failures: { sessionId: string; code: ErrorCode }[] = [];
+  for (const [index, outcome] of outcomes.entries()) {
     if (outcome !== undefined && outcome.ok) {
       recovered += 1;
     } else {
-      failureCodes.push(outcome === undefined ? "SCHEMA_INVALID" : outcome.code);
+      const code = outcome === undefined ? "SCHEMA_INVALID" : outcome.code;
+      failureCodes.push(code);
+      const sessionId = sessionIds[index];
+      if (sessionId !== undefined) {
+        failures.push({ sessionId, code });
+      }
     }
   }
-  return { recovered, failed: failureCodes.length, failureCodes };
+  return { recovered, failed: failureCodes.length, failureCodes, failures };
 }

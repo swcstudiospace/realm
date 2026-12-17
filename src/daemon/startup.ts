@@ -95,6 +95,10 @@ export interface StartupReport {
   readonly reconcileFailed: number;
   // The final failure code of each session counted in reconcileFailed, in seed order.
   readonly reconcileFailureCodes: readonly ErrorCode[];
+  // One entry per session counted in reconcileFailed, in seed order: the session id and its final code, separated by one
+  // space. A flight failure is also named by its reconcile.exhausted log line and its closed audit pair; a handover failure
+  // (the session entry could not be built, so no flight ever ran) is named here and in the daemon.startup line alone.
+  readonly reconcileFailures: readonly string[];
   readonly failures: number;
   // The catalogue codes of the counted failures that carry one, in the order they happened: a sweep or a reconciliation that
   // threw, a sweep root that did not bind, a device that could not be read, and every failure the sweep and the reconciliation
@@ -199,13 +203,19 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // The deadline counts from the end of the reap, as the sweep and the reconciliation have always been bounded. The hydration
   // below has its own bound (the controller's startup budget), so it is not counted against this one.
   const deadline = deps.monotonicNow() + deps.budgetMs;
-  // The reap deleted the records of every session it did not adopt, so no registry entry of those sessions is live: each is
-  // removed. An adopted session's entry is written again by its hydration. A removal that fails is a reap failure: the reap has
-  // already destroyed its containers and records, so the report says what it did and the start fails with the removal's code.
-  const adoptedIds = new Set(reaped.adopted.map((adopted) => adopted.sessionId));
+  // The reap deleted the records of every session it did not adopt or keep, so no registry entry of those sessions is live:
+  // each is removed. An adopted session's entry is written again by its hydration. A kept session's entry must also survive:
+  // the reconcile seed below builds the kept session's entry from the pin its registry entry holds (SPE-51270), so removing
+  // it here would strand the kept record's seed before any flight could run. A removal that fails is a reap failure: the
+  // reap has already destroyed its containers and records, so the report says what it did and the start fails with the
+  // removal's code.
+  const survivingIds = new Set(reaped.adopted.map((adopted) => adopted.sessionId));
+  for (const keptRecord of reaped.kept) {
+    survivingIds.add(keptRecord.sessionId);
+  }
   try {
     for (const id of listWorkspaceEntryIds(deps.stateDir)) {
-      if (!adoptedIds.has(id)) {
+      if (!survivingIds.has(id)) {
         removeWorkspaceEntry(deps.stateDir, id);
         registryEntriesRemoved += 1;
       }
@@ -332,15 +342,18 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   let reconciled = 0;
   let reconcileFailed = 0;
   let reconcileFailureCodes: readonly ErrorCode[] = [];
+  let reconcileFailures: readonly string[] = [];
   if (deps.reconcileSeed !== undefined && seedIds.length > 0) {
     try {
       const outcome = await deps.reconcileSeed(seedIds);
       reconciled = outcome.recovered;
       reconcileFailed = outcome.failed;
       reconcileFailureCodes = outcome.failureCodes;
+      reconcileFailures = outcome.failures.map((failure) => `${failure.sessionId} ${failure.code}`);
     } catch (error: unknown) {
       reconcileFailed = seedIds.length;
       reconcileFailureCodes = seedIds.map(() => codeOf(error));
+      reconcileFailures = seedIds.map((sessionId) => `${sessionId} ${codeOf(error)}`);
     }
   }
   deps.onReport({
@@ -365,6 +378,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     reconciled,
     reconcileFailed,
     reconcileFailureCodes,
+    reconcileFailures,
     failures: failures + hydrated,
     failureCodes,
   });
@@ -408,6 +422,7 @@ function failedStartReport(failure: {
     reconciled: 0,
     reconcileFailed: 0,
     reconcileFailureCodes: [],
+    reconcileFailures: [],
     failures: 1,
     failureCodes: [],
   };
