@@ -7,7 +7,7 @@ status: in_progress
 stopped_at: v18.0 phases 101-106 shipped 2026-12-15/16 (PRs #379-#382, #387-#389); 0.18.x follow-ons #393 (polyglot toolchains + run_code), #394 (sandbox image CI smoke), #395 (muse-bin 1.5.0 confinement grants) and #396 (broker write createMode) landed 2026-12-16; owed: sandbox image rebuild + live OpenShell check for the git credential broker; milestone audit pending
 last_updated: "2026-12-17T10:45:00.000Z"
 last_activity: 2026-12-17
-last_activity_desc: "Combined deploy 2026-12-17 (SPE-51270 + Phase 109): live checkout ff to eba62cae, daemon+driver restarted on the new code; claude-ultrathink status latency proven fixed live (statusLatency maxMs 352, slow 0; pre-fix 5,005-5,383 ms) with fresh checker PASSes on the sample; the bun image pin was REVERTED after every create on the bun image failed OPENSHELL_START_FAILED in the start phase (A/B: identical code on the previous image creates and stays active); estate restored 10/10 active on the previous image; SPE-51270 stays In Progress on the startup-seed proof gap (seed population consumed by a stale worktree daemon reap)"
+last_activity_desc: "Seed handover fix 2026-12-18 (SPE-51270 closed): PR #410 merged at genuine 5/5 — the startup registry cleanup exempts the reap's kept ids, seed-built entries are registered, the binding probe re-proves liveness per poll, and handover failures are named per session in the startup line; daemon-level integration test fails on the unfixed code and passes with the fix; deployed by attributable restart 2026-12-17T18:02Z (daemon PID 2797024), startup line reconcileFailed 0 with reconcileFailures emitted, estate 10/10 active; SPE-51270 Done"
 state_head: eba62cae
 progress:
   total_phases: 6
