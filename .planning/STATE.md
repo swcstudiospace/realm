@@ -2,13 +2,13 @@
 gsd_state_version: "1.0"
 milestone: v18.0
 milestone_name: Remote Muse connector (SSH+Tailscale, per-folder activation)
-current_phase: 107
+current_phase: 108
 status: in_progress
 stopped_at: v18.0 phases 101-106 shipped 2026-12-15/16 (PRs #379-#382, #387-#389); 0.18.x follow-ons #393 (polyglot toolchains + run_code), #394 (sandbox image CI smoke), #395 (muse-bin 1.5.0 confinement grants) and #396 (broker write createMode) landed 2026-12-16; owed: sandbox image rebuild + live OpenShell check for the git credential broker; milestone audit pending
-last_updated: "2026-12-16T22:40:00.000Z"
-last_activity: 2026-12-16
-last_activity_desc: Broker write createMode fix (#396) merged at Muse Code Review 5/5 and live-proven — a file created through the muse-ssh write surface lands 0644 (was root:root 0600); #393/#394/#395 recorded in ROADMAP
-state_head: 29acf624
+last_updated: "2026-12-17T08:20:00.000Z"
+last_activity: 2026-12-17
+last_activity_desc: Phase 108 daemon startup reconcile + status-latency fix (#405, SPE-51270) merged at Muse Code Review 5/5 round 1 with all CI green; the Phase 107 git proof owed since #398 was discharged in the same run (scratch-branch commit through the daemon git surface, audit seq 1035-1076, on SPE-51174)
+state_head: a600b5fb
 progress:
   total_phases: 6
   completed_phases: 6
@@ -24,14 +24,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** Every file mutation by an agent either lands inside the realm under policy or fails closed, and the user can always see whether the realm is active or disconnected.
-**Current focus:** Milestone v18.0 phases 101-106 shipped 2026-12-15/16; 0.18.x follow-on fixes landing through the review gate (#393-#396, latest: broker write createMode, live-proven 2026-12-16). Next: sandbox image rebuild + live OpenShell check for the Phase 106 git credential broker; v18.0 milestone audit.
+**Current focus:** Milestone v18.0 phases 101-106 shipped 2026-12-15/16; 0.18.x follow-ons landing through the review gate (latest: Phase 108 startup reconcile + status-latency fix, #405, merged 2026-12-17). Next: deploy #405 (ff + build + attributable daemon restart) with its hands-off proof as a separate commission; sandbox image rebuild + live OpenShell check for the Phase 106 git credential broker; v18.0 milestone audit.
 
 ## Current Position
 
-Phase: 107
+Phase: 108
 Plan: Complete
-Status: Milestone v18.0 phases shipped (audit pending); 0.18.x follow-ons #393-#396 landed; Phase 107 daemon-side git tool (#398, SPE-51174) merged at review 5/5 with all CI green
-Last activity: 2026-12-16 — daemon-side git tool (#398) merged (eb15e499); merged main builds clean (npm ci + build exit 0, dist carries the git tool). NOT yet live: the resident daemon (live checkout dist) serves the tool only after the live checkout is ff'd to main, rebuilt and the daemon restarted — the restart is the open HITL step; the in-sandbox proof (git status + scratch-branch commit through the daemon surface, audit lines cited) is owed after it
+Status: Milestone v18.0 phases shipped (audit pending); 0.18.x follow-ons #393-#405 landed; Phase 108 startup reconcile + status-latency fix (#405, SPE-51270) merged at review 5/5 round 1 with all CI green
+Last activity: 2026-12-17 — startup reconcile (#405) merged (a600b5fb). NOT yet live: the resident daemon serves the reconcile driver and the status fix only after the live checkout is ff'd to main, rebuilt and the daemon restarted — that deploy is a separate commission; the hands-off proof (zero error records post-restart with no manual ups, sampled checker PASSes incl. claude-ultrathink, its status latency inside the client bound) is owed after it. The Phase 107 in-sandbox git proof is DISCHARGED (2026-12-17, build run Step 0: scratch-branch commit 3619283c through the daemon git surface, audit seq 1035-1076, SPE-51174)
 
 ## Current Recovery Boundaries
 
