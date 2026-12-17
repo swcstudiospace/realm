@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.26] - 2026-12-17
+
+### Fixed
+- fix(daemon): SPE-51270 seed handover — kept records reach their flight (#410) (312f1c1b)
+
 ## [0.18.25] - 2026-12-17
 
 ### Changed
