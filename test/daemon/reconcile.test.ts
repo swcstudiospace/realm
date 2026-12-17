@@ -214,6 +214,32 @@ void test("SPE-51270: a transition to error with a containerless record triggers
   named.reconciler.dispose();
 });
 
+void test("SPE-51270: a stopping session is declined before the first create", async () => {
+  const h = harness(() => Promise.resolve(snap("active")));
+  h.controller.state = snap("stopping");
+  const outcome = await h.reconciler.reconcile();
+  assert.deepEqual(outcome, { ok: false, code: "REALM_STOPPING" });
+  assert.equal(h.controller.createCalls.length, 0, "no create when already stopping");
+});
+
+void test("SPE-51270: a connecting first create waits through backoff and re-checks", async () => {
+  const h = harness((call) => Promise.resolve(call === 1 ? snap("connecting") : snap("active")));
+  const outcome = await h.reconciler.reconcile();
+  assert.deepEqual(outcome, { ok: true });
+  assert.equal(h.controller.createCalls.length, 2);
+  assert.deepEqual(h.sleeps, [10]);
+});
+
+void test("SPE-51270: an uncatalogued failure after a retryable one is terminal, not masked", async () => {
+  const h = harness((call) =>
+    Promise.resolve(call === 1 ? snap("error", "OPENSHELL_START_FAILED") : call === 2 ? snap("error", "mystery-reason") : snap("active")),
+  );
+  const outcome = await h.reconciler.reconcile();
+  assert.deepEqual(outcome, { ok: false, code: "SCHEMA_INVALID" });
+  assert.equal(h.controller.createCalls.length, 2, "no retry of an uncatalogued failure");
+  assert.deepEqual(h.sleeps, [10]);
+});
+
 void test("SPE-51270: runReconcileSeeds aggregates outcomes in seed order", async () => {
   const okH = harness(() => Promise.resolve(snap("active")));
   const badH = harness(() => Promise.resolve(snap("error", "OPENSHELL_START_FAILED")), { delaysMs: [] });

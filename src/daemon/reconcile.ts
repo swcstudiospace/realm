@@ -222,7 +222,7 @@ export class SessionReconciler {
       if (before === "active") {
         return { ok: true };
       }
-      if (attempt > 0 && before !== "error" && before !== "connecting" && before !== "unbound") {
+      if (before !== "error" && before !== "connecting" && before !== "unbound") {
         // Stopping, or taken by a destroy: the flight's work is over either way.
         return { ok: false, code: lastCode ?? "REALM_STOPPING" };
       }
@@ -237,10 +237,13 @@ export class SessionReconciler {
           // Another create holds the start; it is not this flight's failure. Keep the
           // last code and let the backoff schedule re-check.
           code = lastCode;
+          if (code === undefined) {
+            continue;
+          }
         } else if (snapshot.state !== "error") {
           return { ok: false, code: lastCode ?? "REALM_STOPPING" };
         } else {
-          code = catalogueCode(snapshot.reason) ?? lastCode;
+          code = catalogueCode(snapshot.reason);
         }
       } catch (error: unknown) {
         code = codeOf(error);
