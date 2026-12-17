@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.24] - 2026-12-17
+
+### Added
+- feat(sandbox): bake bun 1.4.0 into the sandbox image (SPE-48101) (#407) (41c86aa8)
+
 ## [0.18.23] - 2026-12-17
 
 ### Changed
