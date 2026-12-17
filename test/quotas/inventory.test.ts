@@ -143,3 +143,52 @@ void test("fake seams read absent stack dirs as zero and never throw", async () 
   assert.equal(inventory.totalBytes, 0);
   assert.ok(Object.values(inventory.stacks).every((bytes) => bytes === 0));
 });
+
+void test("SPE-51270: duBytes sums a wide tree with directory reads in flight in parallel", async () => {
+  // An in-memory tree: a root with 8 subdirectories, each holding 4 files of 10 bytes and
+  // 2 nested directories with 1 file of 5 bytes. The readdir seam yields to the event loop
+  // on every call and records how many reads were ever in flight at once.
+  const tree = new Map<string, readonly { name: string; isDirectory: boolean }[]>();
+  const files = new Map<string, number>();
+  const rootEntries: { name: string; isDirectory: boolean }[] = [];
+  for (let d = 0; d < 8; d += 1) {
+    const dir = `/root/d${String(d)}`;
+    rootEntries.push({ name: `d${String(d)}`, isDirectory: true });
+    const entries: { name: string; isDirectory: boolean }[] = [];
+    for (let f = 0; f < 4; f += 1) {
+      entries.push({ name: `f${String(f)}`, isDirectory: false });
+      files.set(`${dir}/f${String(f)}`, 10);
+    }
+    for (let n = 0; n < 2; n += 1) {
+      const nested = `${dir}/n${String(n)}`;
+      entries.push({ name: `n${String(n)}`, isDirectory: true });
+      tree.set(nested, [{ name: "leaf", isDirectory: false }]);
+      files.set(`${nested}/leaf`, 5);
+    }
+    tree.set(dir, entries);
+  }
+  tree.set("/root", rootEntries);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const seams: FsSeams = {
+    readdir: async (dir) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setImmediate(resolve));
+      inFlight -= 1;
+      const entries = tree.get(dir);
+      if (entries === undefined) {
+        throw new Error(`no such directory: ${dir}`);
+      }
+      return entries;
+    },
+    stat: (path) => {
+      const bytes = files.get(path);
+      return Promise.resolve(bytes === undefined ? undefined : { bytes, mtimeMs: 0 });
+    },
+    removeDir: () => Promise.resolve(),
+  };
+  assert.equal(await duBytes("/root", seams), 8 * (4 * 10 + 2 * 5), "the parallel walk sums the same total as the sequential one");
+  assert.ok(maxInFlight > 1, `directory reads overlapped (max in flight ${String(maxInFlight)})`);
+  assert.equal(await duBytes("/missing", seams), 0, "a missing directory still reads as zero");
+});

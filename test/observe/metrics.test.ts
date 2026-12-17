@@ -237,3 +237,25 @@ void test("liveness: revive counters and heartbeats count in the closed shapes a
   Reflect.deleteProperty(bare, "heartbeats");
   assert.equal(isMetricsSnapshot(bare), true, "an older daemon emits neither liveness key");
 });
+
+void test("SPE-51270: status latency rows count calls, slow replies and the slowest reply per session", () => {
+  const registry = metrics();
+  registry.recordStatusLatency("sess-a", 120);
+  registry.recordStatusLatency("sess-a", 6_000);
+  registry.recordStatusLatency("sess-a", 250);
+  registry.recordStatusLatency("sess-b", 40);
+  const snap = registry.snapshot();
+  assert.deepEqual(snap.statusLatency, [
+    { sessionId: "sess-a", calls: 3, slow: 1, maxMs: 6_000 },
+    { sessionId: "sess-b", calls: 1, slow: 0, maxMs: 40 },
+  ]);
+  assert.equal(isMetricsSnapshot(snap), true, "a snapshot carrying statusLatency rows validates");
+  assert.equal(
+    isMetricsSnapshot({ ...snap, statusLatency: [{ sessionId: "sess-a", calls: 1, slow: 0 }] }),
+    false,
+    "a row missing maxMs is refused",
+  );
+  registry.recordStatusLatency("", 10);
+  registry.recordStatusLatency("sess-c", Number.NaN);
+  assert.equal(registry.snapshot().statusLatency?.length, 2, "invalid observations are ignored");
+});

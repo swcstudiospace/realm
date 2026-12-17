@@ -366,6 +366,9 @@ void test("CRASH-04: the start's onStartup report is written as one stderr line 
         failureCodes: [],
         unattributedRecordCodes: [],
         failures: 0,
+        reconciled: 0,
+        reconcileFailed: 0,
+        reconcileFailureCodes: [],
       });
       return Promise.resolve(startedWith(Promise.resolve()));
     },
@@ -395,6 +398,9 @@ void test("CRASH-04: the start's onStartup report is written as one stderr line 
     unfinishedSweepRootCount: 0,
     auditListingTruncated: false,
     failures: 0,
+    reconciled: 0,
+    reconcileFailed: 0,
+    reconcileFailureCodes: [],
   });
 });
 
@@ -423,6 +429,9 @@ void test("CRASH-04: the startup line names the adopted count", async (t) => {
         failureCodes: [],
         unattributedRecordCodes: [],
         failures: 0,
+        reconciled: 0,
+        reconcileFailed: 0,
+        reconcileFailureCodes: [],
       });
       return Promise.resolve(startedWith(Promise.resolve()));
     },
@@ -462,6 +471,9 @@ void test("CRASH-04: the startup line has no id brackets when no container was r
         failureCodes: [],
         unattributedRecordCodes: [],
         failures: 2,
+        reconciled: 0,
+        reconcileFailed: 0,
+        reconcileFailureCodes: [],
       });
       return Promise.resolve(startedWith(Promise.resolve()));
     },
@@ -503,6 +515,9 @@ void test("STARTUP budget: the startup line says maintenanceComplete=false and n
         failureCodes: [],
         unattributedRecordCodes: [],
         failures: 0,
+        reconciled: 0,
+        reconcileFailed: 0,
+        reconcileFailureCodes: [],
       });
       return Promise.resolve(startedWith(Promise.resolve()));
     },
@@ -546,6 +561,9 @@ void test("CRASH-04: a failed reap's partial report is logged, then the start fa
         unattributedRecordCodes: [],
         reapFailure: "REALM_STOPPING",
         failures: 1,
+        reconciled: 0,
+        reconcileFailed: 0,
+        reconcileFailureCodes: [],
       });
       return Promise.reject(makeRealmError("REALM_STOPPING"));
     },
@@ -590,6 +608,9 @@ void test("STARTUP budget: a long unfinished list is sampled at ten names, the c
         failureCodes: [],
         unattributedRecordCodes: [],
         failures: 0,
+        reconciled: 0,
+        reconcileFailed: 0,
+        reconcileFailureCodes: [],
       });
       return Promise.resolve(startedWith(Promise.resolve()));
     },
