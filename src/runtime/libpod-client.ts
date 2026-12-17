@@ -6,7 +6,10 @@
 // request's socket is destroyed. withTimeout only rejects and cannot cancel, so it is not
 // used here (F-P3-05). A transport failure or a timeout gives PODMAN_MACHINE_DOWN, the
 // code D-53 gives a socket timeout. The bound is requestTimeoutMs (5 s), except for info, which has
-// infoTimeoutMs (30 s).
+// infoTimeoutMs (30 s), and container start, which has startTimeoutMs (30 s). Podman's start request performs
+// the scratch-volume copy-up and launches conmon before it replies; on the live host that work measured 8 to
+// 11 s under load, so the 5 s request bound aborted healthy starts and the lifecycle then removed the
+// just-started container.
 // A malformed body or an unexpected status gives
 // SCHEMA_INVALID, and the response body is never echoed into an error.
 //
@@ -49,6 +52,9 @@ import {
 // A 5 s bound therefore cut info off about half the time, so info has its own, longer bound.
 export const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
 export const DEFAULT_INFO_TIMEOUT_MS = 30000;
+// Container start has the info bound, not the request bound: the engine does the scratch-volume copy-up and
+// conmon launch inside the start request, and that work can legitimately outlast the 5 s request bound.
+export const DEFAULT_START_TIMEOUT_MS = 30000;
 // How long a successful info reply is reused. Every create asks for it, and on the target host it takes 4 to 6 s, so a burst of
 // creates shares one request. The value is the engine's rootless flag and version, which change only when Podman is reinstalled.
 export const DEFAULT_INFO_TTL_MS = 60000;
@@ -67,8 +73,10 @@ export interface LibpodClientOptions {
   readonly seccompProfilePath?: string;
   // Bound for one request, in addition to any grace period the request itself asks for.
   readonly requestTimeoutMs?: number;
-  // Bound for the info request alone. Every other route keeps requestTimeoutMs.
+  // Bound for the info request alone. Every route other than info and container start keeps requestTimeoutMs.
   readonly infoTimeoutMs?: number;
+  // Bound for the container-start request alone, whose engine-side work includes the scratch-volume copy-up.
+  readonly startTimeoutMs?: number;
   // How long a successful info reply is reused, in milliseconds. A failure is never reused, and concurrent calls share one request.
   readonly infoTtlMs?: number;
   // Explicit operator opt-in to accept a rootful Podman (REALM_ALLOW_ROOTFUL_PODMAN="1"). When set, creates omit the keep-id
@@ -112,6 +120,7 @@ interface Transport {
   readonly socketPath: string;
   readonly timeoutMs: number;
   readonly infoTimeoutMs: number;
+  readonly startTimeoutMs: number;
 }
 
 interface HttpReply {
@@ -159,6 +168,10 @@ export class LibpodClient {
     if (!Number.isInteger(infoTimeoutMs) || infoTimeoutMs <= 0) {
       throw makeRealmError("SCHEMA_INVALID");
     }
+    const startTimeoutMs = options.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS;
+    if (!Number.isInteger(startTimeoutMs) || startTimeoutMs <= 0) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
     const infoTtlMs = options.infoTtlMs ?? DEFAULT_INFO_TTL_MS;
     if (!Number.isInteger(infoTtlMs) || infoTtlMs <= 0) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -176,7 +189,7 @@ export class LibpodClient {
     this.allowRootfulPodman = options.allowRootfulPodman === true;
     this.infoTtlMs = infoTtlMs;
     this.infoCache = { now: options.now ?? (() => performance.now()), value: undefined, expiresAt: 0, pending: undefined };
-    this.transport = Object.freeze({ socketPath, timeoutMs, infoTimeoutMs });
+    this.transport = Object.freeze({ socketPath, timeoutMs, infoTimeoutMs, startTimeoutMs });
   }
 
   // The engine's rootless flag and version. A fresh reply is reused for the info TTL, and concurrent calls share one request. A
@@ -295,7 +308,10 @@ export class LibpodClient {
   // Starts a created container. Podman answers 304 when it is already running; that counts as started, as
   // stopContainer counts an already-stopped container. The lifecycle reads the state afterwards.
   async startContainer(id: string): Promise<void> {
-    const reply = await exchangeRoute(this.transport, LIBPOD_ROUTES.startContainer, { id });
+    const reply = await exchangeRoute(this.transport, LIBPOD_ROUTES.startContainer, {
+      id,
+      timeoutMs: this.transport.startTimeoutMs,
+    });
     expectStatus(reply, [204, 304]);
   }
 

@@ -959,6 +959,11 @@
     },
     {
       "file": "src/runtime/libpod-client.ts",
+      "name": "DEFAULT_START_TIMEOUT_MS",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/runtime/libpod-client.ts",
       "name": "DEFAULT_INFO_TTL_MS",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
