@@ -1381,7 +1381,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
             if (record === null) {
               return undefined;
             }
-            newEntry(sessionId, storedPinOf(stateDir, sessionId, record.workspaceRoot));
+            registry.set(sessionId, newEntry(sessionId, storedPinOf(stateDir, sessionId, record.workspaceRoot)));
           }
           return reconcilers.get(sessionId);
         }),

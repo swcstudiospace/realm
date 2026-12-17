@@ -365,6 +365,7 @@ function emitStartup(writeStderr: (line: string) => void, report: StartupReport)
     reconciled: report.reconciled,
     reconcileFailed: report.reconcileFailed,
     reconcileFailureCodes: report.reconcileFailureCodes,
+    reconcileFailures: report.reconcileFailures,
   });
 }
 

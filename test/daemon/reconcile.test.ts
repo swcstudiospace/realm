@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AuditEntryInput } from "../../src/audit/log.js";
+import { makeRealmError } from "../../src/core/errors.js";
 import type { SessionRecord } from "../../src/contract/validate.js";
 import type { RealmEvent } from "../../src/core/events.js";
 import type { StateSnapshot } from "../../src/core/state-machine.js";
@@ -264,4 +265,22 @@ void test("SPE-51270: runReconcileSeeds aggregates outcomes in seed order", asyn
   assert.equal(outcome.recovered, 1);
   assert.equal(outcome.failed, 2);
   assert.deepEqual(outcome.failureCodes, ["OPENSHELL_START_FAILED", "SCHEMA_INVALID"]);
+  assert.deepEqual(outcome.failures, [
+    { sessionId: "bad-session", code: "OPENSHELL_START_FAILED" },
+    { sessionId: "ghost-session", code: "SCHEMA_INVALID" },
+  ]);
+});
+
+void test("SPE-51270: a handover that throws for one seed fails that seed alone, with its own code", async () => {
+  const okH = harness(() => Promise.resolve(snap("active")));
+  const outcome = await runReconcileSeeds(["ok-session", "pin-session"], (sessionId) => {
+    if (sessionId === "pin-session") {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    return okH.reconciler;
+  });
+  assert.equal(outcome.recovered, 1, "the healthy seed is still driven");
+  assert.equal(outcome.failed, 1);
+  assert.deepEqual(outcome.failureCodes, ["POLICY_DENIED"]);
+  assert.deepEqual(outcome.failures, [{ sessionId: "pin-session", code: "POLICY_DENIED" }]);
 });
