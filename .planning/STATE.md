@@ -5,10 +5,10 @@ milestone_name: Remote Muse connector (SSH+Tailscale, per-folder activation)
 current_phase: 109
 status: in_progress
 stopped_at: v18.0 phases 101-106 shipped 2026-12-15/16 (PRs #379-#382, #387-#389); 0.18.x follow-ons #393 (polyglot toolchains + run_code), #394 (sandbox image CI smoke), #395 (muse-bin 1.5.0 confinement grants) and #396 (broker write createMode) landed 2026-12-16; owed: sandbox image rebuild + live OpenShell check for the git credential broker; milestone audit pending
-last_updated: "2026-12-17T08:20:00.000Z"
+last_updated: "2026-12-17T10:45:00.000Z"
 last_activity: 2026-12-17
-last_activity_desc: "Phase 109 bun bake-in (#407, SPE-48101) merged at Muse Code Review 5/5 round 1 with all CI green: bun 1.4.0 baked into the sandbox image (env-parity gap G2), image built and verified locally (digest sha256:6ae23ea9, bun --version 1.4.0 in a throwaway container); image deploy (both storages, pin update, proof up) is the sequenced next step"
-state_head: 41c86aa8
+last_activity_desc: "Combined deploy 2026-12-17 (SPE-51270 + Phase 109): live checkout ff to eba62cae, daemon+driver restarted on the new code; claude-ultrathink status latency proven fixed live (statusLatency maxMs 352, slow 0; pre-fix 5,005-5,383 ms) with fresh checker PASSes on the sample; the bun image pin was REVERTED after every create on the bun image failed OPENSHELL_START_FAILED in the start phase (A/B: identical code on the previous image creates and stays active); estate restored 10/10 active on the previous image; SPE-51270 stays In Progress on the startup-seed proof gap (seed population consumed by a stale worktree daemon reap)"
+state_head: eba62cae
 progress:
   total_phases: 6
   completed_phases: 6
@@ -24,7 +24,7 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** Every file mutation by an agent either lands inside the realm under policy or fails closed, and the user can always see whether the realm is active or disconnected.
-**Current focus:** Milestone v18.0 phases 101-106 shipped 2026-12-15/16; 0.18.x follow-ons landing through the review gate (latest: Phase 109 bun bake-in, #407, merged 2026-12-17). Next: deploy #405 (ff + build + attributable daemon restart) with its hands-off proof as a separate commission; deploy the Phase 109 image (both podman storages, single-sourced pin, one proof up with bun --version + fresh binding PASS); sandbox image rebuild + live OpenShell check for the Phase 106 git credential broker; v18.0 milestone audit.
+**Current focus:** Milestone v18.0 phases 101-106 shipped 2026-12-15/16; 0.18.x follow-ons landing through the review gate (latest: Phase 109 bun bake-in, #407, merged 2026-12-17). Combined deploy executed 2026-12-17: #405/#406/#407/#408 live (daemon+driver on eba62cae); status-latency fix proven live (ultrathink statusLatency slow 0, maxMs 352); reconcile event path proven live, startup-seed proof still owed (SPE-51270 In Progress). Phase 109 image deploy REVERTED: creates on the bun image fail OPENSHELL_START_FAILED in the start phase on identical code (A/B-proven); bun stays absent in-sandbox until the start-path failure is diagnosed and fixed. Next: diagnose the bun-image start failure (in-sandbox mechanism undetermined; logs die with the sandbox); demonstrate the reconcile startup seed on a controlled restart; sandbox image rebuild + live OpenShell check for the Phase 106 git credential broker; v18.0 milestone audit.
 
 ## Current Position
 
