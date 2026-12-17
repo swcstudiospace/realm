@@ -79,9 +79,16 @@ export type AuditRefreshEvent = "refresh.begin" | "refresh.end";
 // container; unlike a refresh it never creates or replaces a container.
 export type AuditReviveEvent = "revive.begin" | "revive.end";
 
+// Reconcile lifecycle events (SPE-51270): written as the tool name of the audit line, so a
+// reconcile flight opens with reconcile.begin and closes with reconcile.end. The catalogue
+// outcome on the reconcile.end line names the result (ok, or the failure code the flight's
+// attempts ended on). A reconcile drives the controller's create for a session whose record
+// names no live container; unlike a revive it may create the container.
+export type AuditReconcileEvent = "reconcile.begin" | "reconcile.end";
+
 // The tool name of an audit line: any tool call name, including the refresh and revive
 // lifecycle events above. Kept open as a string so new tools stay additive.
-export type AuditTool = AuditRefreshEvent | AuditReviveEvent | (string & {});
+export type AuditTool = AuditRefreshEvent | AuditReviveEvent | AuditReconcileEvent | (string & {});
 
 export interface AuditEntryInput {
   readonly sessionId: string;

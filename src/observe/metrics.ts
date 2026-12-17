@@ -78,6 +78,17 @@ export interface ReviveCounts {
   readonly failures: number;
 }
 
+// Session-reconcile counters (SPE-51270): the same closed shape as the refresh and revive
+// counters. attempts counts begun reconcile flights (reconcile.begin audit lines), success
+// and failures count their outcomes (reconcile.end audit lines). A reconcile flight drives
+// the controller's create for an error-state, containerless session until it recovers or
+// its bounded retries are exhausted.
+export interface ReconcileCounts {
+  readonly attempts: number;
+  readonly success: number;
+  readonly failures: number;
+}
+
 // One row per distinct (host, transport, phase, code) a host reported through host-boot. Self-reported labels (BOOT-06).
 export interface HostBootCount {
   readonly hostId: BootReportHost;
@@ -85,6 +96,18 @@ export interface HostBootCount {
   readonly phase: HostBootPhase;
   readonly code?: ErrorCode;
   readonly count: number;
+}
+
+// One row per session the daemon answered a status request for (SPE-51270): how many
+// status replies it served, how many of them were slow — at or over STATUS_LATENCY_SLOW_MS,
+// the control channel's status bound, so a slow reply is one clients never see — and the
+// slowest reply observed. A session whose state dir taxes the status path (a large
+// checkpoint tree) is visible here as a named row instead of a silent wedge.
+export interface StatusLatencyCount {
+  readonly sessionId: string;
+  readonly calls: number;
+  readonly slow: number;
+  readonly maxMs: number;
 }
 
 // What recordHostBoot reads of a report. Strings, so a caller holding unchecked values cannot grow the snapshot.
@@ -106,6 +129,9 @@ export interface MetricsSnapshot {
   readonly transitions: readonly TransitionCount[];
   // hostBoot and timings.hostBootMs are both present or both absent: a daemon older than the host-boot method emits neither.
   readonly hostBoot?: readonly HostBootCount[];
+  // Per-session status latency rows (SPE-51270). Optional for the same reason as hostBoot:
+  // an older daemon emits no statusLatency key.
+  readonly statusLatency?: readonly StatusLatencyCount[];
   readonly timings: { readonly attachMs: Timing; readonly toolCallMs: Timing; readonly hostBootMs?: Timing };
   readonly healthProbeFailures: readonly HealthProbeFailureCount[];
   // Refresh outcome counters. Optional so a snapshot from an older daemon still validates;
@@ -114,6 +140,9 @@ export interface MetricsSnapshot {
   // Revive outcome counters and the heartbeat count (liveness contract, n2-1). Optional for
   // the same reason as refresh: an older daemon emits neither key.
   readonly revive?: ReviveCounts;
+  // Reconcile outcome counters (SPE-51270). Optional for the same reason as revive: an
+  // older daemon emits no reconcile key.
+  readonly reconcile?: ReconcileCounts;
   readonly heartbeats?: number;
   readonly logLinesDropped: number;
   // Lines a file sink refused or threw and that stderr received instead (owner ruling 2026-11-07, item 14).
@@ -126,6 +155,9 @@ export interface Metrics {
   recordTransition(from: string, to: string): void;
   recordAttach(durationMs: number): void;
   recordHostBoot(report: HostBootObservation): void;
+  // Counts one answered status request for a session and folds its duration into the
+  // session's statusLatency row (SPE-51270).
+  recordStatusLatency(sessionId: string, durationMs: number): void;
   recordHealthProbeFailure(code: string): void;
   // Counts one begun session refresh (a refresh.begin audit line).
   recordRefreshAttempt(): void;
@@ -137,6 +169,11 @@ export interface Metrics {
   // Counts one finished session revive (a revive.end audit line): "success" or "failure".
   // Any other outcome is ignored, mirroring the closed-vocabulary guards above.
   recordReviveResult(outcome: string): void;
+  // Counts one begun session reconcile (a reconcile.begin audit line).
+  recordReconcileAttempt(): void;
+  // Counts one finished session reconcile (a reconcile.end audit line): "success" or "failure".
+  // Any other outcome is ignored, mirroring the closed-vocabulary guards above.
+  recordReconcileResult(outcome: string): void;
   // Counts one emitted heartbeat (a health.heartbeat log line).
   recordHeartbeat(): void;
   setLogLinesDropped(count: number): void;
@@ -161,6 +198,13 @@ const CODES: readonly string[] = ERROR_CODES;
 const STATE_NAMES: readonly string[] = STATES;
 // The most distinct hostBoot rows one daemon keeps. The key space is closed, so this bounds the snapshot, not honest traffic.
 const MAX_HOST_BOOT_ROWS = 256;
+// The most distinct statusLatency rows one daemon keeps: one per session, and the session
+// count is the registry's, so this bounds the snapshot, not honest traffic.
+const MAX_STATUS_LATENCY_ROWS = 256;
+// A status reply at or over this many milliseconds is slow: it is the control channel's
+// status bound (CONTROL_TIMEOUT_MS.status in src/daemon/channel.ts), so a slow reply is
+// one the client has already given up on.
+const STATUS_LATENCY_SLOW_MS = 5_000;
 // The phases whose duration is a boot cost (the others are events after a boot).
 const TIMED_BOOT_PHASES: readonly string[] = ["attached", "refused", "failed"];
 
@@ -237,6 +281,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
   const transitions = new Map<string, { from: State; to: State; count: number }>();
   const health = new Map<HealthFailureCode, number>();
   const hostBoot = new Map<string, { hostId: BootReportHost; transport: HostBootTransport; phase: HostBootPhase; code?: ErrorCode; count: number }>();
+  const statusLatency = new Map<string, { sessionId: string; calls: number; slow: number; maxMs: number }>();
   const attachMs = emptyTiming();
   const hostBootMs = emptyTiming();
   const toolCallMs = emptyTiming();
@@ -244,6 +289,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
   let logLinesFallback = 0;
   const refresh: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
   const revive: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
+  const reconcile: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
   let heartbeats = 0;
 
   return {
@@ -302,6 +348,26 @@ export function createMetrics(options: MetricsOptions): Metrics {
         observe(hostBootMs, report.durationMs);
       }
     },
+    recordStatusLatency(sessionId, durationMs) {
+      if (typeof sessionId !== "string" || sessionId.length === 0 || sessionId.length > 128 || !isFiniteNumber(durationMs) || durationMs < 0) {
+        return;
+      }
+      const existing = statusLatency.get(sessionId);
+      if (existing !== undefined) {
+        existing.calls += 1;
+        if (durationMs >= STATUS_LATENCY_SLOW_MS) {
+          existing.slow += 1;
+        }
+        existing.maxMs = Math.max(existing.maxMs, durationMs);
+      } else if (statusLatency.size < MAX_STATUS_LATENCY_ROWS) {
+        statusLatency.set(sessionId, {
+          sessionId,
+          calls: 1,
+          slow: durationMs >= STATUS_LATENCY_SLOW_MS ? 1 : 0,
+          maxMs: durationMs,
+        });
+      }
+    },
     recordHealthProbeFailure(code) {
       if (!isHealthCode(code)) {
         return;
@@ -326,6 +392,16 @@ export function createMetrics(options: MetricsOptions): Metrics {
         revive.success += 1;
       } else if (outcome === "failure") {
         revive.failures += 1;
+      }
+    },
+    recordReconcileAttempt() {
+      reconcile.attempts += 1;
+    },
+    recordReconcileResult(outcome) {
+      if (outcome === "success") {
+        reconcile.success += 1;
+      } else if (outcome === "failure") {
+        reconcile.failures += 1;
       }
     },
     recordHeartbeat() {
@@ -373,12 +449,16 @@ export function createMetrics(options: MetricsOptions): Metrics {
             return byPhase !== 0 ? byPhase : (left.code ?? "").localeCompare(right.code ?? "");
           })
           .map((row) => ({ ...row })),
+        statusLatency: [...statusLatency.values()]
+          .sort((left, right) => left.sessionId.localeCompare(right.sessionId))
+          .map((row) => ({ ...row })),
         timings: { attachMs: freezeTiming(attachMs), toolCallMs: freezeTiming(toolCallMs), hostBootMs: freezeTiming(hostBootMs) },
         healthProbeFailures: [...health.entries()]
           .sort((left, right) => left[0].localeCompare(right[0]))
           .map(([code, count]) => ({ code, count })),
         refresh: { ...refresh },
         revive: { ...revive },
+        reconcile: { ...reconcile },
         heartbeats,
         logLinesDropped,
         logLinesFallback,
@@ -434,7 +514,7 @@ function isTiming(value: unknown): boolean {
 }
 
 export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
-  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "refresh", "revive", "heartbeats"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
+  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "statusLatency", "refresh", "revive", "reconcile", "heartbeats"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
     return false;
   }
   const timings = value["timings"];
@@ -466,6 +546,10 @@ export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
   ) {
     return false;
   }
+  // Status latency rows are standalone-optional the same way as the counters below.
+  if ("statusLatency" in value && (!Array.isArray(value["statusLatency"]) || !value["statusLatency"].every((row) => isStatusLatencyRow(row)))) {
+    return false;
+  }
   // Refresh counters are standalone-optional: an older daemon emits no refresh key, and a
   // newer one always emits all three closed counters.
   if ("refresh" in value && !isRefreshCounts(value["refresh"])) {
@@ -473,6 +557,10 @@ export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
   }
   // Revive counters and the heartbeat count are standalone-optional the same way.
   if ("revive" in value && !isReviveCounts(value["revive"])) {
+    return false;
+  }
+  // Reconcile counters are standalone-optional the same way.
+  if ("reconcile" in value && !isReconcileCounts(value["reconcile"])) {
     return false;
   }
   if ("heartbeats" in value && !isFiniteNumber(value["heartbeats"])) {
@@ -551,6 +639,27 @@ function isReviveCounts(value: unknown): value is ReviveCounts {
     isFiniteNumber(value["attempts"]) &&
     isFiniteNumber(value["success"]) &&
     isFiniteNumber(value["failures"])
+  );
+}
+
+function isReconcileCounts(value: unknown): value is ReconcileCounts {
+  return (
+    isRecord(value) &&
+    keysMatch(value, ["attempts", "success", "failures"], ["attempts", "success", "failures"]) &&
+    isFiniteNumber(value["attempts"]) &&
+    isFiniteNumber(value["success"]) &&
+    isFiniteNumber(value["failures"])
+  );
+}
+
+function isStatusLatencyRow(value: unknown): value is StatusLatencyCount {
+  return (
+    isRecord(value) &&
+    keysMatch(value, ["sessionId", "calls", "slow", "maxMs"], ["sessionId", "calls", "slow", "maxMs"]) &&
+    typeof value["sessionId"] === "string" &&
+    isFiniteNumber(value["calls"]) &&
+    isFiniteNumber(value["slow"]) &&
+    isFiniteNumber(value["maxMs"])
   );
 }
 

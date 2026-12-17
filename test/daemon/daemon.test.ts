@@ -691,6 +691,9 @@ void test("CRASH-01, CRASH-02, CRASH-04: startDaemon sweeps orphan temp files, r
       failures: 0,
       failureCodes: [],
       unattributedRecordCodes: ["SCHEMA_INVALID"],
+      reconciled: 0,
+      reconcileFailed: 0,
+      reconcileFailureCodes: [],
     },
   ]);
 
@@ -811,6 +814,9 @@ void test("CRASH-04: a reap that fails after removing a container still reports 
       unattributedRecordCodes: [],
       reapFailure: "REALM_STOPPING",
       failures: 1,
+      reconciled: 0,
+      reconcileFailed: 0,
+      reconcileFailureCodes: [],
     },
   ]);
 });

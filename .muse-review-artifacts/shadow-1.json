@@ -1,130 +1,38 @@
 {
-  "briefHash": "442ae3d6639d9f4bca79d6bdceb334f0702fab8c98b08dc5c615cfc22fbf3b1f",
+  "briefHash": "6be11a4335ec62deaa08799ffa00ed0d40ad96b5df16cde5cdb4c6b1d267eae0",
   "verdict": {
-    "briefHash": "442ae3d6639d9f4bca79d6bdceb334f0702fab8c98b08dc5c615cfc22fbf3b1f",
+    "briefHash": "6be11a4335ec62deaa08799ffa00ed0d40ad96b5df16cde5cdb4c6b1d267eae0",
     "repo": "swcstudiospace/realm",
-    "pr": 398,
-    "headSha": "76d412c4e3d20bb9e1dd74a1d68cdf8e4a6b2405",
+    "pr": 405,
+    "headSha": "09f04f68921fa14e899241ba930381fcf703c714",
     "round": 1,
     "score": {
-      "score": 1,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 3,
-      "openMinors": 2,
+      "openMajors": 0,
+      "openMinors": 0,
       "openNits": 0,
-      "minorDeduction": 1,
-      "caps": [],
+      "minorDeduction": 0,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/realm",
-        "pr": 398,
-        "headSha": "76d412c4e3d20bb9e1dd74a1d68cdf8e4a6b2405",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "src/daemon/git-broker-host.ts runHostGit has no timeout and only kills when stdout exceeds 1 MiB, so a hung fetch, pull or push (unreachable network or credential or SSH prompt) blocks the daemon tool",
-        "body": "src/daemon/git-broker-host.ts runHostGit has no timeout and only kills when stdout exceeds 1 MiB, so a hung fetch, pull or push (unreachable network or credential or SSH prompt) blocks the daemon tool call indefinitely; unlike the exec watchdog and broker resolver timeout.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/realm",
-        "pr": 398,
-        "headSha": "76d412c4e3d20bb9e1dd74a1d68cdf8e4a6b2405",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "src/tools/git.ts isDangerousLocalKey plus src/daemon/git-broker-host.ts SAFE_GIT_CONFIG leave host-exec keys uncovered: diff.external is run by the diff op and gpg.program, gpg.ssh.program, gpg.openpg",
-        "body": "src/tools/git.ts isDangerousLocalKey plus src/daemon/git-broker-host.ts SAFE_GIT_CONFIG leave host-exec keys uncovered: diff.external is run by the diff op and gpg.program, gpg.ssh.program, gpg.openpgp.program and gpg.x509.program are run by commit when commit.gpgSign is true; none are refused locally nor overridden with -c, so workspace-writable .git/config still yields host-side execution.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-3",
-        "repo": "swcstudiospace/realm",
-        "pr": 398,
-        "headSha": "76d412c4e3d20bb9e1dd74a1d68cdf8e4a6b2405",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "src/tools/git.ts fetch uses fetch origin and therefore updates all remote-tracking refs per the fetch refspec, while src/mcp/server.ts git description and docs/integration/mcp.md state network ops act",
-        "body": "src/tools/git.ts fetch uses fetch origin and therefore updates all remote-tracking refs per the fetch refspec, while src/mcp/server.ts git description and docs/integration/mcp.md state network ops act on origin current branch only; scope fetch to the current branch or correct the documented contract.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-4",
-        "repo": "swcstudiospace/realm",
-        "pr": 398,
-        "headSha": "76d412c4e3d20bb9e1dd74a1d68cdf8e4a6b2405",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "src/tools/git.ts"
-        },
-        "title": "Incomplete dangerous-key denylist in src/tools/git.ts lets a workspace-writable .git/config execute host-side on git commit via commit.gpgsign + gpg.program, neither blocked by isDangerousLocalKey nor",
-        "body": "Incomplete dangerous-key denylist in src/tools/git.ts lets a workspace-writable .git/config execute host-side on git commit via commit.gpgsign + gpg.program, neither blocked by isDangerousLocalKey nor neutralized by SAFE_GIT_CONFIG. The file tools' workspacePath permits dot paths such as .git/config, so an fs.write holder can plant the config and a helper script, then invoke the fs.write-tier commit op and get daemon-privileged execution outside the sandbox, breaching the sandbox/host boundary the -c overrides and denylist are meant to enforce.\n\nChain: 1) Attacker with fs.write uses write/edit to overwrite bound workspace .git/config with commit.gpgsign=true and gpg.program=<attacker command/script in workspace> (workspacePath only rejects absolute/.. paths, dot paths allowed) and writes the helper script. 2) Attacker stages a change (git add) and calls git commit (fs.write tier, no additional capability needed). 3) executeGitCall's assertLocalConfigSafe enumerates git config --local --list but isDangerousLocalKey does not match gpg.program, gpg.*.program or commit.gpgsign, so the op is not refused; runHostGit's SAFE_GIT_CONFIG only overrides core.hooksPath, core.fsmonitor, core.sshCommand, core.pager. 4) Host git honors local commit.gpgsign and spawns gpg.program host-side as the daemon user with stripped env still containing PATH/HOME, giving code execution outside the sandbox cwd, readable HOME/SSH/state and network egress.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: src/daemon/git-broker-host.ts SAFE_GIT_CONFIG overrides only four single-valued keys and src/tools/git.ts isDangerousLocalKey enumerates only credential.helper, core.askpass, filter.*, diff.*.command/textconv and network url.insteadOf, leaving commit signing program keys unblocked and unoverridden\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-5",
-        "repo": "swcstudiospace/realm",
-        "pr": 398,
-        "headSha": "76d412c4e3d20bb9e1dd74a1d68cdf8e4a6b2405",
-        "kind": "security",
-        "severity": "minor",
-        "provenance": "panel:security",
-        "location": {
-          "path": "src/tools/git.ts"
-        },
-        "title": "Incomplete dangerous-key denylist lets workspace-writable .git/config execute host-side on git diff via diff.external, which is neither blocked by isDangerousLocalKey nor neutralized by SAFE_GIT_CONFI",
-        "body": "Incomplete dangerous-key denylist lets workspace-writable .git/config execute host-side on git diff via diff.external, which is neither blocked by isDangerousLocalKey nor neutralized by SAFE_GIT_CONFIG. Local-argv git diff is constructed without --no-ext-diff, so an fs.write holder can plant diff.external=<attacker command/script> in .git/config and then invoke the fs.read-tier diff op to get daemon-privileged execution outside the sandbox.\n\nChain: 1) Attacker with fs.write uses write/edit to overwrite bound workspace .git/config with diff.external=<attacker command/script in workspace> and writes the helper script (dot paths allowed). 2) Attacker calls git diff, optionally staged/path scoped (fs.read tier; profiles granting fs.write for the planting step typically also grant fs.read, and the planting and triggering callers are the same session). 3) assertLocalConfigSafe checks diff.<driver>.command/textconv but not the top-level diff.external key, so the op is not refused; SAFE_GIT_CONFIG overrides core.pager but not diff.external, and localArgv builds diff without --no-ext-diff. 4) Host git runs the external diff command host-side as the daemon user, giving code execution outside the sandbox with access to HOME files, SSH keys, daemon state and network egress.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"second independent signal: src/tools/git.ts localArgv diff branch omits --no-ext-diff and isDangerousLocalKey matches diff.*.command/textconv only, while src/daemon/git-broker-host.ts SAFE_GIT_CONFIG lists no diff.external override\" is not driver-verifiable and does not lift the ceiling",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "12 parts across 23 files"
+        "detail": "11 parts across 19 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 2 confidence 0.85"
+        "detail": "score 5 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -134,7 +42,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "2 trio findings"
+        "detail": "0 trio findings"
       },
       {
         "stage": "sca",
@@ -144,17 +52,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (19 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "2 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement"
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -253,31 +161,33 @@
         }
       ]
     },
-    "synthesisAt": 1797457062427,
-    "signature": "d2ab5837f6cf42e0308e739a54196995d51e6799717b5e6c2b5f568a32ed018b"
+    "synthesisAt": 1797494211151,
+    "signature": "3223f6b37780ec7915573b011d2506416f76ede25d7234994f58c3738635a177"
   },
   "panelScore": {
-    "score": 1,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 3,
-    "openMinors": 2,
+    "openMajors": 0,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1,
-    "caps": [],
+    "minorDeduction": 0,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 3.5,
     "rubricVersion": "v2",
-    "openBlockers": 3,
-    "openMajors": 1,
-    "openMinors": 4,
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 3,
     "openNits": 0,
-    "minorDeduction": 2,
+    "minorDeduction": 1.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -295,32 +205,21 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (26 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (19 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "3 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "src/tools/git.ts|security|Incomplete dangerous-key denylist in src/tools/git.ts lets a workspace-writable .git/config execute host-side on git com",
-      "src/tools/git.ts|security|Incomplete dangerous-key denylist lets workspace-writable .git/config execute host-side on git diff via diff.external, w",
-      "|correctness|src/daemon/git-broker-host.ts runHostGit has no timeout and only kills when stdout exceeds 1 MiB, so a hung fetch, pull ",
-      "|correctness|src/tools/git.ts fetch uses fetch origin and therefore updates all remote-tracking refs per the fetch refspec, while src",
-      "|correctness|src/tools/git.ts isDangerousLocalKey plus src/daemon/git-broker-host.ts SAFE_GIT_CONFIG leave host-exec keys uncovered: "
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "src/capability/admit.ts|security|Git read ops (status/diff/log) map to the low capability fs.read (src/capability/admit.ts, docs mapping), but they execu",
-      "src/daemon/git-broker-host.ts|runtime|No timeout in runHostGit: the only kill is stdout exceeding 1 MiB. A hung fetch, pull or push (unreachable network, cred",
-      "src/tools/git.ts|correctness|Documentation mismatch: the docs state network ops act on origin current branch only, but fetch uses argv [fetch, origin",
-      "src/tools/git.ts|security|Daemon-side git blocklist (isDangerousLocalKey in src/tools/git.ts) refuses filter.*, diff.*.command/textconv, credentia",
-      "src/tools/git.ts|security|Daemon-side host code execution via diff.external: isDangerousLocalKey blocks diff driver command and textconv but not d",
-      "src/tools/git.ts|security|Daemon-side host code execution via gpg.program: isDangerousLocalKey does not block gpg.program, gpg.ssh.program, commit",
-      "src/tools/git.ts|security|The local-config safety check runs 'git config --local --list', which reads only $GIT_DIR/config, but normal git command",
-      "src/tools/git.ts|security|Worktree-config bypass of the local-config check: assertLocalConfigSafe runs git config --local --list, which reads only"
+      "src/daemon/reconcile.ts|correctness|In #attempts the else-if branch for a snapshot that is neither active, connecting nor error returns {ok:false, code: las",
+      "src/daemon/reconcile.ts|correctness|SessionReconciler.js connecting case: code = lastCode with continue on first attempt means a flight that sees only conne",
+      "src/daemon/reconcile.ts|security|The startup reconcile seed includes adopted sessions whose hydration did not activate, regardless of whether their recor"
     ]
   },
   "perLens": [
@@ -333,9 +232,9 @@
     },
     {
       "lens": "ember",
-      "raised": 3,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -347,9 +246,9 @@
     },
     {
       "lens": "security",
-      "raised": 2,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -361,7 +260,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-398-76d412c4e3d2",
+    "runId": "ci-swcstudiospace/realm-405-09f04f68921f",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

@@ -137,6 +137,7 @@ void test("D19-1: a conforming container named by its record is adopted, its rec
     adopted: [{ sessionId: "session-alpha", containerId: "c-adopt" }],
     removed: [],
     deleted: [],
+    kept: [],
     counts: { adopted: 1, removed: 0, deleted: 0 },
   });
   assert.deepEqual(store.list(), ["session-alpha"]);
@@ -261,6 +262,7 @@ void test("D19-1 D-86: a record with a null containerId and no live container is
     adopted: [],
     removed: [],
     deleted: [{ sessionId: "session-crashed-up", cause: "no-container" }],
+    kept: [],
     counts: { adopted: 0, removed: 0, deleted: 1 },
   });
   assert.deepEqual(events, ["delete:session-crashed-up"], "no container removal and no proof listing; only the record delete");
@@ -377,4 +379,60 @@ void test("a session with a live workspace binding is kept, never deleted or rem
   assert.deepEqual(result.removed, []);
   assert.deepEqual(result.deleted, []);
   assert.deepEqual(store.list(), [sessionId]);
+});
+
+void test("SPE-51270: a bound session whose container no candidate names is reported in kept, neither adopted nor deleted", async (t) => {
+  const { stateDir, store } = await startFixture(t);
+  const sessionId = "p0123456789cd";
+  store.save({ ...recordFor(stateDir, sessionId, "c-gone"), state: "error" }, null);
+  const events: string[] = [];
+  const lockPath = bindingLockPathOf(stateDir, sessionId);
+  mkdirSync(dirname(lockPath), { recursive: true });
+  writeFileSync(
+    lockPath,
+    `${JSON.stringify({
+      schema: 1,
+      pid: process.pid,
+      startTicks: String(startTicksOf(process.pid) ?? 0),
+      bootId: currentBootId() ?? "",
+      sessionId,
+      dev: 1,
+      ino: 2,
+    })}\n`,
+  );
+  const result = await reapStartupSelective({
+    ...selectiveDeps({ store, events, candidates: [] }),
+    stateDir,
+  });
+  assert.deepEqual(result.kept, [{ sessionId, state: "error" }], "the kept list names the session and the state it was kept in");
+  assert.deepEqual(result.adopted, []);
+  assert.deepEqual(result.deleted, []);
+  assert.deepEqual(store.list(), [sessionId], "the record survives for the startup reconcile to drive back");
+});
+
+void test("SPE-51270: a bound session a candidate names is adopted, not kept", async (t) => {
+  const { stateDir, store } = await startFixture(t);
+  const sessionId = "p0123456789ef";
+  store.save(recordFor(stateDir, sessionId, "c-bound"), null);
+  const events: string[] = [];
+  const lockPath = bindingLockPathOf(stateDir, sessionId);
+  mkdirSync(dirname(lockPath), { recursive: true });
+  writeFileSync(
+    lockPath,
+    `${JSON.stringify({
+      schema: 1,
+      pid: process.pid,
+      startTicks: String(startTicksOf(process.pid) ?? 0),
+      bootId: currentBootId() ?? "",
+      sessionId,
+      dev: 1,
+      ino: 2,
+    })}\n`,
+  );
+  const result = await reapStartupSelective({
+    ...selectiveDeps({ store, events, candidates: [candidate("c-bound")] }),
+    stateDir,
+  });
+  assert.deepEqual(result.adopted, [{ sessionId, containerId: "c-bound" }]);
+  assert.deepEqual(result.kept, [], "a session with a container to adopt is not a reconcile seed");
 });
