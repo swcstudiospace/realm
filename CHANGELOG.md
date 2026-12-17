@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.19] - 2026-12-17
+
+### Fixed
+- fix(capability): recognise the git tool at the gate and the stdio boot guard (SPE-51174) (#400) (57e10667)
+
 ## [0.18.18] - 2026-12-16
 
 ### Changed
