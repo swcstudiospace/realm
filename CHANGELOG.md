@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.21] - 2026-12-17
+
+### Fixed
+- fix(runtime): give container start a 30-second libpod bound (SPE-48101) (#402) (259f454b)
+
 ## [0.18.20] - 2026-12-17
 
 ### Changed
