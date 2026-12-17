@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.22] - 2026-12-17
+
+### Added
+- feat(daemon): startup reconcile for stranded sessions + status-latency fix (SPE-51270) (#405) (a600b5fb)
+
 ## [0.18.21] - 2026-12-17
 
 ### Fixed
