@@ -2,13 +2,13 @@
 gsd_state_version: "1.0"
 milestone: v18.0
 milestone_name: Remote Muse connector (SSH+Tailscale, per-folder activation)
-current_phase: 108
+current_phase: 109
 status: in_progress
 stopped_at: v18.0 phases 101-106 shipped 2026-12-15/16 (PRs #379-#382, #387-#389); 0.18.x follow-ons #393 (polyglot toolchains + run_code), #394 (sandbox image CI smoke), #395 (muse-bin 1.5.0 confinement grants) and #396 (broker write createMode) landed 2026-12-16; owed: sandbox image rebuild + live OpenShell check for the git credential broker; milestone audit pending
 last_updated: "2026-12-17T08:20:00.000Z"
 last_activity: 2026-12-17
-last_activity_desc: Phase 108 daemon startup reconcile + status-latency fix (#405, SPE-51270) merged at Muse Code Review 5/5 round 1 with all CI green; the Phase 107 git proof owed since #398 was discharged in the same run (scratch-branch commit through the daemon git surface, audit seq 1035-1076, on SPE-51174)
-state_head: a600b5fb
+last_activity_desc: "Phase 109 bun bake-in (#407, SPE-48101) merged at Muse Code Review 5/5 round 1 with all CI green: bun 1.4.0 baked into the sandbox image (env-parity gap G2), image built and verified locally (digest sha256:6ae23ea9, bun --version 1.4.0 in a throwaway container); image deploy (both storages, pin update, proof up) is the sequenced next step"
+state_head: 41c86aa8
 progress:
   total_phases: 6
   completed_phases: 6
@@ -24,7 +24,7 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** Every file mutation by an agent either lands inside the realm under policy or fails closed, and the user can always see whether the realm is active or disconnected.
-**Current focus:** Milestone v18.0 phases 101-106 shipped 2026-12-15/16; 0.18.x follow-ons landing through the review gate (latest: Phase 108 startup reconcile + status-latency fix, #405, merged 2026-12-17). Next: deploy #405 (ff + build + attributable daemon restart) with its hands-off proof as a separate commission; sandbox image rebuild + live OpenShell check for the Phase 106 git credential broker; v18.0 milestone audit.
+**Current focus:** Milestone v18.0 phases 101-106 shipped 2026-12-15/16; 0.18.x follow-ons landing through the review gate (latest: Phase 109 bun bake-in, #407, merged 2026-12-17). Next: deploy #405 (ff + build + attributable daemon restart) with its hands-off proof as a separate commission; deploy the Phase 109 image (both podman storages, single-sourced pin, one proof up with bun --version + fresh binding PASS); sandbox image rebuild + live OpenShell check for the Phase 106 git credential broker; v18.0 milestone audit.
 
 ## Current Position
 
