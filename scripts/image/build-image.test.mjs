@@ -32,6 +32,7 @@ function fixture() {
       elixir: { version: "1.14.0" },
       php: { version: "8.2.36" },
       csharp: { version: "10.0.405", sha512: DOTNET },
+      bun: { version: "1.4.0", integrity: INTEGRITY },
     },
   };
 }
@@ -139,6 +140,10 @@ test("a clean run builds with the exact argv taken from the digests file and exi
       "DOTNET_SDK_VERSION=10.0.405",
       "--build-arg",
       `DOTNET_SDK_SHA512=${DOTNET}`,
+      "--build-arg",
+      "BUN_VERSION=1.4.0",
+      "--build-arg",
+      `BUN_INTEGRITY=${INTEGRITY}`,
       "-t",
       "realm:t",
       dir,

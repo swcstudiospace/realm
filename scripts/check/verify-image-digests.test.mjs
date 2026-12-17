@@ -29,7 +29,7 @@ const FILES = {
 };
 
 const INTEGRITY = `sha512-${"A".repeat(86)}==`;
-const TOOLCHAINS_LABEL = "typescript=5.9.3,python=3.11.2,rust=1.98.1,elixir=1.14.0,php=8.2.36,csharp=10.0.405";
+const TOOLCHAINS_LABEL = "typescript=5.9.3,python=3.11.2,rust=1.98.1,elixir=1.14.0,php=8.2.36,csharp=10.0.405,bun=1.4.0";
 
 function toolchainsJson() {
   return {
@@ -39,6 +39,7 @@ function toolchainsJson() {
     elixir: { version: "1.14.0" },
     php: { version: "8.2.36" },
     csharp: { version: "10.0.405", sha512: "d".repeat(128) },
+    bun: { version: "1.4.0", integrity: INTEGRITY },
   };
 }
 
@@ -156,6 +157,11 @@ test("parseExpected requires every toolchain pin and derives the io.realm.toolch
     () => parseExpected(withToolchain("typescript", { version: "5.9.3", integrity: "sha512-short" })),
     /toolchains\.typescript\.integrity/,
   );
+  assert.throws(
+    () => parseExpected(withToolchain("bun", { version: "1.4.0", integrity: "sha512-short" })),
+    /toolchains\.bun\.integrity/,
+  );
+  assert.throws(() => parseExpected(withToolchain("bun", { version: "1.4.0" })), /toolchains\.bun\.integrity/);
   assert.throws(() => parseExpected(withToolchain("python", { version: "3.11" })), /toolchains\.python\.version/);
   assert.throws(() => parseExpected(withToolchain("php", undefined)), /toolchains\.php must be an object/);
 });

@@ -17,8 +17,9 @@
 # download npm packages. The runtime stage also installs its pinned dev tools from the
 # same bookworm archive with apt and fetches pnpm at PNPM_VERSION with corepack prepare,
 # so both work offline at run time. The toolchain stages download the rust archive from
-# static.rust-lang.org, the .NET SDK from builds.dotnet.microsoft.com and typescript from
-# the npm registry, each checked against a pinned checksum, and the runtime stage installs
+# static.rust-lang.org, the .NET SDK from builds.dotnet.microsoft.com, typescript from
+# the npm registry and the bun binary from the npm registry (@oven/bun-linux-x64), each
+# checked against a pinned checksum, and the runtime stage installs
 # python3, php8.2-cli and elixir with apt. No stage copies compiled output, secrets or other
 # host files: .dockerignore admits only the manifests, tsconfig files, the two AgentOS
 # source files and sandbox/resolv.conf.
@@ -42,7 +43,9 @@
 #                     sandbox user (uid and gid 1001). Fails unless the four
 #                     digest build arguments below match its contents. Also carries the
 #                     polyglot toolchains of the run_code tool (typescript, python, rust,
-#                     elixir, php, csharp) and its launcher /usr/local/lib/realm/run-code.
+#                     elixir, php, csharp) and its launcher /usr/local/lib/realm/run-code,
+#                     plus the bun binary under /opt/bun (a baked dev tool, not a
+#                     run_code language).
 #   toolchain-fetch   Node on bookworm slim with curl and xz-utils: the download base of
 #   rust-toolchain    the next two stages. They fetch rust and the .NET SDK, verify the
 #   dotnet-toolchain  sha256 and sha512 build arguments and unpack to /opt/rust and
@@ -50,6 +53,12 @@
 #   typescript-toolchain
 #                     npm pack of typescript, verified against TYPESCRIPT_INTEGRITY, then
 #                     installed to /opt/typescript.
+#   bun-toolchain     npm pack of @oven/bun-linux-x64, verified against BUN_INTEGRITY,
+#                     then the bun binary installed to /opt/bun/bin/bun. Bun is a baked
+#                     dev tool, not a run_code language: bound projects declare it as
+#                     their runtime (engines / packageManager), so a sandbox exec finds
+#                     it on PATH through the /usr/local/bin/bun symlink in the runtime
+#                     stage.
 #
 # Build arguments:
 #   RUNTIME_SHA256                 required. sha256 of the openshell-sandbox binary. The
@@ -67,8 +76,10 @@
 #   DOTNET_SDK_SHA512              required. sha512 of the .NET SDK tarball of
 #                                  DOTNET_SDK_VERSION.
 #   TYPESCRIPT_INTEGRITY           required. npm dist.integrity of TYPESCRIPT_VERSION.
+#   BUN_INTEGRITY                  required. npm dist.integrity of the
+#                                  @oven/bun-linux-x64 tarball of BUN_VERSION.
 #   RUST_VERSION, DOTNET_SDK_VERSION, TYPESCRIPT_VERSION, PYTHON_VERSION, PHP_VERSION,
-#   ELIXIR_VERSION                 optional. Default to the pinned versions; they form
+#   ELIXIR_VERSION, BUN_VERSION    optional. Default to the pinned versions; they form
 #                                  the io.realm.toolchains label, and the runtime stage
 #                                  fails unless each toolchain reports its version.
 #   OPENSHELL_REVISION             optional. Defaults to the pinned commit. It must be a full
@@ -106,6 +117,11 @@ ARG TYPESCRIPT_VERSION=5.9.3
 ARG PYTHON_VERSION=3.11.2
 ARG PHP_VERSION=8.2.36
 ARG ELIXIR_VERSION=1.14.0
+# Bun, baked as a dev tool (not a run_code language). Pinned to the host bun
+# (`bun --version` on the build host, 2026-12-17: 1.4.0) so a lockfile written
+# inside the realm and one on the host agree; claude-ultrathink declares
+# engines bun >=1.2 and agent-substrate pins packageManager bun@1.4.0.
+ARG BUN_VERSION=1.4.0
 
 # runtime-builder: the OpenShell sandbox runtime (package openshell-sandbox, from
 # workspace crate crates/openshell-sandbox).
@@ -342,6 +358,37 @@ RUN set -eu; \
     chmod -R go-w /opt/typescript; \
     rm -f "/tmp/typescript-${TYPESCRIPT_VERSION}.tgz"
 
+# bun-toolchain: the bun binary under /opt/bun/bin. The tarball is the official
+# @oven/bun-linux-x64 npm package of BUN_VERSION (the glibc linux/x64 build), fetched
+# with npm pack and checked against BUN_INTEGRITY (the registry's dist.integrity of
+# that version) before anything is unpacked, in the typescript-toolchain pattern.
+# The package holds exactly one payload file, bin/bun; only it is installed, root-owned
+# and not writable by others, and no lifecycle script runs.
+FROM ${NODE_BASE} AS bun-toolchain
+ARG BUN_VERSION
+ARG BUN_INTEGRITY
+RUN set -eu; \
+    if ! printf '%s' "${BUN_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then \
+        echo "bun-toolchain: BUN_VERSION must be a release version such as 1.4.0" >&2; \
+        exit 1; \
+    fi; \
+    if ! printf '%s' "${BUN_INTEGRITY}" | grep -Eq '^sha512-[A-Za-z0-9+/]{86}==$'; then \
+        echo "bun-toolchain: BUN_INTEGRITY build arg is required and must be an npm sha512 integrity" >&2; \
+        exit 1; \
+    fi; \
+    cd /tmp; \
+    npm pack "@oven/bun-linux-x64@${BUN_VERSION}" --silent --no-audit --no-fund; \
+    node -e 'const c=require("node:crypto"),fs=require("node:fs");const got="sha512-"+c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64");if(got!==process.argv[2]){console.error("bun-toolchain: tarball integrity mismatch");process.exit(1)}' \
+        "/tmp/oven-bun-linux-x64-${BUN_VERSION}.tgz" "${BUN_INTEGRITY}"; \
+    mkdir -p /opt/bun/bin; \
+    tar -xzf "/tmp/oven-bun-linux-x64-${BUN_VERSION}.tgz" -C /tmp "package/bin/bun"; \
+    install -m 0555 -o 0 -g 0 "/tmp/package/bin/bun" /opt/bun/bin/bun; \
+    if [ "$(/opt/bun/bin/bun --version)" != "${BUN_VERSION}" ]; then \
+        echo "bun-toolchain: bun reports a version other than ${BUN_VERSION}" >&2; \
+        exit 1; \
+    fi; \
+    rm -rf "/tmp/package" "/tmp/oven-bun-linux-x64-${BUN_VERSION}.tgz"
+
 FROM ${NODE_BASE} AS runtime
 ARG RUNTIME_SHA256
 ARG CARGO_LOCK_SHA256
@@ -357,6 +404,7 @@ ARG TYPESCRIPT_VERSION
 ARG PYTHON_VERSION
 ARG PHP_VERSION
 ARG ELIXIR_VERSION
+ARG BUN_VERSION
 # Provenance labels. The image is built by this repository from the upstream OpenShell
 # source, so the org.opencontainers.image labels describe the realm repository only
 # (title and source). The upstream commit and tag are the io.realm.openshell labels,
@@ -376,7 +424,7 @@ LABEL org.opencontainers.image.title="realm-sandbox-runtime" \
       io.realm.agentos.runner.sha256="${AGENTOS_RUNNER_SHA256}" \
       io.realm.agentos.probe.sha256="${AGENTOS_PROBE_SHA256}" \
       io.realm.run-code.sha256="${RUN_CODE_SHA256}" \
-      io.realm.toolchains="typescript=${TYPESCRIPT_VERSION},python=${PYTHON_VERSION},rust=${RUST_VERSION},elixir=${ELIXIR_VERSION},php=${PHP_VERSION},csharp=${DOTNET_SDK_VERSION}"
+      io.realm.toolchains="typescript=${TYPESCRIPT_VERSION},python=${PYTHON_VERSION},rust=${RUST_VERSION},elixir=${ELIXIR_VERSION},php=${PHP_VERSION},csharp=${DOTNET_SDK_VERSION},bun=${BUN_VERSION}"
 # Dev tools baked in (Phase 99) so a realm exec finds them with no install
 # step at run time. Each version is the bookworm candidate the pinned base's
 # archive offered when queried on 2026-12-14, in the runtime-builder style.
@@ -452,6 +500,11 @@ RUN set -eu; \
 COPY --from=rust-toolchain /opt/rust /opt/rust
 COPY --from=dotnet-toolchain /opt/dotnet /opt/dotnet
 COPY --from=typescript-toolchain /opt/typescript /opt/typescript
+COPY --from=bun-toolchain /opt/bun /opt/bun
+# Bun on the default PATH: /opt is Landlock-executable but not on the PATH a workload
+# starts with, so the symlink in /usr/local/bin (where node and npm live) is how a
+# sandbox exec finds `bun` with no install step.
+RUN ln -s /opt/bun/bin/bun /usr/local/bin/bun
 # The launcher is root-owned and read-only, so the image digest covers it.
 COPY --chown=0:0 --chmod=0555 sandbox/run-code /usr/local/lib/realm/run-code
 # Fail closed: RUN_CODE_SHA256 must be supplied and must match the launcher, and every
@@ -479,6 +532,8 @@ RUN set -eu; \
     check rust "rustc ${RUST_VERSION}" "$(/opt/rust/bin/rustc --version | cut -d' ' -f1,2)"; \
     check csharp "${DOTNET_SDK_VERSION}" "$(/opt/dotnet/dotnet --version)"; \
     check typescript "Version ${TYPESCRIPT_VERSION}" "$(/opt/typescript/bin/tsc --version)"; \
+    check bun "${BUN_VERSION}" "$(/opt/bun/bin/bun --version)"; \
+    check bun-path "${BUN_VERSION}" "$(/usr/local/bin/bun --version)"; \
     printf 'fn main() { let x: u32 = 1; println!("{x}"); }\n' > "$gate/main.rs"; \
     /opt/rust/bin/rustc --edition 2021 --crate-type bin --emit=metadata --out-dir "$gate" "$gate/main.rs"; \
     rm -rf "$gate"

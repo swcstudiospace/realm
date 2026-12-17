@@ -17,6 +17,10 @@ Every toolchain is pinned. Rust, .NET and TypeScript are fetched in builder stag
 
 The image is Debian 12, so Python, PHP and Elixir follow bookworm rather than the newer reference machine; Rust, TypeScript, Elixir and the .NET major line match it. Bumping a pin is a change to the Dockerfile arguments and `expected-digests.json` together.
 
+## Bun (baked dev tool, not a `run_code` language)
+
+Bun 1.4.0 is baked into the image under `/opt/bun/bin/bun`, with `/usr/local/bin/bun` a symlink to it so a sandbox `exec` finds `bun` on PATH with no install step. It is pinned to the host's bun (1.4.0) and fetched as the official `@oven/bun-linux-x64` npm tarball, verified against the registry's `dist.integrity` recorded in `expected-digests.json` (`toolchains.bun`), in the same pattern as TypeScript; the `io.realm.toolchains` label names it as `bun=1.4.0`, and the runtime stage fails the build unless the binary reports that version. Bun is in the image because bound projects declare it as their runtime — claude-ultrathink declares `engines bun >=1.2` with a `bun.lock`, and agent-substrate pins `packageManager bun@1.4.0` — not because `run_code` runs it: the launcher's language set is unchanged.
+
 ## Where things live
 
 Toolchains sit under `/usr` and `/opt` (`/opt/rust`, `/opt/dotnet`, `/opt/typescript`), root-owned and read-only. The Landlock policy grants execute only on `/usr`, `/bin`, `/lib`, `/lib64`, `/etc` and `/opt`, and the workload environment is an allowlist that does not carry the image's `ENV`, so the launcher sets `PATH` and every toolchain variable itself.

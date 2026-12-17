@@ -36,9 +36,11 @@ export const LABEL_CHECKS = [
   ["io.realm.toolchains", "toolchainsLabel"],
 ];
 
-// The run_code toolchains in the order of the io.realm.toolchains label, with the checksum
+// The image toolchains in the order of the io.realm.toolchains label, with the checksum
 // field each one pins (none for the apt-installed interpreters, whose apt pins live in the
-// Dockerfile). The Dockerfile joins "<name>=<version>" in this order.
+// Dockerfile). The Dockerfile joins "<name>=<version>" in this order. Bun is a baked
+// toolchain but not a run_code language: it is the JavaScript runtime bound projects
+// declare (engines/packageManager), fetched like TypeScript from the npm registry.
 export const TOOLCHAINS = [
   ["typescript", "integrity"],
   ["python", null],
@@ -46,6 +48,7 @@ export const TOOLCHAINS = [
   ["elixir", null],
   ["php", null],
   ["csharp", "sha512"],
+  ["bun", "integrity"],
 ];
 
 const SHA256_PATTERN = /^[0-9a-f]{64}$/;
