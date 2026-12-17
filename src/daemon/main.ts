@@ -79,6 +79,11 @@ const AGENTOS_CALL_TIMEOUT_MS = 30_000;
 // driver restart restarts each adopted sandbox's container, which ends the AgentOS runner, and the re-attach starts it again.
 const HEALTH_REATTACH = { attempts: 3, delayMs: 10_000 } as const;
 
+// The startup reconcile backoff (SPE-51270): the waits before each retry of a flight that is
+// driving a stranded session's create, so one flight makes six attempts over about seven and
+// a half minutes. The class it retries is the transient start-failure class only.
+const RECONCILE_DELAYS_MS: readonly number[] = [10_000, 30_000, 60_000, 120_000, 240_000];
+
 // The default anchor RPC endpoint: the devnet API the anchor CLI uses
 // (src/cli/anchor.ts holds the same literal). REALM_ANCHOR_RPC_URL overrides it.
 const DEFAULT_ANCHOR_RPC_URL = "https://api.devnet.solana.com";
@@ -280,6 +285,7 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         ...(substrate === undefined ? {} : { substrate }),
         agentosDriver,
         healthReattach: HEALTH_REATTACH,
+        reconcile: { delaysMs: RECONCILE_DELAYS_MS },
         secretRoot: roots.secretRoot,
         sandboxStateRoot: roots.sandboxStateRoot,
         onStartup: (report) => {
@@ -356,6 +362,9 @@ function emitStartup(writeStderr: (line: string) => void, report: StartupReport)
     auditListingTruncated: report.auditListingTruncated,
     ...(report.reapFailure === undefined ? {} : { code: report.reapFailure, reapFailure: report.reapFailure }),
     failures: report.failures,
+    reconciled: report.reconciled,
+    reconcileFailed: report.reconcileFailed,
+    reconcileFailureCodes: report.reconcileFailureCodes,
   });
 }
 

@@ -118,6 +118,7 @@ import {
   type StartupReapSeams,
   type StartupReport,
 } from "./startup.js";
+import { SessionReconciler, runReconcileSeeds } from "./reconcile.js";
 import type { ClassifyProbeFailureInput } from "../lifecycle/refresh-classify.js";
 
 // How the start gate settles: open for serving, or failed with the start error.
@@ -141,6 +142,10 @@ export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sess
   // Absent, a probe failure is terminal until an explicit retry. The daemon process enables it (daemon/main.ts), so a driver restart,
   // which restarts the sandbox's container and ends its runner, does not leave the project disconnected.
   readonly healthReattach?: { readonly attempts: number; readonly delayMs: number };
+  // The startup reconcile each session carries (SPE-51270): the backoff waits of one flight, in milliseconds.
+  // Absent, reconcilers are built inert and no startup seed is driven. The daemon process enables it (daemon/main.ts),
+  // so a restart that strands a bound session in error with no container is recovered by the daemon itself.
+  readonly reconcile?: { readonly delaysMs: readonly number[] };
   // Observer for the startup maintenance report (CRASH-04). It runs once per start, after the reap, the sweep, the reconciliation and
   // the hydrations, which run while the daemon serves. It must not throw; a throw aborts the start.
   readonly onStartup?: (report: StartupReport) => void;
@@ -295,6 +300,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // The correlation id of the up that last reached the create of each session. Its tool calls and its lifecycle transitions
   // name it; the transitions of a create fire before the create settles, so the id is set before create runs.
   const upIds = new Map<string, string>();
+  // The reconcile driver of each session (SPE-51270), keyed as upIds is: built with the session's entry in
+  // newEntry, disposed with it in releaseSession.
+  const reconcilers = new Map<string, SessionReconciler>();
   // The graph binding of the up that last reached the create of each session, mirroring upIds: its tool calls stamp
   // every audit line with it, and a session admitted without one stamps nothing.
   const graphIds = new Map<string, string>();
@@ -462,6 +470,24 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       },
       upIdOf: (sessionId) => upIds.get(sessionId),
     });
+    // The session's reconcile driver (SPE-51270): subscribed to the controller's event bus for the session's
+    // life, it drives controller.create when the session lands in error with a containerless record, and it
+    // serves the startup seed below. The audit seam is the same one health writes its revive pair through.
+    reconcilers.set(
+      sessionId,
+      new SessionReconciler({
+        sessionId,
+        handle,
+        metrics,
+        logger,
+        isStopping: () => downRequested,
+        loadRecord: () => store.load(sessionId),
+        appendAudit: (entry) => {
+          appendAudit(stateDir, entry);
+        },
+        policy: options.reconcile === undefined ? undefined : { delaysMs: options.reconcile.delaysMs },
+      }),
+    );
     return { sessionId, pinned, handle, health };
   };
 
@@ -613,6 +639,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       ledger.release(sessionId);
       registry.delete(sessionId);
       entry.health.dispose();
+      reconcilers.get(sessionId)?.dispose();
+      reconcilers.delete(sessionId);
       upIds.delete(sessionId);
       graphIds.delete(sessionId);
       const sessionTenancy = tenancies.get(sessionId);
@@ -713,10 +741,15 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   ): Promise<ControlReply> => {
     switch (method) {
       case "status": {
+        const startedAt = performance.now();
         const resolved = resolveTarget(requireSelection(selection));
         const snapshot = resolved.entry === null ? unboundSnapshot(clock) : resolved.entry.handle.controller.snapshot();
         const base = selectedResult(snapshot, resolved.pinned, resolved.sessionId);
-        return { id, result: await withUsage(base, resolved.sessionId) };
+        const result = await withUsage(base, resolved.sessionId);
+        // Per-session status latency (SPE-51270): a session whose status reply reaches the
+        // client's bound is a named row in the metrics snapshot, not a silent wedge.
+        metrics.recordStatusLatency(resolved.sessionId, performance.now() - startedAt);
+        return { id, result };
       }
       case "up": {
         const realPath = bindRoot(workspaceRootOf(params)).realPath;
@@ -1337,6 +1370,21 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         startupNotice = startupNoticeOf(report);
         options.onStartup?.(report);
       },
+      // The startup reconcile seed (SPE-51270): kept records and failed hydrations, driven through each
+      // session's reconciler. An entry is built on demand for a seeded session that has none, exactly as
+      // hydrateSurvivor builds one; with no reconcile policy the reconcilers are inert and every seed
+      // resolves unrecovered, which the report names.
+      reconcileSeed: (sessionIds) =>
+        runReconcileSeeds(sessionIds, (sessionId) => {
+          if (registry.get(sessionId) === undefined) {
+            const record = store.load(sessionId);
+            if (record === null) {
+              return undefined;
+            }
+            newEntry(sessionId, storedPinOf(stateDir, sessionId, record.workspaceRoot));
+          }
+          return reconcilers.get(sessionId);
+        }),
     });
   } catch (error: unknown) {
     abortStart(error);

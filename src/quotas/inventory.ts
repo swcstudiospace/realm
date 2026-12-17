@@ -55,24 +55,68 @@ export interface CheckpointRecord extends CheckpointDescriptor {
   readonly complete: boolean;
 }
 
+// How many directory reads one duBytes walk keeps in flight at once. The walk was strictly
+// sequential — one awaited readdir/stat per entry — so a tree of ~19k entries cost ~19k
+// serial round-trips (~25 s on an idle host, over a minute under load), which is what made
+// the daemon's status usage walk outlive every bound around it (SPE-51270). Sixteen in
+// flight bounds the pressure on the filesystem layer while collapsing the wall time.
+const DU_WALK_CONCURRENCY = 16;
+
 // Recursive logical bytes under a directory. A missing directory reads as zero, so absent
-// stacks never fail the inventory.
+// stacks never fail the inventory. Directories are visited by a bounded worker pool
+// (DU_WALK_CONCURRENCY); the total is the same sum the sequential walk produced, and a
+// directory that cannot be read contributes zero, as before.
 export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams): Promise<number> {
   let total = 0;
-  let entries: readonly DirEntry[];
-  try {
-    entries = await seams.readdir(dir);
-  } catch {
-    return 0;
-  }
-  for (const entry of entries) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory) {
-      total += await duBytes(path, seams);
-    } else {
-      total += (await seams.stat(path))?.bytes ?? 0;
+  const queue: string[] = [dir];
+  let active = 0;
+  let waiters: (() => void)[] = [];
+  const wake = (): void => {
+    const pending = waiters;
+    waiters = [];
+    for (const resolve of pending) {
+      resolve();
     }
-  }
+  };
+  const worker = async (): Promise<void> => {
+    for (;;) {
+      const next = queue.pop();
+      if (next === undefined) {
+        if (active === 0) {
+          return;
+        }
+        await new Promise<void>((resolve) => {
+          waiters.push(resolve);
+        });
+        continue;
+      }
+      active += 1;
+      try {
+        let entries: readonly DirEntry[];
+        try {
+          entries = await seams.readdir(next);
+        } catch {
+          entries = [];
+        }
+        for (const entry of entries) {
+          const path = join(next, entry.name);
+          if (entry.isDirectory) {
+            queue.push(path);
+          } else {
+            // The size is read into a local first: `total += await ...` would read total
+            // before the await suspends, and a second worker's addition in between would
+            // be overwritten on resume — a lost update.
+            const bytes = (await seams.stat(path))?.bytes ?? 0;
+            total += bytes;
+          }
+        }
+      } finally {
+        active -= 1;
+        wake();
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: DU_WALK_CONCURRENCY }, () => worker()));
   return total;
 }
 

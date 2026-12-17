@@ -136,9 +136,14 @@ export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: 
   };
 }
 
-// The bound on one status usage read, in milliseconds. Usage is informational: it must never
-// hold the status reply open.
-const STATUS_USAGE_TIMEOUT_MS = 5_000;
+// How long one status caller waits for the usage walk, in milliseconds. Usage is
+// informational: it must never hold the status reply open. The wait used to be 5_000 —
+// exactly the control channel's status bound (CONTROL_TIMEOUT_MS.status in
+// daemon/channel.ts) — so a session whose walk outlasted it (a large checkpoint tree;
+// SPE-51270) had every status reply land past the client's own timeout and became
+// unreachable while healthy. A caller now waits only this long, then replies with the
+// last completed walk, or without usage; the walk itself continues for the next caller.
+const STATUS_USAGE_WAIT_MS = 250;
 
 // How long one raw usage walk is reused, in milliseconds. Status polls arrive far more often than
 // checkpoint trees change, and a walk over a large tree can outlive the per-caller bound below: without
@@ -155,13 +160,21 @@ interface RawSessionUsageWalk {
 }
 
 interface UsageWalkEntry {
-  readonly startedAtMs: number;
-  readonly promise: Promise<RawSessionUsageWalk>;
+  // When the current or last walk for the key started.
+  startedAtMs: number;
+  // The walk in flight, or null when none is running. An entry with a walk in flight is
+  // never replaced (SPE-51270): replacing one used to strand its traversal to compete
+  // with its successor, so polling a slow session piled abandoned walks on the daemon.
+  promise: Promise<RawSessionUsageWalk> | null;
+  // The last completed walk for the key, served to a caller whose wait on a newer walk
+  // expires, so a status reply can carry recent usage without waiting for the walk.
+  result: RawSessionUsageWalk | undefined;
 }
 
-// In-flight and recently completed raw walks, keyed by stateDir and sessionId. An entry past the
-// cooldown is replaced on the next call for its key and pruned opportunistically when a new walk
-// starts, so the map stays bounded by the sessions walked within one cooldown window.
+// The raw usage walks, keyed by stateDir and sessionId: one entry per session ever walked,
+// holding its in-flight walk and its last completed result. Settled entries past the cooldown
+// are pruned opportunistically when a new walk starts, so the map stays bounded by the
+// sessions walked within one cooldown window plus the walks in flight.
 const usageWalks = new Map<string, UsageWalkEntry>();
 
 // Best-effort per-session quota usage for the status reply (Phase 62). Never throws and never
@@ -169,8 +182,9 @@ const usageWalks = new Map<string, UsageWalkEntry>();
 // parameter so tests stay hermetic. The raw walk is single-flight per session: concurrent polls
 // and polls within USAGE_WALK_COOLDOWN_MS of a walk start share that walk, while each caller
 // still computes its own limits and projection from the shared raw result with its own nowMs.
-// The per-caller bound is unchanged: a caller that times out omits the usage while the shared
-// walk continues for the next caller.
+// A caller waits at most STATUS_USAGE_WAIT_MS for the walk, then falls back to the last
+// completed walk for the session, and omits usage only when there is none; the shared walk
+// continues for the next caller either way.
 export async function sessionQuotaUsage(
   stateDir: string,
   quotas: QuotaInput,
@@ -181,29 +195,56 @@ export async function sessionQuotaUsage(
   try {
     const key = `${stateDir}\0${sessionId}`;
     let entry = usageWalks.get(key);
-    if (entry === undefined || nowMs - entry.startedAtMs >= USAGE_WALK_COOLDOWN_MS) {
+    if (entry === undefined) {
+      entry = { startedAtMs: 0, promise: null, result: undefined };
+      usageWalks.set(key, entry);
+    }
+    // A new walk starts only when none is in flight for this session and the last completed
+    // walk is absent or past the cooldown. An in-flight walk is never replaced (SPE-51270).
+    if (
+      entry.promise === null &&
+      (entry.result === undefined || nowMs - entry.startedAtMs >= USAGE_WALK_COOLDOWN_MS)
+    ) {
       for (const [otherKey, other] of usageWalks) {
-        if (nowMs - other.startedAtMs >= USAGE_WALK_COOLDOWN_MS) {
+        if (otherKey !== key && other.promise === null && nowMs - other.startedAtMs >= USAGE_WALK_COOLDOWN_MS) {
           usageWalks.delete(otherKey);
         }
       }
-      const promise = Promise.all([
+      entry.startedAtMs = nowMs;
+      const walk = Promise.all([
         listCheckpointRecords(stateDir, sessionId, seams),
         duBytes(checkpointSessionDirOf(stateDir, sessionId), seams),
       ]).then(([records, checkpointBytes]): RawSessionUsageWalk => ({ records, checkpointBytes }));
-      entry = { startedAtMs: nowMs, promise };
-      usageWalks.set(key, entry);
-      promise.catch(() => {
-        if (usageWalks.get(key) === entry) {
-          usageWalks.delete(key);
-        }
-      });
+      const tracked = walk.then(
+        (raw) => {
+          entry.result = raw;
+          entry.promise = null;
+          return raw;
+        },
+        (error: unknown) => {
+          entry.promise = null;
+          throw error;
+        },
+      );
+      entry.promise = tracked;
+      // A walk nobody ends up waiting on must not surface as an unhandled rejection.
+      tracked.catch(() => {});
     }
-    const { records, checkpointBytes } = await withTimeout(
-      entry.promise,
-      STATUS_USAGE_TIMEOUT_MS,
-      "TOOL_TIMEOUT",
-    );
+    // The caller waits STATUS_USAGE_WAIT_MS at most: on timeout or walk failure it falls
+    // back to the last completed walk for the session, and omits usage only when there is
+    // none. The walk continues either way for the next caller.
+    let raw: RawSessionUsageWalk | undefined;
+    if (entry.promise !== null) {
+      raw =
+        (await withTimeout(entry.promise, STATUS_USAGE_WAIT_MS, "TOOL_TIMEOUT").catch(() => undefined)) ??
+        entry.result;
+    } else {
+      raw = entry.result;
+    }
+    if (raw === undefined) {
+      return undefined;
+    }
+    const { records, checkpointBytes } = raw;
     const committed = records.filter((record) => record.complete);
     const limits = resolveQuotaLimits(quotas);
     return {

@@ -35,6 +35,7 @@ import {
 import type { SessionStore } from "../session/store.js";
 import { listWorkspaceEntryIds, removeWorkspaceEntry } from "../session/workspace-registry.js";
 import type { ControlSelection } from "./channel.js";
+import type { ReconcileSeedOutcome } from "./reconcile.js";
 import { codeOf, type ResolvedSelection } from "./sessions.js";
 
 // The budget of the startup temp-file sweep and audit reconciliation together, counted from the end of the reap. Both are
@@ -86,6 +87,14 @@ export interface StartupReport {
   readonly unattributedRecordCodes: readonly ErrorCode[];
   // Registry entries of earlier generations that the startup removed.
   readonly registryEntriesRemoved: number;
+  // The seeded sessions the startup reconcile recovered (SPE-51270): the reap's kept records and the adopted
+  // sessions whose hydration failed, driven back by the daemon itself after hydration.
+  readonly reconciled: number;
+  // The seeded sessions the reconcile did not recover. Each is a named failure: its flight's final code is in
+  // reconcileFailureCodes, its reconcile.exhausted line is in the daemon log, and its audit pair is closed.
+  readonly reconcileFailed: number;
+  // The final failure code of each session counted in reconcileFailed, in seed order.
+  readonly reconcileFailureCodes: readonly ErrorCode[];
   readonly failures: number;
   // The catalogue codes of the counted failures that carry one, in the order they happened: a sweep or a reconciliation that
   // threw, a sweep root that did not bind, a device that could not be read, and every failure the sweep and the reconciliation
@@ -126,6 +135,10 @@ interface StartupMaintenanceDeps {
   readonly budgetMs: number;
   // Receives the report once: the full one when the maintenance ended, a partial one (with `reapFailure`) when the reap failed.
   readonly onReport: (report: StartupReport) => void;
+  // Drives the startup reconcile seed (SPE-51270): the reap's kept records and the adopted sessions whose
+  // hydration did not leave them active, handed over after hydration. Absent, no seed is driven and the
+  // report's reconcile fields are zero — the sessions are then the event-driven trigger's concern alone.
+  readonly reconcileSeed?: (sessionIds: readonly string[]) => Promise<ReconcileSeedOutcome>;
 }
 
 // The whole startup block (D-1409), in this order: the selective reap, the registry cleanup, the temp-file sweep, the audit
@@ -288,7 +301,48 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   }
   // The gate opens once the reap, the sweep and the reconciliation are done; the adopted sessions then hydrate (hydrateAdopted).
   deps.serve();
-  const hydrated = await hydrateAdopted(reaped.adopted, deps.hydrate, deps.policy.startupBudgetMs, deps.pending);
+  // Each adopted session's hydration outcome, recorded as it settles: a session that did not come back active
+  // joins the reconcile seed below, beside the reap's kept records (SPE-51270).
+  const hydrationStates = new Map<string, string>();
+  const recordingHydrate = async (sessionId: string, containerId: string): Promise<StateSnapshot> => {
+    try {
+      const snapshot = await deps.hydrate(sessionId, containerId);
+      hydrationStates.set(sessionId, snapshot.state);
+      return snapshot;
+    } catch (error: unknown) {
+      hydrationStates.set(sessionId, "threw");
+      throw error;
+    }
+  };
+  const hydrated = await hydrateAdopted(reaped.adopted, recordingHydrate, deps.policy.startupBudgetMs, deps.pending);
+  // The reconcile seed: kept records first (they had no container to hydrate), then the adopted sessions
+  // hydration left behind. The handover is awaited, so the report names every session the daemon could
+  // not bring back; a handover that throws fails every seed with its code rather than stranding silently.
+  const seedIds: string[] = [];
+  for (const keptRecord of reaped.kept) {
+    if (!seedIds.includes(keptRecord.sessionId)) {
+      seedIds.push(keptRecord.sessionId);
+    }
+  }
+  for (const session of reaped.adopted) {
+    if (hydrationStates.get(session.sessionId) !== "active" && !seedIds.includes(session.sessionId)) {
+      seedIds.push(session.sessionId);
+    }
+  }
+  let reconciled = 0;
+  let reconcileFailed = 0;
+  let reconcileFailureCodes: readonly ErrorCode[] = [];
+  if (deps.reconcileSeed !== undefined && seedIds.length > 0) {
+    try {
+      const outcome = await deps.reconcileSeed(seedIds);
+      reconciled = outcome.recovered;
+      reconcileFailed = outcome.failed;
+      reconcileFailureCodes = outcome.failureCodes;
+    } catch (error: unknown) {
+      reconcileFailed = seedIds.length;
+      reconcileFailureCodes = seedIds.map(() => codeOf(error));
+    }
+  }
   deps.onReport({
     containerIds,
     containersRemoved: reaped.counts.removed,
@@ -308,6 +362,9 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     unattributedRecords: unreadableRecords,
     unattributedRecordCodes: unreadableRecordCodes,
     registryEntriesRemoved,
+    reconciled,
+    reconcileFailed,
+    reconcileFailureCodes,
     failures: failures + hydrated,
     failureCodes,
   });
@@ -348,6 +405,9 @@ function failedStartReport(failure: {
     unattributedRecords: failure.unreadableRecords,
     unattributedRecordCodes: failure.unreadableRecordCodes,
     registryEntriesRemoved: failure.registryEntriesRemoved,
+    reconciled: 0,
+    reconcileFailed: 0,
+    reconcileFailureCodes: [],
     failures: 1,
     failureCodes: [],
   };
