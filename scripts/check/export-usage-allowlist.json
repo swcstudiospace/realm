@@ -1711,11 +1711,6 @@
       "file": "src/cli/ssh-broker.ts",
       "name": "BrokerHandle",
       "reason": "V18-FDPASS test-only seam: the broker handle type named by broker tests; ssh-session infers it from startBroker (Phase 101 broker pivot)"
-    },
-    {
-      "file": "src/capability/gate.ts",
-      "name": "TOOL_NAMES",
-      "reason": "P-SPE-26 test-only seam: the capability gate's recognised tool-name list, named by the catalogue-parity test so a drift between the gate and the frozen tool schema fails the suite instead of shipping (the git tool shipped without its gate entry in PR #398)"
     }
   ]
 }
