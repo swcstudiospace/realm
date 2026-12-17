@@ -240,6 +240,21 @@ void test("SPE-51270: an uncatalogued failure after a retryable one is terminal,
   assert.deepEqual(h.sleeps, [10]);
 });
 
+void test("SPE-51270: a flight that sees only connecting snapshots reports contention, not a schema failure", async () => {
+  const h = harness(() => Promise.resolve(snap("connecting")), { delaysMs: [10, 20] });
+  const outcome = await h.reconciler.reconcile();
+  assert.deepEqual(outcome, { ok: false, code: "LOCK_CONFLICT" });
+  assert.equal(h.controller.createCalls.length, 3);
+  assert.equal(requireAudit(h.audit, 1).outcome, "LOCK_CONFLICT");
+});
+
+void test("SPE-51270: a create that lands unbound is not reported as stopping", async () => {
+  const h = harness(() => Promise.resolve(snap("unbound")));
+  const outcome = await h.reconciler.reconcile();
+  assert.deepEqual(outcome, { ok: false, code: "REALM_UNBOUND" });
+  assert.equal(requireAudit(h.audit, 1).outcome, "REALM_UNBOUND");
+});
+
 void test("SPE-51270: runReconcileSeeds aggregates outcomes in seed order", async () => {
   const okH = harness(() => Promise.resolve(snap("active")));
   const badH = harness(() => Promise.resolve(snap("error", "OPENSHELL_START_FAILED")), { delaysMs: [] });

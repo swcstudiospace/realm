@@ -241,7 +241,8 @@ export class SessionReconciler {
             continue;
           }
         } else if (snapshot.state !== "error") {
-          return { ok: false, code: lastCode ?? "REALM_STOPPING" };
+          const terminalCode: ErrorCode = snapshot.state === "stopping" ? "REALM_STOPPING" : "REALM_UNBOUND";
+          return { ok: false, code: lastCode ?? terminalCode };
         } else {
           code = catalogueCode(snapshot.reason);
         }
@@ -258,7 +259,7 @@ export class SessionReconciler {
         return { ok: false, code };
       }
     }
-    return { ok: false, code: lastCode ?? "SCHEMA_INVALID" };
+    return { ok: false, code: lastCode ?? "LOCK_CONFLICT" };
   }
 
   // One line of the reconcile audit pair (SPE-51270), mirroring the revive pair in
