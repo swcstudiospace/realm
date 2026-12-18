@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.28] - 2026-12-18
+
+### Added
+- feat(core): FSM lifecycle contract — published contract, versioned snapshots, rejection events (Realm 20 E3, SPE-51388) (#412) (ae2a0f4d)
+
 ## [0.18.27] - 2026-12-17
 
 ### Changed
