@@ -8,13 +8,23 @@
 
 import { ALLOWED_TRANSITIONS, INITIAL_STATE, isTransitionAllowed, STATES, type Edge, type State } from "./states.js";
 
-// Daemon-plane states referenced by the programme mapping, taken from STATES so a
-// rename in states.ts flows through here instead of leaving this map stale.
-// Indices follow the order STATES names them: unbound, connecting, active, error, stopping.
-const UNBOUND_STATE: State = STATES[0];
-const CONNECTING_STATE: State = STATES[1];
-const ACTIVE_STATE: State = STATES[2];
-const STOPPING_STATE: State = STATES[4];
+// Daemon-plane states referenced by the programme mapping, anchored by value
+// (not by position) so a reorder of STATES cannot silently remap the mapping.
+// A missing value indicates a rename/removal that must be reflected here.
+function stateByName(name: State): State {
+  const found = STATES.find((s) => s === name);
+  if (found === undefined) {
+    throw new Error(`programme-state mapping anchors unknown daemon state: ${name}`);
+  }
+  return found;
+}
+if (STATES.length !== 5) {
+  throw new Error(`programme-state mapping requires the frozen five-state table, got ${STATES.length} states`);
+}
+const UNBOUND_STATE: State = stateByName("unbound");
+const CONNECTING_STATE: State = stateByName("connecting");
+const ACTIVE_STATE: State = stateByName("active");
+const STOPPING_STATE: State = stateByName("stopping");
 
 // The stable identifier of this contract, cited by transition verdicts and snapshots.
 export const LIFECYCLE_CONTRACT_ID = "realm-lifecycle";

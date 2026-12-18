@@ -97,7 +97,7 @@ function isStateSnapshot(value: unknown): value is StateSnapshot {
     typeof value["state"] === "string" &&
     KNOWN_STATES.includes(value["state"]) &&
     typeof value["reason"] === "string" &&
-    (value["contractVersion"] === undefined || typeof value["contractVersion"] === "string") &&
+    typeof value["contractVersion"] === "string" &&
     typeof value["lastTransitionAt"] === "string"
   );
 }

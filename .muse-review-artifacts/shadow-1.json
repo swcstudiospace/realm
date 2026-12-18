@@ -1,10 +1,10 @@
 {
-  "briefHash": "583d6ce3b77abfd9d132155394c584e61071f94e6d0b567066f68b2e5d8a43f2",
+  "briefHash": "54960e181e5307d5189a76a62bc9e6c9f47edff1853f8175a5c0f41818db70a3",
   "verdict": {
-    "briefHash": "583d6ce3b77abfd9d132155394c584e61071f94e6d0b567066f68b2e5d8a43f2",
+    "briefHash": "54960e181e5307d5189a76a62bc9e6c9f47edff1853f8175a5c0f41818db70a3",
     "repo": "swcstudiospace/realm",
     "pr": 412,
-    "headSha": "4db169989f65c3215438a288ace92fff6f89cab4",
+    "headSha": "71ba95e60a04f76c8331ec263e3bb5ddccd40664",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,7 +27,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "12 parts across 40 files"
+        "detail": "12 parts across 42 files"
       },
       {
         "stage": "ember",
@@ -52,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (44 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (47 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1797562492441,
-    "signature": "dbedf31f9cbaf7c096ee4a0d25fc773ebb02bc9a361208a26f373afab6a61079"
+    "synthesisAt": 1797564256985,
+    "signature": "d587b94ed43f1d0e4b6fd3ad2d89ac9dbdea1eaab3fdc01084523a682bd48384"
   },
   "panelScore": {
     "score": 4,
@@ -181,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 1,
+    "openMajors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0.5,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,7 +205,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (44 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (47 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -217,8 +217,8 @@
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "src/core/lifecycle-contract.ts|pattern-consistency|The module header claims it imports STATES and ALLOWED_TRANSITIONS and never copies their literals, but PROGRAMME_STATE_",
-      "src/daemon/client.ts|correctness|isStateSnapshot now requires contractVersion to be a string, so a status snapshot from a pre-change daemon that omits co"
+      "src/core/lifecycle-contract.ts|correctness|Programme mapping derives daemon states by fixed positions (STATES[0]/[1]/[2]/[4]) with no runtime length/order check: a",
+      "src/daemon/client.ts|correctness|isStateSnapshot accepts snapshots missing the new required field (contractVersion undefined) while StateSnapshot declare"
     ]
   },
   "perLens": [
@@ -259,7 +259,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-412-4db169989f65",
+    "runId": "ci-swcstudiospace/realm-412-71ba95e60a04",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
