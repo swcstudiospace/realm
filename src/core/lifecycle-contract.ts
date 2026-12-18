@@ -8,6 +8,14 @@
 
 import { ALLOWED_TRANSITIONS, INITIAL_STATE, isTransitionAllowed, STATES, type Edge, type State } from "./states.js";
 
+// Daemon-plane states referenced by the programme mapping, taken from STATES so a
+// rename in states.ts flows through here instead of leaving this map stale.
+// Indices follow the order STATES names them: unbound, connecting, active, error, stopping.
+const UNBOUND_STATE: State = STATES[0];
+const CONNECTING_STATE: State = STATES[1];
+const ACTIVE_STATE: State = STATES[2];
+const STOPPING_STATE: State = STATES[4];
+
 // The stable identifier of this contract, cited by transition verdicts and snapshots.
 export const LIFECYCLE_CONTRACT_ID = "realm-lifecycle";
 
@@ -60,32 +68,32 @@ function freezeMap(
 export const PROGRAMME_STATE_MAP: Readonly<Record<ProgrammeStateName, ProgrammeStateMapping>> = freezeMap({
   provisioning: {
     programmeState: "provisioning",
-    daemonState: "connecting",
+    daemonState: CONNECTING_STATE,
     isDaemonState: true,
     meaning: "The sandbox is being provisioned; the daemon session is connecting.",
   },
   bound: {
     programmeState: "bound",
-    daemonState: "unbound",
+    daemonState: UNBOUND_STATE,
     isDaemonState: true,
     meaning: "A workspace binding is held, but the session has not started; the daemon session is unbound.",
   },
   active: {
     programmeState: "active",
-    daemonState: "active",
+    daemonState: ACTIVE_STATE,
     isDaemonState: true,
     meaning: "The session is running; the daemon session is active.",
   },
   checkpointed: {
     programmeState: "checkpointed",
-    daemonState: "active",
+    daemonState: ACTIVE_STATE,
     isDaemonState: false,
     meaning:
       "Not a daemon state: an orthogonal marker on active, set when a checkpoint record exists for the session.",
   },
   sealed: {
     programmeState: "sealed",
-    daemonState: "stopping",
+    daemonState: STOPPING_STATE,
     isDaemonState: false,
     meaning:
       "Terminal for the run: the session passes stopping to unbound, with its records and checkpoints retained.",

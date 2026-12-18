@@ -1,61 +1,28 @@
 {
-  "briefHash": "b3181def02406c0b417bc4020deeb4b5302dc667b7a044e30eb7702d80a80f08",
+  "briefHash": "583d6ce3b77abfd9d132155394c584e61071f94e6d0b567066f68b2e5d8a43f2",
   "verdict": {
-    "briefHash": "b3181def02406c0b417bc4020deeb4b5302dc667b7a044e30eb7702d80a80f08",
+    "briefHash": "583d6ce3b77abfd9d132155394c584e61071f94e6d0b567066f68b2e5d8a43f2",
     "repo": "swcstudiospace/realm",
     "pr": 412,
-    "headSha": "8ebcd36859fd1875cd8a4be1fa130ca3b0a0f58c",
+    "headSha": "4db169989f65c3215438a288ace92fff6f89cab4",
     "round": 1,
     "score": {
-      "score": 3,
+      "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 2,
+      "openMajors": 0,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [],
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/realm",
-        "pr": 412,
-        "headSha": "8ebcd36859fd1875cd8a4be1fa130ca3b0a0f58c",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "src/core/lifecycle-contract.ts PROGRAMME_STATE_MAP still embeds daemon state literals ('connecting','unbound','active','stopping') despite header claiming the module 'never copies literals' — a STATES",
-        "body": "src/core/lifecycle-contract.ts PROGRAMME_STATE_MAP still embeds daemon state literals ('connecting','unbound','active','stopping') despite header claiming the module 'never copies literals' — a STATES rename in src/core/states.ts would drift the map silently.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      },
-      {
-        "id": "F-2",
-        "repo": "swcstudiospace/realm",
-        "pr": 412,
-        "headSha": "8ebcd36859fd1875cd8a4be1fa130ca3b0a0f58c",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "src/daemon/client.ts isStateSnapshot now requires contractVersion to be a string, so a snapshot from an older daemon without the field is rejected as invalid — strict wire change with no backward-comp",
-        "body": "src/daemon/client.ts isStateSnapshot now requires contractVersion to be a string, so a snapshot from an older daemon without the field is rejected as invalid — strict wire change with no backward-compatible fallback.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
@@ -65,7 +32,7 @@
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 4 confidence 0.85"
+        "detail": "score 5 confidence 0.9"
       },
       {
         "stage": "claude",
@@ -94,8 +61,8 @@
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -194,28 +161,30 @@
         }
       ]
     },
-    "synthesisAt": 1797562278490,
-    "signature": "3f94d0332ad53bd27bc327787122e28f11dc442734bff0ad5ea1ef18b4f97427"
+    "synthesisAt": 1797562492441,
+    "signature": "dbedf31f9cbaf7c096ee4a0d25fc773ebb02bc9a361208a26f373afab6a61079"
   },
   "panelScore": {
-    "score": 3,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 2,
+    "openMajors": 0,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [],
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4.5,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 1,
     "openMinors": 1,
     "openNits": 0,
     "minorDeduction": 0.5,
@@ -246,12 +215,10 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "|correctness|src/core/lifecycle-contract.ts PROGRAMME_STATE_MAP still embeds daemon state literals ('connecting','unbound','active','",
-      "|correctness|src/daemon/client.ts isStateSnapshot now requires contractVersion to be a string, so a snapshot from an older daemon wit"
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "test/support/scripted-control-socket.ts|correctness|Imports LIFECYCLE_CONTRACT_VERSION but never uses it: the file adds the import without stamping contractVersion on any s"
+      "src/core/lifecycle-contract.ts|pattern-consistency|The module header claims it imports STATES and ALLOWED_TRANSITIONS and never copies their literals, but PROGRAMME_STATE_",
+      "src/daemon/client.ts|correctness|isStateSnapshot now requires contractVersion to be a string, so a status snapshot from a pre-change daemon that omits co"
     ]
   },
   "perLens": [
@@ -264,9 +231,9 @@
     },
     {
       "lens": "ember",
-      "raised": 2,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -292,7 +259,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-412-8ebcd36859fd",
+    "runId": "ci-swcstudiospace/realm-412-4db169989f65",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
