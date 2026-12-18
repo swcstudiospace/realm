@@ -177,6 +177,14 @@ void test("a forged fail-check receipt with recomputed digests is malformed, not
   assert.equal(present(forged).reason, "malformed");
 });
 
+void test("a forged receipt for another host with recomputed digests is a binding mismatch (F-1)", () => {
+  const receipt = issue();
+  const body = { ...receipt, host: "evil-host", digest: "" };
+  const forged = { ...body, digest: bindingReceiptDigest(body as BindingReceipt) };
+  assert.equal(present(forged).accepted, false);
+  assert.equal(present(forged).reason, "binding-mismatch");
+});
+
 void test("refusal order: shape, then digest, then binding, then window, then liveness (SPE-51387)", () => {
   const receipt = issue({ ttlSeconds: 30 });
   // Expired AND tampered: the digest speaks first.

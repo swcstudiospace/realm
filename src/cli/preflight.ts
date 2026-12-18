@@ -15,9 +15,12 @@
 //     verdict JSON of the receipt contract; exit 0 only when accepted.
 //
 // Callers are loops (Core, Substrate) at loop start and at phase seams: the
-// receipt is machine-verifiable (its digest recomputes from its own body),
-// so a consumer can cite the receipt digest in its verdict provenance graph
-// without trusting the presenter. The module's live probes are seams: tests
+// receipt digest proves only self-consistency (it recomputes from its own
+// body), not issuance — anyone can recompute it over a forged body, so a
+// consumer can cite the digest alone only as a self-consistency witness,
+// never as proof the pre-flight ever ran. The verdict still goes through
+// the contract seam with the supported host, window, and live binding.
+// The module's live probes are seams: tests
 // inject fakes, production wires the daemon control socket and the broker
 // dial-probe.
 //
@@ -31,6 +34,7 @@
 import { readFileSync } from "node:fs";
 import {
   BINDING_RECEIPT_CONTRACT_ID,
+  BINDING_RECEIPT_SUPPORTED_HOST,
   BINDING_RECEIPT_VERSION,
   BINDING_RECEIPT_MAX_TTL_SECONDS,
   BINDING_RECEIPT_MIN_TTL_SECONDS,
@@ -51,8 +55,9 @@ export const PREFLIGHT_USAGE =
 
 // The one host whose binding a version 1 pre-flight evaluates: the
 // designated-session binding the loops run on. Another host is a usage
-// error in this version, never a silent pass.
-const SUPPORTED_HOST = "muse-ssh";
+// error in this version, never a silent pass. Aliased to the contract's
+// supported host so the seam and the contract cannot drift.
+const SUPPORTED_HOST = BINDING_RECEIPT_SUPPORTED_HOST;
 
 // The broker dial-probe bound: the same order as the broker's own liveness
 // probe in src/cli/ssh-broker.ts, whose dial decides whether a broker

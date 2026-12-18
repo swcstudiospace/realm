@@ -2,12 +2,12 @@
 // pre-flight PASS issues a scoped, expiring capability — the binding receipt —
 // that a loop presents at every phase seam: no live binding, no phase start.
 // This module is the versioned, citable form of that credential: the receipt
-// shape, its canonical content digest (so any consumer can verify a presented
-// receipt without trusting the presenter), the issuance invariants, and the
-// seam verdict a presentation earns. It is pure: it reads no environment, no
-// clock and no filesystem. The live facts a verdict needs (the current time,
-// whether the named binding is still live) arrive in the presentation; the
-// callable service that gathers them is src/cli/preflight.ts (E6, SPE-51390).
+// shape, its canonical content digest (a recomputable self-consistency check,
+// not an issuance proof), the issuance invariants, and the seam verdict a
+// presentation earns. It is pure: it reads no environment, no clock and no
+// filesystem. The live facts a verdict needs (the current time, whether the
+// named binding is still live) arrive in the presentation; the callable
+// service that gathers them is src/cli/preflight.ts (E6, SPE-51390).
 
 import { createHash } from "node:crypto";
 
@@ -22,6 +22,10 @@ export const BINDING_RECEIPT_VERSION = "1.0";
 // The one seam a version 1 receipt credentials: the start of a loop phase.
 // A receipt is scoped to exactly one workspace, one session and one host.
 export const BINDING_RECEIPT_PURPOSE = "phase-start";
+
+// The one host whose binding a version 1 receipt credentials. Any other host
+// is a binding mismatch at the verifier, never a silent pass.
+export const BINDING_RECEIPT_SUPPORTED_HOST = "muse-ssh";
 
 // Receipt lifetime bounds. The default is fifteen minutes: a phase seam is
 // minutes away, and a credential that outlives its binding by hours would
@@ -52,8 +56,11 @@ export interface BindingCheck {
 
 // The binding receipt: the loop credential a pre-flight PASS issues. The
 // digest covers every field except the digest itself, in the canonical form
-// below, so the receipt is self-verifying: a consumer recomputes the digest
-// over the presented body and compares. checksDigest covers the check set
+// below, so a consumer can recompute it and prove the body has not been
+// altered since issuance. The digest proves self-consistency, not issuance:
+// anyone can recompute it over a forged body, so a passing digest alone is
+// never a credential — the seam verdict must still check the host, the
+// window, and the caller's live binding. checksDigest covers the check set
 // alone, so a verdict provenance graph can cite the evidence a PASS rested
 // on without citing the whole credential.
 export interface BindingReceipt {
@@ -123,7 +130,10 @@ function receiptBody(receipt: BindingReceipt): Record<string, unknown> {
 }
 
 // The digest a receipt body must carry. Exported so consumers (and the seam)
-// verify a presented receipt by the same rule the issuer used.
+// verify a presented receipt by the same rule the issuer used. The digest
+// proves only that the body is unchanged since the last recomputation: a
+// forged body with a freshly recomputed digest still passes this check, so
+// the digest alone never proves the pre-flight ever ran.
 export function bindingReceiptDigest(receipt: BindingReceipt): string {
   return digestOf("realm-binding-receipt", receiptBody(receipt));
 }
@@ -244,9 +254,9 @@ export interface BindingReceiptInput {
 
 // Issues the receipt for one evaluated PASS. The invariants are the
 // contract's, and a violation throws: a receipt is never issued on a failed
-// or empty check set, never for a malformed binding identity, and never with
-// a lifetime outside the published bounds. The returned receipt and its
-// check set are frozen.
+// or empty check set, never for a host other than the supported one, never
+// for a malformed binding identity, and never with a lifetime outside the
+// published bounds. The returned receipt and its check set are frozen.
 export function issueBindingReceipt(input: BindingReceiptInput): BindingReceipt {
   if (!isWorkspaceRoot(input.workspace)) {
     throw new Error("binding receipt: the workspace must be an absolute path without a .. segment");
@@ -254,8 +264,8 @@ export function issueBindingReceipt(input: BindingReceiptInput): BindingReceipt 
   if (!SESSION_ID_PATTERN.test(input.sessionId)) {
     throw new Error("binding receipt: the session id is outside the bounded id shape");
   }
-  if (!HOST_ID_PATTERN.test(input.host)) {
-    throw new Error("binding receipt: the host id is outside the bounded id shape");
+  if (input.host !== BINDING_RECEIPT_SUPPORTED_HOST) {
+    throw new Error("binding receipt: the host must be the supported host");
   }
   if (input.checks.length === 0 || input.checks.length > MAX_CHECKS || !input.checks.every(isCheck)) {
     throw new Error("binding receipt: the check set must carry between one and sixteen well-formed checks");
@@ -337,9 +347,11 @@ function verdict(reason: "accepted" | ReceiptRefusal): ReceiptVerdict {
 
 // Verifies one presented receipt at a phase seam. The receipt is accepted
 // only when it is a well-formed version 1 receipt (which carries only pass
-// checks), its digest recomputes over its own body, it names the seam's
-// workspace and current session, the seam's clock is inside its window, and
-// the named binding is still live.
+// checks), its digest recomputes over its own body, it names the supported
+// host, it names the seam's workspace and current session, the seam's clock
+// is inside its window, and the named binding is still live. The digest
+// proves only self-consistency, not issuance: the host check is what stops
+// a forged digest-passing receipt for another host.
 export function verifyBindingReceipt(receipt: unknown, presentation: ReceiptPresentation): ReceiptVerdict {
   if (!isBindingReceipt(receipt)) {
     return verdict("malformed");
@@ -349,6 +361,9 @@ export function verifyBindingReceipt(receipt: unknown, presentation: ReceiptPres
   }
   if (receipt.checks.some((check) => check.outcome !== "pass")) {
     return verdict("malformed");
+  }
+  if (receipt.host !== BINDING_RECEIPT_SUPPORTED_HOST) {
+    return verdict("binding-mismatch");
   }
   if (receipt.workspace !== presentation.workspace || receipt.sessionId !== presentation.sessionId) {
     return verdict("binding-mismatch");
