@@ -329,13 +329,22 @@ async function runVerify(deps: PreflightDeps, args: PreflightArgs): Promise<CliR
       bindingLive = false;
     }
   }
-  const verdict = verifyBindingReceipt(parsed, {
+  const baseVerdict = verifyBindingReceipt(parsed, {
     workspace: args.workspace,
     sessionId: liveSessionId ?? "",
     now: deps.now(),
     bindingLive,
   });
   const receipt = isBindingReceipt(parsed) ? parsed : undefined;
+  // The seam guards the muse-ssh binding only: a well-formed receipt over
+  // another host (with recomputed digests) is a binding mismatch here, even
+  // though the contract alone would accept its shape. A prior refusal
+  // (digest, window, liveness) still speaks first; only an otherwise
+  // accepted receipt is downgraded.
+  const verdict =
+    receipt !== undefined && receipt.host !== SUPPORTED_HOST && baseVerdict.accepted
+      ? { accepted: false as const, contractId: BINDING_RECEIPT_CONTRACT_ID, contractVersion: BINDING_RECEIPT_VERSION, reason: "binding-mismatch" as const }
+      : baseVerdict;
   const out = {
     ...verdict,
     workspace: args.workspace,

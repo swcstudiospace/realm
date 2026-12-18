@@ -159,9 +159,12 @@ function isCheck(value: unknown): value is BindingCheck {
 
 // Whether a parsed value is exactly one version 1 binding receipt: the exact
 // key set, the published literals, bounded ids, ISO stamps whose difference
-// is the stated TTL, and digests of the right shape. The digest VALUES are
-// not compared here; that is verifyBindingReceipt's step, so a tampered
-// receipt is refused as digest-mismatch, not as malformed.
+// is the stated TTL, every carried check a pass (a receipt is issued only on
+// a pass; the digest is an unauthenticated sha256 anyone can recompute, so a
+// fail-carrying receipt must not pass even the shape gate), and digests of
+// the right shape. The digest VALUES are not compared here; that is
+// verifyBindingReceipt's step, so a tampered receipt is refused as
+// digest-mismatch, not as malformed.
 export function isBindingReceipt(value: unknown): value is BindingReceipt {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     return false;
@@ -211,7 +214,13 @@ export function isBindingReceipt(value: unknown): value is BindingReceipt {
     return false;
   }
   const checks = record["checks"];
-  if (!Array.isArray(checks) || checks.length === 0 || checks.length > MAX_CHECKS || !checks.every(isCheck)) {
+  if (
+    !Array.isArray(checks) ||
+    checks.length === 0 ||
+    checks.length > MAX_CHECKS ||
+    !checks.every(isCheck) ||
+    !(checks as readonly BindingCheck[]).every((check) => check.outcome === "pass")
+  ) {
     return false;
   }
   return (
@@ -327,15 +336,19 @@ function verdict(reason: "accepted" | ReceiptRefusal): ReceiptVerdict {
 }
 
 // Verifies one presented receipt at a phase seam. The receipt is accepted
-// only when it is a well-formed version 1 receipt, its digest recomputes
-// over its own body, it names the seam's workspace and current session, the
-// seam's clock is inside its window, and the named binding is still live.
+// only when it is a well-formed version 1 receipt (which carries only pass
+// checks), its digest recomputes over its own body, it names the seam's
+// workspace and current session, the seam's clock is inside its window, and
+// the named binding is still live.
 export function verifyBindingReceipt(receipt: unknown, presentation: ReceiptPresentation): ReceiptVerdict {
   if (!isBindingReceipt(receipt)) {
     return verdict("malformed");
   }
   if (bindingReceiptDigest(receipt) !== receipt.digest || bindingChecksDigest(receipt.checks) !== receipt.checksDigest) {
     return verdict("digest-mismatch");
+  }
+  if (receipt.checks.some((check) => check.outcome !== "pass")) {
+    return verdict("malformed");
   }
   if (receipt.workspace !== presentation.workspace || receipt.sessionId !== presentation.sessionId) {
     return verdict("binding-mismatch");

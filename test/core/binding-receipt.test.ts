@@ -163,6 +163,20 @@ void test("malformed presentations are refused as malformed, never accepted (SPE
   }
 });
 
+void test("a forged fail-check receipt with recomputed digests is malformed, not accepted (F-1)", () => {
+  const receipt = issue();
+  const forgedChecks: readonly BindingCheck[] = [
+    { id: "daemon-session-active", outcome: "fail" },
+    { id: "designated-broker-live", outcome: "pass" },
+  ];
+  const checksDigest = bindingChecksDigest(forgedChecks);
+  const body = { ...receipt, checks: forgedChecks, checksDigest, digest: "" };
+  const forged = { ...body, digest: bindingReceiptDigest(body as BindingReceipt) };
+  assert.equal(isBindingReceipt(forged), false);
+  assert.equal(present(forged).accepted, false);
+  assert.equal(present(forged).reason, "malformed");
+});
+
 void test("refusal order: shape, then digest, then binding, then window, then liveness (SPE-51387)", () => {
   const receipt = issue({ ttlSeconds: 30 });
   // Expired AND tampered: the digest speaks first.

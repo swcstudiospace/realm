@@ -1,22 +1,20 @@
 {
-  "briefHash": "e4e3c00680827dbb7f4aa4e9b05478867b78d813ba5a9b05fb0c01f156180a42",
+  "briefHash": "65e00916e8894789c5f6fabc02292fba01682d46a7d26800c493c4b082a3b9f8",
   "verdict": {
-    "briefHash": "e4e3c00680827dbb7f4aa4e9b05478867b78d813ba5a9b05fb0c01f156180a42",
+    "briefHash": "65e00916e8894789c5f6fabc02292fba01682d46a7d26800c493c4b082a3b9f8",
     "repo": "swcstudiospace/realm",
     "pr": 414,
-    "headSha": "efc1b129ce4c725ba0b565f9bff292bcee12abac",
+    "headSha": "2994aa5ffeb4f392ed2425cde108b04a6aafd1f9",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 3.5,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 1,
       "openMinors": 1,
       "openNits": 0,
       "minorDeduction": 0.5,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
@@ -27,18 +25,33 @@
         "id": "F-1",
         "repo": "swcstudiospace/realm",
         "pr": 414,
-        "headSha": "efc1b129ce4c725ba0b565f9bff292bcee12abac",
+        "headSha": "2994aa5ffeb4f392ed2425cde108b04a6aafd1f9",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/core/binding-receipt.ts: Receipt integrity is an unauthenticated sha256 over canonical JSON with no secret key, so any reader can mint a structurally valid receipt (isBindingReceipt + bindingRecei",
+        "body": "src/core/binding-receipt.ts: Receipt integrity is an unauthenticated sha256 over canonical JSON with no secret key, so any reader can mint a structurally valid receipt (isBindingReceipt + bindingReceiptDigest/bindingChecksDigest recompute) for any workspace/session/host/checks. verifyBindingReceipt checks only digest recompute, binding match, window and the caller-supplied bindingLive flag; it does not authenticate issuance, enforce host==muse-ssh, or require all carried checks to be pass. Offline consumers that treat digest recomputation as proof of issuance (as the module comments invite) can therefore accept a forged receipt. The preflight seam mitigates this for its own path by live re-evaluation, but the contract as exported is forgeable.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/realm",
+        "pr": 414,
+        "headSha": "2994aa5ffeb4f392ed2425cde108b04a6aafd1f9",
         "kind": "security",
         "severity": "minor",
         "provenance": "panel:security",
         "location": {
-          "path": "src/core/binding-receipt.ts",
-          "lineStart": 145,
-          "side": "RIGHT"
+          "path": "src/core/binding-receipt.ts"
         },
-        "title": "Binding receipts are forgeable bearer credentials: digest integrity is an unauthenticated sha256 over canonical JSON with no secret key, and verifyBindingReceipt does not enforce host==muse-ssh or tha",
-        "body": "Binding receipts are forgeable bearer credentials: digest integrity is an unauthenticated sha256 over canonical JSON with no secret key, and verifyBindingReceipt does not enforce host==muse-ssh or that all carried checks are pass. Any actor who can read the source can mint a structurally valid receipt for any workspace/session that passes isBindingReceipt and bindingReceiptDigest/bindingChecksDigest recomputation, which the code explicitly offers as the offline consumer verifier.\n\nChain: 1) Attacker targets a victim workspace/session. 2) Attacker crafts receipt JSON with chosen workspace/session, issuedAt/expiresAt within the 30-3600s TTL bounds and an arbitrary check set (including failed checks or a non-muse-ssh host), and computes checksDigest and digest by running the published canonical-JSON sha256 (Node crypto, no key required). 3) An offline consumer (Core/Substrate provenance graph) that verifies only via the exported bindingReceiptDigest/bindingChecksDigest - described as verifiable without trusting the presenter - accepts the receipt as proof of a pre-flight PASS. 4) The forged receipt satisfies the digest/format gates that consumers cite, enabling phase start without ever passing the live daemon-session/broker probes, bypassing the intended 'no live binding, no phase start' property for those consumers.",
-        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal in src/cli/preflight.ts comment: 'the receipt is machine-verifiable (its digest recomputes from its own body), so a consumer can cite the receipt digest in its verdict provenance graph without trusting the presenter' - confirms downstream trust in unauthenticated digest recomputation alone.\" is not driver-verifiable and does not lift the ceiling",
+        "title": "Binding receipt is a forgeable bearer credential: unauthenticated sha256 digest plus verifier that does not enforce host or all-pass checks lets any reader mint a receipt that offline consumers and th",
+        "body": "Binding receipt is a forgeable bearer credential: unauthenticated sha256 digest plus verifier that does not enforce host or all-pass checks lets any reader mint a receipt that offline consumers and the seam accept, bypassing the live-binding gate.\n\nChain: 1) Attacker reads public contract (canonical-JSON sha256, no secret). 2) Attacker crafts receipt JSON for a victim workspace/session with arbitrary ttl (30-3600s), host (e.g. muse-code) and check set containing fails, computing checksDigest and digest with bindingChecksDigest/bindingReceiptDigest. isBindingReceipt passes shape/TTL checks. 3) Offline consumer (Core/Substrate provenance graph per preflight.ts comment: digest recomputes from body without trusting presenter) recomputes digest and cites it as PASS proof. 4) verifyBindingReceipt also accepts it: it checks only shape, digest, workspace/session match, window and bindingLive flag, never host==muse-ssh nor outcome==pass for all checks, so a receipt with failed probes still verifies at any seam where attacker can set bindingLive (or bypasses liveness entirely for offline consumers). Result: phase start without passing daemon-session-active / designated-broker-live probes.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: test/cli/preflight.test.ts comment 'The receipt verifies against the contract with no service in the loop: the property Core and Substrate consume' confirms downstream trust in unauthenticated digest recomputation alone, and src/core/binding-receipt.ts verifyBindingReceipt code omits host/check-outcome enforcement.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -51,12 +64,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "7 parts across 9 files"
+        "detail": "8 parts across 10 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.95"
+        "detail": "score 4 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -76,7 +89,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -185,33 +198,31 @@
         }
       ]
     },
-    "synthesisAt": 1797580185539,
-    "signature": "c26d5809ee57c4baf165f90a7a25660f860cb597efeaf7d334a259ef7e979925"
+    "synthesisAt": 1797580439505,
+    "signature": "7a898f8540f7e2fce80dd965af8cc862fbaa9a17541aba396a14ca9a8c1d09bf"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 1,
     "openMinors": 1,
     "openNits": 0,
     "minorDeduction": 0.5,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 4.5,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 3,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 0.5,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -229,23 +240,22 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "src/core/binding-receipt.ts|security|Binding receipts are forgeable bearer credentials: digest integrity is an unauthenticated sha256 over canonical JSON wit"
+      "src/core/binding-receipt.ts|security|Binding receipt is a forgeable bearer credential: unauthenticated sha256 digest plus verifier that does not enforce host",
+      "|correctness|src/core/binding-receipt.ts: Receipt integrity is an unauthenticated sha256 over canonical JSON with no secret key, so a"
     ],
     "incumbentOnly": [
-      "src/cli/preflight.ts|correctness|parsePreflightArgs validates workspace only for startsWith('/') and no '..' segment, so '/' passes parsing but isWorkspa",
-      "src/cli/preflight.ts|runtime|evaluateBinding and runIssue use SessionReading.sessionId from the daemon status reply without validating SESSION_ID_PAT",
-      "src/core/binding-receipt.ts|security|The seam verifier accepts receipts whose check set includes failures or omits required probes because it never inspects "
+      "src/core/binding-receipt.ts|security|verifyBindingReceipt accepts a receipt with failed or dummy checks and any host: it only checks shape, digest recomputat"
     ]
   },
   "perLens": [
@@ -258,9 +268,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -286,7 +296,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-414-efc1b129ce4c",
+    "runId": "ci-swcstudiospace/realm-414-2994aa5ffeb4",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
