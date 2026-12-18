@@ -10,6 +10,7 @@
 
 import { createServer, type Server, type Socket } from "node:net";
 import { rmSync } from "node:fs";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 import { sessionIdOfWorkspace } from "../../src/session/paths.js";
 
 export interface ScriptedRequest {

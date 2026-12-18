@@ -7,7 +7,7 @@ import type { ErrorCode } from "./errors.js";
 
 import type { EventBus } from "./events.js";
 import { LIFECYCLE_CONTRACT_VERSION } from "./lifecycle-contract.js";
-import { checkTransition, type State } from "./states.js";
+import { INITIAL_STATE, checkTransition, type State } from "./states.js";
 
 // The reason recorded for the unbound state before any workspace is bound.
 export const INITIAL_REASON = "no workspace";
@@ -28,7 +28,7 @@ export class RealmStateMachine {
   private readonly sessionId: string;
   private readonly bus: EventBus;
   private readonly clock: () => Date;
-  private state: State = "unbound";
+  private state: State = INITIAL_STATE;
   private reason = INITIAL_REASON;
   private lastTransitionAt: string;
 
@@ -60,14 +60,27 @@ export class RealmStateMachine {
   transition(to: State, reason: string): StateSnapshot {
     const error = checkTransition(this.state, to);
     if (error !== null) {
-      this.bus.publish({
-        type: "state.transition.rejected",
-        sessionId: this.sessionId,
-        from: this.state,
-        to,
-        contractVersion: LIFECYCLE_CONTRACT_VERSION,
-        at: this.clock().toISOString(),
-      });
+      // Publish the refusal, but never let a listener error replace the
+      // REALM_INVALID_TRANSITION error: the rejection's error contract is
+      // the checkTransition result, and a listener throw must not mask it.
+      // The bus still delivers to every listener before rethrowing, so
+      // catching here preserves both delivery and the original error.
+      // (The allowed path below is intentionally commit-first: the state
+      // is committed before publishing, so a listener error there
+      // propagates after the commit, as documented.)
+      try {
+        this.bus.publish({
+          type: "state.transition.rejected",
+          sessionId: this.sessionId,
+          from: this.state,
+          to,
+          contractVersion: LIFECYCLE_CONTRACT_VERSION,
+          at: this.clock().toISOString(),
+        });
+      } catch {
+        // Listener errors never mask the rejection error; the refusal is
+        // still on the record via the bus delivery above.
+      }
       throw error;
     }
     const from = this.state;

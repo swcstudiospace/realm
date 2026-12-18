@@ -6,7 +6,7 @@
 // a rejected transition names the version that rejected it (see
 // src/core/state-machine.ts and the state.transition.rejected event).
 
-import { ALLOWED_TRANSITIONS, isTransitionAllowed, STATES, type Edge, type State } from "./states.js";
+import { ALLOWED_TRANSITIONS, INITIAL_STATE, isTransitionAllowed, STATES, type Edge, type State } from "./states.js";
 
 // The stable identifier of this contract, cited by transition verdicts and snapshots.
 export const LIFECYCLE_CONTRACT_ID = "realm-lifecycle";
@@ -29,14 +29,22 @@ export interface ProgrammeStateMapping {
   readonly meaning: string;
 }
 
+// Builds the mapping from an exhaustive literal: the parameter type is a
+// complete Record, so omitting any of the five programme-plane names
+// fails to compile instead of going absent at runtime behind a cast.
+// The built map is asserted to carry exactly those five keys and frozen.
 function freezeMap(
-  entries: readonly ProgrammeStateMapping[],
+  entries: Readonly<Record<ProgrammeStateName, ProgrammeStateMapping>>,
 ): Readonly<Record<ProgrammeStateName, ProgrammeStateMapping>> {
-  const byName: Partial<Record<ProgrammeStateName, ProgrammeStateMapping>> = {};
-  for (const entry of entries) {
-    byName[entry.programmeState] = Object.freeze(entry);
+  const keys = Object.keys(entries).sort();
+  const expected = (["active", "bound", "checkpointed", "provisioning", "sealed"] as const).slice().sort();
+  if (keys.length !== expected.length || keys.some((key, index) => key !== expected[index])) {
+    throw new Error("programme-state map must carry exactly the five plan names");
   }
-  return Object.freeze(byName) as Readonly<Record<ProgrammeStateName, ProgrammeStateMapping>>;
+  for (const entry of Object.values(entries)) {
+    Object.freeze(entry);
+  }
+  return Object.freeze(entries);
 }
 
 // The programme-plane mapping. The plan names five lifecycle states; the daemon
@@ -49,40 +57,40 @@ function freezeMap(
 //   a checkpoint record exists for the session. The daemon state stays active.
 // - sealed is terminal for the run: the session passes stopping -> unbound and
 //   its records and checkpoints are retained.
-export const PROGRAMME_STATE_MAP: Readonly<Record<ProgrammeStateName, ProgrammeStateMapping>> = freezeMap([
-  {
+export const PROGRAMME_STATE_MAP: Readonly<Record<ProgrammeStateName, ProgrammeStateMapping>> = freezeMap({
+  provisioning: {
     programmeState: "provisioning",
     daemonState: "connecting",
     isDaemonState: true,
     meaning: "The sandbox is being provisioned; the daemon session is connecting.",
   },
-  {
+  bound: {
     programmeState: "bound",
     daemonState: "unbound",
     isDaemonState: true,
     meaning: "A workspace binding is held, but the session has not started; the daemon session is unbound.",
   },
-  {
+  active: {
     programmeState: "active",
     daemonState: "active",
     isDaemonState: true,
     meaning: "The session is running; the daemon session is active.",
   },
-  {
+  checkpointed: {
     programmeState: "checkpointed",
     daemonState: "active",
     isDaemonState: false,
     meaning:
       "Not a daemon state: an orthogonal marker on active, set when a checkpoint record exists for the session.",
   },
-  {
+  sealed: {
     programmeState: "sealed",
     daemonState: "stopping",
     isDaemonState: false,
     meaning:
       "Terminal for the run: the session passes stopping to unbound, with its records and checkpoints retained.",
   },
-]);
+});
 
 // The published contract document: the frozen state set and edge set imported
 // from states.ts, the initial state, and the programme-plane mapping.
@@ -100,7 +108,7 @@ const CONTRACT: LifecycleContract = Object.freeze({
   version: LIFECYCLE_CONTRACT_VERSION,
   states: STATES,
   transitions: ALLOWED_TRANSITIONS,
-  initialState: "unbound",
+  initialState: INITIAL_STATE,
   programmeStates: PROGRAMME_STATE_MAP,
 });
 

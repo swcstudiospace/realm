@@ -1,10 +1,10 @@
 {
-  "briefHash": "6be11a4335ec62deaa08799ffa00ed0d40ad96b5df16cde5cdb4c6b1d267eae0",
+  "briefHash": "2f80e06c57ff751bac4e2f0618d490393cf4d4b0051cd2d3739c6ac04fbe47f7",
   "verdict": {
-    "briefHash": "6be11a4335ec62deaa08799ffa00ed0d40ad96b5df16cde5cdb4c6b1d267eae0",
+    "briefHash": "2f80e06c57ff751bac4e2f0618d490393cf4d4b0051cd2d3739c6ac04fbe47f7",
     "repo": "swcstudiospace/realm",
-    "pr": 405,
-    "headSha": "09f04f68921fa14e899241ba930381fcf703c714",
+    "pr": 412,
+    "headSha": "cb745743005c88f2f0bb95999899f0ea7694ccff",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,12 +27,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "11 parts across 19 files"
+        "detail": "12 parts across 37 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.9"
+        "detail": "score 5 confidence 0.95"
       },
       {
         "stage": "claude",
@@ -52,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (19 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1797494211151,
-    "signature": "3223f6b37780ec7915573b011d2506416f76ede25d7234994f58c3738635a177"
+    "synthesisAt": 1797562038400,
+    "signature": "444da631b69fbe876ec6d91e85cff3ebb4b7dd53d7066b56574c8896e351670f"
   },
   "panelScore": {
     "score": 4,
@@ -181,14 +181,16 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 2,
     "rubricVersion": "v2",
-    "openBlockers": 0,
+    "openBlockers": 2,
     "openMajors": 0,
-    "openMinors": 3,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 1.5,
-    "caps": [],
+    "minorDeduction": 1,
+    "caps": [
+      "2 open blocker(s): capped at 2/5"
+    ],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -205,21 +207,22 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (19 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "src/daemon/reconcile.ts|correctness|In #attempts the else-if branch for a snapshot that is neither active, connecting nor error returns {ok:false, code: las",
-      "src/daemon/reconcile.ts|correctness|SessionReconciler.js connecting case: code = lastCode with continue on first attempt means a flight that sees only conne",
-      "src/daemon/reconcile.ts|security|The startup reconcile seed includes adopted sessions whose hydration did not activate, regardless of whether their recor"
+      "src/core/lifecycle-contract.ts|correctness|freezeMap's `as Readonly<Record<...>>` erases missing-key type safety: an omitted programme-plane entry would be absent ",
+      "src/core/lifecycle-contract.ts|correctness|lifecycleContract().initialState is the literal 'unbound' despite the header claiming the module 'never copies literals'",
+      "src/core/state-machine.ts|correctness|Rejected-transition publish can mask the REALM_INVALID_TRANSITION error: transition() publishes state.transition.rejecte",
+      "src/core/state-machine.ts|correctness|StateSnapshot.contractVersion is required (no `?`) but unboundSnapshot() and other constructed snapshots elsewhere that "
     ]
   },
   "perLens": [
@@ -260,7 +263,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-405-09f04f68921f",
+    "runId": "ci-swcstudiospace/realm-412-cb745743005c",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
