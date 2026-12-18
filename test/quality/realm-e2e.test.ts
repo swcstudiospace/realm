@@ -31,6 +31,7 @@ import { FakeExecutionService } from "../support/fake-execution.js";
 import { probePodman } from "../support/production-live.js";
 import { parsePodmanVersion } from "../../src/runtime/podman-version.js";
 import { e2eSkipReason } from "../support/realm-harness-gate.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const STAMP = "2026-01-01T00:00:00.000Z";
 const SESSION = "qf001-e2e";
@@ -74,7 +75,7 @@ function statusFor(
   root: string,
   over: Partial<{ boundRoot: string | null; sessionId: string }> = {},
 ): DaemonStatus {
-  const snapshot: StateSnapshot = { state: "active", reason: "stub", lastTransitionAt: STAMP };
+  const snapshot: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "stub", lastTransitionAt: STAMP };
   const base = {
     snapshot,
     display: displayStatus(snapshot),

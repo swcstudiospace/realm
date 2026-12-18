@@ -76,6 +76,7 @@ import { OCI_CONFIG_PATH, STATIC_DIR } from "../runtime/seccomp-fixtures.js";
 import type { LibpodInspect } from "../../src/runtime/libpod-client.js";
 import type { SessionContainers } from "../../src/runtime/session-execution.js";
 import type { State } from "../../src/core/states.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 // The digest the test image is pinned to. A survivor's inspect reports it as its image digest.
 const IMAGE_DIGEST = `sha256:${"0".repeat(64)}`;
@@ -1236,7 +1237,7 @@ void test("OBS-02: up logs the catalogue code when create returns an error snaps
     buildHandle: (handleOptions) => {
       const handle = buildDaemonHandle(handleOptions);
       handle.controller.create = () =>
-        Promise.resolve({
+        Promise.resolve({ contractVersion: LIFECYCLE_CONTRACT_VERSION, 
           state: "error",
           reason: "OPENSHELL_START_FAILED",
           lastTransitionAt: CLOCK_ISO,
@@ -1269,7 +1270,7 @@ void test("OBS-02: a probe that resolves in error is logged", async (t) => {
   t.after(() => cleanupDaemon(daemon));
   const up = await sendRequest(daemon.socketPath, { id: "u1", method: "up", params: { workspaceRoot: fixture.ws } });
   assert.equal(snapshotStateOf(up), "active");
-  entryOf(daemon, fixture).handle.controller.probe = () => Promise.resolve({
+  entryOf(daemon, fixture).handle.controller.probe = () => Promise.resolve({ contractVersion: LIFECYCLE_CONTRACT_VERSION, 
     state: "error",
     reason: "OPENSHELL_GATEWAY_LOST",
     lastTransitionAt: CLOCK_ISO,
@@ -1923,7 +1924,7 @@ void test("OBS-03: a probe that returns probe failed is counted", async (t) => {
   t.after(() => cleanupDaemon(daemon));
   const up = await sendRequest(daemon.socketPath, { id: "u1", method: "up", params: { workspaceRoot: fixture.ws } });
   assert.equal(snapshotStateOf(up), "active");
-  entryOf(daemon, fixture).handle.controller.probe = () => Promise.resolve({
+  entryOf(daemon, fixture).handle.controller.probe = () => Promise.resolve({ contractVersion: LIFECYCLE_CONTRACT_VERSION, 
     state: "error",
     reason: "probe failed",
     lastTransitionAt: "2026-01-01T00:00:00.000Z",

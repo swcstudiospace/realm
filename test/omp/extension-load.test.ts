@@ -51,7 +51,8 @@ void test("OMPR-05: the Omp extension's closure reaches no CLI, doctor, MCP, ACP
   // The exact size of the closure: a change that grows it is a decision, not a drift. It was 98 modules before the move.
   // (43 -> 44: src/omp/status-render.ts extracted from plugin.ts for the widget-only paint.)
   // (48 -> 49: src/daemon/confinement.ts, the seccomp guard launch.ts calls before any spawn; node:fs and core/errors only.)
-  assert.equal(modules.size, 49);
+  // (49 -> 50: src/core/lifecycle-contract.ts, the contract version the snapshots painted by src/omp now carry (SPE-51388); it reaches core/states and core/errors only, both already in the closure.)
+  assert.equal(modules.size, 50);
 });
 
 void test("OMPR-05: src/daemon/launch.ts is the only module of the extension's closure that imports node:child_process", async () => {
@@ -65,7 +66,8 @@ void test("OMPR-05: src/daemon/launch.ts is the only module of the extension's c
 void test("OMPR-05: the plugin and the shared attach reach none of those modules and no child_process", async () => {
   const expected = [
     // plugin.ts 9 -> 10: src/omp/status-render.ts extracted for the widget-only paint.
-    ["src/omp/plugin.ts", 10],
+    // plugin.ts 10 -> 12: src/core/lifecycle-contract.ts and, as a value behind it, src/core/states.ts (SPE-51388) — the contract version the painted snapshots carry; the extension closure above already held states, so it grows by one only.
+    ["src/omp/plugin.ts", 12],
     ["src/host/attach.ts", 13],
   ] as const;
   for (const [entry, size] of expected) {

@@ -13,12 +13,13 @@ import { createMetrics, type Metrics } from "../../src/observe/metrics.js";
 import type { Logger } from "../../src/observe/logger.js";
 import type { RealmHandle } from "../../src/realm/compose.js";
 import { SessionReconciler, runReconcileSeeds } from "../../src/daemon/reconcile.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const SESSION_ID = "p0123456789ab";
 const WORKSPACE = "/srv/workspace";
 
 function snap(state: StateSnapshot["state"], reason = ""): StateSnapshot {
-  return { state, reason, lastTransitionAt: "2026-12-17T00:00:00.000Z" };
+  return { contractVersion: LIFECYCLE_CONTRACT_VERSION, state, reason, lastTransitionAt: "2026-12-17T00:00:00.000Z" };
 }
 
 function record(containerId: string | null): SessionRecord {

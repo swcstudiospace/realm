@@ -193,13 +193,28 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/core/events.ts",
-      "name": "RealmEvent",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+      "file": "src/core/lifecycle-contract.ts",
+      "name": "LIFECYCLE_CONTRACT_ID",
+      "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the stable identifier of the lifecycle contract, cited by the contract document itself; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
     },
     {
-      "file": "src/core/states.ts",
-      "name": "ALLOWED_TRANSITIONS",
+      "file": "src/core/lifecycle-contract.ts",
+      "name": "PROGRAMME_STATE_MAP",
+      "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the programme-plane state mapping as inspectable data; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
+    },
+    {
+      "file": "src/core/lifecycle-contract.ts",
+      "name": "lifecycleContract",
+      "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the accessor for the frozen contract document; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
+    },
+    {
+      "file": "src/core/lifecycle-contract.ts",
+      "name": "transitionVerdict",
+      "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the transition verdict over the published contract; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
+    },
+    {
+      "file": "src/core/events.ts",
+      "name": "RealmEvent",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {

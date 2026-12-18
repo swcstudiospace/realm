@@ -17,6 +17,7 @@ import { runStartupMaintenance, type StartupReport } from "../../src/daemon/star
 import { bindingLockPathOf } from "../../src/session/paths.js";
 import { currentBootId, startTicksOf } from "../../src/session/proc-identity.js";
 import { SessionStore } from "../../src/session/store.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const KEPT = "p0123456789ab";
 const ADOPTED = "p0123456789cd";
@@ -76,7 +77,7 @@ function fixture(): Fixture {
 }
 
 function snap(state: StateSnapshot["state"], reason = ""): StateSnapshot {
-  return { state, reason, lastTransitionAt: "2026-12-17T00:00:00.000Z" };
+  return { contractVersion: LIFECYCLE_CONTRACT_VERSION, state, reason, lastTransitionAt: "2026-12-17T00:00:00.000Z" };
 }
 
 async function runMaintenance(

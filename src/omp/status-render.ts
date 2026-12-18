@@ -39,6 +39,7 @@ export function bucketOfPaint(state: StateSnapshot["state"], code?: string, reas
 }
 
 import type { ActiveSession, OmpStatusUi } from "./plugin.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../core/lifecycle-contract.js";
 
 // The single status key (P5-D5). The label and code are one item, so the indicator can never
 // present two competing labels. After the merge (ADR-0002) this key names the widget region
@@ -183,7 +184,7 @@ export function paint(
 
 // Paints an error whose reason is a catalogue code, carried in the text as the parenthesised code.
 export function paintError(session: ActiveSession, code: string, at: string, confirmed: boolean): void {
-  paint(session, { state: "error", reason: code, lastTransitionAt: at }, session.mode, confirmed, code, code);
+  paint(session, { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: code, lastTransitionAt: at }, session.mode, confirmed, code, code);
 }
 
 // Paints a refusal the attach reported, in the same error rendering a thrown attach error uses: the reason is the refusal's code.
@@ -191,7 +192,7 @@ export function paintError(session: ActiveSession, code: string, at: string, con
 export function paintRefusal(session: ActiveSession, code: string, confirmed = false): void {
   const at = session.errorStamp?.code === code ? session.errorStamp.at : nowIso();
   session.errorStamp = { code, at };
-  paint(session, { state: "error", reason: code, lastTransitionAt: at }, session.mode, confirmed, code, code);
+  paint(session, { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: code, lastTransitionAt: at }, session.mode, confirmed, code, code);
 }
 
 // Paints one successful status read. While the daemon reports the state a refusal was reported in, the refusal stays on

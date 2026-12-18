@@ -18,7 +18,7 @@ import { FakeExecutionService } from "../support/fake-execution.js";
 
 const SESSION = "session-1";
 const CLOCK_TIME = "2026-10-21T09:30:00.000Z";
-const SNAPSHOT_KEYS = ["lastTransitionAt", "reason", "state"];
+const SNAPSHOT_KEYS = ["contractVersion", "lastTransitionAt", "reason", "state"];
 const RAW_SECRET = "realm-test-raw-secret-7f3a9c";
 
 function policyFor(workspaceRoots: readonly string[]): Policy {

@@ -104,7 +104,7 @@ export class SessionReconciler {
   constructor(options: SessionReconcilerOptions) {
     this.#options = options;
     this.#unsubscribe = options.handle.controller.events.subscribe((event) => {
-      if (event.to !== "error" || this.#disposed || this.#options.policy === undefined) {
+      if (event.type !== "state.transition" || event.to !== "error" || this.#disposed || this.#options.policy === undefined) {
         return;
       }
       // Only the containerless class is this driver's: a session whose record names a

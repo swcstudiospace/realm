@@ -1,10 +1,10 @@
 {
-  "briefHash": "6be11a4335ec62deaa08799ffa00ed0d40ad96b5df16cde5cdb4c6b1d267eae0",
+  "briefHash": "54960e181e5307d5189a76a62bc9e6c9f47edff1853f8175a5c0f41818db70a3",
   "verdict": {
-    "briefHash": "6be11a4335ec62deaa08799ffa00ed0d40ad96b5df16cde5cdb4c6b1d267eae0",
+    "briefHash": "54960e181e5307d5189a76a62bc9e6c9f47edff1853f8175a5c0f41818db70a3",
     "repo": "swcstudiospace/realm",
-    "pr": 405,
-    "headSha": "09f04f68921fa14e899241ba930381fcf703c714",
+    "pr": 412,
+    "headSha": "71ba95e60a04f76c8331ec263e3bb5ddccd40664",
     "round": 1,
     "score": {
       "score": 4,
@@ -27,7 +27,7 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "11 parts across 19 files"
+        "detail": "12 parts across 42 files"
       },
       {
         "stage": "ember",
@@ -52,7 +52,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (19 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (47 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -161,8 +161,8 @@
         }
       ]
     },
-    "synthesisAt": 1797494211151,
-    "signature": "3223f6b37780ec7915573b011d2506416f76ede25d7234994f58c3738635a177"
+    "synthesisAt": 1797564256985,
+    "signature": "d587b94ed43f1d0e4b6fd3ad2d89ac9dbdea1eaab3fdc01084523a682bd48384"
   },
   "panelScore": {
     "score": 4,
@@ -181,13 +181,13 @@
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 3.5,
+    "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 3,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 1.5,
+    "minorDeduction": 1,
     "caps": [],
     "missingStages": [],
     "stagesComplete": true
@@ -205,21 +205,20 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (19 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (47 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "1 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [],
     "incumbentOnly": [
-      "src/daemon/reconcile.ts|correctness|In #attempts the else-if branch for a snapshot that is neither active, connecting nor error returns {ok:false, code: las",
-      "src/daemon/reconcile.ts|correctness|SessionReconciler.js connecting case: code = lastCode with continue on first attempt means a flight that sees only conne",
-      "src/daemon/reconcile.ts|security|The startup reconcile seed includes adopted sessions whose hydration did not activate, regardless of whether their recor"
+      "src/core/lifecycle-contract.ts|correctness|Programme mapping derives daemon states by fixed positions (STATES[0]/[1]/[2]/[4]) with no runtime length/order check: a",
+      "src/daemon/client.ts|correctness|isStateSnapshot accepts snapshots missing the new required field (contractVersion undefined) while StateSnapshot declare"
     ]
   },
   "perLens": [
@@ -260,7 +259,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-405-09f04f68921f",
+    "runId": "ci-swcstudiospace/realm-412-71ba95e60a04",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

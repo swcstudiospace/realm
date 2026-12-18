@@ -18,6 +18,7 @@ import {
   type OmpStatusUi,
   type RealmPluginOptions,
 } from "../../src/omp/plugin.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 // OMPR-05 (K2): the not-active window of the Omp path. The extension starts the attach one event-loop turn after the
 // session_start handler returns (deferStart). Here the deferral is a manual one the test releases, and the daemon is a
@@ -27,7 +28,7 @@ import {
 // deferral ran starts no attach, so no daemon would be spawned for it.
 
 const CLOCK_ISO = "2026-11-19T09:30:00.000Z";
-const ACTIVE: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
+const ACTIVE: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
 const ACTIVE_LABEL = `● ${STATUS_LABELS.active}`;
 const DISCONNECTED_LABEL = `○ ${STATUS_LABELS.disconnected}`;
 const WORKSPACE = "/ws";
