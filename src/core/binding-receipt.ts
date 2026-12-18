@@ -45,7 +45,11 @@ const BINDING_RECEIPT_EXPECTED_CHECK_IDS: readonly string[] = [
 // on top of the expiry (see verifyBindingReceipt), so the TTL bounds the
 // offline-verifiable window, not the trust placed in a stale fact.
 export const BINDING_RECEIPT_DEFAULT_TTL_SECONDS = 900;
+// The shortest lifetime a receipt may carry: below it the window is too
+// small for a loop to present at a seam.
 export const BINDING_RECEIPT_MIN_TTL_SECONDS = 30;
+// The longest lifetime a receipt may carry: above it the credential
+// outlives any plausible phase.
 export const BINDING_RECEIPT_MAX_TTL_SECONDS = 3600;
 
 // The same bounded id shape the session paths and capability tokens validate
