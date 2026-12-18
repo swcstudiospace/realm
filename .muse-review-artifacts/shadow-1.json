@@ -1,38 +1,71 @@
 {
-  "briefHash": "2f80e06c57ff751bac4e2f0618d490393cf4d4b0051cd2d3739c6ac04fbe47f7",
+  "briefHash": "b3181def02406c0b417bc4020deeb4b5302dc667b7a044e30eb7702d80a80f08",
   "verdict": {
-    "briefHash": "2f80e06c57ff751bac4e2f0618d490393cf4d4b0051cd2d3739c6ac04fbe47f7",
+    "briefHash": "b3181def02406c0b417bc4020deeb4b5302dc667b7a044e30eb7702d80a80f08",
     "repo": "swcstudiospace/realm",
     "pr": 412,
-    "headSha": "cb745743005c88f2f0bb95999899f0ea7694ccff",
+    "headSha": "8ebcd36859fd1875cd8a4be1fa130ca3b0a0f58c",
     "round": 1,
     "score": {
-      "score": 4,
+      "score": 3,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 2,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/realm",
+        "pr": 412,
+        "headSha": "8ebcd36859fd1875cd8a4be1fa130ca3b0a0f58c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/core/lifecycle-contract.ts PROGRAMME_STATE_MAP still embeds daemon state literals ('connecting','unbound','active','stopping') despite header claiming the module 'never copies literals' — a STATES",
+        "body": "src/core/lifecycle-contract.ts PROGRAMME_STATE_MAP still embeds daemon state literals ('connecting','unbound','active','stopping') despite header claiming the module 'never copies literals' — a STATES rename in src/core/states.ts would drift the map silently.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      },
+      {
+        "id": "F-2",
+        "repo": "swcstudiospace/realm",
+        "pr": 412,
+        "headSha": "8ebcd36859fd1875cd8a4be1fa130ca3b0a0f58c",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/daemon/client.ts isStateSnapshot now requires contractVersion to be a string, so a snapshot from an older daemon without the field is rejected as invalid — strict wire change with no backward-comp",
+        "body": "src/daemon/client.ts isStateSnapshot now requires contractVersion to be a string, so a snapshot from an older daemon without the field is rejected as invalid — strict wire change with no backward-compatible fallback.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "12 parts across 37 files"
+        "detail": "12 parts across 40 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.95"
+        "detail": "score 4 confidence 0.85"
       },
       {
         "stage": "claude",
@@ -52,7 +85,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (44 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -61,8 +94,8 @@
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,36 +194,32 @@
         }
       ]
     },
-    "synthesisAt": 1797562038400,
-    "signature": "444da631b69fbe876ec6d91e85cff3ebb4b7dd53d7066b56574c8896e351670f"
+    "synthesisAt": 1797562278490,
+    "signature": "3f94d0332ad53bd27bc327787122e28f11dc442734bff0ad5ea1ef18b4f97427"
   },
   "panelScore": {
-    "score": 4,
+    "score": 3,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 2,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 4.5,
     "rubricVersion": "v2",
-    "openBlockers": 2,
+    "openBlockers": 0,
     "openMajors": 0,
-    "openMinors": 2,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 1,
-    "caps": [
-      "2 open blocker(s): capped at 2/5"
-    ],
+    "minorDeduction": 0.5,
+    "caps": [],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -207,7 +236,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (40 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (44 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -217,12 +246,12 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "|correctness|src/core/lifecycle-contract.ts PROGRAMME_STATE_MAP still embeds daemon state literals ('connecting','unbound','active','",
+      "|correctness|src/daemon/client.ts isStateSnapshot now requires contractVersion to be a string, so a snapshot from an older daemon wit"
+    ],
     "incumbentOnly": [
-      "src/core/lifecycle-contract.ts|correctness|freezeMap's `as Readonly<Record<...>>` erases missing-key type safety: an omitted programme-plane entry would be absent ",
-      "src/core/lifecycle-contract.ts|correctness|lifecycleContract().initialState is the literal 'unbound' despite the header claiming the module 'never copies literals'",
-      "src/core/state-machine.ts|correctness|Rejected-transition publish can mask the REALM_INVALID_TRANSITION error: transition() publishes state.transition.rejecte",
-      "src/core/state-machine.ts|correctness|StateSnapshot.contractVersion is required (no `?`) but unboundSnapshot() and other constructed snapshots elsewhere that "
+      "test/support/scripted-control-socket.ts|correctness|Imports LIFECYCLE_CONTRACT_VERSION but never uses it: the file adds the import without stamping contractVersion on any s"
     ]
   },
   "perLens": [
@@ -235,9 +264,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 2,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -263,7 +292,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-412-cb745743005c",
+    "runId": "ci-swcstudiospace/realm-412-8ebcd36859fd",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
