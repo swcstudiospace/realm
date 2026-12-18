@@ -1,6 +1,6 @@
 # Phase 110 — FSM lifecycle contract (Realm 20, E3) (summary)
 
-**Status:** Code complete; submitted to the review gate on branch `feat/realm20-fsm-lifecycle-contract`. Gate outcome and merge receipts are appended by the post-merge write-back.
+**Status:** Complete. Merged to main as PR #412 (squash ae2a0f4d, 2026-12-18) at Muse Code Review 5/5 on the final head d683fb7d with all CI green and no exception; the review loop addressed its own findings in-line (bot fix commits) and the run completed the change where the gate showed it incomplete (tree-wide snapshot stamps, the OMPR-05 closure re-pin, the gate allowlists, the scripted-reply stamps). Deploy note: the resident daemon serves this change only after the next attributable daemon restart on a checkout that contains it; that deploy is not part of this unit.
 **Tracking:** Realm 20 Enhancements (P-SPE-26 milestone "Realm 20 Enhancements"); E3 = Linear SPE-51388, under Wave 2 phase SPE-51383. Unit C Unit 1 of the Realm 20 plan.
 
 ## Why
