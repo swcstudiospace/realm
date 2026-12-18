@@ -185,6 +185,21 @@ void test("verify refuses a recomputed receipt over another host (F-1)", async (
   assert.equal(parseStdout(result)["reason"], "binding-mismatch");
 });
 
+void test("verify refuses a forged receipt with an arbitrary all-pass check set (F-2)", async () => {
+  const receipt = await issueReceipt();
+  const { bindingChecksDigest, bindingReceiptDigest } = await import("../../src/core/binding-receipt.js");
+  const forgedChecks = [{ id: "dummy-check", outcome: "pass" as const }];
+  const body = { ...receipt, checks: forgedChecks, checksDigest: bindingChecksDigest(forgedChecks), digest: "" };
+  const forged = { ...body, digest: bindingReceiptDigest(body as BindingReceipt) };
+  const result = await runPreflightCommand(
+    ["--workspace", WORKSPACE, "--verify", "/tmp/receipt.json"],
+    deps({ readReceiptFile: () => JSON.stringify(forged), now: () => new Date(T0.getTime() + 5000) }),
+  );
+  assert.equal(result.exitCode, 1);
+  assert.equal(parseStdout(result)["accepted"], false);
+  assert.equal(parseStdout(result)["reason"], "binding-mismatch");
+});
+
 void test("preflight refuses the filesystem root workspace as a usage error (F-1)", async () => {
   const result = await runPreflightCommand(["--workspace", "/"], deps());
   assert.equal(result.exitCode, 2);

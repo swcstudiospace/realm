@@ -27,6 +27,18 @@ export const BINDING_RECEIPT_PURPOSE = "phase-start";
 // is a binding mismatch at the verifier, never a silent pass.
 export const BINDING_RECEIPT_SUPPORTED_HOST = "muse-ssh";
 
+// The exact check set a version 1 receipt must carry: the two live probes a
+// pre-flight evaluates (src/cli/preflight.ts). The digest is a self-consistency
+// check anyone can recompute, so a forged receipt with an arbitrary all-pass
+// set and freshly recomputed digests would otherwise verify; requiring this
+// exact set at the verifier keeps the credential bound to the evaluation it
+// claims. Not exported: the seam owns the probe ids (preflight.ts), this is
+// the contract's copy of the rule.
+const BINDING_RECEIPT_EXPECTED_CHECK_IDS: readonly string[] = [
+  "daemon-session-active",
+  "designated-broker-live",
+];
+
 // Receipt lifetime bounds. The default is fifteen minutes: a phase seam is
 // minutes away, and a credential that outlives its binding by hours would
 // keep credentialing a loop whose binding died. The seam re-checks liveness
@@ -361,6 +373,16 @@ export function verifyBindingReceipt(receipt: unknown, presentation: ReceiptPres
   }
   if (receipt.checks.some((check) => check.outcome !== "pass")) {
     return verdict("malformed");
+  }
+  // The check set must be exactly the two live probes: an arbitrary all-pass
+  // set with recomputed (unauthenticated) digests is a forged credential, not
+  // evidence the pre-flight ran. Same step as the host check: binding evidence
+  // that does not name this binding is a binding mismatch, never a pass.
+  if (
+    receipt.checks.length !== BINDING_RECEIPT_EXPECTED_CHECK_IDS.length ||
+    receipt.checks.some((check, index) => check.id !== BINDING_RECEIPT_EXPECTED_CHECK_IDS[index])
+  ) {
+    return verdict("binding-mismatch");
   }
   if (receipt.host !== BINDING_RECEIPT_SUPPORTED_HOST) {
     return verdict("binding-mismatch");
