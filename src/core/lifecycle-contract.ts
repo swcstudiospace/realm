@@ -1,0 +1,133 @@
+// The published FSM lifecycle contract (Realm 20, E3, SPE-51388). This module is the
+// versioned, citable form of the frozen five-state table in src/core/states.ts
+// (D-11, D-25): it imports STATES and ALLOWED_TRANSITIONS from there and never
+// copies their literals, so the table stays the single source of truth and this
+// contract cannot drift from it. Consumers cite the contract by id and version;
+// a rejected transition names the version that rejected it (see
+// src/core/state-machine.ts and the state.transition.rejected event).
+
+import { ALLOWED_TRANSITIONS, isTransitionAllowed, STATES, type Edge, type State } from "./states.js";
+
+// The stable identifier of this contract, cited by transition verdicts and snapshots.
+export const LIFECYCLE_CONTRACT_ID = "realm-lifecycle";
+
+// The contract version. Bump only with a change to the published state set, edge
+// set, or programme-plane mapping below; the state machine cites this version on
+// every snapshot and every rejected transition.
+export const LIFECYCLE_CONTRACT_VERSION = "1.0";
+
+// One programme-plane lifecycle name from the Realm 20 plan.
+export type ProgrammeStateName = "provisioning" | "bound" | "active" | "checkpointed" | "sealed";
+
+// How one programme-plane name maps onto the daemon plane. `isDaemonState` is
+// false when the name is not a daemon state at all (checkpointed is a marker on
+// active, sealed is a passage through stopping to unbound).
+export interface ProgrammeStateMapping {
+  readonly programmeState: ProgrammeStateName;
+  readonly daemonState: State;
+  readonly isDaemonState: boolean;
+  readonly meaning: string;
+}
+
+function freezeMap(
+  entries: readonly ProgrammeStateMapping[],
+): Readonly<Record<ProgrammeStateName, ProgrammeStateMapping>> {
+  const byName: Partial<Record<ProgrammeStateName, ProgrammeStateMapping>> = {};
+  for (const entry of entries) {
+    byName[entry.programmeState] = Object.freeze(entry);
+  }
+  return Object.freeze(byName) as Readonly<Record<ProgrammeStateName, ProgrammeStateMapping>>;
+}
+
+// The programme-plane mapping. The plan names five lifecycle states; the daemon
+// plane has only the frozen five of states.ts, and the honest mapping is:
+// - provisioning is the daemon's connecting: the sandbox is being created.
+// - bound is a bound workspace whose session is unbound: the binding is held,
+//   the session has not started.
+// - active is the daemon's active.
+// - checkpointed is NOT a state: it is an orthogonal marker on active, set when
+//   a checkpoint record exists for the session. The daemon state stays active.
+// - sealed is terminal for the run: the session passes stopping -> unbound and
+//   its records and checkpoints are retained.
+export const PROGRAMME_STATE_MAP: Readonly<Record<ProgrammeStateName, ProgrammeStateMapping>> = freezeMap([
+  {
+    programmeState: "provisioning",
+    daemonState: "connecting",
+    isDaemonState: true,
+    meaning: "The sandbox is being provisioned; the daemon session is connecting.",
+  },
+  {
+    programmeState: "bound",
+    daemonState: "unbound",
+    isDaemonState: true,
+    meaning: "A workspace binding is held, but the session has not started; the daemon session is unbound.",
+  },
+  {
+    programmeState: "active",
+    daemonState: "active",
+    isDaemonState: true,
+    meaning: "The session is running; the daemon session is active.",
+  },
+  {
+    programmeState: "checkpointed",
+    daemonState: "active",
+    isDaemonState: false,
+    meaning:
+      "Not a daemon state: an orthogonal marker on active, set when a checkpoint record exists for the session.",
+  },
+  {
+    programmeState: "sealed",
+    daemonState: "stopping",
+    isDaemonState: false,
+    meaning:
+      "Terminal for the run: the session passes stopping to unbound, with its records and checkpoints retained.",
+  },
+]);
+
+// The published contract document: the frozen state set and edge set imported
+// from states.ts, the initial state, and the programme-plane mapping.
+export interface LifecycleContract {
+  readonly id: typeof LIFECYCLE_CONTRACT_ID;
+  readonly version: typeof LIFECYCLE_CONTRACT_VERSION;
+  readonly states: typeof STATES;
+  readonly transitions: readonly Edge[];
+  readonly initialState: State;
+  readonly programmeStates: Readonly<Record<ProgrammeStateName, ProgrammeStateMapping>>;
+}
+
+const CONTRACT: LifecycleContract = Object.freeze({
+  id: LIFECYCLE_CONTRACT_ID,
+  version: LIFECYCLE_CONTRACT_VERSION,
+  states: STATES,
+  transitions: ALLOWED_TRANSITIONS,
+  initialState: "unbound",
+  programmeStates: PROGRAMME_STATE_MAP,
+});
+
+// Returns the frozen contract document. The same object is returned on every
+// call; its state set and edge set are the states.ts exports themselves.
+export function lifecycleContract(): LifecycleContract {
+  return CONTRACT;
+}
+
+// The verdict of the contract on one proposed transition, citing the contract
+// that decided it. Built on isTransitionAllowed, so it cannot disagree with
+// the state machine's checkTransition.
+export interface TransitionVerdict {
+  readonly allowed: boolean;
+  readonly contractId: typeof LIFECYCLE_CONTRACT_ID;
+  readonly contractVersion: typeof LIFECYCLE_CONTRACT_VERSION;
+  readonly from: State;
+  readonly to: State;
+}
+
+// Returns the contract's verdict on the move from one state to the other.
+export function transitionVerdict(from: State, to: State): TransitionVerdict {
+  return Object.freeze({
+    allowed: isTransitionAllowed(from, to),
+    contractId: LIFECYCLE_CONTRACT_ID,
+    contractVersion: LIFECYCLE_CONTRACT_VERSION,
+    from,
+    to,
+  });
+}

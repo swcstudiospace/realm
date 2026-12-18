@@ -27,7 +27,7 @@ export function waitLeavingConnecting(events: EventBus, toolQueueMs: number): Pr
   return new Promise<void>((resolve) => {
     const timer = setTimeout(finish, toolQueueMs);
     const unsubscribe = events.subscribe((event) => {
-      if (event.from === "connecting") {
+      if (event.type === "state.transition" && event.from === "connecting") {
         finish();
       }
     });

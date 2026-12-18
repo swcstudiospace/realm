@@ -179,6 +179,9 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       startRelay: options.gitBroker?.startRelay ?? spawnGitBrokerRelay(options.env ?? {}),
     });
     const unsubscribe = controller.events.subscribe((event) => {
+      if (event.type !== "state.transition") {
+        return;
+      }
       if (event.to === "active") {
         relay.start();
       } else {

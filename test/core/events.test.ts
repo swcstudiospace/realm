@@ -128,6 +128,7 @@ void test("a transition whose listener throws stays committed, because the state
     state: "connecting",
     reason: "creating container",
     lastTransitionAt: FIXED_TIME,
+    contractVersion: "1.0",
   });
 });
 

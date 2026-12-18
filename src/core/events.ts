@@ -18,8 +18,23 @@ export interface StateTransitionEvent {
   readonly recoveredCode?: ErrorCode;
 }
 
-// Every event that can be published on the bus. A state transition is the only kind so far.
-export type RealmEvent = StateTransitionEvent;
+// Published once for each state transition the state machine rejects, before the
+// REALM_INVALID_TRANSITION error is thrown (Realm 20, E3, SPE-51388). It cites the
+// lifecycle contract version that rejected the move, so a refusal is auditable
+// against the published contract in src/core/lifecycle-contract.ts. A rejection
+// commits nothing: state, reason, and last-transition time are unchanged by it.
+export interface StateTransitionRejectedEvent {
+  readonly type: "state.transition.rejected";
+  readonly sessionId: string;
+  readonly from: State;
+  readonly to: State;
+  readonly contractVersion: string;
+  readonly at: string;
+}
+
+// Every event that can be published on the bus: a committed state transition,
+// or the rejection of a disallowed one.
+export type RealmEvent = StateTransitionEvent | StateTransitionRejectedEvent;
 
 // A subscriber. The bus calls it synchronously, in subscription order, for each published event.
 export type RealmListener = (event: RealmEvent) => void;
