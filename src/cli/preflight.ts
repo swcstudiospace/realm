@@ -63,6 +63,13 @@ const DEFAULT_TIMEOUT_MS = 5000;
 const CHECK_SESSION = "daemon-session-active";
 const CHECK_BROKER = "designated-broker-live";
 
+// Local copy of the bounded id shape (the pattern is never shared, per
+// src/core/binding-receipt.ts and src/cli/ssh-broker.ts): the daemon's
+// session id is an untrusted field, so it is validated before it reaches
+// the broker probe or receipt issuance. A malformed id is a failed check,
+// never a crash or a socket path traversal.
+const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
 // What the daemon's status reply says about one workspace's session.
 export interface SessionReading {
   readonly state: string;
@@ -126,7 +133,7 @@ function parsePreflightArgs(words: readonly string[]): PreflightArgs | undefined
       return undefined;
     }
   }
-  if (workspace === undefined || !workspace.startsWith("/") || workspace.split("/").includes("..")) {
+  if (workspace === undefined || !workspace.startsWith("/") || workspace.length <= 1 || workspace.split("/").includes("..")) {
     return undefined;
   }
   if (verify !== undefined && ttlSeconds !== undefined) {
@@ -203,7 +210,8 @@ async function evaluateBinding(deps: PreflightDeps, workspace: string): Promise<
   } catch {
     reading = undefined;
   }
-  const sessionId = reading?.sessionId;
+  const rawSessionId = reading?.sessionId;
+  const sessionId = rawSessionId !== undefined && SESSION_ID_PATTERN.test(rawSessionId) ? rawSessionId : undefined;
   checks.push({
     id: CHECK_SESSION,
     outcome: reading !== undefined && reading.state === "active" && sessionId !== undefined ? "pass" : "fail",
@@ -212,9 +220,11 @@ async function evaluateBinding(deps: PreflightDeps, workspace: string): Promise<
         ? "the daemon did not answer a status request for the workspace"
         : reading.state !== "active"
           ? `the daemon reports the session ${reading.state}`
-          : sessionId === undefined
+          : rawSessionId === undefined
             ? "the daemon reports the session active without a session id"
-            : `the daemon reports session ${sessionId} active`,
+            : sessionId === undefined
+              ? "the daemon reports a malformed session id"
+              : `the daemon reports session ${sessionId} active`,
   });
   let broker = false;
   if (sessionId !== undefined) {
@@ -254,14 +264,31 @@ async function runIssue(deps: PreflightDeps, args: PreflightArgs): Promise<CliRe
       stderr: `realm preflight: the binding evaluation failed for ${args.workspace}; no receipt issued\n`,
     };
   }
-  const receipt = issueBindingReceipt({
-    workspace: args.workspace,
-    sessionId: evaluation.sessionId,
-    host: SUPPORTED_HOST,
-    checks: evaluation.checks.map((check) => ({ id: check.id, outcome: check.outcome })),
-    issuedAt: deps.now(),
-    ...(args.ttlSeconds !== undefined ? { ttlSeconds: args.ttlSeconds } : {}),
-  });
+  let receipt: ReturnType<typeof issueBindingReceipt>;
+  try {
+    receipt = issueBindingReceipt({
+      workspace: args.workspace,
+      sessionId: evaluation.sessionId,
+      host: SUPPORTED_HOST,
+      checks: evaluation.checks.map((check) => ({ id: check.id, outcome: check.outcome })),
+      issuedAt: deps.now(),
+      ...(args.ttlSeconds !== undefined ? { ttlSeconds: args.ttlSeconds } : {}),
+    });
+  } catch {
+    const verdict = {
+      issued: false,
+      contractId: BINDING_RECEIPT_CONTRACT_ID,
+      contractVersion: BINDING_RECEIPT_VERSION,
+      workspace: args.workspace,
+      sessionId: evaluation.sessionId ?? null,
+      checks: evaluation.checks,
+    };
+    return {
+      exitCode: 1,
+      stdout: `${JSON.stringify(verdict)}\n`,
+      stderr: `realm preflight: the binding evaluation failed for ${args.workspace}; no receipt issued\n`,
+    };
+  }
   return {
     exitCode: 0,
     stdout: `${JSON.stringify(receipt)}\n`,
@@ -292,17 +319,19 @@ async function runVerify(deps: PreflightDeps, args: PreflightArgs): Promise<CliR
   } catch {
     reading = undefined;
   }
+  const liveSessionId =
+    reading !== undefined && reading.sessionId !== undefined && SESSION_ID_PATTERN.test(reading.sessionId) ? reading.sessionId : undefined;
   let bindingLive = false;
-  if (reading !== undefined && reading.state === "active" && reading.sessionId !== undefined) {
+  if (reading !== undefined && reading.state === "active" && liveSessionId !== undefined) {
     try {
-      bindingLive = await (deps.brokerLive ?? ((id) => defaultBrokerLive(deps, id)))(reading.sessionId);
+      bindingLive = await (deps.brokerLive ?? ((id) => defaultBrokerLive(deps, id)))(liveSessionId);
     } catch {
       bindingLive = false;
     }
   }
   const verdict = verifyBindingReceipt(parsed, {
     workspace: args.workspace,
-    sessionId: reading?.sessionId ?? "",
+    sessionId: liveSessionId ?? "",
     now: deps.now(),
     bindingLive,
   });

@@ -171,6 +171,20 @@ void test("verify refuses a receipt whose binding rotated or died (SPE-51387)", 
   assert.equal(parseStdout(dead)["reason"], "binding-not-live");
 });
 
+void test("preflight refuses the filesystem root workspace as a usage error (F-1)", async () => {
+  const result = await runPreflightCommand(["--workspace", "/"], deps());
+  assert.equal(result.exitCode, 2);
+  assert.equal(result.stdout, "");
+});
+
+void test("a malformed daemon session id is a failed check, never a crash (F-2)", async () => {
+  for (const sessionId of ["relative/path", "..", "a/b", "bad id", ""]) {
+    const result = await runPreflightCommand(["--workspace", WORKSPACE], deps({ statusOf: () => Promise.resolve({ state: "active", sessionId }) }));
+    assert.equal(result.exitCode, 1, JSON.stringify(sessionId));
+    assert.equal(parseStdout(result)["issued"], false);
+  }
+});
+
 void test("verify refuses a tampered or unparseable receipt file (SPE-51387)", async () => {
   const receipt = await issueReceipt();
   const tampered = await runPreflightCommand(
