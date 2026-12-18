@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 
 ## Current Position
 
-Phase: 108
+Phase: 110
 Plan: Complete
-Status: Milestone v18.0 phases shipped (audit pending); 0.18.x follow-ons #393-#405 landed; Phase 108 startup reconcile + status-latency fix (#405, SPE-51270) merged at review 5/5 round 1 with all CI green
-Last activity: 2026-12-17 — startup reconcile (#405) merged (a600b5fb). NOT yet live: the resident daemon serves the reconcile driver and the status fix only after the live checkout is ff'd to main, rebuilt and the daemon restarted — that deploy is a separate commission; the hands-off proof (zero error records post-restart with no manual ups, sampled checker PASSes incl. claude-ultrathink, its status latency inside the client bound) is owed after it. The Phase 107 in-sandbox git proof is DISCHARGED (2026-12-17, build run Step 0: scratch-branch commit 3619283c through the daemon git surface, audit seq 1035-1076, SPE-51174)
+Status: Milestone v18.0 phases shipped (audit pending); 0.18.x follow-ons through #412 landed; Phase 110 FSM lifecycle contract (Realm 20 E3, SPE-51388) merged at review 5/5 with all CI green
+Last activity: 2026-12-18 — Phase 110 FSM lifecycle contract (#412) merged (squash ae2a0f4d): the published lifecycle contract, contractVersion on every state snapshot, and state.transition.rejected events, with the tree-wide completion and gate admissions the review loop required. NOT yet live: the resident daemon serves the contract only after the live checkout is ff'd to main, rebuilt and the daemon restarted — that deploy is a separate commission.
 
 ## Current Recovery Boundaries
 
