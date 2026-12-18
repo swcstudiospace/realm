@@ -1731,6 +1731,41 @@
       "file": "src/cli/ssh-broker.ts",
       "name": "BrokerHandle",
       "reason": "V18-FDPASS test-only seam: the broker handle type named by broker tests; ssh-session infers it from startBroker (Phase 101 broker pivot)"
+    },
+    {
+      "file": "src/cli/preflight.ts",
+      "name": "PREFLIGHT_USAGE",
+      "reason": "Realm 20 E6 service surface (Phase 111, SPE-51390): the preflight command's usage line, printed by the command itself on a usage error; referenced only by tests, in the ROLLBACK_USAGE/CHECKPOINT_USAGE seam pattern"
+    },
+    {
+      "file": "src/cli/preflight.ts",
+      "name": "PreflightDeps",
+      "reason": "Realm 20 E6 service surface (Phase 111, SPE-51390): the preflight command's injectable seam surface (status, broker dial, receipt read, clock) named by the command's tests; main.ts supplies the live deps inline at the dispatch"
+    },
+    {
+      "file": "src/core/binding-receipt.ts",
+      "name": "BINDING_RECEIPT_PURPOSE",
+      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt's purpose literal, part of the versioned contract document; referenced only by tests until Core/Substrate consumers cite it"
+    },
+    {
+      "file": "src/core/binding-receipt.ts",
+      "name": "BINDING_RECEIPT_DEFAULT_TTL_SECONDS",
+      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt's default ttl as a published bound of the contract; referenced only by tests until consumers cite it"
+    },
+    {
+      "file": "src/core/binding-receipt.ts",
+      "name": "BindingReceipt",
+      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt data shape itself, the contract's central type; producers and consumers infer it from issue/verify until a consumer annotates it directly"
+    },
+    {
+      "file": "src/core/binding-receipt.ts",
+      "name": "bindingChecksDigest",
+      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the check-set digest recompute, the verifier half of the contract — any provenance consumer re-derives a receipt's checksDigest with it; referenced only by tests until consumers wire in"
+    },
+    {
+      "file": "src/core/binding-receipt.ts",
+      "name": "bindingReceiptDigest",
+      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt digest recompute, the verifier half of the contract — any provenance consumer re-derives a receipt's digest with it; referenced only by tests until consumers wire in"
     }
   ]
 }
