@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli, type CliDeps } from "../../src/cli/main.js";
 import { RealmError } from "../../src/core/errors.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 import type { ControlReply } from "../../src/daemon/channel.js";
 import type { EnvironmentLike } from "../../src/session/paths.js";
 import { buildAnchorRecord, buildMerkleInclusionProof, encodeMemo } from "../../src/audit/anchor.js";
@@ -41,7 +42,7 @@ const AT = "2026-10-23T12:00:00.000Z";
 // view must strip: boundRoot, sessionId, notice and a usage line.
 function statusResult(state: string): Record<string, unknown> {
   return {
-    snapshot: { state, reason: "internal-reason-text", lastTransitionAt: AT },
+    snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state, reason: "internal-reason-text", lastTransitionAt: AT },
     display: {
       label: state === "active" ? "realm active" : "realm disconnected",
       reason: "internal-reason-text",

@@ -11,6 +11,7 @@ import type { HostToolDefinition } from "../../src/omp/tools.js";
 import { controlSocketPath, sessionIdOfWorkspace } from "../../src/session/paths.js";
 import { publicKeyOfSolanaAddress } from "../../src/capability/did-key.js";
 import { RealmError } from "../../src/core/errors.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 import { BOOT_BOUNDS, resolveBoot } from "../../src/host/boot.js";
 import { defaultManifestFor, parseHostPluginManifest } from "../../src/host/manifest.js";
 import { parseHostBootReport, type HostBootReport } from "../../src/host/boot-report.js";
@@ -21,14 +22,14 @@ const IMAGE = `registry.example.com/realm/workload@sha256:${"0".repeat(64)}`;
 const AT = "2026-10-22T00:00:00.000Z";
 // The status every stand-in control socket answers with: an active, advisory daemon.
 const ACTIVE_STATUS = {
-  snapshot: { state: "active", reason: "realm active", lastTransitionAt: AT },
+  snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "realm active", lastTransitionAt: AT },
   display: { label: "realm active", reason: "realm active", lastTransitionAt: AT },
   mode: "advisory",
 };
 
 // The status a daemon reports while no realm is bound: inactive, advisory.
 const INACTIVE_STATUS = {
-  snapshot: { state: "unbound", reason: "no realm bound", lastTransitionAt: AT },
+  snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "unbound", reason: "no realm bound", lastTransitionAt: AT },
   display: { label: "realm disconnected", reason: "no realm bound", lastTransitionAt: AT },
   mode: "advisory",
 };

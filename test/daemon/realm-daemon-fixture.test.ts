@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 import { displayStatus } from "../../src/core/status.js";
 import type { State } from "../../src/core/states.js";
 import { connectDaemon, selectionOf } from "../../src/daemon/client.js";
@@ -92,7 +93,7 @@ void test("HARN-02: the scripted control server serves each scripted state", asy
     rmSync(base, { recursive: true, force: true });
   });
   const snapshotFor = (state: State, reason: string): unknown => {
-    const snapshot = { state, reason, lastTransitionAt: AT };
+    const snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state, reason, lastTransitionAt: AT };
     // A status reply names the session of its selection (C4), so the scripted reply does too.
     return { snapshot, display: displayStatus(snapshot), mode: "fail-closed", sessionId: selectionOf(join(base, "ws")).sessionId };
   };
