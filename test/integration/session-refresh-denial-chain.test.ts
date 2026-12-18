@@ -67,11 +67,12 @@ import { SessionStore } from "../../src/session/store.js";
 import { FakeAgentOsDriver } from "../support/fake-agentos.js";
 import { FakeExecutionService } from "../support/fake-execution.js";
 import { FakeContainerStore, FakeLibpod } from "../support/fake-libpod.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const AT = "2026-12-06T12:00:00.000Z";
 
 function errorSnapshot(reason: string): StateSnapshot {
-  return { state: "error", reason, lastTransitionAt: AT };
+  return { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason, lastTransitionAt: AT };
 }
 
 void test("hermetic denial chain: gateway unknown_identity stderr reaches the refresh verdict", () => {

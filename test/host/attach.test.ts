@@ -13,11 +13,12 @@ import { createDaemonAttach, type RefusalRetention } from "../../src/host/attach
 import type { HostId } from "../../src/host/types.js";
 import { sessionIdOfWorkspace } from "../../src/session/paths.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const STAMP = "2026-01-01T00:00:00.000Z";
 
 function statusFor(root: string, over: Partial<{ boundRoot: string | null; sessionId: string }> = {}): DaemonStatus {
-  const snapshot: StateSnapshot = { state: "active", reason: "stub", lastTransitionAt: STAMP };
+  const snapshot: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "stub", lastTransitionAt: STAMP };
   const base = { snapshot, display: displayStatus(snapshot), mode: "fail-closed" as const, sessionId: over.sessionId ?? sessionIdOfWorkspace(root) };
   const boundRoot = over.boundRoot === undefined ? root : over.boundRoot;
   return boundRoot === null ? base : { ...base, boundRoot };

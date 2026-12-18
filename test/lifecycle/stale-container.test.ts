@@ -142,7 +142,9 @@ void test("TD-04: exactly one transition after a recovery carries the recovered 
   await activeThenRemoved(f);
   const transitions: { readonly recoveredCode?: string }[] = [];
   f.controller.events.subscribe((event) => {
-    transitions.push(event);
+    if (event.type === "state.transition") {
+      transitions.push(event);
+    }
   });
   f.exec.failNext("start", "OPENSHELL_START_FAILED");
 

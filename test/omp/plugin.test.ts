@@ -46,6 +46,7 @@ import {
   type ResolvedBoot,
 } from "../../src/host/boot.js";
 import { hostToolSetOf, type HostToolSet } from "../../src/omp/host-tools.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const STARTUP_BUDGET_MS = BOOT_BOUNDS.startupBudgetMs;
 const GUARD_STATUS_BUDGET_MS = BOOT_BOUNDS.guardStatusBudgetMs;
@@ -63,9 +64,9 @@ type ReattachState = BootLink;
 // FakeDaemon client. Required mode is the fail-closed policy mode, which is also the policy default; advisory is an explicit opt-in.
 
 const CLOCK_ISO = "2026-10-21T09:30:00.000Z";
-const ACTIVE: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
-const CONNECTING: StateSnapshot = { state: "connecting", reason: "connecting", lastTransitionAt: CLOCK_ISO };
-const UNBOUND: StateSnapshot = { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
+const ACTIVE: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
+const CONNECTING: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "connecting", reason: "connecting", lastTransitionAt: CLOCK_ISO };
+const UNBOUND: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
 const ACTIVE_LABEL = `● ${STATUS_LABELS.active}`;
 const DISCONNECTED_LABEL = `○ ${STATUS_LABELS.disconnected}`;
 const WORKSPACE = "/ws";
@@ -675,7 +676,7 @@ void test("OMP-01 (b): session shutdown closes the client, never calls down, and
   assert.equal(fixture.daemon.count("call"), 0, "shutdown dispatches no tool");
 
   const paintsAtShutdown = fixture.ui.calls.length;
-  fixture.daemon.snapshot = { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
+  fixture.daemon.snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "edit" }), { block: true, reason: "realm not started" });
   assert.equal(fixture.ui.calls.length, paintsAtShutdown, "no paint after shutdown");
   assert.equal(fixture.daemon.count("status"), 1, "a refused call after shutdown reads no status");
@@ -687,7 +688,7 @@ void test("OMP-02: every status read paints one shared label across every transi
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
-  fixture.daemon.snapshot = { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
+  fixture.daemon.snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
   await toolCall({ toolName: "edit" });
   fixture.daemon.snapshot = ACTIVE;
   await toolCall({ toolName: "edit" });
@@ -716,7 +717,7 @@ void test("OMP-03: the label alone paints in the one status item on every transi
   const toolCall = toolCallOf(fixture.pi);
 
   const transitions: Array<{ readonly snapshot: StateSnapshot; readonly label: string }> = [
-    { snapshot: { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO }, label: DISCONNECTED_LABEL },
+    { snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO }, label: DISCONNECTED_LABEL },
     { snapshot: ACTIVE, label: ACTIVE_LABEL },
   ];
   for (const transition of transitions) {
@@ -732,7 +733,7 @@ void test("OMP-02: a daemon transition reaches the indicator on the poll, with n
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
-  fixture.daemon.snapshot = { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
+  fixture.daemon.snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
   pollOf(fixture.ctx).callback();
   await waitUntil(() => lastLabel(fixture.ui) === DISCONNECTED_LABEL);
   assert.equal(statusTexts(fixture.ui).at(-1), DISCONNECTED_LABEL);
@@ -863,9 +864,9 @@ void test("OMP-05 (c): required mode lets the Realm edit reach the daemon in eve
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
-  fixture.daemon.snapshot = { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
+  fixture.daemon.snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
   assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon gate when unbound");
-  fixture.daemon.snapshot = { state: "stopping", reason: "stopping", lastTransitionAt: CLOCK_ISO };
+  fixture.daemon.snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "stopping", reason: "stopping", lastTransitionAt: CLOCK_ISO };
   assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon gate when stopping");
   fixture.daemon.snapshot = CONNECTING;
   assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon gate when connecting");
@@ -1060,7 +1061,7 @@ void test("OMP-02 / MED-03: a throwing status write leaves the paint cache stale
     },
     notify() {},
   };
-  const snapshot: StateSnapshot = { state: "error", reason: "STARTUP_BUDGET_EXCEEDED", lastTransitionAt: CLOCK_ISO };
+  const snapshot: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "STARTUP_BUDGET_EXCEEDED", lastTransitionAt: CLOCK_ISO };
 
   assert.throws(() => { renderRealmStatus(ui, snapshot, null, false); }, /rpc transport/);
   renderRealmStatus(ui, snapshot, null, false);
@@ -1338,7 +1339,7 @@ function makeRegisteredWorkspace(t: TestContext, mode: PolicyMode): {
   const stateDir = join(base, "state");
   const parsed = validate("policy", { mode, workspaceRoots: [workspace] });
   assert.ok(parsed.ok);
-  const fixture = makeFixture({ cwd: workspace, mode, snapshot: { state: "error", reason: "runner unavailable", lastTransitionAt: CLOCK_ISO } });
+  const fixture = makeFixture({ cwd: workspace, mode, snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "runner unavailable", lastTransitionAt: CLOCK_ISO } });
   const dispatcher = new ToolDispatcher({
     sessionId: "sess-omp-registered",
     boundRoot: bindRoot(workspace),

@@ -14,6 +14,7 @@ import { defaultManifestFor } from "../../src/host/manifest.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import type { MetricsSnapshot } from "../../src/observe/metrics.js";
 import { FakeTimers, RecordingSink } from "../support/fake-host-daemon.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const ROOT = "/ws/a";
 
@@ -73,7 +74,7 @@ async function startedDriver(client: RecordingClient) {
 }
 
 function statusOf(): DaemonStatus {
-  const snapshot = { state: "active" as const, reason: "fake", lastTransitionAt: "2026-10-22T00:00:00.000Z" };
+  const snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active" as const, reason: "fake", lastTransitionAt: "2026-10-22T00:00:00.000Z" };
   return {
     snapshot,
     display: displayStatus(snapshot),

@@ -16,12 +16,13 @@ import { decodeRequest, encodeReply, type ControlRequest, type ControlSelection 
 import { sessionIdOfWorkspace } from "../../src/session/paths.js";
 import { ephemeralHostIdentity } from "../../src/capability/host-identity.js";
 import { verifySiwsSignature } from "../../src/capability/siws.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const TS = "2026-10-22T00:00:00.000Z";
 const FIXED_SESSION = "p0123456789ab";
 
 const STATUS_VALUE: StatusValue = {
-  snapshot: { state: "active", reason: "realm active", lastTransitionAt: TS },
+  snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "realm active", lastTransitionAt: TS },
   display: { label: "realm active", reason: "realm active", lastTransitionAt: TS },
 };
 
@@ -113,7 +114,7 @@ function echoSelection(request: ControlRequest): string {
       return encodeReply({ id: request.id, result: statusOf(sessionId) });
     case "tool": {
       const value: StatusValue = {
-        snapshot: { state: "active", reason: sessionId, lastTransitionAt: TS },
+        snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: sessionId, lastTransitionAt: TS },
         display: { label: "realm active", reason: sessionId, lastTransitionAt: TS },
       };
       const outcome: ToolOutcome = { outcome: "done", tool: "status", value };

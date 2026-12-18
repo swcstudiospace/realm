@@ -27,6 +27,7 @@ import type { LibpodContainerSummary } from "../../src/runtime/libpod-client.js"
 import { FakeLibpod } from "../support/fake-libpod.js";
 import { snapshotWorkspace } from "../../src/session/checkpoint.js";
 import { workspaceRegistryDirOf } from "../../src/session/workspace-registry.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 type DaemonMode = "unbound" | "active" | "absent" | "silent" | "error-reply" | "dropped";
 type PodmanMode = "absent" | "running" | "exited" | "throws" | "hangs";
@@ -52,7 +53,7 @@ function policyOf(roots: readonly string[]): Policy {
 
 function statusOf(state: "unbound" | "active"): DaemonStatus {
   return {
-    snapshot: { state, reason: "stopped project test", lastTransitionAt: "2026-11-08T00:00:00.000Z" },
+    snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state, reason: "stopped project test", lastTransitionAt: "2026-11-08T00:00:00.000Z" },
     display: { label: "realm active", reason: "realm active", lastTransitionAt: "2026-11-08T00:00:00.000Z" },
     mode: "advisory",
     sessionId: "p0123456789ab",

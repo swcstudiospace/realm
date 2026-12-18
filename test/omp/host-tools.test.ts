@@ -13,6 +13,7 @@ import {
   type OmpStatusUi,
 } from "../../src/omp/plugin.js";
 import type { HostToolDefinition } from "../../src/omp/tools.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 // Regression proofs for the host tool set (OMPX-03, OMPX-04) and the plugin paths that drive it. The first test bounds a host
 // setter that never settles; the second routes a status write that throws to the notice surface.
@@ -21,8 +22,8 @@ const CLOCK_ISO = "2026-10-21T09:30:00.000Z";
 const REGISTERED: readonly string[] = ["bash", "edit", "exec", "glob", "list", "read", "status", "web_search", "write"];
 // The fail-closed set: bash, the read-only built-ins that are registered, and the Realm tools.
 const FAIL_CLOSED_TOOLS: readonly string[] = ["bash", "edit", "exec", "glob", "list", "read", "status", "write"];
-const ACTIVE_SNAPSHOT: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
-const UNBOUND_SNAPSHOT: StateSnapshot = { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
+const ACTIVE_SNAPSHOT: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
+const UNBOUND_SNAPSHOT: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
 const STATUS_WRITE_FAILED = "realm status update failed: unexpected error";
 
 // Yields one turn of the event loop. No wall-clock wait: every chain under test settles on promises.

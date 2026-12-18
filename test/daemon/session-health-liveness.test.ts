@@ -20,13 +20,14 @@ import { HEARTBEAT_PROBE_CADENCE, SessionHealth, type SessionReattachPolicy } fr
 import { createMetrics, type Metrics } from "../../src/observe/metrics.js";
 import type { RealmHandle } from "../../src/realm/compose.js";
 import type { Logger } from "../../src/observe/logger.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 type StateName = StateSnapshot["state"];
 
 const AT = "2026-12-08T00:00:00.000Z";
 
 function snapshotOf(state: StateName, reason: string): StateSnapshot {
-  return { state, reason, lastTransitionAt: AT };
+  return { contractVersion: LIFECYCLE_CONTRACT_VERSION, state, reason, lastTransitionAt: AT };
 }
 
 // One scripted probe outcome: a state the probe leaves the session in, "stale-error" (the probe
@@ -61,7 +62,7 @@ function arrange(
   let probeCalls = 0;
   let startCalls = 0;
   let release: ((snapshot: StateSnapshot) => void) | undefined;
-  const listeners: ((event: { from: StateName; to: StateName; reason: string }) => void)[] = [];
+  const listeners: ((event: { type: "state.transition"; from: StateName; to: StateName; reason: string }) => void)[] = [];
   const logged: (readonly [string, Record<string, unknown> | undefined])[] = [];
   const audited: AuditEntryInput[] = [];
   const waits: number[] = [];
@@ -75,7 +76,7 @@ function arrange(
   });
   const controller = {
     events: {
-      subscribe: (listener: (event: { from: StateName; to: StateName; reason: string }) => void): (() => void) => {
+      subscribe: (listener: (event: { type: "state.transition"; from: StateName; to: StateName; reason: string }) => void): (() => void) => {
         listeners.push(listener);
         return () => undefined;
       },
@@ -150,7 +151,7 @@ function arrange(
     health.dispose();
   });
   for (const listener of listeners) {
-    listener({ from: "connecting", to: "active", reason: "up" });
+    listener({ type: "state.transition", from: "connecting", to: "active", reason: "up" });
   }
   const flush = async (): Promise<void> => {
     await new Promise<void>((resolve) => setImmediate(resolve));

@@ -9,6 +9,7 @@ import {
   paintStatusRead,
   type PaintedBucket,
 } from "../../src/omp/status-render.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 import type {
   ActiveSession,
   OmpSessionContext,
@@ -49,7 +50,7 @@ function makeSession(ui: OmpStatusUi): ActiveSession {
   };
 }
 
-const ACTIVE: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK };
+const ACTIVE: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "container running", lastTransitionAt: CLOCK };
 
 void test("classifier maps daemon states to the 5 painted buckets", () => {
   const cases: ReadonlyArray<{ readonly bucket: PaintedBucket; readonly state: StateSnapshot["state"]; readonly code?: string }> = [
@@ -124,12 +125,12 @@ void test("same-bucket repaint with different text (mode disclosure) never notif
 void test("connecting with a retry code paints the retrying bucket and notifies once", () => {
   const ui = new WidgetUi();
   const session = makeSession(ui);
-  paint(session, { state: "connecting", reason: "connecting", lastTransitionAt: CLOCK }, session.mode, false);
+  paint(session, { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "connecting", reason: "connecting", lastTransitionAt: CLOCK }, session.mode, false);
   assert.equal(notifyPaintTransition(session), false);
 
   paint(
     session,
-    { state: "connecting", reason: "connecting", lastTransitionAt: CLOCK },
+    { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "connecting", reason: "connecting", lastTransitionAt: CLOCK },
     session.mode,
     false,
     "REALM_NOT_ACTIVE",
@@ -153,7 +154,7 @@ void test("keep path paints the refusal code so polls preserve the error paint",
   const ui = new WidgetUi();
   const session = makeSession(ui);
   session.refusal = { code: "POLICY_DENIED", state: "error", causeCode: "PATH_ESCAPE" };
-  paintStatusRead(session, { state: "error", reason: "stale-daemon-reason", lastTransitionAt: CLOCK });
+  paintStatusRead(session, { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "stale-daemon-reason", lastTransitionAt: CLOCK });
   assert.equal(ui.widgetCalls.length, 1);
   assert.equal(ui.widgetCalls[0]?.text, "○ realm disconnected (POLICY_DENIED)", "the same-state poll repaints the refusal code");
 });

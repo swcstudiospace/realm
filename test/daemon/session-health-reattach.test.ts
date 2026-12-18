@@ -11,13 +11,14 @@ import { SessionHealth, type SessionReattachPolicy } from "../../src/daemon/sess
 import type { RealmHandle } from "../../src/realm/compose.js";
 import type { Logger } from "../../src/observe/logger.js";
 import type { Metrics } from "../../src/observe/metrics.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 type StateName = StateSnapshot["state"];
 
 const AT = "2026-11-16T10:00:00.000Z";
 
 function snapshotOf(state: StateName, reason: string): StateSnapshot {
-  return { state, reason, lastTransitionAt: AT };
+  return { contractVersion: LIFECYCLE_CONTRACT_VERSION, state, reason, lastTransitionAt: AT };
 }
 
 interface Arrangement {
@@ -40,7 +41,7 @@ function arrange(
 ): Arrangement {
   let state: StateName = "active";
   let startCalls = 0;
-  const listeners: ((event: { from: StateName; to: StateName; reason: string }) => void)[] = [];
+  const listeners: ((event: { type: "state.transition"; from: StateName; to: StateName; reason: string }) => void)[] = [];
   const logged: string[] = [];
   const callback: { current: (() => void) | undefined } = { current: undefined };
   t.mock.method(globalThis, "setInterval", (fn: () => void): NodeJS.Timeout => {
@@ -52,7 +53,7 @@ function arrange(
   });
   const controller = {
     events: {
-      subscribe: (listener: (event: { from: StateName; to: StateName; reason: string }) => void): (() => void) => {
+      subscribe: (listener: (event: { type: "state.transition"; from: StateName; to: StateName; reason: string }) => void): (() => void) => {
         listeners.push(listener);
         return () => undefined;
       },
@@ -113,7 +114,7 @@ function arrange(
   });
   // The session is in service, so the loop arms its timer.
   for (const listener of listeners) {
-    listener({ from: "connecting", to: "active", reason: "up" });
+    listener({ type: "state.transition", from: "connecting", to: "active", reason: "up" });
   }
   return {
     health,

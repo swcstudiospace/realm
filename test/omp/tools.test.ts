@@ -18,6 +18,7 @@ import {
   type HostToolDefinition,
   type HostToolResult,
 } from "../../src/omp/tools.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 // OMPX-02 and OMPX-03: the Realm tool definitions and the fail-closed allowlist (src/omp/tools.ts). The daemon is a
 // stub that records each frozen ToolCall; the real dispatcher and its validation are covered by their own suites.
@@ -56,7 +57,7 @@ const OMP_NAMES_WITH_REALM_TOOLS = [
   "kb_search",
 ];
 
-const ACTIVE_SNAPSHOT: StateSnapshot = {
+const ACTIVE_SNAPSHOT: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, 
   state: "active",
   reason: "container running",
   lastTransitionAt: "2026-10-30T09:00:00.000Z",

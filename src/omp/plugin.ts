@@ -51,6 +51,7 @@ import {
 } from "../host/boot.js";
 import { hostToolSetOf, modeOf, setHostMode, type HostToolSet } from "./host-tools.js";
 import { nowIso, notifyPaintTransition, paint, paintError, paintRefusal, paintSandboxOff, paintStatusRead, shownBySession } from "./status-render.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../core/lifecycle-contract.js";
 
 // Status rendering lives in ./status-render.js (extracted to keep this module under the size
 // ratchet); the names below stay importable from here, unchanged.
@@ -423,7 +424,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     session.refusal = null;
     const { ctx } = session;
     const previousError = reattach !== null ? session.errorStamp : null;
-    paint(session, { state: "connecting", reason: "connecting", lastTransitionAt: previousError?.at ?? nowIso() }, session.mode, false, previousError?.code);
+    paint(session, { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "connecting", reason: "connecting", lastTransitionAt: previousError?.at ?? nowIso() }, session.mode, false, previousError?.code);
 
     let rejectBudget: (reason: unknown) => void = () => undefined;
     const budget = new Promise<never>((_resolve, reject) => {
@@ -587,7 +588,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     session.ctx.ui.notify(
       `realm link lost (${code}); re-attach attempt ${String(attemptNo)} of ${String(bounds.reattach.retryCap)} at ${nextAt}`,
     );
-    paint(session, { state: "connecting", reason: "connecting", lastTransitionAt: session.errorStamp.at }, session.mode, false, code);
+    paint(session, { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "connecting", reason: "connecting", lastTransitionAt: session.errorStamp.at }, session.mode, false, code);
   };
 
   // A wait that expires attaches once, and only while it is the armed wait of a live session. Anything else has moved on.
