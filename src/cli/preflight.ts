@@ -285,7 +285,7 @@ async function runIssue(deps: PreflightDeps, args: PreflightArgs): Promise<CliRe
       contractId: BINDING_RECEIPT_CONTRACT_ID,
       contractVersion: BINDING_RECEIPT_VERSION,
       workspace: args.workspace,
-      sessionId: evaluation.sessionId ?? null,
+      sessionId: evaluation.sessionId,
       checks: evaluation.checks,
     };
     return {

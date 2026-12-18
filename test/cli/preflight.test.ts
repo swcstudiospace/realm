@@ -175,7 +175,7 @@ void test("verify refuses a recomputed receipt over another host (F-1)", async (
   const receipt = await issueReceipt();
   const { bindingReceiptDigest } = await import("../../src/core/binding-receipt.js");
   const body = { ...receipt, host: "evil-host", digest: "" };
-  const forged = { ...body, digest: bindingReceiptDigest(body as BindingReceipt) };
+  const forged = { ...body, digest: bindingReceiptDigest(body) };
   const result = await runPreflightCommand(
     ["--workspace", WORKSPACE, "--verify", "/tmp/receipt.json"],
     deps({ readReceiptFile: () => JSON.stringify(forged), now: () => new Date(T0.getTime() + 5000) }),
@@ -190,7 +190,7 @@ void test("verify refuses a forged receipt with an arbitrary all-pass check set 
   const { bindingChecksDigest, bindingReceiptDigest } = await import("../../src/core/binding-receipt.js");
   const forgedChecks = [{ id: "dummy-check", outcome: "pass" as const }];
   const body = { ...receipt, checks: forgedChecks, checksDigest: bindingChecksDigest(forgedChecks), digest: "" };
-  const forged = { ...body, digest: bindingReceiptDigest(body as BindingReceipt) };
+  const forged = { ...body, digest: bindingReceiptDigest(body) };
   const result = await runPreflightCommand(
     ["--workspace", WORKSPACE, "--verify", "/tmp/receipt.json"],
     deps({ readReceiptFile: () => JSON.stringify(forged), now: () => new Date(T0.getTime() + 5000) }),

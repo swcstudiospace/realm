@@ -93,7 +93,8 @@ void test("issuance refuses a malformed binding identity (SPE-51387)", () => {
   assert.throws(() => issue({ workspace: "relative/path" }), /workspace/);
   assert.throws(() => issue({ workspace: "/root/../etc" }), /workspace/);
   assert.throws(() => issue({ sessionId: "not a session" }), /session id/);
-  assert.throws(() => issue({ host: "Muse_SSH" }), /host/);
+  assert.throws(() => issue({ host: "Muse_SSH" }), /supported host/);
+  assert.throws(() => issue({ host: "omp" }), /supported host/);
 });
 
 void test("a valid receipt presented inside its window over a live binding is accepted (SPE-51387)", () => {
@@ -171,7 +172,7 @@ void test("a forged fail-check receipt with recomputed digests is malformed, not
   ];
   const checksDigest = bindingChecksDigest(forgedChecks);
   const body = { ...receipt, checks: forgedChecks, checksDigest, digest: "" };
-  const forged = { ...body, digest: bindingReceiptDigest(body as BindingReceipt) };
+  const forged = { ...body, digest: bindingReceiptDigest(body) };
   assert.equal(isBindingReceipt(forged), false);
   assert.equal(present(forged).accepted, false);
   assert.equal(present(forged).reason, "malformed");
@@ -180,7 +181,7 @@ void test("a forged fail-check receipt with recomputed digests is malformed, not
 void test("a forged receipt for another host with recomputed digests is a binding mismatch (F-1)", () => {
   const receipt = issue();
   const body = { ...receipt, host: "evil-host", digest: "" };
-  const forged = { ...body, digest: bindingReceiptDigest(body as BindingReceipt) };
+  const forged = { ...body, digest: bindingReceiptDigest(body) };
   assert.equal(present(forged).accepted, false);
   assert.equal(present(forged).reason, "binding-mismatch");
 });
@@ -189,7 +190,7 @@ void test("a forged receipt with an arbitrary all-pass check set is a binding mi
   const receipt = issue();
   const forgedChecks: readonly BindingCheck[] = [{ id: "dummy-check", outcome: "pass" }];
   const forgedBody = { ...receipt, checks: forgedChecks, checksDigest: bindingChecksDigest(forgedChecks), digest: "" };
-  const forged = { ...forgedBody, digest: bindingReceiptDigest(forgedBody as BindingReceipt) };
+  const forged = { ...forgedBody, digest: bindingReceiptDigest(forgedBody) };
   assert.equal(present(forged).accepted, false);
   assert.equal(present(forged).reason, "binding-mismatch");
 });
