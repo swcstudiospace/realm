@@ -18,7 +18,7 @@ The Realm 20 plan names five programme-plane lifecycle states (provisioning, bou
 ## Verification (receipts)
 
 - Protection/restore integrity: the work was protected uncommitted (stash-create `2bd76ef3`, backup diff + files) when the seam went down, and restored byte-identical on resume — `git diff` sha256 `2cecf400ff5e9b1346527e4b53039847494fe1127df8fa52b3fd6eb28ed35213` equals the backup diff; both new files sha256-match their backups. The branch was fast-forwarded to current main (`483ae671`, v0.18.26) before restore verification; the only intervening main change was the release commit, which touches no Unit 1 file.
-- Gate Zero for this resume: binding pre-flight PASS 7/7 for `/root/src/repos/agent-realm` (receipt `~/workspace/programmes/sota-realm-bound/evidence/agent-realm-binding-receipt-2026-12-18-realm20-unit1-resume.json`; labelled probe done/active, tool calls 862 -> 866, muse-ssh attached).
+- Gate Zero for this resume: binding pre-flight PASS 7/7 for the bound agent-realm workspace (receipt in the programme evidence dir: agent-realm-binding-receipt-2026-12-18-realm20-unit1-resume.json; labelled probe done/active, tool calls 862 -> 866, muse-ssh attached).
 - Typecheck: the Unit 1 slice (the twelve changed src/test files and their import closure) typechecks clean, exit 0. Full-project `tsc` is OOM-killed inside the sandbox memory limit (exit 137), as at protection time; the full typecheck is read from CI on the PR.
 - Tests (slice build, node --test): core files 22/22 pass (lifecycle-contract, events, state-machine — matching the protection-time record), lifecycle controller 41/41 pass; 63/63 total, exit 0.
 
