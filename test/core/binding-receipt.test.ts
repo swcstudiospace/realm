@@ -213,3 +213,35 @@ void test("refusal order: shape, then digest, then binding, then window, then li
     "expired",
   );
 });
+
+void test("every shape-guard arm refuses its own malformed field (SPE-51387)", () => {
+  const receipt = issue();
+  for (const bad of [
+    { ...receipt, workspace: "relative/path" },
+    { ...receipt, sessionId: "not a session" },
+    { ...receipt, host: "BAD HOST" },
+    { ...receipt, issuedAt: "not-a-date" },
+    { ...receipt, expiresAt: "not-a-date" },
+    { ...receipt, ttlSeconds: 15 },
+    { ...receipt, ttlSeconds: 90.5 },
+    { ...receipt, ttlSeconds: "900" },
+    { ...receipt, checks: ["daemon-session-active"] },
+    { ...receipt, checks: [null] },
+    { ...receipt, checks: [["daemon-session-active"]] },
+    { ...receipt, checks: [{ id: "daemon-session-active" }] },
+    { ...receipt, checks: [{ id: "daemon-session-active", outcome: "pass", extra: true }] },
+  ]) {
+    assert.equal(isBindingReceipt(bad), false, JSON.stringify(bad));
+    assert.equal(present(bad).reason, "malformed", JSON.stringify(bad));
+  }
+});
+
+void test("issuance refuses an invalid issuance date (SPE-51387)", () => {
+  assert.throws(() => issue({ issuedAt: new Date(Number.NaN) }), /valid date/);
+});
+
+void test("the digest recompute tolerates an absent field via the canonical null arm (SPE-51387)", () => {
+  const receipt = issue();
+  const absent = { ...receipt, workspace: undefined as unknown as string };
+  assert.equal(typeof bindingReceiptDigest(absent), "string");
+});

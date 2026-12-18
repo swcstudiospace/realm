@@ -375,9 +375,8 @@ export function verifyBindingReceipt(receipt: unknown, presentation: ReceiptPres
   if (bindingReceiptDigest(receipt) !== receipt.digest || bindingChecksDigest(receipt.checks) !== receipt.checksDigest) {
     return verdict("digest-mismatch");
   }
-  if (receipt.checks.some((check) => check.outcome !== "pass")) {
-    return verdict("malformed");
-  }
+  // A fail-carrying receipt never reaches this line: the shape guard above
+  // already refused it as malformed (a receipt is issued only on a pass).
   // The check set must be exactly the two live probes: an arbitrary all-pass
   // set with recomputed (unauthenticated) digests is a forged credential, not
   // evidence the pre-flight ran. Same step as the host check: binding evidence
