@@ -1373,6 +1373,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       pending: pendingHydration,
       policy,
       stateDir,
+      workspaceRoot: config.workspaceRoot,
       now: () => Date.now(),
       monotonicNow: options.monotonicNow ?? (() => performance.now()),
       budgetMs: options.startupMaintenanceBudgetMs ?? STARTUP_MAINTENANCE_BUDGET_MS,

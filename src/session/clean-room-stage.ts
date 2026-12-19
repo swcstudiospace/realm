@@ -10,8 +10,9 @@ import { chmod, lstat, mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
-import { isInsideRoot, type PinnedRoot } from "../fs/root.js";
+import { bindRoot, isInsideRoot, type PinnedRoot } from "../fs/root.js";
 import { exportCheckpointTree } from "./checkpoint-export.js";
+import { sessionIdOfWorkspace } from "./paths.js";
 import { extractTar } from "./tar-extract.js";
 
 // The directory under the configured workspace root that holds every staged copy.
@@ -123,4 +124,42 @@ async function fill(deps: StageDeps, dir: string, source: CleanRoomSource): Prom
   const archive = await deps.archive(source.ref, deps.workspace.realPath);
   await extractTar(archive, dir);
   return createHash("sha256").update(archive).digest("hex");
+}
+
+// The startup sweep of the staging area (FF-K-6). A daemon that crashed mid-room, or a stage that finished after its bound,
+// leaves `<workspace root>/.realm-clean-rooms/<room id>` behind. Every directory there whose sandbox session id (derived from
+// its path, as the room derives it) is not in `keepSessionIds` is removed; a directory of a session the reap adopted or kept
+// is left to that session. A directory that cannot be removed is counted, never skipped silently. An absent staging area is
+// nothing to sweep.
+export async function sweepCleanRoomStages(
+  workspaceRoot: string,
+  keepSessionIds: ReadonlySet<string>,
+): Promise<{ readonly removed: number; readonly failed: number }> {
+  const root = join(bindRoot(workspaceRoot).realPath, CLEAN_ROOM_STAGE_DIR);
+  let names: string[];
+  try {
+    const info = await lstat(root);
+    if (!info.isDirectory()) {
+      return { removed: 0, failed: 1 };
+    }
+    names = await readdir(root);
+  } catch (error: unknown) {
+    return errnoOf(error) === "ENOENT" ? { removed: 0, failed: 0 } : { removed: 0, failed: 1 };
+  }
+  let removed = 0;
+  let failed = 0;
+  for (const name of names) {
+    const dir = join(root, name);
+    if (keepSessionIds.has(sessionIdOfWorkspace(dir))) {
+      continue;
+    }
+    try {
+      await removeStagedTree(dir);
+      removed += 1;
+    } catch {
+      // removeStagedTree reports only CLEANUP_FAILED; the count carries it to the startup report.
+      failed += 1;
+    }
+  }
+  return { removed, failed };
 }

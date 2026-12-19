@@ -18,6 +18,7 @@ import { CLEAN_ROOM_STAGE_DIR } from "../../src/session/clean-room-stage.js";
 import { checkpointDirOf, sessionIdOfWorkspace } from "../../src/session/paths.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import { AdmissionLedger } from "../../src/daemon/admission.js";
+import { phaseEgressFor } from "../../src/runtime/egress-contract.js";
 import { runVerifyClean, type CleanRoomHostDeps } from "../../src/daemon/clean-room-host.js";
 
 type CleanRoomSeams = CleanRoomHostDeps["seams"];
@@ -159,6 +160,27 @@ void test("E14: the room is opened under a policy with no egress, no git credent
   assert.equal(r.deps.policy.gitCredentials?.enabled, true);
   assert.equal(r.deps.policy.shellEnabled, true);
   assert.equal(r.deps.policy.warmPool?.size, 4);
+});
+
+void test("FF-K-1: a confinement overlay and declared brokers do not reach the room: no phase egress contract is built for it", async (t) => {
+  const r = await rig(t);
+  const overlaid: Policy = {
+    ...r.deps.policy,
+    confinement: {
+      overlayPath: "/overlay.json",
+      resolved: { initial: "build", phases: [{ id: "build", justification: "install", egress: [{ host: "github.com", port: 443 }] }], edges: [] },
+    },
+    brokers: [{ id: "npm", kind: "file-token", tokenFile: "/token", hosts: ["registry.npmjs.org"], paths: ["/"] }],
+  };
+  assert.ok(phaseEgressFor(overlaid, "daemon-session", r.stateDir) !== undefined, "the daemon's own session gets the phase contracts");
+  await runVerifyClean({ ...r.deps, policy: overlaid }, frame({ kind: "ref", ref: "main" }));
+  const room = r.admitted[0]?.policy;
+  assert.ok(room !== undefined);
+  assert.equal(room.confinement, undefined);
+  assert.equal(room.brokers, undefined);
+  assert.equal(phaseEgressFor(room, "room-session", r.stateDir), undefined, "without a contract the room's egress is its empty egressAllow");
+  assert.equal(room.egressAllow.length, 0);
+  assert.ok(overlaid.confinement !== undefined && overlaid.brokers !== undefined, "the daemon's policy is untouched");
 });
 
 void test("E14: a checkpoint room runs the command on the copy under the narrowed policy, returns a verifiable receipt, tears down, and leaves the workspace byte-identical", async (t) => {

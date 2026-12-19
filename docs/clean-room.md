@@ -22,9 +22,11 @@ exit 0 only when it is valid.
   `<workspace root>/.realm-clean-rooms/<room id>`, because the compute driver mounts only directories inside the
   configured workspace root. A bound workspace that contains that directory (the workspace is the root itself) is
   refused with `POLICY_DENIED`: the copy would be written into it. Point `workspaceRoot` at a parent of your projects.
-- **Egress denied.** The room's handle is built from the daemon policy with no `egressAllow` rule, so the sandbox's
-  network policy allows nothing.
-- **No git credentials.** `gitCredentials` is off for the room: no broker, no relay, no helper answer.
+- **Egress denied.** The room's handle is built from the daemon policy with no `egressAllow` rule and without the
+  `confinement` key, so no per-phase egress contract is built for it (a merged overlay would otherwise replace the empty
+  `egressAllow` in the rendered sandbox policy) and the sandbox's network policy allows nothing. A break-glass grant is
+  keyed by session id and the room's id is fresh, so none applies to a room unless the owner approves one for that id.
+- **No git credentials.** `gitCredentials` is off and `brokers` is dropped for the room: no broker, no relay, no helper answer.
 - **No host secrets.** `credentialAllow` is empty and no shell form is allowed; the room's capability tokens are its own.
 - **One command**, through the existing exec path (`dispatcher.call({ exec: { argv } })`), under that path's 30 s bound.
   `--timeout-ms` may lower it (default 25 s, maximum 30 s). Writes inside the room land in the copy, which is discarded.
@@ -41,7 +43,8 @@ The room is destroyed and its copy removed on success, on a failing or timed-out
 teardown that cannot be proven fails the call with `CLEANUP_FAILED` and issues no receipt; the cap slot stays held as
 unproven until the daemon's next start reaps it. A daemon that crashes mid-room leaves the room adopted as an ordinary
 session whose workspace is under `.realm-clean-rooms`; `realm down --workspace <that path>` ends it. A stage that
-outlives its 120 s bound (the copy is still being written when the bound fires) is not tracked and is removed by hand.
+outlives its 120 s bound fails the call with `TOOL_TIMEOUT`; the copy it finishes later is removed when the stage settles,
+and the daemon start removes any `.realm-clean-rooms/*` copy that no adopted or kept session owns, before it serves.
 
 ## The receipt
 
