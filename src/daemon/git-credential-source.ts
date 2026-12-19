@@ -26,6 +26,9 @@ const CHILD_ENV_FIXED: Readonly<Record<string, string>> = Object.freeze({
 });
 
 const RESOLVE_TIMEOUT_MS = 15_000;
+// The most host credential commands one resolver runs at once. A request over it is refused rather than queued, so a hung
+// helper cannot pile processes up behind the per-request timeout.
+const MAX_CONCURRENT_RESOLVES = 4;
 const MAX_VALUE_CHARS = 4096;
 const GH_USERNAME = "x-access-token";
 
@@ -68,27 +71,48 @@ function fromFill(stdout: string): GitCredential | undefined {
   return username !== undefined && password !== undefined && isUsableCredentialValue(username) && isUsableCredentialValue(password) ? { username, password } : undefined;
 }
 
-// A resolver for the configured source over the host environment. run is the seam: production spawns the command.
+// A resolver for the configured source over the host environment. run is the seam: production spawns the command. Each
+// command runs under an abort signal that fires when it outlives RESOLVE_TIMEOUT_MS, when it fails, and when cancel
+// aborts (the owner of the resolver is shutting down), and the runner kills the command's process group on it; at most
+// MAX_CONCURRENT_RESOLVES run at once.
 export function createHostCredentialResolver(
   source: GitCredentialSource,
   environment: EnvironmentLike,
   run: HostCommandRunner = runHostCommand,
+  cancel?: AbortSignal,
 ): GitCredentialResolver {
   const env = childEnvironment(environment);
+  let active = 0;
+  const runBounded = async (file: string, args: readonly string[], input: string): Promise<{ readonly exitCode: number; readonly stdout: string }> => {
+    if (active >= MAX_CONCURRENT_RESOLVES || cancel?.aborted === true) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    active += 1;
+    const controller = new AbortController();
+    const onCancel = (): void => {
+      controller.abort();
+    };
+    cancel?.addEventListener("abort", onCancel, { once: true });
+    try {
+      return await withTimeout(run(file, args, input, env, controller.signal), RESOLVE_TIMEOUT_MS, "TOOL_TIMEOUT");
+    } catch (error: unknown) {
+      controller.abort();
+      throw error;
+    } finally {
+      active -= 1;
+      cancel?.removeEventListener("abort", onCancel);
+    }
+  };
   return async (host, repo) => {
     let credential: GitCredential | undefined;
     try {
       if (source === "gh") {
-        const outcome = await withTimeout(run("gh", ["auth", "token", "--hostname", host], "", env), RESOLVE_TIMEOUT_MS, "TOOL_TIMEOUT");
+        const outcome = await runBounded("gh", ["auth", "token", "--hostname", host], "");
         const token = outcome.stdout.trim();
         credential = outcome.exitCode === 0 && isUsableCredentialValue(token) ? { username: GH_USERNAME, password: token } : undefined;
       } else {
         const input = `protocol=https\nhost=${host}\npath=${repo}\n\n`;
-        const outcome = await withTimeout(
-          run("git", ["-c", "credential.useHttpPath=true", "credential", "fill"], input, env),
-          RESOLVE_TIMEOUT_MS,
-          "TOOL_TIMEOUT",
-        );
+        const outcome = await runBounded("git", ["-c", "credential.useHttpPath=true", "credential", "fill"], input);
         credential = outcome.exitCode === 0 ? fromFill(outcome.stdout) : undefined;
       }
     } catch {

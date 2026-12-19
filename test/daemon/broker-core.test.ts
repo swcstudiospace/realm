@@ -49,7 +49,7 @@ interface Harness {
   readonly stateDir: string;
   readonly audits: AuditEntryInput[];
   readonly resolved: Resolved[];
-  readonly clock: { now: number };
+  readonly clock: { now: number; mono: number };
   readonly setState: (state: State) => void;
 }
 
@@ -72,7 +72,7 @@ function harness(t: TestContext, options: HarnessOptions = {}): Harness {
   });
   const audits: AuditEntryInput[] = [];
   const resolved: Resolved[] = [];
-  const clock = { now: NOW };
+  const clock = { now: NOW, mono: 5_000 };
   let state: State = options.state ?? "active";
   const recording = (_dir: string, input: AuditEntryInput): void => {
     audits.push(input);
@@ -89,6 +89,7 @@ function harness(t: TestContext, options: HarnessOptions = {}): Harness {
         return Promise.resolve({ username: capability.kind === "file-token" ? "token" : "x-access-token", password: TOKEN });
       }),
     nowMs: () => clock.now,
+    monotonicMs: () => clock.mono,
     ...(options.realAudit === true ? {} : { audit: options.audit ?? recording }),
   });
   return {
@@ -188,8 +189,36 @@ void test("each capability has its own rate window: the one over its limit is re
   assert.equal(await refusedWith(h.broker.request(NPM_REQUEST)), "POLICY_DENIED");
   assert.equal(h.resolved.length, 3);
   assert.equal((await h.broker.request({ host: "github.com", path: "acme/widgets" })).password, TOKEN, "the git capability has its own window");
-  h.clock.now += 10_000;
+  h.clock.mono += 10_000;
   assert.equal((await h.broker.request(NPM_REQUEST)).password, TOKEN);
+});
+
+void test("the rate windows follow the monotonic clock: a wall clock stepped back does not lock the capability out, and one stepped forward does not reopen a full window", async (t) => {
+  const h = harness(t);
+  for (let index = 0; index < 3; index += 1) {
+    await h.broker.request(NPM_REQUEST);
+  }
+  h.clock.now += 3_600_000;
+  assert.equal(await refusedWith(h.broker.request(NPM_REQUEST)), "POLICY_DENIED", "a wall clock step forward is not time passing");
+  h.clock.now -= 7_200_000;
+  h.clock.mono += 10_000;
+  assert.equal((await h.broker.request(NPM_REQUEST)).password, TOKEN, "a wall clock step back does not extend the window");
+});
+
+void test("a request refused at the host or path allowlist, or while the session is not active, is not charged to the capability window", async (t) => {
+  const h = harness(t);
+  for (let index = 0; index < 10; index += 1) {
+    assert.equal(await refusedWith(h.broker.request({ capability: "npm", host: "evil.example.org", path: "/@acme/pkg" })), "POLICY_DENIED");
+    assert.equal(await refusedWith(h.broker.request({ capability: "npm", host: "registry.npmjs.org", path: "/other" })), "POLICY_DENIED");
+  }
+  h.setState("stopping");
+  assert.equal(await refusedWith(h.broker.request(NPM_REQUEST)), "REALM_NOT_ACTIVE");
+  h.setState("active");
+  for (let index = 0; index < 3; index += 1) {
+    assert.equal((await h.broker.request(NPM_REQUEST)).password, TOKEN, `granted ${String(index)}`);
+  }
+  assert.equal(await refusedWith(h.broker.request(NPM_REQUEST)), "POLICY_DENIED", "only decided requests that reached the resolver fill the window");
+  assert.equal(h.resolved.length, 3);
 });
 
 void test("the session-wide guard window refuses a looping process however many capabilities it names, and reopens", async (t) => {
@@ -201,7 +230,7 @@ void test("the session-wide guard window refuses a looping process however many 
   assert.equal(await refusedWith(h.broker.request(NPM_REQUEST)), "POLICY_DENIED");
   assert.equal(await refusedWith(h.broker.request({ capability: "unknown", host: "pypi.org", path: "/x" })), "POLICY_DENIED");
   assert.equal(h.resolved.length, 120);
-  h.clock.now += 60_000;
+  h.clock.mono += 60_000;
   assert.equal((await h.broker.request(NPM_REQUEST)).password, TOKEN);
 });
 

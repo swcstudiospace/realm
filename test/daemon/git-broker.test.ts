@@ -366,3 +366,66 @@ void test("a failing, empty, partial or throwing host command is POLICY_DENIED w
     }
   }
 });
+
+void test("cancelling the resolver aborts the signal of every running host command, so its process group is killed, and the request is refused POLICY_DENIED", async () => {
+  const signals: AbortSignal[] = [];
+  const run: HostCommandRunner = (_file, _args, _input, _env, signal) =>
+    new Promise((_resolve, reject) => {
+      if (signal !== undefined) {
+        signals.push(signal);
+        signal.addEventListener("abort", () => {
+          reject(makeRealmError("TOOL_TIMEOUT"));
+        });
+      }
+    });
+  const cancel = new AbortController();
+  const resolve = createHostCredentialResolver("git-helper", HOST_ENV, run, cancel.signal);
+  const pending = resolve("github.com", "acme/widgets").then(
+    () => undefined,
+    (failure: unknown) => failure,
+  );
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0]?.aborted, false);
+  cancel.abort();
+  assert.equal(signals[0]?.aborted, true);
+  const error = await pending;
+  assert.ok(error instanceof RealmError);
+  assert.equal(error.code, "POLICY_DENIED");
+  const after = await resolve("github.com", "acme/widgets").then(
+    () => undefined,
+    (failure: unknown) => failure,
+  );
+  assert.ok(after instanceof RealmError);
+  assert.equal(signals.length, 1, "a cancelled resolver spawns nothing more");
+});
+
+void test("a hung host command is not queued behind: at most four run at once and the next is refused POLICY_DENIED without running", async () => {
+  let started = 0;
+  const run: HostCommandRunner = (_file, _args, _input, _env, signal) =>
+    new Promise((_resolve, reject) => {
+      started += 1;
+      signal?.addEventListener("abort", () => {
+        reject(makeRealmError("TOOL_TIMEOUT"));
+      });
+    });
+  const cancel = new AbortController();
+  const resolve = createHostCredentialResolver("gh", HOST_ENV, run, cancel.signal);
+  const hung = [0, 1, 2, 3].map(() =>
+    resolve("github.com", "acme/widgets").then(
+      () => undefined,
+      (failure: unknown) => failure,
+    ),
+  );
+  assert.equal(started, 4);
+  const over = await resolve("github.com", "acme/widgets").then(
+    () => undefined,
+    (failure: unknown) => failure,
+  );
+  assert.ok(over instanceof RealmError);
+  assert.equal(over.code, "POLICY_DENIED");
+  assert.equal(started, 4);
+  cancel.abort();
+  for (const outcome of await Promise.all(hung)) {
+    assert.ok(outcome instanceof RealmError);
+  }
+});

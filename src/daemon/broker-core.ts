@@ -13,10 +13,15 @@
 //      capabilities it names;
 //   2. the shape of the request: exactly host and path, and optionally a capability id; an https host and a safe path;
 //   3. for a declared capability, the path in that capability's form (a repository for git, an absolute path for a file
-//      token) and its own rate window;
+//      token) and whether its own rate window has room;
 //   4. one admission audit line (capability, host and path only), so a failed audit write refuses before any resolution;
 //   5. the capability being declared, the session being active, the host allowlist, the path allowlist;
-//   6. the resolver, which returns a credential this module hands back and keeps nowhere.
+//   6. the capability's rate window is charged, and only now: a request refused at step 5 (an undeclared host or path, an
+//      inactive session) used a decision but no credential, so it cannot burn the capability's budget; then the resolver,
+//      which returns a credential this module hands back and keeps nowhere.
+// The rate windows are measured on a monotonic clock (monotonicMs), never the wall clock: a clock step back would otherwise
+// keep future-dated entries in a window until the clock caught up, and a step forward would erase it. The wall clock (nowMs)
+// is only the instant a grant's advertised expiry is stated in.
 // The result audit line carries the outcome only. A credential never reaches a log, an audit line, an error or a file: the
 // broker holds it in a local variable between the resolver and the caller. A request that names no capability addresses the
 // legacy capability "git", so the in-image helper that predates the capability member is unchanged.
@@ -96,6 +101,8 @@ export interface BrokerOptions {
   readonly readState: () => State;
   readonly resolve: BrokerResolver;
   readonly nowMs: () => number;
+  // The monotonic clock (ms) the rate windows are measured on. Absent, performance.now(); a test passes its own.
+  readonly monotonicMs?: () => number;
   // The egress admission of the session's current confinement phase (Realm 20, E10): called with the https destination
   // (host, 443) after the host and path allowlists. It throws EGRESS_DENIED when the phase's contract does not name that
   // connection class, and no credential is resolved. Absent, no phase contract applies.
@@ -168,6 +175,14 @@ function withinWindow(recent: number[], at: number, limit: number, windowMs: num
   return true;
 }
 
+// True while fewer than limit instants lie within the last windowMs; prunes the expired ones and records nothing.
+function windowHasRoom(recent: number[], at: number, limit: number, windowMs: number): boolean {
+  while (recent.length > 0 && at - (recent[0] ?? at) >= windowMs) {
+    recent.shift();
+  }
+  return recent.length < limit;
+}
+
 function auditToolOf(capabilityId: string, declared: boolean): string {
   if (capabilityId === LEGACY_GIT_CAPABILITY_ID) {
     return GIT_AUDIT_TOOL;
@@ -183,6 +198,7 @@ interface Tally {
 
 export function createBroker(options: BrokerOptions): Broker {
   const { sessionId, stateDir, capabilities, readState, resolve, nowMs } = options;
+  const monotonicMs = options.monotonicMs ?? ((): number => performance.now());
   const audit = options.audit ?? appendAudit;
   const byId = new Map<string, BrokeredCapability>(capabilities.map((capability) => [capability.id, capability]));
   const guard: number[] = [];
@@ -221,7 +237,7 @@ export function createBroker(options: BrokerOptions): Broker {
 
   return {
     async request(raw: unknown): Promise<BrokerGrant> {
-      if (!withinWindow(guard, nowMs(), GUARD_REQUESTS, GUARD_WINDOW_MS)) {
+      if (!withinWindow(guard, monotonicMs(), GUARD_REQUESTS, GUARD_WINDOW_MS)) {
         throw refuse(undefined, makeRealmError("POLICY_DENIED"));
       }
       const parsed = requestOf(raw);
@@ -238,7 +254,7 @@ export function createBroker(options: BrokerOptions): Broker {
         }
         const recent = windows.get(capability.id) ?? [];
         windows.set(capability.id, recent);
-        if (!withinWindow(recent, nowMs(), capability.rate.requests, capability.rate.windowMs)) {
+        if (!windowHasRoom(recent, monotonicMs(), capability.rate.requests, capability.rate.windowMs)) {
           throw refuse(capability.id, makeRealmError("POLICY_DENIED"));
         }
         path = normalized;
@@ -264,6 +280,8 @@ export function createBroker(options: BrokerOptions): Broker {
           throw makeRealmError("POLICY_DENIED");
         }
         options.admitEgress?.(host, HTTPS_PORT);
+        // A decision that reaches the resolver is the only one charged to the capability's window (no await since the check).
+        windows.get(capability.id)?.push(monotonicMs());
         const credential = await resolve(capability, host, path);
         grant = { ...credential, expiresAtMs: nowMs() + capability.ttlSeconds * 1000 };
       } catch (error: unknown) {

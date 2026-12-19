@@ -138,8 +138,9 @@ function runGet() {
 }
 
 // token <capability> <host> <path>: asks the broker for the declared capability and prints the token alone on stdout, for a
-// package manager or an HTTPS client to read once (for example `npm config set //registry.npmjs.org/:_authToken "$(...)"` in a
-// process-local environment). Unlike `get` it exits 1 with a hint on stderr when the broker refuses, so a script fails rather
+// package manager or an HTTPS client to read once, into a variable or environment of that one process. Never write it to a
+// configuration file (`npm config set` persists it in the scratch home): the token is a reusable bearer credential with the
+// scope of the host's own token, and the broker's path allowlist decides who may ask, not what the token can do. Unlike `get` it exits 1 with a hint on stderr when the broker refuses, so a script fails rather
 // than carrying on with an empty token. The token is printed to the caller's stdout and written nowhere.
 function runToken(capability, host, tokenPath) {
   if (!CAPABILITY_ID.test(capability || "") || typeof host !== "string" || host === "" || typeof tokenPath !== "string" || tokenPath === "") {

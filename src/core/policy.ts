@@ -17,6 +17,7 @@ import {
 } from "../contract/validate.js";
 import { breakGlassConfigOf } from "./break-glass.js";
 import { compileBrokerRegistry } from "./broker-registry.js";
+import { assertTokenFilesOutsideRoots } from "./token-file-location.js";
 import { isPathInside, parseConfinementOverlay, type ConfinementOverlay } from "./confinement-graph.js";
 import { applyConfinementOverlay } from "./confinement-derive.js";
 import { makeRealmError } from "./errors.js";
@@ -76,9 +77,9 @@ function loadBasePolicyDetailed(explicitPath: string): LoadedPolicy {
   assertAbsoluteRoots(policy);
   assertLeaseBounds(policy);
   assertPolicyOutsideRoots(explicitPath, policy);
-  // The brokered capability registry (E9) is compiled here only to refuse an invalid declaration at load; the result is
-  // rebuilt where the broker is composed.
-  compileBrokerRegistry(policy);
+  // The brokered capability registry (E9) is compiled here to refuse an invalid declaration at load, and to refuse a token
+  // file the agent could read through a workspace root; the registry is rebuilt where the broker is composed.
+  assertTokenFilesOutsideRoots(compileBrokerRegistry(policy), policy.workspaceRoots);
   // The break-glass ceiling (E20) is read here only to refuse an entry that is neither host:port nor an absolute path.
   breakGlassConfigOf(policy);
   return { policy, modeSource };
