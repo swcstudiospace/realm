@@ -7,8 +7,8 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { verifyAuditFile } from "../../src/audit/chain.js";
 import { verifyBindingReceipt } from "../../src/core/binding-receipt.js";
-import { RealmError, type ErrorCode } from "../../src/core/errors.js";
-import { RESET_STEPS, verifyResetReceipt, type ResetStep } from "../../src/core/reset-contract.js";
+import { makeRealmError, RealmError, type ErrorCode } from "../../src/core/errors.js";
+import { NOT_PRESERVED_IN_SANDBOX, RESET_STEPS, verifyResetReceipt, type ResetStep } from "../../src/core/reset-contract.js";
 import { takeBoundarySnapshot } from "../../src/session/checkpoint-lineage.js";
 import { LineageStore, lineageFileOf, type LineageIo } from "../../src/session/lineage.js";
 import { checkpointDirOf, checkpointSessionDirOf, resetJournalPathOf, resetsDirOf } from "../../src/session/paths.js";
@@ -94,6 +94,8 @@ void test("plan is read-only: it reports the inventory and changes nothing, in t
   assert.match(plan.inventory.audit.head ?? "", /^[1-9][0-9]*:[0-9a-f]{64}$/);
   assert.equal(plan.inventory.policySha256, POLICY_SHA);
   assert.equal(plan.inventory.image, IMAGE);
+  assert.deepEqual(plan.notPreserved, NOT_PRESERVED_IN_SANDBOX, "the plan names the in-sandbox state the reset destroys");
+  assert.ok(plan.notPreserved.length > 0);
 });
 
 void test("plan: the inventory is the same until a preserved fact changes, and the coverage follows the lineage", async (t) => {
@@ -606,4 +608,82 @@ void test("a reset of one session never touches another session's files, lineage
   await assert.rejects(runReset(depsTwo, two.sessionId, planOne.inventory.digest), codeIs("RESET_REFUSED"));
   await assert.rejects(runReset(depsTwo, one.sessionId, planOne.inventory.digest), codeIs("RESET_REFUSED"));
   assert.deepEqual(snapshotOfTwo(), before);
+});
+
+// ---- the reset lock (FF-S-8) and the lease fence (FF-S-10) -----------------------------------------------------------
+
+void test("FF-S-8: a second run, or a rollback, racing a running reset is refused before it changes anything", async (t) => {
+  const { session, driver, scope } = await started(t);
+  const base = driver.deps(scope);
+  let enteredStop: () => void = () => undefined;
+  const stopEntered = new Promise<void>((resolve) => {
+    enteredStop = resolve;
+  });
+  let releaseStop: () => void = () => undefined;
+  const stopGate = new Promise<void>((resolve) => {
+    releaseStop = resolve;
+  });
+  const deps: ResetDeps = {
+    ...base,
+    ports: {
+      ...base.ports,
+      stopSandbox: async (sessionId) => {
+        enteredStop();
+        await stopGate;
+        await base.ports.stopSandbox(sessionId);
+      },
+    },
+  };
+  const plan = clean(await planReset(deps, session.sessionId));
+  const running = runReset(deps, session.sessionId, plan.inventory.digest);
+  await stopEntered;
+  const callsWhileRunning = driver.mutations().length;
+  await assert.rejects(runReset(deps, session.sessionId, plan.inventory.digest), codeIs("LOCK_CONFLICT"));
+  await assert.rejects(rollbackReset(deps, session.sessionId), codeIs("LOCK_CONFLICT"));
+  assert.equal(driver.mutations().length, callsWhileRunning, "the refused calls stopped, started and restored nothing");
+  releaseStop();
+  assert.equal((await running).outcome, "committed");
+  // The lock is released when the run settles: the same confirmation now reports the committed reset instead of conflicting.
+  assert.equal((await runReset(deps, session.sessionId, plan.inventory.digest)).outcome, "committed");
+});
+
+void test("FF-S-8: the reset lock is released when a run fails, so the rollback can proceed", async (t) => {
+  const { session, driver, scope } = await started(t);
+  const crashing = driver.deps(scope, {
+    afterStep: (step) => {
+      if (step === "recreate") {
+        throw new Error("simulated crash");
+      }
+    },
+  });
+  const plan = clean(await planReset(crashing, session.sessionId));
+  await assert.rejects(runReset(crashing, session.sessionId, plan.inventory.digest), /simulated crash/);
+  const rolled = await rollbackReset(driver.deps(scope), session.sessionId);
+  assert.equal(rolled.outcome, "rolled-back");
+});
+
+void test("FF-S-10: a run and a rollback apply the lease fence before any effect; a refused fence changes nothing", async (t) => {
+  const { world, session, driver, scope } = await started(t);
+  const fenced = driver.deps(scope, {
+    fence: () => {
+      throw makeRealmError("LEASE_HELD");
+    },
+  });
+  const plan = clean(await planReset(driver.deps(scope), session.sessionId));
+  const before = readTree(world.base);
+  const mutationsBefore = driver.mutations().length;
+  await assert.rejects(runReset(fenced, session.sessionId, plan.inventory.digest), codeIs("LEASE_HELD"));
+  assert.equal(existsSync(resetJournalPathOf(world.state, session.sessionId)), false, "no journal was written");
+  assert.equal(driver.mutations().length, mutationsBefore, "no port mutated");
+  assert.deepEqual(readTree(world.base).filter((entry) => !entry.includes("reset-locks")), before.filter((entry) => !entry.includes("reset-locks")));
+  // A rollback is fenced too, and a fence that admits lets the run through.
+  await assert.rejects(rollbackReset(fenced, session.sessionId), codeIs("LEASE_HELD"));
+  let admitted = 0;
+  const admitting = driver.deps(scope, {
+    fence: () => {
+      admitted += 1;
+    },
+  });
+  assert.equal((await runReset(admitting, session.sessionId, plan.inventory.digest)).outcome, "committed");
+  assert.equal(admitted, 1, "the fence runs once, before the first effect, not between steps");
 });

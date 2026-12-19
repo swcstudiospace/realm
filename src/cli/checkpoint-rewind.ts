@@ -5,6 +5,7 @@
 // The seam of a rewind of a live session is therefore: realm down, realm checkpoint restore --phase, realm up.
 
 import { makeRealmError } from "../core/errors.js";
+import { isFencingToken } from "../core/lease-contract.js";
 import { LineageStore } from "../session/lineage.js";
 import { isSessionId } from "../session/paths.js";
 
@@ -13,11 +14,13 @@ export interface RewindArgs {
   readonly phase: string;
   readonly label?: string;
   readonly iteration?: string;
+  // The fencing token of the session's lease holder (E5, FF-S-10): a restore on a session with a live lease runs only under it.
+  readonly fence?: number;
 }
 
-const RESTORE_FLAGS = ["--workspace", "--phase", "--label", "--iteration"];
+const RESTORE_FLAGS = ["--workspace", "--phase", "--label", "--iteration", "--fence"];
 
-// The words after `checkpoint` of `restore --workspace <abs> --phase <p> [--label <l>] [--iteration <i>]`, flags in any order,
+// The words after `checkpoint` of `restore --workspace <abs> --phase <p> [--label <l>] [--iteration <i>] [--fence <t>]`, flags in any order,
 // each at most once. Undefined for any other shape, including `restore --id` and a relative workspace.
 export function parseRewindArgs(words: readonly string[]): RewindArgs | undefined {
   const [command, ...rest] = words;
@@ -37,13 +40,16 @@ export function parseRewindArgs(words: readonly string[]): RewindArgs | undefine
   const phase = values.get("--phase");
   const label = values.get("--label");
   const iteration = values.get("--iteration");
+  const fenceText = values.get("--fence");
+  const fence = fenceText === undefined ? undefined : Number(fenceText);
   if (
     workspace === undefined ||
     !workspace.startsWith("/") ||
     phase === undefined ||
     !isSessionId(phase) ||
     (label !== undefined && !isSessionId(label)) ||
-    (iteration !== undefined && !isSessionId(iteration))
+    (iteration !== undefined && !isSessionId(iteration)) ||
+    (fence !== undefined && !isFencingToken(fence))
   ) {
     return undefined;
   }
@@ -52,6 +58,7 @@ export function parseRewindArgs(words: readonly string[]): RewindArgs | undefine
     phase,
     ...(label === undefined ? {} : { label }),
     ...(iteration === undefined ? {} : { iteration }),
+    ...(fence === undefined ? {} : { fence }),
   };
 }
 

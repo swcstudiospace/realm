@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Policy } from "../../src/contract/validate.js";
 import { createEventBus } from "../../src/core/events.js";
 import { RealmStateMachine } from "../../src/core/state-machine.js";
+import { writeCallDigestOf } from "../../src/audit/checkpoint-chain.js";
 import { LockTable } from "../../src/fs/locks.js";
 import { bindRoot, type PinnedRoot } from "../../src/fs/root.js";
 import { gateMutation } from "../../src/lifecycle/mutation-gate.js";
@@ -126,7 +127,15 @@ function makeSuite(
 }
 
 // Writes the valid hash-chained ledger planRollback reads, records seq 1..N in array order.
-function writeChain(s: Suite, entries: readonly { readonly tool: string; readonly correlationId: string }[]): void {
+// An entry's `wrote` is the content the audited write left at the path: the record's call digest is then the one of that write,
+// which rollback replay compares with the file before reversing the step.
+interface ChainEntry {
+  readonly tool: string;
+  readonly correlationId: string;
+  readonly wrote?: { readonly path: string; readonly content: string };
+}
+
+function writeChain(s: Suite, entries: readonly ChainEntry[]): void {
   const dir = join(s.stateDir, "ledger");
   mkdirSync(dir, { recursive: true });
   let prev = GENESIS;
@@ -138,7 +147,10 @@ function writeChain(s: Suite, entries: readonly { readonly tool: string; readonl
       correlationId: entry.correlationId,
       tool: entry.tool,
       outcome: "ok",
-      call: sha256Hex(entry.correlationId),
+      call:
+        entry.wrote === undefined
+          ? sha256Hex(entry.correlationId)
+          : writeCallDigestOf(entry.wrote.path, Buffer.byteLength(entry.wrote.content, "utf8"), sha256Hex(entry.wrote.content)),
       auditSeq: index + 1,
       seq: index + 1,
       prev,
@@ -155,8 +167,8 @@ function writeChain(s: Suite, entries: readonly { readonly tool: string; readonl
 // files currently hold their post-write bytes.
 function seedRollbackChain(s: Suite): void {
   writeChain(s, [
-    { tool: "write", correlationId: "c1" },
-    { tool: "write", correlationId: "c2" },
+    { tool: "write", correlationId: "c1", wrote: { path: "doc.txt", content: "changed" } },
+    { tool: "write", correlationId: "c2", wrote: { path: "other.txt", content: "created" } },
   ]);
   capturePreImage({
     stateDir: s.stateDir,

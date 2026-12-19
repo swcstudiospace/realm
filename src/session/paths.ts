@@ -62,6 +62,16 @@ export function resetJournalPathOf(stateDir: string, sessionId: string): string 
   return join(resetsDirOf(stateDir), recordFileName(sessionId));
 }
 
+// The directory of one session's reset lock (FF-S-8): the lock file of src/session/reset-lock.ts lives in it, outside every
+// workspace root and apart from the journal directory, so the journal listing never sees it. The session id gate matches
+// resetJournalPathOf.
+export function resetLockDirOf(stateDir: string, sessionId: string): string {
+  if (!isSessionId(sessionId)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return join(stateDir, "reset-locks", sessionId);
+}
+
 // Break-glass (Realm 20, E20): one store file per session under the state directory's break-glass directory, outside every
 // workspace root. The session id gate matches bindingLockPathOf.
 export function breakGlassDirOf(stateDir: string): string {

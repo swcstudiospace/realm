@@ -8,16 +8,17 @@ The command is RES-04 (decision D19-6 and D19-9, `docs/integration/runtime-decis
 
 ```
 realm checkpoint create --workspace <absolute dir> --id <checkpoint-id>
-realm checkpoint restore --workspace <absolute dir> --id <checkpoint-id>
+realm checkpoint restore --workspace <absolute dir> --id <checkpoint-id> [--fence <fencing token>]
 realm checkpoint boundary --workspace <absolute dir> --phase <phase> [--label <label>] [--iteration <iteration>] [--receipt <absolute file>] [--fence <fencing token>]
-realm checkpoint restore --workspace <absolute dir> --phase <phase> [--label <label>] [--iteration <iteration>]
+realm checkpoint restore --workspace <absolute dir> --phase <phase> [--label <label>] [--iteration <iteration>] [--fence <fencing token>]
 realm checkpoint lineage (--workspace <absolute dir> | --session <session-id>) [--json]
 realm checkpoint verify (--workspace <absolute dir> | --session <session-id>) [--head <hash>]
 ```
 
 `create` and `restore` are described first; [Phase-boundary snapshots](#phase-boundary-snapshots) and [Lineage](#lineage) describe the other three.
 
-- Both flags are required. Each is given once, in either order.
+- `--workspace` and `--id` are required. Each is given once, in either order.
+- `restore` (by `--id` or by `--phase`) also takes an optional `--fence <fencing token>`. A restore overwrites the workspace, so on a session with a live lease (`docs/leases.md`) it runs only under the holder's current token; without one it is refused `LEASE_HELD` (a stale token `LEASE_STALE_TOKEN`, a fenced session `SESSION_FENCED`) with a `lease.reject` audit line and nothing written. A session that was never leased is unaffected. A boundary snapshot taken in the CLI process, because no daemon answered, applies the same fence; one the daemon takes is fenced by the daemon.
 - `--workspace` is an absolute path. It is resolved to its real path, so a symbolic link to the project names the same session as the project itself.
 - `--id` must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`.
 
