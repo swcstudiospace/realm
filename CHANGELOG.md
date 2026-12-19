@@ -4,6 +4,12 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.40] - 2026-12-19
+
+### Fixed
+- fix(health): monitor heal wired to restart seams, monotonic SLI windows, durable budgets, wedge/broker/start SLIs (Realm 20 FF-H-5,6,7,11) (#434) (4bfd8eb3)
+- fix(budgets): disk budget bounds the footprint and every snapshot path; per-loop budgets (Realm 20 FF-H-1,2,3,4) (#437) (ea3e5745)
+
 ## [0.18.39] - 2026-12-19
 
 ### Fixed
