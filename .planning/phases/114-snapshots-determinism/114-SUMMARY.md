@@ -2,7 +2,7 @@
 
 ## Status
 
-Code merged to main in three PRs: #416 (E17, squash `27acac6d`), #417 (E2 + E8, squash `5114b1d5`) and #425 (E18, squash `86d17b6b`). All CI checks on each PR were reported green by the merging session (no check-run link is cited here; see each PR on GitHub) (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). The Muse Code Review was waived by the owner for the Realm 20 programme (owner instruction as reported by the merging session; the instruction is not recorded in this repository); no 5/5 is claimed. Not deployed and not live-proven. The Phase 116 review judged E2, E8, E17 and E18 **partial**.
+Code merged to main in three PRs: #416 (E17, squash `27acac6d`), #417 (E2 + E8, squash `5114b1d5`) and #425 (E18, squash `86d17b6b`). All CI checks on each PR were reported green by the merging session (unverified from this repository: no check-run link is cited; see each PR on GitHub) (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). No Muse Code Review 5/5 was reached and none is claimed. The merging session reported an owner waiver of the review for the Realm 20 programme; no record of that waiver is in this repository, so the merge basis is unverified here and this summary does not rely on it. Not deployed and not live-proven. The Phase 116 review judged E2, E8, E17 and E18 **partial**.
 
 ## Tracking
 
@@ -22,11 +22,11 @@ A rewind point existed only as an ad-hoc checkpoint, with no record of how snaps
 
 ## Verification (receipts)
 
-- CI green on #416, #417 and #425 (as reported; see Status). The determinism gate and its comparator are hermetic (no Podman); #416 also fixed the build-smoke pin of apt to the snapshot archive. The reset proof is hermetic with a fake driver (`test/support/reset-fixture.ts`, `docs/reset.md`). The host is seccomp-confined, so the daemon-entry end-to-end suites ran only in CI.
+- CI green on #416, #417 and #425 (as reported by the merging session, unverified here; see Status). The determinism gate and its comparator are hermetic (no Podman); #416 also fixed the build-smoke pin of apt to the snapshot archive. The reset proof is hermetic with a fake driver (`test/support/reset-fixture.ts`, `docs/reset.md`). The host is seccomp-confined, so the daemon-entry end-to-end suites ran only in CI.
 - Phase 116 review (Deliverable B section 3, tree `86d17b6b`): E2, E8, E17, E18 **partial**.
 
 ## Owed / boundaries
 
 - No live reset has been run, no live mid-loop rewind, and no real two-build image comparison (`docs/integration/toolchains.md` states reproducibility is audited, not measured). Deploy is an owner operation.
 - A full-estate Great Reset stays an owner operation by design (one session per run).
-- Fix-forward debt filed under SPE-51386 (High): SPE-52494 (reset rollback wedges when no snapshot was taken), SPE-52493 (boundary snapshot needs a stop-free path and restore-by-phase), SPE-52497 (retention can silently delete boundary snapshots), SPE-52502 (escaping symlinks and special files in a snapshot block snapshot/reset).
+- Fix-forward debt, High (reported filed under SPE-51386; tracker state not verifiable from this repository): SPE-52494 (reset rollback wedges when no snapshot was taken), SPE-52493 (boundary snapshot needs a stop-free path and restore-by-phase), SPE-52497 (retention can silently delete boundary snapshots), SPE-52502 (escaping symlinks and special files in a snapshot block snapshot/reset).

@@ -2,7 +2,7 @@
 
 ## Status
 
-Code merged to main in three PRs: #425 (E7, E11, E12, E14, squash `86d17b6b`), #419 (E15 + E19, squash `82ca3c46`) and #428 (E13, squash `b12b7bb8`). All CI checks on the merged PRs were reported green by the merging session (no check-run link is cited here; see each PR on GitHub) (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). The Muse Code Review was waived by the owner for the Realm 20 programme and for #428 (owner instruction as reported by the merging session; the instruction is not recorded in this repository); no 5/5 is claimed. Not deployed and not live-proven. The Phase 116 review judged E7, E11, E12, E14, E15 and E19 **partial** (E12's heal half effectively not landed) and E13 was not on the reviewed tree (merged afterwards in #428; not reviewed).
+Code merged to main in three PRs: #425 (E7, E11, E12, E14, squash `86d17b6b`), #419 (E15 + E19, squash `82ca3c46`) and #428 (E13, squash `b12b7bb8`). All CI checks on the merged PRs were reported green by the merging session (unverified from this repository: no check-run link is cited; see each PR on GitHub) (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). No Muse Code Review 5/5 was reached and none is claimed. The merging session reported an owner waiver of the review for the Realm 20 programme and for #428; no record of that waiver is in this repository, so the merge basis is unverified here and this summary does not rely on it. Not deployed and not live-proven. The Phase 116 review judged E7, E11, E12, E14, E15 and E19 **partial** (E12's heal half effectively not landed) and E13 was not on the reviewed tree (merged afterwards in #428; not reviewed).
 
 ## Tracking
 
@@ -25,7 +25,7 @@ The ten-sandbox cap, sandbox health, verification isolation and resource use wer
 
 ## Verification (receipts)
 
-- CI green on #419 and #425 (as reported; see Status). Local gates were scoped to the touched files; the host is seccomp-confined, so the daemon-entry end-to-end suites ran only in CI.
+- CI green on #419 and #425 (as reported by the merging session, unverified here; see Status). Local gates were scoped to the touched files; the host is seccomp-confined, so the daemon-entry end-to-end suites ran only in CI.
 - Phase 116 review (Deliverable B section 3, tree `86d17b6b`): E7, E11, E12, E14, E15, E19 **partial**; E13 not on the reviewed tree (merged afterwards in #428; not reviewed).
 
 ## Owed / boundaries
@@ -35,4 +35,4 @@ The ten-sandbox cap, sandbox health, verification isolation and resource use wer
 - Disk budget (`diskMb`) bounds the checkpoint directory only. The monitor's heal seam wires no restart, so a sustained-burn heal cannot restart anything.
 - Cap changes remain an owner operation.
 - E13 (merged in #428) has no crash-recovery journal in v1; not deployed or live-proven.
-- Fix-forward debt filed under SPE-51386 (High): SPE-52508 (clean room not hermetic under an overlay), SPE-52517 and SPE-52518 (disk budget scope and snapshot coverage), SPE-52521 (heal cannot restart), SPE-52526 (drift sentinel ignores warm-pool slots, no reprovision proposal).
+- Fix-forward debt, High (reported filed under SPE-51386; tracker state not verifiable from this repository): SPE-52508 (clean room not hermetic under an overlay), SPE-52517 and SPE-52518 (disk budget scope and snapshot coverage), SPE-52521 (heal cannot restart), SPE-52526 (drift sentinel ignores warm-pool slots, no reprovision proposal).

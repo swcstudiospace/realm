@@ -515,7 +515,7 @@ Size key: S = about a week, one module; M = a phase, two to four modules, hermet
 
 Scope: E1/E6 (receipts, preflight), E3 (lifecycle), E4/E10 (confinement, egress contracts), E5 (leases), E2/E8 (snapshots, lineage), E7 (warm pool), E9 (brokers), E11/E12 (drift, health), E14 (clean room), E15 (budgets), E17 (images), E18 (reset), E19 (events). E13, E16 and E20 are in flight and are not reviewed.
 
-**66 findings: 15 High, 32 Medium, 19 Low** (Low includes the two 'Low-Medium' and one 'Low/Medium' items; 'Medium/High' counted as High). Every finding below was read in code by a reviewer; the lead re-read the headline ones (Section 4). None was run: no test, build or live check was executed.
+**66 findings: 15 High, 35 Medium, 16 Low** (a split rating is counted at its higher band: 'Medium/High' FF-H-10 as High; 'Low-Medium' FF-L-8 and FF-L-9 and 'Low/Medium' FF-H-9 as Medium). Every finding below was read in code by a reviewer; the lead re-read the headline ones (Section 4). None was run: no test, build or live check was executed.
 
 ### 2.1 Cross-cutting themes (lead synthesis)
 
@@ -1094,7 +1094,7 @@ Verdict vocabulary: landed / partial / not-landed / in flight. Verdicts judge th
 
 Totals: 1 landed (E3), 16 partial (E1, E2, E4, E5, E6, E7, E8, E9, E10, E11, E12, E14, E15, E17, E18, E19), 3 in flight (E13, E16, E20), 0 not-landed. E12's heal half is effectively not-landed (a heal on the monitor path cannot restart anything).
 
-Accounting hygiene for the Linear side (read from the issues, not the repo):
+Accounting hygiene for the Linear side (read from the issues on 2026-12-19, not the repo; not verifiable from this repository):
 - Linear still shows E2, E4, E7, E8, E9, E10, E11, E12, E14, E15, E17, E18 and E19 as Backlog although code for each is on `main` (PRs #416 to #419 and #425). E5 is In Progress. Status should move to reflect 'code landed, done-when not met', not Done.
 - E1, E3 and E6 are Done: E3 matches the code; E1 and E6 are Done on the Realm-side deliverable, with the Core/Substrate consumption of E6 explicitly deferred in `.planning/phases/111-binding-receipts-preflight/111-SUMMARY.md` ('Owed / boundaries').
 - Duplicate issues exist for three enhancements: E11 (SPE-51406 and SPE-52110), E12 (SPE-51408 and SPE-52107) and E13 (SPE-51410 and SPE-52108); the E-numbered issues above were read by title and description only.
