@@ -49,6 +49,7 @@ import { controlSocketPath, type EnvironmentLike } from "../session/paths.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import { readWorkspacePin } from "../session/workspace-pin.js";
 import { runPreflightCommand, type PreflightDeps } from "./preflight.js";
+import { authorityOf, receiptAuthorityOver } from "./receipt-authority.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 const RESET_USAGE =
@@ -59,7 +60,7 @@ const RESET_USAGE =
   " (exactly one session; a list, a wildcard or \"all\" is refused)";
 
 // The state name of a stopped session, read from the lifecycle contract rather than copied (src/core/lifecycle-contract.ts).
-const STOPPED_STATE = lifecycleContract().programmeStates.bound.daemonState;
+const STOPPED_STATE = lifecycleContract().initialState;
 
 // What a port builder is given: everything the production ports are made of.
 export interface ResetPortsContext {
@@ -188,6 +189,8 @@ function productionPorts(deps: ResetCliDeps, context: ResetPortsContext): ResetP
     timeoutMs: deps.timeoutMs,
     env: context.env,
     now: context.now,
+    stateDir: stateRoot,
+    authority: receiptAuthorityOver(stateRoot, context.now),
   };
   return {
     sandboxActive,
@@ -217,12 +220,12 @@ function productionPorts(deps: ResetCliDeps, context: ResetPortsContext): ResetP
       }
       return parsed;
     },
-    bindingLive: async (receipt) => {
+    bindingPresentation: async (receipt) => {
       const result = await runPreflightCommand(["--verify", "binding-receipt", "--workspace", entry.workspaceRoot], {
         ...preflight,
         readReceiptFile: () => JSON.stringify(receipt),
       });
-      return result.exitCode === 0;
+      return { live: result.exitCode === 0, authority: authorityOf(preflight.authority, receipt.sessionId) };
     },
     checkpoints: libraryCheckpointOps({
       stateRoot,

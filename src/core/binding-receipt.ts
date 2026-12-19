@@ -3,13 +3,19 @@
 // that a loop presents at every phase seam: no live binding, no phase start.
 // This module is the versioned, citable form of that credential: the receipt
 // shape, its canonical content digest (a recomputable self-consistency check,
-// not an issuance proof), the issuance invariants, and the seam verdict a
+// not an issuance proof), the Ed25519 signature over that digest (the
+// issuance proof: only the holder of the signing key can produce a receipt
+// the seam accepts), the binding instance the receipt names (the session's
+// epoch and lease fencing counter, so a down/up, a reap, a reset or a fence
+// invalidates it), the issuance invariants, and the seam verdict a
 // presentation earns. It is pure: it reads no environment, no clock and no
 // filesystem. The live facts a verdict needs (the current time, whether the
-// named binding is still live) arrive in the presentation; the callable
-// service that gathers them is src/cli/preflight.ts (E6, SPE-51390).
+// named binding is still live, the binding instance now, the public key the
+// verifier trusts) arrive in the presentation; the callable service that
+// gathers them is src/cli/preflight.ts (E6, SPE-51390).
 
-import { createHash } from "node:crypto";
+import { Buffer } from "node:buffer";
+import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
 
 // The stable identifier of this contract, cited by receipts and seam verdicts.
 export const BINDING_RECEIPT_CONTRACT_ID = "realm-binding-receipt";
@@ -17,7 +23,7 @@ export const BINDING_RECEIPT_CONTRACT_ID = "realm-binding-receipt";
 // The contract version. Bump only with a change to the receipt shape, the
 // digest body, or the refusal vocabulary below; verifiers accept exactly the
 // version they publish, so a receipt of another version is malformed here.
-export const BINDING_RECEIPT_VERSION = "1.0";
+export const BINDING_RECEIPT_VERSION = "1.1";
 
 // The one seam a version 1 receipt credentials: the start of a loop phase.
 // A receipt is scoped to exactly one workspace, one session and one host.
@@ -51,6 +57,11 @@ export const BINDING_RECEIPT_MIN_TTL_SECONDS = 30;
 // The longest lifetime a receipt may carry: above it the credential
 // outlives any plausible phase.
 export const BINDING_RECEIPT_MAX_TTL_SECONDS = 3600;
+// The clock-skew leeway a seam applies to a receipt's window when it names none: a verifier on another host, or after a clock
+// step, must not refuse a fresh receipt or honour a stale one by more than this. The window is widened by it on both sides.
+export const BINDING_RECEIPT_DEFAULT_SKEW_SECONDS = 30;
+// The largest leeway a presentation may carry: a larger value is clamped to it, so a verifier cannot widen the window without bound.
+const BINDING_RECEIPT_MAX_SKEW_SECONDS = 300;
 
 // The same bounded id shape the session paths and capability tokens validate
 // locally (a local copy, as in src/session/paths.ts and src/cli/ssh-broker.ts:
@@ -61,6 +72,13 @@ const CHECK_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
 const ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 const MAX_CHECKS = 16;
+const SIGNER_PATTERN = /^[0-9a-f]{64}$/;
+const SIGNATURE_PATTERN = /^[0-9a-f]{128}$/;
+// The domain the signature covers ahead of the receipt digest, so a signature over a receipt digest is never a signature over
+// another document's bytes from the same key (the anchor key signs other documents).
+const SIGNATURE_DOMAIN = "realm-binding-receipt-signature\n";
+// The fixed prefix of the SPKI DER of an Ed25519 public key; the 32 raw key bytes follow it.
+const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
 // One evaluated binding check the PASS rests on. A receipt carries only the
 // checks of its own evaluation, each with its outcome; a receipt is issued
@@ -70,15 +88,41 @@ export interface BindingCheck {
   readonly outcome: "pass" | "fail";
 }
 
+// The binding instance a receipt names: which life of the session it credentials. epoch identifies the session's current runner
+// (a digest, never a process id), and fencingCounter is the session's lease fencing counter when the receipt was issued, so a
+// down and up, a wedge reap, a reset recreate or a fence (each starts a new runner or advances the counter) leaves a receipt
+// issued before it naming a binding that no longer exists.
+export interface BindingInstance {
+  readonly epoch: string;
+  readonly fencingCounter: number;
+}
+
+// The signing half of the issuance proof: an Ed25519 key as the anchor keypair exposes it (src/audit/anchor.ts Ed25519Signer).
+export interface ReceiptSigner {
+  readonly publicKey: Uint8Array;
+  sign(message: Uint8Array): Uint8Array;
+}
+
+// What the verifier trusts independently of the receipt: the hex of the Ed25519 public key receipts are accepted from (absent when
+// the verifier holds none, which refuses every receipt as unauthenticated) and the session's binding instance now (absent when it
+// cannot be read, which refuses as superseded: fail closed).
+export interface ReceiptAuthority {
+  readonly signerPublicKey: string | undefined;
+  readonly instance: BindingInstance | undefined;
+}
+
 // The binding receipt: the loop credential a pre-flight PASS issues. The
 // digest covers every field except the digest itself, in the canonical form
 // below, so a consumer can recompute it and prove the body has not been
 // altered since issuance. The digest proves self-consistency, not issuance:
 // anyone can recompute it over a forged body, so a passing digest alone is
-// never a credential — the seam verdict must still check the host, the
-// window, and the caller's live binding. checksDigest covers the check set
-// alone, so a verdict provenance graph can cite the evidence a PASS rested
-// on without citing the whole credential.
+// never a credential: signature is the issuer's Ed25519 signature over the
+// digest (domain-separated), made with the key whose public half is signer,
+// and the seam accepts a receipt only when signer is the key it trusts and
+// the signature verifies. The seam verdict must still check the host, the
+// window, the binding instance and the caller's live binding. checksDigest
+// covers the check set alone, so a verdict provenance graph can cite the
+// evidence a PASS rested on without citing the whole credential.
 export interface BindingReceipt {
   readonly contractId: typeof BINDING_RECEIPT_CONTRACT_ID;
   readonly contractVersion: typeof BINDING_RECEIPT_VERSION;
@@ -91,7 +135,11 @@ export interface BindingReceipt {
   readonly ttlSeconds: number;
   readonly checks: readonly BindingCheck[];
   readonly checksDigest: string;
+  readonly epoch: string;
+  readonly fencingCounter: number;
+  readonly signer: string;
   readonly digest: string;
+  readonly signature: string;
 }
 
 // Canonical JSON: object keys sorted at every depth (the same rule as
@@ -128,7 +176,7 @@ export function bindingChecksDigest(checks: readonly BindingCheck[]): string {
   return digestOf("realm-binding-receipt-checks", { checks });
 }
 
-// The fields the receipt digest covers: everything except the digest itself.
+// The fields the receipt digest covers: everything except the digest itself and the signature over it.
 function receiptBody(receipt: BindingReceipt): Record<string, unknown> {
   return {
     contractId: receipt.contractId,
@@ -142,14 +190,17 @@ function receiptBody(receipt: BindingReceipt): Record<string, unknown> {
     ttlSeconds: receipt.ttlSeconds,
     checks: receipt.checks,
     checksDigest: receipt.checksDigest,
+    epoch: receipt.epoch,
+    fencingCounter: receipt.fencingCounter,
+    signer: receipt.signer,
   };
 }
 
-// The digest a receipt body must carry. Exported so consumers (and the seam)
+// The digest a receipt body must carry (the body excludes the digest and the signature). Exported so consumers (and the seam)
 // verify a presented receipt by the same rule the issuer used. The digest
 // proves only that the body is unchanged since the last recomputation: a
 // forged body with a freshly recomputed digest still passes this check, so
-// the digest alone never proves the pre-flight ever ran.
+// the digest alone never proves the pre-flight ever ran; the signature does.
 export function bindingReceiptDigest(receipt: BindingReceipt): string {
   return digestOf("realm-binding-receipt", receiptBody(receipt));
 }
@@ -158,13 +209,51 @@ function isIsoTimestamp(value: unknown): value is string {
   return typeof value === "string" && ISO_PATTERN.test(value) && !Number.isNaN(Date.parse(value));
 }
 
+// A canonical absolute path spelling: it starts with a slash, names at least one segment, has no empty, `.` or `..` segment (so no
+// `//` and no trailing slash) and no control character. A receipt carries the realpath of its workspace, so one session has one
+// spelling and the boundary compares it byte for byte; a non-canonical spelling is not a receipt workspace.
 function isWorkspaceRoot(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.startsWith("/") &&
-    value.length > 1 &&
-    !value.split("/").includes("..")
-  );
+  if (typeof value !== "string" || !value.startsWith("/") || value.length <= 1) {
+    return false;
+  }
+  if (value.split("/").slice(1).some((segment) => segment === "" || segment === "." || segment === "..")) {
+    return false;
+  }
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isFencingCounter(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+// The signature a signer makes over a receipt digest: Ed25519 over the domain and the digest, as lowercase hex.
+function signDigest(signer: ReceiptSigner, digest: string): string {
+  return Buffer.from(signer.sign(Buffer.from(`${SIGNATURE_DOMAIN}${digest}`, "utf8"))).toString("hex");
+}
+
+// Whether signature is a valid signature over digest by the Ed25519 public key given as 64 hex characters. A key or signature
+// that is not well-formed verifies nothing.
+function signatureHolds(publicKeyHex: string, digest: string, signature: string): boolean {
+  if (!SIGNER_PATTERN.test(publicKeyHex) || !SIGNATURE_PATTERN.test(signature)) {
+    return false;
+  }
+  try {
+    const key = createPublicKey({
+      key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(publicKeyHex, "hex")]),
+      format: "der",
+      type: "spki",
+    });
+    return verifySignature(null, Buffer.from(`${SIGNATURE_DOMAIN}${digest}`, "utf8"), key, Buffer.from(signature, "hex"));
+  } catch {
+    // A key the crypto library cannot load is not a key that verified.
+    return false;
+  }
 }
 
 function isCheck(value: unknown): value is BindingCheck {
@@ -187,9 +276,10 @@ function isCheck(value: unknown): value is BindingCheck {
 // key set, the published literals, bounded ids, ISO stamps whose difference
 // is the stated TTL, every carried check a pass (a receipt is issued only on
 // a pass; the digest is an unauthenticated sha256 anyone can recompute, so a
-// fail-carrying receipt must not pass even the shape gate), and digests of
-// the right shape. The digest VALUES are not compared here; that is
-// verifyBindingReceipt's step, so a tampered receipt is refused as
+// fail-carrying receipt must not pass even the shape gate), a canonical
+// workspace spelling, and digests, instance, signer and signature of the
+// right shape. The digest and signature VALUES are not compared here; that
+// is verifyBindingReceipt's step, so a tampered receipt is refused as
 // digest-mismatch, not as malformed.
 export function isBindingReceipt(value: unknown): value is BindingReceipt {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -203,11 +293,15 @@ export function isBindingReceipt(value: unknown): value is BindingReceipt {
     "contractId",
     "contractVersion",
     "digest",
+    "epoch",
     "expiresAt",
+    "fencingCounter",
     "host",
     "issuedAt",
     "purpose",
     "sessionId",
+    "signature",
+    "signer",
     "ttlSeconds",
     "workspace",
   ];
@@ -253,7 +347,14 @@ export function isBindingReceipt(value: unknown): value is BindingReceipt {
     typeof record["checksDigest"] === "string" &&
     DIGEST_PATTERN.test(record["checksDigest"]) &&
     typeof record["digest"] === "string" &&
-    DIGEST_PATTERN.test(record["digest"])
+    DIGEST_PATTERN.test(record["digest"]) &&
+    typeof record["epoch"] === "string" &&
+    DIGEST_PATTERN.test(record["epoch"]) &&
+    isFencingCounter(record["fencingCounter"]) &&
+    typeof record["signer"] === "string" &&
+    SIGNER_PATTERN.test(record["signer"]) &&
+    typeof record["signature"] === "string" &&
+    SIGNATURE_PATTERN.test(record["signature"])
   );
 }
 
@@ -266,6 +367,9 @@ export interface BindingReceiptInput {
   readonly checks: readonly BindingCheck[];
   readonly issuedAt: Date;
   readonly ttlSeconds?: number;
+  // The binding instance the PASS was evaluated against, and the key that signs the receipt.
+  readonly instance: BindingInstance;
+  readonly signer: ReceiptSigner;
 }
 
 // Issues the receipt for one evaluated PASS. The invariants are the
@@ -296,6 +400,13 @@ export function issueBindingReceipt(input: BindingReceiptInput): BindingReceipt 
   if (Number.isNaN(input.issuedAt.getTime())) {
     throw new Error("binding receipt: the issuance time is not a valid date");
   }
+  if (!DIGEST_PATTERN.test(input.instance.epoch) || !isFencingCounter(input.instance.fencingCounter)) {
+    throw new Error("binding receipt: the binding instance is malformed");
+  }
+  const signerHex = Buffer.from(input.signer.publicKey).toString("hex");
+  if (!SIGNER_PATTERN.test(signerHex)) {
+    throw new Error("binding receipt: the signer must be an Ed25519 public key");
+  }
   const checks: readonly BindingCheck[] = Object.freeze(
     input.checks.map((check) => Object.freeze({ id: check.id, outcome: check.outcome })),
   );
@@ -313,20 +424,31 @@ export function issueBindingReceipt(input: BindingReceiptInput): BindingReceipt 
     ttlSeconds,
     checks,
     checksDigest: bindingChecksDigest(checks),
+    epoch: input.instance.epoch,
+    fencingCounter: input.instance.fencingCounter,
+    signer: signerHex,
     digest: "",
+    signature: "",
   };
-  return Object.freeze({ ...partial, digest: bindingReceiptDigest(partial) });
+  const digest = bindingReceiptDigest(partial);
+  return Object.freeze({ ...partial, digest, signature: signDigest(input.signer, digest) });
 }
 
 // Why a seam presentation was refused. The order verifyBindingReceipt
 // applies them is part of the contract: shape first (malformed), then the
-// self-verifying digest (digest-mismatch), then the binding the receipt
-// names against the seam's binding (binding-mismatch), then the receipt's
-// own window (not-yet-valid, expired), then the live fact (binding-not-live).
+// self-verifying digest (digest-mismatch), then the issuance proof
+// (unauthenticated: the signer is not the key the verifier trusts, or the
+// signature does not verify), then the binding the receipt names against the
+// seam's binding (binding-mismatch), then the binding instance
+// (binding-superseded: the session's epoch or fencing counter moved on since
+// issuance), then the receipt's own window (not-yet-valid, expired), then
+// the live fact (binding-not-live).
 export type ReceiptRefusal =
   | "malformed"
   | "digest-mismatch"
+  | "unauthenticated"
   | "binding-mismatch"
+  | "binding-superseded"
   | "not-yet-valid"
   | "expired"
   | "binding-not-live";
@@ -342,14 +464,31 @@ export interface ReceiptVerdict {
 
 // What a seam presents alongside the receipt: the binding the seam guards
 // (the workspace and its current session, as the seam reads them now), the
-// seam's clock, and whether the named binding is live at presentation time.
-// The liveness fact is the seam's own live re-evaluation, never the
-// receipt's claim: an unexpired receipt over a dead binding is refused.
+// seam's clock, the verifier's own authority (the key it trusts and the
+// binding instance now), and whether the named binding is live at
+// presentation time. The liveness fact is the seam's own live re-evaluation,
+// never the receipt's claim: an unexpired receipt over a dead binding is
+// refused. skewSeconds widens the window on both sides (a verifier on another
+// host, or after a clock step); absent it is zero, and it is clamped to
+// BINDING_RECEIPT_MAX_SKEW_SECONDS.
 export interface ReceiptPresentation {
   readonly workspace: string;
   readonly sessionId: string;
   readonly now: Date;
   readonly bindingLive: boolean;
+  readonly authority: ReceiptAuthority;
+  readonly skewSeconds?: number;
+}
+
+// What the phase-boundary seam presents: the same binding and clock, and the key the verifier trusts. The boundary snapshot
+// runs only while the session is stopped, so there is no live binding or current instance to compare; everything else the full
+// seam checks still holds.
+export interface BoundaryPresentation {
+  readonly workspace: string;
+  readonly sessionId: string;
+  readonly now: Date;
+  readonly signerPublicKey: string | undefined;
+  readonly skewSeconds?: number;
 }
 
 function verdict(reason: "accepted" | ReceiptRefusal): ReceiptVerdict {
@@ -361,47 +500,101 @@ function verdict(reason: "accepted" | ReceiptRefusal): ReceiptVerdict {
   });
 }
 
-// Verifies one presented receipt at a phase seam. The receipt is accepted
-// only when it is a well-formed version 1 receipt (which carries only pass
-// checks), its digest recomputes over its own body, it names the supported
-// host, it names the seam's workspace and current session, the seam's clock
-// is inside its window, and the named binding is still live. The digest
-// proves only self-consistency, not issuance: the host check is what stops
-// a forged digest-passing receipt for another host.
-export function verifyBindingReceipt(receipt: unknown, presentation: ReceiptPresentation): ReceiptVerdict {
+function skewMs(skewSeconds: number | undefined): number {
+  if (skewSeconds === undefined || !Number.isFinite(skewSeconds) || skewSeconds <= 0) {
+    return 0;
+  }
+  return Math.min(skewSeconds, BINDING_RECEIPT_MAX_SKEW_SECONDS) * 1000;
+}
+
+// The facts every seam shares, in the contract's order: shape, digest, issuance proof, binding, window. Returns a refusal reason,
+// or the checked receipt when all passed. The instance and liveness steps differ per seam and run after the binding step.
+function judgeCommon(
+  receipt: unknown,
+  seam: { readonly workspace: string; readonly sessionId: string; readonly signerPublicKey: string | undefined },
+): BindingReceipt | ReceiptRefusal {
   if (!isBindingReceipt(receipt)) {
-    return verdict("malformed");
+    return "malformed";
   }
   if (bindingReceiptDigest(receipt) !== receipt.digest || bindingChecksDigest(receipt.checks) !== receipt.checksDigest) {
-    return verdict("digest-mismatch");
+    return "digest-mismatch";
   }
-  // A fail-carrying receipt never reaches this line: the shape guard above
-  // already refused it as malformed (a receipt is issued only on a pass).
-  // The check set must be exactly the two live probes: an arbitrary all-pass
-  // set with recomputed (unauthenticated) digests is a forged credential, not
-  // evidence the pre-flight ran. Same step as the host check: binding evidence
-  // that does not name this binding is a binding mismatch, never a pass.
+  // The digest is an unkeyed sha256 anyone can recompute over a forged body. The issuance proof is the signature: the receipt
+  // must name the key the verifier trusts, and that key must have signed this digest.
+  if (seam.signerPublicKey === undefined || receipt.signer !== seam.signerPublicKey || !signatureHolds(receipt.signer, receipt.digest, receipt.signature)) {
+    return "unauthenticated";
+  }
+  // The check set must be exactly the two live probes, and the host the supported one: binding evidence that does not name this
+  // binding is a binding mismatch, never a pass.
   if (
     receipt.checks.length !== BINDING_RECEIPT_EXPECTED_CHECK_IDS.length ||
     receipt.checks.some((check, index) => check.id !== BINDING_RECEIPT_EXPECTED_CHECK_IDS[index])
   ) {
-    return verdict("binding-mismatch");
+    return "binding-mismatch";
   }
   if (receipt.host !== BINDING_RECEIPT_SUPPORTED_HOST) {
-    return verdict("binding-mismatch");
+    return "binding-mismatch";
   }
-  if (receipt.workspace !== presentation.workspace || receipt.sessionId !== presentation.sessionId) {
-    return verdict("binding-mismatch");
+  if (receipt.workspace !== seam.workspace || receipt.sessionId !== seam.sessionId) {
+    return "binding-mismatch";
   }
-  const nowMs = presentation.now.getTime();
-  if (Number.isNaN(nowMs) || nowMs < Date.parse(receipt.issuedAt)) {
-    return verdict("not-yet-valid");
+  return receipt;
+}
+
+// The window step: the seam's clock inside the receipt's window widened by the leeway on both sides.
+function judgeWindow(receipt: BindingReceipt, now: Date, skewSeconds: number | undefined): ReceiptRefusal | undefined {
+  const nowMs = now.getTime();
+  const leewayMs = skewMs(skewSeconds);
+  if (Number.isNaN(nowMs) || nowMs < Date.parse(receipt.issuedAt) - leewayMs) {
+    return "not-yet-valid";
   }
-  if (nowMs >= Date.parse(receipt.expiresAt)) {
-    return verdict("expired");
+  if (nowMs >= Date.parse(receipt.expiresAt) + leewayMs) {
+    return "expired";
+  }
+  return undefined;
+}
+
+// Verifies one presented receipt at a phase seam. The receipt is accepted
+// only when it is a well-formed version 1.1 receipt (which carries only pass
+// checks), its digest recomputes over its own body, the signature over that
+// digest verifies under the key the verifier trusts, it names the supported
+// host, it names the seam's workspace and current session, it names the
+// session's binding instance as it is now (same epoch and fencing counter),
+// the seam's clock is inside its window (with the stated leeway), and the
+// named binding is still live. The digest proves only self-consistency; the
+// signature is the issuance proof.
+export function verifyBindingReceipt(receipt: unknown, presentation: ReceiptPresentation): ReceiptVerdict {
+  const common = judgeCommon(receipt, {
+    workspace: presentation.workspace,
+    sessionId: presentation.sessionId,
+    signerPublicKey: presentation.authority.signerPublicKey,
+  });
+  if (typeof common === "string") {
+    return verdict(common);
+  }
+  const accepted = common;
+  const { instance } = presentation.authority;
+  if (instance === undefined || accepted.epoch !== instance.epoch || accepted.fencingCounter !== instance.fencingCounter) {
+    return verdict("binding-superseded");
+  }
+  const window = judgeWindow(accepted, presentation.now, presentation.skewSeconds);
+  if (window !== undefined) {
+    return verdict(window);
   }
   if (!presentation.bindingLive) {
     return verdict("binding-not-live");
   }
   return verdict("accepted");
+}
+
+// Verifies a receipt at the phase-boundary snapshot (Realm 20 E2): the full seam minus the two facts a stopped session cannot
+// give, the binding instance and the live binding. A forged, mismatched, expired or other-host receipt is refused, so the
+// digest the lineage records is the digest of a receipt the issuer signed for this project.
+export function verifyBindingReceiptAtBoundary(receipt: unknown, presentation: BoundaryPresentation): ReceiptVerdict {
+  const common = judgeCommon(receipt, presentation);
+  if (typeof common === "string") {
+    return verdict(common);
+  }
+  const window = judgeWindow(common, presentation.now, presentation.skewSeconds);
+  return verdict(window ?? "accepted");
 }

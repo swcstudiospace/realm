@@ -154,3 +154,36 @@ export function transitionVerdict(from: State, to: State): TransitionVerdict {
     to,
   });
 }
+
+// The facts the programme-plane state of a session is derived from, beside its daemon state: whether the workspace binding is held
+// (a workspace pin or registry entry exists for it), whether a checkpoint record exists for it, and whether a run of the session
+// has ended with its records retained (a stop passed through stopping to unbound).
+export interface ProgrammeFacts {
+  readonly daemonState: State;
+  readonly bindingHeld: boolean;
+  readonly checkpointed: boolean;
+  readonly runEnded: boolean;
+}
+
+// The programme-plane state a session is in now, or null when its facts name none of the five (an errored session, or an unbound
+// one that was never bound and never ran). The mapping above is its definition: connecting is provisioning; active is active,
+// or checkpointed when a checkpoint record exists (the orthogonal marker); stopping is sealed's passage; and unbound is sealed
+// when a run ended with its records retained, bound when the binding is held and no run has ended, and none when neither, so
+// "bound" and "never bound" are told apart by the binding fact, not by the daemon state they share.
+export function programmeStateOf(facts: ProgrammeFacts): ProgrammeStateName | null {
+  switch (facts.daemonState) {
+    case CONNECTING_STATE:
+      return "provisioning";
+    case ACTIVE_STATE:
+      return facts.checkpointed ? "checkpointed" : "active";
+    case STOPPING_STATE:
+      return "sealed";
+    case UNBOUND_STATE:
+      if (facts.runEnded) {
+        return "sealed";
+      }
+      return facts.bindingHeld ? "bound" : null;
+    default:
+      return null;
+  }
+}

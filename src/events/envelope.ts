@@ -26,6 +26,8 @@ export type EventName =
   | "realm.lifecycle.transition"
   | "realm.lifecycle.transition.rejected"
   | "realm.binding.receipt.issued"
+  | "realm.binding.receipt.verified"
+  | "realm.binding.receipt.refused"
   | "realm.reap.completed"
   | "realm.reconcile.completed"
   | "realm.budget.breach"

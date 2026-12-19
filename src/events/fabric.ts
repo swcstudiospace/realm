@@ -61,11 +61,12 @@ export function emitReapCompleted(events: EventEmitter, report: ReapSummary): vo
 
 // Emits the receipt-issued event of a pre-flight (E1/E6): the receipt's digests, host and window under the receipt's own session.
 // The digest proves self-consistency, not issuance, so the event is a report of an issuance by the CLI process that made it, never
-// a credential; the workspace path is left out.
-export function emitReceiptIssued(events: EventEmitter, receipt: BindingReceipt): void {
+// a credential; the workspace path is left out. correlationId joins the event to the `binding.issue` audit pair of the issuance.
+export function emitReceiptIssued(events: EventEmitter, receipt: BindingReceipt, correlationId?: string): void {
   events.emit({
     name: "realm.binding.receipt.issued",
     sessionId: receipt.sessionId,
+    ...(correlationId === undefined ? {} : { correlationId }),
     payload: {
       digest: receipt.digest,
       checksDigest: receipt.checksDigest,
@@ -74,5 +75,29 @@ export function emitReceiptIssued(events: EventEmitter, receipt: BindingReceipt)
       expiresAt: receipt.expiresAt,
       ttlSeconds: receipt.ttlSeconds,
     },
+  });
+}
+
+// What a seam presentation of a binding receipt reports: the seam (the receipt `--verify` or the phase boundary), the verdict
+// reason word of the receipt contract, the digest of the presented receipt when it parsed as one, and the join key of the
+// `binding.verify` audit pair.
+export interface ReceiptVerdictReport {
+  readonly sessionId: string;
+  readonly correlationId: string;
+  readonly seam: "verify" | "boundary";
+  readonly accepted: boolean;
+  readonly reason: string;
+  readonly digest: string | null;
+}
+
+// Emits the seam-verdict event of a presented binding receipt (E1/E6): `realm.binding.receipt.verified` for an accepted one and
+// `realm.binding.receipt.refused` for a refused one, with the contract's reason word. The workspace path and the receipt body are
+// left out. Emission never throws (the emitter's contract).
+export function emitReceiptVerdict(events: EventEmitter, report: ReceiptVerdictReport): void {
+  events.emit({
+    name: report.accepted ? "realm.binding.receipt.verified" : "realm.binding.receipt.refused",
+    sessionId: report.sessionId,
+    correlationId: report.correlationId,
+    payload: { seam: report.seam, reason: report.reason, digest: report.digest },
   });
 }

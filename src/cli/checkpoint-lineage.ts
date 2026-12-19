@@ -9,19 +9,26 @@
 //   realm checkpoint verify (--workspace <absolute path> | --session <sessionId>) [--head <hash>]
 //
 // The receipt is a binding receipt (src/core/binding-receipt.ts) as `realm preflight` prints it. Its digest is recorded
-// on the snapshot as provenance. The file must be a well-formed receipt whose own digest holds and whose workspace and
-// session are the selected project's: a receipt of another project is refused. Its expiry is not checked, because a
-// receipt issued at the start of a phase may have expired by the phase's end.
+// on the snapshot as provenance, and only after the receipt is verified at this seam (verifyBindingReceiptAtBoundary): a
+// well-formed receipt whose own digest holds, signed by the key this state directory trusts, for the supported host and
+// check set, naming the selected project's workspace and session, and inside its window (with the clock-skew leeway). A
+// forged, expired, other-host or other-project receipt is refused and nothing is recorded. The snapshot needs a stopped
+// sandbox, so the two facts of the full seam that only a running session has, its current binding instance and its live
+// binding, are not checked here. Every verdict, accepted or refused, is an audit pair and an event (src/cli/receipt-seam.ts).
 
 import { readFileSync } from "node:fs";
-import { bindingReceiptDigest, isBindingReceipt } from "../core/binding-receipt.js";
+import { BINDING_RECEIPT_DEFAULT_SKEW_SECONDS, verifyBindingReceiptAtBoundary } from "../core/binding-receipt.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import type { ControlSelection } from "../daemon/channel.js";
 import { selectionOf } from "../daemon/client.js";
 import type { BoundaryResult } from "../session/checkpoint-lineage.js";
 import { LineageStore } from "../session/lineage.js";
 import { isSessionId } from "../session/paths.js";
+import type { AuditEntryInput } from "../audit/log.js";
+import type { EventEmitter } from "../events/emitter.js";
 import type { CliResult } from "./main.js";
+import { receiptAuthorityOver, type ReceiptAuthoritySource } from "./receipt-authority.js";
+import { presentedDigestOf, recordSeamVerdict } from "./receipt-seam.js";
 
 // The most bytes of a receipt file that is read: a receipt is a few hundred bytes of JSON.
 const MAX_RECEIPT_BYTES = 64 * 1024;
@@ -143,8 +150,22 @@ export function parseLineageArgs(words: readonly string[]): LineageArgs | undefi
   };
 }
 
-// The digest of the receipt in the file, after the receipt is checked against the selected project.
-export function readReceiptDigest(file: string, selection: ControlSelection): string {
+// What the boundary receipt check reads and writes: the state directory (the trusted key, the audit chain, the events spool), the
+// clock, and the seams that replace those for a test.
+export interface ReceiptCheckDeps {
+  readonly stateDir: string;
+  readonly now: () => Date;
+  readonly authority?: ReceiptAuthoritySource | undefined;
+  readonly audit?: ((entry: AuditEntryInput) => void) | undefined;
+  readonly events?: EventEmitter | undefined;
+  readonly skewSeconds?: number | undefined;
+}
+
+// The digest of the receipt in the file, after the receipt is verified at the boundary seam against the selected project. An
+// unreadable or unparseable file, a malformed receipt or a digest that does not hold is SCHEMA_INVALID; any other refusal (not
+// signed by the trusted key, another host or project, outside its window) is POLICY_DENIED; a verdict the audit chain could not
+// record is AUDIT_WRITE_FAILED.
+export function readReceiptDigest(file: string, selection: ControlSelection, deps: ReceiptCheckDeps): string {
   let text: string;
   try {
     const bytes = readFileSync(file);
@@ -161,13 +182,26 @@ export function readReceiptDigest(file: string, selection: ControlSelection): st
   } catch {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  if (!isBindingReceipt(parsed) || bindingReceiptDigest(parsed) !== parsed.digest) {
-    throw makeRealmError("SCHEMA_INVALID");
+  const authority = deps.authority ?? receiptAuthorityOver(deps.stateDir, deps.now);
+  const verdict = verifyBindingReceiptAtBoundary(parsed, {
+    workspace: selection.workspaceRoot,
+    sessionId: selection.sessionId,
+    now: deps.now(),
+    signerPublicKey: authority.signerPublicKey(),
+    skewSeconds: deps.skewSeconds ?? BINDING_RECEIPT_DEFAULT_SKEW_SECONDS,
+  });
+  const digest = presentedDigestOf(parsed);
+  const recorded = recordSeamVerdict(
+    { stateDir: deps.stateDir, audit: deps.audit, events: deps.events, now: deps.now },
+    { sessionId: selection.sessionId, seam: "boundary", accepted: verdict.accepted, reason: verdict.reason, digest },
+  );
+  if (!recorded) {
+    throw makeRealmError("AUDIT_WRITE_FAILED");
   }
-  if (parsed.sessionId !== selection.sessionId || parsed.workspace !== selection.workspaceRoot) {
-    throw makeRealmError("POLICY_DENIED");
+  if (!verdict.accepted || digest === null) {
+    throw makeRealmError(verdict.reason === "malformed" || verdict.reason === "digest-mismatch" ? "SCHEMA_INVALID" : "POLICY_DENIED");
   }
-  return parsed.digest;
+  return digest;
 }
 
 export function boundaryOutput(result: BoundaryResult): CliResult {

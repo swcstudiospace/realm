@@ -14,15 +14,19 @@
 //     binding's liveness for the seam's workspace, and prints the seam
 //     verdict JSON of the receipt contract; exit 0 only when accepted.
 //
-// Callers are loops (Core, Substrate) at loop start and at phase seams: the
-// receipt digest proves only self-consistency (it recomputes from its own
-// body), not issuance — anyone can recompute it over a forged body, so a
-// consumer can cite the digest alone only as a self-consistency witness,
-// never as proof the pre-flight ever ran. The verdict still goes through
-// the contract seam with the supported host, window, and live binding.
-// The module's live probes are seams: tests
-// inject fakes, production wires the daemon control socket and the broker
-// dial-probe.
+// Callers are loops (Core, Substrate) at loop start and at phase seams. A receipt
+// is a credential, not a digest: it carries an Ed25519 signature (the daemon's
+// anchor key, src/cli/receipt-authority.ts) over its own digest, so only the
+// holder of the key makes a receipt this seam accepts, and it names the
+// session's binding instance (the runner epoch and the lease fencing counter),
+// so a down and up, a reap, a reset or a fence invalidates it. Acquire the
+// session lease before the pre-flight: an acquire advances the counter. The
+// workspace in a receipt is the realpath of the requested workspace. The window
+// is checked with a bounded clock-skew leeway. Every issuance and every
+// presentation, accepted or refused, is an audit pair in the session's audit
+// chain and an event (src/cli/receipt-seam.ts). The module's live probes are
+// seams: tests inject fakes, production wires the daemon control socket, the
+// broker dial-probe and the state directory.
 //
 // The doctor's muse-ssh presence marker is deliberately not a probe here:
 // it is written by the confined MCP process at attach and removed at close
@@ -31,24 +35,27 @@
 // loop-start call this service exists to serve. The binding's stable live
 // facts are the daemon's session state and the designated broker's answer.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
+import type { AuditEntryInput } from "../audit/log.js";
 import {
   BINDING_RECEIPT_CONTRACT_ID,
+  BINDING_RECEIPT_DEFAULT_SKEW_SECONDS,
   BINDING_RECEIPT_SUPPORTED_HOST,
   BINDING_RECEIPT_VERSION,
   BINDING_RECEIPT_MAX_TTL_SECONDS,
   BINDING_RECEIPT_MIN_TTL_SECONDS,
-  isBindingReceipt,
   issueBindingReceipt,
   verifyBindingReceipt,
   type BindingCheck,
 } from "../core/binding-receipt.js";
 import { dialWithin } from "../core/timeout.js";
 import type { EventEmitter } from "../events/emitter.js";
-import { createEventFabric, emitReceiptIssued } from "../events/fabric.js";
+import { emitReceiptIssued } from "../events/fabric.js";
 import { selectionOf } from "../daemon/client.js";
 import type { ControlReply } from "../daemon/channel.js";
-import type { EnvironmentLike } from "../session/paths.js";
+import { sessionIdOfWorkspace, type EnvironmentLike } from "../session/paths.js";
+import { authorityOf, receiptAuthorityOver, type ReceiptAuthoritySource } from "./receipt-authority.js";
+import { appendSeamPair, presentedDigestOf, recordSeamVerdict, withSeamEvents } from "./receipt-seam.js";
 import { brokerSocketPathFor } from "./ssh-broker.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
@@ -99,6 +106,19 @@ export interface PreflightDeps {
   readonly stateDir?: string;
   // The emitter the issuance is reported to, instead of one built over stateDir. A test seam.
   readonly events?: EventEmitter;
+  // The audit writer of the seam's records, instead of appendAudit over stateDir. A test seam; a throw refuses the call.
+  readonly audit?: (entry: AuditEntryInput) => void;
+  // The signing key, the trusted public key and the binding instance, instead of those read from stateDir. A test seam. With
+  // neither this nor stateDir, no receipt is issued and every presented receipt is unauthenticated.
+  readonly authority?: ReceiptAuthoritySource | undefined;
+  // The realpath of a workspace argument, instead of realpathSync. A test seam.
+  readonly realpathOf?: (path: string) => string;
+  // The clock-skew leeway of the window check, instead of BINDING_RECEIPT_DEFAULT_SKEW_SECONDS.
+  readonly skewSeconds?: number;
+}
+
+function authoritySourceOf(deps: PreflightDeps): ReceiptAuthoritySource | undefined {
+  return deps.authority ?? (deps.stateDir === undefined ? undefined : receiptAuthorityOver(deps.stateDir, deps.now));
 }
 
 interface PreflightArgs {
@@ -259,22 +279,44 @@ async function evaluateBinding(deps: PreflightDeps, workspace: string): Promise<
   return { pass: checks.every((check) => check.outcome === "pass"), sessionId, checks };
 }
 
+// The session id a presented value names, when it is a bounded id; never an arbitrary string.
+function presentedSessionOf(value: unknown): string | null {
+  const id = isRecord(value) ? value["sessionId"] : undefined;
+  return typeof id === "string" && SESSION_ID_PATTERN.test(id) ? id : null;
+}
+
+function issueRefusal(workspace: string, sessionId: string | undefined, checks: readonly EvaluatedCheck[], reason: string | undefined): CliResult {
+  const verdict = {
+    issued: false,
+    contractId: BINDING_RECEIPT_CONTRACT_ID,
+    contractVersion: BINDING_RECEIPT_VERSION,
+    workspace,
+    sessionId: sessionId ?? null,
+    ...(reason === undefined ? {} : { reason }),
+    checks,
+  };
+  return {
+    exitCode: 1,
+    stdout: `${JSON.stringify(verdict)}\n`,
+    stderr: `realm preflight: the binding evaluation failed for ${workspace}${reason === undefined ? "" : ` (${reason})`}; no receipt issued\n`,
+  };
+}
+
 async function runIssue(deps: PreflightDeps, args: PreflightArgs): Promise<CliResult> {
   const evaluation = await evaluateBinding(deps, args.workspace);
   if (!evaluation.pass || evaluation.sessionId === undefined) {
-    const verdict = {
-      issued: false,
-      contractId: BINDING_RECEIPT_CONTRACT_ID,
-      contractVersion: BINDING_RECEIPT_VERSION,
-      workspace: args.workspace,
-      sessionId: evaluation.sessionId ?? null,
-      checks: evaluation.checks,
-    };
-    return {
-      exitCode: 1,
-      stdout: `${JSON.stringify(verdict)}\n`,
-      stderr: `realm preflight: the binding evaluation failed for ${args.workspace}; no receipt issued\n`,
-    };
+    return issueRefusal(args.workspace, evaluation.sessionId, evaluation.checks, undefined);
+  }
+  // The issuance proof and the binding instance: with no signing key, or no readable instance (runner record, lease store), no
+  // credential exists to issue.
+  const source = authoritySourceOf(deps);
+  const signer = source?.signer();
+  if (signer === undefined) {
+    return issueRefusal(args.workspace, evaluation.sessionId, evaluation.checks, "no-signing-key");
+  }
+  const instance = source?.instanceOf(evaluation.sessionId);
+  if (instance === undefined) {
+    return issueRefusal(args.workspace, evaluation.sessionId, evaluation.checks, "binding-instance-unreadable");
   }
   let receipt: ReturnType<typeof issueBindingReceipt>;
   try {
@@ -284,29 +326,22 @@ async function runIssue(deps: PreflightDeps, args: PreflightArgs): Promise<CliRe
       host: SUPPORTED_HOST,
       checks: evaluation.checks.map((check) => ({ id: check.id, outcome: check.outcome })),
       issuedAt: deps.now(),
+      instance,
+      signer,
       ...(args.ttlSeconds !== undefined ? { ttlSeconds: args.ttlSeconds } : {}),
     });
   } catch {
-    const verdict = {
-      issued: false,
-      contractId: BINDING_RECEIPT_CONTRACT_ID,
-      contractVersion: BINDING_RECEIPT_VERSION,
-      workspace: args.workspace,
-      sessionId: evaluation.sessionId,
-      checks: evaluation.checks,
-    };
-    return {
-      exitCode: 1,
-      stdout: `${JSON.stringify(verdict)}\n`,
-      stderr: `realm preflight: the binding evaluation failed for ${args.workspace}; no receipt issued\n`,
-    };
+    return issueRefusal(args.workspace, evaluation.sessionId, evaluation.checks, undefined);
   }
-  const fabric = deps.events === undefined && deps.stateDir !== undefined ? createEventFabric({ stateDir: deps.stateDir, clock: deps.now }) : undefined;
-  const events = deps.events ?? fabric;
-  if (events !== undefined) {
-    emitReceiptIssued(events, receipt);
+  // The issuance is anchored in the audit chain before the credential is handed out: a receipt whose issuance cannot be recorded
+  // is not issued.
+  const correlationId = appendSeamPair(deps, { sessionId: receipt.sessionId, tool: "binding.issue", refused: false, digest: receipt.digest });
+  if (correlationId === undefined) {
+    return issueRefusal(args.workspace, evaluation.sessionId, evaluation.checks, "audit-unavailable");
   }
-  fabric?.close();
+  withSeamEvents(deps, (events) => {
+    emitReceiptIssued(events, receipt, correlationId);
+  });
   return {
     exitCode: 0,
     stdout: `${JSON.stringify(receipt)}\n`,
@@ -347,37 +382,36 @@ async function runVerify(deps: PreflightDeps, args: PreflightArgs): Promise<CliR
       bindingLive = false;
     }
   }
-  const baseVerdict = verifyBindingReceipt(parsed, {
+  const verdict = verifyBindingReceipt(parsed, {
     workspace: args.workspace,
     sessionId: liveSessionId ?? "",
     now: deps.now(),
     bindingLive,
+    authority: authorityOf(authoritySourceOf(deps), liveSessionId),
+    skewSeconds: deps.skewSeconds ?? BINDING_RECEIPT_DEFAULT_SKEW_SECONDS,
   });
-  const receipt = isBindingReceipt(parsed) ? parsed : undefined;
-  // The seam guards the muse-ssh binding only: a well-formed receipt over
-  // another host (with recomputed digests) is a binding mismatch here, even
-  // though the contract alone would accept its shape. Well-formed is not
-  // enough: the receipt must carry exactly the two probes this seam
-  // re-evaluated (daemon-session-active, designated-broker-live), otherwise
-  // an arbitrary all-pass set with recomputed digests would verify without
-  // the pre-flight ever having run. A prior refusal (digest, window,
-  // liveness) still speaks first; only an otherwise accepted receipt is
-  // downgraded.
-  const checkSetMatchesProbes =
-    receipt !== undefined &&
-    receipt.checks.length === 2 &&
-    receipt.checks[0]?.id === CHECK_SESSION &&
-    receipt.checks[1]?.id === CHECK_BROKER;
-  const verdict =
-    receipt !== undefined && (!checkSetMatchesProbes || receipt.host !== SUPPORTED_HOST) && baseVerdict.accepted
-      ? { accepted: false as const, contractId: BINDING_RECEIPT_CONTRACT_ID, contractVersion: BINDING_RECEIPT_VERSION, reason: "binding-mismatch" as const }
-      : baseVerdict;
+  const digest = presentedDigestOf(parsed);
   const out = {
     ...verdict,
     workspace: args.workspace,
-    sessionId: receipt?.sessionId ?? null,
-    digest: receipt?.digest ?? null,
+    sessionId: presentedSessionOf(parsed),
+    digest,
   };
+  // The verdict is recorded before it is handed out; a verdict the audit chain refused is not given.
+  const recorded = recordSeamVerdict(deps, {
+    sessionId: liveSessionId ?? sessionIdOfWorkspace(args.workspace),
+    seam: "verify",
+    accepted: verdict.accepted,
+    reason: verdict.reason,
+    digest,
+  });
+  if (!recorded) {
+    return {
+      exitCode: 1,
+      stdout: `${JSON.stringify({ ...out, accepted: false, reason: "audit-unavailable" })}\n`,
+      stderr: `realm preflight: seam verdict for ${args.workspace}: audit-unavailable (the verdict could not be recorded)\n`,
+    };
+  }
   return {
     exitCode: verdict.accepted ? 0 : 1,
     stdout: `${JSON.stringify(out)}\n`,
@@ -386,11 +420,20 @@ async function runVerify(deps: PreflightDeps, args: PreflightArgs): Promise<CliR
 }
 
 // realm preflight: issue a binding receipt on a live PASS, or present one
-// at a phase seam with --verify. Malformed invocations are usage errors.
+// at a phase seam with --verify. Malformed invocations are usage errors. The
+// workspace is canonicalised (realpath) first, so one session has one receipt
+// spelling; a workspace that does not resolve is a usage error.
 export async function runPreflightCommand(words: readonly string[], deps: PreflightDeps): Promise<CliResult> {
   const args = parsePreflightArgs(words);
   if (args === undefined) {
     return { exitCode: 2, stdout: "", stderr: `${PREFLIGHT_USAGE}\n` };
   }
-  return args.verify === undefined ? runIssue(deps, args) : runVerify(deps, args);
+  let workspace: string;
+  try {
+    workspace = (deps.realpathOf ?? ((path) => realpathSync(path)))(args.workspace);
+  } catch {
+    return { exitCode: 2, stdout: "", stderr: `realm preflight: the workspace does not resolve: ${args.workspace}\n` };
+  }
+  const canonical: PreflightArgs = { ...args, workspace };
+  return canonical.verify === undefined ? runIssue(deps, canonical) : runVerify(deps, canonical);
 }

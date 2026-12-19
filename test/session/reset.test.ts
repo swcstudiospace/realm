@@ -14,6 +14,7 @@ import { LineageStore, lineageFileOf, type LineageIo } from "../../src/session/l
 import { checkpointDirOf, checkpointSessionDirOf, resetJournalPathOf, resetsDirOf } from "../../src/session/paths.js";
 import { planReset, resetStatus, rollbackReset, runReset, type ResetDeps, type ResetPlan } from "../../src/session/reset.js";
 import { auditFileOf } from "../../src/session/reset-inventory.js";
+import { TEST_AUTHORITY } from "../support/receipt-keys.js";
 import { FakeDriver, IMAGE, POLICY_SHA, first, makeWorld, readTree, seedAudit, type World } from "../support/reset-fixture.js";
 
 type CleanPlan = Extract<ResetPlan, { readonly clean: true }>;
@@ -242,8 +243,8 @@ void test("a reset leaves the workspace byte-identical, extends a verifying line
   const issued = driver.issued[0];
   assert.ok(issued !== undefined);
   const seam = { workspace: session.entry.workspaceRoot, sessionId: session.sessionId, now: new Date("2026-12-19T10:00:01.000Z") };
-  assert.equal(verifyBindingReceipt(issued, { ...seam, bindingLive: true }).accepted, true);
-  assert.equal(verifyBindingReceipt(issued, { ...seam, bindingLive: false }).reason, "binding-not-live");
+  assert.equal(verifyBindingReceipt(issued, { ...seam, bindingLive: true, authority: TEST_AUTHORITY }).accepted, true);
+  assert.equal(verifyBindingReceipt(issued, { ...seam, bindingLive: false, authority: TEST_AUTHORITY }).reason, "binding-not-live");
 });
 
 void test("repeating a confirmed reset that already committed reports it without touching the driver", async (t) => {

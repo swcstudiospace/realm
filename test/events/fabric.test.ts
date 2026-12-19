@@ -4,8 +4,9 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { issueBindingReceipt } from "../../src/core/binding-receipt.js";
-import { createEventFabric, emitReapCompleted, emitReceiptIssued } from "../../src/events/fabric.js";
+import { createEventFabric, emitReapCompleted, emitReceiptIssued, emitReceiptVerdict } from "../../src/events/fabric.js";
 import { SPOOL_FILE, eventsDirOf, readSpool } from "../../src/events/spool.js";
+import { TEST_INSTANCE, TEST_SIGNER } from "../support/receipt-keys.js";
 
 const NOW = "2026-12-19T10:00:00.000Z";
 const WORKSPACE = "/workspace/example-project";
@@ -85,6 +86,8 @@ void test("emitReceiptIssued: the receipt's digests and window under its own ses
     ],
     issuedAt: new Date("2026-12-18T00:00:00.000Z"),
     ttlSeconds: 600,
+    instance: TEST_INSTANCE,
+    signer: TEST_SIGNER,
   });
   const fabric = createEventFabric({ stateDir: dir, clock: () => new Date(NOW) });
   t.after(() => {
@@ -103,6 +106,25 @@ void test("emitReceiptIssued: the receipt's digests and window under its own ses
     ttlSeconds: 600,
   });
   assert.equal(JSON.stringify(event).includes(WORKSPACE), false);
+});
+
+void test("emitReceiptVerdict: an accepted presentation is verified and a refused one is refused, with the reason and the join key", (t) => {
+  const dir = stateDir(t);
+  const fabric = createEventFabric({ stateDir: dir, clock: () => new Date(NOW) });
+  t.after(() => {
+    fabric.close();
+  });
+  const base = { sessionId: "pc12306457de6", correlationId: "corr-1", seam: "boundary" as const, digest: "a".repeat(64) };
+  emitReceiptVerdict(fabric, { ...base, accepted: true, reason: "accepted" });
+  emitReceiptVerdict(fabric, { ...base, accepted: false, reason: "unauthenticated", digest: null });
+  const events = readSpool(eventsDirOf(dir)).events;
+  assert.deepEqual(
+    events.map((event) => [event.name, event.correlationId, event.payload]),
+    [
+      ["realm.binding.receipt.verified", "corr-1", { seam: "boundary", reason: "accepted", digest: "a".repeat(64) }],
+      ["realm.binding.receipt.refused", "corr-1", { seam: "boundary", reason: "unauthenticated", digest: null }],
+    ],
+  );
 });
 
 void test("fabric: close releases the spool and a later emit reopens it and continues the sequence", (t) => {

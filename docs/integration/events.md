@@ -35,7 +35,9 @@ is replaced by `{"truncated": true}`: the event is still delivered and the loss 
 | --- | --- | --- |
 | `realm.lifecycle.transition` | The state machine commits a transition. | `from`, `to` (states), `reason` (text), and `recoveredCode` when the first transition after a stale-container recovery. |
 | `realm.lifecycle.transition.rejected` | The state machine rejects a transition (`REALM_INVALID_TRANSITION`). Commits nothing. | `from`, `to`, `contractVersion` (the lifecycle contract that rejected it, `src/core/lifecycle-contract.ts`). |
-| `realm.binding.receipt.issued` | `realm preflight` issues a binding receipt. Emitted by the CLI process that issued it. | `digest`, `checksDigest`, `host`, `issuedAt`, `expiresAt`, `ttlSeconds`. Never the workspace path. |
+| `realm.binding.receipt.issued` | `realm preflight` issues a binding receipt. Emitted by the CLI process that issued it. `correlationId` is the one of the `binding.issue` audit pair. | `digest`, `checksDigest`, `host`, `issuedAt`, `expiresAt`, `ttlSeconds`. Never the workspace path. |
+| `realm.binding.receipt.verified` | A binding receipt is presented at a seam (`realm preflight --verify`, or `realm checkpoint boundary --receipt`) and accepted. Emitted by the CLI process that judged it. `correlationId` is the one of the `binding.verify` audit pair. | `seam` (`verify` or `boundary`), `reason` (`accepted`), `digest` (the presented receipt's digest, or `null` when it did not parse). Never the workspace path or the receipt body. |
+| `realm.binding.receipt.refused` | The same presentation, refused. | `seam`, `reason` (the receipt contract's refusal word: `malformed`, `digest-mismatch`, `unauthenticated`, `binding-mismatch`, `binding-superseded`, `not-yet-valid`, `expired`, `binding-not-live`), `digest`. |
 | `realm.reap.completed` | The daemon's startup reap finishes (`sessionId` is `daemon`). | `containersRemoved`, `recordsDeleted`, `adopted`, and `reapFailure` (a catalogue code) when the reap failed. Counts only: no container id, no path. |
 | `realm.reconcile.completed` | A session reconcile flight ends. `correlationId` is the flight's, the one its `reconcile.begin` and `reconcile.end` audit lines carry. | `outcome` (`success` or `failure`), `attempts`, and `code` (a catalogue code) on failure. |
 | `realm.budget.breach` | A per-sandbox budget (policy key `budgets`, `docs/policy-reference.md`) is crossed. `correlationId` is the one of the budget audit line. | `dimension` (`cpu`, `memoryMb`, `pids`, `diskMb`, `execWallMs`, `writeBytesPerMin`), `level` (`soft` or `hard`), `limit`, `observed`, `unit`. |
@@ -72,7 +74,7 @@ directory, and the sink port (`EventSink`, `src/events/sink.ts`) is the seam a d
 - The directory is `0700` and the files are `0600`, opened with `O_NOFOLLOW`. A directory that is a link or a file is
   refused.
 - Only the daemon appends in steady state. The `realm preflight` process also appends one line when it issues a
-  receipt; the two take a short directory lock around the sequence reservation and the append (a lock not taken
+  receipt or judges one (as does `realm checkpoint boundary --receipt`); the two take a short directory lock around the sequence reservation and the append (a lock not taken
   within 250 ms drops that event, a lock older than 2 s is taken over).
 
 ### `realm events tail`
