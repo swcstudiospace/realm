@@ -3,11 +3,16 @@
 // "gitCredentials"). It is a git credential helper (`git-credential-realm get|store|erase`) and, as `relay`, the
 // long-lived process the daemon starts in the sandbox to carry the helper's requests to the host.
 //
-//   get      reads git's attributes on stdin, asks the relay's socket for a credential for (host, repository path), and
-//            prints username, password and password_expiry_utc to git. When the broker refuses, or no relay answers,
-//            it prints nothing and a one-line hint on stderr, so git falls through exactly as if no helper existed.
-//   token    `token <capability> <host> <path>` asks the broker for a declared capability (a package registry or API token,
-//            policy key "brokers") and prints the token alone on stdout; exit 1 with a hint on stderr when it is refused.
+//   get      reads git's attributes on stdin, asks the relay's socket for a ticket for (host, repository path), redeems that
+//            ticket for the same host and path, and prints username, password and password_expiry_utc to git. When the
+//            broker refuses either step, or no relay answers, it prints nothing and a one-line hint on stderr, so git falls
+//            through exactly as if no helper existed.
+//   token    `token <capability> <host> <path>` does the same two steps for a declared capability (a package registry or API
+//            token, policy key "brokers") and prints the token alone on stdout; exit 1 with a hint on stderr when it is refused.
+//
+// A credential is never delivered by the request that asks for it: the broker answers a request with a single-use ticket
+// (valid for seconds, bound to the capability, host and exact path) and releases the credential once, to the redeem of that
+// ticket. The ticket is held in this process's memory between the two steps and written nowhere.
 //   store    reads stdin and does nothing. A credential is never written anywhere in the sandbox.
 //   erase    reads stdin and does nothing.
 //   relay    listens on the socket below and forwards each request as one JSON line on stdout; reads the daemon's one-line
@@ -28,6 +33,7 @@ const MAX_ANSWER = 16384;
 const ANSWER_TIMEOUT_MS = 15000;
 const MAX_PENDING = 8;
 const CAPABILITY_ID = /^[a-z][a-z0-9-]{0,62}$/;
+const TICKET = /^rbt1\.[A-Za-z0-9_-]{32}$/;
 const TOKEN_HINT = "git-credential-realm: no token from the realm broker (capability, host or path not allowed, or the session is not active)\n";
 const HINT = "git-credential-realm: no credential from the realm broker (disabled, repository not allowed, or the session is not active)\n";
 
@@ -72,6 +78,19 @@ function parseAttributes(text) {
     }
   }
   return attributes;
+}
+
+// Asks the broker for a credential in the two steps it requires: a request that is answered with a ticket, then the redeem of
+// that ticket for the same capability, host and path. done receives the broker's answer to the redeem, or undefined when
+// either step is refused, no relay answers, or the first answer carries no well-formed ticket.
+function askBroker(payload, done) {
+  askRelay(payload, (issued) => {
+    if (issued === undefined || issued.ok !== true || typeof issued.ticket !== "string" || !TICKET.test(issued.ticket)) {
+      done(undefined);
+      return;
+    }
+    askRelay({ ...payload, ticket: issued.ticket }, done);
+  });
 }
 
 // Sends one request to the relay's socket and calls done with the daemon's answer, or with undefined when no relay answers,
@@ -123,7 +142,7 @@ function runGet() {
     if (attributes.protocol !== "https" || typeof host !== "string" || typeof repoPath !== "string" || host === "" || repoPath === "") {
       process.exit(0);
     }
-    askRelay({ host, path: repoPath }, (answer) => {
+    askBroker({ host, path: repoPath }, (answer) => {
       if (answer !== undefined && answer.ok === true && typeof answer.username === "string" && typeof answer.password === "string") {
         let out = `username=${answer.username}\npassword=${answer.password}\n`;
         if (Number.isInteger(answer.expiresAtMs) && answer.expiresAtMs > 0) {
@@ -139,15 +158,16 @@ function runGet() {
 
 // token <capability> <host> <path>: asks the broker for the declared capability and prints the token alone on stdout, for a
 // package manager or an HTTPS client to read once, into a variable or environment of that one process. Never write it to a
-// configuration file (`npm config set` persists it in the scratch home): the token is a reusable bearer credential with the
-// scope of the host's own token, and the broker's path allowlist decides who may ask, not what the token can do. Unlike `get` it exits 1 with a hint on stderr when the broker refuses, so a script fails rather
-// than carrying on with an empty token. The token is printed to the caller's stdout and written nowhere.
+// configuration file: the token is the host's own bearer credential, with the scope of the host's token, and the broker's
+// allowlists decide who may ask, not what the token can do. Unlike `get` it exits 1 with a hint on stderr when the broker
+// refuses, so a script fails rather than carrying on with an empty token. The token is printed to the caller's stdout and
+// written nowhere.
 function runToken(capability, host, tokenPath) {
   if (!CAPABILITY_ID.test(capability || "") || typeof host !== "string" || host === "" || typeof tokenPath !== "string" || tokenPath === "") {
     process.stderr.write("usage: git-credential-realm token <capability> <host> <path>\n");
     process.exit(2);
   }
-  askRelay({ capability, host, path: tokenPath }, (answer) => {
+  askBroker({ capability, host, path: tokenPath }, (answer) => {
     if (answer !== undefined && answer.ok === true && typeof answer.password === "string") {
       process.stdout.write(`${answer.password}\n`, () => process.exit(0));
       return;
@@ -214,6 +234,7 @@ function runRelay() {
         request === null ||
         typeof request.host !== "string" ||
         typeof request.path !== "string" ||
+        (request.ticket !== undefined && (typeof request.ticket !== "string" || !TICKET.test(request.ticket))) ||
         (request.capability !== undefined && (typeof request.capability !== "string" || !CAPABILITY_ID.test(request.capability))) ||
         pending.size >= MAX_PENDING
       ) {
@@ -234,6 +255,9 @@ function runRelay() {
       const frame = { id, host: request.host, path: request.path };
       if (request.capability !== undefined) {
         frame.capability = request.capability;
+      }
+      if (request.ticket !== undefined) {
+        frame.ticket = request.ticket;
       }
       process.stdout.write(`${JSON.stringify(frame)}\n`);
     });

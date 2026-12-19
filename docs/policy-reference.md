@@ -418,7 +418,9 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   and the daemon answers only when all of these hold: `enabled` is true, the session state is `active`,
   the host is in `hosts`, the repository (`owner/name`, lowercased, `.git` removed) is in `repos`, and
   fewer than 20 requests were made in the last minute. The daemon then resolves the credential on the
-  host from `source` and returns it for that one request. Any refusal reaches the sandbox as "no
+  host from `source` and holds it for a single-use ticket (see `brokers`, "What a grant is"): the request is
+  answered with the ticket, and the helper's second frame, which redeems it for the same host and path, is
+  answered with the credential. Any refusal reaches the sandbox as "no
   credential" with no code, and git falls through exactly as if no helper existed. `store` and `erase`
   do nothing.
   - The credential is never written to disk: not in the sandbox (the helper and relay hold it in
@@ -447,7 +449,8 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   and the audit pair), `createHostCredentialResolver` (`src/daemon/git-credential-source.ts`: the fixed
   argv and the explicit environment), `createGitBrokerRelay` (`src/daemon/git-broker-relay.ts`: the
   framing and the relay's life, started and stopped with the session's state in `createRealmHandle`,
-  `src/realm/compose.ts`) and `sandbox/git-credential-realm` (the helper and the relay).
+  `src/realm/compose.ts`), `createTicketBroker` (`src/daemon/broker-tickets.ts`: the single-use ticket that
+  releases the credential) and `sandbox/git-credential-realm` (the helper and the relay).
   `realm doctor` reports the broker in the `dev-tools` item: it warns, never fails, when the broker is
   enabled with empty lists or with a host that `egressAllow` does not cover at port 443, and it says
   that the host source is not probed and that the image must carry the helper.
@@ -513,14 +516,32 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   capability that is not declared), the path `host/path` and the outcome (`ok` or a refusal code), never a
   credential, a token file path or a user name; the audit redactor still applies. A credential is never
   written to disk, on the host or in the sandbox, and never logged.
-- **What a grant is:** the sandbox receives the host credential itself, a bearer token, not a signed or
-  proxied request. Its real scope is the host token's own scope (a `gh` token covers every repository the
-  host account does, whatever repository was asked for), `ttlSeconds` is the lifetime advertised to the
-  consumer and is not enforced, and the `hosts` and `paths` allowlists decide which requests are answered,
-  not what the credential can do once handed out. A sandbox process that asked for one allowed capability
-  can keep and reuse the token it received. Use a host token that is itself narrow (a read-only,
-  single-repository or single-package token); there is no host-side proxy or per-request signing in this
-  release.
+- **What a grant is:** a request is never answered with the credential. The ticket layer
+  (`src/daemon/broker-tickets.ts`) sits between the relay and the broker: the broker decides the request
+  as above and resolves the credential, the daemon keeps it in memory, and the sandbox receives
+  `{ ticket, expiresAtMs }`, an unguessable single-use name (`rbt1.` and 32 base64url characters) bound to
+  the session, the capability, the host and the exact request path. Only a second frame carrying that
+  ticket releases the credential, and only when the ticket is known, unused and unexpired (10 seconds), the
+  frame names the same capability, host and path, and the session is `active` and not fenced. The first
+  presentation consumes the ticket whatever it names, so a second use, a use for another repository and a
+  use after expiry are each refused `POLICY_DENIED` (`REALM_NOT_ACTIVE` or `SESSION_FENCED` while the session
+  is not active or is fenced), and a presentation for the wrong repository spends the ticket. At most 16
+  tickets are live at once (a request past that is refused before the broker is asked), redemption attempts
+  are limited to 120 a minute, and every ticket is dropped when the session leaves `active`. Each
+  presentation writes an admission and a result audit line (tool `broker.ticket`, `host/path`, outcome); the
+  ticket is never written.
+- **What still is exposed:** the credential that a redeem releases is the host's own bearer credential, not a
+  signed or proxied request, and it is delivered to the sandbox. There is no host-side proxy and no
+  provider-minted per-request token in this release. The ticket layer narrows replay and lifetime (a grant
+  is released at most once, for the request it was issued for, within seconds, and only while the session is
+  active), but a sandbox process that can reach the relay socket can issue and redeem its own ticket for any
+  allowlisted request, and a token it receives can be kept and reused for as long as it is valid on the
+  provider. The real scope of the credential is the host token's own scope (a `gh` token covers every
+  repository the host account does, whatever repository was asked for), `ttlSeconds` is the lifetime
+  advertised to the consumer and is not enforced, and the `hosts` and `paths` allowlists decide which
+  requests are answered, not what the credential can do once handed out; the path allowlist is a policy on
+  requests, not a scope on the token. Use a host token that is itself narrow (a read-only,
+  single-repository or single-package token).
 - **File tokens:** the file is a host file read afresh at every decided request (never cached). The path
   is `lstat`-ed and must be a regular file (a symbolic link is refused), then opened `O_NOFOLLOW` and
   `O_NONBLOCK` and `fstat`-ed on the descriptor: a regular file, the same device and inode, owned by the
@@ -529,11 +550,12 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   `POLICY_DENIED` with no text. There is no environment source: a token in the daemon's environment is not
   read.
 - **Sandbox side:** `git-credential-realm token <capability> <host> <path>` (in the image beside the git
-  helper) asks the relay for the capability and prints the token alone on stdout (the caller must keep it in a
-  process-local variable: writing it to a configuration file such as `~/.npmrc` persists it in the sandbox), exit 1 with a hint on
-  stderr when the broker refuses (exit 2 for a usage error). The relay frame gained one optional member,
-  `capability`; a frame without it is the git helper's request, so the image's git credential helper is
-  unchanged.
+  helper) asks the relay for a ticket for the capability, redeems it and prints the token alone on stdout
+  (the caller must keep it in a process-local variable: writing it to a configuration file persists the host
+  token in the sandbox), exit 1 with a hint on stderr when the broker refuses either step (exit 2 for a usage
+  error). A relay frame carries an optional `capability` member (absent meaning the git helper's request) and,
+  for the redeem, an optional `ticket` member; the git helper makes the same two steps for every `get`, so an
+  image whose helper predates the ticket layer receives no credential and must be rebuilt.
 - **Reading it:** `realm broker list --workspace <absolute path>` (the `broker` control method) prints,
   as JSON, each declared capability (`id`, `kind`, `source`, `hosts`, `paths`, `ttlSeconds`, `rate`) and
   its `granted` and `refused` counts and latest outcome, plus `unattributedRefused` (requests refused
@@ -549,8 +571,9 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   method that returns a credential.
 - **Enforced by:** `compileBrokerRegistry` and the matching rules (`src/core/broker-registry.ts`),
   `createBroker` (`src/daemon/broker-core.ts`: the order of checks, the windows, the audit pair and the
-  counts), `createFileTokenResolver` (`src/daemon/file-token-source.ts`), `createGitBrokerRelay`
-  (`src/daemon/git-broker-relay.ts`) and `createRealmHandle` (`src/realm/compose.ts`).
+  counts), `createTicketBroker` (`src/daemon/broker-tickets.ts`: the single-use tickets), `createFileTokenResolver`
+  (`src/daemon/file-token-source.ts`), `createGitBrokerRelay` (`src/daemon/git-broker-relay.ts`) and
+  `createRealmHandle` (`src/realm/compose.ts`).
 
 ## `budgets`
 

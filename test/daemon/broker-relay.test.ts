@@ -14,6 +14,7 @@ import type { AuditEntryInput } from "../../src/audit/log.js";
 import type { BrokerCapabilityPolicy } from "../../src/contract/validate.js";
 import { compileBrokerRegistry } from "../../src/core/broker-registry.js";
 import { createBroker, type Broker, type BrokerRequester } from "../../src/daemon/broker-core.js";
+import { createTicketBroker } from "../../src/daemon/broker-tickets.js";
 import { createGitBrokerRelay, type RelaySpawner } from "../../src/daemon/git-broker-relay.js";
 
 const TOKEN = "npm_" + "RELAYBROKERSECRET" + "0123456789abcdef";
@@ -112,6 +113,27 @@ void test("a frame without a capability asks the broker for { host, path } exact
   ]);
 });
 
+void test("a frame with a well-formed ticket is passed to the broker with it and answered under its id, and a malformed ticket drops the frame", async (t) => {
+  const seen: unknown[] = [];
+  const child = started(t, {
+    request: (raw) => {
+      seen.push(raw);
+      return Promise.resolve({ marker: 1 });
+    },
+  });
+  const ticket = "rbt1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+  child.emit(JSON.stringify({ id: 1, host: "github.com", path: "acme/widgets", ticket }));
+  child.emit(JSON.stringify({ id: 2, capability: "npm", host: "registry.npmjs.org", path: "/@acme/pkg", ticket }));
+  child.emit(JSON.stringify({ id: 3, host: "github.com", path: "acme/widgets", ticket: "rbt1.short" }));
+  child.emit(JSON.stringify({ id: 4, host: "github.com", path: "acme/widgets", ticket: 7 }));
+  await settle();
+  assert.deepEqual(seen, [
+    { host: "github.com", path: "acme/widgets", ticket },
+    { host: "registry.npmjs.org", path: "/@acme/pkg", capability: "npm", ticket },
+  ]);
+  assert.equal(child.written.length, 2);
+});
+
 void test("a capability frame is answered with the grant under its id, and a refused one with ok:false and no code", async (t) => {
   const child = started(t, realBroker());
   child.emit(JSON.stringify({ id: 4, capability: "npm", host: "registry.npmjs.org", path: "/@acme/pkg" }));
@@ -193,7 +215,16 @@ async function rig(t: TestContext): Promise<Rig> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "realm-bcr-")));
   const socket = join(dir, "relay.sock");
   const audits: AuditEntryInput[] = [];
-  const relay = createGitBrokerRelay({ sessionId: "sess-broker-relay", broker: realBroker(audits), startRelay: helperRelay(socket) });
+  // The helper asks in two steps, so the daemon side is the ticket layer over the broker; its own audit lines are not under test here.
+  const tickets = createTicketBroker({
+    sessionId: "sess-broker-relay",
+    stateDir: "/unused",
+    broker: realBroker(audits),
+    readState: () => "active",
+    nowMs: () => NOW,
+    audit: () => undefined,
+  });
+  const relay = createGitBrokerRelay({ sessionId: "sess-broker-relay", broker: tickets, startRelay: helperRelay(socket) });
   t.after(() => {
     relay.stop();
     rmSync(dir, { recursive: true, force: true });

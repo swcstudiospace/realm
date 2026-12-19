@@ -27,6 +27,7 @@ import type { OpenShellRunner } from "../runtime/openshell.js";
 import { runHeal } from "../doctor/heal.js";
 import { sessionHealSeams } from "./heal-seams.js";
 import { createBroker, type Broker, type BrokerResolver } from "../daemon/broker-core.js";
+import { createTicketBroker } from "../daemon/broker-tickets.js";
 import { createFileTokenResolver } from "../daemon/file-token-source.js";
 import type { GitCredentialResolver } from "../daemon/git-broker.js";
 import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
@@ -268,9 +269,19 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       nowMs: () => options.clock().getTime(),
       ...(options.egress === undefined ? {} : { admitEgress: (host: string, port: number) => options.egress?.decide(host, port) }),
     });
+    // The relay never receives a credential from a request: the ticket layer answers a request with a single-use ticket and
+    // releases the credential once, to the redeem of that ticket, while the session is active.
+    const tickets = createTicketBroker({
+      sessionId: options.sessionId,
+      stateDir: config.stateDir,
+      broker,
+      readState: () => controller.snapshot().state,
+      nowMs: () => options.clock().getTime(),
+      ...(leasePolicyOf(policy).mode === "enforce" ? { fenceGate: () => { leaseStore.checkNotFenced(options.sessionId); } } : {}),
+    });
     const relay = createGitBrokerRelay({
       sessionId: options.sessionId,
-      broker,
+      broker: tickets,
       startRelay: options.gitBroker?.startRelay ?? spawnGitBrokerRelay(options.env ?? {}),
     });
     const unsubscribe = controller.events.subscribe((event) => {
@@ -281,11 +292,13 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
         relay.start();
       } else {
         relay.stop();
+        tickets.revokeAll();
       }
     });
     stopRelay = (): void => {
       unsubscribe();
       relay.stop();
+      tickets.revokeAll();
     };
   }
   return {

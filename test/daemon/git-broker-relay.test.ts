@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import type { AuditEntryInput } from "../../src/audit/log.js";
 import type { GitCredentialsPolicy } from "../../src/contract/validate.js";
 import { createGitBroker } from "../../src/daemon/git-broker.js";
+import { createTicketBroker } from "../../src/daemon/broker-tickets.js";
 import { createGitBrokerRelay, type RelaySpawner } from "../../src/daemon/git-broker-relay.js";
 
 const TOKEN = "ghp_" + "RELAYSECRETTOKEN" + "0123456789abcdef";
@@ -336,7 +337,16 @@ async function rig(t: TestContext, options: { readonly enabledRelay?: boolean } 
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "realm-gcr-")));
   const socket = join(dir, "relay.sock");
   const audits: AuditEntryInput[] = [];
-  const relay = createGitBrokerRelay({ sessionId: "sess-relay", broker: fixedBroker(audits), startRelay: helperRelay(socket) });
+  // The helper asks in two steps, so the daemon side is the ticket layer over the broker; its own audit lines are not under test here.
+  const tickets = createTicketBroker({
+    sessionId: "sess-relay",
+    stateDir: "/unused",
+    broker: fixedBroker(audits),
+    readState: () => "active",
+    nowMs: () => NOW,
+    audit: () => undefined,
+  });
+  const relay = createGitBrokerRelay({ sessionId: "sess-relay", broker: tickets, startRelay: helperRelay(socket) });
   t.after(() => {
     relay.stop();
     rmSync(dir, { recursive: true, force: true });
