@@ -63,8 +63,8 @@ import { controlSocketPath, type EnvironmentLike } from "../session/paths.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import { readWorkspacePin } from "../session/workspace-pin.js";
 import { runPreflightCommand, type PreflightDeps } from "./preflight.js";
-import { parseResetVerifyArgs, runResetVerify } from "./reset-verify.js";
 import { recreatedImageReference } from "./reset-image.js";
+import { parseResetVerifyArgs, runResetVerify } from "./reset-verify.js";
 import { authorityOf, receiptAuthorityOver } from "./receipt-authority.js";
 import { withSeamEvents } from "./receipt-seam.js";
 import type { CliResult, SendControlRequest } from "./main.js";
@@ -104,12 +104,12 @@ export interface ResetCliDeps {
   // The control request of the preflight service (default the control channel).
   readonly send?: SendControlRequest;
   readonly now?: () => Date;
-  // Reads the receipt file of `realm reset verify` (default readFileSync). A test seam.
-  readonly readReceiptFile?: (path: string) => string;
   // The engine inspect of a container by name; null for an absent one (default: the host Podman socket). A test seam.
   readonly inspectContainer?: (containerName: string) => Promise<unknown>;
   // The lease store, policy reader and audit writer of the session fence (defaults: the state directory's own). Test seams.
   readonly fence?: Pick<LocalFenceInput, "readPolicy" | "store" | "audit" | "clock">;
+  // Reads the receipt file of `realm reset verify` (default readFileSync). A test seam.
+  readonly readReceiptFile?: (path: string) => string;
   // The events sink the finished reset is reported to (default: the spool of the state directory). A test seam.
   readonly events?: EventEmitter;
   // Replaces the production ports entirely. The tests' fake driver; production leaves it unset.
