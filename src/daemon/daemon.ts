@@ -1022,19 +1022,17 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       }
       case "crew":
         return { id, result: await runCrewRequest(crews, params) };
-      case "snapshot-boundary":
+      case "snapshot-boundary": {
+        const target = resolveTarget(requireSelection(selection));
+        controlAdmission.admit({ method: "snapshot-boundary", sessionId: target.sessionId, params });
         return {
           id,
           result: await runSnapshotBoundary(
             { stateDir, quota: config, logger, policyBudgets: policy.budgets, events },
-            resolveTarget(requireSelection(selection)),
+            target,
             parseControlSelection(method, params).boundary,
           ),
         };
-      case "snapshot-boundary": {
-        const target = resolveTarget(requireSelection(selection));
-        controlAdmission.admit({ method: "snapshot-boundary", sessionId: target.sessionId, params });
-        return { id, result: await runSnapshotBoundary({ stateDir, quota: config, logger }, target, parseControlSelection(method, params).boundary) };
       }
       case "capability-attach": {
         const resolved = resolveTarget(requireSelection(selection));

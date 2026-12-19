@@ -1831,6 +1831,16 @@
       "file": "src/health/heal-receipt.ts",
       "name": "verifyHealReceipt",
       "reason": "E12 test-only seam: the offline verifier of the heal receipt digest; no CLI reads heal receipts yet, tests pin that a forged or edited receipt fails it"
+    },
+    {
+      "file": "src/daemon/control-fence.ts",
+      "name": "ControlAdmissionDeps",
+      "reason": "D-1306 test-only seam: the control-admission dependency shape, referenced by its tests"
+    },
+    {
+      "file": "src/daemon/lease-service.ts",
+      "name": "FenceGuardInput",
+      "reason": "D-1306 test-only seam: the guard input shape, referenced by the lease service tests"
     }
   ]
 }
