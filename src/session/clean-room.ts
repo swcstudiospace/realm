@@ -69,6 +69,9 @@ export interface CleanRoomPorts {
   readonly release: (roomId: string) => void;
   readonly stage: (roomId: string, source: CleanRoomSource) => Promise<StagedCleanRoom>;
   readonly dispose: (staged: StagedCleanRoom) => Promise<void>;
+  // Told when a stage that outlived its bound finished later and its copy could not be removed (the call has already ended, so
+  // the failure cannot be reported to it; the startup sweep removes the residue). Absent, the failure is not reported.
+  readonly lateDisposeFailed?: (roomId: string) => void;
   readonly open: (roomId: string, staged: StagedCleanRoom, isolation: CleanRoomIsolation) => Promise<void>;
   readonly exec: (roomId: string, argv: readonly string[]) => Promise<CleanRoomExecOutcome>;
   // Destroys the sandbox and frees its cap slot. Throws when the destruction is not proven, after marking the slot unproven.
@@ -128,6 +131,21 @@ export async function runCleanRoom(ports: CleanRoomPorts, request: CleanRoomRequ
   return receipt;
 }
 
+// A stage that outlives its bound is not cancelled: it may still finish and leave its copy. The call has failed and released its
+// slot, so the copy is removed here when the stage settles (FF-K-6). A stage that rejects removed its own partial copy.
+function disposeWhenStaged(ports: CleanRoomPorts, roomId: string, staging: Promise<StagedCleanRoom>): void {
+  void staging.then(
+    async (late) => {
+      try {
+        await ports.dispose(late);
+      } catch {
+        ports.lateDisposeFailed?.(roomId);
+      }
+    },
+    () => undefined,
+  );
+}
+
 async function build(ports: CleanRoomPorts, request: CleanRoomRequest, timeoutMs: number): Promise<CleanRoomReceipt> {
   const roomId = (ports.newRoomId ?? defaultRoomId)();
   ports.reserve(roomId);
@@ -138,7 +156,13 @@ async function build(ports: CleanRoomPorts, request: CleanRoomRequest, timeoutMs
   let outcome: { readonly kind: "exited"; readonly result: CleanRoomExecOutcome } | { readonly kind: "timeout" } | undefined;
   let failure: Error | undefined;
   try {
-    staged = await withTimeout(ports.stage(roomId, request.source), CLEAN_ROOM_STAGE_TIMEOUT_MS, "TOOL_TIMEOUT");
+    const staging = ports.stage(roomId, request.source);
+    try {
+      staged = await withTimeout(staging, CLEAN_ROOM_STAGE_TIMEOUT_MS, "TOOL_TIMEOUT");
+    } catch (error: unknown) {
+      disposeWhenStaged(ports, roomId, staging);
+      throw error;
+    }
     // The sandbox may exist as soon as open starts, so a failed or timed-out open is still torn down.
     opened = true;
     await withTimeout(ports.open(roomId, staged, CLEAN_ROOM_ISOLATION), CLEAN_ROOM_OPEN_TIMEOUT_MS, "TOOL_TIMEOUT");

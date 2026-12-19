@@ -23,11 +23,17 @@ import { sessionIdOfWorkspace } from "../session/paths.js";
 import { join } from "node:path";
 
 // The policy a clean room's handle is built from: the daemon's policy narrowed to the isolation of the receipt contract.
-// No egress rule (so the sandbox's network policy allows nothing), no git credential broker, no credential allowlist, no
-// shell form, no workspace-root list (the staged copy is the only workspace) and no warm pool or refresh of its own.
+// No egress rule (so the sandbox's network policy allows nothing), no confinement overlay (a merged overlay carries per-phase
+// egress contracts that, once the daemon builds a handle from it, replace `egressAllow` in the rendered sandbox policy: FF-K-1),
+// no git credential broker and no declared brokers (a broker is a host credential reachable from the sandbox), no credential
+// allowlist, no shell form, no workspace-root list (the staged copy is the only workspace) and no warm pool or refresh of its
+// own. The overlay and the brokers are dropped, not emptied: the keys are absent, so no phase contract is built for the room.
 function cleanRoomPolicyOf(policy: Policy): Policy {
+  const room: { -readonly [K in keyof Policy]: Policy[K] } = { ...policy };
+  delete room.confinement;
+  delete room.brokers;
   return {
-    ...policy,
+    ...room,
     workspaceRoots: [],
     credentialAllow: [],
     egressAllow: [],
@@ -179,6 +185,9 @@ export async function runVerifyClean(deps: CleanRoomHostDeps, params: unknown): 
     },
     stage: (roomId, source) => stageCleanRoom(stageDeps, roomId, source),
     dispose: (staged) => removeStagedTree(staged.dir),
+    lateDisposeFailed: (roomId) => {
+      deps.logger.warn("verify_clean.late_dispose_failed", { roomId });
+    },
     open: async (roomId, staged, isolation) => {
       const pinned = bindRoot(staged.dir);
       if (!isInsideRoot(deps.ceiling, pinned.realPath) || sessionIdOfWorkspace(pinned.realPath) !== sandboxIdOf(roomId)) {

@@ -1,6 +1,6 @@
 // Clean-room service tests (Realm 20, E14): the order and the guarantees, over fake ports with an injected clock.
 
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
   CLEAN_ROOM_ISOLATION,
@@ -258,4 +258,51 @@ void test("E14: two rooms started together are independent: each is reserved, ru
     a.log.find((line) => line.startsWith("reserve:")),
     b.log.find((line) => line.startsWith("reserve:")),
   );
+});
+
+void test("FF-K-6: a stage that finishes after its bound fails the call with TOOL_TIMEOUT, and its late copy is still disposed", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fake();
+  let finish: (staged: { readonly dir: string; readonly digest: string }) => void = () => undefined;
+  const late = new Promise<{ readonly dir: string; readonly digest: string }>((resolve) => {
+    finish = resolve;
+  });
+  const ports: CleanRoomPorts = { ...f.ports, stage: () => late };
+  const call = runCleanRoom(ports, REQUEST);
+  const refused = assert.rejects(call, codeOf("TOOL_TIMEOUT"));
+  t.mock.timers.tick(120_000);
+  await refused;
+  assert.equal(f.log.includes("dispose"), false, "nothing was staged when the call failed");
+  assert.equal(f.log.includes("release:c000000000aa"), true, "the slot was released: no sandbox was opened");
+  finish({ dir: "/stage/late", digest: STAGE_DIGEST });
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  assert.equal(f.log.filter((line) => line === "dispose").length, 1, "the late copy was removed when the stage settled");
+});
+
+void test("FF-K-6: a late copy that cannot be removed is reported through the port, not lost", async (t: TestContext) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fake({ disposeError: new RealmError("CLEANUP_FAILED") });
+  let finish: (staged: { readonly dir: string; readonly digest: string }) => void = () => undefined;
+  const late = new Promise<{ readonly dir: string; readonly digest: string }>((resolve) => {
+    finish = resolve;
+  });
+  const reported: string[] = [];
+  const ports: CleanRoomPorts = {
+    ...f.ports,
+    stage: () => late,
+    lateDisposeFailed: (roomId) => {
+      reported.push(roomId);
+    },
+  };
+  const refused = assert.rejects(runCleanRoom(ports, REQUEST), codeOf("TOOL_TIMEOUT"));
+  t.mock.timers.tick(120_000);
+  await refused;
+  finish({ dir: "/stage/late", digest: STAGE_DIGEST });
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  assert.equal(reported.length, 1);
+  assert.equal(reported[0], "c000000000aa");
 });

@@ -10,12 +10,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
 import { bindRoot } from "../../src/fs/root.js";
-import { checkpointDirOf } from "../../src/session/paths.js";
+import { checkpointDirOf, sessionIdOfWorkspace } from "../../src/session/paths.js";
 import { scanTree } from "../../src/session/checkpoint.js";
 import {
   CLEAN_ROOM_STAGE_DIR,
   isCleanRoomSource,
   removeStagedTree,
+  sweepCleanRoomStages,
   stageCleanRoom,
   type GitArchiveRunner,
   type StageDeps,
@@ -237,4 +238,20 @@ void test("E14: the host git archive of a real repository stages the committed t
   assert.deepEqual(readdirSync(staged.dir), ["tracked.txt"]);
   assert.equal(treeDigest(l.workspace), before, "git archive wrote nothing into the repository or its worktree");
   await assert.rejects(runHostGitArchive("no-such-ref", l.workspace, { PATH: process.env["PATH"] }), refusedWith("SCHEMA_INVALID"));
+});
+
+void test("FF-K-6: the sweep removes every staged copy except those a surviving session owns, and an absent staging area is nothing to sweep", async (t) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-stage-sweep-")));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  assert.deepEqual(await sweepCleanRoomStages(root, new Set()), { removed: 0, failed: 0 });
+  const staging = join(root, CLEAN_ROOM_STAGE_DIR);
+  mkdirSync(join(staging, "c0000000000a", "src"), { recursive: true });
+  mkdirSync(join(staging, "c0000000000b"), { recursive: true });
+  writeFileSync(join(staging, "c0000000000a", "src", "x.ts"), "x\n");
+  const kept = new Set([sessionIdOfWorkspace(join(staging, "c0000000000b"))]);
+  assert.deepEqual(await sweepCleanRoomStages(root, kept), { removed: 1, failed: 0 });
+  assert.equal(existsSync(join(staging, "c0000000000a")), false);
+  assert.equal(existsSync(join(staging, "c0000000000b")), true, "an adopted session's copy stays with it");
 });

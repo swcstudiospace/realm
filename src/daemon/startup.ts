@@ -33,6 +33,7 @@ import {
   type SelectiveReapResult,
 } from "../session/reap.js";
 import type { SessionStore } from "../session/store.js";
+import { sweepCleanRoomStages } from "../session/clean-room-stage.js";
 import { listWorkspaceEntryIds, removeWorkspaceEntry } from "../session/workspace-registry.js";
 import type { ControlSelection } from "./channel.js";
 import type { ReconcileSeedOutcome } from "./reconcile.js";
@@ -131,6 +132,9 @@ interface StartupMaintenanceDeps {
   readonly pending: Set<string>;
   readonly policy: Policy;
   readonly stateDir: string;
+  // The configured workspace root: its `.realm-clean-rooms` staging area is swept of copies no surviving session owns. Absent,
+  // nothing is swept.
+  readonly workspaceRoot?: string;
   // Wall-clock milliseconds, for the age of a temp file (its mtime is a wall-clock value).
   readonly now: () => number;
   // Monotonic milliseconds (performance.now()), for the budget. The deadline is read on this clock only.
@@ -236,6 +240,18 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   }
   for (const session of reaped.adopted) {
     deps.pending.add(session.sessionId);
+  }
+  // Clean-room staging copies (E14, FF-K-6): before the gate opens, so no live room's copy is in flight. A copy that belongs to
+  // an adopted or kept session stays with it; every other one is residue of a crashed or late-finishing room.
+  if (deps.workspaceRoot !== undefined) {
+    try {
+      const staged = await sweepCleanRoomStages(deps.workspaceRoot, survivingIds);
+      failures += staged.failed;
+      failureCodes.push(...Array<ErrorCode>(staged.failed).fill("CLEANUP_FAILED"));
+    } catch (error: unknown) {
+      failures += 1;
+      failureCodes.push(codeOf(error));
+    }
   }
   let tempFilesRemoved = 0;
   let truncated = false;
