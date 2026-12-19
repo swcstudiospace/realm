@@ -21,7 +21,9 @@ import { validateEgressAllow } from "../runtime/egress.js";
 import { makeRealmError } from "./errors.js";
 
 const CONFINEMENT_GRAPH_VERSION = 1;
+// The version of the overlay document format.
 export const CONFINEMENT_OVERLAY_VERSION = 1;
+// The `kind` field every confinement overlay document carries.
 export const CONFINEMENT_OVERLAY_KIND = "realm-confinement-overlay";
 
 // The largest document either parser reads, in UTF-8 bytes. Callers that read a file check its size first.
@@ -46,6 +48,7 @@ export const CONFINEMENT_TOOLS = [
   "knowledge.read",
   "realm.heal",
 ] as const;
+// A tool name a graph phase may declare it needs.
 export type ConfinementTool = (typeof CONFINEMENT_TOOLS)[number];
 
 const PHASE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/;
@@ -61,6 +64,7 @@ export interface GraphPhase {
   readonly tools: readonly ConfinementTool[];
 }
 
+// One ordering edge of the confinement graph: phase `from` precedes phase `to`.
 export interface GraphEdge {
   readonly from: string;
   readonly to: string;

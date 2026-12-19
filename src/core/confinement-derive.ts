@@ -29,6 +29,7 @@ import {
 } from "./confinement-graph.js";
 import { makeRealmError } from "./errors.js";
 
+// The kinds of grant a confinement overlay can carry and the base policy can hold.
 export type GrantKind = "egress" | "workspace-root" | "capability" | "shell" | "credential";
 
 // One authority the policy grants. The id is stable and human-readable:
@@ -40,19 +41,23 @@ export interface Grant {
   readonly kind: GrantKind;
 }
 
+// The grants of a base policy, by kind, that an overlay is compared against.
 export interface GrantInventory {
   readonly source: "in-repo-derived";
   readonly grants: readonly Grant[];
 }
 
+// How an overlay grant relates to the base policy: equal, narrower, or wider (refused).
 export type GrantStatus = "reproduced" | "tightened" | "WIDENED";
 
+// The status of one overlay grant against the base policy grant it was compared to.
 export interface GrantComparison {
   readonly grant: string;
   readonly kind: GrantKind;
   readonly status: GrantStatus;
 }
 
+// The comparison of every overlay grant against the base inventory, with the overall verdict.
 export interface ComparisonReport {
   readonly source: "in-repo-derived";
   readonly baseline: "external baseline not yet consumed";
@@ -64,6 +69,7 @@ export interface ComparisonReport {
   readonly ok: boolean;
 }
 
+// One derivation step: a grant a graph phase asked for and whether it was admitted or refused.
 export interface TraceEntry {
   readonly grant: string;
   readonly kind: GrantKind;
@@ -76,6 +82,7 @@ export interface TraceEntry {
   readonly reason: "covered-by-base" | "implicit" | "not-in-base";
 }
 
+// The result of `derive`: the overlay, the grant-by-grant trace and the comparison against the base policy.
 export interface DerivationResult {
   // True only when nothing was refused and nothing is WIDENED.
   readonly ok: boolean;
