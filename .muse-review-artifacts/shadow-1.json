@@ -1,38 +1,54 @@
 {
-  "briefHash": "54960e181e5307d5189a76a62bc9e6c9f47edff1853f8175a5c0f41818db70a3",
+  "briefHash": "59eb91d419fc38ec78174330f71633bd43db7ab3a7ead6cfdfd535ecdd22c0c5",
   "verdict": {
-    "briefHash": "54960e181e5307d5189a76a62bc9e6c9f47edff1853f8175a5c0f41818db70a3",
+    "briefHash": "59eb91d419fc38ec78174330f71633bd43db7ab3a7ead6cfdfd535ecdd22c0c5",
     "repo": "swcstudiospace/realm",
-    "pr": 412,
-    "headSha": "71ba95e60a04f76c8331ec263e3bb5ddccd40664",
+    "pr": 414,
+    "headSha": "46ff2704b35d70d7b555482374377d3cc655bc38",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 0,
+      "openMajors": 1,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [
-        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-      ],
+      "caps": [],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [],
+    "findings": [
+      {
+        "id": "F-1",
+        "repo": "swcstudiospace/realm",
+        "pr": 414,
+        "headSha": "46ff2704b35d70d7b555482374377d3cc655bc38",
+        "kind": "correctness",
+        "severity": "major",
+        "provenance": "panel:ember",
+        "title": "src/core/binding-receipt.ts verifyBindingReceipt/isBindingReceipt accept any all-pass check set without enforcing the preflight probe ids (daemon-session-active/designated-broker-live); integrity is a",
+        "body": "src/core/binding-receipt.ts verifyBindingReceipt/isBindingReceipt accept any all-pass check set without enforcing the preflight probe ids (daemon-session-active/designated-broker-live); integrity is an unauthenticated sha256 with exported bindingReceiptDigest/bindingChecksDigest recomputes, so a forged receipt with a single dummy pass check and recomputed digests for a currently live workspace/session is accepted, allowing receipt/provenance forgery without preflight issuance.",
+        "disposition": {
+          "status": "open",
+          "round": 1
+        },
+        "roundRaised": 1,
+        "rubricVersion": "v2"
+      }
+    ],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "12 parts across 42 files"
+        "detail": "8 parts across 10 files"
       },
       {
         "stage": "ember",
         "status": "ran",
-        "detail": "score 5 confidence 0.9"
+        "detail": "score 4 confidence 0.75"
       },
       {
         "stage": "claude",
@@ -52,7 +68,7 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (47 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
@@ -61,8 +77,8 @@
       },
       {
         "stage": "adversary",
-        "status": "ran",
-        "detail": "0 refutation runs"
+        "status": "failed",
+        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       }
     ],
     "panelComplete": false,
@@ -161,34 +177,34 @@
         }
       ]
     },
-    "synthesisAt": 1797564256985,
-    "signature": "d587b94ed43f1d0e4b6fd3ad2d89ac9dbdea1eaab3fdc01084523a682bd48384"
+    "synthesisAt": 1797581096903,
+    "signature": "fd64c4e2e0d295755f7194f85d499b24baf213213983fda62fc3a55dfcd22847"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 0,
+    "openMajors": 1,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [
-      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
-    ],
+    "caps": [],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 4,
+    "score": 2,
     "rubricVersion": "v2",
-    "openBlockers": 0,
-    "openMajors": 0,
-    "openMinors": 2,
+    "openBlockers": 1,
+    "openMajors": 1,
+    "openMinors": 0,
     "openNits": 0,
-    "minorDeduction": 1,
-    "caps": [],
+    "minorDeduction": 0,
+    "caps": [
+      "1 open blocker(s): capped at 2/5"
+    ],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -205,7 +221,7 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (47 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
@@ -215,10 +231,12 @@
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [],
+    "panelOnly": [
+      "|correctness|src/core/binding-receipt.ts verifyBindingReceipt/isBindingReceipt accept any all-pass check set without enforcing the pr"
+    ],
     "incumbentOnly": [
-      "src/core/lifecycle-contract.ts|correctness|Programme mapping derives daemon states by fixed positions (STATES[0]/[1]/[2]/[4]) with no runtime length/order check: a",
-      "src/daemon/client.ts|correctness|isStateSnapshot accepts snapshots missing the new required field (contractVersion undefined) while StateSnapshot declare"
+      "src/core/binding-receipt.ts|security|verifyBindingReceipt and preflight --verify accept a locally minted well-formed receipt for muse-ssh with arbitrary all-",
+      "test/core/binding-receipt.test.ts|test-quality|test/core/binding-receipt.test.ts asserts issue with host Muse_SSH throws /host id/, but src/core/binding-receipt.ts iss"
     ]
   },
   "perLens": [
@@ -231,9 +249,9 @@
     },
     {
       "lens": "ember",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -259,7 +277,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-412-71ba95e60a04",
+    "runId": "ci-swcstudiospace/realm-414-46ff2704b35d",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
