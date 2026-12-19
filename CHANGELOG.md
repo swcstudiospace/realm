@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.44] - 2026-12-19
+
+### Fixed
+- fix(health): drift sentinel — stale reports fail, authenticated reports, warm-pool coverage, parity inventory consumed (Realm 20 FF-H-8,9,10, FF-C-5) (#443) (e8146ab8)
+
 ## [0.18.43] - 2026-12-19
 
 ### Fixed
