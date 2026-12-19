@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.33] - 2026-12-19
+
+### Added
+- feat(daemon): one broker registry for every host-side credential (Realm 20 E9, SPE-52106) (#418) (edbe567f)
+
 ## [0.18.32] - 2026-12-19
 
 ### Added
