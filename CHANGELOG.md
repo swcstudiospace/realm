@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.46] - 2026-12-19
+
+### Fixed
+- fix(health): complete the partially fixed Realm 20 findings — chained egress phase, reset receipt verifier, receipt-gated switch, drift toolchain probe (FF-C-2, FF-R-5, FF-C-3, FF-H-10) (#445) (c473a89b)
+
 ## [0.18.45] - 2026-12-19
 
 ### Fixed
