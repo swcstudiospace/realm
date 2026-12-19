@@ -190,6 +190,12 @@ export async function restoreWorkspace(request: RestoreRequest): Promise<Checkpo
   }
 }
 
+// The manifest entries a snapshot of the workspace would record, read without copying or writing anything: the content
+// identity the Great Reset (src/session/reset-inventory.ts) compares with a checkpoint's manifest.
+export async function scanWorkspaceEntries(pinned: PinnedRoot): Promise<readonly ManifestEntry[]> {
+  return (await withTimeout(scanTree(pinned.realPath, pinned), CHECKPOINT_OP_TIMEOUT_MS, "TOOL_TIMEOUT")).entries;
+}
+
 // The workspace an operation runs against, resolved once from its scope's entry.
 interface Workspace {
   readonly sessionId: string;

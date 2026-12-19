@@ -46,6 +46,16 @@ export function bindingLockPathOf(stateDir: string, sessionId: string): string {
   return join(bindingsDirOf(stateDir), `${sessionId}.lock`);
 }
 
+// Great-Reset journals (Realm 20, E18): one file per session id under the state directory's resets directory, outside every
+// workspace root. The session id gate matches checkpointSessionDirOf.
+export function resetsDirOf(stateDir: string): string {
+  return join(stateDir, "resets");
+}
+
+export function resetJournalPathOf(stateDir: string, sessionId: string): string {
+  return join(resetsDirOf(stateDir), recordFileName(sessionId));
+}
+
 // Checkpoints (RES-04) live under the state directory, outside every workspace root. Each session has one
 // directory, and each checkpoint has one directory inside it. Both names come from the safe session id set.
 export function checkpointsDirOf(stateDir: string): string {

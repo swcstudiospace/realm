@@ -6,7 +6,8 @@
 // then ROLLBACK_REFUSED and ROLLBACK_STORE_FAILED (rollback replay, n2-4 SPE-45731),
 // then DAEMON_CONFINED (2026-12-10 live incident: a daemon launched under an inherited seccomp
 // USER_NOTIF filter loses every file-mutation syscall to ENOSYS when the external supervisor exits),
-// then REALM_SANDBOX_OFF (an Omp session the operator switched to sandbox-off with /realm-off or REALM_OMP_SANDBOX=off).
+// then REALM_SANDBOX_OFF (an Omp session the operator switched to sandbox-off with /realm-off or REALM_OMP_SANDBOX=off),
+// then the four Great-Reset codes (Realm 20 E18): RESET_INVENTORY_DIRTY, RESET_REFUSED, RESET_ROLLED_BACK and RESET_ROLLBACK_FAILED.
 // Only this file defines retryable values or reasons. Every code surfaces to
 // MCP and ACP hosts, so renaming one is a costly change.
 
@@ -44,6 +45,10 @@ export const ERROR_CODES = Object.freeze([
   "ROLLBACK_STORE_FAILED",
   "DAEMON_CONFINED",
   "REALM_SANDBOX_OFF",
+  "RESET_INVENTORY_DIRTY",
+  "RESET_REFUSED",
+  "RESET_ROLLED_BACK",
+  "RESET_ROLLBACK_FAILED",
 ] as const);
 
 // One of the catalogue codes listed in ERROR_CODES.
@@ -205,6 +210,26 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
     },
     REALM_SANDBOX_OFF: {
       reason: "The sandbox is switched off for this session, so no Realm tool ran and nothing was written; run /realm-on to use the realm, or work with the host's native tools.",
+      retryable: false,
+    },
+    RESET_INVENTORY_DIRTY: {
+      reason:
+        "The preservation inventory is not clean (the checkpoint lineage or the audit chain does not verify, or a fact that must survive cannot be read), so nothing was reset; repair the finding, then plan again.",
+      retryable: false,
+    },
+    RESET_REFUSED: {
+      reason:
+        "The reset was refused before anything was destroyed: the target is not exactly one session, the confirmation does not match the current inventory, or another reset of the session is unfinished.",
+      retryable: false,
+    },
+    RESET_ROLLED_BACK: {
+      reason:
+        "A step of the reset failed after the sandbox was stopped; the sandbox and workspace were rolled back to the state before the reset, and the journal records the failed step.",
+      retryable: false,
+    },
+    RESET_ROLLBACK_FAILED: {
+      reason:
+        "A step of the reset failed and the rollback to the pre-reset snapshot also failed; the journal and the pre-reset snapshot are kept, so the operator can run realm reset rollback again.",
       retryable: false,
     },
   });

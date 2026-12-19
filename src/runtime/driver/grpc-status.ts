@@ -39,6 +39,10 @@ export const DRIVER_STATUS: Readonly<Record<ErrorCode, status>> = Object.freeze(
   ROLLBACK_STORE_FAILED: status.INTERNAL,
   DAEMON_CONFINED: status.FAILED_PRECONDITION,
   REALM_SANDBOX_OFF: status.FAILED_PRECONDITION,
+  RESET_INVENTORY_DIRTY: status.FAILED_PRECONDITION,
+  RESET_REFUSED: status.FAILED_PRECONDITION,
+  RESET_ROLLED_BACK: status.ABORTED,
+  RESET_ROLLBACK_FAILED: status.INTERNAL,
 });
 
 // A failure as the driver reports it on the wire: a gRPC code and the human-readable details.
