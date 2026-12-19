@@ -81,6 +81,8 @@ import { createEventFabric, emitReapCompleted } from "../events/fabric.js";
 import { startBreakGlass, type BreakGlassOptions } from "./break-glass.js";
 import { breakGlassSessionOf, runBreakGlass, runBreakGlassApprove } from "./break-glass-control.js";
 import { runConfinementProof, sandboxEvidenceOver, type ConfinementProofDeps } from "./confinement-proof.js";
+import type { CallLease } from "../tools/dispatch.js";
+import { createControlAdmission } from "./control-fence.js";
 import { runEgressPhase } from "./egress-phase.js";
 import { createHostBootRecorder } from "./host-boot.js";
 import { siwsStepOf } from "./siws-step.js";
@@ -477,6 +479,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     isStopping: isDownRequested,
     onWedge: (sessionId) => { healthMonitor?.recordWedge(sessionId); },
   });
+
+  // The lease fence and the capability token on the control methods that mutate a session besides tool calls (FF-L-4, FF-C-3).
+  const controlAdmission = createControlAdmission({ stateDir, leases, gate: capabilityGate });
 
   // The reply of status, up and down for a selection: the snapshot, the bound root and the session id the selection names.
   const selectedResult = (snapshot: StateSnapshot, pinned: PinnedRoot, sessionId: string): StatusResult => ({
@@ -954,9 +959,10 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         // dispatcher audit lines with the tool.result line below. An absent upId stays absent.
         const correlationId = callerCorrelationId ?? newCorrelationId();
         const startedAt = performance.now();
+        let lease: CallLease | undefined;
         try {
           // The fence (E5): a mutating call runs only under the session's current lease token, or on a session with no lease.
-          leases.guard({ sessionId, tool, fence: typeof frame["fence"] === "number" ? frame["fence"] : undefined, correlationId });
+          lease = leases.guard({ sessionId, tool, fence: typeof frame["fence"] === "number" ? frame["fence"] : undefined, correlationId, ...(verdict?.ok === true ? { principal: verdict.principal } : {}) });
         } catch (error: unknown) {
           const attempted = Object.keys(tool)[0] ?? "unknown";
           metrics.recordTool(attempted, "refused", 0, codeOf(error));
@@ -970,6 +976,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
             ...(scope.graphId === undefined ? {} : { graphId: scope.graphId }),
             ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }),
             ...(verdict?.ok === true ? { principal: verdict.principal } : {}),
+            ...(lease === undefined ? {} : { lease }),
           });
           const elapsed = Math.round(performance.now() - startedAt);
           const toolName = outcome.tool ?? "unknown";
@@ -1010,6 +1017,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           id,
           result: await cleanRoomGuard.run(bound.sessionId, params, () => runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params)),
         };
+        controlAdmission.admit({ method: "verify-clean", sessionId: bound.sessionId, params });
+        return { id, result: await runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params) };
       }
       case "crew":
         return { id, result: await runCrewRequest(crews, params) };
@@ -1022,6 +1031,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
             parseControlSelection(method, params).boundary,
           ),
         };
+      case "snapshot-boundary": {
+        const target = resolveTarget(requireSelection(selection));
+        controlAdmission.admit({ method: "snapshot-boundary", sessionId: target.sessionId, params });
+        return { id, result: await runSnapshotBoundary({ stateDir, quota: config, logger }, target, parseControlSelection(method, params).boundary) };
+      }
       case "capability-attach": {
         const resolved = resolveTarget(requireSelection(selection));
         if (resolved.entry === null) {
@@ -1088,9 +1102,10 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         return runSessionBudgets(id, { stateDir }, resolved.sessionId, resolved.entry?.handle, params);
       }
       case "egress-phase": {
-        const entry = resolveTarget(requireSelection(selection)).entry;
-        if (entry === null) { throw makeRealmError("REALM_NOT_ACTIVE"); }
-        return runEgressPhase(id, entry.handle, params);
+        const resolved = resolveTarget(requireSelection(selection));
+        if (resolved.entry === null) { throw makeRealmError("REALM_NOT_ACTIVE"); }
+        controlAdmission.admit({ method: "egress-phase", sessionId: resolved.sessionId, params });
+        return runEgressPhase(id, resolved.entry.handle, params);
       }
       case "doctor": {
         try {

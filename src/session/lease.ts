@@ -10,7 +10,7 @@
 // that cannot be read, parsed or verified, a directory that is not a private real directory, and a write that does not
 // land are all LEASE_STORE_FAILED, never a silent "no lease".
 
-import { closeSync, lstatSync, mkdirSync, readdirSync, readFileSync, type Stats } from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import {
@@ -20,6 +20,7 @@ import {
   isLeaseHolder,
   isLeaseLive,
   isReapReceipt,
+  leaseMaxLifeMs,
   leaseNowMs,
   type LeaseGrant,
   type LeaseMonotonic,
@@ -35,6 +36,7 @@ import { bindRoot } from "../fs/root.js";
 import { isSessionId } from "./paths.js";
 
 const DIRECTORY_MODE = 0o700;
+const FILE_MODE = 0o600;
 const LEASE_SUFFIX = ".lease.json";
 const REAP_SUFFIX = ".reap.json";
 const STATE_SCHEMA = 1;
@@ -56,6 +58,15 @@ export interface FenceOutcome {
   readonly previousToken: number;
   readonly fencedToken: number;
   readonly lastHeartbeatAt: string;
+}
+
+// What a recovery did: recovered is false when the record was readable (nothing was touched). Otherwise the unreadable record was
+// moved aside under quarantinedAs and the session's counter restarted at counterFloor, which is above every token a past record
+// could hold.
+export interface LeaseRecovery {
+  readonly recovered: boolean;
+  readonly counterFloor?: number;
+  readonly quarantinedAs?: string;
 }
 
 // The records of a listing: the readable states, and the session ids whose records could not be read or verified.
@@ -93,6 +104,15 @@ function statIfPresent(path: string): Stats | null {
 // The lease directory must be a real directory, not a link, at mode 0700.
 function assertPrivateDirectory(stats: Stats): void {
   if (stats.isSymbolicLink() || !stats.isDirectory() || (stats.mode & 0o777) !== DIRECTORY_MODE) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+}
+
+// A lease file must be a regular file at mode 0600, owned by the user that runs the daemon (FF-L-10): a record another user could write
+// or that a link replaced is not trusted, and the store fails closed on it.
+function assertPrivateFile(stats: Stats): void {
+  const owner = process.getuid?.() ?? stats.uid;
+  if (!stats.isFile() || (stats.mode & 0o777) !== FILE_MODE || stats.uid !== owner) {
     throw makeRealmError("LEASE_STORE_FAILED");
   }
 }
@@ -236,8 +256,52 @@ export class LeaseStore {
     return text === null ? null : stateFrom(text, sessionId);
   }
 
+  // The typed recovery of a lease record that cannot be read or verified (FF-L-10): the record is moved aside (kept for the
+  // operator, never read again) and a fresh record is written with no lease and a counter floor that is the wall clock in
+  // milliseconds, which exceeds any counter a record could hold, so no token issued before the damage is issued again. A readable
+  // record is left alone (recovered false). A lease directory that is not private is not recoverable here and stays
+  // LEASE_STORE_FAILED: the damage is then the directory's, not one record's.
+  recover(sessionId: string): LeaseRecovery {
+    requireSessionId(sessionId);
+    const stats = statIfPresent(this.#dir);
+    if (stats === null) {
+      return { recovered: false };
+    }
+    assertPrivateDirectory(stats);
+    const fileName = `${sessionId}${LEASE_SUFFIX}`;
+    if (statIfPresent(join(this.#dir, fileName)) === null) {
+      return { recovered: false };
+    }
+    const unreadable = ((): boolean => {
+      try {
+        this.read(sessionId);
+        return false;
+      } catch (error: unknown) {
+        if (error instanceof RealmError && error.code === "LEASE_STORE_FAILED") {
+          return true;
+        }
+        throw error;
+      }
+    })();
+    if (!unreadable) {
+      return { recovered: false };
+    }
+    const counterFloor = this.#clock().getTime();
+    if (!Number.isSafeInteger(counterFloor) || counterFloor < 1) {
+      throw makeRealmError("LEASE_STORE_FAILED");
+    }
+    const quarantinedAs = `${sessionId}.lease.quarantine-${String(counterFloor)}`;
+    try {
+      renameSync(join(this.#dir, fileName), join(this.#dir, quarantinedAs));
+    } catch (error: unknown) {
+      throw storeFailure(error);
+    }
+    this.#save({ schema: STATE_SCHEMA, sessionId, counter: counterFloor, lease: null });
+    return { recovered: true, counterFloor, quarantinedAs };
+  }
+
   // Takes the lease of a session for a holder. While another holder's lease is live this is LEASE_HELD, so of two concurrent
-  // acquires exactly one wins. The same holder acquiring again while its lease is live renews it and keeps its token. A fenced
+  // acquires exactly one wins, and so does a second acquire by the same holder label (it renews with its token, never by acquiring). A fenced
   // lease is SESSION_FENCED whoever asks: the fence is the wedge detector's decision, it ends only with the session (the reap, or
   // down), and an acquire that cleared it would un-fence a session whose reap is pending or failed. Any other acquire (no lease,
   // an expired lease) issues the next token of the session and persists it with the
@@ -256,11 +320,10 @@ export class LeaseStore {
     if (held !== null && held.status === "fenced") {
       throw makeRealmError("SESSION_FENCED");
     }
+    // A live lease is held whoever asks, the holder's own label included: the label is public (status prints it), so an acquire
+    // that handed the live token to a matching label would hand the credential to any caller (FF-L-2). The holder renews with its token.
     if (isLeaseLive(held, this.nowMsFor(held))) {
-      if (held.holder !== holder) {
-        throw makeRealmError("LEASE_HELD");
-      }
-      return this.#renewed(state, held, now, policy);
+      throw makeRealmError("LEASE_HELD");
     }
     const token = Math.max(state.counter, above) + 1;
     if (!Number.isSafeInteger(token)) {
@@ -286,7 +349,9 @@ export class LeaseStore {
   renew(sessionId: string, holder: string, token: number, policy: LeasePolicy): LeaseGrant {
     const { state, lease } = this.#heldBy(sessionId, holder, token);
     const now = this.#clock();
-    if (this.nowMsFor(lease) >= Date.parse(lease.expiresAt)) {
+    const judgedAt = this.nowMsFor(lease);
+    // A lease past its maximum life is not renewed either: it ends at the bound and the next acquire takes the session (FF-L-5).
+    if (judgedAt >= Date.parse(lease.expiresAt) || judgedAt >= Date.parse(lease.acquiredAt) + leaseMaxLifeMs(policy)) {
       throw makeRealmError("LEASE_STALE_TOKEN");
     }
     return this.#renewed(state, lease, now, policy);
@@ -348,9 +413,18 @@ export class LeaseStore {
   }
 
   // Records the receipt of a wedge reap beside the lease record, so status can return it after the session is gone.
+  // Every reap keeps its own file (<sessionId>.reap-<fenced token>.json) beside the latest one, so an earlier receipt can still be
+  // verified after a later reap.
   writeReap(receipt: ReapReceipt): void {
-    requireSessionId(receipt.sessionId);
+    this.journalReap(receipt);
     this.#writeText(`${receipt.sessionId}${REAP_SUFFIX}`, `${JSON.stringify(receipt, null, 2)}\n`);
+  }
+
+  // Writes only the receipt's own file: the journal of a reap that is about to run. The latest-receipt file, which status reads,
+  // is written when the reap completes (writeReap).
+  journalReap(receipt: ReapReceipt): void {
+    requireSessionId(receipt.sessionId);
+    this.#writeText(`${receipt.sessionId}.reap-${String(receipt.fencedToken)}.json`, `${JSON.stringify(receipt, null, 2)}\n`);
   }
 
   // The receipt of the last wedge reap of a session, or null. A record that is not a well-formed receipt of this session is
@@ -439,7 +513,8 @@ export class LeaseStore {
       ttlMs: lease.ttlMs,
       acquiredAt: lease.acquiredAt,
       lastHeartbeatAt: now.toISOString(),
-      expiresAt: new Date(now.getTime() + lease.ttlMs).toISOString(),
+      // The heartbeat extends the lease by one ttl, but never past the lease's maximum life.
+      expiresAt: new Date(Math.min(now.getTime() + lease.ttlMs, Date.parse(lease.acquiredAt) + leaseMaxLifeMs(policy))).toISOString(),
       ...this.#stamp(),
     };
     this.#save({ ...state, lease: renewed });
@@ -463,6 +538,7 @@ export class LeaseStore {
         return null;
       }
       try {
+        assertPrivateFile(fstatSync(opened.fd));
         return readFileSync(opened.fd, "utf8");
       } finally {
         closeSync(opened.fd);

@@ -125,7 +125,8 @@
         "mode": { "type": "string", "enum": ["off", "enforce"], "default": "enforce" },
         "ttlMs": { "type": "integer", "minimum": 1000, "maximum": 3600000, "default": 30000 },
         "heartbeatMs": { "type": "integer", "minimum": 100, "maximum": 600000, "default": 10000 },
-        "wedgeAfterMs": { "type": "integer", "minimum": 1000, "maximum": 86400000, "default": 60000 }
+        "wedgeAfterMs": { "type": "integer", "minimum": 1000, "maximum": 86400000, "default": 60000 },
+        "maxLifeMs": { "type": "integer", "minimum": 1000, "maximum": 604800000 }
       },
       "default": {}
     },

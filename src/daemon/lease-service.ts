@@ -15,6 +15,7 @@
 
 import { appendAudit, type AuditEntryInput } from "../audit/log.js";
 import { requiredCapability } from "../capability/admit.js";
+import type { CapabilityPrincipal } from "../capability/gate.js";
 import type { LeasePolicy } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import {
@@ -34,7 +35,8 @@ import { TEARDOWN_TIMEOUT_MS } from "../lifecycle/bounds.js";
 import type { LifecycleController } from "../lifecycle/controller.js";
 import type { Logger } from "../observe/logger.js";
 import type { Metrics } from "../observe/metrics.js";
-import { LeaseStore, type FenceOutcome, type MonotonicSource } from "../session/lease.js";
+import { LeaseStore, type FenceOutcome, type LeaseRecovery, type MonotonicSource } from "../session/lease.js";
+import type { CallLease } from "../tools/dispatch.js";
 
 // The most a runner probe may take before the runner counts as unresponsive. The controller's own probe is bounded by the
 // startup budget (up to 200 s), far too long for a detector that must not stall its tick on a wedged runner.
@@ -45,6 +47,9 @@ const REAP_TIMEOUT_MS = TEARDOWN_TIMEOUT_MS + 30_000;
 const MAX_REAP_ATTEMPTS = 3;
 // The shortest tick: a policy may set a short heartbeat, and a detector that spins is no service.
 const MIN_TICK_MS = 250;
+// The least an exec bounded by its lease may run: a lease about to expire still lets a call that was admitted run to a deadline the
+// runner and its in-sandbox watchdog can meet.
+const MIN_BOUNDED_EXEC_MS = 1_000;
 
 // The capabilities a mutating call needs. Reads, listings, knowledge lookups, status and retry never mutate a session, and an
 // unmapped call is refused by the dispatcher before it could run, so none of them is fenced.
@@ -53,6 +58,7 @@ const NON_MUTATING: readonly string[] = ["fs.read", "fs.list", "knowledge.read",
 // One lease control request, parsed.
 type LeaseRequest =
   | { readonly op: "status" }
+  | { readonly op: "recover" }
   | { readonly op: "acquire"; readonly holder: string }
   | { readonly op: "renew" | "release"; readonly holder: string; readonly token: number };
 
@@ -60,7 +66,8 @@ type LeaseRequest =
 export type LeaseControlResult =
   | { readonly op: "status"; readonly lease: LeaseView }
   | { readonly op: "acquire" | "renew"; readonly grant: LeaseGrant }
-  | { readonly op: "release"; readonly released: true };
+  | { readonly op: "release"; readonly released: true }
+  | ({ readonly op: "recover" } & LeaseRecovery);
 
 // Parses the params of a lease control request: the channel has already checked the key set of the op, so this checks the
 // shapes. Every refusal is SCHEMA_INVALID.
@@ -72,6 +79,9 @@ function parseLeaseRequest(params: unknown): LeaseRequest {
   const holder: unknown = Reflect.getOwnPropertyDescriptor(params, "holder")?.value;
   const token: unknown = Reflect.getOwnPropertyDescriptor(params, "token")?.value;
   if (op === "status") {
+    return { op };
+  }
+  if (op === "recover") {
     return { op };
   }
   if (op === "acquire" && isLeaseHolder(holder)) {
@@ -137,13 +147,17 @@ export interface FenceGuardInput {
   // The fencing token the caller presented, if any.
   readonly fence: number | undefined;
   readonly correlationId?: string;
+  // The verified attribution of the call (its capability token's host, key id and did), when the gate verified one: the
+  // reject line carries it, so a refused stale driver is tied to a verified host (FF-L-7). Absent for a call with no token.
+  readonly principal?: CapabilityPrincipal;
 }
 
 export interface LeaseService {
   // Throws the typed refusal (LEASE_HELD, LEASE_STALE_TOKEN, SESSION_FENCED or LEASE_STORE_FAILED) when a mutating call may
-  // not run, after writing one audit line; returns when it may. Calls that do not mutate, and every call while the policy mode
-  // is off, return at once.
-  guard(input: FenceGuardInput): void;
+  // not run, after writing one audit line; returns when it may, with the lease the call was admitted under: the dispatcher
+  // asks it again before a queued exec runs and bounds the exec by what the lease has left (FF-L-8). Calls that do not mutate,
+  // and every call while the policy mode is off, return at once with no lease.
+  guard(input: FenceGuardInput): CallLease | undefined;
   // The lease control method for one session. live is whether the session has a running entry: acquire, renew and release
   // need one, status does not.
   control(input: { readonly sessionId: string; readonly live: boolean; readonly params: unknown }): LeaseControlResult;
@@ -212,10 +226,17 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
     }
   };
 
-  const guard = (input: FenceGuardInput): void => {
-    if (!enabled || NON_MUTATING.includes(requiredCapability(input.tool))) {
-      return;
+  // One line of the lease audit trail: a lease operation or a refusal, with the verified principal when there is one. A line that
+  // cannot be written is logged: the refusal or the operation stands whether or not its line landed.
+  const auditLease = (sessionId: string, tool: string, outcome: "ok" | ErrorCode, path: string, extra: Partial<AuditEntryInput> = {}): void => {
+    try {
+      audit(stateDir, { sessionId, tool, outcome, phase: "result", path, ...extra });
+    } catch (auditError: unknown) {
+      logger.error("lease.audit_failed", { sessionId, tool, code: leaseCodeOf(auditError) });
     }
+  };
+
+  const check = (input: FenceGuardInput): void => {
     try {
       store.check(input.sessionId, input.fence);
     } catch (error: unknown) {
@@ -223,31 +244,50 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
       const tool = toolNameOf(input.tool);
       metrics.recordLease("rejected");
       logger.warn("lease.rejected", { sessionId: input.sessionId, tool, code });
-      try {
-        audit(stateDir, {
-          sessionId: input.sessionId,
-          tool: "lease.reject",
-          outcome: code,
-          phase: "result",
-          path: `tool:${tool}`,
-          ...(input.correlationId === undefined ? {} : { correlationId: input.correlationId }),
-        });
-      } catch (auditError: unknown) {
-        // The refusal stands whether or not its line landed; the failed write is the operator's to see.
-        logger.error("lease.audit_failed", { sessionId: input.sessionId, code: leaseCodeOf(auditError) });
-      }
+      auditLease(input.sessionId, "lease.reject", code, `tool:${tool}`, {
+        ...(input.correlationId === undefined ? {} : { correlationId: input.correlationId }),
+        ...(input.principal === undefined
+          ? {}
+          : { host: input.principal.host, kid: input.principal.kid, ...(input.principal.did === undefined ? {} : { did: input.principal.did }) }),
+      });
       throw error instanceof RealmError ? error : makeRealmError(code);
     }
   };
 
-  // Runs one store operation of the control method, counting a refusal the way a rejected call is counted.
-  const refused = <T>(sessionId: string, op: string, run: () => T): T => {
+  // What the lease has left, for bounding an exec: undefined when the session has no held lease (or its record cannot be read, which
+  // the next check refuses).
+  const remainingMs = (sessionId: string): number | undefined => {
     try {
-      return run();
+      const lease = store.read(sessionId)?.lease ?? null;
+      return lease === null || lease.status !== "held"
+        ? undefined
+        : Math.max(MIN_BOUNDED_EXEC_MS, Date.parse(lease.expiresAt) - store.nowMsFor(lease));
+    } catch (error: unknown) {
+      logger.warn("lease.store_unreadable", { sessionId, code: leaseCodeOf(error) });
+      return undefined;
+    }
+  };
+
+  const guard = (input: FenceGuardInput): CallLease | undefined => {
+    if (!enabled || NON_MUTATING.includes(requiredCapability(input.tool))) {
+      return undefined;
+    }
+    check(input);
+    return { recheck: () => { check(input); }, remainingMs: () => remainingMs(input.sessionId) };
+  };
+
+  // Runs one store operation of the control method, counting a refusal the way a rejected call is counted, and leaving one audit
+  // line for it either way (FF-L-7). The holder is the label the caller declared: the line names it as declared, not as verified.
+  const refused = <T>(sessionId: string, op: string, holder: string, run: () => T): T => {
+    try {
+      const value = run();
+      auditLease(sessionId, `lease.${op}`, "ok", `holder:${holder}`);
+      return value;
     } catch (error: unknown) {
       const code = leaseCodeOf(error);
       metrics.recordLease("rejected");
       logger.warn("lease.refused", { sessionId, op, code });
+      auditLease(sessionId, `lease.${op}`, code, `holder:${holder}`);
       throw error;
     }
   };
@@ -261,25 +301,32 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
     if (request.op === "status") {
       return { op: "status", lease: viewOf(sessionId) ?? leaseViewOf(null, policy, clock().getTime()) };
     }
+    if (request.op === "recover") {
+      // The owner's recovery of an unreadable lease record (FF-L-10): it needs no live session, because the unreadable record is
+      // exactly what stops the session's mutating calls.
+      const recovery = refused(sessionId, "recover", "owner", () => store.recover(sessionId));
+      logger.warn("lease.recovered", { sessionId, recovered: recovery.recovered });
+      return { op: "recover", ...recovery };
+    }
     if (!input.live) {
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
     switch (request.op) {
       case "acquire": {
-        const grant = refused(sessionId, "acquire", () => store.acquire(sessionId, request.holder, policy));
+        const grant = refused(sessionId, "acquire", request.holder, () => store.acquire(sessionId, request.holder, policy));
         metrics.recordLease("acquired");
         logger.info("lease.acquired", { sessionId, holder: grant.holder, ttlMs: grant.ttlMs, contractVersion: LEASE_CONTRACT_VERSION });
         arm();
         return { op: "acquire", grant };
       }
       case "renew": {
-        const grant = refused(sessionId, "renew", () => store.renew(sessionId, request.holder, request.token, policy));
+        const grant = refused(sessionId, "renew", request.holder, () => store.renew(sessionId, request.holder, request.token, policy));
         metrics.recordLease("renewed");
         logger.debug("lease.renewed", { sessionId, holder: grant.holder });
         return { op: "renew", grant };
       }
       case "release":
-        refused(sessionId, "release", () => {
+        refused(sessionId, "release", request.holder, () => {
           store.release(sessionId, request.holder, request.token);
         });
         metrics.recordLease("released");
@@ -373,14 +420,9 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
       options.onWedge?.(sessionId);
       logger.warn("lease.fenced", { sessionId, holder: fenced.holder, overdueMs, fencedToken: fenced.fencedToken });
     }
-    try {
-      await withTimeout(options.reap(sessionId), reapTimeoutMs, "TOOL_TIMEOUT");
-    } catch (error: unknown) {
-      metrics.recordLease("reapFailed");
-      logger.warn("lease.reap_failed", { sessionId, code: leaseCodeOf(error), attempt: tries + 1 });
-      return { sessionId, action: "reap-failed" };
-    }
-    attempts.delete(sessionId);
+    // The reap is journalled before it runs (FF-L-9): the receipt is issued from facts known now, written under this reap's own
+    // name and recorded in the audit chain as an intent line, so a crash between the destroy and the receipt leaves both the
+    // receipt and the intent. A journal that cannot be written stops this attempt before anything is destroyed.
     const receipt = issueReapReceipt({
       sessionId,
       holder: fenced.holder,
@@ -392,10 +434,28 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
       reapedAt: clock().toISOString(),
     });
     try {
+      store.journalReap(receipt);
+      audit(stateDir, { sessionId, tool: "session.reap.intent", outcome: "ok", phase: "result", sha256: receipt.digest });
+    } catch (error: unknown) {
+      metrics.recordLease("reapFailed");
+      logger.error("lease.reap_journal_failed", { sessionId, code: leaseCodeOf(error), attempt: tries + 1 });
+      return { sessionId, action: "reap-failed" };
+    }
+    try {
+      await withTimeout(options.reap(sessionId), reapTimeoutMs, "TOOL_TIMEOUT");
+    } catch (error: unknown) {
+      metrics.recordLease("reapFailed");
+      logger.warn("lease.reap_failed", { sessionId, code: leaseCodeOf(error), attempt: tries + 1 });
+      auditLease(sessionId, "session.reap", leaseCodeOf(error), "reap", { sha256: receipt.digest });
+      return { sessionId, action: "reap-failed" };
+    }
+    attempts.delete(sessionId);
+    try {
       store.writeReap(receipt);
     } catch (error: unknown) {
       logger.error("lease.receipt_unwritten", { sessionId, code: leaseCodeOf(error) });
     }
+    // The result line is the anchor a verifier looks for: it names the receipt's digest, and only a completed reap writes it "ok".
     try {
       audit(stateDir, { sessionId, tool: "session.reap", outcome: "ok", phase: "result", sha256: receipt.digest });
     } catch (error: unknown) {

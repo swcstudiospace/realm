@@ -757,7 +757,7 @@ resolves them), so an overlay root that is a symlink leading outside every base 
 
 ## `leases`
 
-- **Type:** object with the members `mode`, `ttlMs`, `heartbeatMs` and `wedgeAfterMs`, and no other key
+- **Type:** object with the members `mode`, `ttlMs`, `heartbeatMs`, `wedgeAfterMs` and the optional `maxLifeMs`, and no other key
   (the `leases` property of `src/core/policy.schema.json`; `LeasePolicy` and the optional `Policy.leases`
   in `src/contract/validate.ts`; read it through `leasePolicyOf`, `src/core/lease-contract.ts`). A loaded
   policy always has it.
@@ -772,8 +772,12 @@ resolves them), so an overlay root that is a symlink leading outside every base 
     grant, not a timer the daemon runs.
   - `wedgeAfterMs` (1000 to 86400000): how overdue a heartbeat may be before the wedge detector probes the
     runner.
-  - The loader also requires `heartbeatMs < ttlMs <= wedgeAfterMs` (`assertLeaseBounds`, `src/core/policy.ts`):
-    a driver must be able to renew before its lease expires, and the wedge bound is not shorter than the lease.
+  - `maxLifeMs` (1000 to 604800000, no schema default; absent means four hours): the longest a lease lives from its
+    acquire however often it is renewed. A `renew` at or past it is `LEASE_STALE_TOKEN` and the next acquire takes the
+    session, so a holder that heartbeats forever, or an acquire no host releases, cannot lock the session out for good.
+  - The loader also requires `heartbeatMs < ttlMs <= wedgeAfterMs`, and `ttlMs <= maxLifeMs` when `maxLifeMs` is given
+    (`assertLeaseBounds`, `src/core/policy.ts`): a driver must be able to renew before its lease expires, the wedge bound
+    is not shorter than the lease, and a lease may live at least one ttl.
     A policy that breaks the order fails with `SCHEMA_INVALID` naming `/leases`, never a value.
 - **Effect:** with `enforce`, one driver at a time holds the lease of a session and a mutating call for a leased
   session runs only under the holder's current fencing token. A session that was never leased is unaffected. The
@@ -781,7 +785,8 @@ resolves them), so an overlay root that is a symlink leading outside every base 
 - **Enforced by:** `LeaseStore` (`src/session/lease.ts`: the persisted counter and lease), `decideFence`
   (`src/core/lease-contract.ts`: the one fence decision), `createLeaseService` (`src/daemon/lease-service.ts`: the
   guard, the `lease` control method and the wedge detector), the daemon's `tool` and `rollback-execute` cases
-  (`src/daemon/daemon.ts`), the git credential broker's fence gate (`src/daemon/git-broker.ts`, wired in
+  (`src/daemon/daemon.ts`), the fence and token check of `egress-phase` (a switch), `snapshot-boundary` and
+  `verify-clean` (`src/daemon/control-fence.ts`), the git credential broker's fence gate (`src/daemon/git-broker.ts`, wired in
   `src/realm/compose.ts`), and the `session-leases` item of `realm doctor` (`src/doctor/lease-check.ts`).
 
 ## `health`

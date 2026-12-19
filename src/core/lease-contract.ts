@@ -33,6 +33,15 @@ export function leasePolicyOf(policy: Policy): LeasePolicy {
   return policy.leases ?? DEFAULT_LEASE_POLICY;
 }
 
+// The longest a lease lives from its acquire when the policy names no maxLifeMs: renewals extend a lease only up to this age, so a
+// holder that heartbeats forever (or a stray acquire no host ever releases) ends by itself and the next acquire takes the session.
+const DEFAULT_LEASE_MAX_LIFE_MS = 4 * 60 * 60 * 1000;
+
+// The most a lease may live from its acquire under a policy: its maxLifeMs, or the contract default.
+export function leaseMaxLifeMs(policy: LeasePolicy): number {
+  return policy.maxLifeMs ?? DEFAULT_LEASE_MAX_LIFE_MS;
+}
+
 const HOLDER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;

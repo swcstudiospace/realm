@@ -362,6 +362,8 @@ void test("E5 leases: absent loads as enforce with the documented cadence, and m
     heartbeatMs: 1000,
     wedgeAfterMs: 9000,
   });
+  assert.equal(value(validate("policy", { leases: { maxLifeMs: 3_600_000 } })).leases?.maxLifeMs, 3_600_000);
+  assert.equal(Object.hasOwn(value(validate("policy", {})).leases ?? {}, "maxLifeMs"), false, "no schema default: absent means the contract default");
 });
 
 void test("E5 leases: an unknown key, a wrong type, a bad mode and a member outside its range are refused, and the refusal never echoes the value", () => {
@@ -377,6 +379,9 @@ void test("E5 leases: an unknown key, a wrong type, a bad mode and a member outs
     { heartbeatMs: 600_001 },
     { wedgeAfterMs: 999 },
     { wedgeAfterMs: 86_400_001 },
+    { maxLifeMs: 999 },
+    { maxLifeMs: 604_800_001 },
+    { maxLifeMs: "4h" },
   ];
   for (const leases of refused) {
     const error = rejection(validate("policy", { leases }));

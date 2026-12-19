@@ -17,6 +17,7 @@ import {
   oversizedLineReply,
   createControlLineReader,
   CONTROL_TIMEOUT_MS,
+  type ControlMethod,
   SOCKET_TIMEOUT_MS,
   chmodSocket,
   decodeReply,
@@ -923,6 +924,7 @@ void test("E5: lease carries the selection and an op with exactly that op's memb
   assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "acquire", holder: "driver-a" }), { selection: SELECTION });
   assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "renew", holder: "driver-a", token: 3 }), { selection: SELECTION });
   assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "release", holder: "driver-a", token: 3 }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "recover" }), { selection: SELECTION });
   for (const params of [
     { selection: SELECTION },
     { selection: SELECTION, op: "teleport" },
@@ -933,6 +935,7 @@ void test("E5: lease carries the selection and an op with exactly that op's memb
     { selection: SELECTION, op: "renew", holder: "driver-a" },
     { selection: SELECTION, op: "release", token: 3 },
     { selection: SELECTION, op: "constructor" },
+    { selection: SELECTION, op: "recover", holder: "driver-a" },
     { op: "status" },
   ]) {
     assertRefusesSchemaInvalid(() => parseControlSelection("lease", params));
@@ -957,6 +960,23 @@ void test("E14: verify-clean accepts selection, source and argv with an optional
   assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], token: 5 }));
   assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], builder: "ok" }));
   assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", undefined));
+});
+
+void test("FF-L-4: the mutating control methods that are not tool frames accept an optional fence and capability token, and refuse a malformed one", () => {
+  const source = { kind: "ref", ref: "main" };
+  const frames: ReadonlyArray<readonly [ControlMethod, Record<string, unknown>]> = [
+    ["egress-phase", { selection: SELECTION, phase: "build" }],
+    ["snapshot-boundary", { selection: SELECTION, phase: "p1" }],
+    ["verify-clean", { selection: SELECTION, source, argv: ["true"] }],
+    ["verify-clean", { selection: SELECTION, source, argv: ["true"], timeoutMs: 5000 }],
+  ];
+  for (const [method, frame] of frames) {
+    assert.deepEqual(parseControlSelection(method, { ...frame, fence: 4 }).selection, SELECTION, method);
+    assert.deepEqual(parseControlSelection(method, { ...frame, fence: 4, token: "rcap1.abc" }).selection, SELECTION, method);
+    for (const bad of [{ fence: 0 }, { fence: "4" }, { fence: 1.5 }, { token: 7 }, { token: "x".repeat(100_000) }, { host: "omp" }]) {
+      assertRefusesSchemaInvalid(() => parseControlSelection(method, { ...frame, ...bad }));
+    }
+  }
 });
 
 void test("E14: the verify-clean bound covers staging, the startup budget, one command and the teardown", () => {

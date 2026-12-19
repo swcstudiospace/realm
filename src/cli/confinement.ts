@@ -8,7 +8,7 @@
 //     refused and none is WIDENED; exit 1 otherwise, and for a graph or policy that cannot be loaded. The output is
 //     deterministic: the same graph and policy give the same bytes.
 //
-//   realm confinement phase [--workspace <absolute path>] [--to <phase>]
+//   realm confinement phase [--workspace <absolute path>] [--to <phase> [--fence <fencing token>]]
 //     Asks the daemon (control method egress-phase) for the confinement phase the workspace's session is in, or
 //     switches it to a next phase of the graph. A switch is audited as a pair and swaps the egress contract at once.
 //
@@ -44,7 +44,7 @@ import { selectionOf } from "../daemon/client.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 const CONFINEMENT_USAGE =
-  "Usage: realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase>] | realm confinement prove [--workspace <absolute path>] [--json] | realm confinement prove --verify <proof file> (prove prints the confinement proof of a session and exits 1 unless it is PASS, an item it cannot verify being unproven; derive prints the overlay, the grant-by-grant trace and the comparison with the policy file's own grants, writes nothing and exits 1 on any refused or WIDENED grant; phase prints the confinement phase a session is in, or switches it to a next phase of the graph)";
+  "Usage: realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase> [--fence <fencing token>]] | realm confinement prove [--workspace <absolute path>] [--json] | realm confinement prove --verify <proof file> (prove prints the confinement proof of a session and exits 1 unless it is PASS, an item it cannot verify being unproven; derive prints the overlay, the grant-by-grant trace and the comparison with the policy file's own grants, writes nothing and exits 1 on any refused or WIDENED grant; phase prints the confinement phase a session is in, or switches it to a next phase of the graph)";
 
 interface ConfinementDeps {
   readonly socketPath: string;
@@ -63,7 +63,7 @@ interface ConfinementDeps {
 
 type Parsed =
   | { readonly command: "derive"; readonly graph: string; readonly json: boolean }
-  | { readonly command: "phase"; readonly workspace: string | undefined; readonly to: string | undefined }
+  | { readonly command: "phase"; readonly workspace: string | undefined; readonly to: string | undefined; readonly fence: number | undefined }
   | { readonly command: "prove"; readonly workspace: string | undefined; readonly json: boolean; readonly verify: string | undefined };
 
 function parseWords(words: readonly string[]): Parsed | undefined {
@@ -87,6 +87,7 @@ function parseWords(words: readonly string[]): Parsed | undefined {
   if (command === "phase") {
     let workspace: string | undefined;
     let to: string | undefined;
+    let fence: number | undefined;
     for (let index = 0; index < rest.length; index += 1) {
       const word = rest[index];
       const value = rest[index + 1];
@@ -94,12 +95,14 @@ function parseWords(words: readonly string[]): Parsed | undefined {
         workspace = value;
       } else if (word === "--to" && to === undefined && value !== undefined) {
         to = value;
+      } else if (word === "--fence" && fence === undefined && value !== undefined && /^[1-9][0-9]{0,15}$/.test(value)) {
+        fence = Number(value);
       } else {
         return undefined;
       }
       index += 1;
     }
-    return { command, workspace, to };
+    return { command, workspace, to, fence };
   }
   if (command === "prove") {
     let workspace: string | undefined;
@@ -189,7 +192,7 @@ function runDerive(parsed: Extract<Parsed, { command: "derive" }>, deps: Confine
 async function runPhase(parsed: Extract<Parsed, { command: "phase" }>, deps: ConfinementDeps): Promise<CliResult> {
   try {
     const selection = selectionOf(parsed.workspace ?? deps.cwd);
-    const params = parsed.to === undefined ? { selection } : { selection, phase: parsed.to };
+    const params = parsed.to === undefined ? { selection } : { selection, phase: parsed.to, ...(parsed.fence === undefined ? {} : { fence: parsed.fence }) };
     const reply = await deps.send(
       deps.socketPath,
       { id: 1, method: "egress-phase", params },

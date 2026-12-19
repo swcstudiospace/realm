@@ -13,14 +13,17 @@
 //     exec-equivalent: under capability tokens (the default) pass `--host <id>`, and the CLI attaches as that host and
 //     presents its token, which must grant `exec.argv`.
 //
-//   realm verify-clean --verify <receipt file>
+//   realm verify-clean --verify <receipt file> [--offline]
 //     Re-computes the receipt's canonical digest and prints the verdict as JSON; exit 0 only when it is valid. The digest
-//     proves the body is unchanged since issuance, not that the run happened.
+//     proves the body is unchanged since issuance, not that the run happened (any body can be re-digested), so the receipt is
+//     also looked up in the audit chain of its workspace session: the result line the daemon wrote for it names the digest.
+//     A receipt the chain does not anchor is refused (the verdict names the anchor result); --offline skips the chain.
 //
 // The module reads no process.env: words arrive parsed, the socket path and the send function arrive in VerifyCleanDeps.
 
 import { readFileSync } from "node:fs";
-import { verifyCleanRoomReceipt, type CleanRoomReceipt } from "../core/clean-room-receipt.js";
+import { auditAnchorOf } from "../audit/receipt-anchor.js";
+import { isCleanRoomReceiptShape, verifyCleanRoomReceipt, type CleanRoomReceipt } from "../core/clean-room-receipt.js";
 import { RealmError, makeRealmError } from "../core/errors.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { selectionOf } from "../daemon/client.js";
@@ -29,6 +32,8 @@ import type { CliResult, SendControlRequest } from "./main.js";
 
 interface VerifyCleanDeps {
   readonly socketPath: string;
+  // The state directory whose audit chain --verify reads for the receipt's anchor.
+  readonly stateDir: string;
   readonly send: SendControlRequest;
   readonly timeoutMs: number | undefined;
   // Test seam: reads a receipt file. Defaults to readFileSync.
@@ -50,10 +55,17 @@ type VerifyCleanArgs =
       readonly host: string | undefined;
     }
   | { readonly mode: "verify"; readonly file: string };
+  "Usage: realm verify-clean --workspace <absolute path> (--checkpoint <id> | --ref <git ref>) [--fence <fencing token>] [--timeout-ms <ms>] -- <command argv...> | realm verify-clean --verify <receipt file> [--offline]";
+
+type VerifyCleanArgs =
+  | { readonly mode: "run"; readonly workspace: string; readonly source: CleanRoomSource; readonly argv: readonly string[]; readonly timeoutMs: number | undefined; readonly fence: number | undefined }
+  | { readonly mode: "verify"; readonly file: string; readonly offline: boolean };
 
 function parseVerifyCleanArgs(words: readonly string[]): VerifyCleanArgs | undefined {
   const separator = words.indexOf("--");
-  const flags = separator === -1 ? words : words.slice(0, separator);
+  const allFlags = separator === -1 ? words : words.slice(0, separator);
+  const offlineCount = allFlags.filter((word) => word === "--offline").length;
+  const flags = allFlags.filter((word) => word !== "--offline");
   const argv = separator === -1 ? [] : words.slice(separator + 1);
   let workspace: string | undefined;
   let source: CleanRoomSource | undefined;
@@ -63,6 +75,7 @@ function parseVerifyCleanArgs(words: readonly string[]): VerifyCleanArgs | undef
   let builderExit: number | undefined;
   let builderDigest: string | undefined;
   let host: string | undefined;
+  let fence: number | undefined;
   for (let index = 0; index < flags.length; index += 2) {
     const flag = flags[index];
     if (flag === "--gate" && !gate) {
@@ -90,6 +103,8 @@ function parseVerifyCleanArgs(words: readonly string[]): VerifyCleanArgs | undef
       timeoutMs = Number.parseInt(value, 10);
     } else if (flag === "--verify" && file === undefined) {
       file = value;
+    } else if (flag === "--fence" && fence === undefined && /^[1-9][0-9]{0,15}$/.test(value)) {
+      fence = Number(value);
     } else {
       return undefined;
     }
@@ -101,6 +116,11 @@ function parseVerifyCleanArgs(words: readonly string[]): VerifyCleanArgs | undef
   }
   // A builder output digest is a comparison against a builder claim, which needs the claim's exit code.
   if (builderDigest !== undefined && builderExit === undefined) {
+    return workspace === undefined && source === undefined && timeoutMs === undefined && fence === undefined && separator === -1 && offlineCount <= 1
+      ? { mode: "verify", file, offline: offlineCount === 1 }
+      : undefined;
+  }
+  if (offlineCount > 0) {
     return undefined;
   }
   if (workspace === undefined || !workspace.startsWith("/") || source === undefined || !isCleanRoomSource(source) || argv.length === 0) {
@@ -127,6 +147,7 @@ async function tokenFor(host: string, selection: ReturnType<typeof selectionOf>,
     }
   }
   throw makeRealmError("SCHEMA_INVALID");
+  return { mode: "run", workspace, source, argv, timeoutMs, fence };
 }
 
 function refusal(error: unknown): CliResult {
@@ -142,7 +163,7 @@ function refusal(error: unknown): CliResult {
   return { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: `realm verify-clean: ${message}\n` };
 }
 
-function runVerify(file: string, deps: VerifyCleanDeps): CliResult {
+function runVerify(file: string, offline: boolean, deps: VerifyCleanDeps): CliResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse((deps.readReceiptFile ?? ((path) => readFileSync(path, "utf8")))(file)) as unknown;
@@ -150,7 +171,14 @@ function runVerify(file: string, deps: VerifyCleanDeps): CliResult {
     return refusal(error instanceof SyntaxError ? makeRealmError("SCHEMA_INVALID") : error);
   }
   const verdict = verifyCleanRoomReceipt(parsed);
-  return { exitCode: verdict.valid ? 0 : 1, stdout: `${JSON.stringify(verdict)}\n`, stderr: verdict.valid ? "" : `realm verify-clean: the receipt is ${verdict.reason}\n` };
+  // The audit chain of the receipt's workspace session holds the result line the daemon wrote when it issued the receipt.
+  const anchor =
+    offline || !verdict.valid || !isCleanRoomReceiptShape(parsed)
+      ? "skipped"
+      : auditAnchorOf(deps.stateDir, parsed.workspaceSessionId, { tool: "verify.clean", digest: parsed.digest });
+  const valid = verdict.valid && (anchor === "skipped" || anchor === "anchored");
+  const reason = valid || !verdict.valid ? verdict.reason : `unanchored:${anchor}`;
+  return { exitCode: valid ? 0 : 1, stdout: `${JSON.stringify({ ...verdict, valid, reason, anchor })}\n`, stderr: valid ? "" : `realm verify-clean: the receipt is ${reason}\n` };
 }
 
 async function runRoom(args: Extract<VerifyCleanArgs, { mode: "run" }>, deps: VerifyCleanDeps): Promise<CliResult> {
@@ -176,6 +204,7 @@ async function runRoom(args: Extract<VerifyCleanArgs, { mode: "run" }>, deps: Ve
           ...(args.builder === undefined ? {} : { builder: args.builder }),
           ...(token === undefined ? {} : { token }),
         },
+        params: { selection, source: args.source, argv: args.argv, ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }), ...(args.fence === undefined ? {} : { fence: args.fence }) },
       },
       deps.timeoutMs ?? CONTROL_TIMEOUT_MS["verify-clean"],
     );
@@ -208,5 +237,5 @@ export function runVerifyCleanCommand(words: readonly string[], deps: VerifyClea
   if (args === undefined) {
     return Promise.resolve({ exitCode: 2, stdout: "", stderr: `${VERIFY_CLEAN_USAGE}\n` });
   }
-  return args.mode === "verify" ? Promise.resolve(runVerify(args.file, deps)) : runRoom(args, deps);
+  return args.mode === "verify" ? Promise.resolve(runVerify(args.file, args.offline, deps)) : runRoom(args, deps);
 }

@@ -101,13 +101,48 @@ void test("E5: two concurrent acquires leave exactly one holder; the other is re
   assert.equal(w.store().read(SESSION)?.counter, 1, "the loser consumed no token");
 });
 
-void test("E5: the same holder acquiring again while live renews its lease and keeps its token", () => {
+void test("FF-L-2: the same holder label acquiring again while live is refused LEASE_HELD and is handed no token", () => {
   const w = world();
   const first = w.store().acquire(SESSION, "driver-a", POLICY);
   w.now += 5_000;
-  const again = w.store().acquire(SESSION, "driver-a", POLICY);
-  assert.equal(again.token, first.token);
-  assert.equal(again.expiresAt, new Date(w.now + 30_000).toISOString());
+  assert.equal(codeOf(() => w.store().acquire(SESSION, "driver-a", POLICY)), "LEASE_HELD");
+  const state = w.store().read(SESSION);
+  assert.equal(state?.lease?.token, first.token, "the live lease is untouched");
+  assert.equal(state?.lease?.expiresAt, first.expiresAt, "a refused acquire extends nothing");
+  assert.equal(w.store().renew(SESSION, "driver-a", first.token, POLICY).token, first.token, "the holder renews with its token");
+  w.now += 31_000;
+  assert.equal(w.store().acquire(SESSION, "driver-a", POLICY).token, first.token + 1, "after expiry the label acquires a new token");
+});
+
+void test("FF-L-5: renewals never extend a lease past its maximum life, and the next acquire then takes the session", () => {
+  const w = world();
+  const policy: LeasePolicy = { ...POLICY, maxLifeMs: 50_000 };
+  const first = w.store().acquire(SESSION, "driver-a", policy);
+  const bound = new Date(Date.parse(first.acquiredAt) + 50_000).toISOString();
+  w.now += 25_000;
+  assert.equal(w.store().renew(SESSION, "driver-a", first.token, policy).expiresAt, bound, "the heartbeat is clamped to the lease's maximum life");
+  w.now += 24_000;
+  assert.equal(w.store().renew(SESSION, "driver-a", first.token, policy).expiresAt, bound, "a later heartbeat does not move the bound");
+  w.now += 1_000;
+  assert.equal(codeOf(() => w.store().renew(SESSION, "driver-a", first.token, policy)), "LEASE_STALE_TOKEN", "a renew at the bound is stale");
+  assert.equal(codeOf(() => { w.store().check(SESSION, undefined); }), undefined, "the lease has ended, so a tokenless call proceeds");
+  assert.equal(w.store().acquire(SESSION, "driver-b", policy).token, first.token + 1);
+});
+
+void test("FF-L-5: a policy without maxLifeMs still bounds a lease by the contract default", () => {
+  const w = world();
+  const first = w.store().acquire(SESSION, "driver-a", POLICY);
+  const fourHoursMs = 4 * 60 * 60 * 1000;
+  let renewals = 0;
+  for (; renewals < 10_000; renewals += 1) {
+    w.now += 25_000;
+    if (codeOf(() => w.store().renew(SESSION, "driver-a", first.token, POLICY)) === "LEASE_STALE_TOKEN") {
+      break;
+    }
+  }
+  assert.ok(renewals > 0 && renewals < 10_000, "heartbeating forever ends at the default maximum life");
+  assert.ok(w.now - Date.parse(first.acquiredAt) >= fourHoursMs - 25_000, "the lease lived to about the default bound");
+  assert.ok(w.now - Date.parse(first.acquiredAt) <= fourHoursMs + 25_000);
 });
 
 void test("E5: the fencing token is strictly increasing across releases, expiries, fences and daemon restarts", () => {
@@ -392,4 +427,71 @@ void test("FF-L-6: a malformed monotonic stamp is LEASE_STORE_FAILED, not a sile
     writeFileSync(file, JSON.stringify(record), { mode: 0o600 });
     assert.equal(codeOf(() => w.store().read(SESSION)), "LEASE_STORE_FAILED", JSON.stringify(bad));
   }
+});
+
+void test("FF-L-10: a record that is not a regular file at mode 0600 is refused LEASE_STORE_FAILED", () => {
+  const w = world();
+  w.store().acquire(SESSION, "driver-a", POLICY);
+  const file = join(w.leasesDir, `${SESSION}.lease.json`);
+  chmodSync(file, 0o644);
+  assert.equal(codeOf(() => { w.store().check(SESSION, undefined); }), "LEASE_STORE_FAILED");
+  assert.equal(codeOf(() => w.store().read(SESSION)), "LEASE_STORE_FAILED");
+  chmodSync(file, 0o600);
+  assert.equal(codeOf(() => { w.store().check(SESSION, undefined); }), "LEASE_HELD", "restored, the record reads again");
+});
+
+void test("FF-L-10: recover quarantines an unreadable record and restarts the counter above every token it could have held", () => {
+  const w = world();
+  const first = w.store().acquire(SESSION, "driver-a", POLICY);
+  const file = join(w.leasesDir, `${SESSION}.lease.json`);
+  assert.deepEqual(w.store().recover(SESSION), { recovered: false }, "a readable record is left alone");
+  assert.equal(w.store().read(SESSION)?.lease?.token, first.token);
+
+  writeFileSync(file, "{ truncated");
+  assert.equal(codeOf(() => { w.store().check(SESSION, first.token); }), "LEASE_STORE_FAILED");
+  const recovery = w.store().recover(SESSION);
+  assert.equal(recovery.recovered, true);
+  assert.equal(recovery.counterFloor, w.now);
+  assert.equal(recovery.quarantinedAs, `${SESSION}.lease.quarantine-${String(w.now)}`);
+  assert.equal(readFileSync(join(w.leasesDir, recovery.quarantinedAs ?? ""), "utf8"), "{ truncated", "the damaged record is kept, never read again");
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const state = w.store().read(SESSION);
+  assert.equal(state?.lease, null, "no lease survives the damage");
+  assert.equal(state?.counter, w.now);
+  assert.equal(codeOf(() => { w.store().check(SESSION, first.token); }), "LEASE_STALE_TOKEN", "the old driver's token is stale");
+  const next = w.store().acquire(SESSION, "driver-b", POLICY);
+  assert.ok(next.token > first.token, "a token is never issued twice");
+  assert.deepEqual(w.store().list().unreadable, [], "the quarantined file is not a lease record");
+});
+
+void test("FF-L-10: recover does not repair a lease directory that is not private", () => {
+  const w = world();
+  w.store().acquire(SESSION, "driver-a", POLICY);
+  writeFileSync(join(w.leasesDir, `${SESSION}.lease.json`), "garbage");
+  chmodSync(w.leasesDir, 0o755);
+  assert.equal(codeOf(() => w.store().recover(SESSION)), "LEASE_STORE_FAILED");
+});
+
+void test("FF-L-9: every reap keeps its own receipt file beside the latest one", () => {
+  const w = world();
+  const receipt = (fencedToken: number): ReturnType<typeof issueReapReceipt> =>
+    issueReapReceipt({
+      sessionId: SESSION,
+      holder: "driver-a",
+      previousToken: fencedToken - 1,
+      fencedToken,
+      lastHeartbeatAt: "2026-12-01T00:00:00.000Z",
+      overdueMs: 70_000,
+      stateBefore: "error",
+      reapedAt: "2026-12-01T00:01:10.000Z",
+    });
+  const first = receipt(2);
+  const second = receipt(4);
+  w.store().journalReap(first);
+  assert.equal(w.store().readReap(SESSION), null, "a journalled reap is not yet the latest receipt");
+  w.store().writeReap(first);
+  w.store().writeReap(second);
+  assert.equal(w.store().readReap(SESSION)?.digest, second.digest);
+  assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.reap-2.json`), "utf8").includes(first.digest), true, "the earlier receipt survives the later reap");
+  assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.reap-4.json`), "utf8").includes(second.digest), true);
 });

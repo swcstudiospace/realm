@@ -100,6 +100,13 @@ export type DispatcherController = Pick<
 // The bound on one call's awaited work (D-91). It is a constant, not a policy key (D-101).
 export const TOOL_CALL_TIMEOUT_MS = 30_000;
 
+// The lease a call was admitted under (E5, FF-L-8): recheck throws the typed fence refusal when the lease is no longer the call's,
+// remainingMs is what the lease has left (undefined when there is none), which bounds an exec.
+export interface CallLease {
+  readonly recheck: () => void;
+  readonly remainingMs: () => number | undefined;
+}
+
 // The runner must kill its child before the dispatcher outer bound settles, so the outer bound is only a backstop.
 const EXEC_RUNNER_MARGIN_MS = 2_000;
 
@@ -384,7 +391,7 @@ export class ToolDispatcher {
   // only the additive envelope fields (state, reason); codes, retryable values and admission are unchanged.
   async call(
     raw: unknown,
-    context?: { readonly correlationId?: string; readonly upId?: string; readonly graphId?: string; readonly tenancy?: AuditTenancy; readonly principal?: CallPrincipal },
+    context?: { readonly correlationId?: string; readonly upId?: string; readonly graphId?: string; readonly tenancy?: AuditTenancy; readonly principal?: CallPrincipal; readonly lease?: CallLease },
   ): Promise<ToolOutcome> {
     const parsed = validate("tools", raw);
     if (!parsed.ok) {
@@ -427,7 +434,7 @@ export class ToolDispatcher {
       seen.audited = true;
     };
     try {
-      return await this.#run(parsed.value, scope, markAudited);
+      return await this.#run(parsed.value, scope, markAudited, context?.lease);
     } catch (error: unknown) {
       if (error instanceof RealmError) {
         if (!seen.audited) {
@@ -491,14 +498,14 @@ export class ToolDispatcher {
   }
 
   // Dispatches by tool key. Every ToolCall member has a branch; a value that matches none is refused (TOOL-03).
-  async #run(call: ToolCall, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #run(call: ToolCall, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     const workspace = this.#workspace(scope, markAudited);
     if ("exec" in call) {
-      return { outcome: "done", tool: "exec", value: await this.#exec("exec", call.exec, summarizeExec(call.exec), scope, markAudited) };
+      return { outcome: "done", tool: "exec", value: await this.#exec("exec", call.exec, summarizeExec(call.exec), scope, markAudited, lease) };
     }
     if ("run_code" in call) {
       const argv = runCodeArgv(call.run_code);
-      const value = await this.#exec("run_code", { argv }, summarizeRunCode(call.run_code), scope, markAudited);
+      const value = await this.#exec("run_code", { argv }, summarizeRunCode(call.run_code), scope, markAudited, lease);
       return { outcome: "done", tool: "run_code", value };
     }
     if ("read" in call) {
@@ -864,6 +871,7 @@ export class ToolDispatcher {
     summary: ExecSummary,
     scope: CallScope,
     markAudited: () => void,
+    lease?: CallLease,
   ): Promise<OpenShellRunOutcome> {
     checkExecPolicy(this.deps.policy, params);
     const workload: readonly string[] = "argv" in params ? params.argv : ["/bin/sh", "-c", params.script];
@@ -877,15 +885,17 @@ export class ToolDispatcher {
     if (state !== "active") {
       throw makeRealmError(execRefusalCode(state));
     }
+    // The queue wait above may have outlived the lease the call was admitted under: ask again before anything runs.
+    lease?.recheck();
     return this.#audited(tool, summary, scope, () =>
-      withTimeout(this.#runBudgeted(workload), TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT")
+      withTimeout(this.#runBudgeted(workload, lease), TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT")
     , markAudited);
   }
 
   // One exec under the session's exec wall-clock budget, when the policy sets one (E15): the runner deadline, and so the
   // in-sandbox watchdog built from it, is the smaller of the dispatcher's bound and execWallMs.
-  #runBudgeted(workload: readonly string[]): Promise<OpenShellRunOutcome> {
-    const defaultMs = TOOL_CALL_TIMEOUT_MS - EXEC_RUNNER_MARGIN_MS;
+  #runBudgeted(workload: readonly string[], lease?: CallLease): Promise<OpenShellRunOutcome> {
+    const defaultMs = Math.min(TOOL_CALL_TIMEOUT_MS - EXEC_RUNNER_MARGIN_MS, lease?.remainingMs() ?? Infinity);
     const run = (deadlineMs: number): Promise<OpenShellRunOutcome> =>
       runSandboxExec(this.deps.runOpenShell, this.deps.sessionId, workload, deadlineMs);
     return this.deps.budgets === undefined ? run(defaultMs) : this.deps.budgets.runExec(defaultMs, run);

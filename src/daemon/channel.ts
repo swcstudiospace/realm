@@ -308,8 +308,13 @@ function hasKeysWithin(record: Record<string, unknown>, required: readonly strin
 // A fencing token (E5): a positive safe integer.
 const isFenceToken = (value: unknown): boolean => typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 
-// The key set of each lease op (E5).
-const LEASE_FRAME_KEYS = new Map<string, readonly string[]>([["status", ["selection", "op"]], ["acquire", ["selection", "op", "holder"]], ["renew", ["selection", "op", "holder", "token"]], ["release", ["selection", "op", "holder", "token"]]]);
+// The optional guard members of a mutating control frame that is not a tool call (FF-L-4): a fencing token and a capability token.
+// This checks their shapes; the daemon checks them against the lease and the gate (src/daemon/control-fence.ts).
+const guardMembersOk = (params: Record<string, unknown>): boolean =>
+  (!Object.hasOwn(params, "fence") || isFenceToken(params["fence"])) && (!Object.hasOwn(params, "token") || isTokenText(params["token"]));
+
+// The key set of each lease op (E5). recover is the owner's recovery of an unreadable lease record (FF-L-10).
+const LEASE_FRAME_KEYS = new Map<string, readonly string[]>([["recover", ["selection", "op"]], ["status", ["selection", "op"]], ["acquire", ["selection", "op", "holder"]], ["renew", ["selection", "op", "holder", "token"]], ["release", ["selection", "op", "holder", "token"]]]);
 
 function selectionOfRecord(value: unknown): ControlSelection | undefined {
   if (!isRecord(value) || !hasExactKeys(value, ["workspaceRoot", "sessionId"])) {
@@ -493,7 +498,7 @@ export function parseControlSelection(
   }
   // snapshot-boundary (E2) carries selection + phase, and optionally a label and a receipt digest.
   if (method === "snapshot-boundary") {
-    if (!Object.keys(params).every((key) => ["selection", "phase", "label", "receiptDigest"].includes(key))) {
+    if (!Object.keys(params).every((key) => ["selection", "phase", "label", "receiptDigest", "fence", "token"].includes(key)) || !guardMembersOk(params)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const phase = optionalText(params["phase"], isSafeId);
@@ -514,7 +519,7 @@ export function parseControlSelection(
   // egress-phase (Realm 20, E10) carries the selection and optionally the phase to switch to: a phase id of the
   // confinement graph (lowercase, at most 63 characters). Without it the request only reads the phase in force.
   if (method === "egress-phase") {
-    if (!isRecord(params) || !(hasExactKeys(params, ["selection"]) || hasExactKeys(params, ["selection", "phase"]))) {
+    if (!isRecord(params) || !hasKeysWithin(params, ["selection"], ["phase", "fence", "token"]) || !guardMembersOk(params)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const phase = params["phase"];
@@ -534,6 +539,9 @@ export function parseControlSelection(
       (Object.hasOwn(params, "token") && !isTokenText(params["token"])) ||
       (Object.hasOwn(params, "builder") && !isRecord(params["builder"]))
     ) {
+    const bare = hasKeysWithin(params, ["selection", "source", "argv"], ["fence", "token"]);
+    const bounded = hasKeysWithin(params, ["selection", "source", "argv", "timeoutMs"], ["fence", "token"]);
+    if ((!bare && !bounded) || !guardMembersOk(params) || !isRecord(params["source"]) || !Array.isArray(params["argv"])) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     return { selection };
