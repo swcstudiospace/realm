@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   CLEAN_ROOM_ISOLATION,
+  deriveCleanRoomIsolation,
   issueCleanRoomReceipt,
   verifyCleanRoomReceipt,
   type CleanRoomReceipt,
@@ -11,6 +12,7 @@ import { RealmError } from "../../src/core/errors.js";
 const STARTED = new Date("2026-12-19T10:00:00.000Z");
 const FINISHED = new Date("2026-12-19T10:00:02.500Z");
 const DIGEST = "a".repeat(64);
+const COMMIT = "b".repeat(40);
 
 type CleanRoomReceiptFacts = Parameters<typeof issueCleanRoomReceipt>[0];
 
@@ -19,6 +21,7 @@ function facts(overrides: Partial<CleanRoomReceiptFacts> = {}): CleanRoomReceipt
     workspaceSessionId: "pc12306457de6",
     roomId: "c0123456789ab",
     source: { kind: "checkpoint", id: "cp-1", digest: DIGEST },
+    isolation: CLEAN_ROOM_ISOLATION,
     argv: ["npm", "test"],
     outcome: "exited",
     exitCode: 0,
@@ -39,7 +42,7 @@ function tampered(receipt: CleanRoomReceipt, change: Record<string, unknown>): u
 void test("E14: the contract ids and the isolation are the published literals", () => {
   const receipt = issueCleanRoomReceipt(facts());
   assert.equal(receipt.contractId, "realm-clean-room-receipt");
-  assert.equal(receipt.contractVersion, "1.0");
+  assert.equal(receipt.contractVersion, "1.1");
   assert.deepEqual(CLEAN_ROOM_ISOLATION, { egress: "denied", gitCredentials: "off", hostSecrets: "none" });
   assert.ok(Object.isFrozen(CLEAN_ROOM_ISOLATION));
 });
@@ -64,7 +67,7 @@ void test("E14: an issued receipt is frozen, names the command and the output by
   assert.deepEqual(verifyCleanRoomReceipt(receipt), {
     valid: true,
     contractId: "realm-clean-room-receipt",
-    contractVersion: "1.0",
+    contractVersion: "1.1",
     reason: "valid",
   });
   // The digest survives a JSON round trip, the way a receipt travels.
@@ -106,11 +109,17 @@ void test("E14: a timeout receipt carries a null exit code, and the facts must b
 });
 
 void test("E14: a git ref source is bound the same way, and a malformed ref or id is refused", () => {
-  const receipt = issueCleanRoomReceipt(facts({ source: { kind: "ref", ref: "release/1.2", digest: DIGEST } }));
+  const receipt = issueCleanRoomReceipt(facts({ source: { kind: "ref", ref: "release/1.2", commit: COMMIT, digest: DIGEST } }));
   assert.equal(verifyCleanRoomReceipt(receipt).valid, true);
   for (const ref of ["-x", "a..b", "", "a b", "/abs"]) {
-    assert.throws(() => issueCleanRoomReceipt(facts({ source: { kind: "ref", ref, digest: DIGEST } })), RealmError, ref);
+    assert.throws(() => issueCleanRoomReceipt(facts({ source: { kind: "ref", ref, commit: COMMIT, digest: DIGEST } })), RealmError, ref);
   }
+  for (const commit of ["", "main", "B".repeat(40), "b".repeat(39)]) {
+    assert.throws(() => issueCleanRoomReceipt(facts({ source: { kind: "ref", ref: "main", commit, digest: DIGEST } })), RealmError, commit);
+  }
+  // A moved ref is another commit and so another digest: the receipt is tied to the commit, not to the ref text.
+  const moved = issueCleanRoomReceipt(facts({ source: { kind: "ref", ref: "release/1.2", commit: "c".repeat(40), digest: DIGEST } }));
+  assert.notEqual(moved.digest, receipt.digest);
   assert.throws(() => issueCleanRoomReceipt(facts({ source: { kind: "checkpoint", id: "../x", digest: DIGEST } })), RealmError);
 });
 
@@ -137,4 +146,48 @@ void test("E14: a receipt that names another isolation, is not torn down, or has
   }
   const withoutDigest = Object.fromEntries(Object.entries(receipt).filter(([key]) => key !== "digest"));
   assert.equal(verifyCleanRoomReceipt(withoutDigest).reason, "malformed");
+});
+
+void test("FF-K-2: the isolation is derived from the applied room facts, and any breach derives nothing", () => {
+  const isolated = { egressRuleCount: 0, phaseEgressContract: false, gitCredentialsEnabled: false, brokersLive: false, credentialAllowCount: 0 };
+  assert.deepEqual(deriveCleanRoomIsolation(isolated), CLEAN_ROOM_ISOLATION);
+  const breaches = [
+    { egressRuleCount: 1 },
+    { phaseEgressContract: true },
+    { gitCredentialsEnabled: true },
+    { brokersLive: true },
+    { credentialAllowCount: 1 },
+  ];
+  for (const breach of breaches) {
+    assert.equal(deriveCleanRoomIsolation({ ...isolated, ...breach }), undefined, JSON.stringify(breach));
+  }
+});
+
+void test("FF-K-4: the receipt records the ref-only gate and the comparison with the builder's claim", () => {
+  const plain = issueCleanRoomReceipt(facts());
+  assert.equal(plain.gate, false);
+  assert.equal(plain.comparison, null);
+  const gated = issueCleanRoomReceipt(facts({ gate: true }));
+  assert.equal(gated.gate, true);
+  assert.notEqual(gated.digest, plain.digest);
+  const agreeing = issueCleanRoomReceipt(facts({ builder: { exitCode: 0 } }));
+  assert.deepEqual(agreeing.comparison, { builderExitCode: 0, builderOutputDigest: null, exitCodeMatches: true, outputDigestMatches: null, matches: true });
+  // The builder passed where the clean room failed: a contaminated tree.
+  const contaminated = issueCleanRoomReceipt(facts({ exitCode: 1, builder: { exitCode: 0 } }));
+  assert.equal(contaminated.comparison?.matches, false);
+  assert.equal(contaminated.comparison?.exitCodeMatches, false);
+  // The same exit code with another output is also a mismatch once the builder names its output digest.
+  const other = issueCleanRoomReceipt(facts({ builder: { exitCode: 0, outputDigest: DIGEST } }));
+  assert.equal(other.comparison?.exitCodeMatches, true);
+  assert.equal(other.comparison?.outputDigestMatches, false);
+  assert.equal(other.comparison?.matches, false);
+  const same = issueCleanRoomReceipt(facts({ builder: { exitCode: 0, outputDigest: plain.outputDigest } }));
+  assert.equal(same.comparison?.matches, true);
+  const timedOut = issueCleanRoomReceipt(facts({ outcome: "timeout", exitCode: null, builder: { exitCode: 0 } }));
+  assert.equal(timedOut.comparison?.matches, false);
+  for (const receipt of [gated, agreeing, contaminated, other, same, timedOut]) {
+    assert.equal(verifyCleanRoomReceipt(receipt).valid, true);
+  }
+  // A comparison that claims a match its own members contradict is malformed, whatever its digest says.
+  assert.equal(verifyCleanRoomReceipt({ ...contaminated, comparison: { ...contaminated.comparison, matches: true } }).reason, "malformed");
 });

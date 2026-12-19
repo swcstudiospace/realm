@@ -6,14 +6,14 @@
 
 import { appendAudit } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
-import type { CleanRoomReceipt } from "../core/clean-room-receipt.js";
+import { deriveCleanRoomIsolation, type CleanRoomBuilderClaim, type CleanRoomIsolation, type CleanRoomReceipt } from "../core/clean-room-receipt.js";
 import { makeRealmError } from "../core/errors.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { bindRoot, isInsideRoot, type PinnedRoot } from "../fs/root.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { Logger } from "../observe/logger.js";
 import { runCleanRoom, type CleanRoomPorts, type CleanRoomRequest } from "../session/clean-room.js";
-import { CLEAN_ROOM_STAGE_DIR, isCleanRoomSource, removeStagedTree, stageCleanRoom, type GitArchiveRunner, type StageDeps } from "../session/clean-room-stage.js";
+import { CLEAN_ROOM_STAGE_DIR, isCleanRoomSource, removeStagedTree, stageCleanRoom, type GitArchiveRunner, type GitResolveRunner, type StageDeps } from "../session/clean-room-stage.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import { catalogueCode, type SessionEntry, type SessionRegistry } from "./sessions.js";
 import type { AdmissionLedger } from "./admission.js";
@@ -54,6 +54,11 @@ interface CleanRoomSeams {
   readonly release: (sessionId: string) => void;
   // Probes the platform, builds the room's entry under `policy`, registers it and creates its sandbox on the staged copy.
   readonly admit: (sessionId: string, pinned: PinnedRoot, policy: Policy) => Promise<StateSnapshot>;
+  // What the room's handle was actually built with, beyond its policy: whether a per-phase egress contract replaces the policy's
+  // egress rules and whether anything is brokered. Absent when the room has no entry.
+  readonly observe: (sessionId: string) => { readonly phaseEgress: boolean; readonly brokered: boolean } | undefined;
+  // The workspaces of the sessions live now: none may contain the staging area (FF-K-7).
+  readonly liveWorkspaces: () => readonly PinnedRoot[];
   // Runs one argv in the room through its own dispatcher.
   readonly exec: (sessionId: string, argv: readonly string[], correlationId: string) => Promise<ToolOutcome>;
   // Destroys the room's sandbox, removes its entry, its pin and its audit head, and frees its cap slot; throws (after marking
@@ -91,6 +96,11 @@ export function cleanRoomSeamsOver(source: CleanRoomSeamSources): CleanRoomSeams
       registry.set(sessionId, room);
       return room.handle.controller.create(pinned.realPath);
     },
+    observe: (sessionId) => {
+      const handle = registry.get(sessionId)?.handle;
+      return handle === undefined ? undefined : { phaseEgress: handle.egress !== undefined, brokered: handle.broker !== undefined };
+    },
+    liveWorkspaces: () => [...registry.values()].map((entry) => entry.pinned),
     exec: (sessionId, argv, correlationId) =>
       registry.get(sessionId)?.handle.dispatcher.call({ exec: { argv: [...argv] } }, { correlationId }) ?? Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
     destroy: async (sessionId) => {
@@ -120,6 +130,7 @@ export interface CleanRoomHostDeps {
   readonly workspace: PinnedRoot;
   readonly workspaceSessionId: string;
   readonly archive: GitArchiveRunner;
+  readonly resolve: GitResolveRunner;
   readonly clock: () => Date;
   readonly monotonicMs: () => number;
   readonly logger: Logger;
@@ -136,15 +147,47 @@ function requestOf(params: unknown, workspaceSessionId: string): CleanRoomReques
   const source = frame["source"];
   const argv = frame["argv"];
   const timeoutMs = frame["timeoutMs"];
+  const gate = frame["gate"];
+  const builder = builderClaimOf(frame["builder"]);
   if (
     !isCleanRoomSource(source) ||
     !Array.isArray(argv) ||
     !argv.every((arg): arg is string => typeof arg === "string") ||
-    (timeoutMs !== undefined && typeof timeoutMs !== "number")
+    (timeoutMs !== undefined && typeof timeoutMs !== "number") ||
+    (gate !== undefined && typeof gate !== "boolean") ||
+    builder === "invalid"
   ) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  return { workspaceSessionId, source, argv, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+  return {
+    workspaceSessionId,
+    source,
+    argv,
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
+    ...(gate === undefined ? {} : { gate }),
+    ...(builder === undefined ? {} : { builder }),
+  };
+}
+
+// The optional builder claim of the frame: absent, a valid claim, or "invalid" for any other shape.
+function builderClaimOf(value: unknown): CleanRoomBuilderClaim | undefined | "invalid" {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return "invalid";
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort().join(",");
+  const exitCode = record["exitCode"];
+  const outputDigest = record["outputDigest"];
+  if (typeof exitCode !== "number" || (keys !== "exitCode" && keys !== "exitCode,outputDigest")) {
+    return "invalid";
+  }
+  if (keys === "exitCode") {
+    return { exitCode };
+  }
+  return typeof outputDigest === "string" ? { exitCode, outputDigest } : "invalid";
 }
 
 // Runs one verify-clean request and returns its receipt.
@@ -158,6 +201,8 @@ export async function runVerifyClean(deps: CleanRoomHostDeps, params: unknown): 
     workspace: deps.workspace,
     workspaceSessionId: deps.workspaceSessionId,
     archive: deps.archive,
+    resolve: deps.resolve,
+    liveWorkspaces: deps.seams.liveWorkspaces,
   };
   // The room's sandbox session id: derived from the path of its staged copy, which is known before the copy exists.
   const sandboxIdOf = (roomId: string): string => sessionIdOfWorkspace(join(deps.ceiling.realPath, CLEAN_ROOM_STAGE_DIR, roomId));
@@ -188,7 +233,7 @@ export async function runVerifyClean(deps: CleanRoomHostDeps, params: unknown): 
     lateDisposeFailed: (roomId) => {
       deps.logger.warn("verify_clean.late_dispose_failed", { roomId });
     },
-    open: async (roomId, staged, isolation) => {
+    open: async (roomId, staged, isolation): Promise<CleanRoomIsolation> => {
       const pinned = bindRoot(staged.dir);
       if (!isInsideRoot(deps.ceiling, pinned.realPath) || sessionIdOfWorkspace(pinned.realPath) !== sandboxIdOf(roomId)) {
         throw makeRealmError("POLICY_DENIED", "PATH_ESCAPE");
@@ -203,6 +248,23 @@ export async function runVerifyClean(deps: CleanRoomHostDeps, params: unknown): 
       if (snapshot.state !== "active") {
         throw makeRealmError(catalogueCode(snapshot.reason) ?? "SCHEMA_INVALID");
       }
+      // The receipt's isolation is derived from what the room was actually built with, never from what was intended: a room
+      // whose applied policy or handle is not isolated ends here, before the command runs.
+      const applied = deps.seams.observe(sandboxIdOf(roomId));
+      const derived =
+        applied === undefined
+          ? undefined
+          : deriveCleanRoomIsolation({
+              egressRuleCount: roomPolicy.egressAllow.length,
+              phaseEgressContract: applied.phaseEgress,
+              gitCredentialsEnabled: roomPolicy.gitCredentials?.enabled === true,
+              brokersLive: applied.brokered,
+              credentialAllowCount: roomPolicy.credentialAllow.length,
+            });
+      if (derived === undefined) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      return derived;
     },
     exec: async (roomId, argv) => {
       const outcome = await deps.seams.exec(sandboxIdOf(roomId), argv, correlationId);

@@ -90,7 +90,8 @@ import { CrewStore } from "../session/crew-store.js";
 import { resolveQuotaLimits } from "../quotas/quotas.js";
 import { logToolResult } from "./tool-log.js";
 import { cleanRoomSeamsOver, runVerifyClean, type CleanRoomHostDeps } from "./clean-room-host.js";
-import { runHostGitArchive } from "./git-broker-host.js";
+import { createCleanRoomGuard } from "./clean-room-guard.js";
+import { runHostGitArchive, runHostGitResolve } from "./git-broker-host.js";
 import { rollbackExecuteReply, rollbackPlanReply, type RollbackMethodContext } from "./rollback-methods.js";
 import { createDaemonWarmPool, warmPoolPolicyOf } from "./warm-pool-host.js";
 import {
@@ -756,11 +757,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     policy,
     ceiling,
     archive: (ref, workspaceDir) => runHostGitArchive(ref, workspaceDir, options.env ?? {}),
+    resolve: (ref, workspaceDir) => runHostGitResolve(ref, workspaceDir, options.env ?? {}),
     clock,
     monotonicMs: () => performance.now(),
     logger,
     seams: cleanRoomSeamsOver({ stateDir, ledger, registry, probe, newEntry, discardSession }),
   };
+  // The call is exec-equivalent: token-gated as exec, and limited per caller (FF-K-3).
+  const cleanRoomGuard = createCleanRoomGuard(capabilityGate);
 
   // The end of one session's entry: its container is destroyed, then its record, registry entry, admission slot and lease are
   // removed. A failed destroy keeps all of them and holds the slot as unproven. A down and a wedge reap both end a session here.
@@ -1002,7 +1006,10 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         return rollbackExecuteReply(rollbackContext, id, resolveTarget(requireSelection(selection)), rollback);
       case "verify-clean": {
         const bound = resolveTarget(requireSelection(selection));
-        return { id, result: await runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params) };
+        return {
+          id,
+          result: await cleanRoomGuard.run(bound.sessionId, params, () => runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params)),
+        };
       }
       case "crew":
         return { id, result: await runCrewRequest(crews, params) };

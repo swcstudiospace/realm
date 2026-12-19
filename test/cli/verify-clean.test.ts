@@ -7,7 +7,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runVerifyCleanCommand } from "../../src/cli/verify-clean.js";
-import { issueCleanRoomReceipt, type CleanRoomReceipt } from "../../src/core/clean-room-receipt.js";
+import { CLEAN_ROOM_ISOLATION, issueCleanRoomReceipt, type CleanRoomReceipt } from "../../src/core/clean-room-receipt.js";
 import { CONTROL_TIMEOUT_MS, type ControlReply, type ControlRequest } from "../../src/daemon/channel.js";
 
 type VerifyCleanDeps = Parameters<typeof runVerifyCleanCommand>[1];
@@ -20,11 +20,13 @@ function workspace(t: TestContext): string {
   return base;
 }
 
-function receiptOf(outcome: "exited" | "timeout", exitCode: number | null): CleanRoomReceipt {
+function receiptOf(outcome: "exited" | "timeout", exitCode: number | null, builder?: { readonly exitCode: number }): CleanRoomReceipt {
   return issueCleanRoomReceipt({
     workspaceSessionId: "pc12306457de6",
     roomId: "c0123456789ab",
-    source: { kind: "ref", ref: "main", digest: "a".repeat(64) },
+    source: { kind: "ref", ref: "main", commit: "b".repeat(40), digest: "a".repeat(64) },
+    isolation: CLEAN_ROOM_ISOLATION,
+    ...(builder === undefined ? {} : { builder }),
     argv: ["npm", "test"],
     outcome,
     exitCode,
@@ -162,4 +164,63 @@ void test("E14: --verify recomputes a receipt's digest: valid exits 0, a tampere
   assert.equal(garbage.stdout, "SCHEMA_INVALID\n");
   const shaped = await runVerifyCleanCommand(["--verify", "r.json"], deps({ id: 1 }, read("{}")).deps);
   assert.equal((JSON.parse(shaped.stdout) as { reason: string }).reason, "malformed");
+});
+
+void test("FF-K-3: --host attaches as that host and presents its token; with tokens off no token is sent", async (t) => {
+  const ws = workspace(t);
+  const sent: ControlRequest[] = [];
+  const replies = new Map<string, ControlReply>([
+    ["capability-attach", { id: 1, result: { mode: "enforce", token: "rcap1.tok", expiresAt: 1 } }],
+    ["verify-clean", { id: 1, result: receiptOf("exited", 0) }],
+  ]);
+  const d = (attach: ControlReply): VerifyCleanDeps => ({
+    socketPath: "/run/realm/control.sock",
+    timeoutMs: undefined,
+    send: (_socket, request) => {
+      sent.push(request);
+      return Promise.resolve(request.method === "capability-attach" ? attach : (replies.get(request.method) as ControlReply));
+    },
+  });
+  const enforced = await runVerifyCleanCommand(["--workspace", ws, "--ref", "main", "--host", "claude", "--", "npm", "test"], d(replies.get("capability-attach") as ControlReply));
+  assert.equal(enforced.exitCode, 0);
+  assert.deepEqual(sent.map((request) => request.method), ["capability-attach", "verify-clean"]);
+  assert.equal((sent[0]?.params as { host: string }).host, "claude");
+  assert.equal((sent[1]?.params as { token?: string }).token, "rcap1.tok");
+  assert.ok(!enforced.stdout.includes("rcap1.tok") && !enforced.stderr.includes("rcap1.tok"), "the token is never printed");
+
+  sent.length = 0;
+  await runVerifyCleanCommand(["--workspace", ws, "--ref", "main", "--host", "claude", "--", "x"], d({ id: 1, result: { mode: "off" } }));
+  assert.equal("token" in (sent[1]?.params as object), false);
+
+  sent.length = 0;
+  await runVerifyCleanCommand(["--workspace", ws, "--ref", "main", "--", "x"], d(replies.get("capability-attach") as ControlReply));
+  assert.deepEqual(sent.map((request) => request.method), ["verify-clean"], "no host, no attach");
+  assert.equal("token" in (sent[0]?.params as object), false);
+
+  const refused = await runVerifyCleanCommand(["--workspace", ws, "--ref", "main", "--host", "claude", "--", "x"], d({ id: 1, error: { code: "POLICY_DENIED" } }));
+  assert.equal(refused.stdout, "POLICY_DENIED\n");
+});
+
+void test("FF-K-4: --gate and the builder claim are carried, and a disagreement with the builder exits 1 with the receipt printed", async (t) => {
+  const ws = workspace(t);
+  const matching = deps({ id: 1, result: receiptOf("exited", 0, { exitCode: 0 }) });
+  const ok = await runVerifyCleanCommand(["--workspace", ws, "--ref", "main", "--gate", "--builder-exit", "0", "--builder-output-digest", "c".repeat(64), "--", "make"], matching.deps);
+  const params = matching.sent[0]?.request.params as { gate: unknown; builder: unknown };
+  assert.equal(params.gate, true);
+  assert.deepEqual(params.builder, { exitCode: 0, outputDigest: "c".repeat(64) });
+  assert.equal(ok.exitCode, 0);
+  const disagreeing = await runVerifyCleanCommand(["--workspace", ws, "--ref", "main", "--builder-exit", "1", "--", "make"], deps({ id: 1, result: receiptOf("exited", 0, { exitCode: 1 }) }).deps);
+  assert.equal(disagreeing.exitCode, 1);
+  assert.match(disagreeing.stderr, /differs from the builder/);
+  assert.equal((JSON.parse(disagreeing.stdout) as { comparison: { matches: boolean } }).comparison.matches, false);
+  for (const words of [
+    ["--workspace", ws, "--ref", "main", "--builder-output-digest", "c".repeat(64), "--", "make"],
+    ["--workspace", ws, "--ref", "main", "--builder-exit", "soon", "--", "make"],
+    ["--workspace", ws, "--ref", "main", "--builder-exit", "0", "--builder-output-digest", "xyz", "--", "make"],
+    ["--workspace", ws, "--ref", "main", "--gate", "--gate", "--", "make"],
+    ["--workspace", ws, "--ref", "main", "--host", "Bad Host", "--", "make"],
+  ]) {
+    const refused = await runVerifyCleanCommand(words, deps({ id: 1 }).deps);
+    assert.equal(refused.exitCode, 2, words.join(" "));
+  }
 });

@@ -38,8 +38,13 @@ interface Rig {
   // What the fake command does inside the room, given the staged directory.
   readonly command: { run: (stagedDir: string) => { exitCode: number; stdout: string } };
   readonly failures: { destroy: boolean };
+  // What the fake handle reports about the room it built (the daemon reads it from the room's handle).
+  readonly applied: { phaseEgress: boolean; brokered: boolean };
+  // The workspaces the daemon's registry holds live.
+  readonly live: PinnedRoot[];
 }
 
+const COMMIT = "9".repeat(40);
 const ACTIVE: StateSnapshot = { state: "active", reason: "ok", lastTransitionAt: "2026-12-19T00:00:00.000Z", contractVersion: "1.0" };
 
 async function rig(t: TestContext, maxSessions = 3): Promise<Rig> {
@@ -77,6 +82,8 @@ async function rig(t: TestContext, maxSessions = 3): Promise<Rig> {
   const destroyed: string[] = [];
   const command: Rig["command"] = { run: () => ({ exitCode: 0, stdout: "verified\n" }) };
   const failures = { destroy: false };
+  const applied = { phaseEgress: false, brokered: false };
+  const live: PinnedRoot[] = [];
   const seams: CleanRoomSeams = {
     reserve: (sessionId) => {
       ledger.reserve(sessionId);
@@ -88,6 +95,8 @@ async function rig(t: TestContext, maxSessions = 3): Promise<Rig> {
       admitted.push({ sessionId, dir: pinned.realPath, policy, stagedFiles: readdirSync(pinned.realPath) });
       return Promise.resolve(ACTIVE);
     },
+    observe: () => ({ phaseEgress: applied.phaseEgress, brokered: applied.brokered }),
+    liveWorkspaces: () => live,
     exec: (sessionId): Promise<ToolOutcome> => {
       const entry = admitted.find((item) => item.sessionId === sessionId);
       if (entry === undefined) {
@@ -113,6 +122,7 @@ async function rig(t: TestContext, maxSessions = 3): Promise<Rig> {
     workspace: bindRoot(workspace),
     workspaceSessionId,
     archive: () => Promise.resolve(tar(dir("lib"), file("lib/from-ref.js", "ref content\n"))),
+    resolve: () => Promise.resolve(COMMIT),
     clock: () => new Date("2026-12-19T10:00:00.000Z"),
     monotonicMs: (() => {
       let value = 0;
@@ -124,7 +134,7 @@ async function rig(t: TestContext, maxSessions = 3): Promise<Rig> {
     logger: nullLogger,
     seams,
   };
-  return { root, stateDir, workspace, workspaceSessionId, deps, admitted, destroyed, ledger, occupied, command, failures };
+  return { root, stateDir, workspace, workspaceSessionId, deps, admitted, destroyed, ledger, occupied, command, failures, applied, live };
 }
 
 function frame(source: unknown, argv: readonly string[] = ["npm", "test"], extra: Record<string, unknown> = {}): unknown {
@@ -313,4 +323,75 @@ void test("E14: a malformed frame is refused before anything is audited or built
   }
   assert.equal(existsSync(join(r.stateDir, "audit")), false);
   assert.equal(r.admitted.length, 0);
+});
+
+void test("FF-K-2: a room whose handle reports a phase egress contract or a live broker is refused before the command runs, and the receipt isolation is derived", async (t) => {
+  for (const breach of [{ phaseEgress: true, brokered: false }, { phaseEgress: false, brokered: true }]) {
+    const r = await rig(t);
+    Object.assign(r.applied, breach);
+    let ran = false;
+    r.command.run = () => {
+      ran = true;
+      return { exitCode: 0, stdout: "" };
+    };
+    await assert.rejects(runVerifyClean(r.deps, frame({ kind: "checkpoint", id: "cp1" })), refusedWith("POLICY_DENIED"), JSON.stringify(breach));
+    assert.equal(ran, false, "the command never ran in a room that was not isolated");
+    assert.equal(r.destroyed.length, 1, "the sandbox that was created is torn down");
+    assert.equal(readdirSync(join(r.root, "projects", CLEAN_ROOM_STAGE_DIR)).length, 0);
+    assert.equal(auditLines(r.stateDir, r.workspaceSessionId).at(-1)?.["outcome"], "POLICY_DENIED");
+  }
+});
+
+void test("FF-K-4: a ref receipt names the commit the ref resolved to, and a gate refuses a checkpoint", async (t) => {
+  const r = await rig(t);
+  const receipt = await runVerifyClean(r.deps, frame({ kind: "ref", ref: "main" }, ["make"], { gate: true }));
+  assert.equal(receipt.source.kind, "ref");
+  assert.equal(receipt.source.kind === "ref" ? receipt.source.commit : "", COMMIT);
+  assert.equal(receipt.gate, true);
+  await assert.rejects(runVerifyClean(r.deps, frame({ kind: "checkpoint", id: "cp1" }, ["make"], { gate: true })), refusedWith("POLICY_DENIED"));
+  assert.equal(r.admitted.length, 1, "the refused gate built nothing");
+});
+
+void test("FF-K-4: a contaminated builder tree passes from the checkpoint and fails from the commit, and the comparison catches it", async (t) => {
+  const r = await rig(t);
+  // The builder left a file that is not in the commit (untracked): the command passes wherever the file exists.
+  mkdirSync(join(checkpointDirOf(r.stateDir, r.workspaceSessionId, "cp1"), "tree", "gen"), { recursive: true });
+  writeFileSync(join(checkpointDirOf(r.stateDir, r.workspaceSessionId, "cp1"), "tree", "gen", "needed.js"), "untracked builder output\n");
+  const manifest = join(checkpointDirOf(r.stateDir, r.workspaceSessionId, "cp1"), "manifest.json");
+  writeFileSync(manifest, `${JSON.stringify({ schema: 1, entries: (await scanTree(join(checkpointDirOf(r.stateDir, r.workspaceSessionId, "cp1"), "tree"))).entries })}\n`);
+  r.command.run = (stagedDir) => ({ exitCode: existsSync(join(stagedDir, "gen", "needed.js")) ? 0 : 1, stdout: "" });
+  const builder = { builder: { exitCode: 0 } };
+  const fromCheckpoint = await runVerifyClean(r.deps, frame({ kind: "checkpoint", id: "cp1" }, ["node", "check"], builder));
+  assert.equal(fromCheckpoint.exitCode, 0, "a checkpoint carries the contamination in");
+  assert.equal(fromCheckpoint.comparison?.matches, true);
+  const fromCommit = await runVerifyClean(r.deps, frame({ kind: "ref", ref: "main" }, ["node", "check"], { ...builder, gate: true }));
+  assert.equal(fromCommit.exitCode, 1, "the commit does not track the file");
+  assert.equal(fromCommit.comparison?.matches, false);
+  assert.equal(fromCommit.comparison?.exitCodeMatches, false);
+});
+
+void test("FF-K-4: a malformed gate or builder member is refused before anything is audited or built", async (t) => {
+  const r = await rig(t);
+  const bad: readonly Record<string, unknown>[] = [
+    { gate: "yes" },
+    { builder: "ok" },
+    { builder: {} },
+    { builder: { exitCode: "0" } },
+    { builder: { exitCode: 0, extra: 1 } },
+    { builder: { exitCode: 0, outputDigest: 5 } },
+  ];
+  for (const extra of bad) {
+    await assert.rejects(runVerifyClean(r.deps, frame({ kind: "ref", ref: "main" }, ["true"], extra)), refusedWith("SCHEMA_INVALID"), JSON.stringify(extra));
+  }
+  assert.equal(existsSync(join(r.stateDir, "audit")), false);
+  assert.equal(r.admitted.length, 0);
+});
+
+void test("FF-K-7: a live session whose workspace is the workspace root refuses the room before anything is built", async (t) => {
+  const r = await rig(t);
+  r.live.push(bindRoot(join(r.root, "projects")));
+  await assert.rejects(runVerifyClean(r.deps, frame({ kind: "checkpoint", id: "cp1" })), refusedWith("POLICY_DENIED"));
+  assert.equal(r.admitted.length, 0);
+  assert.equal(existsSync(join(r.root, "projects", CLEAN_ROOM_STAGE_DIR)), false);
+  assert.equal(r.ledger.committedCount(), 0, "the reservation is released");
 });

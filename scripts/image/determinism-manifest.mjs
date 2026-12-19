@@ -123,11 +123,15 @@ export function analyse({ expected, determinism, dockerfileText, readContextFile
       raised.push({ input: `apt-package:${key}`, detail: "installed without an =version pin" });
     }
   }
-  if (parsed.apt.length > 0 && !parsed.snapshotConfigured) {
-    raised.push({
-      input: "apt-transitive-dependencies",
-      detail: "no snapshot.debian.org apt source: the pinned packages and their dependencies resolve from the live archive",
-    });
+  // Every RUN that refreshes the apt lists is checked on its own: a RUN that does not point apt at a snapshot.debian.org archive
+  // reads the live archive, so one snapshot RUN elsewhere in the Dockerfile does not cover it.
+  for (const update of parsed.aptUpdates) {
+    if (!update.snapshot) {
+      raised.push({
+        input: `apt-update:${update.stage}#${update.run}`,
+        detail: `apt-get update #${update.run} of stage ${update.stage} has no snapshot.debian.org apt source in its own RUN: its packages and their dependencies resolve from the live archive`,
+      });
+    }
   }
 
   const corepack = {};
