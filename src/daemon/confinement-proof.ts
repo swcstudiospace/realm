@@ -24,7 +24,7 @@ import {
   type SandboxEvidence,
 } from "../core/confinement-proof.js";
 import { makeRealmError } from "../core/errors.js";
-import { loadBasePolicyFile } from "../core/policy.js";
+import { loadBasePolicyFile, readConfinementParity } from "../core/policy.js";
 import type { State } from "../core/states.js";
 import { withTimeout } from "../core/timeout.js";
 import type { RealmHandle } from "../realm/compose.js";
@@ -63,7 +63,7 @@ function policyEvidenceOf(policyPath: string, readBase: (path: string) => Policy
       throw makeRealmError("POLICY_DENIED");
     }
     const overlay = parseConfinementOverlay(readFileSync(overlayPath, "utf8"));
-    return { baseEgress: base.egressAllow, comparison: { kind: "report", report: compare(overlay, inventoryOf(base)) } };
+    return { baseEgress: base.egressAllow, comparison: { kind: "report", report: compare(overlay, inventoryOf(base), readConfinementParity(base)) } };
   } catch (error: unknown) {
     return { baseEgress: base.egressAllow, comparison: { kind: "fault", code: codeOf(error) } };
   }

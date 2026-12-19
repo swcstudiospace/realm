@@ -18,8 +18,15 @@ import {
 import { breakGlassConfigOf } from "./break-glass.js";
 import { compileBrokerRegistry } from "./broker-registry.js";
 import { assertTokenFilesOutsideRoots } from "./token-file-location.js";
-import { isPathInside, parseConfinementOverlay, type ConfinementOverlay } from "./confinement-graph.js";
-import { applyConfinementOverlay } from "./confinement-derive.js";
+import {
+  confinementGraphDigest,
+  isPathInside,
+  parseConfinementGraph,
+  parseConfinementOverlay,
+  type ConfinementOverlay,
+} from "./confinement-graph.js";
+import { applyConfinementOverlay, inventoryDigest, inventoryOf } from "./confinement-derive.js";
+import { parseParityInventory, type ParityInventory } from "./confinement-parity.js";
 import { makeRealmError } from "./errors.js";
 import type { State } from "./states.js";
 
@@ -56,7 +63,9 @@ export function loadPolicyFileDetailed(explicitPath: string): LoadedPolicy {
   }
   const overlay = readConfinementOverlay(overlayPath, base.policy);
   const canonical = canonicalRoots(overlay, base.policy);
-  return { policy: applyConfinementOverlay(canonical.policy, canonical.overlay), modeSource: base.modeSource };
+  assertOverlayBinding(overlay, base.policy, canonical.policy);
+  const parity = readConfinementParity(base.policy);
+  return { policy: applyConfinementOverlay(canonical.policy, canonical.overlay, parity), modeSource: base.modeSource };
 }
 
 // The policy exactly as the file states it, before any confinement overlay is merged. The confinement derivation and
@@ -89,15 +98,41 @@ function loadBasePolicyDetailed(explicitPath: string): LoadedPolicy {
 // file itself, so the agent cannot rewrite it. An absent file is POLICY_DENIED, not defaults: a configured overlay that
 // cannot be read must not silently leave the confinement off. Invalid content is SCHEMA_INVALID.
 function readConfinementOverlay(overlayPath: string, policy: Policy): ConfinementOverlay {
-  if (!isAbsolute(overlayPath)) {
+  return parseConfinementOverlay(readConfinementInput(overlayPath, policy));
+}
+
+// The text of a file a confinement key names (the overlay, the graph, the parity inventory): an absolute path outside the workspace
+// roots, present and readable. Anything else is POLICY_DENIED, so a configured input that cannot be read never silently turns a check off.
+function readConfinementInput(path: string, policy: Policy): string {
+  if (!isAbsolute(path)) {
     throw makeRealmError("POLICY_DENIED");
   }
-  const text = readPolicyText(overlayPath);
+  const text = readPolicyText(path);
   if (text === undefined) {
     throw makeRealmError("POLICY_DENIED");
   }
-  assertPolicyOutsideRoots(overlayPath, policy);
-  return parseConfinementOverlay(text);
+  assertPolicyOutsideRoots(path, policy);
+  return text;
+}
+
+// The environment-parity inventory the policy names (confinement.parityPath), or undefined when it names none. A configured file that
+// is missing, unreadable, malformed or whose digest does not recompute fails the load closed.
+export function readConfinementParity(policy: Policy): ParityInventory | undefined {
+  const parityPath = policy.confinement?.parityPath;
+  return parityPath === undefined ? undefined : parseParityInventory(readConfinementInput(parityPath, policy));
+}
+
+// Binds an overlay to what it claims to be derived from: the grant inventory of the policy file as it reads now (an overlay derived
+// against another policy proved nothing about this one), taken with its roots as written or as they resolve, and, when the policy
+// names the graph (confinement.graphPath), that graph. A digest that does not match is POLICY_DENIED.
+function assertOverlayBinding(overlay: ConfinementOverlay, base: Policy, canonicalBase: Policy): void {
+  if (overlay.inventoryDigest !== inventoryDigest(inventoryOf(base)) && overlay.inventoryDigest !== inventoryDigest(inventoryOf(canonicalBase))) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const graphPath = base.confinement?.graphPath;
+  if (graphPath !== undefined && confinementGraphDigest(parseConfinementGraph(readConfinementInput(graphPath, base))) !== overlay.graphDigest) {
+    throw makeRealmError("POLICY_DENIED");
+  }
 }
 
 function unwrap(result: ValidationResult<Policy>): Policy {

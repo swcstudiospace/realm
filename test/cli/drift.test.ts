@@ -96,13 +96,31 @@ void test("an unreadable or edited report exits 1 and never passes", () => {
   assert.deepEqual(JSON.parse(result.stdout), { status: "unreadable", sessionId: session });
 });
 
-void test("a clean report from a sentinel that has stopped is stale: exit 0 with the staleness on stderr and in the text", () => {
+void test("FF-H-8: a clean report from a sentinel that has stopped is stale and exits 1, with the staleness on stderr and in the text", () => {
   const { deps, stateDir, session } = world(Date.parse(AT) + 4 * INTERVAL_MS);
   writeDriftReport(stateDir, driftReport({}, session));
   const result = runDriftCommand([], deps);
-  assert.equal(result.exitCode, 0);
+  assert.equal(result.exitCode, 1);
   assert.match(result.stderr, /stale/);
   assert.match(result.stdout, /note: the report is stale/);
+  assert.equal(runDriftCommand(["--json"], deps).exitCode, 1, "the JSON form agrees");
+});
+
+void test("FF-H-8: the same clean report is current inside three intervals and exits 0", () => {
+  const { deps, stateDir, session } = world(Date.parse(AT) + 2 * INTERVAL_MS);
+  writeDriftReport(stateDir, driftReport({}, session));
+  const result = runDriftCommand([], deps);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stderr, "");
+});
+
+void test("FF-H-9: a clean report forged without the daemon's key exits 1 as unverifiable", () => {
+  const { deps, stateDir, session } = world();
+  writeDriftReport(stateDir, driftReport({ imageDigest: "sha256:other" }, session));
+  writeFileSync(join(driftDirOf(stateDir), `${session}.json`), `${JSON.stringify({ report: driftReport({}, session), signature: "f".repeat(128) })}\n`);
+  const result = runDriftCommand(["--json"], deps);
+  assert.equal(result.exitCode, 1);
+  assert.deepEqual(JSON.parse(result.stdout), { status: "unreadable", sessionId: session });
 });
 
 void test("--workspace selects that workspace's session, and the report of another session is not read", () => {

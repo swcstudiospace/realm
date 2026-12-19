@@ -1,9 +1,9 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { listDriftReports, readDriftReport, writeDriftReport } from "../../src/health/drift-store.js";
+import { listDriftReports, readDriftReport, removeDriftReport, writeDriftReport } from "../../src/health/drift-store.js";
 import { driftReport, SESSION } from "../support/health-fixtures.js";
 
 const driftDirOf = (stateDir: string): string => join(stateDir, "drift");
@@ -86,9 +86,53 @@ void test("listDriftReports lists every report by session id, each read on its o
   ]);
 });
 
-void test("the persisted file is the report as one JSON line", () => {
+void test("the persisted file is the report and the daemon key's signature over its digest, as one JSON line", () => {
   const dir = stateDir();
   const report = driftReport();
   writeDriftReport(dir, report);
-  assert.equal(readFileSync(join(driftDirOf(dir), `${SESSION}.json`), "utf8"), `${JSON.stringify(report)}\n`);
+  const text = readFileSync(join(driftDirOf(dir), `${SESSION}.json`), "utf8");
+  assert.ok(text.endsWith("\n"));
+  assert.equal(text.indexOf("\n"), text.length - 1, "one line");
+  const parsed: unknown = JSON.parse(text);
+  assert.ok(typeof parsed === "object" && parsed !== null);
+  assert.deepEqual(Reflect.get(parsed, "report"), report);
+  const signature: unknown = Reflect.get(parsed, "signature");
+  assert.ok(typeof signature === "string" && /^[0-9a-f]{128}$/.test(signature));
+});
+
+void test("FF-H-9: a report whose digest recomputes but that the daemon key did not sign is unreadable, never a pass", () => {
+  const dir = stateDir();
+  writeDriftReport(dir, driftReport({ imageDigest: "sha256:other" }));
+  const file = join(driftDirOf(dir), `${SESSION}.json`);
+  const forged = driftReport();
+  assert.equal(forged.drifted, false);
+  writeFileSync(file, `${JSON.stringify(forged)}\n`);
+  assert.deepEqual(readDriftReport(dir, SESSION), { status: "unreadable" }, "a bare report carries no signature");
+  writeFileSync(file, `${JSON.stringify({ report: forged, signature: "0".repeat(128) })}\n`);
+  assert.deepEqual(readDriftReport(dir, SESSION), { status: "unreadable" }, "a signature that does not verify");
+  const elsewhere = stateDir();
+  writeDriftReport(elsewhere, forged);
+  copyFileSync(join(driftDirOf(elsewhere), `${SESSION}.json`), file);
+  assert.deepEqual(readDriftReport(dir, SESSION), { status: "unreadable" }, "another daemon's key signed it");
+  writeFileSync(file, `${JSON.stringify({ report: forged, signature: "0".repeat(128), extra: true })}\n`);
+  assert.deepEqual(readDriftReport(dir, SESSION), { status: "unreadable" }, "a member beyond the envelope");
+});
+
+void test("FF-H-9: with no daemon key in the state directory no report can be verified", () => {
+  const signedHere = stateDir();
+  writeDriftReport(signedHere, driftReport());
+  const bare = stateDir();
+  mkdirSync(driftDirOf(bare), { recursive: true });
+  copyFileSync(join(driftDirOf(signedHere), `${SESSION}.json`), join(driftDirOf(bare), `${SESSION}.json`));
+  assert.deepEqual(readDriftReport(bare, SESSION), { status: "unreadable" });
+});
+
+void test("FF-H-8: removing a report makes the session absent again, and removing an absent one is not an error", () => {
+  const dir = stateDir();
+  writeDriftReport(dir, driftReport());
+  assert.equal(readDriftReport(dir, SESSION).status, "present");
+  removeDriftReport(dir, SESSION);
+  assert.deepEqual(readDriftReport(dir, SESSION), { status: "absent" });
+  removeDriftReport(dir, SESSION);
+  assert.throws(() => { removeDriftReport(dir, "../escape"); }, { code: "SCHEMA_INVALID" });
 });

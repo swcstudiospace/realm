@@ -925,7 +925,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         }
         const code = result.snapshot.state === "error" ? catalogueCode(result.snapshot.reason) : undefined;
         finishUp(correlationId, startedAt, result.snapshot.state, code, registry.get(sessionId)?.handle.controller.bindingIdentity() ?? undefined);
-        if (!wasActive && result.snapshot.state === "active") { healthMonitor?.recordStart(sessionId, performance.now() - startedAt); }
+        if (!wasActive && result.snapshot.state === "active") { healthMonitor?.recordStart(sessionId, performance.now() - startedAt); void healthMonitor?.observeNow(sessionId); }
         return { id, result };
       }
       case "tool": {

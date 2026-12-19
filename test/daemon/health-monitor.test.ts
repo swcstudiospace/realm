@@ -125,7 +125,7 @@ void test("a daemon started without the health option has no timers, and its sta
   assert.equal("drift" in status, false);
 });
 
-void test("with the option the monitor arms two timers that do not hold the process open, and status gains its members only once they have judged the session", async (t) => {
+void test("with the option the monitor arms two timers that do not hold the process open, and status gains the verdict once the first evaluation has judged the session, and the drift summary as soon as the session is observed", async (t) => {
   const armed = fakeIntervals(t);
   const running = await startActive(t, { health: { intervalMs: EVALUATE_MS, driftIntervalMs: DRIFT_MS, loadToolchains: () => ({ typescript: "5.9.3" }) } });
   const evaluate = armed.find((entry) => entry.ms === EVALUATE_MS);
@@ -134,9 +134,10 @@ void test("with the option the monitor arms two timers that do not hold the proc
   assert.equal(evaluate.handle.hasRef(), false);
   assert.equal(observe.handle.hasRef(), false);
 
+  await settle();
   const before = await statusOf(running);
   assert.equal("health" in before, false, "no verdict before the first evaluation");
-  assert.equal("drift" in before, false, "no drift summary before the first observation");
+  assert.equal("drift" in before, true, "the session that became active was observed at once, without waiting for the timer");
 
   evaluate.callback();
   observe.callback();

@@ -115,7 +115,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "overlayPath": { "type": "string", "minLength": 1 }
+        "overlayPath": { "type": "string", "minLength": 1 },
+        "graphPath": { "type": "string", "minLength": 1 },
+        "parityPath": { "type": "string", "minLength": 1 }
       }
     },
     "leases": {

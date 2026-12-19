@@ -134,6 +134,12 @@ export interface ResolvedConfinement {
 // part of the schema, so a policy file that names it is refused.
 export interface ConfinementPolicy {
   readonly overlayPath?: string;
+  // The absolute path of the confinement graph the overlay was derived from. When set, the loader refuses an overlay whose
+  // graphDigest is not the digest of that graph (FF-C-5).
+  readonly graphPath?: string;
+  // The absolute path of the environment-parity inventory (src/core/confinement-parity.ts). When set, the merge also holds every
+  // grant left in force to it, and refuses (POLICY_DENIED) one the inventory does not admit.
+  readonly parityPath?: string;
   readonly resolved?: ResolvedConfinement;
 }
 

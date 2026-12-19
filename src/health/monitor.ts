@@ -6,7 +6,9 @@
 //                 (src/health/heal-governor.ts). Heal never runs for a session that is not bound, an attempt is audited before it runs
 //                 (an attempt that cannot be audited is not made), and no repair is added here: the loop's own seams are the only ones.
 //   observeDrift  the environment-parity sentinel (src/health/drift.ts): read-only observation of each active session against the
-//                 baseline, a persisted last report, a metric and an audit line per dimension that starts or stops drifting.
+//                 baseline, a persisted and signed last report, a metric and an audit line per dimension that starts or stops
+//                 drifting, a reprovision proposal (event and log line) for a drift that was observed, the report of a
+//                 session that is gone removed, and the warm pool's slots checked against the configured image (src/health/drift-proposal.ts).
 //
 // Both jobs are plain methods that the timers call; a test calls them directly with an injected clock. A job that is still running
 // when its timer fires again is not started twice. The monitor never throws into the daemon: a failure is a log line.
@@ -16,6 +18,7 @@ import type { Policy } from "../contract/validate.js";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import type { State } from "../core/states.js";
 import type { EventEmitter } from "../events/emitter.js";
+import { DAEMON_SCOPE } from "../events/envelope.js";
 import { withTimeout } from "../core/timeout.js";
 import type { Logger } from "../observe/logger.js";
 import { newCorrelationId } from "../observe/ids.js";
@@ -28,7 +31,8 @@ import {
   type DriftReport,
   type DriftSummary,
 } from "./drift.js";
-import { writeDriftReport } from "./drift-store.js";
+import { evaluatePoolDrift, poolFindingKey, poolProposalOf, sessionProposalOf, type PoolFinding, type PoolScan, type ReprovisionProposal } from "./drift-proposal.js";
+import { listDriftReports, removeDriftReport, writeDriftReport } from "./drift-store.js";
 import type { ContainerObservation, DriftObserver } from "./drift-observer.js";
 import { HealGovernor } from "./heal-governor.js";
 import { issueHealReceipt } from "./heal-receipt.js";
@@ -39,6 +43,8 @@ import { evaluateHealth, healthPolicyOf, healthSummaryOf, type HealthReport, typ
 // carries on to the end of its repair even then (abandoning a half-applied repair is worse), but the monitor's tick must not wait
 // on it for ever, and the session stays marked in flight until the loop settles, so no second heal overlaps it.
 const HEAL_DEADLINE_MS = 120_000;
+// The delay of the sentinel's first pass after the monitor starts, at most (a shorter drift interval wins).
+const FIRST_DRIFT_PASS_MS = 10_000;
 // The bound of one drift observation of one session.
 const OBSERVE_DEADLINE_MS = 60_000;
 
@@ -67,6 +73,18 @@ interface DriftSentinel {
   readonly policyDigestNow: () => string | undefined;
   // Persists a report. Defaults to writeDriftReport over the state directory.
   readonly persist?: (report: DriftReport) => void;
+  // The warm pool the sentinel also observes. Absent, no pool is observed.
+  readonly pool?: DriftPoolSource;
+}
+
+// The warm pool as the sentinel reads it.
+interface DriftPoolSource {
+  // A read-only scan of the pool's slot files.
+  readonly scan: () => PoolScan;
+  // The configured digest-pinned image a slot must have been probed for.
+  readonly image: string;
+  // The readiness window a slot is usable for.
+  readonly maxAgeMs: () => number;
 }
 
 export interface HealthMonitorDeps {
@@ -110,6 +128,9 @@ export interface HealthMonitor {
   summaryOf(sessionId: string): { readonly health?: HealthSummary; readonly drift?: DriftSummary };
   evaluate(): Promise<void>;
   observeDrift(): Promise<void>;
+  // Observes one held, active session now, without waiting for the sentinel's next pass: the daemon calls it when a session becomes
+  // active, so a fresh sandbox has a report at once. Never rejects: a failure is a log line.
+  observeNow(sessionId: string): Promise<void>;
   stop(): void;
 }
 
@@ -137,6 +158,18 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
   const observeDeadlineMs = deps.observeDeadlineMs ?? OBSERVE_DEADLINE_MS;
   const { logger, metrics } = deps;
 
+  // Removes the persisted drift report of a session whose environment is gone, so no reader takes it for the state of a later one.
+  const removeReport = (sessionId: string): void => {
+    if (deps.drift === undefined) {
+      return;
+    }
+    try {
+      removeDriftReport(deps.stateDir, sessionId);
+    } catch (error: unknown) {
+      logger.warn("drift.report_remove_failed", { sessionId, code: codeOf(error) });
+    }
+  };
+
   // The views of a session the daemon no longer holds. Its SLI history and heal budget stay until they age out of the window
   // (prune, in evaluate): a destroy or reap followed by a fresh up continues them, so the churn the caps bound cannot reset them.
   const forget = (sessionId: string): void => {
@@ -144,6 +177,7 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     healthReports.delete(sessionId);
     driftReports.delete(sessionId);
     metrics.forgetSession(sessionId);
+    removeReport(sessionId);
   };
 
   // Drops what a session that is no longer held left behind.
@@ -323,6 +357,19 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     }
   };
 
+  // Raises a reprovision proposal: an event and a log line (the drift that grounds it has its own audit line, which carries the report
+  // digest; the event carries the proposal's). It changes nothing; the owner acts on it.
+  const propose = (scope: string, proposal: ReprovisionProposal): void => {
+    const correlationId = newCorrelationId();
+    deps.events?.emit({
+      name: "realm.drift.reprovision.proposed",
+      sessionId: scope,
+      correlationId,
+      payload: { target: proposal.target, subjects: proposal.subjects, grounds: proposal.grounds, action: proposal.action, digest: proposal.digest },
+    });
+    logger.warn("drift.reprovision_proposed", { sessionId: scope, target: proposal.target, grounds: proposal.grounds, digest: proposal.digest });
+  };
+
   const observeSession = async (sentinel: DriftSentinel, session: MonitoredSession, now: number): Promise<void> => {
     const { sessionId } = session;
     let container: ContainerObservation;
@@ -372,6 +419,62 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     if (stopped.length > 0) {
       logger.info("drift.cleared", { sessionId, dimensions: stopped, digest: report.digest });
     }
+    const proposal = sessionProposalOf(report, started);
+    if (proposal !== undefined) {
+      propose(sessionId, proposal);
+    }
+  };
+
+  // The slot findings the last pass reported, by key, so a finding that persists is reported once and one that clears is reported.
+  let poolFindings = new Set<string>();
+  const observePool = (pool: DriftPoolSource, now: number): void => {
+    let findings: readonly PoolFinding[];
+    try {
+      findings = evaluatePoolDrift(pool.scan(), pool.image, now, pool.maxAgeMs());
+    } catch (error: unknown) {
+      // A pool that cannot be read is not reported as clean, and its earlier findings are kept.
+      logger.warn("drift.pool_unreadable", { code: codeOf(error) });
+      return;
+    }
+    const current = new Set(findings.map((finding) => poolFindingKey(finding)));
+    const started = findings.filter((finding) => !poolFindings.has(poolFindingKey(finding)));
+    const cleared = [...poolFindings].filter((key) => !current.has(key));
+    poolFindings = current;
+    const proposal = poolProposalOf(started);
+    const tools = [...(started.length > 0 ? ["drift.detected.pool"] : []), ...(cleared.length > 0 ? ["drift.cleared.pool"] : [])];
+    for (const tool of tools) {
+      try {
+        deps.audit({ sessionId: DAEMON_SCOPE, tool, outcome: "ok", phase: "result", ...(proposal === undefined ? {} : { sha256: proposal.digest }) });
+      } catch (error: unknown) {
+        logger.error("drift.audit_failed", { sessionId: DAEMON_SCOPE, code: codeOf(error) });
+      }
+    }
+    if (started.length > 0) {
+      logger.warn("drift.pool_detected", { slots: started.map((finding) => poolFindingKey(finding)) });
+    }
+    if (cleared.length > 0) {
+      logger.info("drift.pool_cleared", { slots: cleared });
+    }
+    if (proposal !== undefined) {
+      propose(DAEMON_SCOPE, proposal);
+    }
+  };
+
+  // Removes the persisted report of every session that has no environment to describe: one the daemon does not hold, or holds
+  // unbound or stopping. A session still connecting or in error keeps its last report, which the next observation replaces.
+  const pruneReports = (held: readonly MonitoredSession[]): void => {
+    const keep = new Set(held.filter((session) => session.state !== "unbound" && session.state !== "stopping").map((session) => session.sessionId));
+    const listed = listDriftReports(deps.stateDir);
+    if (listed.status === "unreadable") {
+      logger.warn("drift.report_dir_unreadable", {});
+      return;
+    }
+    for (const entry of listed.entries) {
+      if (!keep.has(entry.sessionId)) {
+        driftReports.delete(entry.sessionId);
+        removeReport(entry.sessionId);
+      }
+    }
   };
 
   let observing = false;
@@ -384,12 +487,34 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     try {
       const now = deps.nowMs();
       // Only an active session has a running environment to compare; the last report of any other stays as the record.
-      const active = deps.sessions().filter((session) => session.state === "active");
+      const held = deps.sessions();
+      pruneReports(held);
+      const active = held.filter((session) => session.state === "active");
       for (const session of [...active].sort((left, right) => left.sessionId.localeCompare(right.sessionId))) {
         await observeSession(sentinel, session, now);
       }
+      if (sentinel.pool !== undefined) {
+        observePool(sentinel.pool, now);
+      }
     } finally {
       observing = false;
+    }
+  };
+
+  const observingNow = new Set<string>();
+  const observeNow = async (sessionId: string): Promise<void> => {
+    const sentinel = deps.drift;
+    const session = deps.sessions().find((held) => held.sessionId === sessionId);
+    if (sentinel === undefined || session === undefined || session.state !== "active" || observingNow.has(sessionId) || deps.isStopping()) {
+      return;
+    }
+    observingNow.add(sessionId);
+    try {
+      await observeSession(sentinel, session, deps.nowMs());
+    } catch (error: unknown) {
+      logger.error("drift.observe_now_failed", { sessionId, code: codeOf(error) });
+    } finally {
+      observingNow.delete(sessionId);
     }
   };
 
@@ -404,6 +529,9 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
   evaluateTimer.unref();
   const driftTimer = setInterval(contain(observeDrift, "drift.tick_failed"), deps.driftIntervalMs);
   driftTimer.unref();
+  // The first pass does not wait a whole interval: sessions the daemon adopted at start are observed within seconds.
+  const firstPass = setTimeout(contain(observeDrift, "drift.tick_failed"), Math.min(deps.driftIntervalMs, FIRST_DRIFT_PASS_MS));
+  firstPass.unref();
 
   return {
     metricsOf(sessionId) {
@@ -436,9 +564,11 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     },
     evaluate,
     observeDrift,
+    observeNow,
     stop() {
       clearInterval(evaluateTimer);
       clearInterval(driftTimer);
+      clearTimeout(firstPass);
     },
   };
 }
