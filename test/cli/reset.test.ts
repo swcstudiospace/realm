@@ -10,6 +10,7 @@ import { runResetCommand, type ResetCliDeps } from "../../src/cli/reset.js";
 import { ERROR_CATALOGUE } from "../../src/core/errors.js";
 import { planReset, runReset } from "../../src/session/reset.js";
 import { auditFileOf } from "../../src/session/reset-inventory.js";
+import { eventsDirOf, readSpool } from "../../src/events/spool.js";
 import { FakeDriver, IMAGE, clock, first, makeWorld, readTree, seedAudit } from "../support/reset-fixture.js";
 
 function fixture(t: TestContext) {
@@ -170,6 +171,66 @@ void test("a reset that fails after the stop rolls back and exits 1 with the out
   assert.equal(result.stderr, `${ERROR_CATALOGUE.RESET_ROLLED_BACK.reason}\n`);
   assert.deepEqual(readTree(fx.session.ws), before);
   assert.equal(fx.driver.active.get(fx.session.sessionId), true);
+});
+
+function resetEvents(fx: Fixture): ReturnType<typeof readSpool>["events"] {
+  return readSpool(eventsDirOf(fx.world.state), { sessionId: fx.session.sessionId }).events.filter((event) => event.name === "realm.reset.completed");
+}
+
+void test("FF-R-8: a committed reset is emitted as realm.reset.completed under the session, joined to its reset id, with the receipt digest", async (t) => {
+  const fx = fixture(t);
+  const committed = json((await run(fx, "run", "--session", fx.session.sessionId, "--confirm", await digestOf(fx))).stdout);
+  const events = resetEvents(fx);
+  assert.equal(events.length, 1);
+  const [event] = events;
+  assert.ok(event !== undefined);
+  const receiptDigest = event.payload["receiptDigest"];
+  assert.equal(event.payload["outcome"], "committed");
+  assert.equal(event.payload["resetId"], committed["resetId"]);
+  assert.equal(event.correlationId, committed["resetId"]);
+  assert.ok(typeof receiptDigest === "string" && /^[0-9a-f]{64}$/.test(receiptDigest));
+});
+
+void test("FF-R-8: a rolled-back reset is emitted as realm.reset.completed with the failing step and code", async (t) => {
+  const fx = fixture(t);
+  fx.driver.fail("snapshot", "WRITE_NOT_ATOMIC");
+  const refused = await run(fx, "run", "--session", fx.session.sessionId, "--confirm", await digestOf(fx));
+  assert.equal(refused.exitCode, 1);
+  const events = resetEvents(fx);
+  assert.equal(events.length, 1);
+  const [event] = events;
+  assert.ok(event !== undefined);
+  assert.equal(event.payload["outcome"], "rolled-back");
+  assert.equal(event.payload["failureStep"], "snapshot");
+  assert.equal(event.payload["failureCode"], "WRITE_NOT_ATOMIC");
+});
+
+void test("FF-R-8: a reset whose rollback cannot finish is emitted as rollback-failed before the command fails", async (t) => {
+  const fx = fixture(t);
+  fx.driver.fail("snapshot", "WRITE_NOT_ATOMIC");
+  // The first start is the rollback's restart of the sandbox the stop step stopped.
+  fx.driver.fail("start", "REALM_NOT_ACTIVE");
+  const result = await run(fx, "run", "--session", fx.session.sessionId, "--confirm", await digestOf(fx));
+  assert.equal(result.exitCode, 1);
+  assert.equal(result.stdout, "RESET_ROLLBACK_FAILED\n");
+  const events = resetEvents(fx);
+  assert.equal(events.length, 1);
+  const stuck = json((await run(fx, "status", "--session", fx.session.sessionId)).stdout)["resets"] as readonly { readonly resetId: string }[];
+  const [event] = events;
+  assert.ok(event !== undefined);
+  assert.equal(event.correlationId, stuck[0]?.resetId);
+  assert.equal(event.payload["outcome"], "rollback-failed");
+  assert.equal(event.payload["failureStep"], "snapshot");
+  assert.equal(event.payload["failureCode"], "WRITE_NOT_ATOMIC");
+  assert.equal(event.payload["rollbackCode"], "REALM_NOT_ACTIVE");
+
+  fx.driver.clearFailures();
+  const rolled = await run(fx, "rollback", "--session", fx.session.sessionId);
+  assert.equal(rolled.exitCode, 0, rolled.stderr);
+  assert.deepEqual(
+    resetEvents(fx).map((event) => event.payload["outcome"]),
+    ["rollback-failed", "rolled-back"],
+  );
 });
 
 void test("rollback finishes an unfinished reset; with no journal it is refused", async (t) => {

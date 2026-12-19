@@ -33,6 +33,8 @@ import type { State } from "../core/states.js";
 import { withTimeout } from "../core/timeout.js";
 import { TEARDOWN_TIMEOUT_MS } from "../lifecycle/bounds.js";
 import type { LifecycleController } from "../lifecycle/controller.js";
+import type { EventEmitter } from "../events/emitter.js";
+import { emitLeaseFenced, emitLeaseReaped } from "../events/lifecycle-events.js";
 import type { Logger } from "../observe/logger.js";
 import type { Metrics } from "../observe/metrics.js";
 import { LeaseStore, type FenceOutcome, type LeaseRecovery, type MonotonicSource } from "../session/lease.js";
@@ -117,6 +119,8 @@ export interface LeaseServiceOptions {
   readonly monotonic?: MonotonicSource;
   readonly logger: Logger;
   readonly metrics: Pick<Metrics, "recordLease">;
+  // The events fabric's emitter (E19): a fence and a reap are emitted beside their audit line and metric. Absent, none is emitted.
+  readonly events?: Pick<EventEmitter, "emit">;
   // The live sessions, read at each tick.
   readonly sessions: () => Iterable<LeaseSession>;
   // The daemon's destroy of one session under its session lock: the existing controller seam, never a second teardown path.
@@ -419,6 +423,9 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
       metrics.recordLease("fenced");
       options.onWedge?.(sessionId);
       logger.warn("lease.fenced", { sessionId, holder: fenced.holder, overdueMs, fencedToken: fenced.fencedToken });
+      if (options.events !== undefined) {
+        emitLeaseFenced(options.events, { sessionId, holder: fenced.holder, overdueMs });
+      }
     }
     // The reap is journalled before it runs (FF-L-9): the receipt is issued from facts known now, written under this reap's own
     // name and recorded in the audit chain as an intent line, so a crash between the destroy and the receipt leaves both the
@@ -462,6 +469,9 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
       logger.error("lease.reap_audit_failed", { sessionId, code: leaseCodeOf(error), digest: receipt.digest });
     }
     metrics.recordLease("reaped");
+    if (options.events !== undefined) {
+      emitLeaseReaped(options.events, { sessionId, holder: fenced.holder, overdueMs, stateBefore, digest: receipt.digest, contractVersion: LEASE_CONTRACT_VERSION });
+    }
     logger.warn("lease.reaped", { sessionId, holder: fenced.holder, overdueMs, digest: receipt.digest, contractVersion: LEASE_CONTRACT_VERSION });
     return { sessionId, action: "reaped", receipt };
   };

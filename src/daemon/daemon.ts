@@ -473,7 +473,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     clock,
     ...(options.leaseMonotonic === undefined ? {} : { monotonic: options.leaseMonotonic }),
     logger,
-    metrics,
+    metrics, events,
     sessions: () => registry.values(),
     reap: (sessionId) => withSessionLock(sessionId, async () => { const entry = registry.get(sessionId); if (entry !== undefined) { await destroyEntry(entry, sessionId); } }, downWaitMs),
     isStopping: isDownRequested,
@@ -765,7 +765,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     resolve: (ref, workspaceDir) => runHostGitResolve(ref, workspaceDir, options.env ?? {}),
     clock,
     monotonicMs: () => performance.now(),
-    logger,
+    logger, events,
     seams: cleanRoomSeamsOver({ stateDir, ledger, registry, probe, newEntry, discardSession }),
   };
   // The call is exec-equivalent: token-gated as exec, and limited per caller (FF-K-3).

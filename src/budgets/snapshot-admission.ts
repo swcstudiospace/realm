@@ -56,7 +56,7 @@ interface AdmissionScope {
   readonly workspaceRoot: string;
   // The policy's budgets (a session's tightening applies only through a live gate, which the daemon prefers when it has one).
   readonly budgets: BudgetsPolicy | undefined;
-  readonly events?: EventEmitter;
+  readonly events?: Pick<EventEmitter, "emit">;
 }
 
 // The admission of a session that has no live budget gate (a stopped project, the CLI, a reset): the policy's diskMb over the

@@ -144,6 +144,34 @@ void test("handler: a project the daemon holds no session for is snapshotted, lo
   assert.equal(new LineageStore(f.state, f.sessionId).verify().ok, true);
 });
 
+void test("FF-R-8: each boundary reached is emitted as realm.checkpoint.boundary under the session, a reuse included, and a refusal emits nothing", async (t) => {
+  const f = fixture(t);
+  const emitted: { readonly name: string; readonly sessionId: string; readonly payload: Readonly<Record<string, unknown>> }[] = [];
+  const deps = {
+    stateDir: f.state,
+    quota: {},
+    logger: f.logger,
+    events: {
+      emit: (input: { readonly name: string; readonly sessionId: string; readonly payload: Readonly<Record<string, unknown>> }): void => {
+        emitted.push(input);
+      },
+    },
+  };
+  await assert.rejects(runSnapshotBoundary(deps, withSession(f, "active"), { phase: "plan" }), codeIs("LOCK_CONFLICT"));
+  assert.equal(emitted.length, 0);
+  const first = await runSnapshotBoundary(deps, f.resolved, { phase: "plan", label: "end" });
+  await runSnapshotBoundary(deps, f.resolved, { phase: "plan", label: "end" });
+  assert.deepEqual(
+    emitted.map((event) => `${event.sessionId}:${event.name}:${String(event.payload["reused"])}`),
+    [`${f.sessionId}:realm.checkpoint.boundary:false`, `${f.sessionId}:realm.checkpoint.boundary:true`],
+  );
+  const [boundary] = emitted;
+  assert.ok(boundary !== undefined);
+  assert.equal(boundary.payload["checkpointId"], first.checkpointId);
+  assert.equal(boundary.payload["contentDigest"], first.contentDigest);
+  assert.equal(boundary.payload["phase"], "plan");
+});
+
 void test("handler: the receipt digest is recorded, and a session that is not unbound refuses with the library's code", async (t) => {
   const f = fixture(t);
   const deps = { stateDir: f.state, quota: {}, logger: f.logger };

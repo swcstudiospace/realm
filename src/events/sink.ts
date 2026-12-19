@@ -7,12 +7,11 @@ import type { EventDraft, EventEnvelope } from "./envelope.js";
 
 // Why a delivery failed, in a closed vocabulary (no raw runtime text enters a counter, a log line or an event):
 //   dir       the events directory could not be created or is not a directory
-//   lock      the sequence lock could not be taken in its bound
+//   lock      the sequence lock could not be taken in its bound, or was lost to (or displaced) another holder's
 //   seq       the persisted sequence state could not be written
-//   capacity  the sequence state already tracks its maximum number of sessions
 //   build     the draft was malformed and no envelope could be built
 //   write     the line could not be appended (open, write, rotate or close failed)
-export type SinkFailure = "dir" | "lock" | "seq" | "capacity" | "build" | "write";
+export type SinkFailure = "dir" | "lock" | "seq" | "build" | "write";
 
 export type SinkResult =
   | { readonly ok: true; readonly envelope: EventEnvelope }

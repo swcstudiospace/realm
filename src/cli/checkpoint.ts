@@ -45,7 +45,7 @@ import { defaultPolicyPath, podmanSocketPath, resolveConfigPath } from "../runti
 import { LibpodClient, type LibpodContainerSummary } from "../runtime/libpod-client.js";
 import { OPENSHELL_SANDBOX_NAME_LABEL_KEY, realmSandboxName } from "../runtime/openshell.js";
 import { type CheckpointResult, type CheckpointScope, type SandboxRunning } from "../session/checkpoint.js";
-import { restoreRecorded, snapshotRecorded, takeBoundarySnapshot } from "../session/checkpoint-lineage.js";
+import { restoreRecorded, snapshotRecorded, takeBoundarySnapshot, type BoundaryResult } from "../session/checkpoint-lineage.js";
 import { requestBoundarySnapshot } from "../daemon/boundary.js";
 import {
   boundaryOutput,
@@ -65,7 +65,9 @@ import {
 import { controlSocketPath, isSessionId, type EnvironmentLike } from "../session/paths.js";
 import type { CliResult } from "./main.js";
 import type { ReceiptAuthoritySource } from "./receipt-authority.js";
+import { withSeamEvents } from "./receipt-seam.js";
 import type { EventEmitter } from "../events/emitter.js";
+import { emitCheckpointBoundary } from "../events/lifecycle-events.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import { lookupPairs, recordPair, type CheckpointPairInput } from "../session/pairs.js";
 
@@ -426,7 +428,12 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
     client.close();
     return refusal(error);
   }
-  return runAgainstDaemon(client, args, entry, stateRoot, podman, resolveQuotaLimits(config), admit);
+  const reportBoundary = (result: BoundaryResult): void => {
+    withSeamEvents({ stateDir: stateRoot, events: deps.receiptEvents, now: deps.now ?? ((): Date => new Date()) }, (events) => {
+      emitCheckpointBoundary(events, selection.sessionId, result);
+    });
+  };
+  return runAgainstDaemon(client, args, entry, stateRoot, podman, resolveQuotaLimits(config), admit, reportBoundary);
 }
 
 // The Podman calls of the daemonless proof. They exist only for an entry pinned in memory.
@@ -472,6 +479,7 @@ async function runAgainstDaemon(
   podman: PodmanProof | undefined,
   quota: QuotaLimits,
   admit: SnapshotAdmission | undefined,
+  onBoundary: (result: BoundaryResult) => void,
 ): Promise<CliResult> {
   // A property, not a let: the closure below sets it, and a narrowed local would read as constant at the catch.
   const state = { proofFailed: false };
@@ -498,7 +506,7 @@ async function runAgainstDaemon(
   try {
     // Pre-flight: the proof must finish before the library writes anything, so an unproven sandbox refuses here.
     await sandboxRunning(entry.sessionId);
-    return await runLibrary(args, { entry, stateRoot, sandboxRunning }, quota, admit);
+    return await runLibrary(args, { entry, stateRoot, sandboxRunning }, quota, admit, onBoundary);
   } catch (error) {
     // The library maps a throwing predicate to REALM_NOT_ACTIVE. Here the proof is the thing that could not finish,
     // so the refusal is the not-active code whatever the library reported.
@@ -559,6 +567,7 @@ async function runLibrary(
   scope: CheckpointScope,
   quota: QuotaLimits,
   admit: SnapshotAdmission | undefined,
+  onBoundary: (result: BoundaryResult) => void,
 ): Promise<CliResult> {
   if (args.command === "restore") {
     const result: CheckpointResult = await restoreRecorded({ ...scope, checkpointId: args.checkpointId });
@@ -571,16 +580,17 @@ async function runLibrary(
   }
   try {
     if (args.command === "boundary") {
-      return boundaryOutput(
-        await takeBoundarySnapshot({
-          ...scope,
-          quota,
-          ...(admit === undefined ? {} : { admit }),
-          phase: args.phase,
-          ...(args.label === undefined ? {} : { label: args.label }),
-          ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
-        }),
-      );
+      const taken = await takeBoundarySnapshot({
+        ...scope,
+        quota,
+        ...(admit === undefined ? {} : { admit }),
+        phase: args.phase,
+        ...(args.label === undefined ? {} : { label: args.label }),
+        ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
+      });
+      // This process took the snapshot, so it reports it (the daemon reports the ones it takes).
+      onBoundary(taken);
+      return boundaryOutput(taken);
     }
     const result: CheckpointResult = await snapshotRecorded({
       ...scope,

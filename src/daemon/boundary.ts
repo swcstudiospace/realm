@@ -11,6 +11,7 @@ import { snapshotAdmissionFor, type SnapshotAdmission } from "../budgets/snapsho
 import type { BudgetsPolicy } from "../contract/validate.js";
 import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import type { EventEmitter } from "../events/emitter.js";
+import { emitCheckpointBoundary } from "../events/lifecycle-events.js";
 import type { Logger } from "../observe/logger.js";
 import { type QuotaInput, resolveQuotaLimits } from "../quotas/quotas.js";
 import { type BoundaryResult, takeBoundarySnapshot } from "../session/checkpoint-lineage.js";
@@ -34,7 +35,8 @@ export interface BoundaryDaemonDeps {
   // The policy's budgets (E15): a boundary snapshot is held to diskMb. A session the daemon holds is admitted through its live
   // budget gate (which carries a session's tightening); a project it holds none for, through the policy's budgets.
   readonly policyBudgets?: BudgetsPolicy | undefined;
-  readonly events?: EventEmitter;
+  // The events fabric's emitter (E19): every boundary reached, a reuse included (`reused`), is emitted as realm.checkpoint.boundary.
+  readonly events?: Pick<EventEmitter, "emit">;
 }
 
 // Runs one boundary snapshot for the resolved project. A project the daemon holds no session for is stopped; one it holds
@@ -76,6 +78,9 @@ export async function runSnapshotBoundary(
     reused: result.reused,
     seq: result.seq,
   });
+  if (deps.events !== undefined) {
+    emitCheckpointBoundary(deps.events, resolved.sessionId, result);
+  }
   return result;
 }
 
