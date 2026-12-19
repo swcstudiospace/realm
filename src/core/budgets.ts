@@ -12,6 +12,7 @@ import { makeRealmError, RealmError } from "./errors.js";
 
 // The six budget dimensions, in report order.
 const BUDGET_DIMENSIONS = Object.freeze(["cpu", "memoryMb", "pids", "diskMb", "execWallMs", "writeBytesPerMin"] as const);
+// One budget dimension name.
 export type BudgetDimension = (typeof BUDGET_DIMENSIONS)[number];
 
 // Soft breaches are events only; a hard breach is refused with BUDGET_EXCEEDED.
