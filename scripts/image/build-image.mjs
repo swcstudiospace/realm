@@ -4,19 +4,23 @@
 //                                      [--podman <command>]
 //
 // The digests file is parsed and validated first, and its values are passed to
-// `podman build` as build arguments, so a rebuild whose binaries differ from the recorded
-// digests fails the Dockerfile's own sha256 gates. After a successful build the image is
-// verified the same way as `check:image-digests --image <tag>`.
+// `podman build` as build arguments next to the normalisation flags of build-plan.mjs (a
+// pinned --timestamp and SOURCE_DATE_EPOCH, no history, no identity label, no cache), so a
+// rebuild whose binaries differ from the recorded digests fails the Dockerfile's own sha256
+// gates. After a successful build the image is verified the same way as
+// `check:image-digests --image <tag>`.
 //
 // Exit 0: built and every digest and label matches. Exit 1: the image built but a file is
 // missing or a digest or label differs. Exit 2: bad arguments, an unreadable or malformed
-// digests file, a missing build context, or a failed build or verification. Output names entries and the first 12
+// digests file (including a missing or malformed `determinism` section), a missing build
+// context, or a failed build or verification. Output names entries and the first 12
 // characters of digests, never file contents.
 
 import { execFileSync } from "node:child_process";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { DOCKERFILE, buildArgPairs, normalisationFlags, parseDeterminism } from "./build-plan.mjs";
 import {
   ImageNotFoundError,
   ImageReadError,
@@ -29,7 +33,6 @@ import {
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const DEFAULT_TAG = "localhost/realm-agentos:build";
 const DEFAULT_EXPECTED = join(ROOT, "sandbox", "expected-digests.json");
-const DOCKERFILE = "sandbox/Dockerfile";
 
 export function parseArgs(argv) {
   const options = { tag: DEFAULT_TAG, context: ROOT, expected: DEFAULT_EXPECTED, podman: "podman" };
@@ -49,46 +52,15 @@ export function parseArgs(argv) {
 }
 
 // The argument vector of the build. Every value is its own element: nothing is joined into a
-// shell string.
-export function buildArgs(expected, tag, context) {
+// shell string. The normalisation flags and the build arguments come from build-plan.mjs,
+// which the determinism manifest records as well.
+export function buildArgs(expected, determinism, tag, context) {
   return [
     "build",
     "-f",
     DOCKERFILE,
-    "--build-arg",
-    `RUNTIME_SHA256=${expected.runtime.sha256}`,
-    "--build-arg",
-    `CARGO_LOCK_SHA256=${expected.cargoLockSha256}`,
-    "--build-arg",
-    `AGENTOS_RUNNER_SHA256=${expected.agentosRunner.sha256}`,
-    "--build-arg",
-    `AGENTOS_PROBE_SHA256=${expected.agentosProbe.sha256}`,
-    "--build-arg",
-    `OPENSHELL_REVISION=${expected.openshellRevision}`,
-    "--build-arg",
-    `RUN_CODE_SHA256=${expected.runCode.sha256}`,
-    "--build-arg",
-    `TYPESCRIPT_VERSION=${expected.toolchains.typescript.version}`,
-    "--build-arg",
-    `TYPESCRIPT_INTEGRITY=${expected.toolchains.typescript.integrity}`,
-    "--build-arg",
-    `PYTHON_VERSION=${expected.toolchains.python.version}`,
-    "--build-arg",
-    `RUST_VERSION=${expected.toolchains.rust.version}`,
-    "--build-arg",
-    `RUST_SHA256=${expected.toolchains.rust.sha256}`,
-    "--build-arg",
-    `ELIXIR_VERSION=${expected.toolchains.elixir.version}`,
-    "--build-arg",
-    `PHP_VERSION=${expected.toolchains.php.version}`,
-    "--build-arg",
-    `DOTNET_SDK_VERSION=${expected.toolchains.csharp.version}`,
-    "--build-arg",
-    `DOTNET_SDK_SHA512=${expected.toolchains.csharp.sha512}`,
-    "--build-arg",
-    `BUN_VERSION=${expected.toolchains.bun.version}`,
-    "--build-arg",
-    `BUN_INTEGRITY=${expected.toolchains.bun.integrity}`,
+    ...normalisationFlags(determinism.sourceDateEpoch),
+    ...buildArgPairs(expected, determinism).flatMap(([name, value]) => ["--build-arg", `${name}=${value}`]),
     "-t",
     tag,
     context,
@@ -119,9 +91,12 @@ function isDirectory(path) {
 export function main(argv, io = DEFAULT_IO) {
   let options;
   let expected;
+  let determinism;
   try {
     options = parseArgs(argv);
-    expected = parseExpected(readFileSync(options.expected, "utf8"));
+    const text = readFileSync(options.expected, "utf8");
+    expected = parseExpected(text);
+    determinism = parseDeterminism(text);
   } catch (error) {
     console.error(`build:image: ${error instanceof Error ? error.message : "invalid input"}`);
     return 2;
@@ -132,7 +107,7 @@ export function main(argv, io = DEFAULT_IO) {
     return 2;
   }
   try {
-    io.build(options.podman, buildArgs(expected, options.tag, context), context);
+    io.build(options.podman, buildArgs(expected, determinism, options.tag, context), context);
   } catch {
     console.error(`build:image: podman build of ${options.tag} failed`);
     return 2;

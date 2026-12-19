@@ -84,6 +84,12 @@
 #                                  fails unless each toolchain reports its version.
 #   OPENSHELL_REVISION             optional. Defaults to the pinned commit. It must be a full
 #                                  40-character commit id; every stage takes the same value.
+#   SOURCE_DATE_EPOCH              optional. Defaults to the pinned build time, the value of
+#                                  determinism.sourceDateEpoch in the digests file. It labels
+#                                  the image (io.realm.source-date-epoch).
+#   DEBIAN_SNAPSHOT                optional. Defaults to the pinned snapshot.debian.org date, the value of
+#                                  determinism.debianSnapshot in the digests file. Every apt-get
+#                                  update reads that snapshot of bookworm and bookworm-security.
 #   OPENSHELL_TAG                  optional. Only labels the image (io.realm.openshell.tag).
 #                                  Defaults to the tag of the pinned commit.
 #
@@ -104,6 +110,18 @@ ARG OPENSHELL_TAG=v0.1.5
 # the host pnpm (`pnpm --version` on the build host, 2026-12-14: 11.8.0) so
 # a lockfile written inside the realm and one on the host agree.
 ARG PNPM_VERSION=11.8.0
+# The pinned build time, in epoch seconds (2026-12-19T00:00:00Z). scripts/image/build-image.mjs
+# passes it to podman as --timestamp and as this build argument, from the determinism section
+# of sandbox/expected-digests.json; npm run check:image-determinism fails when the two differ.
+# No step reads the clock for anything that reaches the image.
+ARG SOURCE_DATE_EPOCH=1797638400
+# The Debian snapshot archive date every apt-get update reads (suites bookworm and
+# bookworm-security). apt sources are replaced by the two snapshot.debian.org lines in each RUN that
+# updates, so every exact apt version pin below stays resolvable and the packages' own
+# dependencies resolve as of that date. scripts/image/build-image.mjs passes it from
+# determinism.debianSnapshot in sandbox/expected-digests.json; npm run check:image-determinism
+# fails when the two differ.
+ARG DEBIAN_SNAPSHOT=20261216T000000Z
 # Polyglot toolchains for the run_code tool (query-verified 2026-12-16). Versions have
 # defaults; the checksum arguments below have none and are required (they come from
 # sandbox/expected-digests.json through scripts/image/build-image.mjs).
@@ -135,16 +153,21 @@ ARG BUN_VERSION=1.4.0
 # The base is bookworm, glibc 2.36, so a binary that needs a newer glibc cannot link here.
 FROM ${RUST_BASE} AS runtime-builder
 ARG OPENSHELL_REVISION
+ARG DEBIAN_SNAPSHOT
 # Select the installed 1.95.0 toolchain by name. rustup then ignores the upstream
 # rust-toolchain.toml, so it does not download the components that file lists
 # (rustfmt, rust-src, rust-analyzer). The build needs only rustc, cargo and std.
 ENV RUSTUP_TOOLCHAIN=1.95.0
 # git and ca-certificates come from the pinned base image (git 1:2.39.5-0+deb12u3,
 # ca-certificates 20230311+deb12u1), so only cmake is installed. cmake is pinned to the
-# version the base's bookworm archive offers; its own dependencies still float inside
-# that archive. Pinning them fully needs a snapshot.debian.org URL for the apt sources.
+# version the DEBIAN_SNAPSHOT archive offers; its dependencies resolve from that same snapshot.
 RUN set -eu; \
-    apt-get update; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
+    printf '%s\n' \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ bookworm-security main" \
+        > /etc/apt/sources.list; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
     apt-get install -y --no-install-recommends cmake=3.25.1-1; \
     rm -rf /var/lib/apt/lists/*
 # Revision gate: fetch exactly one commit at depth 1, check it out detached, and fail
@@ -270,8 +293,14 @@ RUN set -eu; \
 # packages, archives or caches reaches the image. Versions are the bookworm candidates
 # the pinned base's archive offered on 2026-12-16.
 FROM ${NODE_BASE} AS toolchain-fetch
+ARG DEBIAN_SNAPSHOT
 RUN set -eu; \
-    apt-get update; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
+    printf '%s\n' \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ bookworm-security main" \
+        > /etc/apt/sources.list; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
     apt-get install -y --no-install-recommends \
         curl=7.88.1-10+deb12u15 \
         ca-certificates=20250419~deb12u2 \
@@ -390,6 +419,7 @@ RUN set -eu; \
     rm -rf "/tmp/package" "/tmp/oven-bun-linux-x64-${BUN_VERSION}.tgz"
 
 FROM ${NODE_BASE} AS runtime
+ARG DEBIAN_SNAPSHOT
 ARG RUNTIME_SHA256
 ARG CARGO_LOCK_SHA256
 ARG AGENTOS_RUNNER_SHA256
@@ -405,6 +435,7 @@ ARG PYTHON_VERSION
 ARG PHP_VERSION
 ARG ELIXIR_VERSION
 ARG BUN_VERSION
+ARG SOURCE_DATE_EPOCH
 # Provenance labels. The image is built by this repository from the upstream OpenShell
 # source, so the org.opencontainers.image labels describe the realm repository only
 # (title and source). The upstream commit and tag are the io.realm.openshell labels,
@@ -424,12 +455,20 @@ LABEL org.opencontainers.image.title="realm-sandbox-runtime" \
       io.realm.agentos.runner.sha256="${AGENTOS_RUNNER_SHA256}" \
       io.realm.agentos.probe.sha256="${AGENTOS_PROBE_SHA256}" \
       io.realm.run-code.sha256="${RUN_CODE_SHA256}" \
+      io.realm.source-date-epoch="${SOURCE_DATE_EPOCH}" \
       io.realm.toolchains="typescript=${TYPESCRIPT_VERSION},python=${PYTHON_VERSION},rust=${RUST_VERSION},elixir=${ELIXIR_VERSION},php=${PHP_VERSION},csharp=${DOTNET_SDK_VERSION},bun=${BUN_VERSION}"
+# The two apt RUNs of this stage also remove the apt and dpkg logs and the ldconfig cache: they
+# record the build time and are not needed at run time, so two builds do not differ by them.
 # Dev tools baked in (Phase 99) so a realm exec finds them with no install
 # step at run time. Each version is the bookworm candidate the pinned base's
 # archive offered when queried on 2026-12-14, in the runtime-builder style.
 RUN set -eu; \
-    apt-get update; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
+    printf '%s\n' \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ bookworm-security main" \
+        > /etc/apt/sources.list; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
     apt-get install -y --no-install-recommends \
         git=1:2.39.5-0+deb12u3 \
         curl=7.88.1-10+deb12u15 \
@@ -437,7 +476,8 @@ RUN set -eu; \
         ripgrep=13.0.0-4+b2 \
         openssh-client=1:9.2p1-2+deb12u10 \
         ca-certificates=20250419~deb12u2; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log \
+        /var/cache/ldconfig/aux-cache
 # Unprivileged user for the workload. Its working root is /workspace, the
 # writable bound root. The runtime forces HOME=/sandbox (boundary exec env
 # is cleared to an allowlist; image ENV does not reach workloads), and the
@@ -485,7 +525,12 @@ USER root
 # dependencies, and the explicit erlang pins keep that runtime at one version. libicu72,
 # libssl3, zlib1g and libstdc++6 are the shared libraries .NET and rustc load.
 RUN set -eu; \
-    apt-get update; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
+    printf '%s\n' \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ bookworm-security main" \
+        > /etc/apt/sources.list; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
     apt-get install -y --no-install-recommends \
         python3=3.11.2-1+b1 \
         php8.2-cli=8.2.36-1~deb12u1 \
@@ -496,7 +541,8 @@ RUN set -eu; \
         libssl3=3.0.22-1~deb12u2 \
         zlib1g=1:1.2.13.dfsg-1+deb12u1 \
         libstdc++6=12.2.0-14+deb12u1; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log \
+        /var/cache/ldconfig/aux-cache
 COPY --from=rust-toolchain /opt/rust /opt/rust
 COPY --from=dotnet-toolchain /opt/dotnet /opt/dotnet
 COPY --from=typescript-toolchain /opt/typescript /opt/typescript

@@ -18,6 +18,16 @@
     "path": "/usr/local/lib/realm/run-code",
     "sha256": "b566532ccf3f793b79af56c32a534be1b67d239dab590f6b03764b6b53495ea0"
   },
+  "determinism": {
+    "sourceDateEpoch": 1797638400,
+    "debianSnapshot": "20261216T000000Z",
+    "acceptedUnpinned": [
+      {
+        "input": "corepack-package:pnpm",
+        "reason": "corepack prepare fetches pnpm at PNPM_VERSION from the npm registry without a +sha512 hash suffix on the spec. The version is pinned, the tarball is not hash-checked. Adding the hash needs the registry's published digest of that exact version."
+      }
+    ]
+  },
   "toolchains": {
     "typescript": {
       "version": "5.9.3",

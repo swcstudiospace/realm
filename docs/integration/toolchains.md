@@ -49,3 +49,58 @@ Parameters: `language` (the six above), exactly one of `code` (1 to 65536 charac
 - Surfaces: the dispatcher, the Omp plugin tool set and the MCP server list it with the same annotations as `exec` (destructive, open world).
 
 Skills, lessons and the knowledge reader (`skills_list`, `skills_read`, `lessons_search`, `lessons_read`, `kb_search`, Phase 96) are separate, read-only, and unchanged.
+
+## Deterministic builds
+
+Realm 20 E17 makes the sandbox image build reproducible by construction and its determinism machine-checkable. The first half is checked in CI-style hermetic scripts; the second half (two real builds that produce equal layers) needs Podman and has not been proven.
+
+### What is pinned
+
+| Input | How it is pinned |
+| --- | --- |
+| Base images (`NODE_BASE`, `RUST_BASE`) | `@sha256` manifest digest in the Dockerfile `ARG` defaults |
+| OpenShell source | one commit id (`OPENSHELL_REVISION`), checked against `HEAD`; `Cargo.lock` sha256 and the crates.io-only source gate |
+| AgentOS runner and probe, `run-code`, the runtime binary | sha256 in `sandbox/expected-digests.json`, verified by the Dockerfile gates |
+| Rust, .NET SDK, TypeScript, Bun | version plus sha256, sha512 or npm integrity in `expected-digests.json`, verified before use |
+| npm dependencies | `package-lock.json` (`npm ci`; the lockfile integrity gate) |
+| apt packages named in the Dockerfile | exact `name=version`, resolved from Debian snapshot archives: every `apt-get update` first replaces the apt sources with the `bookworm` and `bookworm-security` suites of `snapshot.debian.org` at `DEBIAN_SNAPSHOT`, so a pin stays resolvable after Debian rotates the package out of the live archive and the packages' own dependencies resolve as of that date |
+| Debian snapshot date | `DEBIAN_SNAPSHOT`, pinned as `determinism.debianSnapshot` in `expected-digests.json` (20261216T000000Z) and as the Dockerfile `ARG` default; `build:image` passes it as a build argument, and the manifest digest changes with it |
+| Build files (`COPY` sources from the build context) | their sha256 is recorded in the manifest |
+| Build time | `SOURCE_DATE_EPOCH`, pinned as `determinism.sourceDateEpoch` in `expected-digests.json` (1797638400, 2026-12-19T00:00:00Z) and as the Dockerfile `ARG` default |
+
+One input is not pinned and is recorded, with its reason, under `determinism.acceptedUnpinned`: the pnpm tarball that `corepack prepare` fetches without a hash. Closing it needs the registry's published digest, which only a networked build host can read; the checker fails if an acceptance goes stale, so removing the gap forces the entry out. The apt dependencies are no longer an acceptance: the checker fails (`unpinned apt-transitive-dependencies`) when the Dockerfile installs apt packages without a `snapshot.debian.org` source, and (`debian-snapshot DEBIAN_SNAPSHOT`) when the Dockerfile default and `determinism.debianSnapshot` disagree.
+
+### Build normalisation
+
+`npm run build:image` passes, from `scripts/image/build-plan.mjs`: `--timestamp <epoch>` (created time of the image), `--omit-history` (no build commands or times in the image history), `--identity-label=false` (no `io.buildah.version` label), `--no-cache` (every step runs, so a comparison is between builds and not one cached build with itself), `--format oci`, and `--build-arg SOURCE_DATE_EPOCH=<epoch>` and `--build-arg DEBIAN_SNAPSHOT=<id>`. The runtime stage's apt steps also remove the apt and dpkg logs and the ldconfig cache, which record the build time. The image labels carry no build host information. Podman 5.4 has no `--source-date-epoch` or `--rewrite-timestamp`; whether `--timestamp` also fixes the modification times inside layers is exactly what a two-build comparison shows, and it has not been run.
+
+### Commands
+
+Hermetic (no Podman, runs anywhere):
+
+```sh
+npm run check:image-determinism                     # audit the inputs; exit 1 names each unpinned input
+node scripts/image/determinism-manifest.mjs --builder-version <podman version> --out build-a.manifest.json
+node scripts/image/verify-determinism.mjs build-a.manifest.json build-b.manifest.json
+```
+
+The manifest (`determinism-manifest.mjs`) is canonical JSON: sorted keys, the Dockerfile digest, base images, build-file digests, artifact and toolchain pins, apt pins, build arguments, normalisation flags and builder version, and a `manifestDigest` over all of it. It is stable across runs and key order and changes when any input changes. `verify-determinism.mjs` recomputes each manifest's digest, compares the two, and names every changed field by path.
+
+Real two-build comparison (needs rootless Podman 5.x and the network; not run in CI):
+
+```sh
+npm run build:image -- --tag localhost/realm-agentos:det-a
+npm run build:image -- --tag localhost/realm-agentos:det-b
+podman image inspect localhost/realm-agentos:det-a > det-a.inspect.json
+podman image inspect localhost/realm-agentos:det-b > det-b.inspect.json
+node scripts/image/verify-determinism.mjs det-a.inspect.json det-b.inspect.json
+```
+
+Exit 0 means identical layer digests and image configuration; exit 1 names each differing layer by index (and by build step when the image kept its history), and each differing configuration field.
+
+### What is proven and what is not
+
+Proven by the unit tests and `check:image-determinism`: the manifest is stable and input-sensitive; an unpinned base image, apt package, corepack spec or remote `ADD`, a missing build file, a Dockerfile epoch or Debian snapshot id that disagrees with the digests file, apt sources that are not a snapshot archive and a stale acceptance are each reported as a named finding; the comparison names the differing layer or field for unequal fixtures.
+
+Not proven: that two real builds yield equal layer digests. The apt inputs are pinned by snapshot date, which fixes what apt can resolve, but whether two real builds install byte-equal layers still needs the two-build comparison with Podman, which has not been run. Equal manifests show two builds were given the same inputs, not that the builder produced the same bytes. Likely sources of residual differences until a real comparison is run are the pnpm tarball above, file modification times inside layers, and any step that embeds a time or a random id. No live reproducible build is claimed. Image builds, and any change to the live sandbox, are owner-only.
+

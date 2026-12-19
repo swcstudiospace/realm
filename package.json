@@ -62,6 +62,7 @@
     "check:mcp": "node scripts/check/mcp-smoke.mjs",
     "check:pack": "node scripts/check/pack-smoke.mjs",
     "check:image-digests": "node scripts/check/verify-image-digests.mjs",
+    "check:image-determinism": "node scripts/image/determinism-manifest.mjs --check",
     "build:image": "node scripts/image/build-image.mjs",
     "check:gates": "node scripts/check/gate-closure.mjs && node scripts/check/module-size.mjs && node scripts/check/export-usage-gate.mjs && node scripts/check/lockfile-integrity.mjs && node scripts/check/attach-timing-gate.mjs && node scripts/check/realm-harness-gate.mjs && node scripts/check/live-evidence-gate.mjs",
     "check:breaking": "node scripts/check/breaking-change-guard.mjs",
