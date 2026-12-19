@@ -103,7 +103,10 @@ function sourceEvidence(source: CleanRoomSource, staged: StagedCleanRoom): Clean
   return { kind: "ref", ref: source.ref, commit: staged.commit, digest: staged.digest };
 }
 
-function sameIsolation(a: CleanRoomIsolation, b: CleanRoomIsolation): boolean {
+// Compared as plain strings: a port's reply is not trusted to carry the literal values its type names.
+type IsolationFacts = Readonly<Record<keyof CleanRoomIsolation, string>>;
+
+function sameIsolation(a: IsolationFacts, b: IsolationFacts): boolean {
   return a.egress === b.egress && a.gitCredentials === b.gitCredentials && a.hostSecrets === b.hostSecrets;
 }
 

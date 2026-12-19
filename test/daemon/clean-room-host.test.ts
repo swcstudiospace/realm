@@ -346,7 +346,7 @@ void test("FF-K-4: a ref receipt names the commit the ref resolved to, and a gat
   const r = await rig(t);
   const receipt = await runVerifyClean(r.deps, frame({ kind: "ref", ref: "main" }, ["make"], { gate: true }));
   assert.equal(receipt.source.kind, "ref");
-  assert.equal(receipt.source.kind === "ref" ? receipt.source.commit : "", COMMIT);
+  assert.equal(receipt.source.commit, COMMIT);
   assert.equal(receipt.gate, true);
   await assert.rejects(runVerifyClean(r.deps, frame({ kind: "checkpoint", id: "cp1" }, ["make"], { gate: true })), refusedWith("POLICY_DENIED"));
   assert.equal(r.admitted.length, 1, "the refused gate built nothing");
@@ -367,7 +367,7 @@ void test("FF-K-4: a contaminated builder tree passes from the checkpoint and fa
   const fromCommit = await runVerifyClean(r.deps, frame({ kind: "ref", ref: "main" }, ["node", "check"], { ...builder, gate: true }));
   assert.equal(fromCommit.exitCode, 1, "the commit does not track the file");
   assert.equal(fromCommit.comparison?.matches, false);
-  assert.equal(fromCommit.comparison?.exitCodeMatches, false);
+  assert.equal(fromCommit.comparison.exitCodeMatches, false);
 });
 
 void test("FF-K-4: a malformed gate or builder member is refused before anything is audited or built", async (t) => {

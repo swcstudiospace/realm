@@ -180,7 +180,7 @@ void test("FF-K-4: a builder that passed where the clean room failed is a record
   const bad = await runCleanRoom(contaminated.ports, { ...REQUEST, builder: { exitCode: 0 } });
   assert.equal(bad.exitCode, 1);
   assert.equal(bad.comparison?.matches, false);
-  assert.equal(bad.comparison?.exitCodeMatches, false);
+  assert.equal(bad.comparison.exitCodeMatches, false);
   const good = await runCleanRoom(fake().ports, { ...REQUEST, builder: { exitCode: 0 } });
   assert.equal(good.comparison?.matches, true);
   const digest = (await runCleanRoom(fake().ports, REQUEST)).outputDigest;

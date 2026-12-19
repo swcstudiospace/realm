@@ -175,12 +175,12 @@ void test("FF-K-4: the receipt records the ref-only gate and the comparison with
   // The builder passed where the clean room failed: a contaminated tree.
   const contaminated = issueCleanRoomReceipt(facts({ exitCode: 1, builder: { exitCode: 0 } }));
   assert.equal(contaminated.comparison?.matches, false);
-  assert.equal(contaminated.comparison?.exitCodeMatches, false);
+  assert.equal(contaminated.comparison.exitCodeMatches, false);
   // The same exit code with another output is also a mismatch once the builder names its output digest.
   const other = issueCleanRoomReceipt(facts({ builder: { exitCode: 0, outputDigest: DIGEST } }));
   assert.equal(other.comparison?.exitCodeMatches, true);
-  assert.equal(other.comparison?.outputDigestMatches, false);
-  assert.equal(other.comparison?.matches, false);
+  assert.equal(other.comparison.outputDigestMatches, false);
+  assert.equal(other.comparison.matches, false);
   const same = issueCleanRoomReceipt(facts({ builder: { exitCode: 0, outputDigest: plain.outputDigest } }));
   assert.equal(same.comparison?.matches, true);
   const timedOut = issueCleanRoomReceipt(facts({ outcome: "timeout", exitCode: null, builder: { exitCode: 0 } }));

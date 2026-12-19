@@ -302,7 +302,7 @@ function isComparison(value: unknown): value is CleanRoomComparison | null {
     Number.isSafeInteger(value["builderExitCode"]) &&
     digestOk &&
     typeof value["exitCodeMatches"] === "boolean" &&
-    value["matches"] === (value["exitCodeMatches"] === true && digestMatches !== false)
+    value["matches"] === (value["exitCodeMatches"] && digestMatches !== false)
   );
 }
 
