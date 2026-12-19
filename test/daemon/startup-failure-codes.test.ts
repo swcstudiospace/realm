@@ -11,7 +11,7 @@ import { performance } from "node:perf_hooks";
 import { loadPolicyFile } from "../../src/core/policy.js";
 import { makeRealmError } from "../../src/core/errors.js";
 import { runStartupMaintenance, type StartupReport } from "../../src/daemon/startup.js";
-import { CLEAN_ROOM_STAGE_DIR } from "../../src/session/clean-room-stage.js";
+import { CLEAN_ROOM_STAGE_DIR } from "../../src/session/workspace-scan-rules.js";
 import { SessionStore } from "../../src/session/store.js";
 
 const SESSION = "5a1c0c3e-7d2b-4f10-9a77-0b8e1c2d3e4f";

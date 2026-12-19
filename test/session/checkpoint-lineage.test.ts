@@ -214,15 +214,23 @@ void test("boundary: one audit line per call, carrying the digest and no workspa
   const first = await takeBoundarySnapshot({ ...scope(f), phase: "plan" });
   await takeBoundarySnapshot({ ...scope(f), phase: "plan" });
   const lines = readFileSync(join(f.state, "audit", `${f.sessionId}.jsonl`), "utf8").trimEnd().split("\n");
-  assert.equal(lines.length, 2);
+  // The published node anchors the lineage head (checkpoint.lineage), then one boundary line per call.
+  assert.equal(lines.length, 3);
+  const entries = lines.map((line) => JSON.parse(line) as { tool: string; outcome: string; phase: string; sha256: string; bytes?: number });
   for (const line of lines) {
-    const entry = JSON.parse(line) as { tool: string; outcome: string; phase: string; sha256: string };
-    assert.equal(entry.tool, "checkpoint.boundary");
+    assert.ok(!line.includes("sk-live"));
+  }
+  const boundary = entries.filter((entry) => entry.tool === "checkpoint.boundary");
+  assert.equal(boundary.length, 2);
+  for (const entry of boundary) {
     assert.equal(entry.outcome, "ok");
     assert.equal(entry.phase, "result");
     assert.equal(entry.sha256, first.contentDigest);
-    assert.ok(!line.includes("sk-live"));
   }
+  const anchors = entries.filter((entry) => entry.tool === "checkpoint.lineage");
+  assert.equal(anchors.length, 1);
+  assert.equal(anchors[0]?.sha256, first.hash, "the anchor line carries the node's chain hash");
+  assert.equal(anchors[0].bytes, first.seq);
 });
 
 void test("restore: a restore through the lineage adds a child of the node it restored, and the next boundary hangs off it", async (t) => {

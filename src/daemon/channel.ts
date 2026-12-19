@@ -199,6 +199,7 @@ const GRAPH_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 export interface BoundaryParams {
   readonly phase: string;
   readonly label?: string;
+  readonly iteration?: string;
   readonly receiptDigest?: string;
 }
 
@@ -496,13 +497,14 @@ export function parseControlSelection(
       rollback: { toSeq: rollbackToSeq(params["toSeq"]), planDigest: digest, ...(typeof fence === "number" ? { fence } : {}) },
     };
   }
-  // snapshot-boundary (E2) carries selection + phase, and optionally a label and a receipt digest.
+  // snapshot-boundary (E2) carries selection + phase, and optionally a label, an iteration and a receipt digest.
   if (method === "snapshot-boundary") {
-    if (!Object.keys(params).every((key) => ["selection", "phase", "label", "receiptDigest", "fence", "token"].includes(key)) || !guardMembersOk(params)) {
+    if (!Object.keys(params).every((key) => ["selection", "phase", "label", "iteration", "receiptDigest", "fence", "token"].includes(key)) || !guardMembersOk(params)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const phase = optionalText(params["phase"], isSafeId);
     const label = optionalText(params["label"], isSafeId);
+    const iteration = optionalText(params["iteration"], isSafeId);
     const receiptDigest = optionalText(params["receiptDigest"], (text) => /^[0-9a-f]{64}$/.test(text));
     if (phase === undefined) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -512,6 +514,7 @@ export function parseControlSelection(
       boundary: {
         phase,
         ...(label === undefined ? {} : { label }),
+        ...(iteration === undefined ? {} : { iteration }),
         ...(receiptDigest === undefined ? {} : { receiptDigest }),
       },
     };

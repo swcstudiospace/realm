@@ -3,9 +3,11 @@
 // caller makes. The method is project-addressed like rollback and is a control-channel method, not a tool: the control
 // socket is user-only, and the tool contract stays frozen.
 //
-// The sandbox constraint of the checkpoint library holds: the daemon proves the session stopped from its own controller
-// (a project it has no session for is stopped), and a running one is refused with the library's code. Nothing here stops
-// or starts a sandbox.
+// The boundary snapshot is stop-free (FF-S-2): a loop holds a live binding at every phase seam, so a snapshot that needed the
+// sandbox stopped could not be taken there. The library copies the workspace directory and refuses the snapshot, LOCK_CONFLICT,
+// when any entry changed between its scans before and after the copy, so a snapshot that commits is of a tree no writer
+// touched (docs/checkpoint.md). A busy workspace is retried by the caller, after the writers pause. Restoring a snapshot
+// still needs the sandbox stopped: realm down, realm checkpoint restore, realm up. Nothing here stops or starts a sandbox.
 
 import { snapshotAdmissionFor, type SnapshotAdmission } from "../budgets/snapshot-admission.js";
 import type { BudgetsPolicy } from "../contract/validate.js";
@@ -39,8 +41,8 @@ export interface BoundaryDaemonDeps {
   readonly events?: Pick<EventEmitter, "emit">;
 }
 
-// Runs one boundary snapshot for the resolved project. A project the daemon holds no session for is stopped; one it holds
-// is stopped only in the unbound state (the proof the CLI checkpoint and the dispatcher's checkpoint tools use).
+// Runs one boundary snapshot for the resolved project. The sandbox state still feeds the quota gate's active-session probe: a
+// project the daemon holds no session for is stopped; one it holds is running unless unbound.
 export async function runSnapshotBoundary(
   deps: BoundaryDaemonDeps,
   resolved: ResolvedSelection,
@@ -70,7 +72,9 @@ export async function runSnapshotBoundary(
     quota: resolveQuotaLimits(deps.quota),
     phase: boundary.phase,
     ...(boundary.label === undefined ? {} : { label: boundary.label }),
+    ...(boundary.iteration === undefined ? {} : { iteration: boundary.iteration }),
     ...(boundary.receiptDigest === undefined ? {} : { receiptDigest: boundary.receiptDigest }),
+    hot: true,
   });
   deps.logger.info("checkpoint.boundary", {
     sessionId: resolved.sessionId,
@@ -89,12 +93,14 @@ const BOUNDARY_RESULT_KEYS: readonly string[] = [
   "nodeId",
   "phase",
   "label",
+  "iteration",
   "parents",
   "contentDigest",
   "receiptDigest",
   "seq",
   "hash",
   "reused",
+  "stale",
   "warnings",
 ];
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -104,12 +110,13 @@ function isBoundaryResult(value: unknown): value is BoundaryResult {
   if (!isRecord(value) || !Object.keys(value).every((key) => BOUNDARY_RESULT_KEYS.includes(key))) {
     return false;
   }
-  const { checkpointId, nodeId, phase, label, parents, contentDigest, receiptDigest, seq, hash, reused, warnings } = value;
+  const { checkpointId, nodeId, phase, label, iteration, parents, contentDigest, receiptDigest, seq, hash, reused, stale, warnings } = value;
   return (
     typeof checkpointId === "string" &&
     typeof nodeId === "string" &&
     typeof phase === "string" &&
     (label === undefined || typeof label === "string") &&
+    (iteration === undefined || typeof iteration === "string") &&
     Array.isArray(parents) &&
     parents.every((parent: unknown) => typeof parent === "string") &&
     typeof contentDigest === "string" &&
@@ -120,6 +127,7 @@ function isBoundaryResult(value: unknown): value is BoundaryResult {
     typeof hash === "string" &&
     SHA256_HEX.test(hash) &&
     typeof reused === "boolean" &&
+    (stale === undefined || typeof stale === "boolean") &&
     Array.isArray(warnings) &&
     warnings.every((warning: unknown) => typeof warning === "string")
   );

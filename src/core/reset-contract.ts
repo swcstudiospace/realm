@@ -60,7 +60,7 @@ function digestOf(domain: string, payload: Readonly<Record<string, unknown>>): s
   return createHash("sha256").update(canonicalJson({ kind: domain, ...payload }), "utf8").digest("hex");
 }
 
-// The digest of a workspace's manifest entries (src/session/checkpoint.ts ManifestEntry): the content identity of a tree.
+// The digest of a workspace's manifest entries (src/session/checkpoint-manifest.ts ManifestEntry): the content identity of a tree.
 // The same function digests the entries a scan read from the workspace and the entries a checkpoint's manifest recorded,
 // so two trees are the same content exactly when their digests are equal.
 export function workspaceEntriesDigest(entries: readonly unknown[]): string {

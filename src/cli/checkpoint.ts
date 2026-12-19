@@ -68,12 +68,14 @@ import type { ReceiptAuthoritySource } from "./receipt-authority.js";
 import { withSeamEvents } from "./receipt-seam.js";
 import type { EventEmitter } from "../events/emitter.js";
 import { emitCheckpointBoundary } from "../events/lifecycle-events.js";
+import { parseRewindArgs, rewindCheckpointId } from "./checkpoint-rewind.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import { lookupPairs, recordPair, type CheckpointPairInput } from "../session/pairs.js";
 
 export const CHECKPOINT_USAGE =
   "realm checkpoint: usage: realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>" +
-  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--receipt <absolute file>] [--fence <fencing token>]" +
+  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>] [--receipt <absolute file>] [--fence <fencing token>]" +
+  " | realm checkpoint restore --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>]" +
   " | realm checkpoint lineage (--workspace <absolute path> | --session <sessionId>) [--json]" +
   " | realm checkpoint verify (--workspace <absolute path> | --session <sessionId>) [--head <hash>]" +
   " | realm checkpoint pairs --graph <graphId>" +
@@ -298,6 +300,7 @@ async function boundaryViaDaemon(
     const result = await (deps.requestBoundary ?? requestBoundarySnapshot)(controlSocketPath(stateRoot), selection, {
       phase: args.phase,
       ...(args.label === undefined ? {} : { label: args.label }),
+      ...(args.iteration === undefined ? {} : { iteration: args.iteration }),
       ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
     }, args.fence);
     return boundaryOutput(result);
@@ -341,8 +344,10 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
   if (lineageArgs !== undefined) {
     return runLineage(lineageArgs, deps);
   }
-  const parsed = parseBoundaryArgs(words) ?? parseCheckpointArgs(words);
-  if (parsed === undefined) {
+  const rewind = parseRewindArgs(words);
+  const direct = rewind === undefined ? (parseBoundaryArgs(words) ?? parseCheckpointArgs(words)) : undefined;
+  const workspace = rewind?.workspace ?? direct?.workspace;
+  if (workspace === undefined) {
     return { exitCode: 2, stdout: "", stderr: `${CHECKPOINT_USAGE}\n` };
   }
   const resolved = configOf(deps);
@@ -354,9 +359,22 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
   // The same selection realm status --workspace makes: the canonical root and the session it maps to.
   let selection: ControlSelection;
   try {
-    selection = selectionOf(parsed.workspace);
+    selection = selectionOf(workspace);
   } catch (error) {
     return refusal(error);
+  }
+  // A rewind by phase is a restore of the checkpoint its boundary names.
+  let parsed: CheckpointArgs | BoundaryArgs;
+  if (rewind !== undefined) {
+    try {
+      parsed = { command: "restore", workspace: rewind.workspace, checkpointId: rewindCheckpointId(stateRoot, selection.sessionId, rewind) };
+    } catch (error) {
+      return refusal(error);
+    }
+  } else if (direct !== undefined) {
+    parsed = direct;
+  } else {
+    return { exitCode: 2, stdout: "", stderr: `${CHECKPOINT_USAGE}\n` };
   }
   // A receipt is read and checked against the selected project before anything else happens.
   let args: CheckpointArgs | BoundaryArgs = parsed;
@@ -586,6 +604,7 @@ async function runLibrary(
         ...(admit === undefined ? {} : { admit }),
         phase: args.phase,
         ...(args.label === undefined ? {} : { label: args.label }),
+        ...(args.iteration === undefined ? {} : { iteration: args.iteration }),
         ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
       });
       // This process took the snapshot, so it reports it (the daemon reports the ones it takes).

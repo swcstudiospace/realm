@@ -12,9 +12,9 @@
 // on the snapshot as provenance, and only after the receipt is verified at this seam (verifyBindingReceiptAtBoundary): a
 // well-formed receipt whose own digest holds, signed by the key this state directory trusts, for the supported host and
 // check set, naming the selected project's workspace and session, and inside its window (with the clock-skew leeway). A
-// forged, expired, other-host or other-project receipt is refused and nothing is recorded. The snapshot needs a stopped
-// sandbox, so the two facts of the full seam that only a running session has, its current binding instance and its live
-// binding, are not checked here. Every verdict, accepted or refused, is an audit pair and an event (src/cli/receipt-seam.ts).
+// forged, expired, other-host or other-project receipt is refused and nothing is recorded. This check runs in
+// the command's process, which has no running session to ask, so the two facts of the full seam that only a running session
+// has, its current binding instance and its live binding, are not checked here. Every verdict, accepted or refused, is an audit pair and an event (src/cli/receipt-seam.ts).
 
 import { readFileSync } from "node:fs";
 import { BINDING_RECEIPT_DEFAULT_SKEW_SECONDS, verifyBindingReceiptAtBoundary } from "../core/binding-receipt.js";
@@ -39,6 +39,7 @@ export interface BoundaryArgs {
   readonly workspace: string;
   readonly phase: string;
   readonly label?: string;
+  readonly iteration?: string;
   readonly receiptFile?: string;
   // The fencing token of the session's lease holder (E5): a session with a live lease admits the daemon request only under it.
   readonly fence?: number;
@@ -94,10 +95,11 @@ export function parseBoundaryArgs(words: readonly string[]): BoundaryArgs | unde
   if (command !== "boundary") {
     return undefined;
   }
-  const flags = flagsOf(rest, ["--workspace", "--phase", "--label", "--receipt", "--fence"], []);
+  const flags = flagsOf(rest, ["--workspace", "--phase", "--label", "--iteration", "--receipt", "--fence"], []);
   const workspace = flags?.values.get("--workspace");
   const phase = flags?.values.get("--phase");
   const label = flags?.values.get("--label");
+  const iteration = flags?.values.get("--iteration");
   const receiptFile = flags?.values.get("--receipt");
   const fenceText = flags?.values.get("--fence");
   const fence = fenceText === undefined ? undefined : Number(fenceText);
@@ -107,6 +109,7 @@ export function parseBoundaryArgs(words: readonly string[]): BoundaryArgs | unde
     !isAbsolutePath(workspace) ||
     !isSessionId(phase) ||
     (label !== undefined && !isSessionId(label)) ||
+    (iteration !== undefined && !isSessionId(iteration)) ||
     (receiptFile !== undefined && !isAbsolutePath(receiptFile)) ||
     (fence !== undefined && !(Number.isSafeInteger(fence) && fence >= 1))
   ) {
@@ -117,6 +120,7 @@ export function parseBoundaryArgs(words: readonly string[]): BoundaryArgs | unde
     workspace,
     phase,
     ...(label === undefined ? {} : { label }),
+    ...(iteration === undefined ? {} : { iteration }),
     ...(receiptFile === undefined ? {} : { receiptFile }),
     ...(fence === undefined ? {} : { fence }),
   };

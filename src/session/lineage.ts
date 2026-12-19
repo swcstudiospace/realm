@@ -10,6 +10,10 @@
 // the file can rewrite the whole chain, and a truncated tail still chains. A caller that must detect truncation pins the
 // head hash (`verify({ expectedHead })`).
 //
+// The head is anchored outside the directory: every published node also writes an audit line carrying its chain hash
+// (lineage-anchor.ts), and verify() reports a lineage that lacks the latest anchored node, or holds another hash at its seq,
+// as an `anchor-mismatch`: a lineage that vanished or was cut back is a finding once one existed.
+//
 // A write publishes the whole new file: the old text plus one line goes to a temporary file in the same directory, is
 // synced, then renamed over the file, and the directory is synced. A failure before the rename leaves the old file whole,
 // so no torn line and no partial node ever exists. The write holds the session lock of the checkpoint library
@@ -21,6 +25,14 @@
 // checkpoint id that was created again gets a newer node, and only the latest node of a checkpoint id is compared with
 // the disk. The digest covers the manifest, not the copied tree; the tree is checked against the manifest when it is
 // restored.
+//
+// Rotation. A file that would pass its size bound is not refused: it is archived whole as `lineage.archive-<last seq>.jsonl`
+// beside it (published atomically, kept, never deleted by Realm), and the live file starts again with a `continuation` node,
+// whose seq follows the archived head and whose `prev` is the archived head's chain hash, so the hash chain runs across the
+// files. The continuation carries the archived head's checkpoint id and content digest and is the root of the new segment;
+// the node that triggered the rotation is its child. The live file alone is queried and extended; verify() also checks that
+// the archive named by the continuation exists, verifies as a chain and ends at the hash the continuation names. Both nodes
+// are anchored in the audit chain.
 //
 // Sync node:fs calls only: every operation is a few small reads and writes, with no async boundary to bound.
 
@@ -41,11 +53,13 @@ import { join } from "node:path";
 import { errnoOf } from "../fs/canonicalize.js";
 import { type ErrorCode, makeRealmError, RealmError } from "../core/errors.js";
 import { acquireSessionLock, releaseSessionLock } from "./checkpoint-lock.js";
+import { anchorLineageNode, latestLineageAnchor } from "./lineage-anchor.js";
 import { checkpointDirOf, checkpointSessionDirOf, isSessionId } from "./paths.js";
 
 const LINEAGE_FILE = "lineage.jsonl";
 const MANIFEST_FILE = "manifest.json";
 const TEMP_PREFIX = ".lineage.tmp-";
+const ARCHIVE_PREFIX = "lineage.archive-";
 const LINEAGE_SCHEMA = 1;
 const HASH_DOMAIN = "realm-lineage-record";
 const GENESIS_PREV = "0".repeat(64);
@@ -71,6 +85,7 @@ const NODE_KEYS: readonly string[] = [
   "contentDigest",
   "phase",
   "label",
+  "iteration",
   "receiptDigest",
   "createdAt",
   "hash",
@@ -78,15 +93,17 @@ const NODE_KEYS: readonly string[] = [
 
 // What a node records: a boundary snapshot (E2), a plain checkpoint create, a restore, a checkpoint that existed before
 // the lineage did and was adopted as a root, or a committed Great Reset (E18): a reset node names the pre-reset snapshot
-// it was taken from, carries the reset id as its label and the digest of the new binding receipt.
-const LINEAGE_KINDS = ["boundary", "create", "restore", "adopted", "reset"] as const;
+// it was taken from, carries the reset id as its label and the digest of the new binding receipt. A continuation node starts
+// a new segment of a rotated lineage and stands for the archived head (see the module comment).
+const LINEAGE_KINDS = ["boundary", "create", "restore", "adopted", "reset", "continuation"] as const;
 export type LineageKind = (typeof LINEAGE_KINDS)[number];
 
 export interface LineageNode {
   readonly schema: 1;
-  // 1-based position in the file. Parents always have a lower seq.
+  // 1-based position in the chain. Parents always have a lower seq. In a rotated lineage the live file starts at the seq of its
+  // continuation node, not at 1.
   readonly seq: number;
-  // The hash of the previous line, or the zero hash for the first.
+  // The hash of the previous line, or the zero hash for the first (a continuation node names the archived head's hash).
   readonly prev: string;
   readonly id: string;
   readonly kind: LineageKind;
@@ -97,6 +114,9 @@ export interface LineageNode {
   readonly contentDigest: string;
   readonly phase?: string;
   readonly label?: string;
+  // The explicit iteration key of a boundary: a loop that re-enters a phase under the same label names the attempt, so the
+  // boundary is idempotent per (phase, label, iteration) and a new attempt takes a new snapshot.
+  readonly iteration?: string;
   // The digest of the binding receipt (src/core/binding-receipt.ts) the loop held when the snapshot was taken.
   readonly receiptDigest?: string;
   readonly createdAt: string;
@@ -111,6 +131,7 @@ export interface LineageAddInput {
   readonly parents?: readonly string[];
   readonly phase?: string;
   readonly label?: string;
+  readonly iteration?: string;
   readonly receiptDigest?: string;
 }
 
@@ -131,7 +152,11 @@ export type LineageIssueKind =
   | "cycle"
   | "digest-mismatch"
   | "unreadable-checkpoint"
-  | "head-mismatch";
+  | "head-mismatch"
+  // The audit chain anchors a node the lineage lacks or holds with another hash (a vanished, truncated or replaced lineage).
+  | "anchor-mismatch"
+  // The archive a continuation node names is absent, does not verify as a chain, or ends at another hash.
+  | "archive-mismatch";
 
 export interface LineageIssue {
   readonly kind: LineageIssueKind;
@@ -182,6 +207,8 @@ const nodeIo: LineageIo = {
 export interface LineageStoreOptions {
   readonly io?: LineageIo;
   readonly now?: () => Date;
+  // The size at which the live file is rotated (default: 16 MiB). A test lowers it.
+  readonly maxBytes?: number;
 }
 
 // Canonical JSON: keys sorted at every depth, no whitespace. The records hold only strings, integers, arrays and objects,
@@ -219,6 +246,7 @@ function bodyOf(node: LineageNode): NodeBody {
     contentDigest: node.contentDigest,
     ...(node.phase === undefined ? {} : { phase: node.phase }),
     ...(node.label === undefined ? {} : { label: node.label }),
+    ...(node.iteration === undefined ? {} : { iteration: node.iteration }),
     ...(node.receiptDigest === undefined ? {} : { receiptDigest: node.receiptDigest }),
     createdAt: node.createdAt,
   };
@@ -252,7 +280,7 @@ function parseNode(line: string): LineageNode | undefined {
   if (!isRecord(raw) || !Object.keys(raw).every((key) => NODE_KEYS.includes(key))) {
     return undefined;
   }
-  const { schema, seq, prev, id, kind, checkpointId, parents, contentDigest, phase, label, receiptDigest, createdAt, hash } =
+  const { schema, seq, prev, id, kind, checkpointId, parents, contentDigest, phase, label, iteration, receiptDigest, createdAt, hash } =
     raw;
   if (
     schema !== LINEAGE_SCHEMA ||
@@ -275,6 +303,7 @@ function parseNode(line: string): LineageNode | undefined {
     !SHA256_HEX.test(contentDigest) ||
     !optionalId(phase) ||
     !optionalId(label) ||
+    !optionalId(iteration) ||
     !optionalDigest(receiptDigest) ||
     typeof createdAt !== "string" ||
     !ISO_INSTANT.test(createdAt) ||
@@ -294,6 +323,7 @@ function parseNode(line: string): LineageNode | undefined {
     contentDigest,
     ...(phase === undefined ? {} : { phase }),
     ...(label === undefined ? {} : { label }),
+    ...(iteration === undefined ? {} : { iteration }),
     ...(receiptDigest === undefined ? {} : { receiptDigest }),
     createdAt,
     hash,
@@ -320,13 +350,22 @@ function analyze(text: string): Analysis {
     }
   }
   let expectedPrev: string | undefined = GENESIS_PREV;
+  let firstSeq = 1;
   for (const [index, line] of lines.entries()) {
-    const seq = index + 1;
     const node = parseNode(line);
+    if (index === 0 && node?.kind === "continuation") {
+      // A rotated lineage: the live file starts at its continuation node, which names the archived head's hash.
+      firstSeq = node.seq;
+      expectedPrev = node.prev;
+    }
+    const seq = firstSeq + index;
     if (node === undefined) {
       issues.push({ kind: "malformed", seq });
       expectedPrev = undefined;
       continue;
+    }
+    if (node.kind === "continuation" && (index !== 0 || node.seq < 2)) {
+      issues.push({ kind: "malformed", seq, id: node.id });
     }
     if (node.seq !== seq) {
       issues.push({ kind: "bad-sequence", seq, id: node.id });
@@ -520,6 +559,11 @@ export function lineageFileOf(stateDir: string, sessionId: string): string {
   return join(checkpointSessionDirOf(stateDir, sessionId), LINEAGE_FILE);
 }
 
+// The archive of a rotated segment: `lineage.archive-<seq of its head>.jsonl`, beside the live file.
+function archiveFileOf(sessionDir: string, headSeq: number): string {
+  return join(sessionDir, `${ARCHIVE_PREFIX}${String(headSeq)}.jsonl`);
+}
+
 function asRealmError(error: unknown, fallback: ErrorCode): RealmError {
   return error instanceof RealmError ? error : makeRealmError(fallback);
 }
@@ -547,6 +591,7 @@ export class LineageStore {
   readonly #file: string;
   readonly #io: LineageIo;
   readonly #now: () => Date;
+  readonly #maxBytes: number;
 
   constructor(stateDir: string, sessionId: string, options: LineageStoreOptions = {}) {
     this.#stateDir = stateDir;
@@ -555,14 +600,15 @@ export class LineageStore {
     this.#file = lineageFileOf(stateDir, sessionId);
     this.#io = options.io ?? nodeIo;
     this.#now = options.now ?? (() => new Date());
+    this.#maxBytes = options.maxBytes ?? MAX_LINEAGE_BYTES;
   }
 
   // The file's text: empty when there is none. A symlink, a non-regular file, an oversized file or any other failure to
   // read is SCHEMA_INVALID.
-  #readText(): string {
+  #readText(file: string = this.#file): string {
     let fd: number;
     try {
-      fd = openSync(this.#file, constants.O_RDONLY | constants.O_NOFOLLOW);
+      fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW);
     } catch (error) {
       if (errnoOf(error) === "ENOENT") {
         return "";
@@ -571,7 +617,7 @@ export class LineageStore {
     }
     try {
       const info = fstatSync(fd);
-      if (!info.isFile() || info.size > MAX_LINEAGE_BYTES) {
+      if (!info.isFile() || info.size > this.#maxBytes) {
         throw makeRealmError("SCHEMA_INVALID");
       }
       return readFileSync(fd, "utf8");
@@ -625,12 +671,12 @@ export class LineageStore {
     return latestNodeOfCheckpoint(this.graph().nodes(), checkpointId);
   }
 
-  // The latest boundary node of a phase and label, the key a boundary snapshot is idempotent on.
-  findBoundary(phase: string, label: string | undefined): LineageNode | undefined {
+  // The latest boundary node of a phase, label and iteration, the key a boundary snapshot is idempotent on.
+  findBoundary(phase: string, label: string | undefined, iteration: string | undefined): LineageNode | undefined {
     const nodes = this.graph().nodes();
     for (let index = nodes.length - 1; index >= 0; index -= 1) {
       const node = nodes[index];
-      if (node?.kind === "boundary" && node.phase === phase && node.label === label) {
+      if (node?.kind === "boundary" && node.phase === phase && node.label === label && node.iteration === iteration) {
         return node;
       }
     }
@@ -663,9 +709,10 @@ export class LineageStore {
       throw release.ok ? asRealmError(error, "WRITE_NOT_ATOMIC") : withCleanupCause(error, release.error);
     }
     const release = releaseSessionLock(lockPath);
+    const warnings = [...committed.warnings, ...anchorLineageNode(this.#stateDir, this.#sessionId, committed.node)];
     return {
       node: committed.node,
-      warnings: release.ok ? committed.warnings : [...committed.warnings, `${release.error.code}: ${lockPath}`],
+      warnings: release.ok ? warnings : [...warnings, `${release.error.code}: ${lockPath}`],
     };
   }
 
@@ -673,10 +720,12 @@ export class LineageStore {
     const parents = input.parents ?? [];
     if (
       !(LINEAGE_KINDS as readonly string[]).includes(input.kind) ||
+      input.kind === "continuation" ||
       !isSessionId(input.checkpointId) ||
       !SHA256_HEX.test(input.contentDigest) ||
       !optionalId(input.phase) ||
       !optionalId(input.label) ||
+      !optionalId(input.iteration) ||
       !optionalDigest(input.receiptDigest) ||
       parents.length > MAX_PARENTS ||
       !parents.every((parent) => NODE_ID.test(parent)) ||
@@ -698,17 +747,33 @@ export class LineageStore {
     if (!parents.every((parent) => graph.get(parent) !== undefined)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    const seq = nodes.length + 1;
+    const node = this.#nodeOf(input, (head?.seq ?? 0) + 1, head?.hash ?? GENESIS_PREV, parents, (id) => graph.get(id) !== undefined);
+    const content = `${text}${canonicalJson(node)}\n`;
+    if (head === undefined || Buffer.byteLength(content, "utf8") <= this.#maxBytes) {
+      return { node, warnings: this.#publish(content, this.#file) };
+    }
+    return this.#rotate(text, head, input);
+  }
+
+  // The node an input becomes at a position of the chain. The id is the checkpoint id, or the checkpoint id with the seq when
+  // `taken` says a node already holds it, and `restore:<seq>` for a restore.
+  #nodeOf(
+    input: LineageAddInput,
+    seq: number,
+    prev: string,
+    parents: readonly string[],
+    taken: (id: string) => boolean,
+  ): LineageNode {
     let id = input.checkpointId;
     if (input.kind === "restore") {
       id = `restore:${String(seq)}`;
-    } else if (graph.get(id) !== undefined) {
+    } else if (taken(id)) {
       id = `${input.checkpointId}:${String(seq)}`;
     }
     const body: NodeBody = {
       schema: LINEAGE_SCHEMA,
       seq,
-      prev: head?.hash ?? GENESIS_PREV,
+      prev,
       id,
       kind: input.kind,
       checkpointId: input.checkpointId,
@@ -716,25 +781,47 @@ export class LineageStore {
       contentDigest: input.contentDigest,
       ...(input.phase === undefined ? {} : { phase: input.phase }),
       ...(input.label === undefined ? {} : { label: input.label }),
+      ...(input.iteration === undefined ? {} : { iteration: input.iteration }),
       ...(input.receiptDigest === undefined ? {} : { receiptDigest: input.receiptDigest }),
       createdAt: this.#now().toISOString(),
     };
-    const node: LineageNode = { ...body, hash: hashOf(body) };
-    const content = `${text}${canonicalJson(node)}\n`;
-    if (Buffer.byteLength(content, "utf8") > MAX_LINEAGE_BYTES) {
-      throw makeRealmError("POLICY_DENIED");
-    }
-    return { node, warnings: this.#publish(content) };
+    return { ...body, hash: hashOf(body) };
   }
 
-  // Writes the content to a temporary file and renames it over the lineage file. Any failure before the rename removes
-  // the temporary file, so the lineage file is either the old one or the new one. A failed directory sync after the
-  // rename is a warning: the new file is already published.
-  #publish(content: string): readonly string[] {
+  // Rotates a full live file (see the module comment): the whole old text is published as the archive of its head, then the
+  // live file is replaced by a continuation node and the new node. A crash between the two leaves the old file whole and the
+  // archive of the same content, which the next rotation publishes again.
+  #rotate(
+    text: string,
+    head: LineageNode,
+    input: LineageAddInput,
+  ): { readonly node: LineageNode; readonly warnings: readonly string[] } {
+    const archiveWarnings = this.#publish(text, archiveFileOf(this.#sessionDir, head.seq));
+    const continuationBody: NodeBody = {
+      schema: LINEAGE_SCHEMA,
+      seq: head.seq + 1,
+      prev: head.hash,
+      id: `continuation:${String(head.seq + 1)}`,
+      kind: "continuation",
+      checkpointId: head.checkpointId,
+      parents: [],
+      contentDigest: head.contentDigest,
+      createdAt: this.#now().toISOString(),
+    };
+    const continuation: LineageNode = { ...continuationBody, hash: hashOf(continuationBody) };
+    const node = this.#nodeOf(input, continuation.seq + 1, continuation.hash, [continuation.id], (id) => id === continuation.id);
+    const warnings = this.#publish(`${canonicalJson(continuation)}\n${canonicalJson(node)}\n`, this.#file);
+    return { node, warnings: [...archiveWarnings, ...warnings, ...anchorLineageNode(this.#stateDir, this.#sessionId, continuation)] };
+  }
+
+  // Writes the content to a temporary file and renames it over the target (the lineage file or an archive). Any failure
+  // before the rename removes the temporary file, so the target is either the old one or the new one. A failed directory
+  // sync after the rename is a warning: the new file is already published.
+  #publish(content: string, target: string): readonly string[] {
     const temp = join(this.#sessionDir, `${TEMP_PREFIX}${randomBytes(8).toString("hex")}`);
     try {
       this.#io.writeNew(temp, content);
-      this.#io.rename(temp, this.#file);
+      this.#io.rename(temp, target);
     } catch (error) {
       try {
         rmSync(temp, { force: true });
@@ -744,6 +831,37 @@ export class LineageStore {
       throw asRealmError(error, "WRITE_NOT_ATOMIC");
     }
     return syncDirectory(this.#sessionDir);
+  }
+
+  // The checks that tie the live file to what lies outside it: the archive a continuation node names must exist, verify as a
+  // chain and end at the hash the continuation records; and the newest node the audit chain anchored (lineage-anchor.ts) must
+  // be in the live file with the hash it was anchored with, so a lineage that is gone or was cut back is a finding.
+  #linkIssues(nodes: readonly LineageNode[]): LineageIssue[] {
+    const issues: LineageIssue[] = [];
+    const first = nodes[0];
+    if (first?.kind === "continuation") {
+      let linked: boolean;
+      try {
+        const archived = analyze(this.#readText(archiveFileOf(this.#sessionDir, first.seq - 1)));
+        const archivedHead = archived.nodes[archived.nodes.length - 1];
+        linked = archived.issues.length === 0 && archivedHead?.hash === first.prev && archivedHead.seq === first.seq - 1;
+      } catch {
+        // An archive that cannot be read is not linked: it is reported below as the issue it is.
+        linked = false;
+      }
+      if (!linked) {
+        issues.push({ kind: "archive-mismatch", seq: first.seq, id: first.id });
+      }
+    }
+    const anchor = latestLineageAnchor(this.#stateDir, this.#sessionId);
+    if (anchor !== undefined) {
+      const last = nodes[nodes.length - 1];
+      const anchored = nodes.find((node) => node.seq === anchor.seq);
+      if (last === undefined || anchor.seq > last.seq || (anchor.seq >= (first?.seq ?? 1) && anchored?.hash !== anchor.hash)) {
+        issues.push({ kind: "anchor-mismatch", seq: anchor.seq });
+      }
+    }
+    return issues;
   }
 
   // Checks the whole lineage: the chain, the graph, and each checkpoint's manifest digest against the disk. Reports every
@@ -783,6 +901,7 @@ export class LineageStore {
         found.push({ kind: "digest-mismatch", seq: node.seq, id: node.id });
       }
     }
+    found.push(...this.#linkIssues(nodes));
     const head = nodes[nodes.length - 1]?.hash ?? null;
     if (options.expectedHead !== undefined && options.expectedHead !== (head ?? GENESIS_PREV)) {
       found.push({ kind: "head-mismatch" });

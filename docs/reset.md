@@ -54,9 +54,9 @@ Before anything is destroyed, `plan` and `run` read the inventory (`Preservation
 
 The inventory is **clean** only when every fact could be read and both integrity chains verify. A finding refuses the reset with `RESET_INVENTORY_DIRTY` before anything is stopped, and names a kind and a stable code or reason word, never file content:
 
-- `lineage-unverifiable`: the lineage chain, its graph, or a checkpoint manifest against the disk does not verify (`realm checkpoint verify` names the issue).
+- `lineage-unverifiable`: the lineage chain, its graph, a checkpoint manifest against the disk, the audit chain's anchor of the lineage head or the archive of a rotated lineage does not verify (`realm checkpoint verify` names the issue).
 - `audit-unverifiable`: the audit chain breaks, its tail is lost, or the file cannot be read.
-- `workspace-unreadable`: the workspace cannot be scanned or is no longer the directory it was pinned as.
+- `workspace-unreadable`: the workspace cannot be scanned or is no longer the directory it was pinned as. A planted escaping symlink or special file does not make it so: the scan records the link and skips the special file (`docs/checkpoint.md`), and the clean-room staging directory is left out of the workspace digest, so a `verify-clean` between `plan` and `run` does not change it.
 - `facts-unreadable` and `image-not-pinned`: the policy file or the configuration cannot be read, or the image is not digest-pinned.
 - `scratch-unreadable`: a scratch item cannot be read, has an invalid name or digest, or is listed twice.
 

@@ -26,6 +26,8 @@ exit 0 only when it is valid.
   that session would mount it and could read another project's copy or change a copy before its sandbox starts. Point
   `workspaceRoot` at a parent of your projects. A session that binds the root after a copy was staged is not seen by this
   check; a copy lives only for its room's own bound.
+  A session bound at the root itself never snapshots or resets another session's staged copy: the checkpoint scans, the
+  restore moves and the Great Reset workspace digest leave `.realm-clean-rooms` out.
 - **Egress denied.** The room's handle is built from the daemon policy with no `egressAllow` rule and without the
   `confinement` key, so no per-phase egress contract is built for it (a merged overlay would otherwise replace the empty
   `egressAllow` in the rendered sandbox policy) and the sandbox's network policy allows nothing. A break-glass grant is
