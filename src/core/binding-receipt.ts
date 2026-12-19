@@ -219,7 +219,13 @@ function isWorkspaceRoot(value: unknown): value is string {
   if (value.split("/").slice(1).some((segment) => segment === "" || segment === "." || segment === "..")) {
     return false;
   }
-  return ![...value].some((char) => char.charCodeAt(0) < 0x20 || char === "\x7f");
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isFencingCounter(value: unknown): value is number {

@@ -362,7 +362,7 @@ void test("issuance and every presentation, accepted or refused, leave an audit 
   );
   assert.equal(lines[0]?.correlationId, lines[1]?.correlationId);
   assert.equal(emitted[0]?.name, "realm.binding.receipt.issued");
-  assert.equal(emitted[0]?.correlationId, lines[0]?.correlationId, "the event joins the audit pair");
+  assert.equal(emitted[0].correlationId, lines[0]?.correlationId, "the event joins the audit pair");
 
   lines.length = 0;
   emitted.length = 0;
@@ -379,8 +379,8 @@ void test("issuance and every presentation, accepted or refused, leave an audit 
     ],
   );
   assert.equal(emitted.length, 1);
-  assert.equal(emitted[0]?.name, "realm.binding.receipt.verified");
-  assert.deepEqual(emitted[0]?.payload, { seam: "verify", reason: "accepted", digest: receipt.digest });
+  assert.equal(emitted[0].name, "realm.binding.receipt.verified");
+  assert.deepEqual(emitted[0].payload, { seam: "verify", reason: "accepted", digest: receipt.digest });
 
   lines.length = 0;
   emitted.length = 0;
@@ -396,8 +396,8 @@ void test("issuance and every presentation, accepted or refused, leave an audit 
       ["binding.verify", "result", "POLICY_DENIED"],
     ],
   );
-  assert.equal(emitted[0]?.name, "realm.binding.receipt.refused");
-  assert.deepEqual(emitted[0]?.payload, { seam: "verify", reason: "expired", digest: receipt.digest });
+  assert.equal(emitted[0].name, "realm.binding.receipt.refused");
+  assert.deepEqual(emitted[0].payload, { seam: "verify", reason: "expired", digest: receipt.digest });
   assert.equal(JSON.stringify(emitted).includes(WORKSPACE), false, "the workspace path is not part of the event");
 });
 
