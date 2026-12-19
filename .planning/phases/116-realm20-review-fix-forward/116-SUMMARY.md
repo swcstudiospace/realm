@@ -2,7 +2,7 @@
 
 ## Status
 
-Deliverable B delivered as `116-DELIVERABLE-B.md` in this folder (read-only review; no code, tests, builds, gates or git state were changed by it). It reviewed `origin/main` at `86d17b6b` (which includes PRs #412 to #419 and #425). E13, E16 and E20 were in flight at that tree and are not reviewed: E16 and E20 merged afterwards in #427, E13 merged afterwards in #428 (squash `b12b7bb8`). The review made no change to Realm; the fix-forward work it filed is not started.
+Deliverable B delivered as `116-DELIVERABLE-B.md` in this folder (read-only review; no code, tests, builds, gates or git state were changed by it). It reviewed `origin/main` at `86d17b6b` (which includes PRs #412 to #419 and #425). E13, E16 and E20 were in flight at that tree and are not reviewed: E16 and E20 merged afterwards in #427, E13 merged afterwards in #428 (squash `b12b7bb8`). The review made no change to Realm; the fix-forward work it filed has since landed (see Fix-forward status).
 
 ## Tracking
 
@@ -20,6 +20,43 @@ Phases 110 to 115 landed twenty enhancements in a few days, most without a Muse 
 - **Accounting input** (section 3) for SPE-52109, verdict per enhancement judged on code and tests on `main` against each Linear done-when. As written: **1 landed (E3), 16 partial (E1, E2, E4, E5, E6, E7, E8, E9, E10, E11, E12, E14, E15, E17, E18, E19), 3 in flight (E13, E16, E20), 0 not-landed**; E12's heal half is effectively not-landed. Since then E16 and E20 merged in #427 (code on main, not reviewed, live proof owed) and E13 merged in #428 (squash `b12b7bb8`; code on main, not reviewed, live proof owed).
 - Linear hygiene recorded by the review (its read of the issues on 2026-12-19, not verifiable from this repository): E2, E4, E7, E8, E9, E10, E11, E12, E14, E15, E17, E18, E19 were still Backlog and E5 In Progress although code for each is on `main`; duplicate issues exist for E11 (SPE-51406/SPE-52110), E12 (SPE-51408/SPE-52107) and E13 (SPE-51410/SPE-52108).
 
+## Fix-forward status
+
+All 66 Deliverable B findings are addressed on `main` by fix-forward pull requests. Each was merged on green CI; the Muse Code Review was waived by the owner (the waiver is not recorded in this repository). Deploy of the resident daemon and live proof are still owed (an owner operation).
+
+| PR | Findings |
+| --- | --- |
+| #430 | FF-L-1, FF-L-3, FF-L-6 |
+| #431 | FF-S-1, FF-S-3 |
+| #432 | FF-K-1, FF-K-6 |
+| #433 | FF-S-2, FF-S-4, FF-S-5, FF-S-6, FF-S-7, FF-S-12, FF-S-13, FF-S-14 |
+| #434 | FF-H-5, FF-H-6, FF-H-7, FF-H-11 |
+| #435 | FF-R-1, FF-R-2, FF-R-3, FF-R-4, FF-R-9, FF-R-10, FF-R-11 |
+| #436 | FF-C-1, FF-C-2, FF-C-4, FF-C-6 |
+| #437 | FF-H-1, FF-H-2, FF-H-3, FF-H-4 |
+| #438 | FF-K-5, FF-K-8, FF-K-9 |
+| #439 | FF-L-2, FF-L-4, FF-L-5, FF-L-7, FF-L-8, FF-L-9, FF-L-10, FF-R-5, FF-C-3 |
+| #440 | FF-C-7, FF-C-8, FF-C-9, FF-C-10 |
+| #441 | FF-K-2, FF-K-3, FF-K-4, FF-K-7, FF-K-10 |
+| #442 | FF-R-6, FF-R-7, FF-R-8 |
+| #443 | FF-H-8, FF-H-9, FF-H-10, FF-C-5 |
+| #444 | FF-S-8, FF-S-9, FF-S-10, FF-S-11 |
+| #445 | completions of FF-C-2, FF-R-5, FF-C-3, FF-H-10 |
+
+Still partial (each remains In Progress in Linear):
+
+- FF-C-1: the pinned OpenShell has no verb to change a running sandbox's policy, so a phase switch reports applied or unapplied rather than enforcing on the running sandbox.
+- FF-C-5: per-phase scoping of paths, tools and brokers and the retirement-proof receipt are not done.
+- FF-C-7: the broker still hands the sandbox the host token; fixing it needs a host-side proxy or per-request signing.
+- FF-K-5: real warm spares need a driver rebind verb that does not exist; the docs were reduced to what is real.
+- FF-K-10: the two-build determinism comparison needs Podman builds and was not run.
+- FF-L-4: up, down, crew and break-glass are unfenced by design.
+- FF-L-5: a lease is bounded by `leases.maxLifeMs`; no host boot driver acquires a lease.
+- FF-L-10: there is no MAC against a same-user edit of the lease record.
+- FF-R-11: the clock-skew leeway is bounded, but there is no monotonic issuance register.
+
+The v18.0 milestone audit (`.planning/v18.0-MILESTONE-AUDIT-DRAFT.md`) stays a DRAFT awaiting owner approval; the milestone is not completed or archived.
+
 ## Verification (receipts)
 
 - Evidence discipline (Deliverable B section 4): six parallel adversarial code reads plus two limitation harvests; the lead re-read every Section 1 citation and the headline findings (FF-R-1/2, FF-L-1/3/4, FF-C-1, FF-K-1, FF-S-1/3, among others). No test, build, gate or live check was run by anyone for the document.
@@ -28,6 +65,6 @@ Phases 110 to 115 landed twenty enhancements in a few days, most without a Muse 
 
 ## Owed / boundaries
 
-- The 66 fix-forward issues (including the 15 High ones, listed in `.planning/v18.0-MILESTONE-AUDIT-DRAFT.md`) are open; none is claimed fixed.
+- The 66 fix-forward issues are addressed on `main` (see Fix-forward status); nine are partial with their reasons stated there. This planning write-back ran no code, tests or builds, so no fix is verified here.
 - Accounting in Linear (SPE-52109) is for the owner to apply; the status corrections above have not been made by this phase.
 - Deploy of the resident daemon and every live proof remain owner operations.
