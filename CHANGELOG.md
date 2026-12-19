@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.45] - 2026-12-19
+
+### Fixed
+- fix(session): snapshot and lineage hardening — stop-free boundary, anchored lineage, durable trees (Realm 20 FF-S-2,4,5,6,7,12,13,14) (#433) (a23a726e)
+
 ## [0.18.44] - 2026-12-19
 
 ### Fixed
