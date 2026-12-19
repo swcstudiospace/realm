@@ -31,6 +31,8 @@ import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
 import { SessionExecution, type SessionContainers, type SupervisorFor } from "../runtime/session-execution.js";
 import { checkpointSessionDirOf, type EnvironmentLike } from "../session/paths.js";
 import type { SubstrateConfig } from "../knowledge/substrate.js";
+import type { DriftSummary } from "../health/drift.js";
+import type { HealthSummary } from "../health/slo.js";
 import { isControlErrorDetail, type ControlId, type ControlReply, type ControlSelection } from "./channel.js";
 import { codeOf, type SessionEntry } from "./sessions.js";
 import { AUDIT_LINE_MAX_BYTES, readAuditHead } from "../audit/chain.js";
@@ -134,6 +136,10 @@ export interface StatusResult extends StatusReport {
   // The session lease (E5): present when the leases policy mode is enforce and the session has a lease or the receipt of a
   // wedge reap. The fencing token is never reported.
   readonly lease?: LeaseView;
+  // The health verdict of the session (Realm 20 E12) and the drift summary of its last sentinel report (Realm 20 E11). Present only
+  // when the daemon runs the health monitor and has judged the session; an older daemon or a session not yet judged omits them.
+  readonly health?: HealthSummary;
+  readonly drift?: DriftSummary;
 }
 
 export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: string | undefined): StatusReport {

@@ -269,6 +269,7 @@ void test("RT-02: the three runtime items follow the three Phase 2 items, and th
       "muse-ssh",
       "anchor",
       "workspace-traversable",
+      "env-drift",
       "dev-tools",
       "session-leases",
     ],

@@ -41,6 +41,8 @@ import type { BlockedStep, RollbackPlan, RollbackReceipt, ReplayDone } from "../
 import { isSessionId, sessionIdOfWorkspace } from "../session/paths.js";
 import type { SessionQuotaUsage } from "../quotas/quotas.js";
 import type { LeaseView } from "../core/lease-contract.js";
+import type { DriftSummary } from "../health/drift.js";
+import type { HealthSummary } from "../health/slo.js";
 // The status value plus the policy mode the daemon reports (src/contract/validate.ts PolicyMode).
 // notice is present only when the daemon's startup reap destroyed a previous sandbox; it is user-facing text.
 export interface DaemonStatus extends StatusValue {
@@ -57,6 +59,10 @@ export interface DaemonStatus extends StatusValue {
   // The session lease (E5): present when the daemon enforces leases and the session has a lease or a wedge reap receipt. Older
   // daemons omit it. The fencing token is never reported.
   readonly lease?: LeaseView;
+  // The health verdict (Realm 20 E12) and drift summary (Realm 20 E11) the daemon's monitor reports for the session. Absent from a
+  // daemon that predates them, runs no monitor, or has not judged the session yet.
+  readonly health?: HealthSummary;
+  readonly drift?: DriftSummary;
 }
 
 export interface DaemonClient {

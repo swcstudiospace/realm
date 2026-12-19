@@ -30,6 +30,7 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "muse-ssh",
   "anchor",
   "workspace-traversable",
+  "env-drift",
   "dev-tools",
   "session-leases",
 ];

@@ -132,7 +132,7 @@ void test("E4: the default probe reads the policy file and the overlay it names,
   });
   const ids = results.map((item) => item.id);
   assert.equal(ids.indexOf("confinement") + 1, ids.indexOf("host-plugins"));
-  assert.equal(results.at(-1)?.id, "dev-tools", "no position counted from the end moved");
+  assert.equal(results.at(-1)?.id, "session-leases", "no position counted from the end moved");
   assert.equal(ids.filter((id) => id === "confinement").length, 1);
 });
 

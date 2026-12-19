@@ -60,7 +60,7 @@ async function ompResult(
   });
   const found = results.find((result) => result.id === "omp-plugin");
   assert.ok(found, "expected a result for omp-plugin");
-  assert.equal(results.at(-11)?.id, "omp-plugin", "omp-plugin is eleventh to last, before disk-quotas");
+  assert.equal(results.at(-12)?.id, "omp-plugin", "omp-plugin is twelfth to last, before disk-quotas");
   return found;
 }
 

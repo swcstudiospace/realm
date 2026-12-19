@@ -9,7 +9,7 @@
 // P6-D14); the list is a costly change under D-44. Phase 9.7 appends host-binaries and
 // kernel-hardening after agentos for the same reason. Phase 21 appends host-plugins, Phase 32 appends
 // capability-tokens after it, Phase 55 appends omp-plugin after capability-tokens, and Phase 62
-// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, workspace-traversable (Phase 98) after anchor, dev-tools (Phase 99) after workspace-traversable, and session-leases (Realm 20 E5) last, after dev-tools. confinement (Realm 20, E4) sits between the runtime items and host-plugins, so no position counted from the end of the report moved.
+// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, workspace-traversable (Phase 98) after anchor, env-drift (Realm 20 E11) after workspace-traversable, dev-tools (Phase 99) after env-drift, and session-leases (Realm 20 E5) last, after dev-tools. confinement (Realm 20, E4) sits between the runtime items and host-plugins, so no position counted from the end of the report moved.
 //
 // Details and fixes name paths, rules, and schema pointers. They never carry a value read
 // from the policy file (the privacy rule in src/contract/validate.ts).
@@ -63,6 +63,7 @@ import { DESKTOP_PROOF_IMAGE, desktopState, refuseAttach } from "../runtime/desk
 import { workspaceTraversableCheck } from "./workspace-check.js";
 import { confinementCheck, type ConfinementProbe } from "./confinement-check.js";
 import { devToolsCheck, type DevToolsProbe } from "./dev-tools-check.js";
+import { driftCheck } from "./drift-check.js";
 
 export type { ConnectSocket } from "../runtime/podman-probe.js";
 export type { MuseSshProbe, MuseSshReading };
@@ -109,6 +110,7 @@ export type CheckId =
   | "muse-ssh"
   | "anchor"
   | "workspace-traversable"
+  | "env-drift"
   | "dev-tools"
   | "session-leases";
 export type CheckStatus = "pass" | "warn" | "fail";
@@ -305,12 +307,16 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
     ...(options.runtimeConfig === undefined ? {} : { runtimeConfig: options.runtimeConfig }),
   });
+  const envDrift = driftCheck({
+    stateDir: options.stateDir,
+    ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
+  });
   const devTools = devToolsCheck({
     ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }),
     ...(options.probeDevTools === undefined ? {} : { probe: options.probeDevTools }),
   });
   const sessionLeases = leaseCheck({ stateDir: options.stateDir, ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }) });
-  return [...registered, ...runtime, confinement, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, devTools, sessionLeases];
+  return [...registered, ...runtime, confinement, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, envDrift, devTools, sessionLeases];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.
