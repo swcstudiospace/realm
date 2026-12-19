@@ -17,6 +17,7 @@
 // Without one, the report says the external baseline has not been consumed.
 
 import type { Policy } from "../contract/validate.js";
+import { compileBrokerRegistry } from "./broker-registry.js";
 import {
   CONFINEMENT_OVERLAY_KIND,
   CONFINEMENT_OVERLAY_VERSION,
@@ -33,11 +34,11 @@ import type { ParityInventory } from "./confinement-parity.js";
 import { makeRealmError } from "./errors.js";
 
 // The kinds of grant a confinement overlay can carry and the base policy can hold.
-export type GrantKind = "egress" | "workspace-root" | "capability" | "shell" | "credential";
+export type GrantKind = "egress" | "workspace-root" | "capability" | "shell" | "credential" | "broker";
 
 // One authority the policy grants. The id is stable and human-readable:
 //   egress:<host>:<port>, workspace-root:<absolute path>, capability:<host or *>:<capability>, shell:enabled,
-//   credential:<pattern>.
+//   credential:<pattern>, broker:<capability id> (only for a phase's brokers scope, never a base inventory grant).
 // `*` stands for every host without an entry in capabilityTokens.profiles.
 export interface Grant {
   readonly id: string;
@@ -48,6 +49,9 @@ export interface Grant {
 export interface GrantInventory {
   readonly source: "in-repo-derived";
   readonly grants: readonly Grant[];
+  // The ids of the policy's brokered capabilities (`git` for gitCredentials), sorted; absent when it declares none. They are not
+  // grants of the inventory: the overlay has no session-wide broker list, so they only bound what a phase's brokers scope may name.
+  readonly brokers?: readonly string[];
 }
 
 // How an overlay grant relates to the base policy: equal, narrower, or wider (refused).
@@ -98,6 +102,7 @@ export interface DerivationResult {
 const EGRESS_PREFIX = "egress:";
 const ROOT_PREFIX = "workspace-root:";
 const CAPABILITY_PREFIX = "capability:";
+const BROKER_PREFIX = "broker:";
 const DEFAULT_HOST = "*";
 const SHELL_ID = "shell:enabled";
 const ATTACH_ID = `${CAPABILITY_PREFIX}${DEFAULT_HOST}:daemon.attach`;
@@ -141,10 +146,14 @@ export function inventoryOf(policy: Policy): GrantInventory {
     add(`credential:${pattern}`, "credential");
   }
   const grants = [...byId.values()].sort((left, right) => byCodeUnit(left.id, right.id));
-  return { source: "in-repo-derived", grants };
+  const brokers = compileBrokerRegistry(policy)
+    .map((capability) => capability.id)
+    .sort(byCodeUnit);
+  return { source: "in-repo-derived", grants, ...(brokers.length === 0 ? {} : { brokers }) };
 }
 
-// The digest an overlay records of the inventory it was derived against.
+// The digest an overlay records of the inventory it was derived against. The broker ids are left out on purpose: they are no
+// session-wide grant, so a policy's digest stays what it was before per-phase scoping existed and an overlay derived then still loads.
 export function inventoryDigest(inventory: GrantInventory): string {
   return confinementDigest(inventory.grants.map((grant) => grant.id));
 }
@@ -223,6 +232,30 @@ export function compare(overlay: ConfinementOverlay, inventory: GrantInventory, 
       }
     }
   }
+  // A phase's scopes can only narrow (FF-C-5): a path outside every overlay root, a tool outside the overlay's capabilities and a
+  // broker the base policy does not declare are WIDENED, however the overlay was produced (a hand-built one included).
+  const baseBrokers = new Set(inventory.brokers ?? []);
+  const widen = (grant: Grant): void => {
+    const at = entries.findIndex((entry) => entry.grant === grant.id);
+    entries[at >= 0 ? at : entries.length] = { grant: grant.id, kind: grant.kind, status: "WIDENED" };
+  };
+  for (const phase of overlay.phases) {
+    for (const path of phase.paths ?? []) {
+      if (!overlay.workspaceRoots.some((root) => isPathInside(root, path))) {
+        widen({ id: `${ROOT_PREFIX}${path}`, kind: "workspace-root" });
+      }
+    }
+    for (const tool of phase.tools ?? []) {
+      if (!overlay.capabilities.includes(tool)) {
+        widen({ id: `${CAPABILITY_PREFIX}${DEFAULT_HOST}:${tool}`, kind: "capability" });
+      }
+    }
+    for (const broker of phase.brokers ?? []) {
+      if (!baseBrokers.has(broker)) {
+        widen({ id: `${BROKER_PREFIX}${broker}`, kind: "broker" });
+      }
+    }
+  }
   entries.sort((left, right) => byCodeUnit(left.grant, right.grant));
   const count = (status: GrantStatus): number => entries.filter((entry) => entry.status === status).length;
   const widened = count("WIDENED");
@@ -251,6 +284,7 @@ export function derive(graph: ConfinementGraph, base: Policy, parity?: ParityInv
   const inventory = inventoryOf(base);
   const baseIds = new Set(inventory.grants.map((grant) => grant.id));
   const baseRoots = base.workspaceRoots;
+  const baseBrokers = new Set(inventory.brokers ?? []);
   const requests = new Map<string, AskedGrant>();
   const request = (id: string, kind: GrantKind, phase: string): void => {
     const existing = requests.get(id);
@@ -270,11 +304,14 @@ export function derive(graph: ConfinementGraph, base: Policy, parity?: ParityInv
     for (const tool of phase.tools) {
       request(`${CAPABILITY_PREFIX}${DEFAULT_HOST}:${tool}`, "capability", phase.id);
     }
+    for (const broker of phase.brokers ?? []) {
+      request(`${BROKER_PREFIX}${broker}`, "broker", phase.id);
+    }
   }
   const trace: TraceEntry[] = [];
   const granted = new Set<string>();
   for (const [id, asked] of requests) {
-    const basis = basisOf(id, asked.kind, baseIds, baseRoots);
+    const basis = basisOf(id, asked.kind, baseIds, baseRoots, baseBrokers);
     if (basis.length > 0) {
       granted.add(id);
       trace.push({ grant: id, kind: asked.kind, phases: asked.phases, outcome: "granted", basis, code: null, reason: "covered-by-base" });
@@ -316,6 +353,19 @@ export function derive(graph: ConfinementGraph, base: Policy, parity?: ParityInv
       id: phase.id,
       justification: phase.justification,
       egress: phase.hosts.filter((rule) => granted.has(`${EGRESS_PREFIX}${egressKey(rule)}`)),
+      // A dimension the phase declares is scoped to what the base admits (what it asked for beyond that is refused in the trace and
+      // left out, so a phase that asked for nothing admissible is scoped to nothing); one it does not declare is left unscoped.
+      ...(phase.paths.length === 0 ? {} : { paths: phase.paths.filter((path) => granted.has(`${ROOT_PREFIX}${path}`)) }),
+      ...(phase.tools.length === 0
+        ? {}
+        : {
+            // daemon.attach is what a host needs to attach and retry at all, so a scoped phase keeps it when the ceiling has it.
+            tools: CONFINEMENT_TOOLS.filter(
+              (tool: ConfinementTool) =>
+                granted.has(`${CAPABILITY_PREFIX}${DEFAULT_HOST}:${tool}`) && (phase.tools.includes(tool) || `${CAPABILITY_PREFIX}${DEFAULT_HOST}:${tool}` === ATTACH_ID),
+            ),
+          }),
+      ...(phase.brokers === undefined ? {} : { brokers: phase.brokers.filter((broker) => granted.has(`${BROKER_PREFIX}${broker}`)) }),
     })),
     edges: graph.edges,
   };
@@ -324,7 +374,16 @@ export function derive(graph: ConfinementGraph, base: Policy, parity?: ParityInv
 }
 
 // The base grants that cover one requested grant: empty when the base does not hold it.
-function basisOf(id: string, kind: GrantKind, baseIds: ReadonlySet<string>, baseRoots: readonly string[]): readonly string[] {
+function basisOf(
+  id: string,
+  kind: GrantKind,
+  baseIds: ReadonlySet<string>,
+  baseRoots: readonly string[],
+  baseBrokers: ReadonlySet<string>,
+): readonly string[] {
+  if (kind === "broker") {
+    return baseBrokers.has(id.slice(BROKER_PREFIX.length)) ? [id] : [];
+  }
   if (kind === "workspace-root") {
     const path = id.slice(ROOT_PREFIX.length);
     return baseRoots

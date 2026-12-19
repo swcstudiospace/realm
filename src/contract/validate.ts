@@ -114,11 +114,16 @@ export interface BudgetsPolicy {
   readonly softRatio: number;
 }
 
-// One phase's egress contract, as the confinement overlay carries it (Realm 20, E10).
+// One phase's egress contract, as the confinement overlay carries it (Realm 20, E10), and its scopes for the other dimensions
+// (FF-C-5): a member that is present limits the phase to exactly those workspace paths (absolute directories), host capabilities or
+// brokered capability ids; an absent one leaves the session-wide list in force. Each can only narrow what the overlay and policy grant.
 export interface ConfinementPhaseContract {
   readonly id: string;
   readonly justification: string;
   readonly egress: readonly EgressRule[];
+  readonly paths?: readonly string[];
+  readonly tools?: readonly string[];
+  readonly brokers?: readonly string[];
 }
 
 // What the confinement overlay merge resolved: the phase the session starts in, the per-phase egress contracts, and the

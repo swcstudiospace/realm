@@ -24,16 +24,25 @@
 // EgressPhaseStore (egress-phase-store.ts) and read back when the contracts are built, so a daemon restart, an adoption or
 // a down and up does not return the session to the initial phase.
 //
+// The same phase also scopes the other confinement dimensions (FF-C-5): a phase's `paths`, `tools` and `brokers` (src/runtime/
+// phase-scope.ts) are held here beside its egress contract, so the one persisted, audited, hash-chained phase governs them all and
+// a switch changes them together. scope() is what the capability gate and the daemon's admission seams read; admitPath() and
+// admitBroker() are the checks the workspace file handlers and the broker call. When a switch is persisted (a store is configured)
+// it also issues the retirement receipt of the phase it left (src/core/phase-retirement.ts), anchored to the switch's result line.
+//
 // Without a confinement overlay no controller exists and egress behaves exactly as before. The switch is synchronous
 // and holds no timer, so it has no async boundary to bound.
 
 import { appendAudit, type AuditEntryInput } from "../audit/log.js";
 import { egressKey } from "../core/confinement-graph.js";
-import type { EgressRule, Policy, ResolvedConfinement } from "../contract/validate.js";
+import type { ConfinementPhaseContract, EgressRule, Policy, ResolvedConfinement } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import { issuePhaseRetirement, type PhaseRetirementReceipt } from "../core/phase-retirement.js";
+import type { PinnedRoot } from "../fs/root.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { validateEgressAllow } from "./egress.js";
 import { egressPhaseStore, EGRESS_PHASE_END_TOOL, type EgressPhaseRecord, type EgressPhaseStore } from "./egress-phase-store.js";
+import { admitPhaseBroker, admitPhasePath, scopeOfPhase, type PhaseScope } from "./phase-scope.js";
 
 const AUDIT_BEGIN = "egress.phase.begin";
 const AUDIT_END = EGRESS_PHASE_END_TOOL;
@@ -50,6 +59,8 @@ export interface EgressPhaseChange extends EgressPhaseView {
   readonly from: string;
   // False when the request named the phase already in force.
   readonly switched: boolean;
+  // The retirement receipt of the phase left, present only for a switch that was persisted (src/core/phase-retirement.ts).
+  readonly retirement?: PhaseRetirementReceipt;
 }
 
 export interface PhaseEgressContractsOptions {
@@ -80,6 +91,7 @@ export class PhaseEgressContracts {
   readonly #audit: (input: AuditEntryInput) => void;
   readonly #correlationId: () => string;
   readonly #contracts: ReadonlyMap<string, readonly EgressRule[]>;
+  readonly #phases: ReadonlyMap<string, ConfinementPhaseContract>;
   readonly #successors: ReadonlyMap<string, readonly string[]>;
   readonly #widen: (rules: readonly EgressRule[]) => readonly EgressRule[];
   readonly #store: EgressPhaseStore | undefined;
@@ -93,11 +105,13 @@ export class PhaseEgressContracts {
   // rule the seam refuses, a duplicate phase, or an initial phase that is not one of the phases.
   constructor(options: PhaseEgressContractsOptions) {
     const contracts = new Map<string, readonly EgressRule[]>();
+    const phases = new Map<string, ConfinementPhaseContract>();
     for (const phase of options.resolved.phases) {
       if (contracts.has(phase.id)) {
         throw makeRealmError("SCHEMA_INVALID");
       }
       contracts.set(phase.id, validateEgressAllow(phase.egress));
+      phases.set(phase.id, phase);
     }
     const initial = contracts.get(options.resolved.initial);
     if (initial === undefined) {
@@ -117,6 +131,7 @@ export class PhaseEgressContracts {
     this.#audit = options.audit;
     this.#correlationId = options.correlationId ?? newCorrelationId;
     this.#contracts = contracts;
+    this.#phases = phases;
     this.#successors = successors;
     this.#widen = options.widen ?? ((rules): readonly EgressRule[] => rules);
     this.#store = options.store;
@@ -138,6 +153,23 @@ export class PhaseEgressContracts {
   // The phase in force and its rules. The rules are the effective egress list: render them, never the policy's.
   current(): EgressPhaseView {
     return { phase: this.#phase, rules: this.#rules, next: this.#successors.get(this.#phase) ?? [] };
+  }
+
+  // The scopes of the phase in force beyond egress: the workspace paths, host capabilities and brokered capability ids it is
+  // limited to. A dimension the phase does not scope is absent (the session-wide list applies).
+  scope(): PhaseScope {
+    const phase = this.#phases.get(this.#phase);
+    return phase === undefined ? {} : scopeOfPhase(phase);
+  }
+
+  // Admits a file tool's target (relative to the bound workspace root) against the phase's `paths`, or throws POLICY_DENIED.
+  admitPath(root: PinnedRoot, relPath: string): void {
+    admitPhasePath(this.scope(), root, relPath);
+  }
+
+  // Admits a brokered capability id against the phase's `brokers`, or throws POLICY_DENIED.
+  admitBroker(capabilityId: string): void {
+    admitPhaseBroker(this.scope(), capabilityId);
   }
 
   // The rules in force now: the current phase's contract plus the live break-glass egress grants. A sandbox create renders
@@ -187,6 +219,7 @@ export class PhaseEgressContracts {
     }
     const before = this.#record;
     let linked: EgressPhaseRecord | undefined;
+    let retirement: PhaseRetirementReceipt | undefined;
     try {
       linked = this.#persist(target, this.#sandboxPhase);
     } catch (error: unknown) {
@@ -194,6 +227,10 @@ export class PhaseEgressContracts {
       throw error;
     }
     try {
+      const left = this.#phases.get(from);
+      if (linked !== undefined && left !== undefined) {
+        retirement = issuePhaseRetirement({ sessionId: this.#sessionId, phase: left, next: target, seq: linked.seq, prevLink: linked.prev, anchor: linked.digest });
+      }
       // The result line carries the new link's digest: it is the anchor the persisted record is read back against.
       this.#write(AUDIT_END, "ok", path, correlationId, linked?.digest);
     } catch (error: unknown) {
@@ -204,7 +241,7 @@ export class PhaseEgressContracts {
     }
     this.#phase = target;
     this.#rules = rules;
-    return { ...this.current(), from, switched: true };
+    return { ...this.current(), from, switched: true, ...(retirement === undefined ? {} : { retirement }) };
   }
 
   #persist(phase: string, sandboxPhase: string | null): EgressPhaseRecord | undefined {

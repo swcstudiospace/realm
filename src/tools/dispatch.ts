@@ -153,6 +153,8 @@ export interface ToolDispatcherDeps {
   // The daemon-side git runner (P-SPE-26, ruling B): one constructed git argv in the bound
   // workspace, run host-side. Absent, the git tool refuses POLICY_DENIED (not configured).
   readonly runGit?: GitRunner;
+  // The confinement phase's path scope (FF-C-5): asked with a file tool's workspace-relative path; throws POLICY_DENIED outside it.
+  readonly admitPath?: (relPath: string) => void;
 }
 
 export interface StatusValue {
@@ -379,6 +381,7 @@ export class ToolDispatcher {
       locks: deps.locks,
       credentialAllow: deps.policy.credentialAllow,
       mutationGate: () => deps.controller.mutationGate(),
+      ...(deps.admitPath === undefined ? {} : { admitPath: deps.admitPath }),
       ...(budgets === undefined ? {} : { checkWrite: (bytes: number): void => { budgets.checkWrite(bytes); } }),
     };
   }

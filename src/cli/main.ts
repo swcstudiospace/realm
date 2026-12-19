@@ -1019,9 +1019,9 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
     case "broker":
       return runBrokerCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
     case "confinement":
-      return runConfinementCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, policyPath: defaultPolicyPath(stateDir), cwd: deps.cwd ?? process.cwd(), image: runtimeConfig.image, now: resolved.now });
+      return runConfinementCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, policyPath: defaultPolicyPath(stateDir), stateDir, cwd: deps.cwd ?? process.cwd(), image: runtimeConfig.image, now: resolved.now });
     case "drift":
-      return runDriftCommand(parsed.words, { stateDir, cwd: deps.cwd ?? process.cwd(), now: resolved.now });
+      return runDriftCommand(parsed.words, { stateDir, cwd: deps.cwd ?? process.cwd(), now: resolved.now, policyPath: defaultPolicyPath(stateDir) });
     case "break-glass":
       return runBreakGlassCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: deps.cwd ?? process.cwd() });
     case "preflight":

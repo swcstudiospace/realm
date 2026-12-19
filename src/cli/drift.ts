@@ -9,7 +9,9 @@
 // its baseline is not reported as matching. Exit 2 is a usage error. The workspace defaults to the current directory.
 //
 // The confinement phase in force (Realm 20 E10) is shown beside the report when the session persisted one: a line in the text form
-// and an `egressPhase` member in --json. It does not change the exit code.
+// and an `egressPhase` member in --json. It does not change the exit code. When the phase scopes paths, tools or brokers
+// (FF-C-5), a scope line and the `scope` member of `egressPhase` show those limits too; they come from the policy's merged overlay,
+// so an unloadable policy shows `unreadable` there instead.
 //
 // The baseline is the one declared in this repository (the configured image digest, sandbox/expected-digests.json toolchains, the
 // policy digest recorded when the daemon loaded the policy, the hardening verifier); the external environment-parity programme
@@ -19,7 +21,9 @@ import { selectionOf } from "../daemon/client.js";
 import { RealmError } from "../core/errors.js";
 import { isDriftReportStale, type DriftReport } from "../health/drift.js";
 import { readDriftReport } from "../health/drift-store.js";
+import { loadPolicyFile } from "../core/policy.js";
 import { readPersistedEgressPhase, type PersistedEgressPhase } from "../runtime/egress-phase-store.js";
+import { scopeOfPhase, type PhaseScope } from "../runtime/phase-scope.js";
 import type { CliResult } from "./main.js";
 
 const DRIFT_USAGE =
@@ -30,6 +34,8 @@ interface DriftDeps {
   // The directory used when --workspace is absent.
   readonly cwd: string;
   readonly now: () => Date;
+  // The policy file whose merged confinement overlay names the phase's scopes. Absent, no scope is shown.
+  readonly policyPath?: string;
 }
 
 interface DriftArgs {
@@ -68,7 +74,36 @@ function egressLine(phase: PersistedEgressPhase): string | undefined {
     : `  egress phase: ${phase.phase} (${String(phase.seq)} switches; sandbox rendered from ${phase.sandboxPhase ?? "no phase"})`;
 }
 
-function textOf(report: DriftReport, stale: boolean, phase: PersistedEgressPhase): string {
+// The scope of the phase in force beyond egress: undefined when there is none to show (no policy path, no phase, or a phase that
+// scopes nothing), "unreadable" when the policy does not load.
+function scopeOf(policyPath: string | undefined, phase: PersistedEgressPhase): PhaseScope | "unreadable" | undefined {
+  if (policyPath === undefined || phase.status !== "present") {
+    return undefined;
+  }
+  let scope: PhaseScope | undefined;
+  try {
+    const contract = loadPolicyFile(policyPath).confinement?.resolved?.phases.find((candidate) => candidate.id === phase.phase);
+    scope = contract === undefined ? undefined : scopeOfPhase(contract);
+  } catch {
+    return "unreadable";
+  }
+  return scope === undefined || Object.keys(scope).length === 0 ? undefined : scope;
+}
+
+function scopeLine(scope: PhaseScope | "unreadable"): string {
+  if (scope === "unreadable") {
+    return "  phase scope: unreadable (the policy does not load)";
+  }
+  const listed = (items: readonly string[]): string => (items.length === 0 ? "none" : items.join(", "));
+  const parts = [
+    ...(scope.paths === undefined ? [] : [`paths ${listed(scope.paths)}`]),
+    ...(scope.tools === undefined ? [] : [`tools ${listed(scope.tools)}`]),
+    ...(scope.brokers === undefined ? [] : [`brokers ${listed(scope.brokers)}`]),
+  ];
+  return `  phase scope: ${parts.join("; ")}`;
+}
+
+function textOf(report: DriftReport, stale: boolean, phase: PersistedEgressPhase, scope: PhaseScope | "unreadable" | undefined): string {
   const lines = [`realm drift: session ${report.sessionId} ${report.drifted ? "drifted" : "clean"} (observed ${report.at})`];
   for (const entry of report.dimensions) {
     lines.push(
@@ -82,6 +117,9 @@ function textOf(report: DriftReport, stale: boolean, phase: PersistedEgressPhase
   const egress = egressLine(phase);
   if (egress !== undefined) {
     lines.push(egress);
+  }
+  if (scope !== undefined) {
+    lines.push(scopeLine(scope));
   }
   if (stale) {
     lines.push("  note: the report is stale; the daemon's sentinel has not written a newer one");
@@ -115,11 +153,14 @@ export function runDriftCommand(words: readonly string[], deps: DriftDeps): CliR
   const { report } = reading;
   const stale = isDriftReportStale(report, deps.now().getTime());
   const phase = readPersistedEgressPhase(deps.stateDir, sessionId);
+  const scope = scopeOf(deps.policyPath, phase);
   // A dimension that could not be read is not shown to match, so it exits like a drift.
   const unshown = report.drifted || report.dimensions.some((entry) => entry.status === "unavailable");
   return {
     exitCode: unshown || stale ? 1 : 0,
-    stdout: args.json ? `${JSON.stringify(phase.status === "absent" ? report : { ...report, egressPhase: phase })}\n` : textOf(report, stale, phase),
+    stdout: args.json
+      ? `${JSON.stringify(phase.status === "absent" ? report : { ...report, egressPhase: scope === undefined ? phase : { ...phase, scope } })}\n`
+      : textOf(report, stale, phase, scope),
     stderr: stale ? `realm drift: the report for session ${sessionId} is stale\n` : "",
   };
 }

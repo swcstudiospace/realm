@@ -3,9 +3,10 @@
 //
 // The graph is the declarative input: phases (nodes) that each declare what they need, and edges that order them.
 // A phase declares `hosts` (its egress contract: exact host:port destinations, with one justification for the
-// contract), `paths` (absolute directories it works in) and `tools` (the host capabilities it calls). The overlay is
+// contract), `paths` (absolute directories it works in), `tools` (the host capabilities it calls) and optionally `brokers` (the
+// brokered capabilities it uses). The overlay is
 // the derived output: the session-wide ceiling (the union over the phases, already narrowed to the base policy), the
-// per-phase egress contracts, and the order. The overlay is a separate file named by the policy key
+// per-phase egress contracts (and, optionally, the per-phase paths, tools and brokers scopes), and the order. The overlay is a separate file named by the policy key
 // confinement.overlayPath; the base policy file is never rewritten by it (policy.ts merges it at load, and the merge
 // can only narrow).
 //
@@ -18,6 +19,7 @@ import { createHash } from "node:crypto";
 import { isAbsolute, normalize, relative, sep } from "node:path";
 import type { EgressRule } from "../contract/validate.js";
 import { validateEgressAllow } from "../runtime/egress.js";
+import { CAPABILITY_ID_PATTERN } from "./broker-registry.js";
 import { makeRealmError } from "./errors.js";
 
 const CONFINEMENT_GRAPH_VERSION = 1;
@@ -31,6 +33,7 @@ export const CONFINEMENT_MAX_BYTES = 262_144;
 const MAX_PHASES = 64;
 const MAX_HOSTS = 64;
 const MAX_PATHS = 64;
+const MAX_BROKERS = 64;
 const MAX_EDGES = 512;
 const MAX_JUSTIFICATION_CHARS = 256;
 const MAX_PATH_CHARS = 4096;
@@ -55,6 +58,11 @@ const PHASE_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,62}$/;
 const DIGEST_PATTERN = /^sha256:[0-9a-f]{64}$/;
 
 // One phase of the graph: its egress contract and the other needs it declares. Lists are deduplicated and sorted.
+//
+// Each of `paths`, `tools` and `brokers` scopes its dimension for that phase (Realm 20 E4, FF-C-5): a phase that declares a
+// non-empty `paths` or `tools` may use only those while it is in force, and one that declares none keeps the session-wide
+// list of the overlay (the union over the phases), as before per-phase scoping existed. `brokers` has no always-needed entry
+// to fall back on, so its absence keeps every broker and a declared empty list means no broker in that phase.
 export interface GraphPhase {
   readonly id: string;
   // Why the egress contract exists. Empty only when the phase declares no hosts.
@@ -62,6 +70,8 @@ export interface GraphPhase {
   readonly hosts: readonly EgressRule[];
   readonly paths: readonly string[];
   readonly tools: readonly ConfinementTool[];
+  // The ids of the brokered capabilities the phase may use (policy keys brokers and gitCredentials, where git is `git`).
+  readonly brokers?: readonly string[];
 }
 
 // One ordering edge of the confinement graph: phase `from` precedes phase `to`.
@@ -79,11 +89,17 @@ export interface ConfinementGraph {
   readonly edges: readonly GraphEdge[];
 }
 
-// One phase of the overlay: the egress contract the daemon applies while the session is in that phase.
+// One phase of the overlay: the egress contract the daemon applies while the session is in that phase, and the scopes of the
+// other dimensions. A member that is present scopes its dimension for the phase (an empty list admits nothing); an absent
+// member leaves the dimension at the session-wide overlay list. Each scope can only narrow: `paths` lie inside the overlay's
+// workspaceRoots, `tools` inside its capabilities, and `brokers` are checked against the base policy by compare.
 export interface OverlayPhase {
   readonly id: string;
   readonly justification: string;
   readonly egress: readonly EgressRule[];
+  readonly paths?: readonly string[];
+  readonly tools?: readonly ConfinementTool[];
+  readonly brokers?: readonly string[];
 }
 
 // The derived artifact. egressAllow, workspaceRoots and capabilities are session-wide ceilings that the loader
@@ -204,6 +220,16 @@ function toolsOf(value: unknown): readonly ConfinementTool[] {
   return [...new Set(tools)].sort(byCodeUnit);
 }
 
+function brokersOf(value: unknown): readonly string[] {
+  const ids = listOf(value, MAX_BROKERS).map((item): string => {
+    if (typeof item !== "string" || !CAPABILITY_ID_PATTERN.test(item)) {
+      return fail();
+    }
+    return item;
+  });
+  return [...new Set(ids)].sort(byCodeUnit);
+}
+
 // The grant key of an egress rule: the host is matched case-insensitively, as the supervisor resolves it.
 export function egressKey(rule: EgressRule): string {
   return `${rule.host.toLowerCase()}:${String(rule.port)}`;
@@ -309,7 +335,7 @@ function initialOf(value: unknown, phaseIds: readonly string[], edges: readonly 
 
 function graphPhaseOf(value: unknown): GraphPhase {
   const record = closedRecord(value, ["id", "justification", "needs"]);
-  const needs = closedRecord(record["needs"] ?? {}, ["hosts", "paths", "tools"]);
+  const needs = closedRecord(record["needs"] ?? {}, ["hosts", "paths", "tools", "brokers"]);
   const hosts = rulesOf(needs["hosts"] ?? [], MAX_HOSTS);
   const justification =
     record["justification"] === undefined && hosts.length === 0 ? "" : justificationOf(record["justification"]);
@@ -319,6 +345,7 @@ function graphPhaseOf(value: unknown): GraphPhase {
     hosts,
     paths: pathsOf(needs["paths"] ?? []),
     tools: toolsOf(needs["tools"] ?? []),
+    ...(needs["brokers"] === undefined ? {} : { brokers: brokersOf(needs["brokers"]) }),
   };
 }
 
@@ -356,6 +383,8 @@ export function confinementGraphDigest(graph: ConfinementGraph): string {
       hosts: phase.hosts,
       paths: phase.paths,
       tools: phase.tools,
+      // Only a declared list is digested, so the digest of a graph that declares none is what it was before brokers existed.
+      ...(phase.brokers === undefined ? {} : { brokers: phase.brokers }),
     })),
     edges: graph.edges,
   });
@@ -374,7 +403,7 @@ function digestField(value: unknown): string {
 }
 
 function overlayPhaseOf(value: unknown): OverlayPhase {
-  const record = closedRecord(value, ["id", "justification", "egress"]);
+  const record = closedRecord(value, ["id", "justification", "egress", "paths", "tools", "brokers"]);
   const egress = rulesOf(record["egress"], MAX_HOSTS);
   const justification = record["justification"];
   if (typeof justification !== "string" || justification.length > MAX_JUSTIFICATION_CHARS || hasControlCharacter(justification)) {
@@ -383,12 +412,19 @@ function overlayPhaseOf(value: unknown): OverlayPhase {
   if (egress.length > 0 && justification.length === 0) {
     return fail();
   }
-  return { id: phaseIdOf(record["id"]), justification, egress };
+  return {
+    id: phaseIdOf(record["id"]),
+    justification,
+    egress,
+    ...(record["paths"] === undefined ? {} : { paths: pathsOf(record["paths"]) }),
+    ...(record["tools"] === undefined ? {} : { tools: toolsOf(record["tools"]) }),
+    ...(record["brokers"] === undefined ? {} : { brokers: brokersOf(record["brokers"]) }),
+  };
 }
 
 // Parses an overlay document. Besides the closed schema it checks that every phase contract is a subset of the
-// session-wide egress ceiling and that the phases and edges form the same kind of graph the parser above admits.
-// Whether the overlay narrows a given base policy is not decided here (compare and
+// session-wide egress ceiling, that every phase's paths and tools lie inside the overlay's workspaceRoots and capabilities,
+// and that the phases and edges form the same kind of graph the parser above admits. Whether the overlay narrows a given base policy is not decided here (compare and
 // applyConfinementOverlay do).
 export function parseConfinementOverlay(text: string): ConfinementOverlay {
   const root = closedRecord(parseText(text), [
@@ -413,8 +449,15 @@ export function parseConfinementOverlay(text: string): ConfinementOverlay {
   if (ids.length === 0 || new Set(ids).size !== ids.length) {
     fail();
   }
+  const workspaceRoots = pathsOf(root["workspaceRoots"]);
+  const capabilities = toolsOf(root["capabilities"]);
   for (const phase of phases) {
-    if (!phase.egress.every((rule) => ceiling.has(egressKey(rule)))) {
+    // A phase's scopes are subsets of the session-wide lists: a phase can narrow the overlay, never widen it.
+    if (
+      !phase.egress.every((rule) => ceiling.has(egressKey(rule))) ||
+      !(phase.paths ?? []).every((path) => workspaceRoots.some((rootPath) => isPathInside(rootPath, path))) ||
+      !(phase.tools ?? []).every((tool) => capabilities.includes(tool))
+    ) {
       fail();
     }
   }
@@ -427,8 +470,8 @@ export function parseConfinementOverlay(text: string): ConfinementOverlay {
     graphDigest: digestField(root["graphDigest"]),
     inventoryDigest: digestField(root["inventoryDigest"]),
     egressAllow,
-    workspaceRoots: pathsOf(root["workspaceRoots"]),
-    capabilities: toolsOf(root["capabilities"]),
+    workspaceRoots,
+    capabilities,
     initial,
     phases,
     edges,

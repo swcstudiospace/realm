@@ -712,10 +712,11 @@ and anything else is `SCHEMA_INVALID`:
       "needs": {
         "hosts": [{ "host": "registry.npmjs.org", "port": 443 }],
         "paths": ["/work/project"],
-        "tools": ["fs.read", "fs.write", "exec.argv"]
+        "tools": ["fs.read", "fs.write", "exec.argv"],
+        "brokers": ["npm"]
       }
     },
-    { "id": "test", "needs": { "paths": ["/work/project"], "tools": ["fs.read", "exec.argv"] } }
+    { "id": "test", "needs": { "paths": ["/work/project/test"], "tools": ["fs.read", "exec.argv"], "brokers": [] } }
   ],
   "edges": [{ "from": "build", "to": "test" }]
 }
@@ -728,6 +729,11 @@ and anything else is `SCHEMA_INVALID`:
 - `needs.paths` are absolute, normalised directories with no trailing slash. `needs.tools` are host capability names,
   one of `daemon.attach`, `exec.argv`, `exec.shell`, `fs.destructive`, `fs.list`, `fs.read`, `fs.write`,
   `knowledge.read` and `realm.heal` (`daemon.attach` is always kept when the policy grants it).
+- `needs.brokers` (optional) are the ids of the brokered capabilities the phase may use (the policy `brokers` ids, and
+  `git` for `gitCredentials`).
+- `paths`, `tools` and `brokers` also scope the phase itself (see "Per-phase scopes" below): a non-empty `paths` or
+  `tools` limits the phase to those while it is in force, an empty or absent one keeps the session-wide list, and
+  `brokers` limits the phase to the listed ids when present (an empty list means no broker) and keeps every broker when absent.
 - `edges` order the phases. The graph must be acyclic, every phase must be reachable from `initial`, and `initial`
   (the one source phase when omitted) has no incoming edge. Phases and edges are normalised, so the same graph in any
   order gives the same overlay.
@@ -751,17 +757,22 @@ Other lanes consume this API; it is deliberately small.
   `environment-parity inventory consumed`; so a grant that the policy and the overlay both over-grant fails the load
   and `derive` instead of passing as reproduced. The external programme's own inventory is not available to this
   repository: the document is the format this build consumes, and what lists the grants is the operator's.
-  Per-phase scoping of paths, tools and brokered capabilities, and a retirement proof for the manual policy, are not
-  implemented: only egress is per-phase.
+  A retirement proof for the manual policy (the proof that the overlay may replace it) is not implemented.
 - `derive(graph, basePolicy)` returns `{ ok, overlay, trace, comparison }`. The base is only read. A grant that
   a phase asks for and the base does not hold (an egress rule, a path outside every root, `exec.shell` while
   `shellEnabled` is false) is refused with `POLICY_DENIED`, named in the trace with its phases, and left out of the
   overlay, so the overlay is always a subset of the base; `ok` is then false. The trace has one entry per requested
   grant (`granted` with the base grants that cover it, or `refused`) and is sorted by grant id.
+- The inventory also carries `brokers` (the sorted ids of the policy's brokered capabilities, `git` for `gitCredentials`)
+  when the policy declares any. They are no grants of the inventory and are not in `inventoryDigest`, so an overlay derived
+  before per-phase scoping still loads; they bound what a phase's `brokers` scope may name.
 - `compare(overlay, inventory)` returns, per grant, `reproduced`, `tightened` or `WIDENED`, with counts and `ok`
   (false on any `WIDENED`). A base grant the overlay keeps is reproduced, one it drops or narrows is tightened, and
   a grant the overlay holds that the base does not is `WIDENED` (a path inside a base root is a narrowing of that
-  root, not a widening). Any `WIDENED` grant fails closed: the CLI exits 1 and the policy load refuses.
+  root, not a widening). A phase scope that widens is `WIDENED` too, whatever produced the overlay: a phase path outside
+  every overlay root (`workspace-root:<path>`), a phase tool outside the overlay's capabilities (`capability:*:<tool>`) and a
+  phase broker the base policy does not declare (`broker:<id>`). Any `WIDENED` grant fails closed: the CLI exits 1 and the
+  policy load refuses.
 - `applyConfinementOverlay(policy, overlay, parity?)` is the merge described above; it throws `POLICY_DENIED` when
   `compare` is not ok.
 
@@ -816,6 +827,55 @@ audit line leaves a record the chain does not anchor, and is refused the same wa
 (`egressPhase`: `phase`, `sandboxPhase`, `appliedToSandbox`) for a session with an overlay, and `realm drift` shows it
 beside the drift report (a text line, and an `egressPhase` member of `--json`; it shows `unreadable`, and no phase, for a
 record the audit chain does not anchor).
+
+### Per-phase scopes: paths, tools and brokers (Realm 20, E4, FF-C-5)
+
+Egress is not the only dimension a phase narrows. An overlay phase may also carry `paths` (absolute directories),
+`tools` (host capabilities) and `brokers` (brokered capability ids); a member that is present limits the dimension to
+exactly its entries while the phase is in force (an empty list admits nothing), and an absent member leaves the
+session-wide list the merge already narrowed. `derive` writes a member for each dimension the graph phase declares
+(`paths` and `tools` when non-empty, `brokers` when declared at all), keeps only what the base admits (the rest is
+refused in the trace), and keeps `daemon.attach` in a scoped `tools` list when the ceiling has it, so a host can always
+attach and retry. Each scope can only narrow: the overlay parser refuses (`SCHEMA_INVALID`) a phase path outside the
+overlay's `workspaceRoots` and a phase tool outside its `capabilities`, and `compare` marks a widening `WIDENED` (above).
+
+A switch applies the new phase's scopes at the same time as its egress contract, because they are held by the one persisted,
+audited, hash-chained phase (`PhaseEgressContracts.scope()`), through the admission seams that already exist, with no new
+enforcement point:
+
+- `tools`: the capability gate refuses a call whose capability the phase does not list, `POLICY_DENIED`, even when the host's
+  token carries it. The phase is read on every check, so a switch applies to the next call. A call that needs no capability
+  (`status`) is unaffected.
+- `brokers`: the broker refuses a capability id the phase does not list, `POLICY_DENIED`, after the admission line and
+  before the host and egress checks resolve anything, so no credential is resolved.
+- `paths`: the workspace file handlers (`read`, `list`, `write`, `edit`) canonicalise the target (symlinks resolved, a file the
+  call would create judged by where it would land) and refuse one outside the real path of every phase path with
+  `POLICY_DENIED`, before any audit line. A phase path that does not exist admits nothing.
+
+Known limit: `paths` scope the four file tools only. An `exec`, `run_code` or `git` call acts on the sandbox or the bound
+workspace as a whole, so it is held back by the phase's `tools` list (`exec.argv`, `exec.shell`, `fs.write`), not by `paths`; a
+path scope is not containment against a process the phase may start. As with egress, the scopes govern the daemon's own
+decisions; a sandbox that is already running keeps its create-time network policy (see above).
+
+`realm status` and the `egress-phase` reply show the phase's scope (a `scope` member of `egressPhase`, and of the reply) only
+when it scopes a dimension, and `realm drift` shows a `phase scope` line and the same member of its `egressPhase`, read from
+the policy's merged overlay (`unreadable` when the policy does not load).
+
+#### Phase retirement receipt
+
+When a switch leaves a phase and the phase is persisted, the daemon issues a self-verifying receipt of the phase it left
+(`src/core/phase-retirement.ts`, contract `realm-phase-retirement` version 1) as the `retirement` member of the switch reply:
+the session, the retired phase and the phase entered, `seq` and `prevLink`, the `anchor`, and `dimensions` (sorted: `egress`
+always, and `paths`, `tools` and `brokers` when the retired phase scoped them, each with its entry count and the digest of its
+sorted entries). The `anchor` is the digest of the new link of the phase chain, which the `egress.phase.end` result line of the
+same switch carries as its `sha256`, and `digest` is the canonical digest over every other member.
+
+`realm confinement verify <receipt file> [--offline]` accepts it only when its shape and digest hold (`malformed`,
+`digest-mismatch`), the anchor is the link digest of the entered phase, `seq` and `prevLink` (`link-mismatch`), and the
+session's audit chain verifies and holds the `egress.phase.end` line with that anchor (`unanchored:<verdict>`); `--offline`
+skips the last check and says so (`anchor: "skipped"`). The file may be the bare receipt or the whole switch reply. Exit 0 only
+when accepted. The digest alone proves the body is unchanged since it was built, not that the switch happened; the chain
+anchor does, with the audit chain's own residual limit (a same-user process that can rewrite the chain whole).
 
 An overlay is refused (`POLICY_DENIED`, and a `fail` for the `confinement` doctor item) when `capabilityTokens.mode` is
 not `enforce`: its capability ceiling is applied only by the capability gate, which does not exist with tokens off.
