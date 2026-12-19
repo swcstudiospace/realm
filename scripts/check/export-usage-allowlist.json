@@ -213,11 +213,6 @@
       "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the transition verdict over the published contract; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
     },
     {
-      "file": "src/core/events.ts",
-      "name": "RealmEvent",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
       "file": "src/core/status.ts",
       "name": "StatusSnapshot",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
@@ -1751,11 +1746,6 @@
       "file": "src/core/binding-receipt.ts",
       "name": "BINDING_RECEIPT_DEFAULT_TTL_SECONDS",
       "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt's default ttl as a published bound of the contract; referenced only by tests until consumers cite it"
-    },
-    {
-      "file": "src/core/binding-receipt.ts",
-      "name": "BindingReceipt",
-      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt data shape itself, the contract's central type; producers and consumers infer it from issue/verify until a consumer annotates it directly"
     },
     {
       "file": "src/core/binding-receipt.ts",

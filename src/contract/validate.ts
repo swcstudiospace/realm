@@ -93,6 +93,8 @@ export interface BrokerCapabilityPolicy {
   readonly paths: readonly string[];
   readonly ttlSeconds?: number;
   readonly rate?: BrokerRatePolicy;
+}
+
 // The budgets policy key (Realm 20, E15): per-sandbox resource budgets. Every dimension is optional and an absent one
 // has no budget; the key itself is absent unless the policy names it, and a policy without it behaves exactly as before.
 // cpu (cores), memoryMb and pids tighten the container limits at create; diskMb bounds the session's persisted

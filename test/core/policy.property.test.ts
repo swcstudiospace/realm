@@ -59,13 +59,8 @@ function defaultOf(property: SchemaProperty): unknown {
   }
   return Object.fromEntries(Object.entries(property.properties).map(([key, member]) => [key, defaultOf(member)]));
 }
-// A key whose schema declares no default (brokers: absent means none declared) is absent from a loaded policy, not undefined.
-const DEFAULTS = Object.fromEntries(
-  Object.entries(schema.properties)
-    .map(([key, property]) => [key, defaultOf(property)] as const)
-    .filter(([, value]) => value !== undefined),
-);
-// A top-level key with no default of its own (budgets) is absent from a loaded policy that does not name it.
+// A top-level key with no default of its own (brokers: absent means none declared; budgets: absent means no budgets) is
+// absent from a loaded policy that does not name it, not undefined and not filled from its members' defaults.
 const DEFAULTS = Object.fromEntries(
   Object.entries(schema.properties)
     .filter(([, property]) => property.default !== undefined)
