@@ -163,7 +163,12 @@ void test("FF-R-8: each boundary reached is emitted as realm.checkpoint.boundary
       },
     },
   };
-  await assert.rejects(runSnapshotBoundary(deps, withSession(f, "active"), { phase: "plan" }), codeIs("LOCK_CONFLICT"));
+  // The boundary is stop-free, so a refusal here is the disk budget's: the copy would overshoot diskMb.
+  writeFileSync(join(f.ws, "blob.bin"), Buffer.alloc(3 * 1024 * 1024, 1));
+  await assert.rejects(
+    runSnapshotBoundary({ ...deps, policyBudgets: { diskMb: 4, softRatio: 0.8 } }, f.resolved, { phase: "plan" }),
+    (error: unknown) => error instanceof BudgetExceededError,
+  );
   assert.equal(emitted.length, 0);
   const first = await runSnapshotBoundary(deps, f.resolved, { phase: "plan", label: "end" });
   await runSnapshotBoundary(deps, f.resolved, { phase: "plan", label: "end" });
@@ -178,7 +183,6 @@ void test("FF-R-8: each boundary reached is emitted as realm.checkpoint.boundary
   assert.equal(boundary.payload["phase"], "plan");
 });
 
-void test("handler: the receipt digest is recorded, and a session that is not unbound refuses with the library's code", async (t) => {
 void test("handler: the receipt digest is recorded, and a live session is snapshotted without being stopped", async (t) => {
   const f = fixture(t);
   const deps = { stateDir: f.state, quota: {}, logger: f.logger };

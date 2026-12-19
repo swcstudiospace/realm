@@ -497,10 +497,9 @@ export function parseControlSelection(
       rollback: { toSeq: rollbackToSeq(params["toSeq"]), planDigest: digest, ...(typeof fence === "number" ? { fence } : {}) },
     };
   }
-  // snapshot-boundary (E2) carries selection + phase, and optionally a label and a receipt digest.
+  // snapshot-boundary (E2) carries selection + phase, and optionally a label, an iteration and a receipt digest.
   if (method === "snapshot-boundary") {
-    if (!Object.keys(params).every((key) => ["selection", "phase", "label", "receiptDigest", "fence", "token"].includes(key)) || !guardMembersOk(params)) {
-    if (!Object.keys(params).every((key) => ["selection", "phase", "label", "iteration", "receiptDigest"].includes(key))) {
+    if (!Object.keys(params).every((key) => ["selection", "phase", "label", "iteration", "receiptDigest", "fence", "token"].includes(key)) || !guardMembersOk(params)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const phase = optionalText(params["phase"], isSafeId);

@@ -74,8 +74,7 @@ import { lookupPairs, recordPair, type CheckpointPairInput } from "../session/pa
 
 export const CHECKPOINT_USAGE =
   "realm checkpoint: usage: realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>" +
-  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--receipt <absolute file>] [--fence <fencing token>]" +
-  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>] [--receipt <absolute file>]" +
+  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>] [--receipt <absolute file>] [--fence <fencing token>]" +
   " | realm checkpoint restore --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>]" +
   " | realm checkpoint lineage (--workspace <absolute path> | --session <sessionId>) [--json]" +
   " | realm checkpoint verify (--workspace <absolute path> | --session <sessionId>) [--head <hash>]" +
@@ -347,7 +346,8 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
   }
   const rewind = parseRewindArgs(words);
   const direct = rewind === undefined ? (parseBoundaryArgs(words) ?? parseCheckpointArgs(words)) : undefined;
-  if (rewind === undefined && direct === undefined) {
+  const workspace = rewind?.workspace ?? direct?.workspace;
+  if (workspace === undefined) {
     return { exitCode: 2, stdout: "", stderr: `${CHECKPOINT_USAGE}\n` };
   }
   const resolved = configOf(deps);
@@ -359,7 +359,7 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
   // The same selection realm status --workspace makes: the canonical root and the session it maps to.
   let selection: ControlSelection;
   try {
-    selection = selectionOf((rewind ?? direct)?.workspace ?? "");
+    selection = selectionOf(workspace);
   } catch (error) {
     return refusal(error);
   }
@@ -604,22 +604,12 @@ async function runLibrary(
         ...(admit === undefined ? {} : { admit }),
         phase: args.phase,
         ...(args.label === undefined ? {} : { label: args.label }),
+        ...(args.iteration === undefined ? {} : { iteration: args.iteration }),
         ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
       });
       // This process took the snapshot, so it reports it (the daemon reports the ones it takes).
       onBoundary(taken);
       return boundaryOutput(taken);
-      return boundaryOutput(
-        await takeBoundarySnapshot({
-          ...scope,
-          quota,
-          ...(admit === undefined ? {} : { admit }),
-          phase: args.phase,
-          ...(args.label === undefined ? {} : { label: args.label }),
-          ...(args.iteration === undefined ? {} : { iteration: args.iteration }),
-          ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
-        }),
-      );
     }
     const result: CheckpointResult = await snapshotRecorded({
       ...scope,

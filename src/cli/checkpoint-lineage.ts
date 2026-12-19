@@ -95,8 +95,7 @@ export function parseBoundaryArgs(words: readonly string[]): BoundaryArgs | unde
   if (command !== "boundary") {
     return undefined;
   }
-  const flags = flagsOf(rest, ["--workspace", "--phase", "--label", "--receipt", "--fence"], []);
-  const flags = flagsOf(rest, ["--workspace", "--phase", "--label", "--iteration", "--receipt"], []);
+  const flags = flagsOf(rest, ["--workspace", "--phase", "--label", "--iteration", "--receipt", "--fence"], []);
   const workspace = flags?.values.get("--workspace");
   const phase = flags?.values.get("--phase");
   const label = flags?.values.get("--label");
@@ -110,10 +109,9 @@ export function parseBoundaryArgs(words: readonly string[]): BoundaryArgs | unde
     !isAbsolutePath(workspace) ||
     !isSessionId(phase) ||
     (label !== undefined && !isSessionId(label)) ||
+    (iteration !== undefined && !isSessionId(iteration)) ||
     (receiptFile !== undefined && !isAbsolutePath(receiptFile)) ||
     (fence !== undefined && !(Number.isSafeInteger(fence) && fence >= 1))
-    (iteration !== undefined && !isSessionId(iteration)) ||
-    (receiptFile !== undefined && !isAbsolutePath(receiptFile))
   ) {
     return undefined;
   }

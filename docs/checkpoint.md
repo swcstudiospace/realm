@@ -9,8 +9,7 @@ The command is RES-04 (decision D19-6 and D19-9, `docs/integration/runtime-decis
 ```
 realm checkpoint create --workspace <absolute dir> --id <checkpoint-id>
 realm checkpoint restore --workspace <absolute dir> --id <checkpoint-id>
-realm checkpoint boundary --workspace <absolute dir> --phase <phase> [--label <label>] [--receipt <absolute file>] [--fence <fencing token>]
-realm checkpoint boundary --workspace <absolute dir> --phase <phase> [--label <label>] [--iteration <iteration>] [--receipt <absolute file>]
+realm checkpoint boundary --workspace <absolute dir> --phase <phase> [--label <label>] [--iteration <iteration>] [--receipt <absolute file>] [--fence <fencing token>]
 realm checkpoint restore --workspace <absolute dir> --phase <phase> [--label <label>] [--iteration <iteration>]
 realm checkpoint lineage (--workspace <absolute dir> | --session <session-id>) [--json]
 realm checkpoint verify (--workspace <absolute dir> | --session <session-id>) [--head <hash>]
