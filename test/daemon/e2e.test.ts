@@ -296,6 +296,7 @@ void test("doctor through the CLI against the fake-backed daemon lists every ite
     "runtime-roots",
     "driver-socket",
     "gateway",
+    "confinement",
     "host-plugins",
     "capability-tokens",
     "omp-plugin",

@@ -1,0 +1,351 @@
+// Graph-derived confinement (Realm 20, E4): derive a sandbox policy overlay from a confinement graph, and compare
+// any overlay with the grants of a base policy, grant by grant. Pure: no file system, environment, clock or I/O.
+//
+// Hard limits, in the order the code enforces them:
+//   (a) The base policy is only read. The overlay is a separate artifact (src/core/confinement-graph.ts) that
+//       policy.ts merges at load, and applyConfinementOverlay returns a new Policy value; it writes nothing.
+//   (b) Derived confinement reproduces or tightens every grant of the base. A phase that asks for a grant the base
+//       does not hold is refused with POLICY_DENIED, named in the trace, and left out of the overlay: the overlay
+//       can only ever be a subset of the base. The merge intersects; it never widens.
+//   (c) compare() classifies every grant as reproduced, tightened or WIDENED. Any WIDENED grant fails closed: the
+//       CLI exits 1 and the loader refuses the overlay with POLICY_DENIED.
+//
+// The grant inventory is derived in-repo from the loaded policy and the keys documented in docs/policy-reference.md.
+// The external environment-parity baseline is not available to this repository, so inventory.source is
+// "in-repo-derived" and every report says the external baseline has not been consumed yet.
+
+import type { Policy } from "../contract/validate.js";
+import {
+  CONFINEMENT_OVERLAY_KIND,
+  CONFINEMENT_OVERLAY_VERSION,
+  CONFINEMENT_TOOLS,
+  confinementDigest,
+  confinementGraphDigest,
+  egressKey,
+  isPathInside,
+  type ConfinementGraph,
+  type ConfinementOverlay,
+  type ConfinementTool,
+} from "./confinement-graph.js";
+import { makeRealmError } from "./errors.js";
+
+// The kinds of grant a confinement overlay can carry and the base policy can hold.
+export type GrantKind = "egress" | "workspace-root" | "capability" | "shell" | "credential";
+
+// One authority the policy grants. The id is stable and human-readable:
+//   egress:<host>:<port>, workspace-root:<absolute path>, capability:<host or *>:<capability>, shell:enabled,
+//   credential:<pattern>.
+// `*` stands for every host without an entry in capabilityTokens.profiles.
+export interface Grant {
+  readonly id: string;
+  readonly kind: GrantKind;
+}
+
+// The grants of a base policy, by kind, that an overlay is compared against.
+export interface GrantInventory {
+  readonly source: "in-repo-derived";
+  readonly grants: readonly Grant[];
+}
+
+// How an overlay grant relates to the base policy: equal, narrower, or wider (refused).
+export type GrantStatus = "reproduced" | "tightened" | "WIDENED";
+
+// The status of one overlay grant against the base policy grant it was compared to.
+export interface GrantComparison {
+  readonly grant: string;
+  readonly kind: GrantKind;
+  readonly status: GrantStatus;
+}
+
+// The comparison of every overlay grant against the base inventory, with the overall verdict.
+export interface ComparisonReport {
+  readonly source: "in-repo-derived";
+  readonly baseline: "external baseline not yet consumed";
+  readonly entries: readonly GrantComparison[];
+  readonly reproduced: number;
+  readonly tightened: number;
+  readonly widened: number;
+  // False when any grant is WIDENED.
+  readonly ok: boolean;
+}
+
+// One derivation step: a grant a graph phase asked for and whether it was admitted or refused.
+export interface TraceEntry {
+  readonly grant: string;
+  readonly kind: GrantKind;
+  // The phases that asked for the grant; empty for an implicit grant.
+  readonly phases: readonly string[];
+  readonly outcome: "granted" | "refused";
+  // The base grants that cover it; empty when refused.
+  readonly basis: readonly string[];
+  readonly code: "POLICY_DENIED" | null;
+  readonly reason: "covered-by-base" | "implicit" | "not-in-base";
+}
+
+// The result of `derive`: the overlay, the grant-by-grant trace and the comparison against the base policy.
+export interface DerivationResult {
+  // True only when nothing was refused and nothing is WIDENED.
+  readonly ok: boolean;
+  readonly overlay: ConfinementOverlay;
+  readonly trace: readonly TraceEntry[];
+  readonly comparison: ComparisonReport;
+}
+
+const EGRESS_PREFIX = "egress:";
+const ROOT_PREFIX = "workspace-root:";
+const CAPABILITY_PREFIX = "capability:";
+const DEFAULT_HOST = "*";
+const SHELL_ID = "shell:enabled";
+const ATTACH_ID = `${CAPABILITY_PREFIX}${DEFAULT_HOST}:daemon.attach`;
+
+function byCodeUnit(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function capabilityOf(grantId: string): string {
+  return grantId.slice(grantId.lastIndexOf(":") + 1);
+}
+
+// The grants of a policy. A policy that already carries a confinement ceiling (a loaded, merged policy) reports the
+// narrowed capabilities, so the inventory is always what the daemon enforces.
+export function inventoryOf(policy: Policy): GrantInventory {
+  const byId = new Map<string, Grant>();
+  const add = (id: string, kind: GrantKind): void => {
+    byId.set(id, { id, kind });
+  };
+  for (const rule of policy.egressAllow) {
+    add(`${EGRESS_PREFIX}${egressKey(rule)}`, "egress");
+  }
+  for (const root of policy.workspaceRoots) {
+    add(`${ROOT_PREFIX}${root}`, "workspace-root");
+  }
+  const ceiling = policy.capabilityTokens?.ceiling;
+  const admitted = (capabilities: readonly string[]): readonly string[] =>
+    capabilities.filter((capability) => ceiling === undefined || ceiling.includes(capability));
+  for (const capability of admitted(CONFINEMENT_TOOLS)) {
+    add(`${CAPABILITY_PREFIX}${DEFAULT_HOST}:${capability}`, "capability");
+  }
+  for (const [host, capabilities] of Object.entries(policy.capabilityTokens?.profiles ?? {})) {
+    for (const capability of admitted(capabilities)) {
+      add(`${CAPABILITY_PREFIX}${host}:${capability}`, "capability");
+    }
+  }
+  if (policy.shellEnabled) {
+    add(SHELL_ID, "shell");
+  }
+  for (const pattern of policy.credentialAllow) {
+    add(`credential:${pattern}`, "credential");
+  }
+  const grants = [...byId.values()].sort((left, right) => byCodeUnit(left.id, right.id));
+  return { source: "in-repo-derived", grants };
+}
+
+// The digest an overlay records of the inventory it was derived against.
+export function inventoryDigest(inventory: GrantInventory): string {
+  return confinementDigest(inventory.grants.map((grant) => grant.id));
+}
+
+// The grants an overlay leaves in force over an inventory. Egress, roots and capabilities are the overlay's own lists;
+// a capability a host's own profile grants stays only when the overlay's ceiling keeps it; the shell grant stays only
+// when the ceiling carries exec.shell; credentials are not an overlay dimension and pass through unchanged.
+function derivedGrantsOf(overlay: ConfinementOverlay, inventory: GrantInventory): readonly Grant[] {
+  const derived = new Map<string, Grant>();
+  const add = (grant: Grant): void => {
+    derived.set(grant.id, grant);
+  };
+  for (const rule of overlay.egressAllow) {
+    add({ id: `${EGRESS_PREFIX}${egressKey(rule)}`, kind: "egress" });
+  }
+  for (const root of overlay.workspaceRoots) {
+    add({ id: `${ROOT_PREFIX}${root}`, kind: "workspace-root" });
+  }
+  const ceiling = new Set<string>(overlay.capabilities);
+  for (const capability of overlay.capabilities) {
+    add({ id: `${CAPABILITY_PREFIX}${DEFAULT_HOST}:${capability}`, kind: "capability" });
+  }
+  if (ceiling.has("exec.shell")) {
+    add({ id: SHELL_ID, kind: "shell" });
+  }
+  for (const grant of inventory.grants) {
+    if (grant.kind === "credential") {
+      add(grant);
+    } else if (grant.kind === "capability" && ceiling.has(capabilityOf(grant.id))) {
+      add(grant);
+    }
+  }
+  return [...derived.values()];
+}
+
+// Compares an overlay with a base inventory, grant by grant. Every base grant is reproduced (the overlay keeps it) or
+// tightened (the overlay drops it, or narrows a root to a path inside it). A grant the overlay holds that the base does
+// not is WIDENED, except a path inside a base root, which is the narrowing of that root and has no entry of its own.
+export function compare(overlay: ConfinementOverlay, inventory: GrantInventory): ComparisonReport {
+  const derived = derivedGrantsOf(overlay, inventory);
+  const derivedIds = new Set(derived.map((grant) => grant.id));
+  const baseIds = new Set(inventory.grants.map((grant) => grant.id));
+  const baseRoots = inventory.grants.filter((grant) => grant.kind === "workspace-root").map((grant) => grant.id.slice(ROOT_PREFIX.length));
+  const entries: GrantComparison[] = inventory.grants.map((grant) => ({
+    grant: grant.id,
+    kind: grant.kind,
+    status: derivedIds.has(grant.id) ? "reproduced" : "tightened",
+  }));
+  for (const grant of derived) {
+    if (baseIds.has(grant.id)) {
+      continue;
+    }
+    const narrowed =
+      grant.kind === "workspace-root" && baseRoots.some((root) => isPathInside(root, grant.id.slice(ROOT_PREFIX.length)));
+    if (!narrowed) {
+      entries.push({ grant: grant.id, kind: grant.kind, status: "WIDENED" });
+    }
+  }
+  entries.sort((left, right) => byCodeUnit(left.grant, right.grant));
+  const count = (status: GrantStatus): number => entries.filter((entry) => entry.status === status).length;
+  const widened = count("WIDENED");
+  return {
+    source: inventory.source,
+    baseline: "external baseline not yet consumed",
+    entries,
+    reproduced: count("reproduced"),
+    tightened: count("tightened"),
+    widened,
+    ok: widened === 0,
+  };
+}
+
+interface AskedGrant {
+  readonly kind: GrantKind;
+  readonly phases: string[];
+}
+
+// Derives the overlay a graph needs from a base policy, with the grant-by-grant trace and the comparison against the
+// base inventory. The base is only read. A grant the base does not hold is refused, named in the trace with
+// POLICY_DENIED, and left out of the overlay (and out of the phase contracts); the result is then not ok. The same
+// graph and policy always give the same result, in the same order.
+export function derive(graph: ConfinementGraph, base: Policy): DerivationResult {
+  const inventory = inventoryOf(base);
+  const baseIds = new Set(inventory.grants.map((grant) => grant.id));
+  const baseRoots = base.workspaceRoots;
+  const requests = new Map<string, AskedGrant>();
+  const request = (id: string, kind: GrantKind, phase: string): void => {
+    const existing = requests.get(id);
+    if (existing === undefined) {
+      requests.set(id, { kind, phases: [phase] });
+    } else if (!existing.phases.includes(phase)) {
+      existing.phases.push(phase);
+    }
+  };
+  for (const phase of graph.phases) {
+    for (const rule of phase.hosts) {
+      request(`${EGRESS_PREFIX}${egressKey(rule)}`, "egress", phase.id);
+    }
+    for (const path of phase.paths) {
+      request(`${ROOT_PREFIX}${path}`, "workspace-root", phase.id);
+    }
+    for (const tool of phase.tools) {
+      request(`${CAPABILITY_PREFIX}${DEFAULT_HOST}:${tool}`, "capability", phase.id);
+    }
+  }
+  const trace: TraceEntry[] = [];
+  const granted = new Set<string>();
+  for (const [id, asked] of requests) {
+    const basis = basisOf(id, asked.kind, baseIds, baseRoots);
+    if (basis.length > 0) {
+      granted.add(id);
+      trace.push({ grant: id, kind: asked.kind, phases: asked.phases, outcome: "granted", basis, code: null, reason: "covered-by-base" });
+    } else {
+      trace.push({ grant: id, kind: asked.kind, phases: asked.phases, outcome: "refused", basis: [], code: "POLICY_DENIED", reason: "not-in-base" });
+    }
+  }
+  // daemon.attach is the one capability every host token needs to attach at all: always in the ceiling when the base has it.
+  if (baseIds.has(ATTACH_ID) && !granted.has(ATTACH_ID)) {
+    granted.add(ATTACH_ID);
+    trace.push({ grant: ATTACH_ID, kind: "capability", phases: [], outcome: "granted", basis: [ATTACH_ID], code: null, reason: "implicit" });
+  }
+  trace.sort((left, right) => byCodeUnit(left.grant, right.grant));
+
+  const egressByKey = new Map<string, { host: string; port: number }>();
+  for (const phase of graph.phases) {
+    for (const rule of phase.hosts) {
+      if (granted.has(`${EGRESS_PREFIX}${egressKey(rule)}`)) {
+        egressByKey.set(egressKey(rule), { host: rule.host, port: rule.port });
+      }
+    }
+  }
+  const egressAllow = [...egressByKey.values()].sort((left, right) => byCodeUnit(left.host, right.host) || left.port - right.port);
+  const workspaceRoots = [...granted]
+    .filter((id) => id.startsWith(ROOT_PREFIX))
+    .map((id) => id.slice(ROOT_PREFIX.length))
+    .sort(byCodeUnit);
+  const capabilities = CONFINEMENT_TOOLS.filter((tool: ConfinementTool) => granted.has(`${CAPABILITY_PREFIX}${DEFAULT_HOST}:${tool}`));
+  const overlay: ConfinementOverlay = {
+    version: CONFINEMENT_OVERLAY_VERSION,
+    kind: CONFINEMENT_OVERLAY_KIND,
+    graphDigest: confinementGraphDigest(graph),
+    inventoryDigest: inventoryDigest(inventory),
+    egressAllow,
+    workspaceRoots,
+    capabilities,
+    initial: graph.initial,
+    phases: graph.phases.map((phase) => ({
+      id: phase.id,
+      justification: phase.justification,
+      egress: phase.hosts.filter((rule) => granted.has(`${EGRESS_PREFIX}${egressKey(rule)}`)),
+    })),
+    edges: graph.edges,
+  };
+  const comparison = compare(overlay, inventory);
+  return { ok: comparison.ok && !trace.some((entry) => entry.outcome === "refused"), overlay, trace, comparison };
+}
+
+// The base grants that cover one requested grant: empty when the base does not hold it.
+function basisOf(id: string, kind: GrantKind, baseIds: ReadonlySet<string>, baseRoots: readonly string[]): readonly string[] {
+  if (kind === "workspace-root") {
+    const path = id.slice(ROOT_PREFIX.length);
+    return baseRoots
+      .filter((root) => isPathInside(root, path))
+      .map((root) => `${ROOT_PREFIX}${root}`)
+      .sort(byCodeUnit);
+  }
+  if (!baseIds.has(id)) {
+    return [];
+  }
+  // A shell call needs both the capability and the policy's shellEnabled.
+  if (kind === "capability" && capabilityOf(id) === "exec.shell") {
+    return baseIds.has(SHELL_ID) ? [id, SHELL_ID] : [];
+  }
+  return [id];
+}
+
+// Merges an overlay into a base policy and returns the effective policy. It compares first: an overlay that widens any
+// grant of the base is refused with POLICY_DENIED and nothing is merged. Otherwise every dimension is an intersection
+// with the base, so the result can only be narrower:
+//   egressAllow      the base rules that the initial phase's contract names (the session starts in that phase);
+//   workspaceRoots   the overlay's roots that lie inside a base root;
+//   shellEnabled     the base value, and the overlay's ceiling carries exec.shell;
+//   capabilityTokens the base, plus the ceiling that profileFor applies to every host's profile;
+//   confinement      the base's overlayPath, plus `resolved`: the phase contracts and edges the daemon switches over.
+// The base policy value is not modified.
+export function applyConfinementOverlay(policy: Policy, overlay: ConfinementOverlay): Policy {
+  if (!compare(overlay, inventoryOf(policy)).ok) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const initial = overlay.phases.find((phase) => phase.id === overlay.initial);
+  const tokens = policy.capabilityTokens;
+  if (initial === undefined || tokens === undefined) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  const initialKeys = new Set(initial.egress.map(egressKey));
+  const overlayPath = policy.confinement?.overlayPath;
+  return {
+    ...policy,
+    egressAllow: policy.egressAllow.filter((rule) => initialKeys.has(egressKey(rule))),
+    workspaceRoots: overlay.workspaceRoots.filter((path) => policy.workspaceRoots.some((root) => isPathInside(root, path))),
+    shellEnabled: policy.shellEnabled && overlay.capabilities.includes("exec.shell"),
+    capabilityTokens: { ...tokens, ceiling: overlay.capabilities },
+    confinement: {
+      ...(overlayPath === undefined ? {} : { overlayPath }),
+      resolved: { initial: overlay.initial, phases: overlay.phases, edges: overlay.edges },
+    },
+  };
+}

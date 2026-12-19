@@ -110,6 +110,13 @@
         "writeBytesPerMin": { "type": "integer", "minimum": 1024 },
         "softRatio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.8 }
       }
+    },
+    "confinement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "overlayPath": { "type": "string", "minLength": 1 }
+      }
     }
   },
   "$defs": {

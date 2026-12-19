@@ -49,6 +49,9 @@ export interface CapabilityTokenPolicy {
   readonly auth: CapabilityAttachAuth;
   readonly ttlSeconds: number;
   readonly profiles: Readonly<Record<string, readonly string[]>>;
+  // Set only by the confinement overlay merge (src/core/confinement-derive.ts), never read from the policy file: the
+  // capabilities the overlay keeps. profileFor intersects every host's profile with it, so it can only narrow.
+  readonly ceiling?: readonly string[];
 }
 
 // Where the host-side git credential broker resolves a credential from: the host's own `git credential fill` chain
@@ -111,6 +114,29 @@ export interface BudgetsPolicy {
   readonly softRatio: number;
 }
 
+// One phase's egress contract, as the confinement overlay carries it (Realm 20, E10).
+export interface ConfinementPhaseContract {
+  readonly id: string;
+  readonly justification: string;
+  readonly egress: readonly EgressRule[];
+}
+
+// What the confinement overlay merge resolved: the phase the session starts in, the per-phase egress contracts, and the
+// order of phases (the only switches the daemon admits). Never read from the policy file.
+export interface ResolvedConfinement {
+  readonly initial: string;
+  readonly phases: readonly ConfinementPhaseContract[];
+  readonly edges: readonly { readonly from: string; readonly to: string }[];
+}
+
+// The confinement policy key (Realm 20, E4): an optional absolute path of the overlay file derived from a confinement
+// graph. The overlay is merged at load and can only narrow the policy. `resolved` is filled by that merge and is not
+// part of the schema, so a policy file that names it is refused.
+export interface ConfinementPolicy {
+  readonly overlayPath?: string;
+  readonly resolved?: ResolvedConfinement;
+}
+
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
@@ -136,6 +162,8 @@ export interface Policy {
   // Present only when the policy names it (no schema default), and then with softRatio filled in. Absent means no
   // budgets at all: every seam behaves as it did before the key existed.
   readonly budgets?: BudgetsPolicy;
+  // Optional: absent when the policy names no overlay and no overlay was merged.
+  readonly confinement?: ConfinementPolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.

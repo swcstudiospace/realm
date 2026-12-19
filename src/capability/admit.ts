@@ -113,10 +113,13 @@ export function capabilityPolicyOf(policy: Policy): CapabilityTokenPolicy {
   return policy.capabilityTokens ?? DEFAULT_CAPABILITY_POLICY;
 }
 
-// The sorted capabilities a host's token carries: the configured list, all seven when the host has no entry, none
-// when its entry is empty.
+// The sorted capabilities a host's token carries: the configured list, all nine when the host has no entry, none
+// when its entry is empty. A confinement overlay's ceiling (set only by the overlay merge) narrows every list; it
+// never adds a capability.
 export function profileFor(policy: Policy, host: HostId): readonly TokenCapability[] {
-  const profile = capabilityPolicyOf(policy).profiles[host];
-  // The schema admits only the seven names, so narrowing the configured list through the known set drops nothing.
-  return profile === undefined ? TOKEN_CAPABILITIES : TOKEN_CAPABILITIES.filter((known) => profile.includes(known)).sort();
+  const { profiles, ceiling } = capabilityPolicyOf(policy);
+  const profile = profiles[host];
+  // The schema admits only the nine names, so narrowing the configured list through the known set drops nothing.
+  const granted = profile === undefined ? TOKEN_CAPABILITIES : TOKEN_CAPABILITIES.filter((known) => profile.includes(known)).sort();
+  return ceiling === undefined ? granted : granted.filter((known) => ceiling.includes(known));
 }

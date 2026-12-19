@@ -34,6 +34,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "host-binaries",
   "kernel-hardening",
   "runtime-roots",
+  "confinement",
   "host-plugins",
   "capability-tokens",
   "omp-plugin",

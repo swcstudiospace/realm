@@ -29,6 +29,7 @@ import { isLiveState, storedPinOf } from "../lifecycle/session-state.js";
 import { createRealmHandle, type RealmHandle } from "../realm/compose.js";
 import { executeRollback, planRollback } from "../rollback/replay.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
+import { phaseEgressFor } from "../runtime/egress-contract.js";
 import { MAX_CONCURRENT_SESSIONS } from "../runtime/hardening.js";
 import { readHostProcStatus } from "../runtime/kernel-caps.js";
 import { productionOpenShellRunner } from "../runtime/session-execution.js";
@@ -72,6 +73,7 @@ import {
 import { runSnapshotBoundary } from "./boundary.js";
 import { desktopAttachReply } from "./desktop-attach-control.js";
 import { createEventFabric, emitReapCompleted } from "../events/fabric.js";
+import { runEgressPhase } from "./egress-phase.js";
 import { createHostBootRecorder } from "./host-boot.js";
 import { siwsStepOf } from "./siws-step.js";
 import {
@@ -217,13 +219,15 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
   const clock = options.clock ?? (() => new Date());
   const runOpenShell =
     options.runOpenShell ?? productionOpenShellRunner(options.env ?? {});
-  const exec = options.exec ?? defaultExec(config, policy, options, runOpenShell);
+  const egress = phaseEgressFor(policy, options.sessionId, config.stateDir);
+  const exec = options.exec ?? defaultExec(config, policy, options, runOpenShell, egress);
   return createRealmHandle({
     runtimeInput: options.runtimeInput,
     policyPath: options.policyPath,
     policy,
     sessionId: options.sessionId,
     exec,
+    ...(egress === undefined ? {} : { egress }),
     clock,
     runOpenShell,
     env: options.env ?? {},
@@ -1020,6 +1024,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       }
       case "host-boot":
         return { id, result: hostBoot.record(params) };
+      case "egress-phase": {
+        const entry = resolveTarget(requireSelection(selection)).entry;
+        if (entry === null) { throw makeRealmError("REALM_NOT_ACTIVE"); }
+        return runEgressPhase(id, entry.handle, params);
+      }
       case "doctor": {
         try {
           const resolved = selection === null ? null : resolveTarget(selection);

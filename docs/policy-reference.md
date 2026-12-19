@@ -26,11 +26,15 @@ Loading rules (`loadPolicyFile`, `src/core/policy.ts`):
   roots (both sides canonicalized with `realpathSync`, segment comparison so
   `/ws-other` is not inside `/ws`, equality counts as inside); violation, or a
   root that cannot be canonicalized, throws `POLICY_DENIED`
-  (`assertPolicyOutsideRoots`, with `canonical` and `isInside`,
-  `src/core/policy.ts`).
+  (`assertPolicyOutsideRoots`, with `canonical` in `src/core/policy.ts` and
+  `isPathInside` in `src/core/confinement-graph.ts`).
 - The brokered capability registry (`compileBrokerRegistry`, `src/core/broker-registry.ts`) is compiled
   from `gitCredentials` and `brokers` at load; an invalid declaration, a duplicate id or the reserved
   id `git` throws `SCHEMA_INVALID` (see `brokers`).
+- A policy that names `confinement.overlayPath` is merged with that overlay at load
+  (`loadPolicyFile` and `loadPolicyFileDetailed`; see `confinement`). `loadBasePolicyFile` returns the
+  policy exactly as the file states it, and is what `realm confinement derive` and the `confinement`
+  doctor item compare against.
 - Conventional on-disk location beside the state directory is
   `<stateDir>/policy.json` (`defaultPolicyPath`, `src/runtime/host-paths.ts`,
   passed by the daemon entry in `src/daemon/main.ts`); the daemon loads it
@@ -582,6 +586,115 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   checkpoint), `containerResourcesOf` (`src/runtime/budget-resources.ts`), `SessionExecution`
   (`src/runtime/session-execution.ts`), `resolveResources` (`src/runtime/driver/compute-driver-create.ts`) and
   `verifyInspect` (`src/runtime/hardening.ts`).
+
+## `confinement`
+
+- **Type:** `object` with the one optional member `overlayPath`, and no other key (the `confinement`
+  property of `src/core/policy.schema.json`; `ConfinementPolicy` and the optional `Policy.confinement` in
+  `src/contract/validate.ts`). Realm 20, E4 and E10.
+  - `overlayPath`: `string`, the absolute path of an overlay file derived from a confinement graph.
+- **Default:** absent. No overlay is merged, and egress, workspace roots, shell and capabilities are the policy
+  file's own.
+- **Effect:** the overlay is a separate file, never written by Realm and never an edit of the policy file.
+  `loadPolicyFile` reads it, requires it to lie outside the workspace roots (as the policy file must), checks it
+  with `compare`, and merges it with `applyConfinementOverlay`. The merge only intersects:
+  - `egressAllow`: the policy's own rules that the overlay's initial phase names;
+  - `workspaceRoots`: the overlay's paths that lie inside a policy root;
+  - `shellEnabled`: the policy's value, and the overlay's capabilities carry `exec.shell`;
+  - `capabilityTokens`: the policy's, plus a `ceiling` (never read from the file) that `profileFor` applies to
+    every host's profile;
+  - `confinement.resolved` (never read from the file): the phase contracts and edges the daemon switches over.
+
+  A configured overlay that is absent or unreadable fails the load with `POLICY_DENIED`, a malformed one with
+  `SCHEMA_INVALID`, and one that widens any grant of the policy with `POLICY_DENIED`: the confinement is never
+  silently off. Changing the policy after the overlay was derived can make the overlay widen a grant that the
+  policy no longer holds; the load then refuses until the overlay is derived again.
+
+### The confinement graph
+
+A small versioned JSON document (`parseConfinementGraph`, `src/core/confinement-graph.ts`); every object is closed,
+and anything else is `SCHEMA_INVALID`:
+
+```json
+{
+  "version": 1,
+  "initial": "build",
+  "phases": [
+    {
+      "id": "build",
+      "justification": "install dependencies from the npm registry",
+      "needs": {
+        "hosts": [{ "host": "registry.npmjs.org", "port": 443 }],
+        "paths": ["/work/project"],
+        "tools": ["fs.read", "fs.write", "exec.argv"]
+      }
+    },
+    { "id": "test", "needs": { "paths": ["/work/project"], "tools": ["fs.read", "exec.argv"] } }
+  ],
+  "edges": [{ "from": "build", "to": "test" }]
+}
+```
+
+- A phase id is `^[a-z0-9][a-z0-9._-]{0,62}$`. There are at most 64 phases, 512 edges and 64 hosts and paths per phase.
+- `needs.hosts` is the phase's egress contract: exact `host:port` destinations validated by `validateEgressAllow` (the
+  egress seam), so wildcards, IPv6, private ranges and `localhost` are refused. A phase with hosts needs a non-empty
+  `justification` of at most 256 printable characters.
+- `needs.paths` are absolute, normalised directories with no trailing slash. `needs.tools` are host capability names,
+  one of `daemon.attach`, `exec.argv`, `exec.shell`, `fs.destructive`, `fs.list`, `fs.read`, `fs.write`,
+  `knowledge.read` and `realm.heal` (`daemon.attach` is always kept when the policy grants it).
+- `edges` order the phases. The graph must be acyclic, every phase must be reachable from `initial`, and `initial`
+  (the one source phase when omitted) has no incoming edge. Phases and edges are normalised, so the same graph in any
+  order gives the same overlay.
+
+### Deriving and comparing (`src/core/confinement-derive.ts`)
+
+Other lanes consume this API; it is deliberately small.
+
+- `inventoryOf(policy)` returns the grant inventory of a policy: `{ source: "in-repo-derived", grants }`, each grant
+  `{ id, kind }` with ids `egress:<host>:<port>`, `workspace-root:<path>`, `capability:<host or *>:<capability>`
+  (`*` is every host without an entry in `capabilityTokens.profiles`), `shell:enabled` and `credential:<pattern>`,
+  sorted by id. The external environment-parity baseline is not available to this repository, so the source is
+  `in-repo-derived` and every report states `external baseline not yet consumed`.
+- `derive(graph, basePolicy)` returns `{ ok, overlay, trace, comparison }`. The base is only read. A grant that
+  a phase asks for and the base does not hold (an egress rule, a path outside every root, `exec.shell` while
+  `shellEnabled` is false) is refused with `POLICY_DENIED`, named in the trace with its phases, and left out of the
+  overlay, so the overlay is always a subset of the base; `ok` is then false. The trace has one entry per requested
+  grant (`granted` with the base grants that cover it, or `refused`) and is sorted by grant id.
+- `compare(overlay, inventory)` returns, per grant, `reproduced`, `tightened` or `WIDENED`, with counts and `ok`
+  (false on any `WIDENED`). A base grant the overlay keeps is reproduced, one it drops or narrows is tightened, and
+  a grant the overlay holds that the base does not is `WIDENED` (a path inside a base root is a narrowing of that
+  root, not a widening). Any `WIDENED` grant fails closed: the CLI exits 1 and the policy load refuses.
+- `applyConfinementOverlay(policy, overlay)` is the merge described above; it throws `POLICY_DENIED` when
+  `compare` is not ok.
+
+`realm confinement derive --graph <file> [--json]` prints the overlay, the trace and the comparison, writes
+nothing, and exits 1 on any refused or `WIDENED` grant, and for a graph that is malformed (`SCHEMA_INVALID`). The
+output is deterministic: the same graph and policy give the same bytes. Save the overlay (the `overlay` member of
+the `--json` output, for example `realm confinement derive --graph graph.json --json | jq .overlay > overlay.json`)
+outside the workspace roots and name it in `confinement.overlayPath`. The `realm doctor` item `confinement` (before
+`host-plugins`) reports the overlay's state: pass with the reproduced and tightened counts, warn when it was
+derived against a different policy, fail when it is unreadable, malformed or widens a grant.
+
+### Per-phase egress contracts (`src/runtime/egress-contract.ts`)
+
+Each phase's `needs.hosts` is its egress contract. With an overlay, the session starts in `initial`, and the daemon
+applies the contract of the phase in force as the effective egress rules: the sandbox network policy of each
+sandbox create is rendered from it (`egressAllowSource` of `SessionExecution`, through `renderNetworkPolicies`), and
+a connection class the contract does not name is refused with `EGRESS_DENIED` (`PhaseEgressContracts.decide`; the git
+credential broker asks it for `host:443`). A phase with no hosts admits nothing. Host capability requests for `net.egress` (`resolveCapabilities`, `src/host/capabilities.ts`) are evaluated against the merged policy's `egressAllow`, which is the initial phase's contract.
+
+`realm confinement phase [--workspace <absolute path>] [--to <phase>]` (control method `egress-phase`) prints the
+phase in force, or switches to a successor of it along an edge. A switch writes an audit pair
+(`egress.phase.begin` then `egress.phase.end`, one correlation id, path `<from>-><to>`) before the contract is
+swapped in one step, so a failed audit write leaves the previous contract in force; the previous phase's hosts are
+denied from then on. Going back, skipping ahead and an unknown phase are refused with `POLICY_DENIED`, and the
+refusal is audited as the same pair. A request for the phase already in force changes nothing. A policy with no
+overlay has no phases: `egress-phase` is refused with `POLICY_DENIED` and egress behaves as before.
+
+Limit: OpenShell 0.1.5 has no verb that Realm uses to change the network policy of a running sandbox (OQ-P4-10:
+egress is fixed at create, and live `openshell policy set` is a separate owner decision). A switch therefore governs
+the daemon's own egress decisions at once and the policy of the next sandbox create; it does not rewrite a running
+sandbox's policy.
 
 ## What is not a policy key
 

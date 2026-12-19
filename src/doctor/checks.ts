@@ -9,7 +9,7 @@
 // P6-D14); the list is a costly change under D-44. Phase 9.7 appends host-binaries and
 // kernel-hardening after agentos for the same reason. Phase 21 appends host-plugins, Phase 32 appends
 // capability-tokens after it, Phase 55 appends omp-plugin after capability-tokens, and Phase 62
-// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, workspace-traversable (Phase 98) after anchor, and dev-tools (Phase 99) last, after workspace-traversable.
+// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, workspace-traversable (Phase 98) after anchor, and dev-tools (Phase 99) last, after workspace-traversable. confinement (Realm 20, E4) sits between the runtime items and host-plugins, so no position counted from the end of the report moved.
 //
 // Details and fixes name paths, rules, and schema pointers. They never carry a value read
 // from the policy file (the privacy rule in src/contract/validate.ts).
@@ -60,6 +60,7 @@ import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
 import { DESKTOP_PROOF_IMAGE, desktopState, refuseAttach } from "../runtime/desktop-attach.js";
 import { workspaceTraversableCheck } from "./workspace-check.js";
+import { confinementCheck, type ConfinementProbe } from "./confinement-check.js";
 import { devToolsCheck, type DevToolsProbe } from "./dev-tools-check.js";
 
 export type { ConnectSocket } from "../runtime/podman-probe.js";
@@ -95,6 +96,7 @@ export type CheckId =
   | "runtime-roots"
   | "driver-socket"
   | "gateway"
+  | "confinement"
   | "host-plugins"
   | "capability-tokens"
   | "omp-plugin"
@@ -170,6 +172,10 @@ export interface DoctorOptions {
   // policy file) and evaluates its egressAllow. Tests inject a fake so no file is read. The item
   // is appended last, after workspace-traversable (Phase 98).
   readonly probeDevTools?: DevToolsProbe;
+  // Confinement seam (Realm 20, E4). Absent, the check loads the policy at policyPath and evaluates the overlay it
+  // names. Tests inject a fake so no file is read. The item sits before host-plugins, so no item counted from the end
+  // of the report moved.
+  readonly probeConfinement?: ConfinementProbe;
 }
 
 // What the Omp plugin probe reports (Phase 55, HEALTH-01). installed false: no omp receipt.
@@ -260,6 +266,10 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.connectGateway === undefined ? {} : { connectGateway: options.connectGateway }),
     ...(options.probeTimeoutMs === undefined ? {} : { probeTimeoutMs: options.probeTimeoutMs }),
   });
+  const confinement = confinementCheck({
+    ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }),
+    ...(options.probeConfinement === undefined ? {} : { probe: options.probeConfinement }),
+  });
   const hostPlugins = await hostPluginsCheck({ stateDir: options.stateDir });
   const capabilityTokens = capabilityTokensCheck({
     stateDir: options.stateDir,
@@ -297,7 +307,7 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }),
     ...(options.probeDevTools === undefined ? {} : { probe: options.probeDevTools }),
   });
-  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, devTools];
+  return [...registered, ...runtime, confinement, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, devTools];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.
