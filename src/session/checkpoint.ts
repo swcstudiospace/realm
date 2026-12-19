@@ -48,6 +48,7 @@ import {
   closeSync,
   constants,
   createReadStream,
+  createWriteStream,
   fstatSync,
   openSync,
 } from "node:fs";
@@ -827,18 +828,14 @@ async function hashFile(path: string): Promise<string> {
 
 // Copies a regular file through a descriptor from openSourceFile, as hashFile does. The read stream closes the descriptor
 // on success and on failure, since pipeline destroys it when the copy fails. The destination is created exclusively, as
-// COPYFILE_EXCL made it; the caller sets its mode afterwards. A durable copy syncs the file before it closes it.
+// COPYFILE_EXCL made it; the caller sets its mode afterwards. A durable copy has the write stream sync the file before it
+// closes it (`flush`).
 async function copyRegularFile(from: string, to: string, durable: boolean): Promise<void> {
-  const out = await open(to, "wx", COPY_FILE_MODE);
-  try {
-    const fd = await openSourceFile(from);
-    await pipeline(createReadStream(from, { fd }), out.createWriteStream({ autoClose: false }));
-    if (durable) {
-      await out.sync();
-    }
-  } finally {
-    await out.close();
-  }
+  const fd = await openSourceFile(from);
+  await pipeline(
+    createReadStream(from, { fd }),
+    createWriteStream(to, { flags: "wx", mode: COPY_FILE_MODE, flush: durable }),
+  );
 }
 
 // Copies a tree entry by entry. Links are recreated with their target text, never followed. A directory is created
