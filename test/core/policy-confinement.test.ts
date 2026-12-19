@@ -3,7 +3,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { profileFor } from "../../src/capability/admit.js";
@@ -143,4 +143,38 @@ void test("E4: the policy file cannot name the fields the merge resolves, and th
   assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("SCHEMA_INVALID"));
   writePolicy(l, { capabilityTokens: { ceiling: ["fs.read"] } });
   assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("SCHEMA_INVALID"));
+});
+
+void test("FF-C-4: an overlay with capabilityTokens.mode off is refused, because the ceiling would never be applied", (t) => {
+  const l = layout(t);
+  writePolicy(l);
+  writeOverlay(l);
+  assert.ok(loadPolicyFile(l.policyPath).capabilityTokens?.ceiling !== undefined);
+  writePolicy(l, { capabilityTokens: { mode: "off" } });
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("POLICY_DENIED"));
+});
+
+void test("FF-C-6: an overlay root that is a symlink out of the base root is judged where it leads, and refused as a widening", (t) => {
+  const l = layout(t);
+  writePolicy(l);
+  writeOverlay(l);
+  const outside = join(l.dir, "elsewhere");
+  mkdirSync(outside);
+  const link = join(l.workspace, "proj");
+  symlinkSync(outside, link);
+  const overlay: unknown = JSON.parse(readFileSync(l.overlayPath, "utf8"));
+  assert.ok(typeof overlay === "object" && overlay !== null);
+  writeFileSync(l.overlayPath, JSON.stringify({ ...overlay, workspaceRoots: [l.workspace, link] }));
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("POLICY_DENIED"));
+});
+
+void test("FF-C-6: a base root that is itself a symlink is canonicalised, so an overlay naming its real path still narrows it", (t) => {
+  const l = layout(t);
+  writePolicy(l);
+  writeOverlay(l);
+  const linkedBase = join(l.dir, "ws-link");
+  symlinkSync(l.workspace, linkedBase);
+  writePolicy(l, { workspaceRoots: [linkedBase] });
+  const merged = loadPolicyFile(l.policyPath);
+  assert.deepEqual(merged.workspaceRoots, [l.workspace, join(l.workspace, "src")]);
 });

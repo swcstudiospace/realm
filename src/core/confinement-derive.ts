@@ -325,6 +325,7 @@ function basisOf(id: string, kind: GrantKind, baseIds: ReadonlySet<string>, base
 //   shellEnabled     the base value, and the overlay's ceiling carries exec.shell;
 //   capabilityTokens the base, plus the ceiling that profileFor applies to every host's profile;
 //   confinement      the base's overlayPath, plus `resolved`: the phase contracts and edges the daemon switches over.
+// An overlay applied to a policy whose capabilityTokens.mode is not enforce is refused with POLICY_DENIED (see below).
 // The base policy value is not modified.
 export function applyConfinementOverlay(policy: Policy, overlay: ConfinementOverlay): Policy {
   if (!compare(overlay, inventoryOf(policy)).ok) {
@@ -334,6 +335,12 @@ export function applyConfinementOverlay(policy: Policy, overlay: ConfinementOver
   const tokens = policy.capabilityTokens;
   if (initial === undefined || tokens === undefined) {
     throw makeRealmError("SCHEMA_INVALID");
+  }
+  // The overlay's capability ceiling is applied by profileFor, which only the capability gate consults, and the gate exists only
+  // under mode enforce. With the opt-out (mode off) the ceiling would be recorded and reported as tightened while every tool
+  // stayed callable, so the merge refuses instead of giving that assurance.
+  if (tokens.mode !== "enforce") {
+    throw makeRealmError("POLICY_DENIED");
   }
   const initialKeys = new Set(initial.egress.map(egressKey));
   const overlayPath = policy.confinement?.overlayPath;

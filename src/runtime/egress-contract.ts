@@ -5,7 +5,8 @@
 //   - current() is the effective rule list. A sandbox created while a phase is current is rendered from it (the
 //     existing egress seam: validateEgressAllow and renderNetworkPolicies in egress.ts, through the egressAllowSource
 //     option of SessionExecution), and decide() refuses with EGRESS_DENIED any connection class it does not name.
-//     Nothing outside the contract is admitted, and a phase with an empty contract admits nothing (deny-all, S-20).
+//     Nothing outside the contract is admitted by the daemon's own decisions, and a phase with an empty contract admits
+//     nothing (deny-all, S-20); a sandbox that is already running keeps the rules it was created with (see Known limit).
 //   - switchTo() swaps the contract in one step. The new contract is validated first; the begin and end audit lines
 //     of the switch (tool egress.phase.begin and egress.phase.end, joined by one correlation id, the revive pair's
 //     shape) are written before the swap, so a failed audit write leaves the previous contract in force. A switch
@@ -15,8 +16,13 @@
 //
 // Known limit, recorded in docs/policy-reference.md: the pinned OpenShell CLI has no verb to change the network
 // policy of a running sandbox (OQ-P4-10; a live policy set is an owner decision, not made here). A switch therefore
-// governs the daemon's own egress decisions at once and the sandbox network policy of the next sandbox create; it does
-// not rewrite the policy of a sandbox that is already running.
+// governs the daemon's own egress decisions (the broker) at once and the sandbox network policy of the next sandbox
+// create; it does not rewrite the policy of a sandbox that is already running. The contracts record which phase the
+// sandbox was rendered from (renderForSandbox, called by each create) and sandboxState() reports it, so the egress-phase
+// reply says whether the running sandbox applies the phase in force (applied) or still carries an earlier phase's rules
+// until it is recreated (realm down, then realm up). The phase and that record are persisted per session through an
+// EgressPhaseStore (egress-phase-store.ts) and read back when the contracts are built, so a daemon restart, an adoption or
+// a down and up does not return the session to the initial phase.
 //
 // Without a confinement overlay no controller exists and egress behaves exactly as before. The switch is synchronous
 // and holds no timer, so it has no async boundary to bound.
@@ -27,6 +33,7 @@ import type { EgressRule, Policy, ResolvedConfinement } from "../contract/valida
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { validateEgressAllow } from "./egress.js";
+import { egressPhaseStore, type EgressPhaseStore } from "./egress-phase-store.js";
 
 const AUDIT_BEGIN = "egress.phase.begin";
 const AUDIT_END = "egress.phase.end";
@@ -54,6 +61,18 @@ export interface PhaseEgressContractsOptions {
   // Adds the live break-glass egress grants (Realm 20, E20) to the phase's rules. Absent, nothing is added. It is called on every
   // read, so a grant that has expired or been revoked is gone from the next call, and the phase's own contract is untouched.
   readonly widen?: (rules: readonly EgressRule[]) => readonly EgressRule[];
+  // Where the phase and the sandbox's rendered phase are persisted. Absent, they live in memory only. A saved record whose
+  // phase is not a phase of the graph is SCHEMA_INVALID: the session never silently returns to the initial phase.
+  readonly store?: EgressPhaseStore;
+}
+
+// What the running sandbox's network policy was rendered from, against the phase in force.
+export interface SandboxEgressState {
+  // The phase the sandbox's network policy was rendered from at its create; null when no sandbox was rendered from these contracts.
+  readonly sandboxPhase: string | null;
+  // True only when that phase is the phase in force. False with a non-null sandboxPhase means the sandbox still carries
+  // that earlier phase's rules until it is recreated; false with null means no sandbox exists to apply it, and the next create renders it.
+  readonly appliedToSandbox: boolean;
 }
 
 export class PhaseEgressContracts {
@@ -63,8 +82,10 @@ export class PhaseEgressContracts {
   readonly #contracts: ReadonlyMap<string, readonly EgressRule[]>;
   readonly #successors: ReadonlyMap<string, readonly string[]>;
   readonly #widen: (rules: readonly EgressRule[]) => readonly EgressRule[];
+  readonly #store: EgressPhaseStore | undefined;
   #phase: string;
   #rules: readonly EgressRule[];
+  #sandboxPhase: string | null = null;
 
   // Validates every contract through the egress seam and starts in the initial phase. Throws SCHEMA_INVALID for a
   // rule the seam refuses, a duplicate phase, or an initial phase that is not one of the phases.
@@ -96,8 +117,19 @@ export class PhaseEgressContracts {
     this.#contracts = contracts;
     this.#successors = successors;
     this.#widen = options.widen ?? ((rules): readonly EgressRule[] => rules);
+    this.#store = options.store;
     this.#phase = options.resolved.initial;
     this.#rules = initial;
+    const saved = options.store?.read();
+    if (saved !== undefined) {
+      const savedRules = contracts.get(saved.phase);
+      if (savedRules === undefined || (saved.sandboxPhase !== null && !contracts.has(saved.sandboxPhase))) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+      this.#phase = saved.phase;
+      this.#rules = savedRules;
+      this.#sandboxPhase = saved.sandboxPhase;
+    }
   }
 
   // The phase in force and its rules. The rules are the effective egress list: render them, never the policy's.
@@ -109,6 +141,20 @@ export class PhaseEgressContracts {
   // these, and decide() admits exactly these. With no live grant they equal current().rules.
   effective(): readonly EgressRule[] {
     return this.#widen(this.#rules);
+  }
+
+  // The rules a sandbox create renders (effective()), recording that the sandbox is rendered from the phase now in force. The
+  // record is persisted before the rules are returned, so a failed write fails the create rather than leaving daemon and
+  // sandbox disagreeing unrecorded.
+  renderForSandbox(): readonly EgressRule[] {
+    this.#persist(this.#phase, this.#phase);
+    this.#sandboxPhase = this.#phase;
+    return this.effective();
+  }
+
+  // Whether the sandbox's network policy is the phase in force's (see SandboxEgressState).
+  sandboxState(): SandboxEgressState {
+    return { sandboxPhase: this.#sandboxPhase, appliedToSandbox: this.#sandboxPhase === this.#phase };
   }
 
   // Admits a connection class (host and port) only when the rules in force name it (the current phase's contract and any live
@@ -136,10 +182,26 @@ export class PhaseEgressContracts {
       this.#write(AUDIT_END, "POLICY_DENIED", path, correlationId);
       throw makeRealmError("POLICY_DENIED");
     }
-    this.#write(AUDIT_END, "ok", path, correlationId);
+    try {
+      this.#persist(target, this.#sandboxPhase);
+    } catch (error: unknown) {
+      this.#write(AUDIT_END, error instanceof RealmError ? error.code : "AUDIT_WRITE_FAILED", path, correlationId);
+      throw error;
+    }
+    try {
+      this.#write(AUDIT_END, "ok", path, correlationId);
+    } catch (error: unknown) {
+      // The record must not run ahead of the contract in force: put the previous phase back before the failure surfaces.
+      this.#persist(from, this.#sandboxPhase);
+      throw error;
+    }
     this.#phase = target;
     this.#rules = rules;
     return { ...this.current(), from, switched: true };
+  }
+
+  #persist(phase: string, sandboxPhase: string | null): void {
+    this.#store?.write({ phase, sandboxPhase });
   }
 
   #write(tool: string, outcome: "ok" | ErrorCode, path: string, correlationId: string): void {
@@ -176,6 +238,7 @@ export function phaseEgressFor(
     audit: (input) => {
       appendAudit(stateDir, input);
     },
+    store: egressPhaseStore(stateDir, sessionId),
     ...(widen === undefined ? {} : { widen }),
   });
 }

@@ -158,3 +158,25 @@ void test("E4: the default probe reports a relative overlay path and an overlay 
   assert.equal(relative.status, "fail");
   assert.match(relative.detail, /\(POLICY_DENIED\)/);
 });
+
+void test("FF-C-4: an overlay beside capabilityTokens.mode off fails, because its capability ceiling would not be enforced", (t) => {
+  const { dir, workspace } = scratch(t);
+  const policyPath = join(dir, "policy.json");
+  const overlayPath = join(dir, "overlay.json");
+  const policy = { workspaceRoots: [workspace], egressAllow: [GITHUB, NPM], confinement: { overlayPath } };
+  const base = validate("policy", policy);
+  assert.ok(base.ok);
+  const graph = JSON.stringify({
+    version: 1,
+    phases: [{ id: "only", justification: "the task", needs: { hosts: [GITHUB], paths: [workspace], tools: ["fs.read"] } }],
+    edges: [],
+  });
+  writeFileSync(overlayPath, renderConfinementOverlay(derive(parseConfinementGraph(graph), base.value).overlay));
+  writeFileSync(policyPath, JSON.stringify(policy));
+  assert.equal(confinementCheck({ policyPath }).status, "pass");
+  writeFileSync(policyPath, JSON.stringify({ ...policy, capabilityTokens: { mode: "off" } }));
+  const off = confinementCheck({ policyPath });
+  assert.equal(off.status, "fail");
+  assert.match(off.detail, /capabilityTokens\.mode is not enforce/);
+  assert.match(off.fix ?? "", /capabilityTokens\.mode to enforce/);
+});

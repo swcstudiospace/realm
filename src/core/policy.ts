@@ -54,7 +54,8 @@ export function loadPolicyFileDetailed(explicitPath: string): LoadedPolicy {
     return base;
   }
   const overlay = readConfinementOverlay(overlayPath, base.policy);
-  return { policy: applyConfinementOverlay(base.policy, overlay), modeSource: base.modeSource };
+  const canonical = canonicalRoots(overlay, base.policy);
+  return { policy: applyConfinementOverlay(canonical.policy, canonical.overlay), modeSource: base.modeSource };
 }
 
 // The policy exactly as the file states it, before any confinement overlay is merged. The confinement derivation and
@@ -151,6 +152,18 @@ function assertLeaseBounds(policy: Policy): void {
   if (leases !== undefined && !(leases.heartbeatMs < leases.ttlMs && leases.ttlMs <= leases.wedgeAfterMs)) {
     throw new SchemaInvalidError("/leases must satisfy heartbeatMs < ttlMs <= wedgeAfterMs");
   }
+}
+
+// The workspace roots are realpath'd when a workspace is bound (src/fs/root.ts), so "the overlay can only narrow" is decided on
+// the same canonical paths: a lexical /ws/proj that is a symlink to somewhere else is judged where it leads, and is then
+// outside the base roots and refused as a widening. Every base root already exists (assertPolicyOutsideRoots canonicalises it
+// before this runs); an overlay root that cannot be canonicalised is POLICY_DENIED, as a root that cannot be bound would be.
+// The effective policy carries the canonical overlay roots, which is what the bind resolves to.
+function canonicalRoots(overlay: ConfinementOverlay, policy: Policy): { readonly overlay: ConfinementOverlay; readonly policy: Policy } {
+  return {
+    overlay: { ...overlay, workspaceRoots: overlay.workspaceRoots.map(canonical) },
+    policy: { ...policy, workspaceRoots: policy.workspaceRoots.map(canonical) },
+  };
 }
 
 // D-22: the policy file must not reside inside any of its own workspace roots,

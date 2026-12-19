@@ -50,11 +50,11 @@ void test("E10: the handler reads the phase in force, switches along an edge, an
   const handle = { egress: contracts(audits) };
   assert.deepEqual(runEgressPhase(1, handle, { selection: SELECTION }), {
     id: 1,
-    result: { phase: "fetch", rules: [GITHUB], next: ["install"] },
+    result: { phase: "fetch", rules: [GITHUB], next: ["install"], sandboxPhase: null, appliedToSandbox: false },
   });
   assert.deepEqual(runEgressPhase(2, handle, { selection: SELECTION, phase: "install" }), {
     id: 2,
-    result: { phase: "install", rules: [NPM], next: [], from: "fetch", switched: true },
+    result: { phase: "install", rules: [NPM], next: [], from: "fetch", switched: true, sandboxPhase: null, appliedToSandbox: false },
   });
   assert.deepEqual(runEgressPhase(3, handle, { selection: SELECTION, phase: "fetch" }), { id: 3, error: { code: "POLICY_DENIED" } });
   assert.deepEqual(runEgressPhase(4, handle, { selection: SELECTION, phase: "nowhere" }), { id: 4, error: { code: "POLICY_DENIED" } });
@@ -65,4 +65,22 @@ void test("E10: the handler reads the phase in force, switches along an edge, an
 void test("E10: a session with no confinement overlay has nothing to read or switch", () => {
   assert.deepEqual(runEgressPhase(1, {}, { selection: SELECTION }), { id: 1, error: { code: "POLICY_DENIED" } });
   assert.deepEqual(runEgressPhase(2, {}, { selection: SELECTION, phase: "install" }), { id: 2, error: { code: "POLICY_DENIED" } });
+});
+
+void test("FF-C-1: after a switch the reply says the running sandbox still carries the earlier phase until it is recreated", () => {
+  const handle = { egress: contracts() };
+  handle.egress.renderForSandbox();
+  assert.deepEqual(runEgressPhase(1, handle, { selection: SELECTION }), {
+    id: 1,
+    result: { phase: "fetch", rules: [GITHUB], next: ["install"], sandboxPhase: "fetch", appliedToSandbox: true },
+  });
+  assert.deepEqual(runEgressPhase(2, handle, { selection: SELECTION, phase: "install" }), {
+    id: 2,
+    result: { phase: "install", rules: [NPM], next: [], from: "fetch", switched: true, sandboxPhase: "fetch", appliedToSandbox: false },
+  });
+  assert.deepEqual(handle.egress.renderForSandbox(), [NPM], "the next create renders the phase in force");
+  assert.deepEqual(runEgressPhase(3, handle, { selection: SELECTION }), {
+    id: 3,
+    result: { phase: "install", rules: [NPM], next: [], sandboxPhase: "install", appliedToSandbox: true },
+  });
 });
