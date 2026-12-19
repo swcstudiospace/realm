@@ -32,6 +32,7 @@ import {
   type HandoffOutcome,
 } from "../session/crew.js";
 import type { CrewStore } from "../session/crew-store.js";
+import type { MonotonicSource } from "../session/lease.js";
 import { sessionIdOfWorkspace } from "../session/paths.js";
 import { readWorkspaceEntry, workspaceEntryOf } from "../session/workspace-registry.js";
 import type { AdmissionLedger } from "./admission.js";
@@ -151,6 +152,7 @@ export interface DaemonCrewsDeps {
   readonly stateDir: string;
   readonly policy: Policy;
   readonly clock: () => Date;
+  readonly leaseMonotonic?: MonotonicSource;
   readonly logger: Logger;
   readonly events: Pick<EventEmitter, "emit">;
   readonly quota: QuotaLimits;
@@ -191,6 +193,7 @@ export function createDaemonCrews(deps: DaemonCrewsDeps): CrewService {
     policy: crewsPolicyOf(deps.policy),
     leasePolicy: leasePolicyOf(deps.policy),
     clock: deps.clock,
+    ...(deps.leaseMonotonic === undefined ? {} : { leaseMonotonic: deps.leaseMonotonic }),
     logger: deps.logger,
     ports: crewPortsOver(deps),
     quota: deps.quota,

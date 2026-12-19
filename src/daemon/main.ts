@@ -28,6 +28,7 @@ import { createOpenShellAgentOsDriver } from "../runtime/agentos-driver.js";
 import { productionRunnerChild } from "../runtime/agentos-workload.js";
 import type { AgentOsDriver } from "../runtime/agentos.js";
 import { productionOpenShellRunner } from "../runtime/session-execution.js";
+import { productionLeaseMonotonic } from "../session/lease-monotonic.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { createLogger, parseLogLevel, type Logger } from "../observe/logger.js";
 import { hostBinaryDigests, HOST_BINARY_HASH_TIMEOUT_MS } from "../doctor/checks-host.js";
@@ -288,6 +289,7 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         ...(skillDirs.length === 0 ? {} : { skillDirs }),
         ...(substrate === undefined ? {} : { substrate }),
         agentosDriver,
+        leaseMonotonic: productionLeaseMonotonic(),
         healthReattach: HEALTH_REATTACH,
         health: { intervalMs: HEALTH_EVALUATE_INTERVAL_MS, driftIntervalMs: DRIFT_OBSERVE_INTERVAL_MS },
         reconcile: { delaysMs: RECONCILE_DELAYS_MS },

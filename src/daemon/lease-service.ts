@@ -34,7 +34,7 @@ import { TEARDOWN_TIMEOUT_MS } from "../lifecycle/bounds.js";
 import type { LifecycleController } from "../lifecycle/controller.js";
 import type { Logger } from "../observe/logger.js";
 import type { Metrics } from "../observe/metrics.js";
-import { LeaseStore, type FenceOutcome } from "../session/lease.js";
+import { LeaseStore, type FenceOutcome, type MonotonicSource } from "../session/lease.js";
 
 // The most a runner probe may take before the runner counts as unresponsive. The controller's own probe is bounded by the
 // startup budget (up to 200 s), far too long for a detector that must not stall its tick on a wedged runner.
@@ -102,6 +102,9 @@ export interface LeaseServiceOptions {
   readonly stateDir: string;
   readonly policy: LeasePolicy;
   readonly clock: () => Date;
+  // The monotonic source lease expiry and wedge age are measured on (a wall clock can step). Production passes one; absent, they are
+  // measured on the wall clock.
+  readonly monotonic?: MonotonicSource;
   readonly logger: Logger;
   readonly metrics: Pick<Metrics, "recordLease">;
   // The live sessions, read at each tick.
@@ -169,7 +172,7 @@ function leaseCodeOf(error: unknown): ErrorCode {
 
 export function createLeaseService(options: LeaseServiceOptions): LeaseService {
   const { stateDir, policy, clock, logger, metrics } = options;
-  const store = options.store ?? new LeaseStore(stateDir, clock);
+  const store = options.store ?? new LeaseStore(stateDir, clock, options.monotonic);
   const audit = options.audit ?? appendAudit;
   const probeTimeoutMs = options.probeTimeoutMs ?? WEDGE_PROBE_TIMEOUT_MS;
   const reapTimeoutMs = options.reapTimeoutMs ?? REAP_TIMEOUT_MS;
@@ -199,7 +202,7 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
       if (state === null && reap === null) {
         return undefined;
       }
-      return leaseViewOf(state, policy, clock().getTime(), reap ?? undefined);
+      return leaseViewOf(state, policy, store.nowMsFor(state?.lease ?? null), reap ?? undefined);
     } catch (error: unknown) {
       logger.warn("lease.store_unreadable", { sessionId, code: leaseCodeOf(error) });
       return unreadableView();
@@ -328,7 +331,7 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
     if (lease === null) {
       return undefined;
     }
-    const overdueMs = Math.max(0, clock().getTime() - Date.parse(lease.lastHeartbeatAt));
+    const overdueMs = Math.max(0, store.nowMsFor(lease) - Date.parse(lease.lastHeartbeatAt));
     if (lease.status === "held" && overdueMs <= policy.wedgeAfterMs) {
       return undefined;
     }

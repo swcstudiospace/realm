@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { RealmError, type ErrorCode } from "../../src/core/errors.js";
 import { issueReapReceipt } from "../../src/core/lease-contract.js";
 import type { LeasePolicy } from "../../src/contract/validate.js";
-import { LeaseStore } from "../../src/session/lease.js";
+import { LeaseStore, type MonotonicSource } from "../../src/session/lease.js";
 
 const SESSION = "p0123456789ab";
 const OTHER_SESSION = "pba9876543210";
@@ -23,9 +23,13 @@ interface World {
   readonly stateDir: string;
   readonly leasesDir: string;
   now: number;
+  // The monotonic clock of boot-1, in milliseconds, which the tests move independently of the wall clock.
+  mono: number;
   readonly clock: () => Date;
   // A store over the same state directory and clock: what a restarted daemon builds.
   store(): LeaseStore;
+  // The same, measuring lease time on the monotonic source of the given boot.
+  monotonicStore(bootId?: string): LeaseStore;
 }
 
 function world(): World {
@@ -35,8 +39,13 @@ function world(): World {
     stateDir,
     leasesDir: join(stateDir, "leases"),
     now: Date.parse("2026-12-01T00:00:00.000Z"),
+    mono: 1_000_000,
     clock: (): Date => new Date(state.now),
     store: (): LeaseStore => new LeaseStore(stateDir, state.clock),
+    monotonicStore: (bootId = "boot-1"): LeaseStore => {
+      const source: MonotonicSource = { bootId, nowMs: () => state.mono };
+      return new LeaseStore(stateDir, state.clock, source);
+    },
   };
   return state;
 }
@@ -308,4 +317,79 @@ void test("E13: acquire above a floor issues a token greater than the floor and 
   w.store().release(SESSION, "driver-b", raised.token);
   assert.equal(w.store().acquire(SESSION, "driver-c", POLICY, 3).token, 9, "a floor below the counter changes nothing");
   assert.equal(codeOf(() => w.store().acquire(OTHER_SESSION, "driver-a", POLICY, Number.NaN)), "LEASE_STORE_FAILED", "a floor that is not an integer is refused, never issued");
+});
+
+void test("FF-L-1: acquire over a fenced lease is SESSION_FENCED for the fenced holder, any other holder and after the ttl; it changes nothing", () => {
+  const w = world();
+  const store = w.store();
+  store.acquire(SESSION, "driver-a", POLICY);
+  store.fence(SESSION);
+  const before = readFileSync(join(w.leasesDir, `${SESSION}.lease.json`), "utf8");
+  assert.equal(codeOf(() => store.acquire(SESSION, "driver-a", POLICY)), "SESSION_FENCED", "the fenced driver cannot take its way back in");
+  assert.equal(codeOf(() => store.acquire(SESSION, "driver-b", POLICY)), "SESSION_FENCED");
+  w.now += 3_600_000;
+  assert.equal(codeOf(() => store.acquire(SESSION, "driver-b", POLICY)), "SESSION_FENCED", "the ttl does not end a fence");
+  assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.lease.json`), "utf8"), before, "the record is untouched");
+  assert.equal(codeOf(() => { store.check(SESSION, undefined); }), "SESSION_FENCED", "and the session is still fenced");
+  store.end(SESSION);
+  assert.equal(store.acquire(SESSION, "driver-b", POLICY).token, 3, "once the session's life ended the next token is issued");
+});
+
+void test("FF-L-6: a backward wall-clock step does not extend a dead driver's lease", () => {
+  const w = world();
+  const store = w.monotonicStore();
+  const grant = store.acquire(SESSION, "driver-a", POLICY);
+  w.now -= 3_600_000;
+  w.mono += 20_000;
+  assert.equal(codeOf(() => { store.check(SESSION, grant.token); }), undefined, "20 s of monotonic time is inside the 30 s ttl");
+  w.mono += 11_000;
+  assert.equal(codeOf(() => { store.check(SESSION, grant.token); }), "LEASE_STALE_TOKEN", "31 s of monotonic time expired the lease");
+  assert.equal(codeOf(() => store.renew(SESSION, "driver-a", grant.token, POLICY)), "LEASE_STALE_TOKEN");
+  assert.equal(store.acquire(SESSION, "driver-b", POLICY).token, grant.token + 1, "and the session is free for the next driver");
+});
+
+void test("FF-L-6: a forward wall-clock step does not expire a live lease, and a heartbeat re-stamps the monotonic clock", () => {
+  const w = world();
+  const store = w.monotonicStore();
+  const grant = store.acquire(SESSION, "driver-a", POLICY);
+  w.now += 86_400_000;
+  w.mono += 20_000;
+  assert.equal(codeOf(() => { store.check(SESSION, grant.token); }), undefined, "a day on the wall clock is 20 s on the monotonic one");
+  const renewed = store.renew(SESSION, "driver-a", grant.token, POLICY);
+  assert.equal(renewed.token, grant.token);
+  w.mono += 20_000;
+  assert.equal(codeOf(() => { store.check(SESSION, grant.token); }), undefined, "the heartbeat at 20 s keeps the lease live at 40 s");
+  assert.equal(codeOf(() => store.acquire(SESSION, "driver-b", POLICY)), "LEASE_HELD");
+  assert.equal(store.read(SESSION)?.lease?.monotonic?.heartbeatMs, 1_020_000, "the stamp is the heartbeat's reading");
+  w.mono += 11_000;
+  assert.equal(codeOf(() => { store.check(SESSION, grant.token); }), "LEASE_STALE_TOKEN");
+});
+
+void test("FF-L-6: a lease stamped under another boot, and a record with no stamp, are judged on the wall clock", () => {
+  const w = world();
+  const grant = w.monotonicStore("boot-1").acquire(SESSION, "driver-a", POLICY);
+  const rebooted = w.monotonicStore("boot-2");
+  w.mono = 5;
+  w.now += 20_000;
+  assert.equal(codeOf(() => { rebooted.check(SESSION, grant.token); }), undefined, "20 s of wall time is inside the ttl");
+  w.now += 11_000;
+  assert.equal(codeOf(() => { rebooted.check(SESSION, grant.token); }), "LEASE_STALE_TOKEN", "31 s of wall time expired it, whatever the new boot's reading");
+
+  const legacy = world();
+  const unstamped = legacy.store().acquire(SESSION, "driver-a", POLICY);
+  assert.equal(legacy.store().read(SESSION)?.lease?.monotonic, undefined, "a store with no source writes no stamp");
+  legacy.mono += 1_000_000;
+  assert.equal(codeOf(() => { legacy.monotonicStore().check(SESSION, unstamped.token); }), undefined, "an old record is read and judged on the wall clock");
+});
+
+void test("FF-L-6: a malformed monotonic stamp is LEASE_STORE_FAILED, not a silent wall-clock lease", () => {
+  const w = world();
+  w.monotonicStore().acquire(SESSION, "driver-a", POLICY);
+  const file = join(w.leasesDir, `${SESSION}.lease.json`);
+  const record = JSON.parse(readFileSync(file, "utf8")) as { lease: { monotonic: unknown } };
+  for (const bad of [{ bootId: "boot-1", heartbeatMs: -1 }, { bootId: "boot 1", heartbeatMs: 1 }, { bootId: "boot-1" }, "boot-1"]) {
+    record.lease.monotonic = bad;
+    writeFileSync(file, JSON.stringify(record), { mode: 0o600 });
+    assert.equal(codeOf(() => w.store().read(SESSION)), "LEASE_STORE_FAILED", JSON.stringify(bad));
+  }
 });

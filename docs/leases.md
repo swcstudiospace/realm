@@ -19,11 +19,20 @@ fencing token, the ttl, the last heartbeat and the expiry. The token is the numb
   fences and daemon restarts.
 - `acquire` while another holder's lease is live is refused `LEASE_HELD` (retryable: it frees at expiry or release).
   Of two concurrent acquires exactly one wins. The same holder acquiring again while live renews and keeps its token.
-  Any other acquire (no lease, an expired lease, a fenced lease) issues the next token.
+  Any other acquire (no lease, an expired lease) issues the next token. A fenced lease is refused `SESSION_FENCED`
+  whoever asks, and the record is not touched: the fence is the wedge detector's decision, it ends only with the
+  session (the reap, or `realm down`), and an acquire that cleared it would un-fence a session whose reap is pending or
+  failed.
 - `renew` (the heartbeat) extends the lease to now plus its ttl. An expired lease is not revived: the holder acquires
   again and gets a higher token.
 - `release` frees the lease at once; the counter stays.
 - A lease that is not renewed expires at `lastHeartbeat + ttlMs` and is free for the next driver.
+- Expiry and the heartbeat age the wedge detector reads are measured on the monotonic clock (`CLOCK_MONOTONIC`, which
+  never steps), not on the wall clock: a heartbeat records the boot id and the monotonic reading beside its wall-clock
+  stamps, and a lease is judged at its last heartbeat plus the monotonic time since. A wall-clock step (NTP, a VM
+  resume) neither extends a dead driver's lease nor expires a live one. A record without that stamp (written by an
+  earlier release) and a lease stamped under another boot are judged on the wall clock, the only time there is for them.
+  The monotonic clock does not advance while the host is suspended.
 
 The daemon is the only writer of the state directory, and every store operation is synchronous, so one process cannot
 interleave two acquires. A holder id is a bounded label (`[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`); it names the driver,
@@ -35,7 +44,10 @@ Every mutating call the daemon admits for a session is checked before it runs: a
 `fs.write`, `fs.destructive`, `exec.argv`, `exec.shell` or `realm.heal` capability (writes, edits, exec, run_code,
 checkpoint create and restore, rollback, heal, and the git ops that write or reach the network) and the
 `rollback-execute` control method. Reads, listings, knowledge lookups, status and retry are not fenced. A tool frame
-carries the token as the optional `fence` member (`DaemonClient.call(tool, { fence })`); it is a positive integer.
+carries the token as the optional `fence` member (`DaemonClient.call(tool, { fence })`); it is a positive integer. A
+`rollback-execute` frame carries it the same way (`DaemonClient.rollbackExecute(toSeq, digest, { fence })`, or
+`realm rollback --workspace <path> --to <seq> --yes <digest> --fence <token>`), so the holder can rewind a leased
+session and a stale driver cannot.
 
 | Session state | No `fence` | A `fence` |
 | --- | --- | --- |

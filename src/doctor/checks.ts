@@ -56,6 +56,7 @@ import { multiStackCheck, type MultiStackProbe } from "./multi-stack-check.js";
 import { museSshCheck, type MuseSshProbe, type MuseSshReading } from "./muse-ssh-check.js";
 import { anchorCheck, type AnchorProbe } from "./anchor-check.js";
 import { latencySloCheck } from "./latency-slo-check.js";
+import { productionLeaseMonotonic } from "../session/lease-monotonic.js";
 import { leaseCheck } from "./lease-check.js";
 import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
@@ -320,7 +321,7 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }),
     ...(options.probeDevTools === undefined ? {} : { probe: options.probeDevTools }),
   });
-  const sessionLeases = leaseCheck({ stateDir: options.stateDir, ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }) });
+  const sessionLeases = leaseCheck({ stateDir: options.stateDir, monotonic: productionLeaseMonotonic(), ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }) });
   const warmPool = warmPoolCheck({
     stateDir: options.stateDir,
     ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }),

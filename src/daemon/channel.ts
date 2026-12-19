@@ -333,7 +333,7 @@ export function parseControlSelection(
   readonly correlationId?: string;
   readonly graphId?: string;
   readonly tenancy?: Tenancy;
-  readonly rollback?: { readonly toSeq: number; readonly planDigest?: string };
+  readonly rollback?: { readonly toSeq: number; readonly planDigest?: string; readonly fence?: number };
   readonly boundary?: BoundaryParams;
 } {
   if (method === "up") {
@@ -470,14 +470,23 @@ export function parseControlSelection(
     return { selection, rollback: { toSeq: rollbackToSeq(params["toSeq"]) } };
   }
   if (method === "rollback-execute") {
-    if (!isRecord(params) || !hasExactKeys(params, ["selection", "toSeq", "planDigest"])) {
+    // The optional fence (E5) is the fencing token of the session's lease holder, the credential a replay on a leased session runs
+    // under; its check against the lease is the daemon's, as for a tool frame.
+    if (!isRecord(params) || !hasKeysWithin(params, ["selection", "toSeq", "planDigest"], ["fence"])) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const digest = params["planDigest"];
     if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    return { selection, rollback: { toSeq: rollbackToSeq(params["toSeq"]), planDigest: digest } };
+    const fence = params["fence"];
+    if (Object.hasOwn(params, "fence") && !isFenceToken(fence)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return {
+      selection,
+      rollback: { toSeq: rollbackToSeq(params["toSeq"]), planDigest: digest, ...(typeof fence === "number" ? { fence } : {}) },
+    };
   }
   // snapshot-boundary (E2) carries selection + phase, and optionally a label and a receipt digest.
   if (method === "snapshot-boundary") {

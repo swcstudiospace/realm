@@ -54,7 +54,30 @@ export function isFencingToken(value: unknown): value is number {
 // record stays until the reap ends the session, so a late call from the old driver is told why it was refused.
 export type LeaseRecordStatus = "held" | "fenced";
 
-// One lease. Timestamps are ISO-8601 UTC strings. expiresAt is lastHeartbeatAt plus ttlMs.
+// The monotonic stamp of a lease's last heartbeat: the boot the reading belongs to and the reading itself, in milliseconds of
+// a clock that never steps (CLOCK_MONOTONIC). A reading means something only against another reading of the same boot.
+export interface LeaseMonotonic {
+  readonly bootId: string;
+  readonly heartbeatMs: number;
+}
+
+// One reading of the monotonic source: the boot it belongs to and the milliseconds.
+export interface MonotonicReading {
+  readonly bootId: string;
+  readonly ms: number;
+}
+
+// A boot id is a bounded label (a UUID in production).
+const BOOT_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+
+/** True when the value is a bounded boot-id label (a UUID in production). */
+export function isBootId(value: unknown): value is string {
+  return typeof value === "string" && BOOT_ID_PATTERN.test(value);
+}
+
+// One lease. Timestamps are ISO-8601 UTC strings. expiresAt is lastHeartbeatAt plus ttlMs. monotonic stamps the last heartbeat on
+// the monotonic clock when the daemon had one; a record without it (one written before the stamp, or by a daemon with no source)
+// is judged on the wall clock.
 export interface LeaseRecord {
   readonly holder: string;
   readonly token: number;
@@ -63,6 +86,20 @@ export interface LeaseRecord {
   readonly acquiredAt: string;
   readonly lastHeartbeatAt: string;
   readonly expiresAt: string;
+  readonly monotonic?: LeaseMonotonic;
+}
+
+// Pure. The instant, in the frame of the lease's own wall stamps, at which the lease is judged. A wall clock can step (NTP, a
+// VM resume): a backward step would keep a dead driver's lease live and read its overdue age as zero, a forward step would
+// expire every lease at once. When the lease carries a monotonic stamp of the same boot as the reading, the time that passed
+// since its last heartbeat is the monotonic difference, so the lease is judged at lastHeartbeatAt plus that difference whatever
+// the wall clock did. Otherwise (no stamp, no source, another boot, a reading that went backwards) the wall clock is all there is.
+export function leaseNowMs(lease: LeaseRecord | null, wallNowMs: number, reading: MonotonicReading | null): number {
+  if (lease === null || lease.monotonic === undefined || reading === null || lease.monotonic.bootId !== reading.bootId) {
+    return wallNowMs;
+  }
+  const elapsed = reading.ms - lease.monotonic.heartbeatMs;
+  return elapsed < 0 ? wallNowMs : Date.parse(lease.lastHeartbeatAt) + elapsed;
 }
 
 // The persisted state of one session's lease. counter is the highest fencing token ever issued for the session; it only
