@@ -887,6 +887,26 @@ proof states what Realm found, not who issued it.
   (`src/core/break-glass.ts`), `BreakGlass` (`src/daemon/break-glass.ts`), `runBreakGlass` and `runBreakGlassApprove`
   (`src/daemon/break-glass-control.ts`), `BreakGlassStore` (`src/session/break-glass-store.ts`).
 
+## `crews`
+
+- **Type:** object with the members `enabled` and `maxMembers`, and no other key (the `crews` property of
+  `src/core/policy.schema.json`; `CrewsPolicy` and the optional `Policy.crews` in `src/contract/validate.ts`; read
+  it through `crewsPolicyOf`, `src/core/crew-contract.ts`).
+- **Default:** none. A policy with no `crews` key loads without one and crews are off, exactly as before the key
+  existed. An object that names only some members loads with the defaults of the members it leaves out
+  (`enabled` false, `maxMembers` 3).
+- **Members:**
+  - `enabled`: `boolean`, default `false`. `true` allows `realm crew create` and `realm crew handoff`. `status`,
+    `dissolve` and `verify` work either way, so a crew that was created can always be inspected and ended.
+  - `maxMembers`: `integer`, 2 to 10, default 3. The most members one crew may have. The maximum equals the
+    daemon's 10-sandbox cap: a crew's member sandboxes count against that one cap (the admission ledger), so this
+    key can lower a crew and can never raise the cap.
+- **Effect:** with `enabled` true and the `leases` policy in `enforce` mode (crews need the fence; a crew request
+  is refused while `leases.mode` is `off`), an ordered set of members, each bound to its own sandbox, passes work
+  along a pipeline by handoff. See `docs/crews.md`.
+- **Enforced by:** `createCrewService` (`src/session/crew.ts`), `CrewStore` (`src/session/crew-store.ts`), the
+  daemon's `crew` control method (`src/daemon/crew-host.ts`) and `realm crew` (`src/cli/crew.ts`).
+
 ## What is not a policy key
 
 These look budget-like but are fixed constants, not policy keys (there is no

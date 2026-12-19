@@ -34,6 +34,7 @@ export const CONTROL_METHODS = [
   "break-glass",
   "break-glass-approve",
   "confinement-proof",
+  "crew",
 ] as const;
 export type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -108,6 +109,11 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   "break-glass": 5_000,
   "break-glass-approve": 5_000,
   "confinement-proof": 30_000,
+  // Loop crews (Realm 20, E13): create, status and dissolve are a few record reads and writes; a handoff runs two boundary
+  // snapshots (1_020_000 each), an import (two 300 s steps), a restore (4 steps), a verification scan (300 s) and, on a failure
+  // after the restore, a restore of the prior state. The bound is the worst case of those with margin, the same as rollback-execute;
+  // the channel test pins it above their sum. The step bounds are mirrored, not imported (the five-import allowlist).
+  crew: 6_300_000,
 });
 
 // The socket is chmod to this mode after listen (P6-D3).
@@ -361,6 +367,14 @@ export function parseControlSelection(
   // closed-vocabulary parse of the report is the daemon's (src/host/boot-report.ts); this module checks the frame only.
   if (method === "host-boot") {
     if (!isRecord(params) || !hasExactKeys(params, ["report"]) || !isRecord(params["report"])) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection: null };
+  }
+  // crew (Realm 20, E13) carries no selection: an op, and the closed key set of that op is the crew host's check
+  // (src/daemon/crew-host.ts parseCrewRequest).
+  if (method === "crew") {
+    if (!isRecord(params) || typeof params["op"] !== "string") {
       throw makeRealmError("SCHEMA_INVALID");
     }
     return { selection: null };

@@ -1,4 +1,4 @@
-// Typed error catalogue (D-10, spec n6). Exactly these 42 codes; no others.
+// Typed error catalogue (D-10, spec n6). Exactly these 45 codes; no others.
 // The 20 spec n6 codes plus PODMAN_UNSUPPORTED_VERSION (plan 01-06, explicit override), AUDIT_WRITE_FAILED,
 // and three codes from the 2026-10-22 closure: AGENTOS_NOT_CONFIGURED, AGENTOS_STOP_FAILED, OPENSHELL_LABEL_AMBIGUOUS.
 // MCP_INPUT_FAILED and CLEANUP_FAILED are catalogued after the closure codes, then DAEMON_START_TIMEOUT and SANDBOX_NAME_IN_USE,
@@ -10,6 +10,7 @@
 // then BUDGET_EXCEEDED (Realm 20, E15: a per-sandbox resource budget declared by the policy key `budgets` reached its hard limit).
 // then LEASE_HELD, LEASE_STALE_TOKEN, SESSION_FENCED and LEASE_STORE_FAILED (Realm 20 E5, SPE-51389: one live driver per sandbox under a fenced lease).
 // then the four Great-Reset codes (Realm 20 E18): RESET_INVENTORY_DIRTY, RESET_REFUSED, RESET_ROLLED_BACK and RESET_ROLLBACK_FAILED.
+// then the three loop-crew codes (Realm 20 E13): CREW_REFUSED, CREW_HANDOFF_ROLLED_BACK and CREW_ROLLBACK_FAILED.
 // Only this file defines retryable values or reasons. Every code surfaces to
 // MCP and ACP hosts, so renaming one is a costly change.
 
@@ -56,6 +57,9 @@ export const ERROR_CODES = Object.freeze([
   "RESET_REFUSED",
   "RESET_ROLLED_BACK",
   "RESET_ROLLBACK_FAILED",
+  "CREW_REFUSED",
+  "CREW_HANDOFF_ROLLED_BACK",
+  "CREW_ROLLBACK_FAILED",
 ] as const);
 
 // One of the catalogue codes listed in ERROR_CODES.
@@ -258,6 +262,21 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
     RESET_ROLLBACK_FAILED: {
       reason:
         "A step of the reset failed and the rollback to the pre-reset snapshot also failed; the journal and the pre-reset snapshot are kept, so the operator can run realm reset rollback again.",
+      retryable: false,
+    },
+    CREW_REFUSED: {
+      reason:
+        "The crew request was refused before anything changed: the crews policy is off, the member set is not allowed (too many members, a member in another active crew, or two members that would share a host path), the crew is unknown or dissolved, or the holder has no next member.",
+      retryable: false,
+    },
+    CREW_HANDOFF_ROLLED_BACK: {
+      reason:
+        "A step of the handoff failed; everything it had done was undone, the previous holder still holds its lease and the next member's workspace is as it was, so the handoff can be requested again.",
+      retryable: false,
+    },
+    CREW_ROLLBACK_FAILED: {
+      reason:
+        "A step of the handoff failed and undoing one of its steps also failed; the crew record and the lease of the previous holder are unchanged, but the next member's workspace or lease may need attention (realm crew status, realm lease status, then realm crew dissolve if it cannot be repaired).",
       retryable: false,
     },
   });

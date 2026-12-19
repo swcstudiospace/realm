@@ -83,6 +83,7 @@ interface RigOptions {
   readonly maxReapAttempts?: number;
   readonly probeTimeoutMs?: number;
   readonly stopping?: () => boolean;
+  readonly retainsLease?: (sessionId: string) => boolean;
 }
 
 function rig(options: RigOptions = {}): Rig {
@@ -124,6 +125,7 @@ function rig(options: RigOptions = {}): Rig {
         return Promise.resolve();
       }),
     isStopping: options.stopping ?? (() => false),
+    ...(options.retainsLease === undefined ? {} : { retainsLease: options.retainsLease }),
     // An acquire arms the detector's timer; an hour keeps it from firing between the explicit tick() calls of a case.
     tickMs: 3_600_000,
     ...(options.audit === undefined ? {} : { audit: options.audit }),
@@ -407,4 +409,27 @@ void test("E5: a stopping daemon runs no detector pass", async () => {
   r.now += 61_000;
   assert.deepEqual(await r.service.tick(), []);
   assert.equal(r.controller.probes, 0);
+});
+
+void test("E13: a session whose lease is retained keeps it when its life ends, and one that is not retained loses it", () => {
+  const r = rig({ retainsLease: (sessionId) => sessionId === SESSION });
+  const kept = acquire(r, "crew:crew-0123456789ab:build");
+  r.service.sessionEnded(SESSION);
+  assert.equal(r.store.read(SESSION)?.lease?.token, kept.token, "a retained lease outlives the session's stop and start");
+
+  const plain = rig({ retainsLease: () => false });
+  acquire(plain, "driver-a");
+  plain.service.sessionEnded(SESSION);
+  assert.equal(plain.store.read(SESSION)?.lease, null, "a lease that is not retained ends with the session");
+});
+
+void test("E13: a retention check that cannot be answered keeps the lease and never blocks the teardown", () => {
+  const r = rig({
+    retainsLease: () => {
+      throw makeRealmError("SCHEMA_INVALID");
+    },
+  });
+  const held = acquire(r, "driver-a");
+  assert.equal(codeOf(() => { r.service.sessionEnded(SESSION); }), undefined);
+  assert.equal(r.store.read(SESSION)?.lease?.token, held.token, "an unanswerable retention check fails towards keeping the lease");
 });

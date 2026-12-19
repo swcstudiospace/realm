@@ -183,6 +183,15 @@
           "default": []
         }
       }
+    },
+    "crews": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Multi-sandbox loop crews (Realm 20, E13). The key has no default: a policy with no crews key loads without one and crews are off. enabled turns the crew create and handoff operations on; maxMembers bounds the members of one crew and cannot exceed the daemon's 10-sandbox cap, which crew members count against.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "maxMembers": { "type": "integer", "minimum": 2, "maximum": 10, "default": 3 }
+      }
     }
   },
   "$defs": {

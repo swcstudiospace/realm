@@ -82,6 +82,9 @@ import { runEgressPhase } from "./egress-phase.js";
 import { createHostBootRecorder } from "./host-boot.js";
 import { siwsStepOf } from "./siws-step.js";
 import { createLeaseService } from "./lease-service.js";
+import { createDaemonCrews, runCrewRequest } from "./crew-host.js";
+import { CrewStore } from "../session/crew-store.js";
+import { resolveQuotaLimits } from "../quotas/quotas.js";
 import { logToolResult } from "./tool-log.js";
 import { cleanRoomSeamsOver, runVerifyClean, type CleanRoomHostDeps } from "./clean-room-host.js";
 import { runHostGitArchive } from "./git-broker-host.js";
@@ -443,11 +446,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // without capabilityTokens still mints and checks tokens; only mode off leaves no gate, and an incoming token member is ignored then.
   const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger });
   const completed = new Set<Socket>();
+  // The loop-crew records (E13): the lease service keeps the lease of a member of an active crew across the member's stop and start.
+  const crewStore = new CrewStore(stateDir);
   // The session lease service (E5): the fence on mutating calls, the lease control method and the wedge detector. Its reap is
   // the daemon's own destroy of the session under the session lock, never a second teardown path.
   const leases = createLeaseService({
     stateDir,
     policy: leasePolicyOf(policy),
+    retainsLease: (sessionId) => crewStore.activeMembers().has(sessionId),
     clock,
     logger,
     metrics,
@@ -505,6 +511,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     sandbox: sandboxEvidenceOver({ store, libpod, verdict: adoptionVerdictOver(adoptionDeps) }),
   };
 
+  const crews = createDaemonCrews({ stateDir, policy, clock, logger, events, quota: resolveQuotaLimits(config), registry, ledger, store: crewStore, resolveTarget });
   // Builds the entry of a new session: its pin, its handle, its workspace entry and its health loop. The pin is written
   // first: up binds the current directory identity at the path into the pin before the handle exists. Nothing is created
   // yet, so a failure here leaves no container.
@@ -981,6 +988,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const bound = resolveTarget(requireSelection(selection));
         return { id, result: await runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params) };
       }
+      case "crew":
+        return { id, result: await runCrewRequest(crews, params) };
       case "snapshot-boundary":
         return {
           id,
@@ -1113,7 +1122,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // append keep concurrent calls safe), lease (one synchronous store operation, so a heartbeat never waits behind an up) and
   // the read-only status, metrics, doctor and broker. Every other
   // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
-  // rollback-execute, snapshot-boundary, break-glass, break-glass-approve, confinement-proof) is an ordering barrier: it waits for every connection's in-flight dispatches
+  // rollback-execute, snapshot-boundary, break-glass, break-glass-approve, confinement-proof, crew) is an ordering barrier: it waits for every connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
   const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker", "lease"];
   // The most concurrent-method dispatches the daemon may have in flight at once,

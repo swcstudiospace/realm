@@ -122,10 +122,10 @@ void test("RT-06: requests and replies round-trip over a live socket with matchi
   }
 });
 
-void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, broker, host-boot, egress-phase, capability-attach, desktop-attach, rollback-plan, rollback-execute, snapshot-boundary, lease, verify-clean, break-glass, break-glass-approve and confinement-proof, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
+void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, broker, host-boot, egress-phase, capability-attach, desktop-attach, rollback-plan, rollback-execute, snapshot-boundary, lease, verify-clean, break-glass, break-glass-approve, confinement-proof and crew, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
   assert.deepEqual(
     [...CONTROL_METHODS].sort(),
-    ["break-glass", "break-glass-approve", "broker", "capability-attach", "confinement-proof", "desktop-attach", "doctor", "down", "egress-phase", "host-boot", "lease", "metrics", "rollback-execute", "rollback-plan", "snapshot-boundary", "status", "tool", "up", "verify-clean"],
+    ["break-glass", "break-glass-approve", "broker", "capability-attach", "confinement-proof", "crew", "desktop-attach", "doctor", "down", "egress-phase", "host-boot", "lease", "metrics", "rollback-execute", "rollback-plan", "snapshot-boundary", "status", "tool", "up", "verify-clean"],
   );
   assert.ok(
     CONTROL_TIMEOUT_MS.tool > TOOL_CALL_TIMEOUT_MS,
@@ -947,4 +947,25 @@ void test("E14: the verify-clean bound covers staging, the startup budget, one c
   // The phase bounds of src/session/clean-room.ts (not exported there): stage 120 s, open 230 s, one command 30 s, teardown 75 s.
   const phases = 120_000 + 230_000 + 30_000 + 75_000;
   assert.ok(CONTROL_TIMEOUT_MS["verify-clean"] > phases);
+});
+
+// Loop crews (Realm 20, E13) pins: the frame is an op and no selection (the key set of each op is the crew host's check), and the
+// request outlasts the worst handoff the daemon bounds.
+void test("E13: crew carries an op and no selection, and any other frame is refused", () => {
+  assert.deepEqual(parseControlSelection("crew", { op: "status" }), { selection: null });
+  assert.deepEqual(parseControlSelection("crew", { op: "handoff", crewId: "crew-0123456789ab", token: 3 }), { selection: null });
+  assertRefusesSchemaInvalid(() => parseControlSelection("crew", undefined));
+  assertRefusesSchemaInvalid(() => parseControlSelection("crew", []));
+  assertRefusesSchemaInvalid(() => parseControlSelection("crew", {}));
+  assertRefusesSchemaInvalid(() => parseControlSelection("crew", { op: 1 }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("crew", { selection: SELECTION }));
+});
+
+void test("E13: the crew bound covers two boundary snapshots, an import, a restore, a verification scan and the undo restore", () => {
+  // The step bound of the checkpoint library and of the crew service (src/session/crew.ts, not exported there): 300 s.
+  const step = 300_000;
+  const snapshot = 3 * step + 120_000;
+  const restore = 4 * step + 120_000;
+  const worst = 2 * snapshot + 2 * step + restore + step + restore;
+  assert.ok(CONTROL_TIMEOUT_MS.crew > worst, `${String(CONTROL_TIMEOUT_MS.crew)} must exceed ${String(worst)}`);
 });
