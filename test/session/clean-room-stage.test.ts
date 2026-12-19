@@ -220,7 +220,7 @@ function gitAvailable(): boolean {
 void test("E14: the host git archive of a real repository stages the committed tree, not the uncommitted edits, and leaves the repository byte-identical", { skip: gitAvailable() ? false : "git is not installed" }, async (t) => {
   const l = layout(t);
   const git = (...args: string[]): void => {
-    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", ...args], { cwd: l.workspace, stdio: "ignore" });
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.org", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-c", "maintenance.auto=false", ...args], { cwd: l.workspace, stdio: "ignore" });
   };
   git("init", "-q");
   writeFileSync(join(l.workspace, "tracked.txt"), "committed\n");
