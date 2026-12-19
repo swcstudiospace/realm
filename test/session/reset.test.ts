@@ -435,6 +435,31 @@ void test("a workspace changed by a writer before the snapshot is refused and ro
   assert.equal(readFileSync(join(session.ws, "drift.txt"), "utf8"), "written by someone else", "the writer's change is not the reset's to undo");
 });
 
+void test("a reset-caused change with no journalled snapshot fails the rollback closed instead of leaving the change in place", async (t) => {
+  const { world, session, driver, scope } = await started(t);
+  scribbleOnFirstStart(driver, session.ws);
+  const plan = clean(await planReset(driver.deps(scope), session.sessionId));
+  const crashing = driver.deps(scope, {
+    afterStep: (step) => {
+      if (step === "recreate") {
+        throw new Error("simulated crash");
+      }
+    },
+  });
+  await assert.rejects(runReset(crashing, session.sessionId, plan.inventory.digest), /simulated crash/);
+  // The fresh sandbox wrote the tree; the journal no longer names the snapshot that would put it back.
+  const path = resetJournalPathOf(world.state, session.sessionId);
+  const journal = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  delete journal["snapshot"];
+  writeFileSync(path, JSON.stringify(journal));
+
+  await assert.rejects(rollbackReset(driver.deps(scope), session.sessionId), (error: unknown) => {
+    return error instanceof RealmError && error.code === "RESET_ROLLBACK_FAILED" && error.causeCode === "SCHEMA_INVALID";
+  });
+  assert.equal(resetStatus(world.state, session.sessionId)[0]?.state, "rollback-failed");
+  assert.equal(readFileSync(join(session.ws, "junk.txt"), "utf8"), "junk", "the reset's change is reported, not silently kept");
+});
+
 void test("a sandbox recreated from another image, a hung start and a changed scratch item are failures that roll back", async (t) => {
   const image = await started(t);
   image.driver.startedImage = `registry.example.com/realm/other@sha256:${"4".repeat(64)}`;

@@ -611,6 +611,25 @@ function commitStep(ctx: Context, journal: ResetJournal): ResetJournal {
 
 // ---- Rollback ------------------------------------------------------------------------------------------------------
 
+// Whether a step can write the workspace: the stop step only stops the sandbox, and the snapshot step writes only the
+// checkpoint directory; every later step runs or restores into the tree. A new step must declare itself here.
+const STEP_WRITES_WORKSPACE: Readonly<Record<ResetStep, boolean>> = {
+  stop: false,
+  snapshot: false,
+  recreate: true,
+  restore: true,
+  verify: true,
+  commit: true,
+};
+
+// Whether a step that may write the workspace has run: finished, or the step that failed (a crash or a failure mid-step
+// may have left part of its writes).
+function resetMayHaveWritten(journal: ResetJournal): boolean {
+  return RESET_STEPS.some(
+    (step) => STEP_WRITES_WORKSPACE[step] && (journal.steps[step] === "done" || journal.failure?.step === step),
+  );
+}
+
 // Puts the session back as it was: nothing of the reset's sandbox runs, the workspace equals the inventory (restored from the
 // pre-reset snapshot when it does not), and the sandbox runs again if it ran before the reset.
 async function undoEffects(ctx: Context, journal: ResetJournal): Promise<void> {
@@ -622,11 +641,12 @@ async function undoEffects(ctx: Context, journal: ResetJournal): Promise<void> {
     active = false;
   }
   const expected = journal.inventory.workspace.digest;
-  // No snapshot is journalled until the snapshot step has verified its content against the inventory, and until then the reset
-  // has changed nothing in the workspace (the stop step only stops the sandbox). A tree that differs from the inventory at
-  // that point was changed by a writer outside the reset, so there is nothing of the reset's to restore: demanding a snapshot
-  // here would wedge the rollback in `rollback-failed` with the sandbox left stopped.
-  if (journal.snapshot !== undefined && (await workspaceDigestOf(deps.entry)).digest !== expected) {
+  // A tree that differs from the inventory while no snapshot is journalled and only steps that never write the workspace
+  // have run was changed by a writer outside the reset: there is nothing of the reset's to restore, and demanding a snapshot
+  // would wedge the rollback in `rollback-failed` with the sandbox left stopped. Once a step that may write the workspace has
+  // run, a differing tree is restored from the snapshot, and a journal without one fails the rollback closed (SCHEMA_INVALID).
+  const externalOnly = journal.snapshot === undefined && !resetMayHaveWritten(journal);
+  if (!externalOnly && (await workspaceDigestOf(deps.entry)).digest !== expected) {
     const snapshot = recorded(journal.snapshot);
     if (active) {
       await stopSandbox(ctx);
