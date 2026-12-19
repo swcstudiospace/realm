@@ -50,6 +50,7 @@ function seamsOf(
       evicted.push(id);
       return Promise.resolve();
     },
+    lineageHeld: () => new Set<string>(),
   };
 }
 

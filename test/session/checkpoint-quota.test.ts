@@ -21,7 +21,6 @@ import { bindRoot } from "../../src/fs/root.js";
 import {
   restoreWorkspace,
   snapshotWorkspace,
-  TREE_DIR,
   type SandboxRunning,
 } from "../../src/session/checkpoint.js";
 import { snapshotRecorded, takeBoundarySnapshot } from "../../src/session/checkpoint-lineage.js";
@@ -146,33 +145,44 @@ void test("a snapshot that fails after the quota gate has evicted nothing", asyn
   const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 2 });
   await create(f, "c1", quota);
   await create(f, "c2", quota);
-  // The sandbox starts once the new checkpoint's tree has been copied: the gate, before the copy, plans to evict c1, and
-  // the post-copy check refuses the create.
-  const copiedTree = join(checkpointSessionDirOf(f.state, f.entry.sessionId), "c3", TREE_DIR, "data.txt");
+  // The gate plans to evict c1; the pair record, the last step before the commit, then refuses its malformed id.
   await assert.rejects(
-    snapshotWorkspace({ ...scope(f, () => existsSync(copiedTree)), checkpointId: "c3", quota }),
-    (error: unknown) => error instanceof RealmError,
+    snapshotWorkspace({ ...scope(f), checkpointId: "c3", quota, pair: { substrateCheckpointId: "not a safe id" } }),
+    (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
   );
   assert.deepEqual(checkpointIds(f).filter((name) => !name.startsWith(".")), ["c1", "c2"]);
   assert.equal(await restoreBytes(f, "c1"), "checkpointed content");
+  // The same create without the failing step does evict c1, so the refused one had planned the eviction.
+  await create(f, "c3", quota);
+  assert.deepEqual(checkpointIds(f).filter((name) => !name.startsWith(".")), ["c2", "c3"]);
 });
 
-void test("boundary snapshots are never evicted by the quota: the create is refused instead", async (t) => {
+void test("boundary snapshots leave room for evictable checkpoints: plain creates keep succeeding", async (t) => {
   const f = fixture(t);
-  const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 2 });
+  const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 4 });
   const first = await takeBoundarySnapshot({ ...scope(f), phase: "plan", quota });
   const second = await takeBoundarySnapshot({ ...scope(f), phase: "build", quota });
-  await assert.rejects(
-    snapshotRecorded({ ...scope(f), checkpointId: "c3", quota }),
-    (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED",
-  );
   await assert.rejects(
     takeBoundarySnapshot({ ...scope(f), phase: "verify", quota }),
     (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED",
   );
+  for (const id of ["c3", "c4", "c5", "c6"]) {
+    await snapshotRecorded({ ...scope(f), checkpointId: id, quota });
+  }
   const names = checkpointIds(f).filter((name) => !name.startsWith(".") && !name.endsWith(".jsonl"));
-  assert.deepEqual(names, [first.checkpointId, second.checkpointId].sort());
+  assert.deepEqual(names, [first.checkpointId, second.checkpointId, "c5", "c6"].sort());
   assert.equal(await restoreBytes(f, first.checkpointId), "checkpointed content");
+});
+
+void test("a quota-gated library create never evicts a boundary snapshot, with no lineage plumbing", async (t) => {
+  const f = fixture(t);
+  const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 3 });
+  const boundary = await takeBoundarySnapshot({ ...scope(f), phase: "plan", quota });
+  await create(f, "c2", quota);
+  await create(f, "c3", quota);
+  await create(f, "c4", quota);
+  const names = checkpointIds(f).filter((name) => !name.startsWith(".") && !name.endsWith(".jsonl"));
+  assert.deepEqual(names, [boundary.checkpointId, "c3", "c4"].sort());
 });
 
 void test("a plain create is evicted while an older boundary snapshot is kept", async (t) => {

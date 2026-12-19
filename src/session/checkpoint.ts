@@ -122,9 +122,9 @@ export type SnapshotRequest = CheckpointScope & {
   readonly checkpointId: string;
   // Quota caps for the create (Phase 62). Absent, the create runs as before with no quota gate.
   readonly quota?: QuotaLimits;
-  // The checkpoint ids the quota gate must never evict (the boundary and pre-reset snapshots the lineage depends on). Called
-  // only when the caps are exceeded and a checkpoint is otherwise evictable; a throw then refuses the create.
-  readonly lineageHeld?: () => ReadonlySet<string>;
+  // The create is a phase-boundary or pre-reset snapshot (takeBoundarySnapshot), which the lineage holds once its node is
+  // written: the quota gate admits it only while the held checkpoints leave room for evictable ones.
+  readonly heldByLineage?: boolean;
   // The checkpoint pair (R5, Phase 81): the Substrate checkpoint id this snapshot pairs with,
   // with the graph/tenancy the host supplies. Recorded only on the commit path, so a snapshot
   // the quota gate refuses never pairs (D81-4).
@@ -224,7 +224,7 @@ async function takeSnapshot(request: SnapshotRequest): Promise<CheckpointResult>
   const lockPath = acquireSessionLock(checkpointSessionDirOf(stateRoot, workspace.sessionId));
   const steps: Steps = { pending: undefined, stuck: false };
   return settleUnderLock(lockPath, steps, () =>
-    snapshotLocked(stateRoot, workspace, checkpointDir, steps, request.quota, request.lineageHeld, request.pair, request.checkpointId),
+    snapshotLocked(stateRoot, workspace, checkpointDir, steps, request.quota, request.heldByLineage === true, request.pair, request.checkpointId),
   );
 }
 
@@ -234,7 +234,7 @@ async function snapshotLocked(
   checkpointDir: string,
   steps: Steps,
   quota: QuotaLimits | undefined,
-  lineageHeld: (() => ReadonlySet<string>) | undefined,
+  heldByLineage: boolean,
   pair: { readonly substrateCheckpointId: string; readonly graphId?: string; readonly tenancy?: AuditTenancy } | undefined,
   realmSnapshotId: string,
 ): Promise<CheckpointResult> {
@@ -251,7 +251,7 @@ async function snapshotLocked(
     if (quota !== undefined) {
       const newBytes = before.entries.reduce((sum, entry) => sum + entry.size, 0);
       const bound: Bound = (work) => bounded(steps, work);
-      evictions = await planEvictions({ stateRoot, sessionId, newBytes, quota, sandboxRunning, lineageHeld, bound });
+      evictions = await planEvictions({ stateRoot, sessionId, newBytes, quota, sandboxRunning, heldByLineage, bound });
     }
     const treeDir = join(checkpointDir, TREE_DIR);
     await makePrivateDir(treeDir);

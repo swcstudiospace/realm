@@ -34,10 +34,11 @@ export interface SnapshotQuotaSeams {
   readonly probeActive: () => Promise<boolean>;
   // Removes one checkpoint directory of the session by id.
   readonly evict: (id: string) => Promise<void>;
-  // The checkpoint ids that must never be evicted (boundary and pre-reset snapshots the lineage depends on). Read only when
-  // the caps are exceeded and a checkpoint is otherwise evictable; a throw then refuses the create, since an unreadable
-  // lineage proves nothing about what is safe to delete.
-  readonly lineageHeld?: () => ReadonlySet<string>;
+  // The checkpoint ids that must never be evicted (boundary and pre-reset snapshots the lineage depends on). Required, so no
+  // caller can evict lineage history by leaving it out. Read for a lineage-held create, and otherwise only when the caps are
+  // exceeded and a checkpoint is otherwise evictable; a throw then refuses the create, since an unreadable lineage proves
+  // nothing about what is safe to delete.
+  readonly lineageHeld: () => ReadonlySet<string>;
   // Session-id to tenant-key identity from the session records, passed in by the caller.
   // Never read from a store; absent, the tenant fit is unavailable and the gate is unscoped.
   readonly tenantOf?: ReadonlyMap<string, string>;
@@ -55,6 +56,43 @@ export interface SnapshotQuotaOptions {
   // The tenancy key (Session Record work identity) to scope this fit to. Absent, the fit
   // and the eviction are exactly the unscoped Phase 62 behavior.
   readonly tenant?: string;
+  // The create is itself lineage-held once committed (a phase-boundary or pre-reset snapshot). It is admitted only while
+  // the held checkpoints, itself included, leave room for EVICTABLE_RESERVE evictable ones under the per-session caps.
+  readonly heldByLineage?: boolean;
+}
+
+// The room a lineage-held create must leave under the per-session caps: the newest checkpoint, which is never evicted, and
+// the next create. Held checkpoints therefore never fill a cap, so a plain create always has a checkpoint to evict.
+const EVICTABLE_RESERVE = 2;
+
+// The breach a lineage-held create would cause by leaving less than EVICTABLE_RESERVE evictable slots, each estimated at the
+// new create's size (the same workspace). The whole-state cap is the main fit's, so it is not checked here.
+function heldReserveBreach(
+  sessionId: string,
+  committed: readonly CheckpointRecord[],
+  held: ReadonlySet<string>,
+  newBytes: number,
+  quota: QuotaLimits,
+): QuotaBreach | undefined {
+  const kept = committed.filter((record) => held.has(record.id));
+  const breach = checkQuotaFit({
+    sessionId,
+    checkpointCount: kept.length + 1 + EVICTABLE_RESERVE,
+    checkpointBytes: kept.reduce((sum, record) => sum + record.bytes, 0) + newBytes * (1 + EVICTABLE_RESERVE),
+    stateBytes: 0,
+    limits: quota,
+  });
+  if (breach === undefined) {
+    return undefined;
+  }
+  const key = breach.scope === "checkpoints-per-session" ? "maxCheckpointsPerSession" : "maxCheckpointBytesPerSession";
+  return {
+    ...breach,
+    advice:
+      `session ${sessionId}: boundary and pre-reset snapshots, which are never evicted, would leave no room for ` +
+      `${String(EVICTABLE_RESERVE)} evictable checkpoints under ${key}: remove old boundary checkpoint directories ` +
+      `of this session or raise ${key} in config.json`,
+  };
 }
 
 // A quota exhaustion refusal. The catalogue code stays POLICY_DENIED (same reason, same
@@ -129,6 +167,13 @@ export async function enforceSnapshotQuota(
       limits: quota,
     });
   };
+  const held = options?.heldByLineage === true ? seams.lineageHeld() : undefined;
+  if (held !== undefined) {
+    const reserve = heldReserveBreach(sessionId, committed, held, newBytes, quota);
+    if (reserve !== undefined) {
+      throw new QuotaRefusalError(reserve);
+    }
+  }
   if (fit(0, 0) === undefined) {
     return;
   }
@@ -138,13 +183,11 @@ export async function enforceSnapshotQuota(
   } catch {
     active = true;
   }
-  // The lineage holds are read only when the plan has a candidate to evict, so a lineage that cannot be read refuses only a
-  // create that would otherwise delete a checkpoint.
+  // For a plain create the lineage holds are read only when the plan has a candidate to evict, so a lineage that cannot be
+  // read refuses only a create that would otherwise delete a checkpoint.
   const unheld = selectEvictionCandidates(records, active);
   const plan =
-    unheld.evict.length === 0 || seams.lineageHeld === undefined
-      ? unheld
-      : selectEvictionCandidates(records, active, seams.lineageHeld());
+    unheld.evict.length === 0 ? unheld : selectEvictionCandidates(records, active, held ?? seams.lineageHeld());
   let evictedCount = 0;
   let evictedBytes = 0;
   for (const candidate of plan.evict) {
