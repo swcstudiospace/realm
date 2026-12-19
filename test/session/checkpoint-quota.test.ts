@@ -23,7 +23,9 @@ import {
   snapshotWorkspace,
   type SandboxRunning,
 } from "../../src/session/checkpoint.js";
+import { snapshotRecorded, takeBoundarySnapshot } from "../../src/session/checkpoint-lineage.js";
 import { checkpointSessionDirOf, sessionIdOfWorkspace } from "../../src/session/paths.js";
+import { auditFileOf } from "../../src/session/reset-inventory.js";
 import { writeWorkspaceEntry, type WorkspaceEntry } from "../../src/session/workspace-registry.js";
 import { resolveQuotaLimits, type QuotaLimits } from "../../src/quotas/quotas.js";
 
@@ -124,4 +126,68 @@ void test("a refused create leaves no partial checkpoint behind", async (t) => {
     return error instanceof RealmError && error.code === "POLICY_DENIED";
   });
   assert.equal(existsSync(join(checkpointSessionDirOf(f.state, f.entry.sessionId), "c2")), false);
+});
+
+void test("a quota eviction is audited once", async (t) => {
+  const f = fixture(t);
+  const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 2 });
+  await create(f, "c1", quota);
+  await create(f, "c2", quota);
+  await create(f, "c3", quota);
+  const evictions = readFileSync(auditFileOf(f.state, f.entry.sessionId), "utf8")
+    .split("\n")
+    .filter((line) => line.includes("checkpoint.evict"));
+  assert.equal(evictions.length, 1);
+});
+
+void test("a snapshot that fails after the quota gate has evicted nothing", async (t) => {
+  const f = fixture(t);
+  const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 2 });
+  await create(f, "c1", quota);
+  await create(f, "c2", quota);
+  let running = false;
+  await assert.rejects(
+    snapshotWorkspace({
+      ...scope(f, () => running),
+      checkpointId: "c3",
+      quota,
+      // Asked once, when the gate selects what to evict: the sandbox starts right after, so the post-copy check refuses.
+      lineageHeld: () => {
+        running = true;
+        return new Set<string>();
+      },
+    }),
+    (error: unknown) => error instanceof RealmError,
+  );
+  assert.deepEqual(checkpointIds(f).filter((name) => !name.startsWith(".")), ["c1", "c2"]);
+  assert.equal(await restoreBytes(f, "c1"), "checkpointed content");
+});
+
+void test("boundary snapshots are never evicted by the quota: the create is refused instead", async (t) => {
+  const f = fixture(t);
+  const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 2 });
+  const first = await takeBoundarySnapshot({ ...scope(f), phase: "plan", quota });
+  const second = await takeBoundarySnapshot({ ...scope(f), phase: "build", quota });
+  await assert.rejects(
+    snapshotRecorded({ ...scope(f), checkpointId: "c3", quota }),
+    (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED",
+  );
+  await assert.rejects(
+    takeBoundarySnapshot({ ...scope(f), phase: "verify", quota }),
+    (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED",
+  );
+  const names = checkpointIds(f).filter((name) => !name.startsWith(".") && !name.endsWith(".jsonl"));
+  assert.deepEqual(names, [first.checkpointId, second.checkpointId].sort());
+  assert.equal(await restoreBytes(f, first.checkpointId), "checkpointed content");
+});
+
+void test("a plain create is evicted while an older boundary snapshot is kept", async (t) => {
+  const f = fixture(t);
+  const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 3 });
+  const boundary = await takeBoundarySnapshot({ ...scope(f), phase: "plan", quota });
+  await snapshotRecorded({ ...scope(f), checkpointId: "c2", quota });
+  await snapshotRecorded({ ...scope(f), checkpointId: "c3", quota });
+  await snapshotRecorded({ ...scope(f), checkpointId: "c4", quota });
+  const names = checkpointIds(f).filter((name) => !name.startsWith(".") && !name.endsWith(".jsonl"));
+  assert.deepEqual(names, [boundary.checkpointId, "c3", "c4"].sort());
 });

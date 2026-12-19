@@ -622,8 +622,12 @@ async function undoEffects(ctx: Context, journal: ResetJournal): Promise<void> {
     active = false;
   }
   const expected = journal.inventory.workspace.digest;
-  if ((await workspaceDigestOf(deps.entry)).digest !== expected) {
-    const snapshot = recorded(journal.snapshot);
+  // No snapshot is journalled until the snapshot step has verified its content against the inventory, and until then the reset
+  // has changed nothing in the workspace (the stop step only stops the sandbox). A tree that differs from the inventory at
+  // that point was changed by a writer outside the reset, so there is nothing of the reset's to restore: demanding a snapshot
+  // here would wedge the rollback in `rollback-failed` with the sandbox left stopped.
+  if (journal.snapshot !== undefined && (await workspaceDigestOf(deps.entry)).digest !== expected) {
+    const snapshot = journal.snapshot;
     if (active) {
       await stopSandbox(ctx);
       active = false;

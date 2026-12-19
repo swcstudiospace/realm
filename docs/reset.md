@@ -81,7 +81,7 @@ The audit pair (`reset.begin` at admission, `reset.end` at result with `ok`, `RE
 
 ### Rollback
 
-Any failure of a step at or after the first rolls back: stop what runs now (a sandbox that runs after the stop step is the reset's own fresh one), put the workspace back from the pre-reset snapshot when its digest differs from the inventory, and start the sandbox again if it was running before the reset. The journal records `rolled-back` with the failed step and code. The lineage keeps the boundary and `restore` nodes it gained, since it only grows. A failure that happens after the lineage `reset` node was written but before the journal committed leaves that node in the lineage; a resume reuses it.
+Any failure of a step at or after the first rolls back: stop what runs now (a sandbox that runs after the stop step is the reset's own fresh one), put the workspace back from the pre-reset snapshot when its digest differs from the inventory, and start the sandbox again if it was running before the reset. A reset that fails before its snapshot step has journalled a snapshot (for example because a writer changed the workspace after the confirmation, which refuses the snapshot step) has changed nothing in the workspace, so its rollback restores nothing, leaves the tree as the writer left it, and only starts the sandbox again. The journal records `rolled-back` with the failed step and code. The lineage keeps the boundary and `restore` nodes it gained, since it only grows. A failure that happens after the lineage `reset` node was written but before the journal committed leaves that node in the lineage; a resume reuses it.
 
 ## The reset receipt
 

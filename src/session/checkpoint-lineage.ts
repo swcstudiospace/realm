@@ -103,6 +103,19 @@ function digestOnDisk(stateRoot: string, sessionId: string, checkpointId: string
   return digest;
 }
 
+// The checkpoints the quota gate must never evict: the boundary snapshots (a phase's rewind target) and the snapshots a reset
+// node names (the pre-reset state a rollback restores). A checkpoint that is not in this set is evicted oldest-first as
+// before, and the eviction is audited. A lineage that does not verify throws, which refuses the create.
+function lineageHeldOf(store: LineageStore): () => ReadonlySet<string> {
+  return () =>
+    new Set(
+      store
+        .list()
+        .filter((node) => node.kind === "boundary" || node.kind === "reset")
+        .map((node) => node.checkpointId),
+    );
+}
+
 // A plain checkpoint create, recorded as a `create` node.
 export async function snapshotRecorded(request: SnapshotRecordRequest): Promise<CheckpointResult> {
   const { lineage, ...snapshot } = request;
@@ -111,7 +124,7 @@ export async function snapshotRecorded(request: SnapshotRecordRequest): Promise<
   const store = new LineageStore(stateRoot, sessionId, lineage);
   // A lineage that does not verify is refused before anything is written.
   store.graph();
-  const result = await snapshotWorkspace(snapshot);
+  const result = await snapshotWorkspace({ ...snapshot, lineageHeld: lineageHeldOf(store) });
   const checkpointDir = checkpointDirOf(stateRoot, sessionId, checkpointId);
   try {
     const added = store.add({
@@ -235,6 +248,7 @@ export async function takeBoundarySnapshot(request: BoundaryRequest): Promise<Bo
         sandboxRunning: request.sandboxRunning,
         checkpointId,
         ...(request.quota === undefined ? {} : { quota: request.quota }),
+        lineageHeld: lineageHeldOf(store),
       });
       warnings.push(...result.warnings);
       tookHere = true;

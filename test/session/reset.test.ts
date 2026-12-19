@@ -411,6 +411,30 @@ void test("a rollback that cannot finish leaves rollback-failed, and realm reset
   assert.equal(resetStatus(world.state, session.sessionId)[0]?.state, "rolled-back");
 });
 
+void test("a workspace changed by a writer before the snapshot is refused and rolls back, restarting the sandbox instead of wedging", async (t) => {
+  const { world, session, driver, scope } = await started(t);
+  const base = driver.deps(scope);
+  // A writer outside the reset changes the tree after the confirmed inventory was read and before the snapshot step.
+  const deps = driver.deps(scope, {
+    ports: {
+      ...base.ports,
+      stopSandbox: async (sessionId) => {
+        await base.ports.stopSandbox(sessionId);
+        writeFileSync(join(session.ws, "drift.txt"), "written by someone else");
+      },
+    },
+  });
+  const plan = clean(await planReset(driver.deps(scope), session.sessionId));
+  const result = await runReset(deps, session.sessionId, plan.inventory.digest);
+  assert.equal(result.outcome, "rolled-back");
+  const journal = resetStatus(world.state, session.sessionId)[0];
+  assert.equal(journal?.state, "rolled-back");
+  assert.deepEqual(journal.failure, { step: "snapshot", code: "RESET_REFUSED" });
+  assert.equal(driver.active.get(session.sessionId), true, "the sandbox that ran before the reset runs again");
+  assert.equal(driver.calls.filter((call) => call.startsWith("restore:")).length, 0, "there was no snapshot to restore");
+  assert.equal(readFileSync(join(session.ws, "drift.txt"), "utf8"), "written by someone else", "the writer's change is not the reset's to undo");
+});
+
 void test("a sandbox recreated from another image, a hung start and a changed scratch item are failures that roll back", async (t) => {
   const image = await started(t);
   image.driver.startedImage = `registry.example.com/realm/other@sha256:${"4".repeat(64)}`;

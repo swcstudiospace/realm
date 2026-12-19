@@ -63,9 +63,8 @@ import { errnoOf, verifyDescriptor } from "../fs/canonicalize.js";
 import { isInsideRoot, type PinnedRoot, verifyPinnedAt } from "../fs/root.js";
 import { acquireSessionLock, releaseSessionLock } from "./checkpoint-lock.js";
 import { checkpointDirOf, checkpointSessionDirOf, checkpointsDirOf } from "./paths.js";
-import { duBytes, listCheckpointRecords, nodeFsSeams } from "../quotas/inventory.js";
 import type { QuotaLimits } from "../quotas/quotas.js";
-import { enforceSnapshotQuota } from "../quotas/snapshot-gate.js";
+import { type Bound, commitEvictions, planEvictions } from "./checkpoint-quota.js";
 import { verifyWorkspaceEntry, type WorkspaceEntry } from "./workspace-registry.js";
 
 // Each copy, scan and move runs under this bound. A workspace tree can be large, so a copy of it on a loaded disk can
@@ -123,6 +122,9 @@ export type SnapshotRequest = CheckpointScope & {
   readonly checkpointId: string;
   // Quota caps for the create (Phase 62). Absent, the create runs as before with no quota gate.
   readonly quota?: QuotaLimits;
+  // The checkpoint ids the quota gate must never evict (the boundary and pre-reset snapshots the lineage depends on). Called
+  // only when an eviction is needed; a throw refuses the create.
+  readonly lineageHeld?: () => ReadonlySet<string>;
   // The checkpoint pair (R5, Phase 81): the Substrate checkpoint id this snapshot pairs with,
   // with the graph/tenancy the host supplies. Recorded only on the commit path, so a snapshot
   // the quota gate refuses never pairs (D81-4).
@@ -222,7 +224,7 @@ async function takeSnapshot(request: SnapshotRequest): Promise<CheckpointResult>
   const lockPath = acquireSessionLock(checkpointSessionDirOf(stateRoot, workspace.sessionId));
   const steps: Steps = { pending: undefined, stuck: false };
   return settleUnderLock(lockPath, steps, () =>
-    snapshotLocked(stateRoot, workspace, checkpointDir, steps, request.quota, request.pair, request.checkpointId),
+    snapshotLocked(stateRoot, workspace, checkpointDir, steps, request.quota, request.lineageHeld, request.pair, request.checkpointId),
   );
 }
 
@@ -232,6 +234,7 @@ async function snapshotLocked(
   checkpointDir: string,
   steps: Steps,
   quota: QuotaLimits | undefined,
+  lineageHeld: (() => ReadonlySet<string>) | undefined,
   pair: { readonly substrateCheckpointId: string; readonly graphId?: string; readonly tenancy?: AuditTenancy } | undefined,
   realmSnapshotId: string,
 ): Promise<CheckpointResult> {
@@ -241,16 +244,14 @@ async function snapshotLocked(
   await removePartialCheckpoint(checkpointDir);
   // The reservation runs outside the try below: a collision must not remove the checkpoint that already holds the id.
   await reserveCheckpointDir(checkpointDir);
+  let evictions: readonly string[] = [];
+  let manifest: CheckpointManifest;
   try {
     const before = await bounded(steps, scanTree(pinned.realPath, pinned));
     if (quota !== undefined) {
       const newBytes = before.entries.reduce((sum, entry) => sum + entry.size, 0);
-      await enforceSnapshotQuota(sessionId, newBytes, quota, {
-        listRecords: () => bounded(steps, listCheckpointRecords(stateRoot, sessionId)),
-        readStateBytes: () => bounded(steps, duBytes(stateRoot, nodeFsSeams)),
-        probeActive: () => bounded(steps, Promise.resolve(sandboxRunning(sessionId))),
-        evict: (id: string) => bounded(steps, removeDir(join(checkpointSessionDirOf(stateRoot, sessionId), id))),
-      });
+      const bound: Bound = (work) => bounded(steps, work);
+      evictions = await planEvictions({ stateRoot, sessionId, newBytes, quota, sandboxRunning, lineageHeld, bound });
     }
     const treeDir = join(checkpointDir, TREE_DIR);
     await makePrivateDir(treeDir);
@@ -261,7 +262,7 @@ async function snapshotLocked(
     if (!sameEntries(before.entries, after.entries) || !sameStamps(before.stamps, after.stamps)) {
       throw makeRealmError("LOCK_CONFLICT");
     }
-    const manifest: CheckpointManifest = { schema: MANIFEST_SCHEMA, entries: before.entries };
+    manifest = { schema: MANIFEST_SCHEMA, entries: before.entries };
     await writeFile(join(checkpointDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`, {
       flag: "wx",
       mode: 0o600,
@@ -275,10 +276,12 @@ async function snapshotLocked(
         ...(pair.tenancy === undefined ? {} : { tenancy: pair.tenancy }),
       });
     }
-    return { manifest, warnings: [] };
   } catch (error) {
     throw await undoSnapshot(error, checkpointDir, steps);
   }
+  // The snapshot has committed, so the evictions the gate planned run now.
+  const removeBounded = (path: string): Promise<void> => bounded(steps, removeDir(path));
+  return { manifest, warnings: await commitEvictions(stateRoot, sessionId, evictions, removeBounded) };
 }
 
 // A failed snapshot removes its partial checkpoint. A step still running keeps it, since the step may still write there.

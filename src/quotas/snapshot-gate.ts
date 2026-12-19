@@ -34,6 +34,9 @@ export interface SnapshotQuotaSeams {
   readonly probeActive: () => Promise<boolean>;
   // Removes one checkpoint directory of the session by id.
   readonly evict: (id: string) => Promise<void>;
+  // The checkpoint ids that must never be evicted (boundary and pre-reset snapshots the lineage depends on). Read only when
+  // an eviction is needed; a throw refuses the create, since an unreadable lineage proves nothing about what is safe to delete.
+  readonly lineageHeld?: () => ReadonlySet<string>;
   // Session-id to tenant-key identity from the session records, passed in by the caller.
   // Never read from a store; absent, the tenant fit is unavailable and the gate is unscoped.
   readonly tenantOf?: ReadonlyMap<string, string>;
@@ -134,7 +137,7 @@ export async function enforceSnapshotQuota(
   } catch {
     active = true;
   }
-  const plan = selectEvictionCandidates(records, active);
+  const plan = selectEvictionCandidates(records, active, seams.lineageHeld?.());
   let evictedCount = 0;
   let evictedBytes = 0;
   for (const candidate of plan.evict) {
