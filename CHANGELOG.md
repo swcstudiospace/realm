@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.30] - 2026-12-19
+
+### Added
+- feat(core): binding receipts as loop credentials + pre-flight as a fabric service (Realm 20 E1+E6, Phase 111) (#414) (c777ced5)
+
 ## [0.18.29] - 2026-12-18
 
 ### Changed
