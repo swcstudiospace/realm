@@ -32,7 +32,7 @@ interface Rig {
   readonly probe: { failWith: ErrorCode | undefined; calls: number; during: (() => void) | undefined };
 }
 
-function rig(t: TestContext, options: { size: number; maxSessions?: number; image?: string; stateDir?: string; maxAgeMs?: number } ): Rig {
+function rig(t: TestContext, options: { size: number; maxSessions?: number; image?: string; stateDir?: string; maxAgeMs?: number }): Rig {
   const stateDir = options.stateDir ?? realpathSync(mkdtempSync(join(tmpdir(), "realm-warm-pool-")));
   if (options.stateDir === undefined) {
     t.after(() => {
@@ -365,7 +365,7 @@ void test("FF-K-8: a slot dated in the future beyond the skew is never offered a
   assert.equal(claim.ageMs, 0);
 });
 
-void test("FF-K-8: a slot ready before it was created is malformed", async (t) => {
+void test("FF-K-8: a slot ready before it was created is malformed", (t) => {
   const r = rig(t, { size: 1 });
   mkdirSync(warmPoolDirOf(r.stateDir), { recursive: true });
   const id = "w00000000abcd";
