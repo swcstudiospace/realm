@@ -32,6 +32,7 @@ import {
   restoreWorkspace,
   snapshotWorkspace,
 } from "./checkpoint.js";
+import { BOUNDARY_ID_HEX_LENGTH, BOUNDARY_ID_PREFIX } from "./checkpoint-quota.js";
 import {
   type LineageAddResult,
   type LineageNode,
@@ -44,8 +45,6 @@ import { checkpointDirOf, isSessionId } from "./paths.js";
 
 // Removing one checkpoint tree after a failed lineage write runs under the library's own per-step bound.
 const REMOVE_CHECKPOINT_TIMEOUT_MS = 300_000;
-const BOUNDARY_ID_PREFIX = "bnd-";
-const BOUNDARY_ID_HEX_LENGTH = 24;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
 
 export type SnapshotRecordRequest = SnapshotRequest & { readonly lineage?: LineageStoreOptions };
@@ -235,6 +234,7 @@ export async function takeBoundarySnapshot(request: BoundaryRequest): Promise<Bo
         sandboxRunning: request.sandboxRunning,
         checkpointId,
         ...(request.quota === undefined ? {} : { quota: request.quota }),
+        heldByLineage: true,
       });
       warnings.push(...result.warnings);
       tookHere = true;
