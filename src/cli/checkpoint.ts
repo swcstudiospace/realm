@@ -428,13 +428,12 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
     client.close();
     return refusal(error);
   }
-  return runAgainstDaemon(client, args, entry, stateRoot, podman, resolveQuotaLimits(config), admit);
   const reportBoundary = (result: BoundaryResult): void => {
     withSeamEvents({ stateDir: stateRoot, events: deps.receiptEvents, now: deps.now ?? ((): Date => new Date()) }, (events) => {
       emitCheckpointBoundary(events, selection.sessionId, result);
     });
   };
-  return runAgainstDaemon(client, args, entry, stateRoot, podman, resolveQuotaLimits(config), reportBoundary);
+  return runAgainstDaemon(client, args, entry, stateRoot, podman, resolveQuotaLimits(config), admit, reportBoundary);
 }
 
 // The Podman calls of the daemonless proof. They exist only for an entry pinned in memory.
@@ -507,8 +506,7 @@ async function runAgainstDaemon(
   try {
     // Pre-flight: the proof must finish before the library writes anything, so an unproven sandbox refuses here.
     await sandboxRunning(entry.sessionId);
-    return await runLibrary(args, { entry, stateRoot, sandboxRunning }, quota, admit);
-    return await runLibrary(args, { entry, stateRoot, sandboxRunning }, quota, onBoundary);
+    return await runLibrary(args, { entry, stateRoot, sandboxRunning }, quota, admit, onBoundary);
   } catch (error) {
     // The library maps a throwing predicate to REALM_NOT_ACTIVE. Here the proof is the thing that could not finish,
     // so the refusal is the not-active code whatever the library reported.
@@ -582,19 +580,10 @@ async function runLibrary(
   }
   try {
     if (args.command === "boundary") {
-      return boundaryOutput(
-        await takeBoundarySnapshot({
-          ...scope,
-          quota,
-          ...(admit === undefined ? {} : { admit }),
-          phase: args.phase,
-          ...(args.label === undefined ? {} : { label: args.label }),
-          ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
-        }),
-      );
       const taken = await takeBoundarySnapshot({
         ...scope,
         quota,
+        ...(admit === undefined ? {} : { admit }),
         phase: args.phase,
         ...(args.label === undefined ? {} : { label: args.label }),
         ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),

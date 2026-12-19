@@ -35,7 +35,6 @@ export interface BoundaryDaemonDeps {
   // The policy's budgets (E15): a boundary snapshot is held to diskMb. A session the daemon holds is admitted through its live
   // budget gate (which carries a session's tightening); a project it holds none for, through the policy's budgets.
   readonly policyBudgets?: BudgetsPolicy | undefined;
-  readonly events?: EventEmitter;
   // The events fabric's emitter (E19): every boundary reached, a reuse included (`reused`), is emitted as realm.checkpoint.boundary.
   readonly events?: Pick<EventEmitter, "emit">;
 }

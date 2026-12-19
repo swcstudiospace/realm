@@ -14,7 +14,7 @@ export interface BudgetReporterOptions {
   // Appends one audit line for the session. It may throw (AUDIT_WRITE_FAILED); the report contains that and logs it, because
   // a hard breach is refused whether or not its audit line could be written.
   readonly audit: (entry: AuditEntryInput) => void;
-  readonly events?: EventEmitter;
+  readonly events?: Pick<EventEmitter, "emit">;
   readonly logger?: Logger;
 }
 

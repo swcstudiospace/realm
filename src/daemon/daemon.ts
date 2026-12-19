@@ -1018,7 +1018,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           id,
           result: await runSnapshotBoundary(
             { stateDir, quota: config, logger, policyBudgets: policy.budgets, events },
-            { stateDir, quota: config, logger, events },
             resolveTarget(requireSelection(selection)),
             parseControlSelection(method, params).boundary,
           ),
