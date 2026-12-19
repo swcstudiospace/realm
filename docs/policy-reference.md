@@ -784,6 +784,12 @@ resolves them), so an overlay root that is a symlink leading outside every base 
     - `probeSuccessRatio`: `number`, 0 to 1. The least share of runner liveness probes that must succeed.
     - `maxRecoveries`: `integer`, 0 to 1000. The most revive, reconcile and refresh recoveries one
       session may need in the window.
+    - `startP95Ms`: `integer`, 1 to 3600000. A 95th percentile start (an `up` that takes the session to
+      `active`) may take this long.
+    - `maxWedges`: `integer`, 0 to 1000. The most wedge fences (a session whose driver stopped
+      heartbeating while its runner stopped answering) one session may suffer in the window.
+    - `brokerSuccessRatio`: `number`, 0 to 1. The least share of brokered credential requests that policy
+      admitted and that the credential source then answered.
   - `heal`: an object with the members below, and no other key.
     - `enabled`: `boolean`. Whether a sustained burn may run the existing bounded heal loop.
     - `sustainedEvaluations`: `integer`, 1 to 1000. How many consecutive `burning` evaluations count as
@@ -791,7 +797,8 @@ resolves them), so an overlay root that is a symlink leading outside every base 
     - `maxAttemptsPerWindow`: `integer`, 1 to 100. The most heal attempts per session in one window.
     - `cooldownMs`: `integer`, 1000 to 86400000. The quiet time after each attempt.
 - **Default:** `{ "windowMs": 3600000, "burnThreshold": 2, "targets": { "statusP95Ms": 2000,
-  "execSuccessRatio": 0.99, "probeSuccessRatio": 0.99, "maxRecoveries": 3 }, "heal": { "enabled": false,
+  "execSuccessRatio": 0.99, "probeSuccessRatio": 0.99, "maxRecoveries": 3, "startP95Ms": 60000, "maxWedges": 1,
+  "brokerSuccessRatio": 0.99 }, "heal": { "enabled": false,
   "sustainedEvaluations": 3, "maxAttemptsPerWindow": 2, "cooldownMs": 600000 } }`. A policy with no `health`
   key, a missing policy file and an object with only some members all load with the defaults of the members they
   leave out, so every existing policy keeps judging by these targets. Self-healing is off by default: a burn is

@@ -39,9 +39,9 @@ const MAX_DISK_SAMPLES = 128;
 interface BudgetGateOptions {
   readonly budgets: BudgetsPolicy;
   readonly reporter: BudgetReporter;
-  // Wall clock for the write window, in milliseconds. Defaults to Date.now.
-  readonly nowMs?: () => number;
-  // Monotonic clock for exec timing, in milliseconds. Defaults to performance.now.
+  // Monotonic clock for the write window and exec timing, in milliseconds. Defaults to performance.now. The write window is on it
+  // too: a wall clock that steps back would keep old writes in the window (a false refusal), and one that steps forward would empty
+  // it (a burst past the budget).
   readonly monotonicMs?: () => number;
   // The bytes of the session's footprint (src/budgets/footprint.ts: workspace plus checkpoints). Absent, admitSnapshot has
   // nothing to measure and admits the snapshot.
@@ -73,7 +73,6 @@ export interface BudgetGate {
 export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
   const { reporter } = options;
   let budgets = options.budgets;
-  const nowMs = options.nowMs ?? Date.now;
   const monotonicMs = options.monotonicMs ?? ((): number => performance.now());
   // The writes of the last WRITE_WINDOW_MS: when each landed and how many bytes it carried.
   let recent: { at: number; bytes: number }[] = [];
@@ -148,7 +147,7 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
       if (limit === undefined) {
         return;
       }
-      const now = nowMs();
+      const now = monotonicMs();
       recent = recent.filter((entry) => now - entry.at < WRITE_WINDOW_MS);
       const total = recent.reduce((sum, entry) => sum + entry.bytes, 0) + bytes;
       const breach = breachFor(budgets, "writeBytesPerMin", total);

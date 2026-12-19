@@ -118,6 +118,9 @@ export interface BuildDaemonHandleOptions {
   // The break-glass service (Realm 20, E20), built by startDaemon. Its live egress grants are added to the rules every
   // sandbox create renders and every egress decision reads. Absent, egress is the policy's own (and the phase contract's).
   readonly breakGlass?: Pick<BreakGlass, "widenEgress" | "widenPolicy">;
+  // Told, for each brokered request policy admitted, whether the credential source answered (the health monitor's broker SLI). Set
+  // per session by startDaemon.
+  readonly onBrokerOutcome?: (ok: boolean) => void;
 }
 
 // The egress rules widened by the session's live break-glass grants (Realm 20, E20), read on every call so an expired grant is gone

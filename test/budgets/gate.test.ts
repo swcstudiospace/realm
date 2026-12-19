@@ -22,14 +22,14 @@ interface Rig {
   readonly reports: BudgetBreach[];
   readonly forecasts: BudgetForecast[];
   readonly reporter: BudgetReporter;
-  readonly clock: { wall: number; mono: number };
+  readonly clock: { mono: number };
   readonly gate: (budgets: BudgetsPolicy, extra?: Pick<Parameters<typeof createBudgetGate>[0], "measureDiskBytes">) => ReturnType<typeof createBudgetGate>;
 }
 
 function rig(): Rig {
   const reports: BudgetBreach[] = [];
   const forecasts: BudgetForecast[] = [];
-  const clock = { wall: 1_000_000, mono: 0 };
+  const clock = { mono: 0 };
   const reporter: BudgetReporter = {
     report(breach) {
       reports.push(breach);
@@ -44,7 +44,7 @@ function rig(): Rig {
     reporter,
     clock,
     gate: (budgets, extra = {}) =>
-      createBudgetGate({ budgets, reporter, nowMs: () => clock.wall, monotonicMs: () => clock.mono, ...extra }),
+      createBudgetGate({ budgets, reporter, monotonicMs: () => clock.mono, ...extra }),
   };
 }
 
@@ -82,7 +82,7 @@ void test("a write that would take the minute past the limit is refused with one
   g.checkWrite(5000);
   g.checkWrite(3500); // 8500: soft
   reports.length = 0;
-  clock.wall += 1000;
+  clock.mono += 1000;
 
   const error = thrownBy(() => {
     g.checkWrite(2000); // 10500: over
@@ -100,15 +100,15 @@ void test("the rolling minute frees up after 60 seconds", () => {
   const { gate, clock } = rig();
   const g = gate(budgetsOf({ writeBytesPerMin: 10_000 }));
   g.checkWrite(10_000);
-  clock.wall += 1000;
+  clock.mono += 1000;
   assert.throws(() => {
     g.checkWrite(1);
   }, BudgetExceededError);
-  clock.wall += 58_999; // 59.999 s after the first write
+  clock.mono += 58_999; // 59.999 s after the first write
   assert.throws(() => {
     g.checkWrite(1);
   }, BudgetExceededError);
-  clock.wall += 1; // 60 s after it
+  clock.mono += 1; // 60 s after it
   g.checkWrite(10_000);
 });
 
@@ -122,7 +122,7 @@ void test("crossing softRatio reports once per rise, and a fall below soft re-ar
   g.checkWrite(500); // 9000: still soft, not reported again
   assert.equal(reports.length, 1);
 
-  clock.wall += 60_000; // the window empties
+  clock.mono += 60_000; // the window empties
   g.checkWrite(100); // below soft: re-arms
   assert.equal(reports.length, 1);
   g.checkWrite(8000); // 8100: soft again

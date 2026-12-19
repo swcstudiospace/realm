@@ -25,6 +25,7 @@ import { LifecycleController } from "../lifecycle/controller.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
 import { runHeal } from "../doctor/heal.js";
+import { sessionHealSeams } from "./heal-seams.js";
 import { createBroker, type Broker, type BrokerResolver } from "../daemon/broker-core.js";
 import { createFileTokenResolver } from "../daemon/file-token-source.js";
 import type { GitCredentialResolver } from "../daemon/git-broker.js";
@@ -115,6 +116,9 @@ export interface CreateRealmHandleOptions {
   // Builds the budget gate even when the policy and sessionBudgets name no budgets, so the daemon's session-budgets control method
   // can tighten a running session's budgets (FF-H-4). Without it, a handle with no budgets has no gate.
   readonly adjustableBudgets?: boolean;
+  // Told, for every brokered request that policy admitted, whether the credential source answered (the health monitor's broker
+  // SLI). It must not throw.
+  readonly onBrokerOutcome?: (ok: boolean) => void;
 }
 
 // Builds the controller and the dispatcher from the runtime input with one
@@ -203,6 +207,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
         runtimeConfig: config,
         workspace: config.workspaceRoot,
         dryRun,
+        ...sessionHealSeams({ controller, stateDir: config.stateDir, workspace: config.workspaceRoot }),
       }),
     ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
     // The daemon-side git tool's production runner (P-SPE-26, ruling B): host git in the bound
@@ -224,7 +229,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
   if (registry.length > 0) {
     const gitResolvers = new Map<string, GitCredentialResolver>();
     const fileToken = createFileTokenResolver();
-    const resolve: BrokerResolver = (capability, host, path) => {
+    const resolveSource: BrokerResolver = (capability, host, path) => {
       const source = capability.source;
       if (source.type === "file-token") {
         return fileToken(source);
@@ -235,6 +240,17 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
         createHostCredentialResolver(source.type, options.env ?? {});
       gitResolvers.set(source.type, git);
       return git(host, path);
+    };
+    // Every request that policy admitted reaches the source; whether the source answered is the broker success SLI (E12).
+    const resolve: BrokerResolver = async (capability, host, path) => {
+      try {
+        const credential = await resolveSource(capability, host, path);
+        options.onBrokerOutcome?.(true);
+        return credential;
+      } catch (error: unknown) {
+        options.onBrokerOutcome?.(false);
+        throw error;
+      }
     };
     broker = createBroker({
       sessionId: options.sessionId,

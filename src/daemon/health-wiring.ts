@@ -13,6 +13,7 @@ import { policyDigest } from "../health/digest.js";
 import { createDriftObserver, loadToolchainBaseline, pinnedImageDigest } from "../health/drift-observer.js";
 import { startHealthMonitor, type HealAttemptResult, type HealthMonitor } from "../health/monitor.js";
 import { newCorrelationId } from "../observe/ids.js";
+import type { EventEmitter } from "../events/emitter.js";
 import type { Logger } from "../observe/logger.js";
 import type { Metrics } from "../observe/metrics.js";
 import type { RuntimeConfig } from "../runtime/config.js";
@@ -27,6 +28,8 @@ import type { SessionRegistry } from "./sessions.js";
 export interface DaemonHealthOptions {
   readonly intervalMs: number;
   readonly driftIntervalMs: number;
+  // Test seam: the monotonic clock the SLI windows and heal bounds are measured on. Defaults to performance.now.
+  readonly monotonicMs?: () => number;
   // Test seam: the declared toolchain baseline reader. Defaults to loadToolchainBaseline (sandbox/expected-digests.json).
   readonly loadToolchains?: () => Readonly<Record<string, string>>;
 }
@@ -56,6 +59,8 @@ export interface DaemonHealthInputs {
   readonly store: Pick<SessionStore, "load">;
   readonly libpod: Pick<SessionContainers, "info" | "inspectContainer">;
   readonly isStopping: () => boolean;
+  // The events fabric: the monitor's heal and escalation events.
+  readonly events: Pick<EventEmitter, "emit">;
 }
 
 function codeOf(error: unknown): ErrorCode {
@@ -82,6 +87,8 @@ export function startDaemonHealth(inputs: DaemonHealthInputs): HealthMonitor | u
     metrics: inputs.metrics,
     logger,
     nowMs: () => inputs.clock().getTime(),
+    monotonicMs: cadence.monotonicMs ?? ((): number => performance.now()),
+    events: inputs.events,
     intervalMs: cadence.intervalMs,
     driftIntervalMs: cadence.driftIntervalMs,
     isStopping: inputs.isStopping,
@@ -123,7 +130,17 @@ export function startDaemonHealth(inputs: DaemonHealthInputs): HealthMonitor | u
       if (outcome.outcome === "refused") {
         return { outcome: outcome.code, healthy: false };
       }
-      return { outcome: "ok", healthy: outcome.tool === "heal" && outcome.value.healthy };
+      if (outcome.tool !== "heal") {
+        return { outcome: "ok", healthy: false };
+      }
+      const report = outcome.value;
+      return {
+        outcome: "ok",
+        healthy: report.healthy,
+        rounds: report.attempts,
+        applied: report.actions.filter((action) => action.outcome === "applied").length,
+        remaining: report.remaining,
+      };
     },
     audit: (entry) => {
       appendAudit(inputs.stateDir, entry);

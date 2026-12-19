@@ -41,7 +41,7 @@ const DEFAULTS = {
   health: {
     windowMs: 3600000,
     burnThreshold: 2,
-    targets: { statusP95Ms: 2000, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 3 },
+    targets: { statusP95Ms: 2000, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 3, startP95Ms: 60_000, maxWedges: 1, brokerSuccessRatio: 0.99 },
     heal: { enabled: false, sustainedEvaluations: 3, maxAttemptsPerWindow: 2, cooldownMs: 600000 },
   },
   warmPool: { size: 0, maxAgeMs: 300000 },

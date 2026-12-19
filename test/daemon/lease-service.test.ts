@@ -85,6 +85,7 @@ interface RigOptions {
   readonly stopping?: () => boolean;
   readonly retainsLease?: (sessionId: string) => boolean;
   readonly monotonic?: MonotonicSource;
+  readonly onWedge?: (sessionId: string) => void;
 }
 
 function rig(options: RigOptions = {}): Rig {
@@ -128,6 +129,7 @@ function rig(options: RigOptions = {}): Rig {
     isStopping: options.stopping ?? (() => false),
     ...(options.monotonic === undefined ? {} : { monotonic: options.monotonic }),
     ...(options.retainsLease === undefined ? {} : { retainsLease: options.retainsLease }),
+    ...(options.onWedge === undefined ? {} : { onWedge: options.onWedge }),
     // An acquire arms the detector's timer; an hour keeps it from firing between the explicit tick() calls of a case.
     tickMs: 3_600_000,
     ...(options.audit === undefined ? {} : { audit: options.audit }),
@@ -206,6 +208,23 @@ void test("E5: a session whose heartbeat is overdue and whose runner is unrespon
   assert.equal(receipt.lifecycleContractVersion, LIFECYCLE_CONTRACT_VERSION);
   assert.deepEqual(r.metrics.snapshot().leases, { acquired: 1, renewed: 0, released: 0, rejected: 0, fenced: 1, reaped: 1, reapFailures: 0 });
   assert.deepEqual(eventsOf(r).filter((event) => event.startsWith("lease.") && event !== "lease.acquired"), ["lease.fenced", "lease.reaped"]);
+});
+
+void test("E5: each wedge fence is reported once to the health monitor, and a responsive runner is not a wedge", async () => {
+  const wedges: string[] = [];
+  let failReap = true;
+  const r = rig({ onWedge: (sessionId) => { wedges.push(sessionId); }, reap: () => (failReap ? Promise.reject(makeRealmError("AGENTOS_STOP_FAILED")) : Promise.resolve()) });
+  acquire(r, "driver-a");
+  r.now += 61_000;
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:responsive`], "a late heartbeat over a healthy runner is no wedge");
+  assert.equal(wedges.length, 0);
+  r.controller.mode = "unhealthy";
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reap-failed`]);
+  assert.deepEqual(wedges, [SESSION], "the fence is the wedge");
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reap-failed`]);
+  failReap = false;
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reaped`]);
+  assert.deepEqual(wedges, [SESSION], "the retries of one wedge are not new wedges");
 });
 
 void test("E5: the stale driver's write is rejected with LEASE_STALE_TOKEN while the reap is pending, and a tokenless write is refused as fenced", async () => {

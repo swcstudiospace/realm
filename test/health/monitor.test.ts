@@ -26,7 +26,8 @@ interface Rig {
   readonly logs: Record<string, unknown>[];
   readonly heals: string[];
   readonly sessions: MonitoredSession[];
-  readonly clock: { nowMs: number };
+  readonly clock: { nowMs: number; monoMs: number };
+  readonly events: { name: string; sessionId: string; correlationId?: string; payload: Readonly<Record<string, unknown>> }[];
   readonly faults: { auditFails: boolean; driftAuditFails: boolean; stopping: boolean };
   readonly drift: {
     container: ContainerObservation;
@@ -47,7 +48,8 @@ interface RigOptions {
 }
 
 function rig(t: TestContext, options: RigOptions = {}): Rig {
-  const clock = { nowMs: START };
+  const clock = { nowMs: START, monoMs: START };
+  const events: Rig["events"] = [];
   const audits: AuditEntryInput[] = [];
   const logs: Record<string, unknown>[] = [];
   const heals: string[] = [];
@@ -90,6 +92,12 @@ function rig(t: TestContext, options: RigOptions = {}): Rig {
     metrics,
     logger,
     nowMs: () => clock.nowMs,
+    monotonicMs: () => clock.monoMs,
+    events: {
+      emit: (event) => {
+        events.push(event);
+      },
+    },
     intervalMs: 3_600_000,
     driftIntervalMs: 3_600_000,
     sessions: () => sessions,
@@ -116,7 +124,7 @@ function rig(t: TestContext, options: RigOptions = {}): Rig {
   t.after(() => {
     monitor.stop();
   });
-  return { monitor, metrics, audits, logs, heals, sessions, clock, faults, drift };
+  return { monitor, metrics, audits, logs, heals, sessions, clock, events, faults, drift };
 }
 
 function burn(r: Rig, sessionId = "p1", failures = 10): void {
@@ -128,6 +136,7 @@ function burn(r: Rig, sessionId = "p1", failures = 10): void {
 
 async function tick(r: Rig, advanceMs = 1_000): Promise<void> {
   r.clock.nowMs += advanceMs;
+  r.clock.monoMs += advanceMs;
   await r.monitor.evaluate();
 }
 
@@ -194,7 +203,7 @@ void test("probe results and recoveries reach the verdict through the monitor", 
   assert.equal(quiet.monitor.summaryOf("p1").health?.verdict, "burning", "6 recoveries against a limit of 3");
 });
 
-void test("a session the daemon no longer holds loses its verdict, its drift row and its budget", async (t) => {
+void test("a session the daemon no longer holds loses its verdict and its drift row", async (t) => {
   const r = rig(t);
   burn(r);
   await tick(r);
@@ -212,6 +221,64 @@ void test("a monitor that is stopping judges nothing", async (t) => {
   assert.deepEqual(r.monitor.summaryOf("p1"), {});
 });
 
+void test("a wall clock that steps neither hides recent failures nor erases history: the windows run on the monotonic clock", async (t) => {
+  const r = rig(t);
+  burn(r);
+  await tick(r);
+  assert.equal(r.monitor.summaryOf("p1").health?.verdict, "burning");
+  // An NTP step back by a day, then one forward by a week: the monotonic clock moved one second.
+  r.clock.nowMs -= 86_400_000;
+  r.clock.monoMs += 1_000;
+  await r.monitor.evaluate();
+  assert.equal(r.monitor.summaryOf("p1").health?.verdict, "burning", "the failures are not in the future after a backward step");
+  r.clock.nowMs += 7 * 86_400_000;
+  r.clock.monoMs += 1_000;
+  await r.monitor.evaluate();
+  assert.equal(r.monitor.summaryOf("p1").health?.verdict, "burning", "a forward step does not erase the window");
+  assert.equal(r.monitor.summaryOf("p1").health?.evaluatedAt, new Date(r.clock.nowMs).toISOString(), "the report still states wall time");
+});
+
+void test("start latency, wedge fences and broker failures reach the verdict, and outlive the session's registry entry", async (t) => {
+  const wedged = rig(t);
+  wedged.monitor.recordWedge("p1");
+  await tick(wedged);
+  assert.equal(wedged.monitor.summaryOf("p1").health?.verdict, "healthy", "one wedge is the allowance");
+  wedged.monitor.recordWedge("p1");
+  await tick(wedged);
+  assert.equal(wedged.monitor.summaryOf("p1").health?.verdict, "burning", "two wedges against maxWedges 1");
+  // The wedge reap destroys the session; a fresh up must not start with a clean slate.
+  wedged.sessions.length = 0;
+  await tick(wedged);
+  assert.deepEqual(wedged.monitor.summaryOf("p1"), {});
+  wedged.sessions.push({ sessionId: "p1", state: "active", workspaceRoot: "/srv/work" });
+  await tick(wedged);
+  assert.equal(wedged.monitor.summaryOf("p1").health?.verdict, "burning", "the recreated session continues the window it left");
+
+  const broker = rig(t);
+  for (let count = 0; count < 5; count += 1) {
+    broker.monitor.recordBroker("p1", false);
+  }
+  await tick(broker);
+  assert.equal(broker.monitor.summaryOf("p1").health?.verdict, "burning", "5 of 5 admitted brokered requests failed at the source");
+
+  const slow = rig(t);
+  for (let count = 0; count < 5; count += 1) {
+    slow.monitor.recordStart("p1", 120_000);
+  }
+  await tick(slow);
+  assert.equal(slow.monitor.summaryOf("p1").health?.verdict, "burning", "5 starts of 5 past startP95Ms");
+});
+
+void test("a user command that outlived its deadline is not a service fault", async (t) => {
+  const r = rig(t);
+  const scoped = r.monitor.metricsOf("p1");
+  for (let count = 0; count < 10; count += 1) {
+    scoped.recordTool("exec", "refused", 28_500, "TOOL_TIMEOUT");
+  }
+  await tick(r);
+  assert.equal(r.monitor.summaryOf("p1").health?.verdict, "healthy");
+});
+
 // ---- E12: self-healing ------------------------------------------------------------------------------------------------------------
 
 void test("a sustained burn runs the existing heal loop, audited as a pair, and the attempt is counted", async (t) => {
@@ -227,6 +294,89 @@ void test("a sustained burn runs the existing heal loop, audited as a pair, and 
   ]);
   assert.equal(r.audits[0]?.correlationId, r.audits[1]?.correlationId, "the pair joins on one correlation id");
   assert.equal(r.metrics.snapshot().sessionHealth?.[0]?.healAttempts, 1);
+});
+
+void test("an attempt is receipted: the audit result line carries the receipt digest, which the heal event repeats", async (t) => {
+  const heal = (): Promise<HealAttemptResult> => Promise.resolve<HealAttemptResult>({ outcome: "ok", healthy: true, rounds: 2, applied: 1, remaining: [] });
+  const r = rig(t, { health: HEAL_ON, heal });
+  burn(r);
+  await tick(r);
+  await tick(r);
+  const result = r.audits.find((entry) => entry.phase === "result");
+  assert.ok(result?.sha256 !== undefined && /^[0-9a-f]{64}$/.test(result.sha256));
+  const healEvents = r.events.filter((event) => event.name === "realm.health.heal");
+  assert.equal(healEvents.length, 1);
+  assert.equal(healEvents[0]?.payload["digest"], result.sha256);
+  assert.equal(healEvents[0].correlationId, result.correlationId, "the event joins the audit pair");
+  assert.equal(healEvents[0].payload["rounds"], 2);
+  assert.equal(healEvents[0].payload["applied"], 1);
+  assert.equal(healEvents[0].payload["verdict"], "burning");
+  assert.equal(r.events.filter((event) => event.name === "realm.health.escalated").length, 0, "a healthy result does not escalate");
+});
+
+void test("repeat failure escalates once, with an audit line and an event, and no further heal runs until the session is healthy", async (t) => {
+  let calls = 0;
+  const failing = (): Promise<HealAttemptResult> => {
+    calls += 1;
+    return Promise.resolve<HealAttemptResult>({ outcome: "ok", healthy: false, remaining: ["agentos"] });
+  };
+  const r = rig(t, { health: HEAL_ON, heal: failing });
+  burn(r);
+  await tick(r); // burning 1
+  await tick(r); // attempt 1: unhealthy
+  assert.equal(r.events.filter((event) => event.name === "realm.health.escalated").length, 0);
+  await tick(r, 4_000); // burning 1
+  await tick(r, 4_000); // attempt 2: unhealthy again, the repeat failure
+  const escalations = r.events.filter((event) => event.name === "realm.health.escalated");
+  assert.equal(escalations.length, 1);
+  assert.equal(escalations[0]?.payload["reason"], "repeat-failure");
+  assert.equal(escalations[0].sessionId, "p1");
+  const lines = r.audits.filter((entry) => entry.tool === "health.escalate");
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0]?.correlationId, escalations[0].correlationId);
+  assert.equal(eventsOf(r, "health.escalated").length, 1);
+  assert.equal(calls, 2);
+  for (let count = 0; count < 4; count += 1) {
+    await tick(r, 10_000);
+  }
+  assert.equal(calls, 2, "latched: no attempt while the burn goes on");
+  assert.equal(eventsOf(r, "health.heal_skipped").at(-1)?.["reason"], "escalated");
+  assert.equal(r.events.filter((event) => event.name === "realm.health.escalated").length, 1, "raised once");
+});
+
+void test("spending the cap while the session still burns escalates once, even when the loop reported healthy", async (t) => {
+  const r = rig(t, { health: HEAL_ON });
+  burn(r);
+  await tick(r);
+  await tick(r); // attempt 1
+  await tick(r, 4_000);
+  await tick(r, 4_000); // attempt 2
+  await tick(r);
+  await tick(r); // sustained, cap spent
+  const escalations = r.events.filter((event) => event.name === "realm.health.escalated");
+  assert.equal(escalations.length, 1);
+  assert.equal(escalations[0]?.payload["reason"], "window-cap");
+  await tick(r);
+  await tick(r);
+  assert.equal(r.events.filter((event) => event.name === "realm.health.escalated").length, 1);
+});
+
+void test("the heal budget survives a session recreate: destroy and up again does not reopen the cap or skip the cooldown", async (t) => {
+  const r = rig(t, { health: HEAL_ON });
+  burn(r);
+  await tick(r);
+  await tick(r); // attempt 1
+  assert.equal(r.heals.length, 1);
+  const [session] = r.sessions;
+  assert.ok(session);
+  r.sessions.length = 0;
+  await tick(r);
+  r.sessions.push(session);
+  burn(r);
+  await tick(r);
+  await tick(r); // sustained again, 3000 ms after the attempt on a 5000 ms cooldown
+  assert.equal(r.heals.length, 1, "the cooldown carried over the recreate");
+  assert.equal(eventsOf(r, "health.heal_skipped").at(-1)?.["reason"], "cooldown");
 });
 
 void test("self-healing is off by default: a long burn is reported and never repaired", async (t) => {
