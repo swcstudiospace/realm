@@ -93,6 +93,8 @@ export interface BrokerCapabilityPolicy {
   readonly paths: readonly string[];
   readonly ttlSeconds?: number;
   readonly rate?: BrokerRatePolicy;
+}
+
 // Whether the session fencing service runs (Realm 20 E5, SPE-51389): enforce is the default, and a session with no lease
 // is unaffected by it; off is the opt-out and disables lease checks, the lease control method and the wedge detector.
 export type LeaseMode = "off" | "enforce";

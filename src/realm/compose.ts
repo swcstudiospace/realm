@@ -172,9 +172,6 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
   // answered for an active session, and it is ended with every other state. The legacy gitCredentials key is one capability
   // of the same registry.
   const registry = compileBrokerRegistry(policy);
-  // The git credential broker (opt-in): the relay runs while the session is active, so a credential is only ever
-  // answered for an active session, and it is ended with every other state.
-  const gitCredentials = policy.gitCredentials;
   const leaseStore = new LeaseStore(config.stateDir, options.clock);
   let stopRelay: (() => void) | undefined;
   let broker: Broker | undefined;
@@ -200,7 +197,6 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       readState: () => controller.snapshot().state,
       resolve,
       ...(leasePolicyOf(policy).mode === "enforce" ? { fenceGate: () => { leaseStore.checkNotFenced(options.sessionId); } } : {}),
-      resolve: options.gitBroker?.resolve ?? createHostCredentialResolver(gitCredentials.source, options.env ?? {}),
       nowMs: () => options.clock().getTime(),
     });
     const relay = createGitBrokerRelay({

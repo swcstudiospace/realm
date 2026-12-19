@@ -93,6 +93,9 @@ export interface BrokerOptions {
   readonly readState: () => State;
   readonly resolve: BrokerResolver;
   readonly nowMs: () => number;
+  // Refuses (throws) while the session is fenced (Realm 20 E5): a wedge-fenced session answers no credential. Absent,
+  // nothing is checked.
+  readonly fenceGate?: () => void;
   // The audit writer. Production uses appendAudit; a test passes a recording or failing function.
   readonly audit?: (stateDir: string, input: AuditEntryInput) => void;
 }
@@ -249,6 +252,7 @@ export function createBroker(options: BrokerOptions): Broker {
         if (readState() !== "active") {
           throw makeRealmError("REALM_NOT_ACTIVE");
         }
+        options.fenceGate?.();
         if (!capability.hosts.includes(host) || !pathAllowed(capability, path)) {
           throw makeRealmError("POLICY_DENIED");
         }

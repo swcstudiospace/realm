@@ -51,73 +51,8 @@ export function createGitBroker(options: GitBrokerOptions): GitBroker {
     readState: options.readState,
     resolve: (_capability, host, repo) => options.resolve(host, repo),
     nowMs: options.nowMs,
+    ...(options.fenceGate === undefined ? {} : { fenceGate: options.fenceGate }),
     ...(options.audit === undefined ? {} : { audit: options.audit }),
   });
   return { request: (raw) => broker.request(raw) };
-  const { sessionId, stateDir, policy, readState, resolve, nowMs } = options;
-  const audit = options.audit ?? appendAudit;
-  const recent: number[] = [];
-
-  const withinRate = (): boolean => {
-    const at = nowMs();
-    while (recent.length > 0 && at - (recent[0] ?? at) >= RATE_LIMIT_WINDOW_MS) {
-      recent.shift();
-    }
-    if (recent.length >= RATE_LIMIT_REQUESTS) {
-      return false;
-    }
-    recent.push(at);
-    return true;
-  };
-
-  const write = (input: AuditEntryInput): void => {
-    try {
-      audit(stateDir, input);
-    } catch (error: unknown) {
-      throw error instanceof RealmError ? error : makeRealmError("AUDIT_WRITE_FAILED");
-    }
-  };
-
-  // The policy checks, after the admission line. Pure over the policy, the state and the request.
-  const check = (host: string, repo: string): void => {
-    if (!policy.enabled) {
-      throw makeRealmError("POLICY_DENIED");
-    }
-    if (readState() !== "active") {
-      throw makeRealmError("REALM_NOT_ACTIVE");
-    }
-    options.fenceGate?.();
-    if (!policy.hosts.includes(host) || !policy.repos.includes(repo)) {
-      throw makeRealmError("POLICY_DENIED");
-    }
-  };
-
-  return {
-    async request(raw: unknown): Promise<GitCredentialGrant> {
-      if (!withinRate()) {
-        throw makeRealmError("POLICY_DENIED");
-      }
-      const parsed = requestOf(raw);
-      const host = parsed?.host.toLowerCase();
-      const repo = parsed === undefined ? undefined : repoOf(parsed.path);
-      if (host === undefined || repo === undefined || !HOST_PATTERN.test(host)) {
-        throw makeRealmError("SCHEMA_INVALID");
-      }
-      const correlationId = newCorrelationId();
-      const base = { sessionId, tool: AUDIT_TOOL, path: `${host}/${repo}`, correlationId } as const;
-      write({ ...base, phase: "admission", outcome: "ok" });
-      let grant: GitCredentialGrant;
-      try {
-        check(host, repo);
-        const credential = await resolve(host, repo);
-        grant = { ...credential, expiresAtMs: nowMs() + policy.ttlSeconds * 1000 };
-      } catch (error: unknown) {
-        const code = refusalCode(error);
-        write({ ...base, phase: "result", outcome: code });
-        throw error instanceof RealmError ? error : makeRealmError(code);
-      }
-      write({ ...base, phase: "result", outcome: "ok" });
-      return grant;
-    },
-  };
 }
