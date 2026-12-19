@@ -144,6 +144,7 @@ Every session has a lineage graph in `lineage.jsonl`, beside its checkpoints. A 
 | `create` | `realm checkpoint create` and the `checkpoint_create` tool | the lineage head |
 | `restore` | `realm checkpoint restore` and the `checkpoint_restore` tool | the node it restored |
 | `adopted` | a restore of a checkpoint older than the lineage | none (a root) |
+| `reset` | a committed Great Reset (`docs/reset.md`); its checkpoint is the pre-reset snapshot, its label the reset id | the lineage head |
 
 - **A restore never rewrites history.** It appends a new `restore` node whose parent is the node it restored, with that node's content digest. The next snapshot then has the restore node as its parent, so a path from any node back to the root shows every restore it passed through. A restore that committed is never undone because its node could not be written: the failure is one `warning:` line on stderr and the exit code stays 0.
 - **A create that cannot be recorded is undone.** If the node cannot be written, the checkpoint the create just took is removed and the create fails, so there is no checkpoint outside the lineage. A create is also refused, before it copies anything, when the existing lineage does not verify.

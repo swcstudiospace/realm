@@ -1,4 +1,4 @@
-// Typed error catalogue (D-10, spec n6). Exactly these 38 codes; no others.
+// Typed error catalogue (D-10, spec n6). Exactly these 42 codes; no others.
 // The 20 spec n6 codes plus PODMAN_UNSUPPORTED_VERSION (plan 01-06, explicit override), AUDIT_WRITE_FAILED,
 // and three codes from the 2026-10-22 closure: AGENTOS_NOT_CONFIGURED, AGENTOS_STOP_FAILED, OPENSHELL_LABEL_AMBIGUOUS.
 // MCP_INPUT_FAILED and CLEANUP_FAILED are catalogued after the closure codes, then DAEMON_START_TIMEOUT and SANDBOX_NAME_IN_USE,
@@ -9,6 +9,7 @@
 // then REALM_SANDBOX_OFF (an Omp session the operator switched to sandbox-off with /realm-off or REALM_OMP_SANDBOX=off),
 // then BUDGET_EXCEEDED (Realm 20, E15: a per-sandbox resource budget declared by the policy key `budgets` reached its hard limit).
 // then LEASE_HELD, LEASE_STALE_TOKEN, SESSION_FENCED and LEASE_STORE_FAILED (Realm 20 E5, SPE-51389: one live driver per sandbox under a fenced lease).
+// then the four Great-Reset codes (Realm 20 E18): RESET_INVENTORY_DIRTY, RESET_REFUSED, RESET_ROLLED_BACK and RESET_ROLLBACK_FAILED.
 // Only this file defines retryable values or reasons. Every code surfaces to
 // MCP and ACP hosts, so renaming one is a costly change.
 
@@ -51,6 +52,10 @@ export const ERROR_CODES = Object.freeze([
   "LEASE_STALE_TOKEN",
   "SESSION_FENCED",
   "LEASE_STORE_FAILED",
+  "RESET_INVENTORY_DIRTY",
+  "RESET_REFUSED",
+  "RESET_ROLLED_BACK",
+  "RESET_ROLLBACK_FAILED",
 ] as const);
 
 // One of the catalogue codes listed in ERROR_CODES.
@@ -233,6 +238,26 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
     },
     LEASE_STORE_FAILED: {
       reason: "The lease store could not be read or written, so the call was refused to keep the session fenced; run realm doctor to inspect the lease store.",
+      retryable: false,
+    },
+    RESET_INVENTORY_DIRTY: {
+      reason:
+        "The preservation inventory is not clean (the checkpoint lineage or the audit chain does not verify, or a fact that must survive cannot be read), so nothing was reset; repair the finding, then plan again.",
+      retryable: false,
+    },
+    RESET_REFUSED: {
+      reason:
+        "The reset was refused before anything was destroyed: the target is not exactly one session, the confirmation does not match the current inventory, or another reset of the session is unfinished.",
+      retryable: false,
+    },
+    RESET_ROLLED_BACK: {
+      reason:
+        "A step of the reset failed after the sandbox was stopped; the sandbox and workspace were rolled back to the state before the reset, and the journal records the failed step.",
+      retryable: false,
+    },
+    RESET_ROLLBACK_FAILED: {
+      reason:
+        "A step of the reset failed and the rollback to the pre-reset snapshot also failed; the journal and the pre-reset snapshot are kept, so the operator can run realm reset rollback again.",
       retryable: false,
     },
   });
