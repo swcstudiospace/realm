@@ -44,6 +44,7 @@ interface Wiring {
   readonly logs: Record<string, unknown>[];
   readonly clock: { nowMs: number };
   readonly metrics: ReturnType<typeof createMetrics>;
+  readonly emitted: { name: string; payload: Readonly<Record<string, unknown>> }[];
   readonly inputs: Omit<Parameters<typeof startDaemonHealth>[0], "options">;
   writePolicy(policy: unknown): void;
   auditLines(): Record<string, unknown>[];
@@ -65,6 +66,7 @@ function wiring(t: TestContext, options: { readonly policy?: unknown; readonly l
   const libpodCalls: string[] = [];
   const logs: Record<string, unknown>[] = [];
   const clock = { nowMs: 1_000_000 };
+  const emitted: Wiring["emitted"] = [];
   const entry = {
     sessionId: SESSION,
     pinned: { realPath: "/srv/work" },
@@ -125,6 +127,11 @@ function wiring(t: TestContext, options: { readonly policy?: unknown; readonly l
       },
     },
     isStopping: () => false,
+    events: {
+      emit: (event) => {
+        emitted.push({ name: event.name, payload: event.payload });
+      },
+    },
   };
   const monitor = startDaemonHealth({
     ...inputs,
@@ -132,6 +139,7 @@ function wiring(t: TestContext, options: { readonly policy?: unknown; readonly l
       health: {
         intervalMs: 3_600_000,
         driftIntervalMs: 3_600_000,
+        monotonicMs: () => clock.nowMs,
         loadToolchains: options.loadToolchains ?? ((): Readonly<Record<string, string>> => TOOLCHAINS),
       },
       policyPath,
@@ -155,7 +163,7 @@ function wiring(t: TestContext, options: { readonly policy?: unknown; readonly l
       .filter((line) => line !== "")
       .map((line) => JSON.parse(line) as Record<string, unknown>);
   };
-  return { monitor, stateDir, policyPath, state, dispatched, outcome, libpodCalls, logs, clock, metrics, writePolicy, auditLines, inputs };
+  return { monitor, stateDir, policyPath, state, dispatched, outcome, libpodCalls, logs, clock, metrics, emitted, writePolicy, auditLines, inputs };
 }
 
 async function sustainedBurn(w: Wiring): Promise<void> {
@@ -187,6 +195,30 @@ void test("a sustained burn heals through the session's own dispatcher with the 
     ["result", "ok"],
   ]);
   assert.equal(w.logs.find((line) => line["event"] === "health.heal_end")?.["healthy"], true);
+});
+
+void test("the heal report the dispatcher returns becomes the attempt's receipt: rounds, applied repairs and what remained", async (t) => {
+  const w = wiring(t);
+  w.outcome.current = {
+    outcome: "done",
+    tool: "heal",
+    value: {
+      ...HEALED,
+      attempts: 2,
+      healthy: false,
+      remaining: ["agentos"],
+      actions: [
+        { check: "state-dir", action: "safe-0700-fixes", outcome: "applied" },
+        { check: "agentos", action: "ensure-daemon", outcome: "unsupported" },
+      ],
+    },
+  };
+  await sustainedBurn(w);
+  const healed = w.emitted.find((event) => event.name === "realm.health.heal");
+  assert.equal(healed?.payload["rounds"], 2);
+  assert.equal(healed?.payload["applied"], 1, "only the applied action counts");
+  assert.deepEqual(healed?.payload["remaining"], ["agentos"]);
+  assert.equal(healed?.payload["healthy"], false);
 });
 
 void test("a refused heal is audited with its catalogue code, and a heal that leaves the realm unhealthy is still a heal that ran", async (t) => {

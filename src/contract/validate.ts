@@ -154,11 +154,17 @@ export interface LeasePolicy {
 // The SLO targets of the health policy key (Realm 20 E12). Each target is judged over the rolling window: statusP95Ms is the
 // status latency a 95th percentile reply must not exceed, the two ratios are the least fraction of good exec calls and
 // good runner liveness probes, and maxRecoveries is the most revive, reconcile and refresh recoveries one session may need.
+// startP95Ms is the time a 95th percentile start (an up that takes a session to active) may take, maxWedges the most wedge
+// fences (a session whose driver stopped heartbeating and whose runner stopped answering) one session may suffer, and
+// brokerSuccessRatio the least fraction of brokered credential requests that reach a granted answer once policy admitted them.
 export interface HealthTargets {
   readonly statusP95Ms: number;
   readonly execSuccessRatio: number;
   readonly probeSuccessRatio: number;
   readonly maxRecoveries: number;
+  readonly startP95Ms: number;
+  readonly maxWedges: number;
+  readonly brokerSuccessRatio: number;
 }
 
 // The self-healing bounds of the health policy key: whether a sustained burn may run the existing bounded heal loop, how many

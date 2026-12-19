@@ -142,7 +142,10 @@
             "statusP95Ms": { "type": "integer", "minimum": 1, "maximum": 60000, "default": 2000 },
             "execSuccessRatio": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.99 },
             "probeSuccessRatio": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.99 },
-            "maxRecoveries": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 3 }
+            "maxRecoveries": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 3 },
+            "startP95Ms": { "type": "integer", "minimum": 1, "maximum": 3600000, "default": 60000 },
+            "maxWedges": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 1 },
+            "brokerSuccessRatio": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.99 }
           },
           "default": {}
         },

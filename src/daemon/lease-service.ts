@@ -113,6 +113,9 @@ export interface LeaseServiceOptions {
   readonly reap: (sessionId: string) => Promise<void>;
   // True once the daemon is stopping: a tick then does nothing.
   readonly isStopping: () => boolean;
+  // Told of each wedge fence (a held lease overdue past wedgeAfterMs over an unresponsive runner), once per wedge: the health
+  // monitor's wedge SLI. It must not throw.
+  readonly onWedge?: (sessionId: string) => void;
   // True for a session whose lease must outlive the session's own stop and start: a member of an active loop crew (E13), whose
   // lease is issued and ended by the crew service, because a handoff snapshots the workspace while the sandbox is stopped. Absent,
   // no lease is retained.
@@ -367,6 +370,7 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
     }
     if (lease.status === "held") {
       metrics.recordLease("fenced");
+      options.onWedge?.(sessionId);
       logger.warn("lease.fenced", { sessionId, holder: fenced.holder, overdueMs, fencedToken: fenced.fencedToken });
     }
     try {

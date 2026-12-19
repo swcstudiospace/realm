@@ -72,14 +72,54 @@ void test("at most maxAttemptsPerWindow attempts in a rolling window, and the wi
   assert.equal(governed.attemptsInWindow("p1", 100_001), 1);
 });
 
-void test("budgets are per session, and reset and forget clear the run", () => {
+void test("budgets are per session, and reset clears the run", () => {
   const governed = governor({ sustainedEvaluations: 2 });
   governed.decide("p1", "burning", 0);
   assert.deepEqual(governed.decide("p2", "burning", 0), { action: "wait", reason: "not-sustained" }, "p2 has its own run");
   governed.reset("p1");
   assert.deepEqual(governed.decide("p1", "burning", 1), { action: "wait", reason: "not-sustained" });
   assert.deepEqual(governed.decide("p1", "burning", 2), { action: "attempt" });
-  governed.commit("p1", 2);
-  governed.forget("p1");
-  assert.equal(governed.attemptsInWindow("p1", 3), 0);
+});
+
+void test("the budget outlives the session: prune keeps attempts inside the window, so a recreate cannot reset the cap", () => {
+  const governed = governor({ sustainedEvaluations: 1, cooldownMs: 1_000 });
+  governed.commit("p1", 0);
+  governed.commit("p1", 5_000);
+  // The session is destroyed and brought up again: the monitor prunes, it does not forget.
+  governed.prune(20_000);
+  assert.equal(governed.attemptsInWindow("p1", 20_000), 2);
+  assert.deepEqual(governed.decide("p1", "burning", 20_000), { action: "skip", reason: "window-cap" });
+  governed.prune(100_001);
+  assert.equal(governed.attemptsInWindow("p1", 100_001), 1, "the attempt at 0 aged out");
+  governed.prune(105_001);
+  assert.equal(governed.attemptsInWindow("p1", 105_001), 0, "nothing left inside the window");
+  assert.deepEqual(governed.decide("p1", "burning", 105_001), { action: "attempt" });
+});
+
+void test("repeat failure escalates once, latches the heal off, and a healthy verdict re-arms it", () => {
+  const governed = governor({ sustainedEvaluations: 1, cooldownMs: 1_000, maxAttemptsPerWindow: 2 });
+  assert.deepEqual(governed.decide("p1", "burning", 0), { action: "attempt" });
+  governed.commit("p1", 0);
+  assert.equal(governed.recordResult("p1", false), false, "one failure is not a repeat");
+  assert.deepEqual(governed.decide("p1", "burning", 2_000), { action: "attempt" });
+  governed.commit("p1", 2_000);
+  assert.equal(governed.recordResult("p1", false), true, "the second failure in a row escalates");
+  assert.equal(governed.recordResult("p1", false), false, "only once");
+  assert.deepEqual(governed.decide("p1", "burning", 9_000), { action: "skip", reason: "escalated" });
+  assert.deepEqual(governed.decide("p1", "degraded", 10_000), { action: "wait", reason: "not-burning" });
+  assert.deepEqual(governed.decide("p1", "burning", 11_000), { action: "skip", reason: "escalated" }, "degraded is not recovery");
+  governed.decide("p1", "healthy", 12_000);
+  assert.deepEqual(governed.decide("p1", "burning", 13_000), { action: "skip", reason: "window-cap" }, "re-armed, but the window cap still holds");
+});
+
+void test("a healed attempt ends the failure streak; the cap itself can escalate once", () => {
+  const governed = governor({ sustainedEvaluations: 1, cooldownMs: 1_000, maxAttemptsPerWindow: 3 });
+  governed.commit("p1", 0);
+  assert.equal(governed.recordResult("p1", false), false);
+  governed.commit("p1", 2_000);
+  assert.equal(governed.recordResult("p1", true), false, "a healed attempt resets the streak");
+  governed.commit("p1", 4_000);
+  assert.equal(governed.recordResult("p1", false), false, "the streak starts over at one");
+  assert.equal(governed.escalate("p1"), true);
+  assert.equal(governed.escalate("p1"), false);
 });

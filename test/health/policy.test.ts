@@ -24,7 +24,7 @@ void test("an empty health key resolves to the documented defaults, self-healing
   assert.deepEqual(loaded({ health: {} }).health, {
     windowMs: 3_600_000,
     burnThreshold: 2,
-    targets: { statusP95Ms: 2000, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 3 },
+    targets: { statusP95Ms: 2000, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 3, startP95Ms: 60_000, maxWedges: 1, brokerSuccessRatio: 0.99 },
     heal: { enabled: false, sustainedEvaluations: 3, maxAttemptsPerWindow: 2, cooldownMs: 600_000 },
   });
 });
@@ -36,7 +36,7 @@ void test("named members are kept and the rest take their defaults", () => {
   assert.deepEqual(health, {
     windowMs: 120_000,
     burnThreshold: 4.5,
-    targets: { statusP95Ms: 500, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 0 },
+    targets: { statusP95Ms: 500, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 0, startP95Ms: 60_000, maxWedges: 1, brokerSuccessRatio: 0.99 },
     heal: { enabled: true, sustainedEvaluations: 3, maxAttemptsPerWindow: 2, cooldownMs: 1_000 },
   });
 });
@@ -54,6 +54,9 @@ void test("the bounds of every member are enforced, naming the key and never the
     [{ health: { targets: { statusP95Ms: 0 } } }, /\/health\/targets\/statusP95Ms: below the minimum/],
     [{ health: { targets: { statusP95Ms: 1.5 } } }, /\/health\/targets\/statusP95Ms: wrong type/],
     [{ health: { targets: { maxRecoveries: -1 } } }, /\/health\/targets\/maxRecoveries: below the minimum/],
+    [{ health: { targets: { startP95Ms: 0 } } }, /\/health\/targets\/startP95Ms: below the minimum/],
+    [{ health: { targets: { maxWedges: -1 } } }, /\/health\/targets\/maxWedges: below the minimum/],
+    [{ health: { targets: { brokerSuccessRatio: 1.01 } } }, /\/health\/targets\/brokerSuccessRatio: above the maximum/],
     [{ health: { heal: { enabled: "yes" } } }, /\/health\/heal\/enabled: wrong type/],
     [{ health: { heal: { sustainedEvaluations: 0 } } }, /\/health\/heal\/sustainedEvaluations: below the minimum/],
     [{ health: { heal: { maxAttemptsPerWindow: 0 } } }, /\/health\/heal\/maxAttemptsPerWindow: below the minimum/],

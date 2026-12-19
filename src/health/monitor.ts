@@ -15,6 +15,7 @@ import type { AuditEntryInput } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import type { State } from "../core/states.js";
+import type { EventEmitter } from "../events/emitter.js";
 import { withTimeout } from "../core/timeout.js";
 import type { Logger } from "../observe/logger.js";
 import { newCorrelationId } from "../observe/ids.js";
@@ -30,6 +31,7 @@ import {
 import { writeDriftReport } from "./drift-store.js";
 import type { ContainerObservation, DriftObserver } from "./drift-observer.js";
 import { HealGovernor } from "./heal-governor.js";
+import { issueHealReceipt } from "./heal-receipt.js";
 import { scopeMetrics, SliRecorder } from "./sli-recorder.js";
 import { evaluateHealth, healthPolicyOf, healthSummaryOf, type HealthReport, type HealthSummary } from "./slo.js";
 
@@ -52,6 +54,10 @@ interface MonitoredSession {
 export interface HealAttemptResult {
   readonly outcome: "ok" | ErrorCode;
   readonly healthy: boolean;
+  // What the loop reported, for the receipt: its rounds, the repairs it applied and the check ids still failing.
+  readonly rounds?: number;
+  readonly applied?: number;
+  readonly remaining?: readonly string[];
 }
 
 interface DriftSentinel {
@@ -68,7 +74,11 @@ export interface HealthMonitorDeps {
   readonly stateDir: string;
   readonly metrics: Metrics;
   readonly logger: Logger;
+  // The wall clock: the times a report and a receipt state, and the drift sentinel's.
   readonly nowMs: () => number;
+  // The monotonic clock the SLI windows, the heal cooldown and the attempt cap are measured on: a wall clock that steps would hide
+  // recent failures or erase history, and reopen or freeze the heal bounds. Defaults to nowMs for a caller that has one clock.
+  readonly monotonicMs?: () => number;
   // The cadence of the evaluate and observeDrift timers, in milliseconds.
   readonly intervalMs: number;
   readonly driftIntervalMs: number;
@@ -79,6 +89,8 @@ export interface HealthMonitorDeps {
   readonly heal: (sessionId: string) => Promise<HealAttemptResult>;
   readonly audit: (entry: AuditEntryInput) => void;
   readonly isStopping: () => boolean;
+  // The events fabric (E19): the heal and escalation events. Absent, none is emitted.
+  readonly events?: Pick<EventEmitter, "emit">;
   readonly healDeadlineMs?: number;
   readonly observeDeadlineMs?: number;
 }
@@ -88,6 +100,12 @@ export interface HealthMonitor {
   metricsOf(sessionId: string): Metrics;
   // Records the result of one runner liveness probe of a session.
   recordProbe(sessionId: string, ok: boolean): void;
+  // Records how long one start (an up that settled) of a session took.
+  recordStart(sessionId: string, latencyMs: number): void;
+  // Records one wedge fence of a session.
+  recordWedge(sessionId: string): void;
+  // Records whether the credential source answered one brokered request that policy admitted.
+  recordBroker(sessionId: string, ok: boolean): void;
   // The additive status members for a session: absent until the job that produces them has judged it.
   summaryOf(sessionId: string): { readonly health?: HealthSummary; readonly drift?: DriftSummary };
   evaluate(): Promise<void>;
@@ -107,7 +125,8 @@ function driftedIds(report: DriftReport | undefined): readonly DriftDimensionId[
 
 export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
   const policy = healthPolicyOf(deps.policy);
-  const recorder = new SliRecorder();
+  const recorder = new SliRecorder({ statusSlowMs: policy.targets.statusP95Ms, startSlowMs: policy.targets.startP95Ms });
+  const monotonicMs = deps.monotonicMs ?? deps.nowMs;
   const governor = new HealGovernor(policy.heal, policy.windowMs);
   const scopes = new Map<string, Metrics>();
   const healthReports = new Map<string, HealthReport>();
@@ -118,9 +137,9 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
   const observeDeadlineMs = deps.observeDeadlineMs ?? OBSERVE_DEADLINE_MS;
   const { logger, metrics } = deps;
 
+  // The views of a session the daemon no longer holds. Its SLI history and heal budget stay until they age out of the window
+  // (prune, in evaluate): a destroy or reap followed by a fresh up continues them, so the churn the caps bound cannot reset them.
   const forget = (sessionId: string): void => {
-    recorder.forget(sessionId);
-    governor.forget(sessionId);
     scopes.delete(sessionId);
     healthReports.delete(sessionId);
     driftReports.delete(sessionId);
@@ -129,7 +148,7 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
 
   // Drops what a session that is no longer held left behind.
   const sweep = (held: ReadonlySet<string>): void => {
-    const known = new Set([...recorder.sessionIds(), ...scopes.keys(), ...healthReports.keys(), ...driftReports.keys()]);
+    const known = new Set([...scopes.keys(), ...healthReports.keys(), ...driftReports.keys()]);
     for (const sessionId of known) {
       if (!held.has(sessionId)) {
         forget(sessionId);
@@ -139,9 +158,15 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
 
   // The audit pair of one attempt: admission before the loop, result after. A failed write is logged; a failed admission means the
   // attempt is not made.
-  const auditHeal = (sessionId: string, correlationId: string, phase: "admission" | "result", outcome: "ok" | ErrorCode): boolean => {
+  const auditHeal = (
+    sessionId: string,
+    correlationId: string,
+    phase: "admission" | "result",
+    outcome: "ok" | ErrorCode,
+    receiptDigest?: string,
+  ): boolean => {
     try {
-      deps.audit({ sessionId, tool: "health.heal", outcome, phase, correlationId });
+      deps.audit({ sessionId, tool: "health.heal", outcome, phase, correlationId, ...(receiptDigest === undefined ? {} : { sha256: receiptDigest }) });
       return true;
     } catch (error: unknown) {
       logger.error("health.heal_unaudited", { sessionId, phase, code: codeOf(error) });
@@ -149,14 +174,71 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     }
   };
 
-  const attemptHeal = async (sessionId: string): Promise<void> => {
+  // Raises the escalation of a session once: an audit line, an event and an error log line. The governor latches it, so the
+  // caller reaches here once per run of failures; the session then gets no further heal until its verdict is healthy.
+  const escalate = (sessionId: string, reason: "repeat-failure" | "window-cap", report: HealthReport): void => {
+    const correlationId = newCorrelationId();
+    const attempts = governor.attemptsInWindow(sessionId, monotonicMs());
+    try {
+      deps.audit({ sessionId, tool: "health.escalate", outcome: "ok", correlationId });
+    } catch (error: unknown) {
+      logger.error("health.escalate_unaudited", { sessionId, code: codeOf(error) });
+    }
+    deps.events?.emit({
+      name: "realm.health.escalated",
+      sessionId,
+      correlationId,
+      payload: { reason, verdict: report.verdict, burnRate: report.burnRate, attempts },
+    });
+    logger.error("health.escalated", { sessionId, correlationId, reason, verdict: report.verdict, burnRate: report.burnRate, attempts });
+  };
+
+  // Closes one attempt: the receipt, its audit result line and event, and the governor's account of the result.
+  const settle = (sessionId: string, correlationId: string, report: HealthReport, result: HealAttemptResult): void => {
+    const attempt = governor.attemptsInWindow(sessionId, monotonicMs());
+    const receipt = issueHealReceipt({
+      sessionId,
+      correlationId,
+      outcome: result.outcome,
+      healthy: result.healthy,
+      verdict: report.verdict,
+      burnRate: report.burnRate,
+      rounds: result.rounds ?? 0,
+      applied: result.applied ?? 0,
+      remaining: result.remaining ?? [],
+      attempt,
+      at: new Date(deps.nowMs()).toISOString(),
+    });
+    auditHeal(sessionId, correlationId, "result", result.outcome, receipt.digest);
+    deps.events?.emit({
+      name: "realm.health.heal",
+      sessionId,
+      correlationId,
+      payload: {
+        outcome: receipt.outcome,
+        healthy: receipt.healthy,
+        verdict: receipt.verdict,
+        burnRate: receipt.burnRate,
+        rounds: receipt.rounds,
+        applied: receipt.applied,
+        remaining: receipt.remaining,
+        attempt: receipt.attempt,
+        digest: receipt.digest,
+      },
+    });
+    if (governor.recordResult(sessionId, result.outcome === "ok" && result.healthy)) {
+      escalate(sessionId, "repeat-failure", report);
+    }
+  };
+
+  const attemptHeal = async (sessionId: string, report: HealthReport): Promise<void> => {
     const correlationId = newCorrelationId();
     if (!auditHeal(sessionId, correlationId, "admission", "ok")) {
       return;
     }
-    governor.commit(sessionId, deps.nowMs());
+    governor.commit(sessionId, monotonicMs());
     metrics.recordHealAttempt(sessionId);
-    logger.info("health.heal_begin", { sessionId, correlationId, attemptsInWindow: governor.attemptsInWindow(sessionId, deps.nowMs()) });
+    logger.info("health.heal_begin", { sessionId, correlationId, attemptsInWindow: governor.attemptsInWindow(sessionId, monotonicMs()) });
     healing.add(sessionId);
     const running = deps.heal(sessionId);
     // The in-flight mark outlives a timed-out wait: it ends when the loop itself settles.
@@ -174,16 +256,16 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     } catch (error: unknown) {
       const code = codeOf(error);
       logger.warn("health.heal_failed", { sessionId, correlationId, code });
-      auditHeal(sessionId, correlationId, "result", code);
+      settle(sessionId, correlationId, report, { outcome: code, healthy: false });
       return;
     }
     logger.info("health.heal_end", { sessionId, correlationId, outcome: result.outcome, healthy: result.healthy });
-    auditHeal(sessionId, correlationId, "result", result.outcome);
+    settle(sessionId, correlationId, report, result);
   };
 
-  const evaluateSession = async (session: MonitoredSession, now: number): Promise<void> => {
+  const evaluateSession = async (session: MonitoredSession, now: number, wallNow: number): Promise<void> => {
     const { sessionId } = session;
-    const report = evaluateHealth(recorder.samplesOf(sessionId, now, policy.windowMs), policy, now);
+    const report = evaluateHealth(recorder.samplesOf(sessionId, now, policy.windowMs), policy, now, wallNow);
     const previous = healthReports.get(sessionId);
     healthReports.set(sessionId, report);
     metrics.setSessionHealth(sessionId, report.verdict, report.burnRate);
@@ -202,6 +284,10 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     const decision = governor.decide(sessionId, report.verdict, now);
     if (decision.action === "skip") {
       logger.info("health.heal_skipped", { sessionId, reason: decision.reason });
+      // The cap is spent and the session still burns: the loop has had its attempts, so a person is told once.
+      if (decision.reason === "window-cap" && governor.escalate(sessionId)) {
+        escalate(sessionId, "window-cap", report);
+      }
       return;
     }
     if (decision.action === "attempt") {
@@ -209,7 +295,7 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
         logger.info("health.heal_skipped", { sessionId, reason: "in-flight" });
         return;
       }
-      await attemptHeal(sessionId);
+      await attemptHeal(sessionId, report);
     }
   };
 
@@ -222,11 +308,14 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     try {
       const sessions = [...deps.sessions()].sort((left, right) => left.sessionId.localeCompare(right.sessionId));
       sweep(new Set(sessions.map((session) => session.sessionId)));
-      const now = deps.nowMs();
+      const now = monotonicMs();
+      const wallNow = deps.nowMs();
+      recorder.prune(now, policy.windowMs);
+      governor.prune(now);
       // Every verdict is published before any heal is waited for.
       const heals: Promise<void>[] = [];
       for (const session of sessions) {
-        heals.push(evaluateSession(session, now));
+        heals.push(evaluateSession(session, now, wallNow));
       }
       await Promise.all(heals);
     } finally {
@@ -320,13 +409,22 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     metricsOf(sessionId) {
       let scoped = scopes.get(sessionId);
       if (scoped === undefined) {
-        scoped = scopeMetrics(metrics, recorder, sessionId, deps.nowMs);
+        scoped = scopeMetrics(metrics, recorder, sessionId, monotonicMs);
         scopes.set(sessionId, scoped);
       }
       return scoped;
     },
     recordProbe(sessionId, ok) {
-      recorder.recordProbe(sessionId, deps.nowMs(), ok);
+      recorder.recordProbe(sessionId, monotonicMs(), ok);
+    },
+    recordStart(sessionId, latencyMs) {
+      recorder.recordStart(sessionId, monotonicMs(), latencyMs);
+    },
+    recordWedge(sessionId) {
+      recorder.recordWedge(sessionId, monotonicMs());
+    },
+    recordBroker(sessionId, ok) {
+      recorder.recordBroker(sessionId, monotonicMs(), ok);
     },
     summaryOf(sessionId) {
       const health = healthReports.get(sessionId);

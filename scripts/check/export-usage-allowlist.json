@@ -1826,6 +1826,11 @@
       "file": "src/session/crew.ts",
       "name": "CrewServiceOptions",
       "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/health/heal-receipt.ts",
+      "name": "verifyHealReceipt",
+      "reason": "E12 test-only seam: the offline verifier of the heal receipt digest; no CLI reads heal receipts yet, tests pin that a forged or edited receipt fails it"
     }
   ]
 }

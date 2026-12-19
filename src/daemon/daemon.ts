@@ -149,7 +149,7 @@ import type { ClassifyProbeFailureInput } from "../lifecycle/refresh-classify.js
 // How the start gate settles: open for serving, or failed with the start error.
 type GateOutcome = { readonly ok: true } | { readonly ok: false; readonly error: unknown };
 
-export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sessionId" | "breakGlass"> {
+export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sessionId" | "breakGlass" | "onBrokerOutcome"> {
   // The monotonic source lease expiry and wedge age are measured on (src/session/lease-monotonic.ts). The entry passes the
   // production one; absent, the lease clock is the wall clock (tests that drive an injected clock).
   readonly leaseMonotonic?: MonotonicSource;
@@ -271,6 +271,7 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     ...(options.events !== undefined ? { events: options.events } : {}),
     // The daemon's session-budgets control method tightens a running session's budgets through its gate.
     adjustableBudgets: true,
+    ...(options.onBrokerOutcome !== undefined ? { onBrokerOutcome: options.onBrokerOutcome } : {}),
   });
 }
 
@@ -452,6 +453,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         });
   const budgetMonitor = startDaemonBudgetMonitor({ options, stateDir, registry, logger, isStopping: () => downRequested });
   const healthMonitor = startDaemonHealth({ options, policy, config, stateDir, metrics, logger, clock, registry, store, libpod, isStopping: () => downRequested });
+  const healthMonitor = startDaemonHealth({ options, policy, config, stateDir, metrics, logger, clock, registry, store, libpod, events, isStopping: () => downRequested });
   // The registry the call sites of one session record into: with the monitor on, also that session's SLI events.
   const metricsOf = (sessionId: string): Metrics => healthMonitor?.metricsOf(sessionId) ?? metrics;
   // The capability gate (CAPT-06): built only when the policy mode is enforce. enforce is the default (D34-1), so a policy
@@ -473,6 +475,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     sessions: () => registry.values(),
     reap: (sessionId) => withSessionLock(sessionId, async () => { const entry = registry.get(sessionId); if (entry !== undefined) { await destroyEntry(entry, sessionId); } }, downWaitMs),
     isStopping: isDownRequested,
+    onWedge: (sessionId) => { healthMonitor?.recordWedge(sessionId); },
   });
 
   // The reply of status, up and down for a selection: the snapshot, the bound root and the session id the selection names.
@@ -533,6 +536,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       policy: handlePolicy,
       sessionId,
       runtimeInput: runtimeInputAt(options.runtimeInput, pinned.realPath),
+      onBrokerOutcome: (ok) => { healthMonitor?.recordBroker(sessionId, ok); },
     });
     writeWorkspaceEntry(stateDir, pinned, sessionId);
     const health = new SessionHealth({
@@ -896,6 +900,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const sessionId = sessionIdOfWorkspace(realPath);
         const correlationId = newCorrelationId();
         const startedAt = performance.now();
+        const wasActive = registry.get(sessionId)?.handle.controller.snapshot().state === "active";
         // A request that finds the lock held is a waiter: only a waiter applies the post-grant checks.
         const waiter = isSessionLockHeld(sessionId);
         logger.info("up.begin", { correlationId, upId: correlationId, sessionId });
@@ -912,6 +917,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         }
         const code = result.snapshot.state === "error" ? catalogueCode(result.snapshot.reason) : undefined;
         finishUp(correlationId, startedAt, result.snapshot.state, code, registry.get(sessionId)?.handle.controller.bindingIdentity() ?? undefined);
+        if (!wasActive && result.snapshot.state === "active") { healthMonitor?.recordStart(sessionId, performance.now() - startedAt); }
         return { id, result };
       }
       case "tool": {

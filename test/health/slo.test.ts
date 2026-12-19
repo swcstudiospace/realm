@@ -7,18 +7,18 @@ import { healthPolicy } from "../support/health-fixtures.js";
 // The documented constants, pinned as literals so the test does not read the module under test (docs/health-slos.md).
 const MIN_SLI_SAMPLES = 5;
 const BURN_RATE_CAP = 1000;
-const SLI_IDS = ["status-latency", "exec-success", "probe-success", "recoveries"] as const;
+const SLI_IDS = ["status-latency", "exec-success", "probe-success", "recoveries", "start-latency", "wedges", "broker-success"] as const;
 const DEFAULT_HEALTH_POLICY = {
   windowMs: 3_600_000,
   burnThreshold: 2,
-  targets: { statusP95Ms: 2000, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 3 },
+  targets: { statusP95Ms: 2000, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 3, startP95Ms: 60_000, maxWedges: 1, brokerSuccessRatio: 0.99 },
   heal: { enabled: false, sustainedEvaluations: 3, maxAttemptsPerWindow: 2, cooldownMs: 600_000 },
 };
 const WINDOW_MS = 60_000;
 const POLICY = healthPolicy({ windowMs: WINDOW_MS });
 const NOW = 100_000;
 
-const NONE: SliSamples = { status: [], exec: [], probe: [], recoveries: [] };
+const NONE: SliSamples = { status: [], exec: [], probe: [], recoveries: [], start: [], wedges: [], broker: [] };
 
 // `bad` failures and `good` successes spread inside the window.
 function outcomes(good: number, bad: number, atMs: number = NOW - 1000): readonly OutcomeSample[] {
@@ -121,9 +121,51 @@ void test("recoveries: the count against maxRecoveries", () => {
   assert.equal(evaluateHealth(recoveries(0), none, NOW).verdict, "healthy");
 });
 
+void test("start latency: the share of starts slower than startP95Ms against the 5 percent a p95 allows", () => {
+  const starts = (slow: number) => [
+    ...Array.from({ length: 20 - slow }, () => ({ atMs: NOW - 10, latencyMs: 5_000 })),
+    ...Array.from({ length: slow }, () => ({ atMs: NOW - 10, latencyMs: 90_000 })),
+  ];
+  const one = evaluateHealth({ ...NONE, start: starts(1) }, POLICY, NOW);
+  assert.equal(reading(one, "start-latency").burnRate, 1);
+  assert.equal(reading(one, "start-latency").target, 60_000);
+  assert.equal(one.verdict, "healthy");
+  const two = evaluateHealth({ ...NONE, start: starts(2) }, POLICY, NOW);
+  assert.equal(reading(two, "start-latency").burnRate, 2);
+  assert.equal(reading(two, "start-latency").value, 90_000);
+  assert.equal(two.verdict, "burning");
+  assert.equal(reading(evaluateHealth({ ...NONE, start: Array.from({ length: 4 }, () => ({ atMs: NOW - 10, latencyMs: 90_000 })) }, POLICY, NOW), "start-latency").burnRate, 0, "fewer than 5 starts burn nothing");
+});
+
+void test("wedges: the count against maxWedges", () => {
+  const wedges = (count: number) => ({ ...NONE, wedges: Array.from({ length: count }, () => NOW - 5) });
+  assert.equal(evaluateHealth(wedges(1), POLICY, NOW).verdict, "healthy", "one of one allowed");
+  const two = evaluateHealth(wedges(2), POLICY, NOW);
+  assert.equal(reading(two, "wedges").burnRate, 2);
+  assert.equal(two.verdict, "burning");
+  const none = healthPolicy({ windowMs: WINDOW_MS, targets: { maxWedges: 0 } });
+  assert.equal(reading(evaluateHealth(wedges(1), none, NOW), "wedges").burnRate, BURN_RATE_CAP);
+});
+
+void test("broker success: failed credential-source answers against 1 - brokerSuccessRatio", () => {
+  const report = evaluateHealth({ ...NONE, broker: outcomes(98, 2) }, POLICY, NOW);
+  assert.equal(reading(report, "broker-success").burnRate, 2);
+  assert.equal(reading(report, "broker-success").value, 0.98);
+  assert.equal(report.verdict, "burning");
+  assert.equal(reading(evaluateHealth({ ...NONE, broker: outcomes(0, 4) }, POLICY, NOW), "broker-success").burnRate, 0, "too few requests to burn");
+});
+
+void test("the window is judged on the caller's clock and the report states the wall time it was made", () => {
+  // Samples are stamped on a monotonic clock that has nothing to do with the wall: the window is judged on the former only.
+  const report = evaluateHealth({ ...NONE, exec: outcomes(0, 10, 500) }, POLICY, 1_000, 1_766_000_000_000);
+  assert.equal(report.verdict, "burning");
+  assert.equal(report.evaluatedAtMs, 1_766_000_000_000);
+  assert.equal(healthSummaryOf(report).evaluatedAt, new Date(1_766_000_000_000).toISOString());
+});
+
 void test("the verdict follows the worst indicator", () => {
   const report = evaluateHealth(
-    { status: [], exec: outcomes(148, 2), probe: outcomes(100, 0), recoveries: Array.from({ length: 6 }, () => NOW - 1) },
+    { ...NONE, exec: outcomes(148, 2), probe: outcomes(100, 0), recoveries: Array.from({ length: 6 }, () => NOW - 1) },
     POLICY,
     NOW,
   );
