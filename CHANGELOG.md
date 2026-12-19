@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.47] - 2026-12-19
+
+### Fixed
+- fix(session): reset lock, actual image digest, lease fence on restore and reset, verified rollback replay (Realm 20 FF-S-8,9,10,11) (#444) (95ee0bc0)
+
 ## [0.18.46] - 2026-12-19
 
 ### Fixed
