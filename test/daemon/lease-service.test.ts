@@ -12,7 +12,7 @@ import type { State } from "../../src/core/states.js";
 import { createLeaseService } from "../../src/daemon/lease-service.js";
 import { createLogger } from "../../src/observe/logger.js";
 import { createMetrics } from "../../src/observe/metrics.js";
-import { LeaseStore } from "../../src/session/lease.js";
+import { LeaseStore, type MonotonicSource } from "../../src/session/lease.js";
 
 const SESSION = "p0123456789ab";
 const OTHER_SESSION = "pba9876543210";
@@ -84,6 +84,7 @@ interface RigOptions {
   readonly probeTimeoutMs?: number;
   readonly stopping?: () => boolean;
   readonly retainsLease?: (sessionId: string) => boolean;
+  readonly monotonic?: MonotonicSource;
 }
 
 function rig(options: RigOptions = {}): Rig {
@@ -105,7 +106,7 @@ function rig(options: RigOptions = {}): Rig {
     now: clock,
   });
   const metrics = createMetrics({ now: clock, monotonicMs: () => 0 });
-  const store = new LeaseStore(stateDir, clock);
+  const store = new LeaseStore(stateDir, clock, options.monotonic);
   const reaped: string[] = [];
   const statusAtReap: (string | undefined)[] = [];
   const service: LeaseService = createLeaseService({
@@ -125,6 +126,7 @@ function rig(options: RigOptions = {}): Rig {
         return Promise.resolve();
       }),
     isStopping: options.stopping ?? (() => false),
+    ...(options.monotonic === undefined ? {} : { monotonic: options.monotonic }),
     ...(options.retainsLease === undefined ? {} : { retainsLease: options.retainsLease }),
     // An acquire arms the detector's timer; an hour keeps it from firing between the explicit tick() calls of a case.
     tickMs: 3_600_000,
@@ -432,4 +434,44 @@ void test("E13: a retention check that cannot be answered keeps the lease and ne
   const held = acquire(r, "driver-a");
   assert.equal(codeOf(() => { r.service.sessionEnded(SESSION); }), undefined);
   assert.equal(r.store.read(SESSION)?.lease?.token, held.token, "an unanswerable retention check fails towards keeping the lease");
+});
+
+void test("FF-L-6: a backward wall-clock step does not hide a wedged driver: the detector measures the heartbeat age on the monotonic clock", async () => {
+  const mono = { ms: 5_000_000 };
+  const r = rig({ monotonic: { bootId: "boot-1", nowMs: () => mono.ms } });
+  const driver = acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now -= 3_600_000;
+  mono.ms += 61_000;
+  assert.equal(r.service.statusFragment(SESSION).lease?.state, "expired", "status judges the lease on the same clock");
+  const outcomes = await r.service.tick();
+  assert.deepEqual(actionsOf(outcomes), [`${SESSION}:reaped`], "61 s of monotonic silence is a wedge although the wall clock reads an hour earlier");
+  assert.equal(receiptOf(outcomes).overdueMs, 61_000);
+  assert.equal(receiptOf(outcomes).previousToken, driver.token);
+});
+
+void test("FF-L-6: a forward wall-clock step does not make a heartbeating driver look wedged", async () => {
+  const mono = { ms: 5_000_000 };
+  const r = rig({ monotonic: { bootId: "boot-1", nowMs: () => mono.ms } });
+  acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 86_400_000;
+  mono.ms += 5_000;
+  assert.deepEqual(await r.service.tick(), [], "5 s of monotonic time since the heartbeat is inside the wedge bound");
+  assert.deepEqual(r.reaped, []);
+});
+
+void test("FF-L-1: the lease control method refuses an acquire while the session is fenced, so the pending reap keeps its fence and is retried", async () => {
+  let failReap = true;
+  const r = rig({ reap: () => (failReap ? Promise.reject(makeRealmError("AGENTOS_STOP_FAILED")) : Promise.resolve()) });
+  acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reap-failed`]);
+  assert.equal(codeOf(() => acquire(r, "driver-a")), "SESSION_FENCED");
+  assert.equal(codeOf(() => acquire(r, "driver-b")), "SESSION_FENCED");
+  assert.equal(r.store.read(SESSION)?.lease?.status, "fenced", "the fence survived both attempts");
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined }); }), "SESSION_FENCED");
+  failReap = false;
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reaped`], "the retry still reaps the session");
 });

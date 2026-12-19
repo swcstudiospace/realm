@@ -5,6 +5,7 @@ import {
   isReapReceipt,
   issueReapReceipt,
   leasePolicyOf,
+  leaseNowMs,
   leaseViewOf,
   reapReceiptDigest,
   verifyReapReceipt,
@@ -148,4 +149,22 @@ void test("E5: a receipt with a missing key, an extra key, another version or a 
   ]) {
     assert.equal(verifyReapReceipt(candidate).reason, "malformed", JSON.stringify(candidate));
   }
+});
+
+void test("E5: a lease is judged at its last heartbeat plus the monotonic time since, whatever the wall clock did", () => {
+  const stamped = lease({ monotonic: { bootId: "boot-1", heartbeatMs: 5_000 } });
+  // The wall clock stepped back an hour and forward a day: only the 31 s of monotonic time count.
+  assert.equal(leaseNowMs(stamped, T0 - 3_600_000, { bootId: "boot-1", ms: 36_000 }), T0 + 31_000);
+  assert.equal(leaseNowMs(stamped, T0 + 86_400_000, { bootId: "boot-1", ms: 36_000 }), T0 + 31_000);
+  assert.equal(decideFence(stateOf(stamped), leaseNowMs(stamped, T0 - 3_600_000, { bootId: "boot-1", ms: 36_000 }), 3), "LEASE_STALE_TOKEN", "the dead driver's lease expired despite the backward step");
+});
+
+void test("E5: with no stamp, no source, another boot or a reading that went backwards a lease is judged on the wall clock", () => {
+  const stamped = lease({ monotonic: { bootId: "boot-1", heartbeatMs: 5_000 } });
+  const wall = T0 + 12_345;
+  assert.equal(leaseNowMs(lease(), wall, { bootId: "boot-1", ms: 36_000 }), wall, "a record without a stamp");
+  assert.equal(leaseNowMs(stamped, wall, null), wall, "a store without a source");
+  assert.equal(leaseNowMs(stamped, wall, { bootId: "boot-2", ms: 36_000 }), wall, "a reading of another boot means nothing");
+  assert.equal(leaseNowMs(stamped, wall, { bootId: "boot-1", ms: 4_000 }), wall, "a reading before the heartbeat is not trusted");
+  assert.equal(leaseNowMs(null, wall, { bootId: "boot-1", ms: 36_000 }), wall);
 });

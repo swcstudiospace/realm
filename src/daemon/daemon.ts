@@ -44,6 +44,7 @@ import {
   type PodmanProbeResult,
   type RunCommand,
 } from "../runtime/podman-probe.js";
+import type { MonotonicSource } from "../session/lease.js";
 import { controlSocketPath, sessionIdOfWorkspace } from "../session/paths.js";
 import { SessionStore } from "../session/store.js";
 import { writeWorkspacePin } from "../session/workspace-pin.js";
@@ -147,6 +148,9 @@ import type { ClassifyProbeFailureInput } from "../lifecycle/refresh-classify.js
 type GateOutcome = { readonly ok: true } | { readonly ok: false; readonly error: unknown };
 
 export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sessionId" | "breakGlass"> {
+  // The monotonic source lease expiry and wedge age are measured on (src/session/lease-monotonic.ts). The entry passes the
+  // production one; absent, the lease clock is the wall clock (tests that drive an injected clock).
+  readonly leaseMonotonic?: MonotonicSource;
   // Test seams of the break-glass service: the uid it records, its expiry timer and its request id source.
   readonly breakGlassSeams?: Partial<Pick<BreakGlassOptions, "uid" | "timer" | "newId">>;
   // Probe seam for up (P6-D5). Defaults to the real probePodman over the
@@ -413,8 +417,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     policy,
     pseudonymOf: options.anchorCadence?.pseudonymOf ?? options.anchorPseudonymOf,
     // The lease fence (E5): a rollback replay is a mutating call, checked against the session's lease before anything is replayed.
-    fenceGuard: (sessionId, correlationId) => {
-      leases.guard({ sessionId, tool: { rollback: {} }, fence: undefined, correlationId });
+    fenceGuard: (sessionId, fence, correlationId) => {
+      leases.guard({ sessionId, tool: { rollback: {} }, fence, correlationId });
     },
   };
   // The one writer of the host-boot audit chain and the host.boot log lines (BOOT-06, BOOT-07).
@@ -455,6 +459,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     policy: leasePolicyOf(policy),
     retainsLease: (sessionId) => crewStore.activeMembers().has(sessionId),
     clock,
+    ...(options.leaseMonotonic === undefined ? {} : { monotonic: options.leaseMonotonic }),
     logger,
     metrics,
     sessions: () => registry.values(),
@@ -511,7 +516,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     sandbox: sandboxEvidenceOver({ store, libpod, verdict: adoptionVerdictOver(adoptionDeps) }),
   };
 
-  const crews = createDaemonCrews({ stateDir, policy, clock, logger, events, quota: resolveQuotaLimits(config), registry, ledger, store: crewStore, resolveTarget });
+  const crews = createDaemonCrews({ stateDir, policy, clock, ...(options.leaseMonotonic === undefined ? {} : { leaseMonotonic: options.leaseMonotonic }), logger, events, quota: resolveQuotaLimits(config), registry, ledger, store: crewStore, resolveTarget });
   // Builds the entry of a new session: its pin, its handle, its workspace entry and its health loop. The pin is written
   // first: up binds the current directory identity at the path into the pin before the handle exists. Nothing is created
   // yet, so a failure here leaves no container.
@@ -866,7 +871,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     callerCorrelationId?: string,
     graphId?: string,
     tenancy?: Tenancy,
-    rollback?: { readonly toSeq: number; readonly planDigest?: string },
+    rollback?: { readonly toSeq: number; readonly planDigest?: string; readonly fence?: number },
   ): Promise<ControlReply> => {
     switch (method) {
       case "status": {
