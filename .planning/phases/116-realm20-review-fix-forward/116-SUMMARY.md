@@ -28,6 +28,6 @@ Phases 110 to 115 landed twenty enhancements in a few days, most without a Muse 
 
 ## Owed / boundaries
 
-- The 66 fix-forward issues (including the 15 High ones, listed in `.planning/v18.0-MILESTONE-AUDIT.md`) are open; none is claimed fixed.
+- The 66 fix-forward issues (including the 15 High ones, listed in `.planning/v18.0-MILESTONE-AUDIT-DRAFT.md`) are open; none is claimed fixed.
 - Accounting in Linear (SPE-52109) is for the owner to apply; the status corrections above have not been made by this phase.
 - Deploy of the resident daemon and every live proof remain owner operations.
