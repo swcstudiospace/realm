@@ -794,6 +794,99 @@ sandbox's policy.
   (`src/daemon/admission.ts`). `realm doctor` reports the pool in the `warm-pool` item (last), which warns
   and never fails.
 
+### The confinement proof (`src/core/confinement-proof.ts`, `src/daemon/confinement-proof.ts`)
+
+`realm confinement prove [--workspace <absolute path>] [--json]` (control method `confinement-proof`) returns, at
+request time, a self-verifying CONFINEMENT PROOF of the workspace's session (Realm 20, E16). The daemon owns the
+evidence, so the daemon answers; the CLI verifies the reply before it prints it. The document carries the effective
+policy digest (the daemon's policy with the live break-glass grants added), the image digest, the overlay comparison,
+the egress rules in force, the live break-glass grants, five checks and a canonical content digest (the binding
+receipt's style: a recomputable self-consistency check, not an issuance proof).
+
+| Check | Passes when | Otherwise |
+| --- | --- | --- |
+| `comparison` | no overlay is configured, or `compare()` finds every overlay grant reproduced or tightened | `fail`: a grant is `WIDENED` or the overlay cannot be read; `unproven`: the policy file cannot be read now |
+| `egress` | every rule in force (the current phase contract plus any live break-glass egress grant) is one of the policy file's own egress grants or a live grant | `fail`: a rule in force is outside the policy; `unproven`: no live session, or the policy file cannot be read |
+| `sandbox` | the existing hardening verifier (the adoption verdict, `verdictOf` over the libpod inspect: rootless, not privileged, seccomp profile, capability drop, image digest, mounts) accepts the live container | `fail`: the verifier names the failed property; `unproven`: no daemon, no session, the session is not active, no container, or the inspect cannot be read |
+| `image` | the configured image is digest-pinned and the verified container runs it | `fail`: not digest-pinned; `unproven`: the sandbox is not verified, or the image is unknown |
+| `break-glass` | every live grant is inside the ceiling of the feature that is on (none live passes) | `fail`: a live grant is outside the ceiling; `unproven`: no daemon |
+
+The verdict is `PASS` only when every check passes, `FAIL` when any fails, and `UNPROVEN` otherwise: an item that
+cannot be verified is reported `unproven` and never silently passes, and a disconnected or inactive session yields a
+proof whose `sandbox` check is `unproven`. With no daemon the CLI builds the proof from the policy file alone and every
+live item is `unproven`. The exit status is 0 only for `PASS`. `realm confinement prove --verify <proof file>`
+verifies a saved proof offline (`verifyConfinementProof`): it recomputes the digest and refuses a tampered document
+(`digest-mismatch`), a document that is not a version 1 proof (`malformed`) and one whose verdict or details disagree
+with its checks (`inconsistent`). The digest is not a signature: a party that recomputes it can forge a document, so a
+proof states what Realm found, not who issued it.
+
+## `breakGlass`
+
+- **Type:** `object` with the optional members `enabled`, `maxTtlSeconds` and `ceiling`, and no other key (the
+  `breakGlass` property of `src/core/policy.schema.json`; `BreakGlassPolicy` and the optional `Policy.breakGlass`
+  in `src/contract/validate.ts`). Realm 20, E20.
+  - `enabled`: `boolean`, default `false`.
+  - `maxTtlSeconds`: integer from 1 to 86400, default `3600`: the hard maximum lifetime of any grant.
+  - `ceiling`: array of at most 64 strings, default `[]`: the only things that may ever be granted. An entry is an
+    exact `host:port` (a destination the egress seam admits: an exact DNS name or a public IPv4 literal, no
+    wildcard, no private range) or an absolute path with no trailing slash (a requested path must be equal to or
+    inside one). A malformed entry fails the policy load with `SCHEMA_INVALID`, even when the feature is off.
+- **Default:** absent, which is off. Every request is refused with `POLICY_DENIED`, and nothing is stored.
+- **Effect:** a temporary, audited WIDENING of the effective confinement that always expires. The policy file is
+  never edited and the confinement overlay is never rewritten: a grant is a record in a separate store,
+  `<state dir>/break-glass/<session id>.json` (directory 0700, file 0600, written atomically), and the daemon
+  derives the effective rules from the live records on every read.
+  - `realm break-glass request --grant <host:port|absolute path> --reason <text> --ttl <seconds>` (control method
+    `break-glass`, op `request`) records a PENDING request and prints its id. It widens nothing. It is refused with
+    `POLICY_DENIED` when the feature is off, the grant is outside the ceiling, a path does not resolve to a directory
+    or covers or lies inside the state directory, the policy file or the overlay file, or the session already holds 16
+    pending requests; a malformed grant, reason (one line of printable ASCII, at most 200 characters, redacted
+    before it is stored) or lifetime is `SCHEMA_INVALID`. A pending request that is not approved within 15 minutes
+    lapses.
+  - `realm break-glass approve <request-id> [--ttl <seconds>]` (control method `break-glass-approve`) is the
+    owner's decision, a local action on the user-only control socket (directory 0700, socket 0600). It turns the
+    pending request into an active grant of the approver's lifetime, else the requested one, capped at
+    `maxTtlSeconds`. The grant is checked against the ceiling and the protected paths again and a path is resolved
+    again. The method has no capability mapping and is not a dispatcher tool, so no host capability token reaches it
+    (`requiredCapability` in `src/capability/admit.ts` maps no name to it), and a frame that carries a `token`
+    member is refused with `POLICY_DENIED` before anything else is read. The CLI sends it only from an interactive
+    owner at a terminal: `realm break-glass approve` checks that stdin is a TTY before it connects and, when it is not (a
+    pipe, a script, an agent's non-interactive shell), prints `POLICY_DENIED` with a note that approve needs an
+    interactive terminal, exits 1 and sends nothing; `--token` is a usage error. The TTY check is a guard on the CLI,
+    not an authentication: a process that opens the socket itself is still the residual limit below. A request that is
+    not pending is refused with
+    `POLICY_DENIED`; an unknown id is `SCHEMA_INVALID`.
+  - `realm break-glass list`, `status` and `revoke <request-id>` read the records with the status that holds now, the
+    settings and counts, and end a pending request or an active grant at once.
+  - An egress grant adds its `host:port` to the rules every sandbox create renders and every egress decision reads
+    (`PhaseEgressContracts.effective`, the `egressAllowSource` of `SessionExecution`). A path grant adds its path to the
+    workspace roots a workspace may bind under (`resolveSelection`, and the handle build of the session); the
+    configured workspace root (`workspaceRoot` of the runtime configuration) stays an independent ceiling that a grant
+    never lifts.
+    A break-glass request names its session by an existing workspace (the session id must be the one that path
+    derives) and does not need that workspace to lie under the policy's roots yet, which is what a path grant is for; it
+    matters to a session whose workspace lies inside the granted path.
+  - Expiry is enforced twice. A timer ends the grant when its time is up, and every use derives the status from the
+    clock, so a grant past its expiry is never applied, whether or not the timer has fired late. A daemon restart
+    re-arms the timers of the stored grants. When the last grant ends the effective rules are exactly what they were
+    before it, because they are computed from the policy and the live records.
+  - Every request, approval, revocation and expiry is an audit line pair (`break-glass.<event>.begin` and
+    `break-glass.<event>.end`, joined by one correlation id) in the session's audit file. The path field names the
+    request id, the grant, the invoking uid (the daemon's own: the only uid the user-only socket admits) and the lifetime;
+    the sha256 field is the digest of the stored record, which also carries the time and the reason. The begin line is
+    written before the change, so a failed audit write stops it; a failed end line puts the previous state back. A refused
+    request or approval is audited as the same pair.
+- **Limits:** the pinned OpenShell CLI has no verb to change the network policy of a running sandbox (OQ-P4-10), so an
+  egress grant governs the daemon's own egress decisions at once and the policy of the next sandbox create, not a
+  running sandbox; a path grant governs which workspaces may be bound, and a session already bound under an expired
+  grant keeps its workspace until `realm down`. A process of the same user as the daemon can call the approve method
+  on the control socket: the control is that no host capability token and no tool reaches it, not a defence against a
+  process that can open the socket (compare `docs/integration/mcp.md`, Q10). The uid in the audit line is not an
+  authenticated identity.
+- **Enforced by:** `breakGlassConfigOf`, `parseBreakGlassGrant`, `ceilingAllows`, `statusAt` and `widenPolicy`
+  (`src/core/break-glass.ts`), `BreakGlass` (`src/daemon/break-glass.ts`), `runBreakGlass` and `runBreakGlassApprove`
+  (`src/daemon/break-glass-control.ts`), `BreakGlassStore` (`src/session/break-glass-store.ts`).
+
 ## What is not a policy key
 
 These look budget-like but are fixed constants, not policy keys (there is no

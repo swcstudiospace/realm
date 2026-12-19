@@ -7,7 +7,7 @@ import { Buffer } from "node:buffer";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, rmSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { AnchorPublisher, CheckpointLedger } from "../audit/checkpoint-chain.js";
-import type { Policy, PolicyMode } from "../contract/validate.js";
+import type { EgressRule, Policy, PolicyMode } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { LeaseView } from "../core/lease-contract.js";
 import type { ExecutionService } from "../core/ports.js";
@@ -35,6 +35,7 @@ import type { DriftSummary } from "../health/drift.js";
 import type { HealthSummary } from "../health/slo.js";
 import { isControlErrorDetail, type ControlId, type ControlReply, type ControlSelection } from "./channel.js";
 import { codeOf, type SessionEntry } from "./sessions.js";
+import type { BreakGlass } from "./break-glass.js";
 import { AUDIT_LINE_MAX_BYTES, readAuditHead } from "../audit/chain.js";
 import { AnchorError, merkleRoot } from "../audit/anchor.js";
 import {
@@ -114,6 +115,24 @@ export interface BuildDaemonHandleOptions {
   // daemon entry from REALM_SUBSTRATE_MCP_URL/REALM_SUBSTRATE_TOKEN. Absent, that source
   // refuses POLICY_DENIED (substrate not configured).
   readonly substrate?: SubstrateConfig;
+  // The break-glass service (Realm 20, E20), built by startDaemon. Its live egress grants are added to the rules every
+  // sandbox create renders and every egress decision reads. Absent, egress is the policy's own (and the phase contract's).
+  readonly breakGlass?: Pick<BreakGlass, "widenEgress" | "widenPolicy">;
+}
+
+// The egress rules widened by the session's live break-glass grants (Realm 20, E20), read on every call so an expired grant is gone
+// from the next one; undefined without a break-glass service.
+export function egressWidener(
+  breakGlass: Pick<BreakGlass, "widenEgress"> | undefined,
+  sessionId: string,
+): ((rules: readonly EgressRule[]) => readonly EgressRule[]) | undefined {
+  return breakGlass === undefined ? undefined : (rules) => breakGlass.widenEgress(sessionId, rules);
+}
+
+// The policy with the workspace roots of the session's live break-glass path grants added (only the roots: the handle binds its
+// workspace once, at build, while egress is widened on every read). Without a service, or with no grant live, the same policy.
+export function rootsWidened(breakGlass: Pick<BreakGlass, "widenPolicy"> | undefined, sessionId: string, policy: Policy): Policy {
+  return breakGlass === undefined ? policy : { ...policy, workspaceRoots: breakGlass.widenPolicy(sessionId, policy).workspaceRoots };
 }
 
 // The report of status, up and down. `notice` is present only after a startup reap that destroyed something, so a reply with
@@ -401,8 +420,14 @@ export function defaultExec(
       stateDir: config.stateDir,
     },
     egressAllow: policy.egressAllow,
-    // With a confinement overlay each create renders the egress contract of the phase then in force (E10).
-    ...(egress === undefined ? {} : { egressAllowSource: () => egress.current().rules }),
+    // With a confinement overlay each create renders the egress contract of the phase then in force (E10), and with break-glass
+    // grants live (E20) it renders the rules they add; with neither, the policy's fixed list is rendered.
+    ...(egress === undefined && options.breakGlass === undefined
+      ? {}
+      : {
+          egressAllowSource: (): readonly EgressRule[] =>
+            egress?.effective() ?? options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
+        }),
   });
 }
 

@@ -75,6 +75,9 @@ import {
 import { runSnapshotBoundary } from "./boundary.js";
 import { desktopAttachReply } from "./desktop-attach-control.js";
 import { createEventFabric, emitReapCompleted } from "../events/fabric.js";
+import { startBreakGlass, type BreakGlassOptions } from "./break-glass.js";
+import { breakGlassSessionOf, runBreakGlass, runBreakGlassApprove } from "./break-glass-control.js";
+import { runConfinementProof, sandboxEvidenceOver, type ConfinementProofDeps } from "./confinement-proof.js";
 import { runEgressPhase } from "./egress-phase.js";
 import { createHostBootRecorder } from "./host-boot.js";
 import { siwsStepOf } from "./siws-step.js";
@@ -87,11 +90,13 @@ import { createDaemonWarmPool, warmPoolPolicyOf } from "./warm-pool-host.js";
 import {
   defaultConnectSocket,
   defaultExec,
+  egressWidener,
   libpodOf,
   probeSocketAlive,
   refusalReply,
   removeSocketFile,
   requireSelection,
+  rootsWidened,
   runtimeInputAt,
   sessionQuotaUsage,
   statusResult,
@@ -128,6 +133,7 @@ import {
   startupNoticeOf,
   startupReapSeamsOver,
   STARTUP_MAINTENANCE_BUDGET_MS,
+  type AdoptionVerdictDeps,
   type StartupReapSeams,
   type StartupReport,
 } from "./startup.js";
@@ -137,7 +143,9 @@ import type { ClassifyProbeFailureInput } from "../lifecycle/refresh-classify.js
 // How the start gate settles: open for serving, or failed with the start error.
 type GateOutcome = { readonly ok: true } | { readonly ok: false; readonly error: unknown };
 
-export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sessionId"> {
+export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sessionId" | "breakGlass"> {
+  // Test seams of the break-glass service: the uid it records, its expiry timer and its request id source.
+  readonly breakGlassSeams?: Partial<Pick<BreakGlassOptions, "uid" | "timer" | "newId">>;
   // Probe seam for up (P6-D5). Defaults to the real probePodman over the
   // injected command/socket seams; tests inject a scripted result.
   readonly probe?: () => Promise<PodmanProbeResult>;
@@ -225,11 +233,12 @@ export interface StartedDaemon {
 // caller leaves open; every supplied fake flows through untouched.
 export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandle {
   const config = loadRuntimeConfig(options.runtimeInput);
-  const policy = options.policy ?? loadPolicyFile(options.policyPath);
+  // A live break-glass path grant lets this session's workspace bind under it (compose binds once, at build).
+  const policy = rootsWidened(options.breakGlass, options.sessionId, options.policy ?? loadPolicyFile(options.policyPath));
   const clock = options.clock ?? (() => new Date());
   const runOpenShell =
     options.runOpenShell ?? productionOpenShellRunner(options.env ?? {});
-  const egress = phaseEgressFor(policy, options.sessionId, config.stateDir);
+  const egress = phaseEgressFor(policy, options.sessionId, config.stateDir, egressWidener(options.breakGlass, options.sessionId));
   const exec = options.exec ?? defaultExec(config, policy, options, runOpenShell, egress);
   return createRealmHandle({
     runtimeInput: options.runtimeInput,
@@ -313,10 +322,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // and destroy audit lines stamp it, and a session admitted without one stamps nothing.
   const tenancies = new Map<string, Tenancy>();
   const buildHandle = options.buildHandle ?? buildDaemonHandle;
+  // The break-glass service (Realm 20, E20): the one writer of the break-glass store, whose live grants widen the egress rules
+  // and the workspace roots every session reads and expire on their own timers.
+  const breakGlass = startBreakGlass({ stateDir, policy, policyPath: options.policyPath, clock, logger: options.logger ?? nullLogger, seams: options.breakGlassSeams });
   // The options every session's handle is built from. The runtime input and the session id are per session.
   const handleBase = {
     ...options,
     policy,
+    breakGlass,
     libpod,
     // The cross-process workspace binding reuses the up lock wait as its wait budget (CBIND, D-53-H3).
     bindingWaitMs: upWaitMs,
@@ -467,7 +480,29 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     if (pendingHydration.has(selection.sessionId)) {
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
-    return resolveSelection({ selection, policy, ceiling, registry });
+    return resolveSelection({ selection, policy: breakGlass.widenPolicy(selection.sessionId, policy), ceiling, registry });
+  };
+
+  // The adoption verdict's inputs: the startup reap judges each record by it, and the confinement proof judges the live container.
+  const adoptionDeps: AdoptionVerdictDeps = {
+    libpod,
+    stateDir,
+    logger,
+    image: config.image,
+    secretRoot: options.secretRoot,
+    sandboxStateRoot: options.sandboxStateRoot,
+    ...(options.allowRootfulPodman !== undefined ? { allowRootfulPodman: options.allowRootfulPodman } : {}),
+    readOciConfig: options.readOciConfig ?? readHostOciConfig,
+    readProcStatus: options.readProcStatus ?? readHostProcStatus,
+    resolve: resolveTarget,
+  };
+  const proofDeps: ConfinementProofDeps = {
+    policy,
+    policyPath: options.policyPath,
+    image: config.image,
+    clock,
+    breakGlass,
+    sandbox: sandboxEvidenceOver({ store, libpod, verdict: adoptionVerdictOver(adoptionDeps) }),
   };
 
   // Builds the entry of a new session: its pin, its handle, its workspace entry and its health loop. The pin is written
@@ -786,6 +821,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     leases.stop();
     healthMonitor?.stop();
     warm.pool.stop();
+    breakGlass.dispose();
     downRequested = true;
     draining = true;
     await drainOthers();
@@ -1009,6 +1045,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       }
       case "host-boot":
         return { id, result: hostBoot.record(params) };
+      case "break-glass":
+        return runBreakGlass(id, breakGlass, breakGlassSessionOf(requireSelection(selection)), params);
+      case "break-glass-approve":
+        return runBreakGlassApprove(id, breakGlass, breakGlassSessionOf(requireSelection(selection)), params);
+      case "confinement-proof":
+        return runConfinementProof(id, proofDeps, resolveTarget(requireSelection(selection)));
       case "egress-phase": {
         const entry = resolveTarget(requireSelection(selection)).entry;
         if (entry === null) { throw makeRealmError("REALM_NOT_ACTIVE"); }
@@ -1071,7 +1113,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // append keep concurrent calls safe), lease (one synchronous store operation, so a heartbeat never waits behind an up) and
   // the read-only status, metrics, doctor and broker. Every other
   // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
-  // rollback-execute, snapshot-boundary) is an ordering barrier: it waits for every connection's in-flight dispatches
+  // rollback-execute, snapshot-boundary, break-glass, break-glass-approve, confinement-proof) is an ordering barrier: it waits for every connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
   const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker", "lease"];
   // The most concurrent-method dispatches the daemon may have in flight at once,
@@ -1291,18 +1333,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const gatewayRunner = productionOpenShellRunner(options.env ?? {});
   const reapSeams: StartupReapSeams = startupReapSeamsOver(
     libpod,
-    adoptionVerdictOver({
-      libpod,
-      stateDir,
-      logger,
-      image: config.image,
-      secretRoot: options.secretRoot,
-      sandboxStateRoot: options.sandboxStateRoot,
-      ...(options.allowRootfulPodman !== undefined ? { allowRootfulPodman: options.allowRootfulPodman } : {}),
-      readOciConfig: options.readOciConfig ?? readHostOciConfig,
-      readProcStatus: options.readProcStatus ?? readHostProcStatus,
-      resolve: resolveTarget,
-    }),
+    adoptionVerdictOver(adoptionDeps),
     (sandboxName: string) => deleteSandbox(gatewayRunner, sandboxName, SANDBOX_DELETE_DEADLINE_MS),
   );
 
