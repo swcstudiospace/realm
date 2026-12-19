@@ -22,15 +22,13 @@ import type { RealmEvent } from "../core/events.js";
 const EVENT_SCHEMA_VERSION = 1;
 
 // The event names of schema version 1. A reader ignores a name it does not know (additive changes never bump the version).
-const EVENT_NAMES = Object.freeze([
-  "realm.lifecycle.transition",
-  "realm.lifecycle.transition.rejected",
-  "realm.binding.receipt.issued",
-  "realm.reap.completed",
-  "realm.reconcile.completed",
-  "realm.budget.breach",
-] as const);
-export type EventName = (typeof EVENT_NAMES)[number];
+export type EventName =
+  | "realm.lifecycle.transition"
+  | "realm.lifecycle.transition.rejected"
+  | "realm.binding.receipt.issued"
+  | "realm.reap.completed"
+  | "realm.reconcile.completed"
+  | "realm.budget.breach";
 
 // The reserved session scope of an event that belongs to the daemon and no session (the startup reap).
 export const DAEMON_SCOPE = "daemon";

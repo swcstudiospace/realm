@@ -42,8 +42,8 @@ void test("fabric: events are written under <stateDir>/events and counted", (t) 
   const events = readSpool(eventsDirOf(dir)).events;
   assert.equal(events.length, 1);
   assert.equal(events[0]?.name, "realm.reconcile.completed");
-  assert.equal(events[0]?.sessionId, "session-1");
-  assert.equal(events[0]?.ts, NOW);
+  assert.equal(events[0].sessionId, "session-1");
+  assert.equal(events[0].ts, NOW);
   assert.equal(emitted, 1);
   assert.equal(dropped, 0);
 });
@@ -57,9 +57,9 @@ void test("emitReapCompleted: a daemon-scope event with counts only", (t) => {
   emitReapCompleted(fabric, { containersRemoved: 2, recordsDeleted: 1, adopted: 3 });
   const event = readSpool(eventsDirOf(dir)).events[0];
   assert.equal(event?.name, "realm.reap.completed");
-  assert.equal(event?.sessionId, "daemon");
-  assert.deepEqual(event?.payload, { containersRemoved: 2, recordsDeleted: 1, adopted: 3 });
-  assert.equal(event !== undefined && "reapFailure" in event.payload, false);
+  assert.equal(event.sessionId, "daemon");
+  assert.deepEqual(event.payload, { containersRemoved: 2, recordsDeleted: 1, adopted: 3 });
+  assert.equal("reapFailure" in event.payload, false);
 });
 
 void test("emitReapCompleted: the reap failure code is included only when given", (t) => {
@@ -93,8 +93,8 @@ void test("emitReceiptIssued: the receipt's digests and window under its own ses
   emitReceiptIssued(fabric, receipt);
   const event = readSpool(eventsDirOf(dir)).events[0];
   assert.equal(event?.name, "realm.binding.receipt.issued");
-  assert.equal(event?.sessionId, "pc12306457de6");
-  assert.deepEqual(event?.payload, {
+  assert.equal(event.sessionId, "pc12306457de6");
+  assert.deepEqual(event.payload, {
     digest: receipt.digest,
     checksDigest: receipt.checksDigest,
     host: "muse-ssh",

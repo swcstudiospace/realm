@@ -21,7 +21,7 @@ interface Rig {
   readonly reports: BudgetBreach[];
   readonly reporter: BudgetReporter;
   readonly clock: { wall: number; mono: number };
-  gate(budgets: BudgetsPolicy, extra?: Pick<Parameters<typeof createBudgetGate>[0], "measureDiskBytes">): ReturnType<typeof createBudgetGate>;
+  readonly gate: (budgets: BudgetsPolicy, extra?: Pick<Parameters<typeof createBudgetGate>[0], "measureDiskBytes">) => ReturnType<typeof createBudgetGate>;
 }
 
 function rig(): Rig {
@@ -121,7 +121,7 @@ void test("crossing softRatio reports once per rise, and a fall below soft re-ar
   g.checkWrite(8000); // 8100: soft again
   assert.equal(reports.length, 2);
   assert.equal(reports[1]?.level, "soft");
-  assert.equal(reports[1]?.observed, 8100);
+  assert.equal(reports[1].observed, 8100);
 });
 
 void test("with no writeBytesPerMin a write never throws and never reports", () => {
@@ -170,7 +170,7 @@ void test("a TOOL_TIMEOUT that arrives early is reported against the limit, neve
   );
   assert.ok(error instanceof BudgetExceededError);
   assert.equal(reports[0]?.observed, 5000);
-  assert.equal(reports[0]?.limit, 5000);
+  assert.equal(reports[0].limit, 5000);
 });
 
 void test("a TOOL_TIMEOUT when the budget is not below the default is rethrown unchanged and not reported", async () => {
@@ -339,15 +339,15 @@ void test("a hard breach appends one audit line and emits one realm.budget.breac
 
   assert.equal(audit.length, 1);
   assert.equal(audit[0]?.tool, "budget.hard.diskMb");
-  assert.equal(audit[0]?.outcome, "BUDGET_EXCEEDED");
-  assert.equal(audit[0]?.sessionId, "s-1");
+  assert.equal(audit[0].outcome, "BUDGET_EXCEEDED");
+  assert.equal(audit[0].sessionId, "s-1");
   assert.equal(emitted.length, 1);
   assert.equal(emitted[0]?.name, "realm.budget.breach");
-  assert.equal(emitted[0]?.sessionId, "s-1");
-  assert.deepEqual(emitted[0]?.payload, { dimension: "diskMb", level: "hard", limit: 100, observed: 120, unit: "MiB" });
-  const correlationId = audit[0]?.correlationId;
+  assert.equal(emitted[0].sessionId, "s-1");
+  assert.deepEqual(emitted[0].payload, { dimension: "diskMb", level: "hard", limit: 100, observed: 120, unit: "MiB" });
+  const correlationId = audit[0].correlationId;
   assert.ok(typeof correlationId === "string" && correlationId.length > 0);
-  assert.equal(emitted[0]?.correlationId, correlationId);
+  assert.equal(emitted[0].correlationId, correlationId);
 });
 
 void test("a caller's correlation id is used for both the audit line and the event", () => {
@@ -377,7 +377,7 @@ void test("a soft breach is audited with outcome ok under budget.soft.<dimension
   });
   reporter.report({ dimension: "writeBytesPerMin", level: "soft", limit: 10_000, observed: 8100, unit: "bytes/min" });
   assert.equal(audit[0]?.tool, "budget.soft.writeBytesPerMin");
-  assert.equal(audit[0]?.outcome, "ok");
+  assert.equal(audit[0].outcome, "ok");
   assert.equal(emitted[0]?.payload["level"], "soft");
 });
 

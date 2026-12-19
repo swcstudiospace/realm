@@ -42,9 +42,7 @@ void test("buildEnvelope: schema version 1, deterministic evt_ id, validates thr
   assert.deepEqual(first.payload, { containersRemoved: 1 });
   const parsed = parseEventLine(serializeEnvelope(first));
   assert.equal(parsed.kind, "event");
-  if (parsed.kind === "event") {
-    assert.deepEqual(parsed.envelope, first);
-  }
+  assert.deepEqual(parsed.envelope, first);
 });
 
 void test("buildEnvelope: the event id changes with the seq, the name, the timestamp and the session", () => {
@@ -73,7 +71,7 @@ void test("buildEnvelope: secrets in the payload are redacted and never reach th
   );
   assert.equal(payloadOf(envelope, "reason"), "upstream failed with [REDACTED]");
   assert.equal(payloadOf(envelope, "token"), "[REDACTED]");
-  assert.deepEqual(payloadOf(envelope, "nested"), { apiKey: "[REDACTED]" });
+  assert.deepEqual(JSON.parse(JSON.stringify(payloadOf(envelope, "nested"))), { apiKey: "[REDACTED]" });
   assert.equal(payloadOf(envelope, "note"), "[REDACTED]");
   const line = serializeEnvelope(envelope);
   for (const secret of ["abc123SECRETvalue", "supersecretvalue", "nestedsecretvalue", "AKIAIOSFODNN7EXAMPLE"]) {
@@ -162,10 +160,8 @@ void test("parseEventLine: an unknown but well-shaped name is still returned, a 
   const future = buildEnvelope(draft({ name: "realm.future.thing" as string as EventName }), 4);
   const parsed = parseEventLine(serializeEnvelope(future));
   assert.equal(parsed.kind, "event");
-  if (parsed.kind === "event") {
-    assert.equal(parsed.envelope.name, "realm.future.thing");
-    assert.equal(parsed.envelope.seq, 4);
-  }
+  assert.equal(parsed.envelope.name, "realm.future.thing");
+  assert.equal(parsed.envelope.seq, 4);
   const shouting = buildEnvelope(draft({ name: "Not A Name" as string as EventName }), 4);
   assert.deepEqual(parseEventLine(serializeEnvelope(shouting)), { kind: "invalid" });
 });

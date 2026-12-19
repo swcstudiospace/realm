@@ -107,10 +107,10 @@ void test("emit: a delivered event is counted once and carries the injected cloc
   assert.equal(sink.drafts.length, 1);
   const draft = sink.drafts[0];
   assert.equal(draft?.name, "realm.reap.completed");
-  assert.equal(draft?.sessionId, "daemon");
-  assert.equal(draft?.ts, T0);
-  assert.deepEqual(draft?.payload, { adopted: 1 });
-  assert.equal(isCorrelationId(draft?.correlationId), true);
+  assert.equal(draft.sessionId, "daemon");
+  assert.equal(draft.ts, T0);
+  assert.deepEqual(draft.payload, { adopted: 1 });
+  assert.equal(isCorrelationId(draft.correlationId), true);
 });
 
 void test("emit: the caller's correlation id is kept, and a fresh one differs per event", () => {
@@ -181,9 +181,8 @@ void test("emit: the first success after a drop records lastOkAt once, never bef
   emitter.emit({ name: "realm.reap.completed", sessionId: "daemon", payload: {} });
   const recovered = readSpoolHealth(healthDir);
   assert.equal(recovered?.droppedTotal, 1);
-  assert.equal(recovered?.lastDropAt, T0);
-  assert.equal(recovered?.lastOkAt, "2026-12-19T10:01:00.000Z");
-  assert.ok((recovered?.lastOkAt ?? "") >= (recovered?.lastDropAt ?? "~"));
+  assert.equal(recovered.lastDropAt, T0);
+  assert.equal(recovered.lastOkAt, "2026-12-19T10:01:00.000Z");
   time.set("2026-12-19T10:02:00.000Z");
   emitter.emit({ name: "realm.reap.completed", sessionId: "daemon", payload: {} });
   assert.equal(readSpoolHealth(healthDir)?.lastOkAt, "2026-12-19T10:01:00.000Z");
@@ -241,10 +240,10 @@ void test("attachBus: transitions and rejections reach the sink as drafts until 
   assert.deepEqual(sink.drafts.map((draft) => draft.name), ["realm.lifecycle.transition", "realm.lifecycle.transition.rejected"]);
   assert.deepEqual(sink.drafts[0]?.payload, { from: "unbound", to: "connecting", reason: "up" });
   assert.deepEqual(sink.drafts[1]?.payload, { from: "active", to: "unbound", contractVersion: "1.0" });
-  assert.equal(sink.drafts[0]?.ts, T0);
-  assert.equal(sink.drafts[1]?.ts, "2026-12-19T10:00:01.000Z");
-  assert.equal(isCorrelationId(sink.drafts[0]?.correlationId), true);
-  assert.notEqual(sink.drafts[0]?.correlationId, sink.drafts[1]?.correlationId);
+  assert.equal(sink.drafts[0].ts, T0);
+  assert.equal(sink.drafts[1].ts, "2026-12-19T10:00:01.000Z");
+  assert.equal(isCorrelationId(sink.drafts[0].correlationId), true);
+  assert.notEqual(sink.drafts[0].correlationId, sink.drafts[1].correlationId);
   unsubscribe();
   bus.publish({ type: "state.transition", sessionId: "session-1", from: "connecting", to: "active", reason: "ready", at: T0 });
   assert.equal(sink.drafts.length, 2);
