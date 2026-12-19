@@ -12,6 +12,7 @@ import { loadPolicyFile } from "../../src/core/policy.js";
 import { startDaemonHealth } from "../../src/daemon/health-wiring.js";
 import { SessionRegistry, type SessionEntry } from "../../src/daemon/sessions.js";
 import type { HealReport } from "../../src/doctor/heal.js";
+import type { EventEmitter } from "../../src/events/emitter.js";
 import { readDriftReport } from "../../src/health/drift-store.js";
 import { createLogger } from "../../src/observe/logger.js";
 import { createMetrics } from "../../src/observe/metrics.js";
@@ -128,7 +129,7 @@ function wiring(t: TestContext, options: { readonly policy?: unknown; readonly l
     },
     isStopping: () => false,
     events: {
-      emit: (event) => {
+      emit: (event: Parameters<EventEmitter["emit"]>[0]) => {
         emitted.push({ name: event.name, payload: event.payload });
       },
     },

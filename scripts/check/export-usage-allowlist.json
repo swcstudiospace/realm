@@ -288,11 +288,6 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/doctor/heal.ts",
-      "name": "HealFinding",
-      "reason": "public signature: HealReport.preDiagnosis + HealDeps.preDiagnose return type"
-    },
-    {
       "file": "src/doctor/multi-stack-check.ts",
       "name": "MultiStackReading",
       "reason": "D-1306 test-only seam: SPE-47115 spec \u00a72 seam shape probe reading type, referenced by probe type/tests"

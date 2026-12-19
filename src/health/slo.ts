@@ -31,7 +31,7 @@ const BURN_RATE_CAP = 1000;
 const DEFAULT_HEALTH_POLICY: HealthPolicy = Object.freeze({
   windowMs: 3_600_000,
   burnThreshold: 2,
-  targets: Object.freeze({ statusP95Ms: 2000, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 3 }),
+  targets: Object.freeze({ statusP95Ms: 2000, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 3, startP95Ms: 60_000, maxWedges: 1, brokerSuccessRatio: 0.99 }),
   heal: Object.freeze({ enabled: false, sustainedEvaluations: 3, maxAttemptsPerWindow: 2, cooldownMs: 600_000 }),
 });
 
