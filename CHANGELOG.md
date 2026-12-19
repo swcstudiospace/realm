@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.36] - 2026-12-19
+
+### Added
+- feat(core): confinement proof on demand and time-boxed break-glass (Realm 20 E16+E20, SPE-51395, SPE-51397) (#427) (971af31b)
+
 ## [0.18.35] - 2026-12-19
 
 ### Added
