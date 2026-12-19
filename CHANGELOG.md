@@ -4,6 +4,14 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.35] - 2026-12-19
+
+### Added
+- feat(daemon): Realm 20 phases 112-115 — leases, confinement overlay, reset, drift/health, warm pools, clean rooms (E4,E5,E7,E10,E11,E12,E14,E18) (#425) (86d17b6b)
+
+### Maintenance
+- ci(review): add Claude and DeepSeek legs to the review hierarchy (#426) (3c0fb062)
+
 ## [0.18.34] - 2026-12-19
 
 ### Added
