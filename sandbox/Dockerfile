@@ -84,6 +84,9 @@
 #                                  fails unless each toolchain reports its version.
 #   OPENSHELL_REVISION             optional. Defaults to the pinned commit. It must be a full
 #                                  40-character commit id; every stage takes the same value.
+#   SOURCE_DATE_EPOCH              optional. Defaults to the pinned build time, the value of
+#                                  determinism.sourceDateEpoch in the digests file. It labels
+#                                  the image (io.realm.source-date-epoch).
 #   OPENSHELL_TAG                  optional. Only labels the image (io.realm.openshell.tag).
 #                                  Defaults to the tag of the pinned commit.
 #
@@ -104,6 +107,11 @@ ARG OPENSHELL_TAG=v0.1.5
 # the host pnpm (`pnpm --version` on the build host, 2026-12-14: 11.8.0) so
 # a lockfile written inside the realm and one on the host agree.
 ARG PNPM_VERSION=11.8.0
+# The pinned build time, in epoch seconds (2026-12-19T00:00:00Z). scripts/image/build-image.mjs
+# passes it to podman as --timestamp and as this build argument, from the determinism section
+# of sandbox/expected-digests.json; npm run check:image-determinism fails when the two differ.
+# No step reads the clock for anything that reaches the image.
+ARG SOURCE_DATE_EPOCH=1797638400
 # Polyglot toolchains for the run_code tool (query-verified 2026-12-16). Versions have
 # defaults; the checksum arguments below have none and are required (they come from
 # sandbox/expected-digests.json through scripts/image/build-image.mjs).
@@ -405,6 +413,7 @@ ARG PYTHON_VERSION
 ARG PHP_VERSION
 ARG ELIXIR_VERSION
 ARG BUN_VERSION
+ARG SOURCE_DATE_EPOCH
 # Provenance labels. The image is built by this repository from the upstream OpenShell
 # source, so the org.opencontainers.image labels describe the realm repository only
 # (title and source). The upstream commit and tag are the io.realm.openshell labels,
@@ -424,7 +433,10 @@ LABEL org.opencontainers.image.title="realm-sandbox-runtime" \
       io.realm.agentos.runner.sha256="${AGENTOS_RUNNER_SHA256}" \
       io.realm.agentos.probe.sha256="${AGENTOS_PROBE_SHA256}" \
       io.realm.run-code.sha256="${RUN_CODE_SHA256}" \
+      io.realm.source-date-epoch="${SOURCE_DATE_EPOCH}" \
       io.realm.toolchains="typescript=${TYPESCRIPT_VERSION},python=${PYTHON_VERSION},rust=${RUST_VERSION},elixir=${ELIXIR_VERSION},php=${PHP_VERSION},csharp=${DOTNET_SDK_VERSION},bun=${BUN_VERSION}"
+# The two apt RUNs of this stage also remove the apt and dpkg logs and the ldconfig cache: they
+# record the build time and are not needed at run time, so two builds do not differ by them.
 # Dev tools baked in (Phase 99) so a realm exec finds them with no install
 # step at run time. Each version is the bookworm candidate the pinned base's
 # archive offered when queried on 2026-12-14, in the runtime-builder style.
@@ -437,7 +449,8 @@ RUN set -eu; \
         ripgrep=13.0.0-4+b2 \
         openssh-client=1:9.2p1-2+deb12u10 \
         ca-certificates=20250419~deb12u2; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log \
+        /var/cache/ldconfig/aux-cache
 # Unprivileged user for the workload. Its working root is /workspace, the
 # writable bound root. The runtime forces HOME=/sandbox (boundary exec env
 # is cleared to an allowlist; image ENV does not reach workloads), and the
@@ -496,7 +509,8 @@ RUN set -eu; \
         libssl3=3.0.22-1~deb12u2 \
         zlib1g=1:1.2.13.dfsg-1+deb12u1 \
         libstdc++6=12.2.0-14+deb12u1; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log \
+        /var/cache/ldconfig/aux-cache
 COPY --from=rust-toolchain /opt/rust /opt/rust
 COPY --from=dotnet-toolchain /opt/dotnet /opt/dotnet
 COPY --from=typescript-toolchain /opt/typescript /opt/typescript

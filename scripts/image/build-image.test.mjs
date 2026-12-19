@@ -14,6 +14,7 @@ const PROBE = "e".repeat(64);
 const RUN_CODE = "1".repeat(64);
 const RUST = "2".repeat(64);
 const DOTNET = "3".repeat(128);
+const EPOCH = 1797638400;
 const INTEGRITY = `sha512-${"A".repeat(86)}==`;
 
 function fixture() {
@@ -25,6 +26,7 @@ function fixture() {
     agentosRunner: { path: "/usr/local/lib/realm/agentos-runner.js", sha256: RUNNER },
     agentosProbe: { path: "/usr/local/lib/realm/agentos-probe.js", sha256: PROBE },
     runCode: { path: "/usr/local/lib/realm/run-code", sha256: RUN_CODE },
+    determinism: { sourceDateEpoch: EPOCH, acceptedUnpinned: [] },
     toolchains: {
       typescript: { version: "5.9.3", integrity: INTEGRITY },
       python: { version: "3.11.2" },
@@ -110,6 +112,13 @@ test("a clean run builds with the exact argv taken from the digests file and exi
       "build",
       "-f",
       "sandbox/Dockerfile",
+      "--format",
+      "oci",
+      "--no-cache",
+      "--omit-history",
+      "--identity-label=false",
+      "--timestamp",
+      String(EPOCH),
       "--build-arg",
       `RUNTIME_SHA256=${RUNTIME}`,
       "--build-arg",
@@ -144,6 +153,8 @@ test("a clean run builds with the exact argv taken from the digests file and exi
       "BUN_VERSION=1.4.0",
       "--build-arg",
       `BUN_INTEGRITY=${INTEGRITY}`,
+      "--build-arg",
+      `SOURCE_DATE_EPOCH=${EPOCH}`,
       "-t",
       "realm:t",
       dir,
@@ -159,14 +170,22 @@ test("a clean run builds with the exact argv taken from the digests file and exi
 
 test("a malformed digests file exits 2 before any podman call", (context) => {
   const output = capture(context);
-  for (const text of ["not json", JSON.stringify({ ...fixture(), runtime: { path: "/x", sha256: "ABC" } })]) {
+  const { determinism, ...withoutDeterminism } = fixture();
+  assert.ok(determinism);
+  const badEpoch = { ...fixture(), determinism: { sourceDateEpoch: 0, acceptedUnpinned: [] } };
+  for (const text of [
+    "not json",
+    JSON.stringify({ ...fixture(), runtime: { path: "/x", sha256: "ABC" } }),
+    JSON.stringify(withoutDeterminism),
+    JSON.stringify(badEpoch),
+  ]) {
     withHarness(({ expected }) => {
       const { calls, io } = fakeIo();
       assert.equal(main(["--expected", expected], io), 2);
       assert.deepEqual(calls, { build: [], verify: [] });
     }, text);
   }
-  assert.equal(output.err.length, 2);
+  assert.equal(output.err.length, 4);
 });
 
 test("an unreadable digests file and bad arguments exit 2 before any podman call", (context) => {
