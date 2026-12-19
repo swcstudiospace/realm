@@ -4,6 +4,14 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.32] - 2026-12-19
+
+### Added
+- feat(session): phase-boundary snapshots and checkpoint lineage graph (Realm 20 E2+E8, SPE-51398, SPE-51399) (#417) (5114b1d5)
+
+### Maintenance
+- build(sandbox): deterministic image manifests and determinism verifier (Realm 20 E17, SPE-51400) (#416) (27acac6d)
+
 ## [0.18.31] - 2026-12-19
 
 ### Changed
