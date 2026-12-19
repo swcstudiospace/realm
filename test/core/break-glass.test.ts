@@ -167,7 +167,10 @@ void test("E20: widening adds exactly the live grants, keeps the base order, and
   assert.deepEqual(policy.egressAllow, [GITHUB], "the policy value it was given is not modified");
   assert.deepEqual(policy.workspaceRoots, ["/srv/a"]);
   assert.equal(widenPolicy(policy, []), policy);
-  assert.deepEqual(widenPolicy(policy, []).egressAllow, widenPolicy(widenPolicy(policy, live), []).egressAllow);
+  // Expiry reverts exactly: with the grants no longer live, widening the base policy gives back the base rules and roots.
+  const afterExpiry = widenPolicy(policy, liveGrants(live, T0 + 1000));
+  assert.deepEqual(afterExpiry.egressAllow, [GITHUB]);
+  assert.deepEqual(afterExpiry.workspaceRoots, ["/srv/a"]);
 });
 
 void test("E20: the record digest is canonical: key order does not matter and any member changes it", () => {
