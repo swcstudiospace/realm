@@ -151,7 +151,7 @@ void test("E20: approve is refused with POLICY_DENIED and a clear hint, and send
   assert.equal(result.exitCode, 1);
   assert.equal(result.stdout, "");
   assert.match(result.stderr, /^realm break-glass: POLICY_DENIED \(approve needs an interactive terminal: stdin is not a TTY/);
-  assert.deepEqual(s.sent, []);
+  assert.equal(s.sent.length, 0);
   const interactive = await runBreakGlassCommand(["approve", ID], s.deps);
   assert.equal(interactive.exitCode, 0);
   assert.equal(s.sent.length, 1);
