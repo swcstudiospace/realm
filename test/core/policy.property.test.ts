@@ -47,6 +47,7 @@ const POLICY_KEYS = [
   "capabilityTokens",
   "gitCredentials",
   "brokers",
+  "confinement",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -63,6 +64,11 @@ const DEFAULTS = Object.fromEntries(
   Object.entries(schema.properties)
     .map(([key, property]) => [key, defaultOf(property)] as const)
     .filter(([, value]) => value !== undefined),
+// A top-level key whose schema states no default (confinement) is absent from a defaulted policy.
+const DEFAULTS = Object.fromEntries(
+  Object.entries(schema.properties)
+    .filter(([, property]) => "default" in property || property.properties === undefined)
+    .map(([key, property]) => [key, defaultOf(property)]),
 );
 const TOKEN_SCHEMA = schema.properties["capabilityTokens"]?.properties ?? {};
 const TOKEN_MODES = TOKEN_SCHEMA["mode"]?.enum as readonly CapabilityTokenMode[];
@@ -175,6 +181,9 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
       PLAIN,
     ),
     brokers: brokersArb,
+    // overlayPath is not generated: a path that names an overlay file makes loadPolicyFile read, verify and merge that
+    // file (it fails closed when the file is absent), so the overlay round trip is covered by the confinement tests.
+    confinement: fc.constant({}),
   },
   PLAIN,
 );
