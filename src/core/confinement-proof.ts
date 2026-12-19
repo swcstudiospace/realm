@@ -117,7 +117,11 @@ export interface ConfinementProofInput {
   readonly baseEgress: readonly EgressRule[] | undefined;
   readonly comparison: ComparisonEvidence;
   // The rules in force and the phase, from the live session; undefined without one.
-  readonly egress: { readonly phase: string | null; readonly rules: readonly EgressRule[] } | undefined;
+  // appliedToSandbox is false when the running sandbox's network policy was rendered from another phase than the one in
+  // force (a phase switch does not rewrite a running sandbox), and the egress check is then unproven; absent counts as applied.
+  readonly egress:
+    | { readonly phase: string | null; readonly rules: readonly EgressRule[]; readonly appliedToSandbox?: boolean }
+    | undefined;
   readonly sandbox: SandboxEvidence;
   // The configured image reference; undefined when it is unknown.
   readonly image: string | undefined;
@@ -177,6 +181,9 @@ function egressOf(
   const proof: ProofEgress = { phase: input.egress.phase, rules, breakGlass: grantRules };
   if (input.baseEgress === undefined) {
     return { proof, check: check("egress", "unproven", "policy-file-unreadable") };
+  }
+  if (input.egress.appliedToSandbox === false) {
+    return { proof, check: check("egress", "unproven", "phase-not-applied-to-sandbox") };
   }
   const allowed = new Set([...input.baseEgress.map(egressKey), ...grantRules]);
   return rules.every((rule) => allowed.has(rule))

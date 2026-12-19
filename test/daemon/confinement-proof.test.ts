@@ -196,8 +196,11 @@ function depsOf(overrides: Partial<ConfinementProofDeps> = {}): ConfinementProof
   };
 }
 
-function contractsOver(rules: readonly { readonly host: string; readonly port: number }[]): Pick<PhaseEgressContracts, "current" | "effective"> {
-  return { current: () => ({ phase: "fetch", rules, next: [] }), effective: () => rules };
+function contractsOver(
+  rules: readonly { readonly host: string; readonly port: number }[],
+  sandboxState: ReturnType<PhaseEgressContracts["sandboxState"]> = { sandboxPhase: null, appliedToSandbox: false },
+): Pick<PhaseEgressContracts, "current" | "effective" | "sandboxState"> {
+  return { current: () => ({ phase: "fetch", rules, next: [] }), effective: () => rules, sandboxState: () => sandboxState };
 }
 
 void test("E16: an active session whose container the verifier accepts earns a PASS proof", async () => {
@@ -207,6 +210,20 @@ void test("E16: an active session whose container the verifier accepts earns a P
   assert.equal(proof.imageDigest, "a".repeat(64));
   assert.deepEqual(proof.egress, { phase: "fetch", rules: ["github.com:443"], breakGlass: [] });
   assert.equal(verifyConfinementProof(proof).accepted, true);
+});
+
+void test("FF-C-1: a sandbox rendered from another phase than the one in force leaves the egress check unproven, never PASS", async () => {
+  const stale = await buildConfinementProof(depsOf(), SESSION, {
+    state: "active",
+    egress: contractsOver([GITHUB], { sandboxPhase: "install", appliedToSandbox: false }),
+  });
+  assert.equal(stale.verdict, "UNPROVEN");
+  assert.equal(stale.checks.find((check) => check.id === "egress")?.detail, "phase-not-applied-to-sandbox");
+  const applied = await buildConfinementProof(depsOf(), SESSION, {
+    state: "active",
+    egress: contractsOver([GITHUB], { sandboxPhase: "fetch", appliedToSandbox: true }),
+  });
+  assert.equal(applied.verdict, "PASS");
 });
 
 void test("E16: an inactive, absent or disconnected session yields a proof with the sandbox unproven, never PASS", async () => {

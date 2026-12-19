@@ -6,6 +6,8 @@
 //   no policy file, or no overlay configured   pass: nothing is narrowed, egress, roots and capabilities are the policy's
 //   overlay unreadable or malformed            fail: the policy load refuses (POLICY_DENIED or SCHEMA_INVALID)
 //   overlay widens a grant (WIDENED)           fail: the policy load refuses (POLICY_DENIED)
+//   capability tokens off with an overlay      fail: the overlay's capability ceiling is enforced only by the token gate,
+//                                              so the policy load refuses (POLICY_DENIED) rather than report it tightened
 //   overlay derived against another base       warn: it still narrows, but the policy changed since it was derived
 //   overlay narrows the base                   pass, with the reproduced and tightened counts
 //
@@ -15,6 +17,7 @@
 
 import { readFileSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { capabilityPolicyOf } from "../capability/admit.js";
 import { compare, inventoryDigest, inventoryOf, type GrantInventory } from "../core/confinement-derive.js";
 import { parseConfinementOverlay, type ConfinementOverlay } from "../core/confinement-graph.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
@@ -32,6 +35,7 @@ const REDERIVE_FIX =
 type ConfinementReading =
   | { readonly kind: "none" }
   | { readonly kind: "fault"; readonly code: string }
+  | { readonly kind: "tokens-off" }
   | { readonly kind: "overlay"; readonly overlay: ConfinementOverlay; readonly inventory: GrantInventory };
 
 export type ConfinementProbe = () => ConfinementReading;
@@ -52,6 +56,9 @@ function defaultReading(policyPath: string | undefined): ConfinementReading {
   const overlayPath = base.confinement?.overlayPath;
   if (overlayPath === undefined) {
     return { kind: "none" };
+  }
+  if (capabilityPolicyOf(base).mode !== "enforce") {
+    return { kind: "tokens-off" };
   }
   try {
     if (!isAbsolute(overlayPath)) {
@@ -88,6 +95,14 @@ export function confinementCheck(options: ConfinementCheckOptions): CheckResult 
       status: "fail",
       detail: `the confinement overlay cannot be read or is malformed (${reading.code}), so the policy load refuses and the daemon does not start; ${BASELINE_NOTE}`,
       fix: REDERIVE_FIX,
+    };
+  }
+  if (reading.kind === "tokens-off") {
+    return {
+      id: ID,
+      status: "fail",
+      detail: `a confinement overlay is configured while capabilityTokens.mode is not enforce: the overlay's capability ceiling is applied only by the capability gate, which does not exist then, so the policy load refuses with POLICY_DENIED and the daemon does not start; ${BASELINE_NOTE}`,
+      fix: "Set capabilityTokens.mode to enforce (or remove it, enforce is the default) in the policy file, or remove confinement.overlayPath, then realm down and realm up; heal never edits the policy or the overlay.",
     };
   }
   if (reading.kind === "none") {

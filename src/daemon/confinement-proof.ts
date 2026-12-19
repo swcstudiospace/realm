@@ -99,7 +99,7 @@ export function sandboxEvidenceOver(deps: SandboxEvidenceDeps): (sessionId: stri
 // The live session a proof is built for: its state and its phase egress contracts (absent without a confinement overlay).
 export interface ProofSession {
   readonly state: State;
-  readonly egress: Pick<PhaseEgressContracts, "current" | "effective"> | undefined;
+  readonly egress: Pick<PhaseEgressContracts, "current" | "effective" | "sandboxState"> | undefined;
 }
 
 export interface ConfinementProofDeps {
@@ -140,7 +140,17 @@ export async function buildConfinementProof(
     policy: deps.policy,
     baseEgress: evidence.baseEgress,
     comparison: evidence.comparison,
-    egress: rules === undefined ? undefined : { phase: live?.egress?.current().phase ?? null, rules },
+    egress:
+      rules === undefined
+        ? undefined
+        : {
+            phase: live?.egress?.current().phase ?? null,
+            rules,
+            // A sandbox that exists and carries another phase's rules is not the phase in force: the proof cannot vouch for it.
+            ...(live?.egress === undefined || live.egress.sandboxState().sandboxPhase === null
+              ? {}
+              : { appliedToSandbox: live.egress.sandboxState().appliedToSandbox }),
+          },
     sandbox,
     image: deps.image,
     breakGlass: {

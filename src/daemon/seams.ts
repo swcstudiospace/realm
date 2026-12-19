@@ -426,7 +426,7 @@ export function defaultExec(
       ? {}
       : {
           egressAllowSource: (): readonly EgressRule[] =>
-            egress?.effective() ?? options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
+            egress?.renderForSandbox() ?? options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
         }),
   });
 }

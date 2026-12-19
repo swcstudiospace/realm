@@ -673,7 +673,7 @@ output is deterministic: the same graph and policy give the same bytes. Save the
 the `--json` output, for example `realm confinement derive --graph graph.json --json | jq .overlay > overlay.json`)
 outside the workspace roots and name it in `confinement.overlayPath`. The `realm doctor` item `confinement` (before
 `host-plugins`) reports the overlay's state: pass with the reproduced and tightened counts, warn when it was
-derived against a different policy, fail when it is unreadable, malformed or widens a grant.
+derived against a different policy, fail when it is unreadable, malformed, widens a grant, or sits beside `capabilityTokens.mode` other than `enforce`.
 
 ### Per-phase egress contracts (`src/runtime/egress-contract.ts`)
 
@@ -687,14 +687,32 @@ credential broker asks it for `host:443`). A phase with no hosts admits nothing.
 phase in force, or switches to a successor of it along an edge. A switch writes an audit pair
 (`egress.phase.begin` then `egress.phase.end`, one correlation id, path `<from>-><to>`) before the contract is
 swapped in one step, so a failed audit write leaves the previous contract in force; the previous phase's hosts are
-denied from then on. Going back, skipping ahead and an unknown phase are refused with `POLICY_DENIED`, and the
+denied from then on in the daemon's own decisions (the credential broker), but not in a sandbox that is already running
+(see the limit below). Going back, skipping ahead and an unknown phase are refused with `POLICY_DENIED`, and the
 refusal is audited as the same pair. A request for the phase already in force changes nothing. A policy with no
 overlay has no phases: `egress-phase` is refused with `POLICY_DENIED` and egress behaves as before.
 
 Limit: OpenShell 0.1.5 has no verb that Realm uses to change the network policy of a running sandbox (OQ-P4-10:
 egress is fixed at create, and live `openshell policy set` is a separate owner decision). A switch therefore governs
 the daemon's own egress decisions at once and the policy of the next sandbox create; it does not rewrite a running
-sandbox's policy.
+sandbox's policy. Every `egress-phase` reply therefore carries `sandboxPhase` (the phase the sandbox's network policy was
+rendered from at its create, `null` when no sandbox was rendered from these contracts) and `appliedToSandbox` (true only
+when `sandboxPhase` is the phase in force). After a switch `appliedToSandbox` is false until the sandbox is recreated
+(`realm down`, then `realm up`, which renders the phase in force): the running sandbox still carries the earlier phase's
+network rules, so its hosts stay reachable and a later phase's new hosts stay blocked. The confinement proof reports
+its `egress` check as `unproven` (`phase-not-applied-to-sandbox`) while that holds.
+
+The phase in force and the rendered phase are persisted per session, atomically, as
+`<state dir>/egress-phase/<session id>.json` (mode 0600 in a 0700 directory) before a switch takes effect (a write that
+fails leaves the previous phase in force and ends the audit pair with the failure), and are read back when the session
+is rebuilt, so a daemon restart, an adoption or a down and up does not return the session to `initial`. A record that is
+unreadable, belongs to another session or names a phase the overlay no longer has is `SCHEMA_INVALID` and the session
+does not start; remove the file (daemon stopped) to start the session in `initial` again.
+
+An overlay is refused (`POLICY_DENIED`, and a `fail` for the `confinement` doctor item) when `capabilityTokens.mode` is
+not `enforce`: its capability ceiling is applied only by the capability gate, which does not exist with tokens off.
+The overlay's `workspaceRoots` and the policy's roots are compared as real paths (`realpath`, as a workspace bind
+resolves them), so an overlay root that is a symlink leading outside every base root is a widening and is refused.
 
 ## `leases`
 
