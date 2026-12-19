@@ -6,6 +6,8 @@
 //   get      reads git's attributes on stdin, asks the relay's socket for a credential for (host, repository path), and
 //            prints username, password and password_expiry_utc to git. When the broker refuses, or no relay answers,
 //            it prints nothing and a one-line hint on stderr, so git falls through exactly as if no helper existed.
+//   token    `token <capability> <host> <path>` asks the broker for a declared capability (a package registry or API token,
+//            policy key "brokers") and prints the token alone on stdout; exit 1 with a hint on stderr when it is refused.
 //   store    reads stdin and does nothing. A credential is never written anywhere in the sandbox.
 //   erase    reads stdin and does nothing.
 //   relay    listens on the socket below and forwards each request as one JSON line on stdout; reads the daemon's one-line
@@ -25,6 +27,8 @@ const MAX_LINE = 2048;
 const MAX_ANSWER = 16384;
 const ANSWER_TIMEOUT_MS = 15000;
 const MAX_PENDING = 8;
+const CAPABILITY_ID = /^[a-z][a-z0-9-]{0,62}$/;
+const TOKEN_HINT = "git-credential-realm: no token from the realm broker (capability, host or path not allowed, or the session is not active)\n";
 const HINT = "git-credential-realm: no credential from the realm broker (disabled, repository not allowed, or the session is not active)\n";
 
 function socketPath() {
@@ -70,6 +74,47 @@ function parseAttributes(text) {
   return attributes;
 }
 
+// Sends one request to the relay's socket and calls done with the daemon's answer, or with undefined when no relay answers,
+// the answer is malformed or too long, or the answer timeout passes. It is called at most once.
+function askRelay(payload, done) {
+  const socket = net.createConnection(socketPath());
+  let buffer = "";
+  let settled = false;
+  const finish = (answer) => {
+    if (settled) {
+      return;
+    }
+    settled = true;
+    socket.destroy();
+    done(answer);
+  };
+  const timer = setTimeout(() => finish(undefined), ANSWER_TIMEOUT_MS);
+  timer.unref();
+  socket.setEncoding("utf8");
+  socket.on("connect", () => {
+    socket.write(`${JSON.stringify(payload)}\n`);
+  });
+  socket.on("data", (chunk) => {
+    buffer += chunk;
+    if (buffer.length > MAX_ANSWER) {
+      finish(undefined);
+      return;
+    }
+    const end = buffer.indexOf("\n");
+    if (end >= 0) {
+      let answer;
+      try {
+        answer = JSON.parse(buffer.slice(0, end));
+      } catch {
+        answer = undefined;
+      }
+      finish(answer);
+    }
+  });
+  socket.on("error", () => finish(undefined));
+  socket.on("close", () => finish(undefined));
+}
+
 function runGet() {
   readAttributes((text) => {
     const attributes = parseAttributes(text);
@@ -78,15 +123,7 @@ function runGet() {
     if (attributes.protocol !== "https" || typeof host !== "string" || typeof repoPath !== "string" || host === "" || repoPath === "") {
       process.exit(0);
     }
-    const socket = net.createConnection(socketPath());
-    let buffer = "";
-    let settled = false;
-    const finish = (answer) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      socket.destroy();
+    askRelay({ host, path: repoPath }, (answer) => {
       if (answer !== undefined && answer.ok === true && typeof answer.username === "string" && typeof answer.password === "string") {
         let out = `username=${answer.username}\npassword=${answer.password}\n`;
         if (Number.isInteger(answer.expiresAtMs) && answer.expiresAtMs > 0) {
@@ -96,32 +133,25 @@ function runGet() {
         return;
       }
       process.stderr.write(HINT, () => process.exit(0));
-    };
-    const timer = setTimeout(() => finish(undefined), ANSWER_TIMEOUT_MS);
-    timer.unref();
-    socket.setEncoding("utf8");
-    socket.on("connect", () => {
-      socket.write(`${JSON.stringify({ host, path: repoPath })}\n`);
     });
-    socket.on("data", (chunk) => {
-      buffer += chunk;
-      if (buffer.length > MAX_ANSWER) {
-        finish(undefined);
-        return;
-      }
-      const end = buffer.indexOf("\n");
-      if (end >= 0) {
-        let answer;
-        try {
-          answer = JSON.parse(buffer.slice(0, end));
-        } catch {
-          answer = undefined;
-        }
-        finish(answer);
-      }
-    });
-    socket.on("error", () => finish(undefined));
-    socket.on("close", () => finish(undefined));
+  });
+}
+
+// token <capability> <host> <path>: asks the broker for the declared capability and prints the token alone on stdout, for a
+// package manager or an HTTPS client to read once (for example `npm config set //registry.npmjs.org/:_authToken "$(...)"` in a
+// process-local environment). Unlike `get` it exits 1 with a hint on stderr when the broker refuses, so a script fails rather
+// than carrying on with an empty token. The token is printed to the caller's stdout and written nowhere.
+function runToken(capability, host, tokenPath) {
+  if (!CAPABILITY_ID.test(capability || "") || typeof host !== "string" || host === "" || typeof tokenPath !== "string" || tokenPath === "") {
+    process.stderr.write("usage: git-credential-realm token <capability> <host> <path>\n");
+    process.exit(2);
+  }
+  askRelay({ capability, host, path: tokenPath }, (answer) => {
+    if (answer !== undefined && answer.ok === true && typeof answer.password === "string") {
+      process.stdout.write(`${answer.password}\n`, () => process.exit(0));
+      return;
+    }
+    process.stderr.write(TOKEN_HINT, () => process.exit(1));
   });
 }
 
@@ -183,6 +213,7 @@ function runRelay() {
         request === null ||
         typeof request.host !== "string" ||
         typeof request.path !== "string" ||
+        (request.capability !== undefined && (typeof request.capability !== "string" || !CAPABILITY_ID.test(request.capability))) ||
         pending.size >= MAX_PENDING
       ) {
         client.end(`${JSON.stringify({ ok: false })}\n`);
@@ -199,7 +230,11 @@ function runRelay() {
           pending.delete(id);
         }
       });
-      process.stdout.write(`${JSON.stringify({ id, host: request.host, path: request.path })}\n`);
+      const frame = { id, host: request.host, path: request.path };
+      if (request.capability !== undefined) {
+        frame.capability = request.capability;
+      }
+      process.stdout.write(`${JSON.stringify(frame)}\n`);
     });
   });
   const stop = () => {
@@ -246,11 +281,13 @@ function runRelay() {
 const operation = process.argv[2];
 if (operation === "get") {
   runGet();
+} else if (operation === "token") {
+  runToken(process.argv[3], process.argv[4], process.argv[5]);
 } else if (operation === "relay") {
   runRelay();
 } else if (operation === "store" || operation === "erase") {
   drainStdin();
 } else {
-  process.stderr.write("usage: git-credential-realm get|store|erase|relay\n");
+  process.stderr.write("usage: git-credential-realm get|store|erase|relay|token\n");
   process.exit(2);
 }

@@ -21,6 +21,7 @@ export const CONTROL_METHODS = [
   "doctor",
   "tool",
   "metrics",
+  "broker",
   "host-boot",
   "capability-attach",
   "desktop-attach",
@@ -71,6 +72,8 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   doctor: 60_000,
   tool: TOOL_CALL_BOUND_MS + 10_000,
   metrics: 5_000,
+  // broker reads one session's declared capabilities and decision counts from memory: the 5 s of status and metrics.
+  broker: 5_000,
   "host-boot": 5_000,
   "capability-attach": 5_000,
   // Phase 71 U2 (WS2): the attach probe runs inside the daemon under the

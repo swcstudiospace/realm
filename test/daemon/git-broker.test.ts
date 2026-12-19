@@ -10,7 +10,7 @@ import type { AuditEntryInput } from "../../src/audit/log.js";
 import type { GitCredentialsPolicy } from "../../src/contract/validate.js";
 import { makeRealmError, RealmError } from "../../src/core/errors.js";
 import { STATES, type State } from "../../src/core/states.js";
-import { createGitBroker, type GitBroker, type GitCredential } from "../../src/daemon/git-broker.js";
+import { createGitBroker, type GitCredential } from "../../src/daemon/git-broker.js";
 import type { HostCommandRunner } from "../../src/daemon/git-broker-host.js";
 import { createHostCredentialResolver } from "../../src/daemon/git-credential-source.js";
 
@@ -27,7 +27,7 @@ const POLICY: GitCredentialsPolicy = {
 };
 
 interface Harness {
-  readonly broker: GitBroker;
+  readonly broker: ReturnType<typeof createGitBroker>;
   readonly stateDir: string;
   readonly audits: AuditEntryInput[];
   readonly resolved: { host: string; repo: string }[];

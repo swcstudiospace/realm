@@ -15,6 +15,7 @@ import {
   type Policy,
   type ValidationResult,
 } from "../contract/validate.js";
+import { compileBrokerRegistry } from "./broker-registry.js";
 import { makeRealmError } from "./errors.js";
 import type { State } from "./states.js";
 
@@ -52,6 +53,9 @@ export function loadPolicyFileDetailed(explicitPath: string): LoadedPolicy {
   const policy = unwrap(validate("policy", parsed));
   assertAbsoluteRoots(policy);
   assertPolicyOutsideRoots(explicitPath, policy);
+  // The brokered capability registry (E9) is compiled here only to refuse an invalid declaration at load; the result is
+  // rebuilt where the broker is composed.
+  compileBrokerRegistry(policy);
   return { policy, modeSource };
 }
 

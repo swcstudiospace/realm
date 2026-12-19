@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AuditEntryInput } from "../../src/audit/log.js";
 import type { GitCredentialsPolicy } from "../../src/contract/validate.js";
-import { createGitBroker, type GitBroker } from "../../src/daemon/git-broker.js";
+import { createGitBroker } from "../../src/daemon/git-broker.js";
 import { createGitBrokerRelay, type RelaySpawner } from "../../src/daemon/git-broker-relay.js";
 
 const TOKEN = "ghp_" + "RELAYSECRETTOKEN" + "0123456789abcdef";
@@ -21,7 +21,7 @@ const POLICY: GitCredentialsPolicy = { enabled: true, source: "git-helper", host
 // The compiled test lives in dist/test/daemon, so three levels up is the repository root.
 const HELPER = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "sandbox", "git-credential-realm.cjs");
 
-function fixedBroker(audits: AuditEntryInput[] = []): GitBroker {
+function fixedBroker(audits: AuditEntryInput[] = []): ReturnType<typeof createGitBroker> {
   return createGitBroker({
     sessionId: "sess-relay",
     stateDir: "/unused",

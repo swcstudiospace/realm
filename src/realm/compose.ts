@@ -7,6 +7,7 @@
 
 import { CheckpointLedger, type AnchorPublisher } from "../audit/checkpoint-chain.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
+import { compileBrokerRegistry } from "../core/broker-registry.js";
 import { loadPolicyFile } from "../core/policy.js";
 import { defaultPolicyPath } from "../runtime/host-paths.js";
 import type { ExecutionService } from "../core/ports.js";
@@ -17,7 +18,9 @@ import { LifecycleController } from "../lifecycle/controller.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
 import { runHeal } from "../doctor/heal.js";
-import { createGitBroker, type GitCredentialResolver } from "../daemon/git-broker.js";
+import { createBroker, type Broker, type BrokerResolver } from "../daemon/broker-core.js";
+import { createFileTokenResolver } from "../daemon/file-token-source.js";
+import type { GitCredentialResolver } from "../daemon/git-broker.js";
 import { runHostGit, spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
 import { createGitBrokerRelay, type RelaySpawner } from "../daemon/git-broker-relay.js";
 import { createHostCredentialResolver } from "../daemon/git-credential-source.js";
@@ -36,6 +39,9 @@ export interface RealmHandle {
   readonly locks: LockTable;
   // The policy's mode, read by surfaces that must not load the policy themselves.
   readonly policyMode: PolicyMode;
+  // The brokered capabilities and the decision counts of this session (E9), present only when the policy declares at least
+  // one capability (gitCredentials enabled, or brokers). Absent, nothing is brokered. The control method `broker` reads it.
+  readonly broker?: Pick<Broker, "describe">;
   close(): Promise<StateSnapshot>;
 }
 
@@ -75,9 +81,9 @@ export interface CreateRealmHandleOptions {
   // The substrate endpoint of lessons_search source "substrate" (Phase 97), resolved by an
   // entry edge. Absent, that source refuses POLICY_DENIED (substrate not configured).
   readonly substrate?: SubstrateConfig;
-  // The host-side git credential broker's adapters. Used only when the policy's gitCredentials.enabled is true; absent,
-  // the production resolver (the host's own git or gh, over options.env) and the production relay spawner (an
-  // `openshell sandbox exec` child) are used.
+  // The host-side broker's adapters. Used only when the policy declares a capability (gitCredentials.enabled is true, or a
+  // brokers entry); absent, the production git resolver (the host's own git or gh, over options.env) and the production
+  // relay spawner (an `openshell sandbox exec` child) are used. File-token capabilities always read their host file.
   readonly gitBroker?: {
     readonly resolve?: GitCredentialResolver;
     readonly startRelay?: RelaySpawner;
@@ -160,17 +166,33 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       ledger.observe();
     },
   });
-  // The git credential broker (opt-in): the relay runs while the session is active, so a credential is only ever
-  // answered for an active session, and it is ended with every other state.
-  const gitCredentials = policy.gitCredentials;
+  // The brokered capabilities (opt-in; E9): the relay runs while the session is active, so a credential is only ever
+  // answered for an active session, and it is ended with every other state. The legacy gitCredentials key is one capability
+  // of the same registry.
+  const registry = compileBrokerRegistry(policy);
   let stopRelay: (() => void) | undefined;
-  if (gitCredentials?.enabled === true) {
-    const broker = createGitBroker({
+  let broker: Broker | undefined;
+  if (registry.length > 0) {
+    const gitResolvers = new Map<string, GitCredentialResolver>();
+    const fileToken = createFileTokenResolver();
+    const resolve: BrokerResolver = (capability, host, path) => {
+      const source = capability.source;
+      if (source.type === "file-token") {
+        return fileToken(source);
+      }
+      const git =
+        gitResolvers.get(source.type) ??
+        options.gitBroker?.resolve ??
+        createHostCredentialResolver(source.type, options.env ?? {});
+      gitResolvers.set(source.type, git);
+      return git(host, path);
+    };
+    broker = createBroker({
       sessionId: options.sessionId,
       stateDir: config.stateDir,
-      policy: gitCredentials,
+      capabilities: registry,
       readState: () => controller.snapshot().state,
-      resolve: options.gitBroker?.resolve ?? createHostCredentialResolver(gitCredentials.source, options.env ?? {}),
+      resolve,
       nowMs: () => options.clock().getTime(),
     });
     const relay = createGitBrokerRelay({
@@ -199,6 +221,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     ledger,
     locks,
     policyMode: policy.mode,
+    ...(broker === undefined ? {} : { broker }),
     // Stopping the ledger halts the anchor retry timer, and stopping the
     // controller settles every in-flight call. Close never publishes: the
     // anchor publish pass stays on the ledger's worker/flush path so shutdown

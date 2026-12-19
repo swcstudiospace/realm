@@ -28,6 +28,9 @@ Loading rules (`loadPolicyFile`, `src/core/policy.ts`):
   root that cannot be canonicalized, throws `POLICY_DENIED`
   (`assertPolicyOutsideRoots`, with `canonical` and `isInside`,
   `src/core/policy.ts`).
+- The brokered capability registry (`compileBrokerRegistry`, `src/core/broker-registry.ts`) is compiled
+  from `gitCredentials` and `brokers` at load; an invalid declaration, a duplicate id or the reserved
+  id `git` throws `SCHEMA_INVALID` (see `brokers`).
 - Conventional on-disk location beside the state directory is
   `<stateDir>/policy.json` (`defaultPolicyPath`, `src/runtime/host-paths.ts`,
   passed by the daemon entry in `src/daemon/main.ts`); the daemon loads it
@@ -443,6 +446,89 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   `realm doctor` reports the broker in the `dev-tools` item: it warns, never fails, when the broker is
   enabled with empty lists or with a host that `egressAllow` does not cover at port 443, and it says
   that the host source is not probed and that the image must carry the helper.
+- **Relation to `brokers`:** since Realm 20 (E9) this key is the legacy form of one declared capability.
+  It is normalised into the broker registry as the capability `git` (kind `git-credential`, the same
+  `source`, `hosts`, `repos` as `paths` and `ttlSeconds`, and the window above of 20 requests a minute)
+  and decided by the same core as every other capability (`src/daemon/broker-core.ts`; `createGitBroker`
+  is its thin front), with the same order of checks, audit lines and refusal codes. Nothing about it
+  changes: a policy that sets only `gitCredentials` behaves as before.
+
+## `brokers`
+
+- **Type:** `array` of at most 16 capability objects; the key has no default and is absent unless the
+  policy writes it (the `brokers` property and `$defs/brokerCapability` of `src/core/policy.schema.json`;
+  `BrokerCapabilityPolicy` and the optional `Policy.brokers` in `src/contract/validate.ts`). Each object is
+  closed. This is the generalisation of `gitCredentials` ("Brokered everything", Realm 20, E9): any
+  secret-bearing or host-side outbound capability a sandbox needs, such as a package registry token or a
+  generic HTTPS API token, is obtained through one broker instead of being injected or reachable directly.
+  - `id` (required): `^[a-z][a-z0-9-]{0,62}$`, unique in the array. `git` is reserved for the legacy
+    `gitCredentials` capability and is refused here.
+  - `kind` (required): `"git-credential"` or `"file-token"`.
+  - `hosts` (required): up to 8 unique lowercase DNS names. Empty allows nothing.
+  - `paths` (required): up to 64 unique entries, each at most 200 characters. Empty allows nothing. For
+    `git-credential` an entry is a lowercase `owner/name`, matched exactly. For `file-token` an entry is
+    an absolute request path (`/`, safe segments of `A-Za-z0-9._~@+-`, no empty or dot segment, no `%`
+    escape or query): matched exactly, or, when it ends in `/`, as that directory and everything under it
+    (`/` allows every path).
+  - `source` (`git-credential` only): `"git-helper"` (default) or `"gh"`, as for `gitCredentials`.
+  - `tokenFile` (`file-token`, required): the absolute host path of the token file (see below).
+  - `username` (`file-token`): the user name handed back beside the token, `^[A-Za-z0-9._-]{1,64}$`,
+    default `token`.
+  - `ttlSeconds`: 30 to 300, default 300: the lifetime advertised for a grant. It does not shorten the
+    host credential's own lifetime.
+  - `rate`: `{ requests, windowSeconds }`, `requests` 1 to 1000 (default 20) and `windowSeconds` 1 to 3600
+    (default 60): the capability's own sliding window. Defaults are applied where the registry is
+    compiled, not by the schema.
+- **Default:** none declared. A policy with no `brokers` key and no enabled `gitCredentials` brokers
+  nothing, and every request is refused.
+- **Effect:** while the session is active the daemon runs the per-session relay (one
+  `openshell sandbox exec` child running `git-credential-realm relay`, as for `gitCredentials`) and decides
+  each request the sandbox sends, in this order, every refusal a catalogue code with no text:
+  1. a session-wide guard window of 120 requests a minute across every capability, so a looping process
+     cannot turn the host into a token oracle (`POLICY_DENIED`);
+  2. the shape: exactly `host` and `path`, and optionally `capability` (an id, absent meaning `git`); an
+     https host and a safe request path (`SCHEMA_INVALID`, not audited);
+  3. for a declared capability, the path in that kind's form (`SCHEMA_INVALID`, not audited) and the
+     capability's own rate window (`POLICY_DENIED`);
+  4. one admission audit line, so a failed audit write refuses before any resolution;
+  5. the capability being declared (an undeclared one is `POLICY_DENIED`), the session being `active`
+     (`REALM_NOT_ACTIVE`), the host in `hosts` and the path allowed by `paths` (`POLICY_DENIED`);
+  6. the host resolver, fixed per kind and never a shell: `git-credential` runs the same fixed argv as
+     `gitCredentials`; `file-token` reads the token file.
+  The grant is returned with its expiry (`ttlSeconds` from now). The audit pair has the tool name
+  `broker.<id>` (`git.credential` for the legacy capability, `broker.undeclared` for a request naming a
+  capability that is not declared), the path `host/path` and the outcome (`ok` or a refusal code), never a
+  credential, a token file path or a user name; the audit redactor still applies. A credential is never
+  written to disk, on the host or in the sandbox, and never logged.
+- **File tokens:** the file is a host file read afresh at every decided request (never cached). The path
+  is `lstat`-ed and must be a regular file (a symbolic link is refused), then opened `O_NOFOLLOW` and
+  `O_NONBLOCK` and `fstat`-ed on the descriptor: a regular file, the same device and inode, owned by the
+  daemon's user, mode exactly `0600` or `0400`, at most 4096 bytes. The content, with one trailing newline
+  removed, must be a single line of at most 4096 characters with no control character. Any failure is
+  `POLICY_DENIED` with no text. There is no environment source: a token in the daemon's environment is not
+  read.
+- **Sandbox side:** `git-credential-realm token <capability> <host> <path>` (in the image beside the git
+  helper) asks the relay for the capability and prints the token alone on stdout, exit 1 with a hint on
+  stderr when the broker refuses (exit 2 for a usage error). The relay frame gained one optional member,
+  `capability`; a frame without it is the git helper's request, so the image's git credential helper is
+  unchanged.
+- **Reading it:** `realm broker list --workspace <absolute path>` (the `broker` control method) prints,
+  as JSON, each declared capability (`id`, `kind`, `source`, `hosts`, `paths`, `ttlSeconds`, `rate`) and
+  its `granted` and `refused` counts and latest outcome, plus `unattributedRefused` (requests refused
+  before a declared capability was identified). It carries no credential, token file path or user name.
+  `realm doctor` reports the registry in the `dev-tools` item (no new check id): it warns, never fails,
+  when a capability allows nothing, names a host that `egressAllow` does not cover at port 443, names a
+  token file the broker would refuse (checked by `lstat`, no byte read), or the registry is invalid.
+- **What it does not do:** like `gitCredentials` it is an opt-in widening of the core guarantee, not
+  containment. While a session is active any process in the sandbox can ask the relay for a declared
+  capability, and a token it receives can be sent to any host `egressAllow` permits for as long as the
+  token is valid, which `ttlSeconds` does not bound. Scope each token on the host to what its `paths`
+  need, keep `hosts` and `paths` to the work, and leave the key out otherwise. There is no control-socket
+  method that returns a credential.
+- **Enforced by:** `compileBrokerRegistry` and the matching rules (`src/core/broker-registry.ts`),
+  `createBroker` (`src/daemon/broker-core.ts`: the order of checks, the windows, the audit pair and the
+  counts), `createFileTokenResolver` (`src/daemon/file-token-source.ts`), `createGitBrokerRelay`
+  (`src/daemon/git-broker-relay.ts`) and `createRealmHandle` (`src/realm/compose.ts`).
 
 ## What is not a policy key
 
