@@ -7,7 +7,10 @@
 // (a project it has no session for is stopped), and a running one is refused with the library's code. Nothing here stops
 // or starts a sandbox.
 
+import { snapshotAdmissionFor, type SnapshotAdmission } from "../budgets/snapshot-admission.js";
+import type { BudgetsPolicy } from "../contract/validate.js";
 import { makeRealmError, type ErrorCode } from "../core/errors.js";
+import type { EventEmitter } from "../events/emitter.js";
 import type { Logger } from "../observe/logger.js";
 import { type QuotaInput, resolveQuotaLimits } from "../quotas/quotas.js";
 import { type BoundaryResult, takeBoundarySnapshot } from "../session/checkpoint-lineage.js";
@@ -28,6 +31,10 @@ export interface BoundaryDaemonDeps {
   // The operator's quota keys (the runtime config), so a boundary snapshot is held to the caps a CLI create is.
   readonly quota: QuotaInput;
   readonly logger: Logger;
+  // The policy's budgets (E15): a boundary snapshot is held to diskMb. A session the daemon holds is admitted through its live
+  // budget gate (which carries a session's tightening); a project it holds none for, through the policy's budgets.
+  readonly policyBudgets?: BudgetsPolicy;
+  readonly events?: EventEmitter;
 }
 
 // Runs one boundary snapshot for the resolved project. A project the daemon holds no session for is stopped; one it holds
@@ -41,8 +48,21 @@ export async function runSnapshotBoundary(
     throw makeRealmError("SCHEMA_INVALID");
   }
   const { entry } = resolved;
+  const workspace = readWorkspaceEntry(deps.stateDir, resolved.sessionId) ?? workspaceEntryOf(resolved.pinned, resolved.sessionId);
+  const gate = entry?.handle.budgets;
+  const admit: SnapshotAdmission | undefined =
+    gate === undefined
+      ? snapshotAdmissionFor({
+          stateDir: deps.stateDir,
+          sessionId: resolved.sessionId,
+          workspaceRoot: workspace.workspaceRoot,
+          budgets: deps.policyBudgets,
+          ...(deps.events === undefined ? {} : { events: deps.events }),
+        })
+      : (projectedBytes) => gate.admitSnapshot(projectedBytes);
   const result = await takeBoundarySnapshot({
-    entry: readWorkspaceEntry(deps.stateDir, resolved.sessionId) ?? workspaceEntryOf(resolved.pinned, resolved.sessionId),
+    entry: workspace,
+    ...(admit === undefined ? {} : { admit }),
     stateRoot: deps.stateDir,
     sandboxRunning: () => entry !== null && entry.handle.controller.snapshot().state !== "unbound",
     quota: resolveQuotaLimits(deps.quota),

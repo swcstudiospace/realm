@@ -120,8 +120,8 @@ export interface ToolDispatcherDeps {
   // checkpoint ledger's drain trigger, called with the entry after its line is
   // durable. It must not throw, as the refusal logger must not.
   readonly onAuditLine?: (entry: AuditEntryInput) => void;
-  // The session's runtime budget gate (policy key budgets, E15): the write-rate, exec wall clock and checkpoint disk
-  // budgets. Absent when the policy names no budgets, and every call then runs as it did before the key existed.
+  // The session's runtime budget gate (policy key budgets, E15): the write-rate, exec wall clock and disk
+  // budgets (a snapshot is admitted through it). Absent when the policy names no budgets, and every call then runs as it did before the key existed.
   readonly budgets?: BudgetGate;
   // The workspace entry and stopped-sandbox predicate the checkpoint tools run against (Phase 91). Absent:
   // the stored registry entry for the session, else the entry the bound root derives, and a predicate that
@@ -611,12 +611,14 @@ export class ToolDispatcher {
       scope,
       async () => {
         const { entry, sandboxRunning } = this.#checkpointScope();
-        await this.deps.budgets?.beforeCheckpoint();
+        // The disk budget admits the snapshot inside the library, after its scan and before its copy, with the bytes it would add.
+        const budgets = this.deps.budgets;
         const result = await snapshotRecorded({
           entry,
           stateRoot: this.deps.stateDir,
           sandboxRunning,
           checkpointId: params.id,
+          ...(budgets === undefined ? {} : { admit: (projectedBytes: number) => budgets.admitSnapshot(projectedBytes) }),
         });
         return { id: params.id, entries: result.manifest.entries.length, warnings: result.warnings };
       },

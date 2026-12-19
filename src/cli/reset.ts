@@ -23,6 +23,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { snapshotAdmissionFromPolicyFile } from "../budgets/snapshot-admission.js";
 import { isBindingReceipt, type BindingReceipt } from "../core/binding-receipt.js";
 import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { lifecycleContract } from "../core/lifecycle-contract.js";
@@ -232,6 +233,16 @@ function productionPorts(deps: ResetCliDeps, context: ResetPortsContext): ResetP
       entry,
       sandboxRunning: sandboxActive,
       quota: resolveQuotaLimits(config),
+      // The pre-reset snapshot is held to the policy's diskMb. The policy is read when the snapshot runs, and the admission is
+      // undefined (no budget) when the policy sets no diskMb.
+      admit: async (projectedBytes) => {
+        await snapshotAdmissionFromPolicyFile({
+          stateDir: stateRoot,
+          sessionId: entry.sessionId,
+          workspaceRoot: entry.workspaceRoot,
+          policyPath: defaultPolicyPath(stateRoot),
+        })?.(projectedBytes);
+      },
     }),
   };
 }

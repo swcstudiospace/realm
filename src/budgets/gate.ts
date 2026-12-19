@@ -3,7 +3,11 @@
 //   writeBytesPerMin  the workspace write handler asks checkWrite before a write is admitted;
 //   execWallMs        the dispatcher runs every exec through runExec, which narrows the runner deadline the in-sandbox
 //                     watchdog is built from;
-//   diskMb            the status usage walk reports through observeDisk, and checkpoint creation asks beforeCheckpoint.
+//   diskMb            the daemon's disk monitor reports the session footprint (workspace plus checkpoints) through observeDisk on a
+//                     timer; the workspace write handler refuses a write that would take the last observation past the limit, and
+//                     every snapshot is admitted through admitSnapshot with the bytes it is about to add. A footprint rising
+//                     towards the limit is forecast (realm.budget.forecast) before it is crossed. Bytes an exec writes are
+//                     observed, not refused: a refusal there would block the exec that frees the space.
 // cpu, memoryMb and pids are not runtime checks: they are container limits applied at create (src/runtime/budget-resources.ts).
 //
 // A hard breach is reported (audit line, event, log) and refused with BUDGET_EXCEEDED; a soft breach is reported only. A
@@ -11,16 +15,26 @@
 // every observation, so a status poll or a busy writer cannot flood the audit log. Every refusal is reported: it is a call.
 
 import type { BudgetsPolicy } from "../contract/validate.js";
-import { BudgetExceededError, breachFor, breachOf, type BudgetBreach, type BudgetDimension, type BudgetLevel } from "../core/budgets.js";
+import {
+  BudgetExceededError,
+  breachFor,
+  breachOf,
+  resolveSessionBudgets,
+  type BudgetBreach,
+  type BudgetDimension,
+  type BudgetLevel,
+  type SessionBudgets,
+} from "../core/budgets.js";
 import { RealmError } from "../core/errors.js";
-import { withTimeout } from "../core/timeout.js";
+import { FORECAST_HORIZON_MS, FORECAST_WINDOW_MS, forecastExhaustion, type UsageSample } from "./forecast.js";
 import type { BudgetReporter } from "./report.js";
+import { admitSnapshotBytes } from "./snapshot-admission.js";
 
 // The rolling window of writeBytesPerMin.
 const WRITE_WINDOW_MS = 60_000;
 const MIB = 1024 * 1024;
-// The bound on measuring the session's disk footprint before a checkpoint.
-const DISK_MEASURE_TIMEOUT_MS = 10_000;
+// The most disk observations kept for the forecast: more than the window holds at any realistic cadence.
+const MAX_DISK_SAMPLES = 128;
 
 interface BudgetGateOptions {
   readonly budgets: BudgetsPolicy;
@@ -29,12 +43,13 @@ interface BudgetGateOptions {
   readonly nowMs?: () => number;
   // Monotonic clock for exec timing, in milliseconds. Defaults to performance.now.
   readonly monotonicMs?: () => number;
-  // The bytes of the session's persisted footprint: the same walk the status usage reports. Absent, beforeCheckpoint
-  // has nothing to measure and allows the checkpoint (the status observation still reports).
+  // The bytes of the session's footprint (src/budgets/footprint.ts: workspace plus checkpoints). Absent, admitSnapshot has
+  // nothing to measure and admits the snapshot.
   readonly measureDiskBytes?: () => Promise<number>;
 }
 
 export interface BudgetGate {
+  // The effective budgets now: the policy's, tightened by every tighten call so far.
   readonly budgets: BudgetsPolicy;
   // Refuses a write of `bytes` that would take the last minute's writes past writeBytesPerMin (BUDGET_EXCEEDED, reported).
   // A passing write is counted into the window; one that reaches the soft threshold is reported once per rise.
@@ -43,20 +58,31 @@ export interface BudgetGate {
   // expiry under the budget's bound is the hard breach (BUDGET_EXCEEDED); a call that finishes past the soft threshold is
   // reported as a soft breach.
   runExec<T>(defaultMs: number, run: (deadlineMs: number) => Promise<T>): Promise<T>;
-  // Folds one disk usage observation (bytes) into the budget: reports a rise to soft or hard once, never throws.
+  // Folds one disk footprint observation (bytes) into the budget: reports a rise to soft or hard once, forecasts exhaustion once
+  // per rise when the observations trend to the limit within the horizon, and remembers the observation for checkWrite. Never throws.
   observeDisk(usedBytes: number): void;
-  // Refuses a checkpoint when the session's footprint has already reached diskMb (BUDGET_EXCEEDED, reported).
-  beforeCheckpoint(): Promise<void>;
+  // Admits a snapshot that is about to add `projectedBytes` to the footprint, or refuses it when the footprint plus the projection
+  // is over diskMb (BUDGET_EXCEEDED, reported). The checkpoint library calls it after its scan and before its copy.
+  admitSnapshot(projectedBytes: number): Promise<void>;
+  // Tightens the effective budgets with a session's own values (never a raise: BUDGET_EXCEEDED; out of range or unknown:
+  // SCHEMA_INVALID) and re-judges the last disk observation against them. Returns the budgets now in force. Only the dimensions
+  // enforced at runtime (diskMb, execWallMs, writeBytesPerMin) take effect here: the container limits were fixed at create.
+  tighten(session: SessionBudgets): BudgetsPolicy;
 }
 
 export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
-  const { budgets, reporter } = options;
+  const { reporter } = options;
+  let budgets = options.budgets;
   const nowMs = options.nowMs ?? Date.now;
   const monotonicMs = options.monotonicMs ?? ((): number => performance.now());
   // The writes of the last WRITE_WINDOW_MS: when each landed and how many bytes it carried.
   let recent: { at: number; bytes: number }[] = [];
   // The last level reported for a continuous dimension, so a rise is reported once and a fall re-arms the report.
   const reported = new Map<BudgetDimension, BudgetLevel>();
+  // The last disk footprint observed, for the write refusal; and the recent observations the forecast reads.
+  let lastDiskBytes: number | undefined;
+  let samples: UsageSample[] = [];
+  let forecasted = false;
 
   const reportRise = (dimension: BudgetDimension, breach: BudgetBreach | undefined): void => {
     if (breach === undefined) {
@@ -71,9 +97,53 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
     reporter.report(breach);
   };
 
+  // Folds one disk observation: the level report, the sample and the forecast.
+  const observe = (usedBytes: number): void => {
+    lastDiskBytes = usedBytes;
+    reportRise("diskMb", breachFor(budgets, "diskMb", usedBytes / MIB));
+    const limit = budgets.diskMb;
+    if (limit === undefined) {
+      samples = [];
+      forecasted = false;
+      return;
+    }
+    const now = monotonicMs();
+    samples = [...samples.filter((sample) => now - sample.atMs <= FORECAST_WINDOW_MS), { atMs: now, bytes: usedBytes }].slice(-MAX_DISK_SAMPLES);
+    const forecast = forecastExhaustion(samples, limit * MIB, now);
+    if (forecast === undefined) {
+      forecasted = false;
+    } else if (!forecasted) {
+      forecasted = true;
+      reporter.forecast({
+        dimension: "diskMb",
+        limit,
+        observed: usedBytes / MIB,
+        unit: "MiB",
+        ratePerMinute: forecast.bytesPerMinute / MIB,
+        exhaustsInSeconds: Math.round(forecast.exhaustsInMs / 1000),
+        horizonSeconds: FORECAST_HORIZON_MS / 1000,
+      });
+    }
+  };
+
+  // Refuses a write that would take the last disk observation past diskMb.
+  const checkDiskForWrite = (bytes: number): void => {
+    if (budgets.diskMb === undefined || lastDiskBytes === undefined) {
+      return;
+    }
+    const breach = breachFor(budgets, "diskMb", (lastDiskBytes + bytes) / MIB);
+    if (breach?.level === "hard") {
+      reporter.report(breach);
+      throw new BudgetExceededError(breach);
+    }
+  };
+
   return {
-    budgets,
+    get budgets() {
+      return budgets;
+    },
     checkWrite(bytes) {
+      checkDiskForWrite(bytes);
       const limit = budgets.writeBytesPerMin;
       if (limit === undefined) {
         return;
@@ -112,20 +182,20 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
       return value;
     },
     observeDisk(usedBytes) {
-      reportRise("diskMb", breachFor(budgets, "diskMb", usedBytes / MIB));
+      observe(usedBytes);
     },
-    async beforeCheckpoint() {
-      const limit = budgets.diskMb;
-      if (limit === undefined || options.measureDiskBytes === undefined) {
-        return;
+    admitSnapshot(projectedBytes) {
+      return admitSnapshotBytes({ budgets, reporter, measureDiskBytes: options.measureDiskBytes, projectedBytes });
+    },
+    tighten(session) {
+      budgets = resolveSessionBudgets(budgets, session) ?? budgets;
+      reported.clear();
+      samples = [];
+      forecasted = false;
+      if (lastDiskBytes !== undefined) {
+        observe(lastDiskBytes);
       }
-      const usedMb = (await withTimeout(options.measureDiskBytes(), DISK_MEASURE_TIMEOUT_MS, "TOOL_TIMEOUT")) / MIB;
-      if (usedMb >= limit) {
-        const breach = breachOf("diskMb", "hard", limit, usedMb);
-        reporter.report(breach);
-        throw new BudgetExceededError(breach);
-      }
-      reportRise("diskMb", breachFor(budgets, "diskMb", usedMb));
+      return budgets;
     },
   };
 }

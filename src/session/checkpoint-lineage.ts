@@ -23,6 +23,7 @@ import { rm } from "node:fs/promises";
 import { appendAudit } from "../audit/log.js";
 import { type ErrorCode, makeRealmError, RealmError } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
+import type { SnapshotAdmission } from "../budgets/snapshot-admission.js";
 import type { QuotaLimits } from "../quotas/quotas.js";
 import {
   type CheckpointResult,
@@ -57,6 +58,8 @@ export type BoundaryRequest = CheckpointScope & {
   // provenance, not checked: the receipt's own window may have closed by the end of the phase.
   readonly receiptDigest?: string;
   readonly quota?: QuotaLimits;
+  // The disk-budget admission of the snapshot (E15), called before the copy with the bytes it would add.
+  readonly admit?: SnapshotAdmission;
   readonly lineage?: LineageStoreOptions;
 };
 
@@ -234,6 +237,7 @@ export async function takeBoundarySnapshot(request: BoundaryRequest): Promise<Bo
         sandboxRunning: request.sandboxRunning,
         checkpointId,
         ...(request.quota === undefined ? {} : { quota: request.quota }),
+        ...(request.admit === undefined ? {} : { admit: request.admit }),
         heldByLineage: true,
       });
       warnings.push(...result.warnings);

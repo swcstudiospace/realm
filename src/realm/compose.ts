@@ -7,12 +7,11 @@
 
 import { appendAudit } from "../audit/log.js";
 import { CheckpointLedger, type AnchorPublisher } from "../audit/checkpoint-chain.js";
+import { sessionFootprintBytes } from "../budgets/footprint.js";
 import { createBudgetGate, type BudgetGate } from "../budgets/gate.js";
 import { createBudgetReporter } from "../budgets/report.js";
-import { resolveSessionBudgets, type SessionBudgets } from "../core/budgets.js";
+import { DEFAULT_SOFT_RATIO, resolveSessionBudgets, type SessionBudgets } from "../core/budgets.js";
 import type { EventEmitter } from "../events/emitter.js";
-import { duBytes } from "../quotas/inventory.js";
-import { checkpointSessionDirOf } from "../session/paths.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
 import { compileBrokerRegistry } from "../core/broker-registry.js";
 import { leasePolicyOf } from "../core/lease-contract.js";
@@ -47,8 +46,8 @@ export interface RealmHandle {
   readonly ledger: CheckpointLedger;
   // The lock table the controller and the dispatcher share. Read-only: a test observes one handle's locks through it.
   readonly locks: LockTable;
-  // The session's runtime budget gate (policy key budgets, E15), or absent when the policy names no budgets. The daemon feeds
-  // it the disk usage the status walk measures.
+  // The session's runtime budget gate (policy key budgets, E15), or absent when the policy names no budgets (and the handle was not
+  // built adjustable). The daemon's disk monitor feeds it the footprint on a timer, and its session-budgets method tightens it.
   readonly budgets?: BudgetGate;
   // The policy's mode, read by surfaces that must not load the policy themselves.
   readonly policyMode: PolicyMode;
@@ -113,6 +112,9 @@ export interface CreateRealmHandleOptions {
   // The budgets this session asks for beside the policy's (E15): each value can only tighten the policy's, and a raise is
   // refused with BUDGET_EXCEEDED before the handle exists.
   readonly sessionBudgets?: SessionBudgets;
+  // Builds the budget gate even when the policy and sessionBudgets name no budgets, so the daemon's session-budgets control method
+  // can tighten a running session's budgets (FF-H-4). Without it, a handle with no budgets has no gate.
+  readonly adjustableBudgets?: boolean;
 }
 
 // Builds the controller and the dispatcher from the runtime input with one
@@ -134,7 +136,8 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
   const policy = options.policy ?? loadPolicyFile(effectivePolicyPath);
   const boundRoot = bindWorkspaceUnderPolicy(policy.workspaceRoots, config.workspaceRoot);
   // A session budget above the policy's is refused here, before the controller, the ledger timer or any other resource exists.
-  const budgets = resolveSessionBudgets(policy.budgets, options.sessionBudgets);
+  const budgets =
+    resolveSessionBudgets(policy.budgets, options.sessionBudgets) ?? (options.adjustableBudgets === true ? { softRatio: DEFAULT_SOFT_RATIO } : undefined);
   const locks = new LockTable();
   const store = new SessionStore(config.stateDir);
   const controller = new LifecycleController({
@@ -179,7 +182,8 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
             },
             ...(options.events === undefined ? {} : { events: options.events }),
           }),
-          measureDiskBytes: () => duBytes(checkpointSessionDirOf(config.stateDir, options.sessionId)),
+          // The footprint diskMb bounds: the workspace and the session's checkpoints (src/budgets/footprint.ts).
+          measureDiskBytes: () => sessionFootprintBytes({ stateDir: config.stateDir, sessionId: options.sessionId, workspaceRoot: boundRoot.realPath }),
         });
   const detachEvents = options.events?.attachBus(controller.events);
   const dispatcher = new ToolDispatcher({

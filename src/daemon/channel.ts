@@ -35,6 +35,7 @@ export const CONTROL_METHODS = [
   "break-glass-approve",
   "confinement-proof",
   "crew",
+  "session-budgets",
 ] as const;
 export type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -114,6 +115,8 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // after the restore, a restore of the prior state. The bound is the worst case of those with margin, the same as rollback-execute;
   // the channel test pins it above their sum. The step bounds are mirrored, not imported (the five-import allowlist).
   crew: 6_300_000,
+  // session-budgets (Realm 20, E15) reads or tightens an in-memory budget gate and appends at most one audit line: the 5 s of status.
+  "session-budgets": 5_000,
 });
 
 // The socket is chmod to this mode after listen (P6-D3).
@@ -532,6 +535,13 @@ export function parseControlSelection(
   }
   // break-glass and break-glass-approve carry the selection and their own members, which src/daemon/break-glass-control.ts checks.
   if (method === "break-glass" || method === "break-glass-approve") {
+    return { selection };
+  }
+  // session-budgets (Realm 20, E15) carries the selection and optionally the budgets to tighten, which src/daemon/session-budgets.ts checks.
+  if (method === "session-budgets") {
+    if (!isRecord(params) || !hasKeysWithin(params, ["selection"], ["budgets"])) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
     return { selection };
   }
   // Every other method carries the selection alone.

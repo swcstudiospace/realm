@@ -49,6 +49,7 @@ import {
 import { withTimeout } from "../core/timeout.js";
 import type { QuotaLimits } from "../quotas/quotas.js";
 import type { SandboxRunning } from "./checkpoint.js";
+import type { SnapshotAdmission } from "../budgets/snapshot-admission.js";
 import { restoreRecorded, takeBoundarySnapshot, type BoundaryResult } from "./checkpoint-lineage.js";
 import { LineageStore, type LineageStoreOptions } from "./lineage.js";
 import {
@@ -136,9 +137,11 @@ export function libraryCheckpointOps(args: {
   readonly entry: WorkspaceEntry;
   readonly sandboxRunning: SandboxRunning;
   readonly quota?: QuotaLimits;
+  // The disk-budget admission of the pre-reset snapshot (E15): a reset's snapshot is held to diskMb like any other.
+  readonly admit?: SnapshotAdmission;
   readonly lineage?: LineageStoreOptions;
 }): ResetCheckpointOps {
-  const { stateRoot, entry, sandboxRunning, quota, lineage } = args;
+  const { stateRoot, entry, sandboxRunning, quota, admit, lineage } = args;
   return {
     snapshot: (label) =>
       takeBoundarySnapshot({
@@ -148,6 +151,7 @@ export function libraryCheckpointOps(args: {
         phase: RESET_PHASE,
         label,
         ...(quota === undefined ? {} : { quota }),
+        ...(admit === undefined ? {} : { admit }),
         ...(lineage === undefined ? {} : { lineage }),
       }),
     restore: async (checkpointId) => {

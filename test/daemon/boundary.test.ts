@@ -8,6 +8,8 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createBudgetGate } from "../../src/budgets/gate.js";
+import { BudgetExceededError } from "../../src/core/budgets.js";
 import { RealmError, type ErrorCode } from "../../src/core/errors.js";
 import { bindRoot } from "../../src/fs/root.js";
 import type { LogFields, Logger } from "../../src/observe/logger.js";
@@ -274,4 +276,32 @@ void test("client: a daemon that is not there is DaemonAbsentError, and a bad fr
   const missing = join(f.state, "run", "control.sock");
   await assert.rejects(requestBoundarySnapshot(missing, SELECTION, { phase: "plan" }), (error: unknown) => error instanceof DaemonAbsentError);
   await assert.rejects(requestBoundarySnapshot(missing, SELECTION, { phase: "bad phase" }), codeIs("SCHEMA_INVALID"));
+});
+
+// ---- the disk budget (E15, FF-H-2) ---------------------------------------------------------------------------------------
+
+void test("the boundary snapshot is refused when the policy's diskMb would be overshot by its copy, and leaves no lineage node", async (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.ws, "blob.bin"), Buffer.alloc(3 * 1024 * 1024, 1));
+  const deps = { stateDir: f.state, quota: {}, logger: f.logger, policyBudgets: { diskMb: 4, softRatio: 0.8 } };
+  await assert.rejects(runSnapshotBoundary(deps, f.resolved, { phase: "plan" }), (error: unknown) => error instanceof BudgetExceededError);
+  assert.equal(new LineageStore(f.state, f.sessionId).list().length, 0);
+  // Without the budget the same snapshot is taken.
+  const taken = await runSnapshotBoundary({ stateDir: f.state, quota: {}, logger: f.logger }, f.resolved, { phase: "plan" });
+  assert.equal(taken.reused, false);
+});
+
+void test("a session the daemon holds is admitted through its live gate, which carries the session's own tightening", async (t) => {
+  const f = fixture(t);
+  writeFileSync(join(f.ws, "blob.bin"), Buffer.alloc(3 * 1024 * 1024, 1));
+  const gate = createBudgetGate({
+    budgets: { diskMb: 100, softRatio: 0.8 },
+    reporter: { report: () => undefined, forecast: () => undefined },
+    measureDiskBytes: () => Promise.resolve(3 * 1024 * 1024),
+  });
+  const entry = { handle: { budgets: gate, controller: { snapshot: () => ({ state: "unbound" }) } } } as unknown as ResolvedSelection["entry"];
+  const resolved = { ...f.resolved, entry };
+  const deps = { stateDir: f.state, quota: {}, logger: f.logger, policyBudgets: { diskMb: 100, softRatio: 0.8 } };
+  gate.tighten({ diskMb: 4 });
+  await assert.rejects(runSnapshotBoundary(deps, resolved, { phase: "plan" }), (error: unknown) => error instanceof BudgetExceededError && error.breach.limit === 4);
 });
