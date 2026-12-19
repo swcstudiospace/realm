@@ -4,6 +4,20 @@
 
 import { makeRealmError } from "../core/errors.js";
 import { isFencingToken, type LeaseClientReply, type LeaseClientRequest, type LeaseGrant } from "../core/lease-contract.js";
+import { isFencingToken, type LeaseGrant } from "../core/lease-contract.js";
+
+// One lease request of a driver for its own session: read the policy cadence, take the lease, heartbeat it, release it.
+export type LeaseClientRequest =
+  | { readonly op: "status" }
+  | { readonly op: "acquire"; readonly holder: string }
+  | { readonly op: "renew" | "release"; readonly holder: string; readonly token: number };
+
+// What the daemon answers, by op. status carries the cadence of the leases policy and whether it asks hosts to take the lease
+// (`leases.hostAcquire`); acquire and renew carry the grant; release acknowledges.
+export type LeaseClientReply =
+  | { readonly op: "status"; readonly hostAcquire: boolean; readonly ttlMs: number; readonly heartbeatMs: number }
+  | { readonly op: "acquire" | "renew"; readonly grant: LeaseGrant }
+  | { readonly op: "release"; readonly released: true };
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const fieldOf = (value: unknown, key: string): unknown => (isRecord(value) ? value[key] : undefined);

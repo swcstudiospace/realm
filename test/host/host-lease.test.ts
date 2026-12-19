@@ -4,6 +4,9 @@ import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js
 import { makeRealmError, RealmError, type ErrorCode } from "../../src/core/errors.js";
 import { isLeaseHolder, type LeaseClientReply, type LeaseClientRequest } from "../../src/core/lease-contract.js";
 import type { DaemonClient, DaemonStatus } from "../../src/daemon/client.js";
+import { isLeaseHolder } from "../../src/core/lease-contract.js";
+import type { DaemonClient, DaemonStatus } from "../../src/daemon/client.js";
+import type { LeaseClientReply, LeaseClientRequest } from "../../src/daemon/lease-reply.js";
 import { isLeasedClient, leaseHolderOf, leasedClient, type HostLeaseOptions } from "../../src/host/host-lease.js";
 import type { HostTimers } from "../../src/host/types.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
@@ -148,6 +151,7 @@ void test("FF-L-5: a policy that does not ask for it leaves a host with no lease
     assert.equal(w.requests.filter((r) => r.op !== "status").length, 0, policy);
     assert.equal(rig.intervals.size, 0, `${policy}: no heartbeat armed`);
     assert.equal(w.calls.at(0)?.context?.fence, undefined, policy);
+    assert.equal(w.calls[0]?.context?.fence, undefined, policy);
   }
 });
 
@@ -159,6 +163,7 @@ void test("FF-L-5: with hostAcquire the host takes the lease, presents its token
   assert.equal(rig.intervals.size, 1);
   await client.call({ write: {} }, { correlationId: "c-1" });
   assert.deepEqual(w.calls.at(0)?.context, { correlationId: "c-1", fence: 1 }, "the token rides every call, beside the caller's own context");
+  assert.deepEqual(w.calls[0]?.context, { correlationId: "c-1", fence: 1 }, "the token rides every call, beside the caller's own context");
   await rig.fire();
   assert.deepEqual(w.requests.at(-1), { op: "renew", holder: "omp-test", token: 1 });
   assert.ok(isLeasedClient(client));
@@ -197,6 +202,11 @@ void test("FF-L-5: a lease another driver holds leaves the host attached read-on
   const refused = await client.call({ write: {} });
   assert.equal(refused.outcome === "refused" ? refused.code : "done", "LEASE_HELD", "no token is presented, so the daemon refuses the mutation");
   assert.equal(w.calls.at(0)?.context?.fence, undefined);
+  const client = await leasedClient(clientOver(w), options(rig.timers));
+  assert.equal(w.lease, null);
+  const refused = await client.call({ write: {} });
+  assert.equal(refused.outcome === "refused" ? refused.code : "done", "LEASE_HELD", "no token is presented, so the daemon refuses the mutation");
+  assert.equal(w.calls[0]?.context?.fence, undefined);
   const acquiresBefore = w.requests.filter((r) => r.op === "acquire").length;
   await rig.fire();
   await rig.fire();
@@ -204,6 +214,7 @@ void test("FF-L-5: a lease another driver holds leaves the host attached read-on
   assert.equal(lines.filter((l) => l.includes("LEASE_HELD")).length, 1, "one line per change of lease state");
   w.otherHolds = false;
   for (let i = 0; i < 4 && !leased(); i += 1) {
+  for (let i = 0; i < 4 && w.lease === null; i += 1) {
     await rig.fire();
   }
   assert.equal(w.lease?.holder, "omp-test", "it takes the lease as soon as it frees");
@@ -221,12 +232,14 @@ void test("FF-L-5: a lease the client cannot reach is not read as required, and 
   const rig = manualTimers();
   const client = await leasedClient(flaky, options(rig.timers));
   assert.equal(w.lease === null, true);
+  assert.equal(w.lease, null);
   assert.equal(rig.intervals.size, 1, "the probe cadence is armed while the policy is unknown");
   answers = true;
   await rig.fire();
   assert.equal(w.lease?.holder, "omp-test");
   await client.call({ write: {} });
   assert.equal(w.calls.at(0)?.context?.fence, 1);
+  assert.equal(w.calls[0]?.context?.fence, 1);
 });
 
 void test("FF-L-5: holder labels are valid and differ between attaches", () => {
