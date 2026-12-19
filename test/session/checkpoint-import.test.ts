@@ -12,14 +12,14 @@ import { snapshotWorkspace } from "../../src/session/checkpoint.js";
 import { acquireSessionLock, releaseSessionLock } from "../../src/session/checkpoint-lock.js";
 import { importCheckpoint, removeImportedCheckpoint } from "../../src/session/checkpoint-import.js";
 import { checkpointContentDigest } from "../../src/session/lineage.js";
-import { checkpointDirOf, checkpointSessionDirOf } from "../../src/session/paths.js";
+import { checkpointDirOf, checkpointSessionDirOf, sessionIdOfWorkspace } from "../../src/session/paths.js";
 import { workspaceEntryOf } from "../../src/session/workspace-registry.js";
 
-const FROM = "p00000000000a";
 const TO = "p00000000000b";
 
 interface Fixture {
   readonly state: string;
+  readonly from: string;
 }
 
 async function fixture(t: TestContext): Promise<Fixture> {
@@ -33,8 +33,10 @@ async function fixture(t: TestContext): Promise<Fixture> {
   writeFileSync(join(ws, "b.bin"), Buffer.from([0, 1, 2, 255]));
   const state = join(base, "state");
   mkdirSync(state, { mode: 0o700 });
-  await snapshotWorkspace({ entry: workspaceEntryOf(bindRoot(ws), FROM), stateRoot: state, sandboxRunning: () => false, checkpointId: "snap" });
-  return { state };
+  const pinned = bindRoot(ws);
+  const from = sessionIdOfWorkspace(pinned.realPath);
+  await snapshotWorkspace({ entry: workspaceEntryOf(pinned, from), stateRoot: state, sandboxRunning: () => false, checkpointId: "snap" });
+  return { state, from };
 }
 
 async function codeOf(work: Promise<unknown>): Promise<ErrorCode | undefined> {
@@ -47,14 +49,14 @@ async function codeOf(work: Promise<unknown>): Promise<ErrorCode | undefined> {
   return undefined;
 }
 
-const request = (f: Fixture, importId = "copy") => ({ stateRoot: f.state, fromSessionId: FROM, checkpointId: "snap", toSessionId: TO, importId });
+const request = (f: Fixture, importId = "copy") => ({ stateRoot: f.state, fromSessionId: f.from, checkpointId: "snap", toSessionId: TO, importId });
 
 void test("E13: an import is a verified copy with the source's content digest, and the source is untouched", async (t) => {
   const f = await fixture(t);
   const digest = await importCheckpoint(request(f));
-  assert.equal(digest, checkpointContentDigest(f.state, FROM, "snap"), "the manifest is the same bytes, so the digest is the source's");
+  assert.equal(digest, checkpointContentDigest(f.state, f.from, "snap"), "the manifest is the same bytes, so the digest is the source's");
   assert.equal(digest, checkpointContentDigest(f.state, TO, "copy"));
-  const source = checkpointDirOf(f.state, FROM, "snap");
+  const source = checkpointDirOf(f.state, f.from, "snap");
   const copy = checkpointDirOf(f.state, TO, "copy");
   assert.equal(readFileSync(join(copy, "tree", "src", "a.txt"), "utf8"), "alpha");
   assert.deepEqual([...readFileSync(join(copy, "tree", "b.bin"))], [0, 1, 2, 255]);
@@ -73,7 +75,7 @@ void test("E13: a source that is not a checkpoint is refused and leaves nothing 
 
 void test("E13: a source edited on disk after it was taken is refused, and the partial copy is removed", async (t) => {
   const f = await fixture(t);
-  writeFileSync(join(checkpointDirOf(f.state, FROM, "snap"), "tree", "src", "a.txt"), "tampered");
+  writeFileSync(join(checkpointDirOf(f.state, f.from, "snap"), "tree", "src", "a.txt"), "tampered");
   assert.equal(await codeOf(importCheckpoint(request(f))), "SCHEMA_INVALID");
   assert.deepEqual(readdirSync(checkpointSessionDirOf(f.state, TO)), [], "no partial checkpoint and no lock remain");
 });
