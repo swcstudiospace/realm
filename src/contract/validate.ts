@@ -93,6 +93,8 @@ export interface BrokerCapabilityPolicy {
   readonly paths: readonly string[];
   readonly ttlSeconds?: number;
   readonly rate?: BrokerRatePolicy;
+}
+
 // The SLO targets of the health policy key (Realm 20 E12). Each target is judged over the rolling window: statusP95Ms is the
 // status latency a 95th percentile reply must not exceed, the two ratios are the least fraction of good exec calls and
 // good runner liveness probes, and maxRecoveries is the most revive, reconcile and refresh recoveries one session may need.
