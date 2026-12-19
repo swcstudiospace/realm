@@ -80,9 +80,6 @@ async function codeOf(work: Promise<unknown>): Promise<ErrorCode | undefined> {
 
 function created(result: CrewControlResult): { readonly crewId: string; readonly token: number } {
   assert.equal(result.op, "create");
-  if (result.op !== "create") {
-    throw new Error("not a create reply");
-  }
   return { crewId: result.crew.crewId, token: result.grant.token };
 }
 
@@ -182,9 +179,6 @@ void test("E13: a handoff through the daemon wiring waits for the session lock o
   await held;
   const done = await running;
   assert.equal(done.op, "handoff");
-  if (done.op !== "handoff") {
-    throw new Error("not a handoff reply");
-  }
   assert.equal(readFileSync(join(r.roots[1] ?? "", "work.txt"), "utf8"), "the plan\n");
   assert.ok(done.grant.token > token);
   assert.equal(done.receipt.crewId, crewId);

@@ -190,7 +190,7 @@ void test("E13: with the crews policy absent the daemon refuses every crew creat
   resultOf(await d.up(r.keeper));
   const refused = await d.crew({ op: "create", members: [{ role: "plan", workspaceRoot: r.plan }, { role: "build", workspaceRoot: r.build }] });
   assert.equal(refused.error?.code, "CREW_REFUSED");
-  assert.equal(refused.error?.causeCode, "POLICY_DENIED");
+  assert.equal(refused.error.causeCode, "POLICY_DENIED");
   assert.equal((await d.crew({ op: "teleport" })).error?.code, "SCHEMA_INVALID");
   assert.equal((await d.crew({ op: "handoff", crewId: "crew-0123456789ab" })).error?.code, "SCHEMA_INVALID");
   assert.equal((await d.send("crew", { nope: true })).error?.code, "SCHEMA_INVALID");

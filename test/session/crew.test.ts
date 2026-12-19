@@ -357,9 +357,9 @@ void test("E13: a handoff moves exactly the snapshot to the next member, issues 
   // The snapshot is in the holder's lineage with the crew id and the handoff id, and the next member's lineage adopted and restored it.
   const node = new LineageStore(w.state, sessionOf(w, 0)).list().find((entry) => entry.label === outcome.receipt.handoffId);
   assert.equal(node?.phase, crewId);
-  assert.equal(node?.id, outcome.receipt.snapshotNodeId);
-  assert.equal(node?.contentDigest, outcome.receipt.snapshotDigest);
-  assert.equal(node?.checkpointId, outcome.receipt.snapshotCheckpointId);
+  assert.equal(node.id, outcome.receipt.snapshotNodeId);
+  assert.equal(node.contentDigest, outcome.receipt.snapshotDigest);
+  assert.equal(node.checkpointId, outcome.receipt.snapshotCheckpointId);
   const kinds = new LineageStore(w.state, sessionOf(w, 1)).list().map((entry) => entry.kind);
   assert.deepEqual(kinds, ["boundary", "adopted", "restore"]);
   assert.equal(new LineageStore(w.state, sessionOf(w, 1)).verify().ok, true);
@@ -383,9 +383,9 @@ void test("E13: a handoff moves exactly the snapshot to the next member, issues 
   // The event carries the receipt's digest and no credential.
   const event = w.events.find((entry) => entry.name === "realm.crew.handoff.completed");
   assert.equal(event?.sessionId, crewId);
-  assert.equal(event?.correlationId, outcome.receipt.handoffId);
-  assert.equal(event?.payload["receiptDigest"], outcome.receipt.digest);
-  assert.equal(JSON.stringify(event?.payload).includes("oken"), false, "no token is emitted");
+  assert.equal(event.correlationId, outcome.receipt.handoffId);
+  assert.equal(event.payload["receiptDigest"], outcome.receipt.digest);
+  assert.equal(JSON.stringify(event.payload).includes("oken"), false, "no token is emitted");
   assert.deepEqual(w.locked.at(-1), [sessionOf(w, 0), sessionOf(w, 1)], "both sessions were held for the handoff");
 });
 
@@ -605,7 +605,7 @@ for (const injected of INJECTIONS) {
     assert.equal(w.events.some((event) => event.name === "realm.crew.handoff.completed"), false);
     const failed = w.events.find((event) => event.name === "realm.crew.handoff.failed");
     assert.equal(failed?.payload["rolledBack"], true);
-    assert.equal(failed?.payload["code"], injected.cause);
+    assert.equal(failed.payload["code"], injected.cause);
     assert.equal(new LineageStore(w.state, sessionOf(w, 1)).verify().ok, true, "the next member's lineage still verifies");
 
     // Nothing is half done: a clean service completes the same handoff from the same state.
