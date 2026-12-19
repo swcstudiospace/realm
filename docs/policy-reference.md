@@ -475,7 +475,11 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     escape or query): matched exactly, or, when it ends in `/`, as that directory and everything under it
     (`/` allows every path).
   - `source` (`git-credential` only): `"git-helper"` (default) or `"gh"`, as for `gitCredentials`.
-  - `tokenFile` (`file-token`, required): the absolute host path of the token file (see below).
+  - `tokenFile` (`file-token`, required): the absolute host path of the token file (see below). It must lie
+    outside every `workspaceRoots` entry, because a file under a root is readable by the agent through the
+    workspace mount: the loader refuses it at load with `POLICY_DENIED`, judged on canonical paths (a
+    symbolic link into a root counts as inside, and a file that does not exist yet is judged where it would
+    land), and `realm doctor` reports the policy as failing to load.
   - `username` (`file-token`): the user name handed back beside the token, `^[A-Za-z0-9._-]{1,64}$`,
     default `token`.
   - `ttlSeconds`: 30 to 300, default 300: the lifetime advertised for a grant. It does not shorten the
@@ -492,18 +496,30 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
      cannot turn the host into a token oracle (`POLICY_DENIED`);
   2. the shape: exactly `host` and `path`, and optionally `capability` (an id, absent meaning `git`); an
      https host and a safe request path (`SCHEMA_INVALID`, not audited);
-  3. for a declared capability, the path in that kind's form (`SCHEMA_INVALID`, not audited) and the
-     capability's own rate window (`POLICY_DENIED`);
+  3. for a declared capability, the path in that kind's form (`SCHEMA_INVALID`, not audited) and whether the
+     capability's own rate window has room (`POLICY_DENIED`); the windows are measured on a monotonic clock,
+     so a wall-clock step neither locks the broker out nor reopens a full window;
   4. one admission audit line, so a failed audit write refuses before any resolution;
   5. the capability being declared (an undeclared one is `POLICY_DENIED`), the session being `active`
      (`REALM_NOT_ACTIVE`), the host in `hosts` and the path allowed by `paths` (`POLICY_DENIED`);
-  6. the host resolver, fixed per kind and never a shell: `git-credential` runs the same fixed argv as
-     `gitCredentials`; `file-token` reads the token file.
+  6. the capability's rate window is charged (only a decision that reaches the resolver uses the budget, so
+     requests refused at step 5 cannot starve the capability), then the host resolver, fixed per kind and
+     never a shell: `git-credential` runs the same fixed argv as `gitCredentials`, in its own process group,
+     killed with everything it forked when it outlives 15 s or the session handle closes, at most four at
+     once; `file-token` reads the token file.
   The grant is returned with its expiry (`ttlSeconds` from now). The audit pair has the tool name
   `broker.<id>` (`git.credential` for the legacy capability, `broker.undeclared` for a request naming a
   capability that is not declared), the path `host/path` and the outcome (`ok` or a refusal code), never a
   credential, a token file path or a user name; the audit redactor still applies. A credential is never
   written to disk, on the host or in the sandbox, and never logged.
+- **What a grant is:** the sandbox receives the host credential itself, a bearer token, not a signed or
+  proxied request. Its real scope is the host token's own scope (a `gh` token covers every repository the
+  host account does, whatever repository was asked for), `ttlSeconds` is the lifetime advertised to the
+  consumer and is not enforced, and the `hosts` and `paths` allowlists decide which requests are answered,
+  not what the credential can do once handed out. A sandbox process that asked for one allowed capability
+  can keep and reuse the token it received. Use a host token that is itself narrow (a read-only,
+  single-repository or single-package token); there is no host-side proxy or per-request signing in this
+  release.
 - **File tokens:** the file is a host file read afresh at every decided request (never cached). The path
   is `lstat`-ed and must be a regular file (a symbolic link is refused), then opened `O_NOFOLLOW` and
   `O_NONBLOCK` and `fstat`-ed on the descriptor: a regular file, the same device and inode, owned by the
@@ -512,7 +528,8 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   `POLICY_DENIED` with no text. There is no environment source: a token in the daemon's environment is not
   read.
 - **Sandbox side:** `git-credential-realm token <capability> <host> <path>` (in the image beside the git
-  helper) asks the relay for the capability and prints the token alone on stdout, exit 1 with a hint on
+  helper) asks the relay for the capability and prints the token alone on stdout (the caller must keep it in a
+  process-local variable: writing it to a configuration file such as `~/.npmrc` persists it in the sandbox), exit 1 with a hint on
   stderr when the broker refuses (exit 2 for a usage error). The relay frame gained one optional member,
   `capability`; a frame without it is the git helper's request, so the image's git credential helper is
   unchanged.

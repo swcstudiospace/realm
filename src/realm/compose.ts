@@ -225,9 +225,15 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
   const registry = compileBrokerRegistry(policy);
   const leaseStore = new LeaseStore(config.stateDir, options.clock);
   let stopRelay: (() => void) | undefined;
+  let cancelResolvers: (() => void) | undefined;
   let broker: Broker | undefined;
   if (registry.length > 0) {
     const gitResolvers = new Map<string, GitCredentialResolver>();
+    // Aborted when the handle closes: a host credential command still running is killed with its process group.
+    const resolverCancel = new AbortController();
+    cancelResolvers = (): void => {
+      resolverCancel.abort();
+    };
     const fileToken = createFileTokenResolver();
     const resolveSource: BrokerResolver = (capability, host, path) => {
       const source = capability.source;
@@ -237,7 +243,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       const git =
         gitResolvers.get(source.type) ??
         options.gitBroker?.resolve ??
-        createHostCredentialResolver(source.type, options.env ?? {});
+        createHostCredentialResolver(source.type, options.env ?? {}, undefined, resolverCancel.signal);
       gitResolvers.set(source.type, git);
       return git(host, path);
     };
@@ -297,6 +303,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     // cannot block on network RPC/backoff.
     close: async () => {
       stopRelay?.();
+      cancelResolvers?.();
       detachEvents?.();
       ledger.stop();
       return controller.stop();

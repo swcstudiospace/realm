@@ -3,6 +3,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
 import { runHostCommand, spawnGitBrokerRelay } from "../../src/daemon/git-broker-host.js";
 
@@ -30,6 +33,85 @@ void test("runHostCommand rejects POLICY_DENIED, with the child killed, when std
   );
   assert.ok(error instanceof RealmError);
   assert.equal(error.code, "POLICY_DENIED");
+});
+
+// True while the process exists and is not a zombie awaiting its reaper.
+function alive(pid: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${String(pid)}/stat`, "utf8");
+    return !stat.slice(stat.lastIndexOf(")") + 2).startsWith("Z");
+  } catch {
+    // No /proc entry: the process is gone.
+    return false;
+  }
+}
+
+async function until(condition: () => boolean, what: string): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (condition()) {
+      return;
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail(what);
+}
+
+void test("runHostCommand kills the child and everything it forked when its signal aborts, rejecting TOOL_TIMEOUT", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "realm-host-abort-"));
+  try {
+    const pidFile = join(dir, "grandchild.pid");
+    const script =
+      "const g = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });" +
+      "require('fs').writeFileSync(process.argv[1], String(g.pid)); setInterval(() => {}, 1000)";
+    const controller = new AbortController();
+    const outcome = runHostCommand(process.execPath, ["-e", script, pidFile], "", ENV, controller.signal).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    let grandchild = 0;
+    await until(() => {
+      try {
+        grandchild = Number(readFileSync(pidFile, "utf8"));
+      } catch {
+        // The child has not written its grandchild's pid yet.
+        return false;
+      }
+      return grandchild > 0;
+    }, "the child started its grandchild");
+    assert.ok(alive(grandchild));
+    controller.abort();
+    const error = await outcome;
+    assert.ok(error instanceof RealmError);
+    assert.equal(error.code, "TOOL_TIMEOUT");
+    await until(() => !alive(grandchild), "the grandchild was killed with the process group");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+void test("runHostCommand with a signal already aborted spawns nothing and rejects TOOL_TIMEOUT", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "realm-host-abort-"));
+  try {
+    const marker = join(dir, "ran");
+    const controller = new AbortController();
+    controller.abort();
+    const error: unknown = await runHostCommand(
+      process.execPath,
+      ["-e", `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')`],
+      "",
+      ENV,
+      controller.signal,
+    ).then(
+      () => undefined,
+      (failure: unknown) => failure,
+    );
+    assert.ok(error instanceof RealmError);
+    assert.equal(error.code, "TOOL_TIMEOUT");
+    await new Promise<void>((resolve) => setTimeout(resolve, 200));
+    assert.throws(() => readFileSync(marker), "the command never ran");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 void test("runHostCommand rejects when the command cannot start", async () => {

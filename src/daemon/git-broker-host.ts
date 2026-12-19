@@ -19,16 +19,41 @@ const MAX_RELAY_LINE_CHARS = 2048;
 const RELAY_KILL_GRACE_MS = 2000;
 
 // Runs one host command to completion: its exit code and stdout. stdout is capped; the child is killed when the cap is passed.
+// The child leads its own process group, and the whole group is killed (SIGKILL) when the cap is passed or when signal aborts,
+// so a credential helper that forks (a keyring or browser helper under `git credential fill`) leaves nothing behind. An abort
+// rejects TOOL_TIMEOUT at once; a signal already aborted spawns nothing.
 export type HostCommandRunner = (
   file: string,
   args: readonly string[],
   input: string,
   env: Readonly<Record<string, string>>,
+  signal?: AbortSignal,
 ) => Promise<{ readonly exitCode: number; readonly stdout: string }>;
 
-export const runHostCommand: HostCommandRunner = (file, args, input, env) =>
+export const runHostCommand: HostCommandRunner = (file, args, input, env, signal) =>
   new Promise((resolve, reject) => {
-    const child = spawn(file, [...args], { shell: false, env: { ...env }, stdio: ["pipe", "pipe", "ignore"] });
+    if (signal?.aborted === true) {
+      reject(makeRealmError("TOOL_TIMEOUT"));
+      return;
+    }
+    const ownGroup = process.platform !== "win32";
+    const child = spawn(file, [...args], { shell: false, env: { ...env }, stdio: ["pipe", "pipe", "ignore"], detached: ownGroup });
+    const killTree = (): void => {
+      if (ownGroup && child.pid !== undefined) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+          return;
+        } catch {
+          // The group is gone or cannot be signalled; the child alone gets the signal below.
+        }
+      }
+      child.kill("SIGKILL");
+    };
+    const onAbort = (): void => {
+      killTree();
+      reject(makeRealmError("TOOL_TIMEOUT"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     let stdout = "";
     let over = false;
     child.stdout.setEncoding("utf8");
@@ -36,14 +61,18 @@ export const runHostCommand: HostCommandRunner = (file, args, input, env) =>
       stdout += chunk;
       if (stdout.length > MAX_STDOUT_BYTES) {
         over = true;
-        child.kill("SIGKILL");
+        killTree();
       }
     });
     child.stdin.on("error", () => {
       // A child that exits before reading its input closes the pipe; the exit code reports the outcome.
     });
-    child.on("error", reject);
+    child.on("error", (error) => {
+      signal?.removeEventListener("abort", onAbort);
+      reject(error);
+    });
     child.on("close", (code) => {
+      signal?.removeEventListener("abort", onAbort);
       if (over) {
         reject(makeRealmError("POLICY_DENIED"));
         return;
