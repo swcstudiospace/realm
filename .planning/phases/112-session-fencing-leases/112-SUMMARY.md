@@ -2,7 +2,7 @@
 
 ## Status
 
-Code merged to main in PR #425 (squash `86d17b6b`, 2026-12-19), together with Phases 113 to 115's E4, E10, E7, E11, E12, E14 and E18. All CI checks on the PR were green (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). The Muse Code Review was waived by the owner for the Realm 20 programme (recorded owner instruction); no 5/5 is claimed. Not deployed and not live-proven (see Owed / boundaries). The whole-Realm review (Phase 116) judges E5 **partial**.
+Code merged to main in PR #425 (squash `86d17b6b`, 2026-12-19), together with Phases 113 to 115's E4, E10, E7, E11, E12, E14 and E18. All CI checks on the PR were reported green by the merging session (no check-run link is cited here; see each PR on GitHub) (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). The Muse Code Review was waived by the owner for the Realm 20 programme (owner instruction as reported by the merging session; the instruction is not recorded in this repository); no 5/5 is claimed. Not deployed and not live-proven (see Owed / boundaries). The whole-Realm review (Phase 116) judges E5 **partial**.
 
 ## Tracking
 
@@ -24,7 +24,7 @@ A sandbox could have two concurrent drivers, and a driver that wedged left its s
 
 ## Verification (receipts)
 
-- PR #425 CI green on the merged head (see Status). Local gates were scoped to the touched files; the host is seccomp-confined (the daemon refuses to serve under it, `DAEMON_CONFINED`), so the daemon-entry end-to-end suites ran only in CI.
+- PR #425 CI green on the merged head (as reported; see Status). Local gates were scoped to the touched files; the host is seccomp-confined (the daemon refuses to serve under it, `DAEMON_CONFINED`), so the daemon-entry end-to-end suites ran only in CI.
 - Phase 116 review (read-only, Deliverable B section 3, tree `86d17b6b`): E5 **partial**; hermetic stale-write rejection evidenced; no live wedge or reap proof exists in the repo.
 
 ## Owed / boundaries

@@ -2,7 +2,7 @@
 
 ## Status
 
-Code merged to main in three PRs: #418 (E9, squash `edbe567f`), #425 (E4 + E10, squash `86d17b6b`) and #427 (E16 + E20, squash `971af31b`). All CI checks on each PR were green (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). The Muse Code Review was waived by the owner for the Realm 20 programme (recorded owner instruction); no 5/5 is claimed. Not deployed and not live-proven. The Phase 116 review judged E4, E9 and E10 **partial**; E16 and E20 were in flight when it was written and merged in #427 afterwards, so they are unreviewed.
+Code merged to main in three PRs: #418 (E9, squash `edbe567f`), #425 (E4 + E10, squash `86d17b6b`) and #427 (E16 + E20, squash `971af31b`). All CI checks on each PR were reported green by the merging session (no check-run link is cited here; see each PR on GitHub) (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). The Muse Code Review was waived by the owner for the Realm 20 programme (owner instruction as reported by the merging session; the instruction is not recorded in this repository); no 5/5 is claimed. Not deployed and not live-proven. The Phase 116 review judged E4, E9 and E10 **partial**; E16 and E20 were in flight when it was written and merged in #427 afterwards, so they are unreviewed.
 
 ## Tracking
 
@@ -23,7 +23,7 @@ Confinement was a hand-written policy, credentials reached the sandbox through o
 
 ## Verification (receipts)
 
-- CI green on #418, #425 and #427 (see Status). Local gates were scoped to the touched files; the host is seccomp-confined, so the daemon-entry end-to-end suites ran only in CI.
+- CI green on #418, #425 and #427 (as reported; see Status). Local gates were scoped to the touched files; the host is seccomp-confined, so the daemon-entry end-to-end suites ran only in CI.
 - Phase 116 review (Deliverable B section 3, tree `86d17b6b`): E4, E9, E10 **partial**. E16 and E20 had no code on that tree and were not reviewed.
 
 ## Owed / boundaries

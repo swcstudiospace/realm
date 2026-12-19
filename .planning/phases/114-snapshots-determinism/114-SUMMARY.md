@@ -2,7 +2,7 @@
 
 ## Status
 
-Code merged to main in three PRs: #416 (E17, squash `27acac6d`), #417 (E2 + E8, squash `5114b1d5`) and #425 (E18, squash `86d17b6b`). All CI checks on each PR were green (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). The Muse Code Review was waived by the owner for the Realm 20 programme (recorded owner instruction); no 5/5 is claimed. Not deployed and not live-proven. The Phase 116 review judged E2, E8, E17 and E18 **partial**.
+Code merged to main in three PRs: #416 (E17, squash `27acac6d`), #417 (E2 + E8, squash `5114b1d5`) and #425 (E18, squash `86d17b6b`). All CI checks on each PR were reported green by the merging session (no check-run link is cited here; see each PR on GitHub) (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). The Muse Code Review was waived by the owner for the Realm 20 programme (owner instruction as reported by the merging session; the instruction is not recorded in this repository); no 5/5 is claimed. Not deployed and not live-proven. The Phase 116 review judged E2, E8, E17 and E18 **partial**.
 
 ## Tracking
 
@@ -22,7 +22,7 @@ A rewind point existed only as an ad-hoc checkpoint, with no record of how snaps
 
 ## Verification (receipts)
 
-- CI green on #416, #417 and #425 (see Status). The determinism gate and its comparator are hermetic (no Podman); #416 also fixed the build-smoke pin of apt to the snapshot archive. The reset proof is hermetic with a fake driver (`test/support/reset-fixture.ts`, `docs/reset.md`). The host is seccomp-confined, so the daemon-entry end-to-end suites ran only in CI.
+- CI green on #416, #417 and #425 (as reported; see Status). The determinism gate and its comparator are hermetic (no Podman); #416 also fixed the build-smoke pin of apt to the snapshot archive. The reset proof is hermetic with a fake driver (`test/support/reset-fixture.ts`, `docs/reset.md`). The host is seccomp-confined, so the daemon-entry end-to-end suites ran only in CI.
 - Phase 116 review (Deliverable B section 3, tree `86d17b6b`): E2, E8, E17, E18 **partial**.
 
 ## Owed / boundaries

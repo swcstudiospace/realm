@@ -2,7 +2,7 @@
 
 ## Status
 
-Code merged to main in three PRs: #425 (E7, E11, E12, E14, squash `86d17b6b`), #419 (E15 + E19, squash `82ca3c46`) and #428 (E13, squash `b12b7bb8`). All CI checks on the merged PRs were green (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). The Muse Code Review was waived by the owner for the Realm 20 programme and for #428 (recorded owner instruction); no 5/5 is claimed. Not deployed and not live-proven. The Phase 116 review judged E7, E11, E12, E14, E15 and E19 **partial** (E12's heal half effectively not landed) and E13 was not on the reviewed tree (merged afterwards in #428; not reviewed).
+Code merged to main in three PRs: #425 (E7, E11, E12, E14, squash `86d17b6b`), #419 (E15 + E19, squash `82ca3c46`) and #428 (E13, squash `b12b7bb8`). All CI checks on the merged PRs were reported green by the merging session (no check-run link is cited here; see each PR on GitHub) (Verify Node 22.x and 24.x, build-smoke where triggered, Build docs site, Dependency audit, Breaking change marker). The Muse Code Review was waived by the owner for the Realm 20 programme and for #428 (owner instruction as reported by the merging session; the instruction is not recorded in this repository); no 5/5 is claimed. Not deployed and not live-proven. The Phase 116 review judged E7, E11, E12, E14, E15 and E19 **partial** (E12's heal half effectively not landed) and E13 was not on the reviewed tree (merged afterwards in #428; not reviewed).
 
 ## Tracking
 
@@ -25,7 +25,7 @@ The ten-sandbox cap, sandbox health, verification isolation and resource use wer
 
 ## Verification (receipts)
 
-- CI green on #419 and #425 (see Status). Local gates were scoped to the touched files; the host is seccomp-confined, so the daemon-entry end-to-end suites ran only in CI.
+- CI green on #419 and #425 (as reported; see Status). Local gates were scoped to the touched files; the host is seccomp-confined, so the daemon-entry end-to-end suites ran only in CI.
 - Phase 116 review (Deliverable B section 3, tree `86d17b6b`): E7, E11, E12, E14, E15, E19 **partial**; E13 not on the reviewed tree (merged afterwards in #428; not reviewed).
 
 ## Owed / boundaries

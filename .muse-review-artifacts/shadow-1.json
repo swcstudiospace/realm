@@ -1,54 +1,38 @@
 {
-  "briefHash": "59eb91d419fc38ec78174330f71633bd43db7ab3a7ead6cfdfd535ecdd22c0c5",
+  "briefHash": "c032d3a8da5fa0c087bd0ff8d13418fac6c20071f03c8c65901b2698c5dca1fe",
   "verdict": {
-    "briefHash": "59eb91d419fc38ec78174330f71633bd43db7ab3a7ead6cfdfd535ecdd22c0c5",
+    "briefHash": "c032d3a8da5fa0c087bd0ff8d13418fac6c20071f03c8c65901b2698c5dca1fe",
     "repo": "swcstudiospace/realm",
-    "pr": 414,
-    "headSha": "46ff2704b35d70d7b555482374377d3cc655bc38",
+    "pr": 429,
+    "headSha": "6873dcd645cc83dbb4a2c4b29ad93e5612ad6668",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 1,
+      "openMajors": 0,
       "openMinors": 0,
       "openNits": 0,
       "minorDeduction": 0,
-      "caps": [],
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
       "stagesComplete": false
     },
-    "findings": [
-      {
-        "id": "F-1",
-        "repo": "swcstudiospace/realm",
-        "pr": 414,
-        "headSha": "46ff2704b35d70d7b555482374377d3cc655bc38",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "src/core/binding-receipt.ts verifyBindingReceipt/isBindingReceipt accept any all-pass check set without enforcing the preflight probe ids (daemon-session-active/designated-broker-live); integrity is a",
-        "body": "src/core/binding-receipt.ts verifyBindingReceipt/isBindingReceipt accept any all-pass check set without enforcing the preflight probe ids (daemon-session-active/designated-broker-live); integrity is an unauthenticated sha256 with exported bindingReceiptDigest/bindingChecksDigest recomputes, so a forged receipt with a single dummy pass check and recomputed digests for a currently live workspace/session is accepted, allowing receipt/provenance forgery without preflight issuance.",
-        "disposition": {
-          "status": "open",
-          "round": 1
-        },
-        "roundRaised": 1,
-        "rubricVersion": "v2"
-      }
-    ],
+    "findings": [],
     "stageRuns": [
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "8 parts across 10 files"
+        "detail": "2 parts across 9 files"
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 4 confidence 0.75"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       },
       {
         "stage": "claude",
@@ -68,17 +52,17 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
-        "status": "failed",
-        "detail": "adversary transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
+        "status": "ran",
+        "detail": "0 refutation runs"
       }
     ],
     "panelComplete": false,
@@ -177,34 +161,34 @@
         }
       ]
     },
-    "synthesisAt": 1797581096903,
-    "signature": "fd64c4e2e0d295755f7194f85d499b24baf213213983fda62fc3a55dfcd22847"
+    "synthesisAt": 1797686893449,
+    "signature": "07f4a32df755c3fdae25dfa275fa9b98699ec7713fb355ea6bb86f922aed9f94"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
+    "openMajors": 0,
     "openMinors": 0,
     "openNits": 0,
     "minorDeduction": 0,
-    "caps": [],
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 3.5,
     "rubricVersion": "v2",
-    "openBlockers": 1,
-    "openMajors": 1,
-    "openMinors": 0,
-    "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "1 open blocker(s): capped at 2/5"
-    ],
+    "openBlockers": 0,
+    "openMajors": 0,
+    "openMinors": 3,
+    "openNits": 2,
+    "minorDeduction": 1.5,
+    "caps": [],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -221,22 +205,23 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (9 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "0 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
-    "panelOnly": [
-      "|correctness|src/core/binding-receipt.ts verifyBindingReceipt/isBindingReceipt accept any all-pass check set without enforcing the pr"
-    ],
+    "panelOnly": [],
     "incumbentOnly": [
-      "src/core/binding-receipt.ts|security|verifyBindingReceipt and preflight --verify accept a locally minted well-formed receipt for muse-ssh with arbitrary all-",
-      "test/core/binding-receipt.test.ts|test-quality|test/core/binding-receipt.test.ts asserts issue with host Muse_SSH throws /host id/, but src/core/binding-receipt.ts iss"
+      ".planning/phases/112-session-fencing-leases/112-summary.md|correctness|The phase summaries claim CI was green on the merged heads and that the Muse Code Review was waived by owner instruction",
+      ".planning/phases/116-realm20-review-fix-forward/116-deliverable-b.md|correctness|116-DELIVERABLE-B.md has malformed markdown in its findings index. The FF-K-10 row ends with a stray backtick (\"pin pnpm",
+      ".planning/phases/116-realm20-review-fix-forward/116-summary.md|correctness|The planning records disagree on the status of PR #428 (E13). 115-SUMMARY and ROADMAP/STATE say E13 is merged (squash b1",
+      ".planning/state.md|correctness|STATE.md frontmatter is internally stale after this write-back: `progress` still reports the earlier phase counts and `s",
+      ".planning/v18.0-milestone-audit.md|correctness|The milestone audit states Linear facts as current ('Linear now shows In Review for the merged enhancements; the E9, E11"
     ]
   },
   "perLens": [
@@ -249,9 +234,9 @@
     },
     {
       "lens": "ember",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -277,7 +262,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-414-46ff2704b35d",
+    "runId": "ci-swcstudiospace/realm-429-6873dcd645cc",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }

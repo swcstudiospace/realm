@@ -1,7 +1,7 @@
 # 116 Deliverable B - Whole-Realm review: 20 additional Bot/Agent features, Realm 20 fix-forward, and accounting input
 
 Linear: SPE-51418 (Realm 20 Enhancements). Phase 5 parent: SPE-51386. Accounting consumer: SPE-52109.
-Tree reviewed: `origin/main` at `86d17b6b` (v0.18.34 line, includes PRs #412 to #419 and #425). Read-only review: no code, tests, builds, gates or git state were changed; this file is the only artefact. Building any suggestion is out of scope (owner ruling on the follow-on).
+Tree reviewed: `origin/main` at `86d17b6b` (v0.18.34 line, includes PRs #412 to #419 and #425). Read-only review: no code, tests, builds, gates or git state were changed; this file is the only artefact. Building any suggestion is out of scope (owner ruling on the follow-on). Post-review note (planning write-back, 2026-12-19): E13, E16 and E20 were not on this tree and are marked "in flight" throughout, as of the tree; they merged afterwards, E16 and E20 in #427 (squash `971af31b`) and E13 in #428 (squash `b12b7bb8`), and are not reviewed here.
 
 ## 0. How to read this
 
@@ -589,18 +589,14 @@ Index (sorted by severity, then slice):
 | FF-L-9 | Low-Medium | Realm 20 fix-forward: write the reap intent/receipt before destroy (journal), keep receipts per reap, and make realm lease verify read the audit chain |
 | FF-C-10 | Low | Realm 20 fix-forward: use monotonic time for broker rate windows; do not count shape-invalid requests against capability window |
 | FF-C-6 | Low | Realm 20 fix-forward: canonicalise (realpath) overlay roots and base roots before the narrowing test; refuse symlinked overlay roots |
-| FF-K-10 | Low | Realm 20 fix-forward: per-RUN apt snapshot check, run the two-build comparison and record the result, pin pnpm by hash`
-
-Checked and found sound (no finding): `tar-extract.ts` (refuses absolute/`..`/hard links/devices, duplicates, anything below an extracted link; O_EXCL|O_NOFOLLOW; 512 MiB / 200k-entry caps; git archive capped at 128 MiB, `git-broker-host.ts:219`). Its bomb limits are untested (`test/session/tar-extract.test.ts`). Warm claim is exactly-once by atomic rename with begin/end audit pairing (`warm-pool.ts:443-465`). A claim crash after rename loses the slot, never duplicates it. Slot ids `w<12hex>` cannot collide with session ids `p<12hex>` (`paths.ts:88-104`), so the ledger's id-union cannot be used to bypass the cap. Claim, reserve, evict and refill are synchronous with no await between check and reserve (`daemon.ts:608-609`, `warm-pool.ts:364-369`), so I found no in-process TOCTOU. A slot carries no workspace, pin or token, so it cannot carry another project's state. The image is fixed per daemon life, so `image-changed` slots are reaped only at adopt. The policy does not enter a slot. The drift sentinel has no warm-pool dimension (`grep -i warm src/health docs/env-drift.md` is empty), so 'pool templates included' (E11) has nothing to detect here. |
+| FF-K-10 | Low | Realm 20 fix-forward: per-RUN apt snapshot check, run the two-build comparison and record the result, pin pnpm by hash |
 | FF-K-6 | Low | Realm 20 fix-forward: dispose late-settling clean-room stages, sweep .realm-clean-rooms at startup, retain/compact per-room audit files |
 | FF-K-7 | Low | Realm 20 fix-forward: refuse or relocate clean-room staging when any live session's workspace contains the staging root |
 | FF-K-8 | Low | Realm 20 fix-forward: warm slots: monotonic/validated age, clamp future readyAtMs, enforce size at runtime |
 | FF-K-9 | Low | Realm 20 fix-forward: warm-pool slot listing must not fail admission when the pool is disabled |
 | FF-L-10 | Low | Realm 20 fix-forward: add a typed recovery for an unreadable lease record (quarantine + counter floor) and verify file mode/owner |
 | FF-R-10 | Low | Realm 20 fix-forward: make lifecycle programme-state mapping derivable (programmeStateOf(snapshot, checkpoints)) or drop unimplemented states |
-| FF-R-11 | Low | Realm 20 fix-forward: bound clock-skew handling for binding-receipt windows`
-
-Not found: Canonical JSON is key-sorted with no whitespace and uses `JSON.stringify`, which matches ES semantics. Binding-receipt fields are pattern-bounded and workspace is the only free string, so I found no cross-implementation ambiguity there beyond Unicode/escape behaviour of non-JS verifiers (unverified; no other implementation in repo). The spool torn-tail handling is correct (`src/observe/log-file.ts:83-90,117-138`). |
+| FF-R-11 | Low | Realm 20 fix-forward: bound clock-skew handling for binding-receipt windows |
 | FF-R-7 | Low | Realm 20 fix-forward: events spool lock ownership (token) and durable seq high-water so seq cannot repeat |
 | FF-R-9 | Low | Realm 20 fix-forward: canonicalise (realpath) the workspace in binding receipts |
 | FF-S-12 | Low | Realm 20 fix-forward: boundary needs an explicit iteration/attempt key and must report staleness |
@@ -740,7 +736,7 @@ Not found: Canonical JSON is key-sorted with no whitespace and uses `JSON.string
 - Why it matters: a verifier on another host, or after an NTP step, refuses fresh receipts or honours stale ones. Fix: leeway parameter in `ReceiptPresentation`, and a seam-side issuance register with monotonic TTL.
 - Proposed Linear title: `Realm 20 fix-forward: bound clock-skew handling for binding-receipt windows`
 
-Not found: Canonical JSON is key-sorted with no whitespace and uses `JSON.stringify`, which matches ES semantics. Binding-receipt fields are pattern-bounded and workspace is the only free string, so I found no cross-implementation ambiguity there beyond Unicode/escape behaviour of non-JS verifiers (unverified; no other implementation in repo). The spool torn-tail handling is correct (`src/observe/log-file.ts:83-90,117-138`).`
+Not found: Canonical JSON is key-sorted with no whitespace and uses `JSON.stringify`, which matches ES semantics. Binding-receipt fields are pattern-bounded and workspace is the only free string, so I found no cross-implementation ambiguity there beyond Unicode/escape behaviour of non-JS verifiers (unverified; no other implementation in repo). The spool torn-tail handling is correct (`src/observe/log-file.ts:83-90,117-138`).
 
 
 ### 2.3.C Confinement / egress / brokers (FF-C)
@@ -952,7 +948,7 @@ Not found: Canonical JSON is key-sorted with no whitespace and uses `JSON.string
 - Why it matters: the E17 'named digest re-pulls to same environment' claim rests on registry content addressing alone. The apt check can regress silently.
 - Proposed Linear title: `Realm 20 fix-forward: per-RUN apt snapshot check, run the two-build comparison and record the result, pin pnpm by hash`
 
-Checked and found sound (no finding): `tar-extract.ts` (refuses absolute/`..`/hard links/devices, duplicates, anything below an extracted link; O_EXCL|O_NOFOLLOW; 512 MiB / 200k-entry caps; git archive capped at 128 MiB, `git-broker-host.ts:219`). Its bomb limits are untested (`test/session/tar-extract.test.ts`). Warm claim is exactly-once by atomic rename with begin/end audit pairing (`warm-pool.ts:443-465`). A claim crash after rename loses the slot, never duplicates it. Slot ids `w<12hex>` cannot collide with session ids `p<12hex>` (`paths.ts:88-104`), so the ledger's id-union cannot be used to bypass the cap. Claim, reserve, evict and refill are synchronous with no await between check and reserve (`daemon.ts:608-609`, `warm-pool.ts:364-369`), so I found no in-process TOCTOU. A slot carries no workspace, pin or token, so it cannot carry another project's state. The image is fixed per daemon life, so `image-changed` slots are reaped only at adopt. The policy does not enter a slot. The drift sentinel has no warm-pool dimension (`grep -i warm src/health docs/env-drift.md` is empty), so 'pool templates included' (E11) has nothing to detect here.`
+Checked and found sound (no finding): `tar-extract.ts` (refuses absolute/`..`/hard links/devices, duplicates, anything below an extracted link; O_EXCL|O_NOFOLLOW; 512 MiB / 200k-entry caps; git archive capped at 128 MiB, `git-broker-host.ts:219`). Its bomb limits are untested (`test/session/tar-extract.test.ts`). Warm claim is exactly-once by atomic rename with begin/end audit pairing (`warm-pool.ts:443-465`). A claim crash after rename loses the slot, never duplicates it. Slot ids `w<12hex>` cannot collide with session ids `p<12hex>` (`paths.ts:88-104`), so the ledger's id-union cannot be used to bypass the cap. Claim, reserve, evict and refill are synchronous with no await between check and reserve (`daemon.ts:608-609`, `warm-pool.ts:364-369`), so I found no in-process TOCTOU. A slot carries no workspace, pin or token, so it cannot carry another project's state. The image is fixed per daemon life, so `image-changed` slots are reaped only at adopt. The policy does not enter a slot. The drift sentinel has no warm-pool dimension (`grep -i warm src/health docs/env-drift.md` is empty), so 'pool templates included' (E11) has nothing to detect here.
 
 
 ### 2.3.H Budgets / drift / health (FF-H)
