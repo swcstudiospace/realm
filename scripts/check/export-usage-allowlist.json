@@ -1768,11 +1768,6 @@
       "reason": "Realm 20 E8 (SPE-51399): the two filesystem effects of a lineage publish; a documented test seam so a test can fail a write part way and prove no node or orphan is left"
     },
     {
-      "file": "src/core/binding-receipt.ts",
-      "name": "bindingReceiptDigest",
-      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt digest recompute, the verifier half of the contract \u2014 any provenance consumer re-derives a receipt's digest with it; referenced only by tests until consumers wire in"
-    },
-    {
       "file": "src/cli/broker.ts",
       "name": "BROKER_USAGE",
       "reason": "Realm 20 E9 service surface: the broker command's usage line, printed by the command itself on a usage error; referenced only by tests, in the ROLLBACK_USAGE/PREFLIGHT_USAGE seam pattern"
