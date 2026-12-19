@@ -57,7 +57,9 @@ capacity refusal (`POLICY_DENIED`, `(N of M sandboxes active)`).
 A background tick (every 15 s, plus one after every claim or eviction) fills the pool to `min(size, free capacity)`.
 A failed platform probe is retried up to three times in a row with a growing wait, each under a 10 s bound; then the
 run ends and the next tick tries again. Expired slots are rotated out first, and slots beyond `size` are removed
-(the freshest `size` are kept); the same size enforcement runs at the start of every claim.
+(the freshest `size` are kept); the same size enforcement runs at the start of every claim. Between those runs the
+pool can list, and the admission ledger count, more than `size` slots (for example after an extra file appears in
+the directory); the excess is trimmed on the next replenishment or claim.
 
 ## Slot age
 
@@ -71,7 +73,9 @@ skew is claimed at age 0, the freshness bound of a claimed slot is `maxAgeMs` pl
 
 With `size` 0 and no slot left on disk, the pool lists, claims, evicts and fills nothing and never reads
 `<stateDir>/warm`, so an unreadable warm directory cannot fail an admission or a replenishment tick of a daemon that
-runs no pool. Slots left over from an earlier configuration are removed at the next start. A pool resized to 0 while
+runs no pool. Startup is the exception: adopt reads the directory whatever the `size`, so that slots left over from an
+earlier configuration are removed at the next start, and an unreadable warm directory still fails the daemon's start
+with `size` 0. A pool resized to 0 while
 the daemon runs keeps listing its remaining slots, so the admission ledger still counts them against the session cap;
 the next replenishment tick or claim removes them, and a bound request at the cap evicts one before it is refused.
 Whether a disabled pool holds slots is the daemon process's own record, set by its writes and reads of the directory:
