@@ -13,7 +13,7 @@
 import { createServer, type Server, type Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 import { appendAudit } from "../audit/log.js";
-import { createCapabilityGate, type SiwsAttachStep } from "../capability/gate.js";
+import { createCapabilityGate } from "../capability/gate.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { nullLogger, type Logger } from "../observe/logger.js";
 import { createMetrics } from "../observe/metrics.js";
@@ -71,7 +71,9 @@ import {
 } from "./channel.js";
 import { runSnapshotBoundary } from "./boundary.js";
 import { desktopAttachReply } from "./desktop-attach-control.js";
+import { createEventFabric, emitReapCompleted } from "../events/fabric.js";
 import { createHostBootRecorder } from "./host-boot.js";
+import { siwsStepOf } from "./siws-step.js";
 import {
   defaultConnectSocket,
   defaultExec,
@@ -209,26 +211,6 @@ export interface StartedDaemon {
 // createRealmHandle path the realm mcp surface uses, so no second tool path can
 // bypass the dispatcher. Production adapters are built only for the seams the
 // caller leaves open; every supplied fake flows through untouched.
-// The SIWS members of a capability-attach, lifted from the params when the client sent them. The channel
-// (parseControlSelection) has already checked their shapes, so this only lifts the three strings; a member
-// that is absent or not a string stays absent, and the gate decides what an incomplete step means.
-function siwsStepOf(params: unknown): SiwsAttachStep | undefined {
-  if (!isRecord(params)) {
-    return undefined;
-  }
-  const address = params["address"];
-  if (typeof address !== "string") {
-    return undefined;
-  }
-  const requestId = params["requestId"];
-  const signature = params["signature"];
-  return {
-    address,
-    ...(typeof requestId === "string" ? { requestId } : {}),
-    ...(typeof signature === "string" ? { signature } : {}),
-  };
-}
-
 export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandle {
   const config = loadRuntimeConfig(options.runtimeInput);
   const policy = options.policy ?? loadPolicyFile(options.policyPath);
@@ -251,6 +233,7 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     ...(options.anchorPseudonymOf !== undefined ? { anchorPseudonymOf: options.anchorPseudonymOf } : {}),
     ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
+    ...(options.events !== undefined ? { events: options.events } : {}),
   });
 }
 
@@ -374,6 +357,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // status. Unset until the startup maintenance has run, and unset when nothing was destroyed or adopted.
   let startupNotice: string | undefined;
   const metrics = createMetrics({ now: () => new Date(), monotonicMs: () => performance.now() });
+  // The events fabric (E19): the spool under the state directory, counted into the metrics. An emit never fails a call.
+  const events = createEventFabric({ stateDir, clock, counters: metrics, logger });
   // The one writer of the host-boot audit chain and the host.boot log lines (BOOT-06, BOOT-07).
   const hostBoot = createHostBootRecorder({
     logger,
@@ -412,6 +397,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // inventory omits the line and never fails the reply, on every surface alike.
   const withUsage = async (base: StatusResult, sessionId: string): Promise<StatusResult> => {
     const usage = await sessionQuotaUsage(stateDir, config, sessionId, Date.now());
+    if (usage !== undefined) {
+      registry.get(sessionId)?.handle.budgets?.observeDisk(usage.checkpointBytes);
+    }
     return usage === undefined ? base : { ...base, usage };
   };
   // Adopted sessions not yet hydrated: a request for one is refused at once with REALM_NOT_ACTIVE (retryable).
@@ -430,6 +418,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     writeWorkspacePin(stateDir, pinned, sessionId);
     const handle = buildHandle({
       ...handleBase,
+      events,
       sessionId,
       runtimeInput: runtimeInputAt(options.runtimeInput, pinned.realPath),
     });
@@ -482,6 +471,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         handle,
         metrics,
         logger,
+        events,
         isStopping: () => downRequested,
         loadRecord: () => store.load(sessionId),
         appendAudit: (entry) => {
@@ -710,6 +700,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     // Written after the teardown attempt, whether it finished or was refused, and before the socket is removed.
     logger.info("daemon.stopped", { ...(failure === undefined ? {} : { code: failure }), ...(causeCode === undefined ? {} : { causeCode }), failedTeardowns });
     server.close();
+    events.close();
     // A socket file that cannot be removed is the stop's refusal, never a silent loss. The daemon stops either way.
     const removal = removeSocketFile(socketPath);
     if (reason !== undefined) {
@@ -1351,6 +1342,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       budgetMs: options.startupMaintenanceBudgetMs ?? STARTUP_MAINTENANCE_BUDGET_MS,
       onReport: (report) => {
         startupNotice = startupNoticeOf(report);
+        emitReapCompleted(events, report);
         options.onStartup?.(report);
       },
       // The startup reconcile seed (SPE-51270): kept records and failed hydrations, driven through each

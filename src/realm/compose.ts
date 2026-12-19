@@ -5,7 +5,14 @@
 // controller and the dispatcher share one LockTable instance (P5-D15, D-96),
 // so no second table can split lock ownership.
 
+import { appendAudit } from "../audit/log.js";
 import { CheckpointLedger, type AnchorPublisher } from "../audit/checkpoint-chain.js";
+import { createBudgetGate, type BudgetGate } from "../budgets/gate.js";
+import { createBudgetReporter } from "../budgets/report.js";
+import { resolveSessionBudgets, type SessionBudgets } from "../core/budgets.js";
+import type { EventEmitter } from "../events/emitter.js";
+import { duBytes } from "../quotas/inventory.js";
+import { checkpointSessionDirOf } from "../session/paths.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
 import { compileBrokerRegistry } from "../core/broker-registry.js";
 import { loadPolicyFile } from "../core/policy.js";
@@ -37,6 +44,9 @@ export interface RealmHandle {
   readonly ledger: CheckpointLedger;
   // The lock table the controller and the dispatcher share. Read-only: a test observes one handle's locks through it.
   readonly locks: LockTable;
+  // The session's runtime budget gate (policy key budgets, E15), or absent when the policy names no budgets. The daemon feeds
+  // it the disk usage the status walk measures.
+  readonly budgets?: BudgetGate;
   // The policy's mode, read by surfaces that must not load the policy themselves.
   readonly policyMode: PolicyMode;
   // The brokered capabilities and the decision counts of this session (E9), present only when the policy declares at least
@@ -88,6 +98,12 @@ export interface CreateRealmHandleOptions {
     readonly resolve?: GitCredentialResolver;
     readonly startRelay?: RelaySpawner;
   };
+  // The events fabric's emitter (E19). The session's lifecycle bus is attached to it for the handle's life, and the budget
+  // reporter emits through it. Absent, the handle emits nothing.
+  readonly events?: EventEmitter;
+  // The budgets this session asks for beside the policy's (E15): each value can only tighten the policy's, and a raise is
+  // refused with BUDGET_EXCEEDED before the handle exists.
+  readonly sessionBudgets?: SessionBudgets;
 }
 
 // Builds the controller and the dispatcher from the runtime input with one
@@ -108,6 +124,8 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
   const effectivePolicyPath = options.policyPath ?? defaultPolicyPath(config.stateDir);
   const policy = options.policy ?? loadPolicyFile(effectivePolicyPath);
   const boundRoot = bindWorkspaceUnderPolicy(policy.workspaceRoots, config.workspaceRoot);
+  // A session budget above the policy's is refused here, before the controller, the ledger timer or any other resource exists.
+  const budgets = resolveSessionBudgets(policy.budgets, options.sessionBudgets);
   const locks = new LockTable();
   const store = new SessionStore(config.stateDir);
   const controller = new LifecycleController({
@@ -139,6 +157,22 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
   });
   ledger.observe();
   ledger.start();
+  const budgetGate =
+    budgets === undefined
+      ? undefined
+      : createBudgetGate({
+          budgets,
+          reporter: createBudgetReporter({
+            sessionId: options.sessionId,
+            audit: (entry) => {
+              appendAudit(config.stateDir, entry);
+              ledger.observe();
+            },
+            ...(options.events === undefined ? {} : { events: options.events }),
+          }),
+          measureDiskBytes: () => duBytes(checkpointSessionDirOf(config.stateDir, options.sessionId)),
+        });
+  const detachEvents = options.events?.attachBus(controller.events);
   const dispatcher = new ToolDispatcher({
     sessionId: options.sessionId,
     boundRoot,
@@ -147,6 +181,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     locks,
     stateDir: config.stateDir,
     runOpenShell: options.runOpenShell,
+    ...(budgetGate === undefined ? {} : { budgets: budgetGate }),
     heal: (dryRun) =>
       runHeal({
         stateDir: config.stateDir,
@@ -220,6 +255,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     dispatcher,
     ledger,
     locks,
+    ...(budgetGate === undefined ? {} : { budgets: budgetGate }),
     policyMode: policy.mode,
     ...(broker === undefined ? {} : { broker }),
     // Stopping the ledger halts the anchor retry timer, and stopping the
@@ -228,6 +264,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     // cannot block on network RPC/backoff.
     close: async () => {
       stopRelay?.();
+      detachEvents?.();
       ledger.stop();
       return controller.stop();
     },

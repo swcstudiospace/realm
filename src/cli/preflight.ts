@@ -44,6 +44,8 @@ import {
   type BindingCheck,
 } from "../core/binding-receipt.js";
 import { dialWithin } from "../core/timeout.js";
+import type { EventEmitter } from "../events/emitter.js";
+import { createEventFabric, emitReceiptIssued } from "../events/fabric.js";
 import { selectionOf } from "../daemon/client.js";
 import type { ControlReply } from "../daemon/channel.js";
 import type { EnvironmentLike } from "../session/paths.js";
@@ -92,6 +94,11 @@ export interface PreflightDeps {
   readonly statusOf?: (workspace: string) => Promise<SessionReading | undefined>;
   readonly brokerLive?: (sessionId: string) => Promise<boolean>;
   readonly readReceiptFile?: (path: string) => string;
+  // The state directory whose events spool a successful issuance is reported to (E19). Absent, and with no `events` emitter,
+  // nothing is emitted. The CLI passes its resolved state directory; the report never fails the issuance.
+  readonly stateDir?: string;
+  // The emitter the issuance is reported to, instead of one built over stateDir. A test seam.
+  readonly events?: EventEmitter;
 }
 
 interface PreflightArgs {
@@ -294,6 +301,12 @@ async function runIssue(deps: PreflightDeps, args: PreflightArgs): Promise<CliRe
       stderr: `realm preflight: the binding evaluation failed for ${args.workspace}; no receipt issued\n`,
     };
   }
+  const fabric = deps.events === undefined && deps.stateDir !== undefined ? createEventFabric({ stateDir: deps.stateDir, clock: deps.now }) : undefined;
+  const events = deps.events ?? fabric;
+  if (events !== undefined) {
+    emitReceiptIssued(events, receipt);
+  }
+  fabric?.close();
   return {
     exitCode: 0,
     stdout: `${JSON.stringify(receipt)}\n`,

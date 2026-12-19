@@ -6,7 +6,7 @@ import { bindRoot, isInsideRoot } from "../../fs/root.js";
 import { isSessionId } from "../../session/paths.js";
 import { readWorkspaceEntry, verifyWorkspaceEntry } from "../../session/workspace-registry.js";
 import { DESKTOP_PROOF_IMAGE, refuseAttach } from "../desktop-attach.js";
-import { HARDENING_PROFILE } from "../hardening.js";
+import { profileResources, resourcesWithinProfile, type ContainerResources } from "../hardening.js";
 import type { ContainerSpec } from "../libpod-client.js";
 import { REALM_SANDBOX_NAME_PREFIX } from "../openshell.js";
 import { assertSocketPathsFit, channelPathsOf } from "./channel.js";
@@ -46,6 +46,14 @@ const MEMORY_UNIT_BYTES: Readonly<Record<string, number>> = Object.freeze({
   Ti: 1024 ** 4,
 });
 const NANOCPUS_PER_CORE = 1_000_000_000;
+
+// The resource configuration the driver process carries beside ComputeDriverConfig (Realm 20, E15): the pids limit of every sandbox it
+// creates, at or under the profile's. OpenShell's create has no pids field, so a pids budget reaches the container through this
+// configuration (REALM_DRIVER_PIDS_LIMIT, src/runtime/driver/main.ts). Absent, the profile's limit applies. It is a separate
+// interface so ComputeDriverConfig, a module over its size ratchet, does not grow.
+export interface DriverResourceConfig {
+  readonly pidsLimit?: number;
+}
 
 // A validated create: the gateway's sandbox name and id, its workspace, the spec the lifecycle takes, and the launch material
 // the driver stores for the sandbox, with its decoded authentication.
@@ -113,7 +121,7 @@ function registeredWorkspaceOf(config: ComputeDriverConfig, sessionId: string, s
 // (createSandbox), so ValidateSandboxCreate can run before the gateway mints the bundle.
 export function planCreate(
   sandbox: DriverSandboxMessage | null | undefined,
-  config: ComputeDriverConfig,
+  config: ComputeDriverConfig & DriverResourceConfig,
   scope: RefusalScope,
 ): CreatePlan {
   if (sandbox === null || sandbox === undefined) {
@@ -149,7 +157,7 @@ export function planCreate(
   if (gpu !== undefined && gpu !== null) {
     throw refusal(scope, "create.gpu");
   }
-  checkResources(template.resources, scope);
+  const resources = resolveResources(template.resources, config, scope);
   // The container is built from the realm profile alone. Caller-supplied platform or driver config could reach the
   // network, mounts or capabilities, so it is refused. So are environment and a user-namespace request.
   if (!structIsEmpty(template.platform_config) || !structIsEmpty(template.driver_config)) {
@@ -195,6 +203,7 @@ export function planCreate(
       workspaceDir: binding.workspaceRoot,
       stateDir: binding.stateDir,
       channelDir: binding.channelDir,
+      ...(resources === undefined ? {} : { resources }),
     },
   };
 }
@@ -217,18 +226,29 @@ export function runtimeKeysOf(authentication: LaunchAuthentication): RuntimeVeri
   });
 }
 
-// Each non-empty CPU and memory value must equal the realm profile. An empty value means the request did not set it.
-function checkResources(resources: ResourceQuantityMessage | null | undefined, scope: RefusalScope): void {
-  for (const cpu of [resources?.cpu_request, resources?.cpu_limit]) {
-    if (cpu !== undefined && cpu !== "" && cpuNanos(cpu) !== HARDENING_PROFILE.nanoCpus) {
-      throw refusal(scope, "create.resources");
-    }
+// The sandbox's resources from the request (Realm 20, E15: a session spec can only tighten). Each non-empty CPU and memory value
+// must be a positive whole number of nanocpus or bytes at or under the realm profile's, and the values the request sets for one
+// resource (its request and its limit) must agree. An empty value means the request did not set it, and the profile's applies. The
+// pids limit is the driver's own configuration (config.pidsLimit), which OpenShell's create has no field for, and is bounded by the
+// profile the same way. Returns undefined when the result is the profile exactly, so an untightened sandbox is created as before.
+function resolveResources(
+  resources: ResourceQuantityMessage | null | undefined,
+  config: DriverResourceConfig,
+  scope: RefusalScope,
+): ContainerResources | undefined {
+  const profile = profileResources();
+  const cpus = [resources?.cpu_request, resources?.cpu_limit].filter((value): value is string => value !== undefined && value !== "").map(cpuNanos);
+  const memories = [resources?.memory_request, resources?.memory_limit].filter((value): value is string => value !== undefined && value !== "").map(memoryBytes);
+  const nanoCpus = cpus[0] ?? profile.nanoCpus;
+  const memory = memories[0] ?? profile.memoryBytes;
+  const resolved: ContainerResources = { nanoCpus, memoryBytes: memory, pidsLimit: config.pidsLimit ?? profile.pidsLimit };
+  const agree = cpus.every((value) => value === nanoCpus) && memories.every((value) => value === memory);
+  if (!agree || !Number.isInteger(nanoCpus) || !Number.isInteger(memory) || !resourcesWithinProfile(resolved)) {
+    throw refusal(scope, "create.resources");
   }
-  for (const memory of [resources?.memory_request, resources?.memory_limit]) {
-    if (memory !== undefined && memory !== "" && memoryBytes(memory) !== HARDENING_PROFILE.memoryBytes) {
-      throw refusal(scope, "create.resources");
-    }
-  }
+  return resolved.nanoCpus === profile.nanoCpus && resolved.memoryBytes === profile.memoryBytes && resolved.pidsLimit === profile.pidsLimit
+    ? undefined
+    : resolved;
 }
 
 // A Kubernetes-style CPU quantity ("2", "0.5", "2000m") as nanocpus. An unparseable value gives undefined, which never

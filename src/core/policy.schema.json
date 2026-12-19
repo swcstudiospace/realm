@@ -96,6 +96,19 @@
       "type": "array",
       "maxItems": 16,
       "items": { "$ref": "#/$defs/brokerCapability" }
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Per-sandbox resource budgets (Realm 20, E15). The key has no default: a policy with no budgets key loads without one and behaves exactly as before. A dimension that is absent has no budget. cpu, memoryMb and pids tighten the container limits of the hardening profile and so cannot exceed them (2 cores, 1024 MiB, 512 pids); execWallMs cannot exceed the exec runner bound (28000 ms). softRatio is the fraction of a hard limit at which a soft breach is reported as an event only.",
+      "properties": {
+        "cpu": { "type": "integer", "minimum": 1, "maximum": 2 },
+        "memoryMb": { "type": "integer", "minimum": 128, "maximum": 1024 },
+        "pids": { "type": "integer", "minimum": 32, "maximum": 512 },
+        "diskMb": { "type": "integer", "minimum": 1 },
+        "execWallMs": { "type": "integer", "minimum": 1000, "maximum": 28000 },
+        "writeBytesPerMin": { "type": "integer", "minimum": 1024 },
+        "softRatio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.8 }
+      }
     }
   },
   "$defs": {

@@ -530,6 +530,59 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   counts), `createFileTokenResolver` (`src/daemon/file-token-source.ts`), `createGitBrokerRelay`
   (`src/daemon/git-broker-relay.ts`) and `createRealmHandle` (`src/realm/compose.ts`).
 
+## `budgets`
+
+- **Type:** `object` with the members `cpu`, `memoryMb`, `pids`, `diskMb`, `execWallMs`, `writeBytesPerMin` and
+  `softRatio`, and no other key (the `budgets` property of `src/core/policy.schema.json`; `BudgetsPolicy` and the
+  optional `Policy.budgets` in `src/contract/validate.ts`). Realm 20, E15.
+  - `cpu`: `integer`, 1 to 2. Cores of the sandbox container. The OpenShell create takes a whole number of
+    cores, and the hardening profile's limit is 2.
+  - `memoryMb`: `integer`, 128 to 1024. Memory (and swap) of the sandbox container, in MiB; the profile's limit is
+    1024.
+  - `pids`: `integer`, 32 to 512. The container's process limit; the profile's limit is 512.
+  - `diskMb`: `integer`, minimum 1. The session's persisted footprint in MiB: the checkpoint bytes the `status`
+    usage walk measures (`sessionQuotaUsage`, `src/daemon/seams.ts`). It does not bound the workspace, which the
+    host owns, or the sandbox's tmpfs, which the hardening profile caps.
+  - `execWallMs`: `integer`, 1000 to 28000. The wall clock of one `exec` or `run_code` call: it narrows the
+    runner deadline, and so the in-sandbox watchdog built from it, below the dispatcher's 28 s.
+  - `writeBytesPerMin`: `integer`, minimum 1024. The bytes the workspace write handler accepts in a rolling
+    minute, summed over `write` and `edit` calls of the session.
+  - `softRatio`: `number`, above 0 and at most 1, default `0.8`. The fraction of a hard limit at which a soft
+    breach is reported. `1` has no soft band.
+- **Default:** there is none. The key is absent unless the policy names it, and a policy without it behaves
+  exactly as before: no seam checks a budget, no container limit changes, and no budget event is emitted. Inside
+  a `budgets` object an absent dimension has no budget, and only `softRatio` is filled in.
+- **Effect:** a budget is a hard limit with a soft threshold at `softRatio` of it.
+  - A hard breach fails closed with the catalogue error `BUDGET_EXCEEDED` (not retryable): a write over
+    `writeBytesPerMin` is refused before its admission line and nothing is written; an `exec` that reaches
+    `execWallMs` is ended by the watchdog and refused; a `checkpoint_create` when the session's footprint has reached
+    `diskMb` is refused. Each refusal writes one audit line (tool `budget.hard.<dimension>`, outcome
+    `BUDGET_EXCEEDED`) and emits one `realm.budget.breach` event (`docs/integration/events.md`).
+  - A soft breach emits the same event with level `soft` and one audit line (outcome `ok`) and refuses
+    nothing. A continuous quantity (the write window, the disk usage) reports a rise to soft or to hard once, and
+    again after it has fallen back below the soft threshold, so a status poll cannot flood the audit log.
+  - `cpu`, `memoryMb` and `pids` tighten the container limits of the hardening profile when a sandbox is
+    created: the daemon asks the driver for the cpu and memory through the OpenShell create, the driver applies them
+    to the container and records them as the container label `io.realm.resources`, and the hardening verifier holds
+    the container to that label (the profile's limits when there is none) and, in the daemon, to the policy's
+    values. A container whose limits drift from its label, or whose label asks for more than the profile, fails
+    its `pids-limit`, `memory-limit` or `cpu-limit` property. OpenShell's create has no pids field, so a `pids`
+    budget also needs the driver's `REALM_DRIVER_PIDS_LIMIT` set to the same value; with the two unequal the
+    daemon's check refuses the sandbox (`OPENSHELL_START_FAILED`, property `pids-limit`). A budget applies to
+    sandboxes created after the policy change: an adopted sandbox keeps the limits it was created with.
+  - A session can only tighten: `resolveSessionBudgets` (`src/core/budgets.ts`) takes the policy's budgets and what
+    a session asks for, and a session value above the policy's for the same dimension is refused with
+    `BUDGET_EXCEEDED` when the session's handle is built (`createRealmHandle`, `src/realm/compose.ts`). Where the
+    policy sets no value for a dimension, a session may set one. The driver likewise accepts a create request
+    whose cpu or memory is at or under the profile's and refuses one above it (`SCHEMA_INVALID`, check
+    `create.resources`).
+- **Enforced by:** `createBudgetGate` (`src/budgets/gate.ts`: the write window, the exec wall clock and the disk
+  observation), `createBudgetReporter` (`src/budgets/report.ts`: the audit line, the event and the log line),
+  `writeWorkspaceFile` (`src/tools/workspace.ts`), `ToolDispatcher` (`src/tools/dispatch.ts`: exec and
+  checkpoint), `containerResourcesOf` (`src/runtime/budget-resources.ts`), `SessionExecution`
+  (`src/runtime/session-execution.ts`), `resolveResources` (`src/runtime/driver/compute-driver-create.ts`) and
+  `verifyInspect` (`src/runtime/hardening.ts`).
+
 ## What is not a policy key
 
 These look budget-like but are fixed constants, not policy keys (there is no
