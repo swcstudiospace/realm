@@ -21,6 +21,7 @@ import { bindRoot } from "../../src/fs/root.js";
 import {
   restoreWorkspace,
   snapshotWorkspace,
+  TREE_DIR,
   type SandboxRunning,
 } from "../../src/session/checkpoint.js";
 import { snapshotRecorded, takeBoundarySnapshot } from "../../src/session/checkpoint-lineage.js";
@@ -145,18 +146,11 @@ void test("a snapshot that fails after the quota gate has evicted nothing", asyn
   const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 2 });
   await create(f, "c1", quota);
   await create(f, "c2", quota);
-  let running = false;
+  // The sandbox starts once the new checkpoint's tree has been copied: the gate, before the copy, plans to evict c1, and
+  // the post-copy check refuses the create.
+  const copiedTree = join(checkpointSessionDirOf(f.state, f.entry.sessionId), "c3", TREE_DIR, "data.txt");
   await assert.rejects(
-    snapshotWorkspace({
-      ...scope(f, () => running),
-      checkpointId: "c3",
-      quota,
-      // Asked once, when the gate selects what to evict: the sandbox starts right after, so the post-copy check refuses.
-      lineageHeld: () => {
-        running = true;
-        return new Set<string>();
-      },
-    }),
+    snapshotWorkspace({ ...scope(f, () => existsSync(copiedTree)), checkpointId: "c3", quota }),
     (error: unknown) => error instanceof RealmError,
   );
   assert.deepEqual(checkpointIds(f).filter((name) => !name.startsWith(".")), ["c1", "c2"]);

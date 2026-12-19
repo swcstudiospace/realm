@@ -123,7 +123,7 @@ export type SnapshotRequest = CheckpointScope & {
   // Quota caps for the create (Phase 62). Absent, the create runs as before with no quota gate.
   readonly quota?: QuotaLimits;
   // The checkpoint ids the quota gate must never evict (the boundary and pre-reset snapshots the lineage depends on). Called
-  // only when an eviction is needed; a throw refuses the create.
+  // only when the caps are exceeded and a checkpoint is otherwise evictable; a throw then refuses the create.
   readonly lineageHeld?: () => ReadonlySet<string>;
   // The checkpoint pair (R5, Phase 81): the Substrate checkpoint id this snapshot pairs with,
   // with the graph/tenancy the host supplies. Recorded only on the commit path, so a snapshot

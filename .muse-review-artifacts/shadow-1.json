@@ -1,20 +1,22 @@
 {
-  "briefHash": "59eb91d419fc38ec78174330f71633bd43db7ab3a7ead6cfdfd535ecdd22c0c5",
+  "briefHash": "5a6991c9fe3e3433f1271cab9c34eaaac880e6ac7375ffc15661747b98988fae",
   "verdict": {
-    "briefHash": "59eb91d419fc38ec78174330f71633bd43db7ab3a7ead6cfdfd535ecdd22c0c5",
+    "briefHash": "5a6991c9fe3e3433f1271cab9c34eaaac880e6ac7375ffc15661747b98988fae",
     "repo": "swcstudiospace/realm",
-    "pr": 414,
-    "headSha": "46ff2704b35d70d7b555482374377d3cc655bc38",
+    "pr": 431,
+    "headSha": "b97ee6e362fc1a2a84d1a3143df2b439afffd063",
     "round": 1,
     "score": {
       "score": 4,
       "rubricVersion": "v2",
       "openBlockers": 0,
-      "openMajors": 1,
-      "openMinors": 0,
+      "openMajors": 0,
+      "openMinors": 1,
       "openNits": 0,
-      "minorDeduction": 0,
-      "caps": [],
+      "minorDeduction": 0.5,
+      "caps": [
+        "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+      ],
       "missingStages": [
         "incumbent"
       ],
@@ -24,13 +26,17 @@
       {
         "id": "F-1",
         "repo": "swcstudiospace/realm",
-        "pr": 414,
-        "headSha": "46ff2704b35d70d7b555482374377d3cc655bc38",
-        "kind": "correctness",
-        "severity": "major",
-        "provenance": "panel:ember",
-        "title": "src/core/binding-receipt.ts verifyBindingReceipt/isBindingReceipt accept any all-pass check set without enforcing the preflight probe ids (daemon-session-active/designated-broker-live); integrity is a",
-        "body": "src/core/binding-receipt.ts verifyBindingReceipt/isBindingReceipt accept any all-pass check set without enforcing the preflight probe ids (daemon-session-active/designated-broker-live); integrity is an unauthenticated sha256 with exported bindingReceiptDigest/bindingChecksDigest recomputes, so a forged receipt with a single dummy pass check and recomputed digests for a currently live workspace/session is accepted, allowing receipt/provenance forgery without preflight issuance.",
+        "pr": 431,
+        "headSha": "b97ee6e362fc1a2a84d1a3143df2b439afffd063",
+        "kind": "security",
+        "severity": "minor",
+        "provenance": "panel:security",
+        "location": {
+          "path": "src/quotas/quotas.ts"
+        },
+        "title": "Pinning boundary and pre-reset snapshots against eviction lets a session writer exhaust the checkpoint quota and block all later plain checkpoint creates, since those snapshots are never evictable.",
+        "body": "Pinning boundary and pre-reset snapshots against eviction lets a session writer exhaust the checkpoint quota and block all later plain checkpoint creates, since those snapshots are never evictable.\n\nChain: 1) A session writer calls the boundary path repeatedly with distinct phase/label values; each call commits a checkpoint that the lineage marks as held. 2) These snapshots fill maxCheckpointsPerSession or the byte cap. 3) lineageHeld excludes them from evict, so the gate finds no evictable candidate. 4) Each subsequent plain snapshotRecorded create is refused with POLICY_DENIED. 5) Checkpointing for the session is denied until an operator intervenes. The quota gate is not a hard bound on boundary creation, so the denial-of-service path is open to anyone who can drive boundary calls.",
+        "evidence": "AI-derived finding; severity set by the driver's ceiling enforcement; claimed corroboration \"Second independent signal: the new docs/checkpoint.md Retention paragraph states that boundary snapshots are never evicted and the create is refused instead, which confirms the non-evictable quota pressure from the diff itself.\" is not driver-verifiable and does not lift the ceiling",
         "disposition": {
           "status": "open",
           "round": 1
@@ -43,12 +49,12 @@
       {
         "stage": "kb-context",
         "status": "ran",
-        "detail": "8 parts across 10 files"
+        "detail": "6 parts across 12 files"
       },
       {
         "stage": "ember",
-        "status": "ran",
-        "detail": "score 4 confidence 0.75"
+        "status": "failed",
+        "detail": "ember review transport failed: muse completion failed (muse: workspace root: /home/runner/work/realm/realm (cwd default)\nmuse: warning: rules file at /home/runner/work/realm/realm/AGENTS.md exists, but the workspace is untrusted, so it is skipped for this session; restart with --trust-workspace to load project rules\nmuse: Agent delegation: auto unavaila)"
       },
       {
         "stage": "claude",
@@ -58,7 +64,7 @@
       {
         "stage": "security",
         "status": "ran",
-        "detail": "0 trio findings"
+        "detail": "1 trio findings"
       },
       {
         "stage": "sca",
@@ -68,12 +74,12 @@
       {
         "stage": "opengrep",
         "status": "ran",
-        "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine cache)"
+        "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine cache)"
       },
       {
         "stage": "ai-security",
         "status": "ran",
-        "detail": "0 AI finding(s) after ceiling enforcement"
+        "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
       },
       {
         "stage": "adversary",
@@ -177,34 +183,34 @@
         }
       ]
     },
-    "synthesisAt": 1797581096903,
-    "signature": "fd64c4e2e0d295755f7194f85d499b24baf213213983fda62fc3a55dfcd22847"
+    "synthesisAt": 1797687831476,
+    "signature": "33b5e947ab81bdf747ede0e0c6a6b056b30238ff97bb8f06c6b1eeccb88b497b"
   },
   "panelScore": {
     "score": 4,
     "rubricVersion": "v2",
     "openBlockers": 0,
-    "openMajors": 1,
-    "openMinors": 0,
+    "openMajors": 0,
+    "openMinors": 1,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [],
+    "minorDeduction": 0.5,
+    "caps": [
+      "required stage(s) did not run (incumbent): capped at 4/5 until run or owner-waived"
+    ],
     "missingStages": [
       "incumbent"
     ],
     "stagesComplete": false
   },
   "incumbentScore": {
-    "score": 2,
+    "score": 3,
     "rubricVersion": "v2",
-    "openBlockers": 1,
+    "openBlockers": 0,
     "openMajors": 1,
-    "openMinors": 0,
+    "openMinors": 2,
     "openNits": 0,
-    "minorDeduction": 0,
-    "caps": [
-      "1 open blocker(s): capped at 2/5"
-    ],
+    "minorDeduction": 1,
+    "caps": [],
     "missingStages": [],
     "stagesComplete": true
   },
@@ -221,22 +227,23 @@
     {
       "stage": "opengrep",
       "status": "ran",
-      "detail": "0 finding(s) from 0 match(es) on added lines (10 file(s) scanned, engine pinned-download)"
+      "detail": "0 finding(s) from 0 match(es) on added lines (12 file(s) scanned, engine pinned-download)"
     },
     {
       "stage": "ai-security",
       "status": "ran",
-      "detail": "0 AI finding(s) after ceiling enforcement"
+      "detail": "1 AI finding(s) after ceiling enforcement via claude-api claude-haiku-5-5"
     }
   ],
   "diff": {
     "agreed": [],
     "panelOnly": [
-      "|correctness|src/core/binding-receipt.ts verifyBindingReceipt/isBindingReceipt accept any all-pass check set without enforcing the pr"
+      "src/quotas/quotas.ts|security|Pinning boundary and pre-reset snapshots against eviction lets a session writer exhaust the checkpoint quota and block a"
     ],
     "incumbentOnly": [
-      "src/core/binding-receipt.ts|security|verifyBindingReceipt and preflight --verify accept a locally minted well-formed receipt for muse-ssh with arbitrary all-",
-      "test/core/binding-receipt.test.ts|test-quality|test/core/binding-receipt.test.ts asserts issue with host Muse_SSH throws /host id/, but src/core/binding-receipt.ts iss"
+      "src/quotas/snapshot-gate.ts|correctness|In `enforceSnapshotQuota`, `seams.lineageHeld?.()` is passed as an argument to `selectEvictionCandidates` on every call,",
+      "src/session/checkpoint.ts|security|The lineage-held protection is opt-in. `SnapshotRequest.lineageHeld` and `SnapshotQuotaSeams.lineageHeld` are optional, ",
+      "test/session/checkpoint-quota.test.ts|test-quality|The test that relies on `lineageHeld` to flip the sandbox state depends on the gate calling `probeActive` before `lineag"
     ]
   },
   "perLens": [
@@ -249,9 +256,9 @@
     },
     {
       "lens": "ember",
-      "raised": 1,
+      "raised": 0,
       "matched": 0,
-      "precision": 0,
+      "precision": 1,
       "recall": 0
     },
     {
@@ -263,9 +270,9 @@
     },
     {
       "lens": "security",
-      "raised": 0,
+      "raised": 1,
       "matched": 0,
-      "precision": 1,
+      "precision": 0,
       "recall": 0
     },
     {
@@ -277,7 +284,7 @@
     }
   ],
   "spend": {
-    "runId": "ci-swcstudiospace/realm-414-46ff2704b35d",
+    "runId": "ci-swcstudiospace/realm-431-b97ee6e362fc",
     "phase": "panel-shadow",
     "estimatedTokens": 96500
   }
