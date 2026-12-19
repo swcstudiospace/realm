@@ -164,6 +164,7 @@ void test("FF-H-10: an observed drift is proposed for reprovisioning once, with 
   r.container = { ...CLEAN, imageDigest: `sha256:${"9".repeat(64)}` };
   await r.monitor.observeDrift();
   const [proposal] = proposals(r);
+  assert.ok(proposal);
   assert.equal(proposals(r).length, 1);
   assert.equal(proposal.sessionId, "p1");
   assert.equal(proposal.payload["target"], "session");
@@ -188,6 +189,7 @@ void test("FF-H-10: the warm pool is observed: a slot for another image is audit
   await r.monitor.observeDrift();
   assert.deepEqual(r.audits.map((entry) => [entry.sessionId, entry.tool]), [["daemon", "drift.detected.pool"]]);
   const [proposal] = proposals(r);
+  assert.ok(proposal);
   assert.equal(proposals(r).length, 1);
   assert.equal(proposal.sessionId, "daemon");
   assert.equal(proposal.payload["target"], "pool");
