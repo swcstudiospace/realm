@@ -4,6 +4,12 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.42] - 2026-12-19
+
+### Fixed
+- fix(daemon): broker credential handling — no reusable bearer to the sandbox, resolver child kill, tokenFile location refusal, monotonic rate windows (Realm 20 FF-C-7,8,9,10) (#440) (5b4bb847)
+- fix(session): warm pool honesty and validation — future-dated and excess slots, disabled pool listing (Realm 20 FF-K-5,8,9) (#438) (c91fa9bb)
+
 ## [0.18.41] - 2026-12-19
 
 ### Fixed
