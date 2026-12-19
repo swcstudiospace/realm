@@ -7,8 +7,8 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { profileFor } from "../../src/capability/admit.js";
-import { derive } from "../../src/core/confinement-derive.js";
-import { parseConfinementGraph, renderConfinementOverlay } from "../../src/core/confinement-graph.js";
+import { derive, inventoryOf } from "../../src/core/confinement-derive.js";
+import { confinementDigest, parseConfinementGraph, renderConfinementOverlay } from "../../src/core/confinement-graph.js";
 import { RealmError } from "../../src/core/errors.js";
 import { loadBasePolicyFile, loadPolicyFile } from "../../src/core/policy.js";
 
@@ -46,9 +46,9 @@ function writePolicy(l: Layout, extra: object = {}): void {
   );
 }
 
-// The overlay a two-phase graph derives against the policy file as written.
-function writeOverlay(l: Layout): void {
-  const graph = JSON.stringify({
+// The two-phase graph the overlay is derived from.
+function graphTextOf(l: Layout): string {
+  return JSON.stringify({
     version: 1,
     phases: [
       { id: "fetch", justification: "sources", needs: { hosts: [GITHUB], paths: [join(l.workspace, "src")], tools: ["fs.read"] } },
@@ -56,7 +56,11 @@ function writeOverlay(l: Layout): void {
     ],
     edges: [{ from: "fetch", to: "install" }],
   });
-  const result = derive(parseConfinementGraph(graph), loadBasePolicyFile(l.policyPath));
+}
+
+// The overlay a two-phase graph derives against the policy file as written.
+function writeOverlay(l: Layout): void {
+  const result = derive(parseConfinementGraph(graphTextOf(l)), loadBasePolicyFile(l.policyPath));
   assert.equal(result.ok, true);
   writeFileSync(l.overlayPath, renderConfinementOverlay(result.overlay));
 }
@@ -177,4 +181,53 @@ void test("FF-C-6: a base root that is itself a symlink is canonicalised, so an 
   writePolicy(l, { workspaceRoots: [linkedBase] });
   const merged = loadPolicyFile(l.policyPath);
   assert.deepEqual(merged.workspaceRoots, [l.workspace, join(l.workspace, "src")]);
+});
+
+void test("FF-C-5: an overlay derived against another policy than the one on disk is refused at load, even though it still narrows it", (t) => {
+  const l = layout(t);
+  writePolicy(l);
+  writeOverlay(l);
+  assert.ok(loadPolicyFile(l.policyPath).capabilityTokens?.ceiling !== undefined);
+  writePolicy(l, { egressAllow: [GITHUB, NPM, { host: "example.org", port: 443 }] });
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("POLICY_DENIED"));
+  writeOverlay(l);
+  assert.ok(loadPolicyFile(l.policyPath).capabilityTokens?.ceiling !== undefined, "re-derived against the policy on disk, it loads");
+});
+
+void test("FF-C-5: with confinement.graphPath the overlay must be the digest of that graph", (t) => {
+  const l = layout(t);
+  const graphPath = join(l.dir, "graph.json");
+  writePolicy(l, { confinement: { overlayPath: l.overlayPath, graphPath } });
+  writeOverlay(l);
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("POLICY_DENIED"), "the named graph is absent");
+  writeFileSync(graphPath, graphTextOf(l));
+  const merged = loadPolicyFile(l.policyPath);
+  assert.equal(merged.confinement?.graphPath, graphPath, "the key survives the merge");
+  writeFileSync(graphPath, graphTextOf(l).replace("deps", "something else"));
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("POLICY_DENIED"), "another graph than the one the overlay was derived from");
+  writeFileSync(graphPath, "{");
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("SCHEMA_INVALID"), "a malformed graph");
+});
+
+void test("FF-C-5: with confinement.parityPath a grant the inventory does not admit fails the load, though the policy and the overlay both hold it", (t) => {
+  const l = layout(t);
+  const parityPath = join(l.dir, "parity.json");
+  writePolicy(l, { confinement: { overlayPath: l.overlayPath, parityPath } });
+  writeOverlay(l);
+  const all = inventoryOf(loadBasePolicyFile(l.policyPath)).grants.map((grant) => grant.id);
+  const parityOf = (grants: readonly string[]): string =>
+    JSON.stringify({ kind: "realm-env-parity-inventory", version: 1, grants, digest: confinementDigest([...grants].sort()) });
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("POLICY_DENIED"), "the named inventory is absent");
+  writeFileSync(parityPath, parityOf(all));
+  const merged = loadPolicyFile(l.policyPath);
+  assert.equal(merged.confinement?.parityPath, parityPath, "the key survives the merge");
+  assert.deepEqual(merged.egressAllow, [GITHUB]);
+  writeFileSync(parityPath, parityOf(all.filter((id) => id !== "egress:registry.npmjs.org:443")));
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("POLICY_DENIED"), "the overlay keeps npm for its install phase");
+  writeFileSync(parityPath, "{");
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("SCHEMA_INVALID"), "a malformed inventory");
+  const inside = join(l.workspace, "parity.json");
+  writeFileSync(inside, parityOf(all));
+  writePolicy(l, { confinement: { overlayPath: l.overlayPath, parityPath: inside } });
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("POLICY_DENIED"), "an inventory inside a workspace root the agent can write");
 });

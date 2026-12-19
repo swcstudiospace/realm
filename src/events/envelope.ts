@@ -43,7 +43,8 @@ export type EventName =
   | "realm.crew.handoff.failed"
   | "realm.crew.dissolved"
   | "realm.health.heal"
-  | "realm.health.escalated";
+  | "realm.health.escalated"
+  | "realm.drift.reprovision.proposed";
 
 // The reserved session scope of an event that belongs to the daemon and no session (the startup reap).
 export const DAEMON_SCOPE = "daemon";

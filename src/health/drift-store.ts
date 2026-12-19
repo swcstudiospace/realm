@@ -1,15 +1,18 @@
 // The last drift report of each session, persisted under the state directory (Realm 20 E11): <stateDir>/drift/<sessionId>.json, mode
-// 0600 in a 0700 directory, replaced atomically so a reader never sees half a report. The daemon's sentinel is the only writer; the
+// 0600 in a 0700 directory, replaced atomically so a reader never sees half a report. The file is {"report", "signature"}: the signature
+// is the daemon key's over the report digest (src/health/drift-auth.ts), and a report whose signature does not verify is not trusted.
+// The daemon's sentinel is the only writer; the
 // `realm drift` command and the doctor item read it without a daemon. A report that is absent, unreadable or not a report is a
 // typed reading, never a throw and never a pass.
 
-import { mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { atomicWriteFile, observeSha256 } from "../fs/atomic-write.js";
 import { bindRoot } from "../fs/root.js";
 import { isSessionId } from "../session/paths.js";
 import { isDriftReport, type DriftReport } from "./drift.js";
+import { driftSignatureHolds, signDriftDigest } from "./drift-auth.js";
 
 const DRIFT_DIRECTORY = "drift";
 const REPORT_SUFFIX = ".json";
@@ -17,7 +20,8 @@ const DIRECTORY_MODE = 0o700;
 
 export type DriftReading =
   | { readonly status: "absent" }
-  // A file is there and cannot be trusted: unreadable, not JSON, not the report shape, or a digest that does not recompute.
+  // A file is there and cannot be trusted: unreadable, not JSON, not the report shape, a digest that does not recompute, or a
+  // signature the daemon's key did not make.
   | { readonly status: "unreadable" }
   | { readonly status: "present"; readonly report: DriftReport };
 
@@ -39,7 +43,14 @@ export function writeDriftReport(stateDir: string, report: DriftReport): void {
   const dir = driftDirOf(stateDir);
   mkdirSync(dir, { recursive: true, mode: DIRECTORY_MODE });
   const target = join(bindRoot(dir).realPath, name);
-  atomicWriteFile(target, `${JSON.stringify(report)}\n`, { expectedPriorSha256: observeSha256(target) });
+  const signature = signDriftDigest(stateDir, report.digest);
+  atomicWriteFile(target, `${JSON.stringify({ report, signature })}\n`, { expectedPriorSha256: observeSha256(target) });
+}
+
+// Removes the session's report: the environment it described is gone, so no reader may take it for the state of a later one. An
+// absent file is not an error.
+export function removeDriftReport(stateDir: string, sessionId: string): void {
+  rmSync(join(driftDirOf(stateDir), fileNameOf(sessionId)), { force: true });
 }
 
 function errnoCode(error: unknown): string | undefined {
@@ -60,8 +71,19 @@ export function readDriftReport(stateDir: string, sessionId: string): DriftReadi
   } catch {
     return { status: "unreadable" };
   }
-  // A report is bound to the file it is read from: a copy of another session's report is not this session's.
-  return isDriftReport(parsed) && parsed.sessionId === sessionId ? { status: "present", report: parsed } : { status: "unreadable" };
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed) || Object.keys(parsed).length !== 2) {
+    return { status: "unreadable" };
+  }
+  const report: unknown = Reflect.get(parsed, "report");
+  const signature: unknown = Reflect.get(parsed, "signature");
+  // A report is bound to the file it is read from (a copy of another session's report is not this session's) and to the daemon that
+  // wrote it (a report without a verifying signature was not).
+  return isDriftReport(report) &&
+    report.sessionId === sessionId &&
+    typeof signature === "string" &&
+    driftSignatureHolds(stateDir, report.digest, signature)
+    ? { status: "present", report }
+    : { status: "unreadable" };
 }
 
 // Every session with a report file, in session id order. An absent directory lists nothing; an unreadable one is the typed

@@ -486,7 +486,7 @@ export function startBreakGlass(input: {
   const service = new BreakGlass({
     stateDir,
     config: breakGlassConfigOf(policy),
-    protectedPaths: [stateDir, input.policyPath, ...(policy.confinement?.overlayPath === undefined ? [] : [policy.confinement.overlayPath])],
+    protectedPaths: [stateDir, input.policyPath, ...[policy.confinement?.overlayPath, policy.confinement?.graphPath, policy.confinement?.parityPath].filter((path): path is string => path !== undefined)],
     uid: process.getuid?.() ?? 0,
     clock: input.clock,
     audit: (line) => {

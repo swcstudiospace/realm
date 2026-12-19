@@ -22,7 +22,7 @@ export type DriftDimensionId = (typeof DRIFT_DIMENSION_IDS)[number];
 export type DriftStatus = "ok" | "drifted";
 
 // The value an observation that could not be made reports in place of the actual value.
-const DRIFT_UNAVAILABLE = "unavailable";
+export const DRIFT_UNAVAILABLE = "unavailable";
 // The hardening value of a container that conforms to the profile.
 const DRIFT_CONFORMING = "conforming";
 // The longest expected or actual value a report carries.

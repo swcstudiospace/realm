@@ -10,9 +10,11 @@
 //   (c) compare() classifies every grant as reproduced, tightened or WIDENED. Any WIDENED grant fails closed: the
 //       CLI exits 1 and the loader refuses the overlay with POLICY_DENIED.
 //
-// The grant inventory is derived in-repo from the loaded policy and the keys documented in docs/policy-reference.md.
-// The external environment-parity baseline is not available to this repository, so inventory.source is
-// "in-repo-derived" and every report says the external baseline has not been consumed yet.
+// The grant inventory is derived in-repo from the loaded policy and the keys documented in docs/policy-reference.md, so
+// comparing an overlay with it alone is self-referential (inventory.source is "in-repo-derived"). When the policy names an
+// environment-parity inventory (confinement.parityPath, src/core/confinement-parity.ts), compare() also holds every grant that
+// stays in force to it: a grant the inventory does not admit is WIDENED even when the base policy and the overlay both keep it.
+// Without one, the report says the external baseline has not been consumed.
 
 import type { Policy } from "../contract/validate.js";
 import {
@@ -27,6 +29,7 @@ import {
   type ConfinementOverlay,
   type ConfinementTool,
 } from "./confinement-graph.js";
+import type { ParityInventory } from "./confinement-parity.js";
 import { makeRealmError } from "./errors.js";
 
 // The kinds of grant a confinement overlay can carry and the base policy can hold.
@@ -60,7 +63,8 @@ export interface GrantComparison {
 // The comparison of every overlay grant against the base inventory, with the overall verdict.
 export interface ComparisonReport {
   readonly source: "in-repo-derived";
-  readonly baseline: "external baseline not yet consumed";
+  // Whether the comparison held the grants to an environment-parity inventory.
+  readonly baseline: "external baseline not yet consumed" | "environment-parity inventory consumed";
   readonly entries: readonly GrantComparison[];
   readonly reproduced: number;
   readonly tightened: number;
@@ -178,8 +182,10 @@ function derivedGrantsOf(overlay: ConfinementOverlay, inventory: GrantInventory)
 
 // Compares an overlay with a base inventory, grant by grant. Every base grant is reproduced (the overlay keeps it) or
 // tightened (the overlay drops it, or narrows a root to a path inside it). A grant the overlay holds that the base does
-// not is WIDENED, except a path inside a base root, which is the narrowing of that root and has no entry of its own.
-export function compare(overlay: ConfinementOverlay, inventory: GrantInventory): ComparisonReport {
+// not is WIDENED, except a path inside a base root, which is the narrowing of that root and has no entry of its own. With an
+// environment-parity inventory, every grant left in force (the base's own included) must also be one the inventory admits, or a
+// path inside a root it admits; a grant it does not admit is WIDENED.
+export function compare(overlay: ConfinementOverlay, inventory: GrantInventory, parity?: ParityInventory): ComparisonReport {
   const derived = derivedGrantsOf(overlay, inventory);
   const derivedIds = new Set(derived.map((grant) => grant.id));
   const baseIds = new Set(inventory.grants.map((grant) => grant.id));
@@ -199,12 +205,30 @@ export function compare(overlay: ConfinementOverlay, inventory: GrantInventory):
       entries.push({ grant: grant.id, kind: grant.kind, status: "WIDENED" });
     }
   }
+  if (parity !== undefined) {
+    const admitted = new Set(parity.grants);
+    const admittedRoots = parity.grants.filter((id) => id.startsWith(ROOT_PREFIX)).map((id) => id.slice(ROOT_PREFIX.length));
+    for (const grant of derived) {
+      const inParity =
+        admitted.has(grant.id) ||
+        (grant.kind === "workspace-root" && admittedRoots.some((root) => isPathInside(root, grant.id.slice(ROOT_PREFIX.length))));
+      if (inParity) {
+        continue;
+      }
+      const at = entries.findIndex((entry) => entry.grant === grant.id);
+      if (at >= 0) {
+        entries[at] = { grant: grant.id, kind: grant.kind, status: "WIDENED" };
+      } else {
+        entries.push({ grant: grant.id, kind: grant.kind, status: "WIDENED" });
+      }
+    }
+  }
   entries.sort((left, right) => byCodeUnit(left.grant, right.grant));
   const count = (status: GrantStatus): number => entries.filter((entry) => entry.status === status).length;
   const widened = count("WIDENED");
   return {
     source: inventory.source,
-    baseline: "external baseline not yet consumed",
+    baseline: parity === undefined ? "external baseline not yet consumed" : "environment-parity inventory consumed",
     entries,
     reproduced: count("reproduced"),
     tightened: count("tightened"),
@@ -221,8 +245,9 @@ interface AskedGrant {
 // Derives the overlay a graph needs from a base policy, with the grant-by-grant trace and the comparison against the
 // base inventory. The base is only read. A grant the base does not hold is refused, named in the trace with
 // POLICY_DENIED, and left out of the overlay (and out of the phase contracts); the result is then not ok. The same
-// graph and policy always give the same result, in the same order.
-export function derive(graph: ConfinementGraph, base: Policy): DerivationResult {
+// graph and policy always give the same result, in the same order. With an environment-parity inventory the comparison also
+// holds the derived grants to it (compare).
+export function derive(graph: ConfinementGraph, base: Policy, parity?: ParityInventory): DerivationResult {
   const inventory = inventoryOf(base);
   const baseIds = new Set(inventory.grants.map((grant) => grant.id));
   const baseRoots = base.workspaceRoots;
@@ -294,7 +319,7 @@ export function derive(graph: ConfinementGraph, base: Policy): DerivationResult 
     })),
     edges: graph.edges,
   };
-  const comparison = compare(overlay, inventory);
+  const comparison = compare(overlay, inventory, parity);
   return { ok: comparison.ok && !trace.some((entry) => entry.outcome === "refused"), overlay, trace, comparison };
 }
 
@@ -324,11 +349,11 @@ function basisOf(id: string, kind: GrantKind, baseIds: ReadonlySet<string>, base
 //   workspaceRoots   the overlay's roots that lie inside a base root;
 //   shellEnabled     the base value, and the overlay's ceiling carries exec.shell;
 //   capabilityTokens the base, plus the ceiling that profileFor applies to every host's profile;
-//   confinement      the base's overlayPath, plus `resolved`: the phase contracts and edges the daemon switches over.
+//   confinement      the base's overlayPath, graphPath and parityPath, plus `resolved`: the phase contracts and edges the daemon switches over.
 // An overlay applied to a policy whose capabilityTokens.mode is not enforce is refused with POLICY_DENIED (see below).
 // The base policy value is not modified.
-export function applyConfinementOverlay(policy: Policy, overlay: ConfinementOverlay): Policy {
-  if (!compare(overlay, inventoryOf(policy)).ok) {
+export function applyConfinementOverlay(policy: Policy, overlay: ConfinementOverlay, parity?: ParityInventory): Policy {
+  if (!compare(overlay, inventoryOf(policy), parity).ok) {
     throw makeRealmError("POLICY_DENIED");
   }
   const initial = overlay.phases.find((phase) => phase.id === overlay.initial);
@@ -343,7 +368,7 @@ export function applyConfinementOverlay(policy: Policy, overlay: ConfinementOver
     throw makeRealmError("POLICY_DENIED");
   }
   const initialKeys = new Set(initial.egress.map(egressKey));
-  const overlayPath = policy.confinement?.overlayPath;
+  const { overlayPath, graphPath, parityPath } = policy.confinement ?? {};
   return {
     ...policy,
     egressAllow: policy.egressAllow.filter((rule) => initialKeys.has(egressKey(rule))),
@@ -352,6 +377,8 @@ export function applyConfinementOverlay(policy: Policy, overlay: ConfinementOver
     capabilityTokens: { ...tokens, ceiling: overlay.capabilities },
     confinement: {
       ...(overlayPath === undefined ? {} : { overlayPath }),
+      ...(graphPath === undefined ? {} : { graphPath }),
+      ...(parityPath === undefined ? {} : { parityPath }),
       resolved: { initial: overlay.initial, phases: overlay.phases, edges: overlay.edges },
     },
   };

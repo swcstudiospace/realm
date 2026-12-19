@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validate } from "../../src/contract/validate.js";
 import { derive, inventoryOf } from "../../src/core/confinement-derive.js";
-import { parseConfinementGraph, renderConfinementOverlay, type ConfinementOverlay } from "../../src/core/confinement-graph.js";
+import { confinementDigest, parseConfinementGraph, renderConfinementOverlay, type ConfinementOverlay } from "../../src/core/confinement-graph.js";
 import { runChecks } from "../../src/doctor/checks.js";
 import { confinementCheck, type ConfinementProbe } from "../../src/doctor/confinement-check.js";
 
@@ -66,12 +66,7 @@ void test("E4: an overlay that widens a grant fails, naming the kinds and the fi
   assert.match(result.fix ?? "", /realm confinement derive/);
 });
 
-void test("E4: an overlay derived against a different policy warns, and an unreadable one fails with its catalogue code", () => {
-  const stale: ConfinementOverlay = { ...overlayOf([GITHUB]), inventoryDigest: `sha256:${"0".repeat(64)}` };
-  const warned = confinementCheck({ probe: () => overlayReading(stale) });
-  assert.equal(warned.status, "warn");
-  assert.match(warned.detail, /derived against a different policy/);
-  assert.notEqual(warned.fix, null);
+void test("E4: an unreadable overlay fails with its catalogue code, and a policy that cannot be loaded is not evaluated", () => {
   const failed = confinementCheck({ probe: () => ({ kind: "fault", code: "SCHEMA_INVALID" }) });
   assert.equal(failed.status, "fail");
   assert.match(failed.detail, /\(SCHEMA_INVALID\)/);
@@ -82,6 +77,38 @@ void test("E4: an overlay derived against a different policy warns, and an unrea
   });
   assert.equal(unloadable.status, "warn");
   assert.match(unloadable.detail, /not evaluated/);
+});
+
+void test("FF-C-5: the default probe fails an overlay derived against another policy, and reports the inventory consumed when one is named", (t) => {
+  const { dir, workspace } = scratch(t);
+  const policyPath = join(dir, "policy.json");
+  const overlayPath = join(dir, "overlay.json");
+  const parityPath = join(dir, "parity.json");
+  const policy = { workspaceRoots: [workspace], egressAllow: [GITHUB, NPM], confinement: { overlayPath, parityPath } };
+  writeFileSync(policyPath, JSON.stringify(policy));
+  const base = validate("policy", policy);
+  assert.ok(base.ok);
+  const graph = JSON.stringify({
+    version: 1,
+    phases: [{ id: "only", justification: "the task", needs: { hosts: [GITHUB], paths: [workspace], tools: ["fs.read"] } }],
+    edges: [],
+  });
+  writeFileSync(overlayPath, renderConfinementOverlay(derive(parseConfinementGraph(graph), base.value).overlay));
+  const grants = inventoryOf(base.value).grants.map((grant) => grant.id);
+  writeFileSync(parityPath, JSON.stringify({ kind: "realm-env-parity-inventory", version: 1, grants, digest: confinementDigest([...grants].sort()) }));
+  const passed = confinementCheck({ policyPath });
+  assert.equal(passed.status, "pass", passed.detail);
+  assert.match(passed.detail, /held to the environment-parity inventory/);
+  const without = grants.filter((id) => id !== "egress:github.com:443");
+  writeFileSync(parityPath, JSON.stringify({ kind: "realm-env-parity-inventory", version: 1, grants: without, digest: confinementDigest([...without].sort()) }));
+  const widened = confinementCheck({ policyPath });
+  assert.equal(widened.status, "fail");
+  assert.match(widened.detail, /widens 1 grant\(s\) of the policy or of its environment-parity inventory \(egress\)/);
+  writeFileSync(policyPath, JSON.stringify({ ...policy, egressAllow: [GITHUB, NPM, { host: "example.org", port: 443 }] }));
+  writeFileSync(parityPath, JSON.stringify({ kind: "realm-env-parity-inventory", version: 1, grants, digest: confinementDigest([...grants].sort()) }));
+  const stale = confinementCheck({ policyPath });
+  assert.equal(stale.status, "fail", "the loader refuses an overlay derived against another policy");
+  assert.match(stale.detail, /\(POLICY_DENIED\)/);
 });
 
 function scratch(t: TestContext): { readonly dir: string; readonly workspace: string } {

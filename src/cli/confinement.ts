@@ -7,6 +7,8 @@
 //     the --json output) at the path named by the policy key confinement.overlayPath. Exit 0 only when no grant was
 //     refused and none is WIDENED; exit 1 otherwise, and for a graph or policy that cannot be loaded. The output is
 //     deterministic: the same graph and policy give the same bytes.
+//     When the policy names confinement.parityPath, the comparison also holds every grant left in force to that
+//     environment-parity inventory (a grant it does not admit is WIDENED) and says so instead of "not yet consumed".
 //
 //   realm confinement phase [--workspace <absolute path>] [--to <phase> [--fence <fencing token>]]
 //     Asks the daemon (control method egress-phase) for the confinement phase the workspace's session is in, or
@@ -36,7 +38,7 @@ import {
   renderConfinementOverlay,
 } from "../core/confinement-graph.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
-import { loadBasePolicyFile, loadPolicyFile } from "../core/policy.js";
+import { loadBasePolicyFile, loadPolicyFile, readConfinementParity } from "../core/policy.js";
 import type { Policy } from "../contract/validate.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { buildConfinementProof } from "../daemon/confinement-proof.js";
@@ -180,7 +182,7 @@ function textReport(result: DerivationResult): string {
 function runDerive(parsed: Extract<Parsed, { command: "derive" }>, deps: ConfinementDeps): CliResult {
   try {
     const base = (deps.readBasePolicy ?? loadBasePolicyFile)(deps.policyPath);
-    const result = derive(parseConfinementGraph(readBoundedText(parsed.graph)), base);
+    const result = derive(parseConfinementGraph(readBoundedText(parsed.graph)), base, readConfinementParity(base));
     const stdout = parsed.json
       ? `${JSON.stringify({ ok: result.ok, overlay: result.overlay, trace: result.trace, comparison: result.comparison }, null, 2)}\n`
       : textReport(result);

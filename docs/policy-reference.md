@@ -31,7 +31,8 @@ Loading rules (`loadPolicyFile`, `src/core/policy.ts`):
 - The brokered capability registry (`compileBrokerRegistry`, `src/core/broker-registry.ts`) is compiled
   from `gitCredentials` and `brokers` at load; an invalid declaration, a duplicate id or the reserved
   id `git` throws `SCHEMA_INVALID` (see `brokers`).
-- A policy that names `confinement.overlayPath` is merged with that overlay at load
+- A policy that names `confinement.overlayPath` is bound to that overlay's digests, held to `confinement.parityPath`
+  when it names one, and merged with the overlay at load
   (`loadPolicyFile` and `loadPolicyFileDetailed`; see `confinement`). `loadBasePolicyFile` returns the
   policy exactly as the file states it, and is what `realm confinement derive` and the `confinement`
   doctor item compare against.
@@ -630,15 +631,23 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
 
 ## `confinement`
 
-- **Type:** `object` with the one optional member `overlayPath`, and no other key (the `confinement`
-  property of `src/core/policy.schema.json`; `ConfinementPolicy` and the optional `Policy.confinement` in
-  `src/contract/validate.ts`). Realm 20, E4 and E10.
+- **Type:** `object` with the optional members `overlayPath`, `graphPath` and `parityPath`, and no other key (the
+  `confinement` property of `src/core/policy.schema.json`; `ConfinementPolicy` and the optional `Policy.confinement`
+  in `src/contract/validate.ts`). Realm 20, E4 and E10.
   - `overlayPath`: `string`, the absolute path of an overlay file derived from a confinement graph.
+  - `graphPath`: `string`, the absolute path of that confinement graph. When set, the loader refuses
+    (`POLICY_DENIED`) an overlay whose `graphDigest` is not the digest of this graph.
+  - `parityPath`: `string`, the absolute path of an environment-parity inventory (below). When set, the comparison
+    also holds every grant left in force to it.
 - **Default:** absent. No overlay is merged, and egress, workspace roots, shell and capabilities are the policy
   file's own.
 - **Effect:** the overlay is a separate file, never written by Realm and never an edit of the policy file.
-  `loadPolicyFile` reads it, requires it to lie outside the workspace roots (as the policy file must), checks it
-  with `compare`, and merges it with `applyConfinementOverlay`. The merge only intersects:
+  `loadPolicyFile` reads it, requires it to lie outside the workspace roots (as the policy file must), binds it to
+  what it claims to be derived from, checks it with `compare`, and merges it with `applyConfinementOverlay`. The
+  binding refuses (`POLICY_DENIED`) an overlay whose `inventoryDigest` is not the digest of the grant inventory of
+  the policy file as it reads now (the overlay was derived against another policy, so re-derive it), and, with
+  `graphPath`, one whose `graphDigest` is not that graph's. `graphPath` and `parityPath` are read like the overlay
+  (absolute, outside the workspace roots). The merge only intersects:
   - `egressAllow`: the policy's own rules that the overlay's initial phase names;
   - `workspaceRoots`: the overlay's paths that lie inside a policy root;
   - `shellEnabled`: the policy's value, and the overlay's capabilities carry `exec.shell`;
@@ -694,8 +703,20 @@ Other lanes consume this API; it is deliberately small.
 - `inventoryOf(policy)` returns the grant inventory of a policy: `{ source: "in-repo-derived", grants }`, each grant
   `{ id, kind }` with ids `egress:<host>:<port>`, `workspace-root:<path>`, `capability:<host or *>:<capability>`
   (`*` is every host without an entry in `capabilityTokens.profiles`), `shell:enabled` and `credential:<pattern>`,
-  sorted by id. The external environment-parity baseline is not available to this repository, so the source is
-  `in-repo-derived` and every report states `external baseline not yet consumed`.
+  sorted by id. Without a `confinement.parityPath` the source is `in-repo-derived` and every report states
+  `external baseline not yet consumed`: the comparison is against the policy the overlay was derived from.
+- The environment-parity inventory (`src/core/confinement-parity.ts`) is the document that declares which grants an
+  environment may hold at all, independently of the policy file and the graph: `{"kind":
+  "realm-env-parity-inventory", "version": 1, "grants": [<grant ids>], "digest": "sha256:<hex>"}`, the digest being
+  `confinementDigest` over the sorted, unique ids. The parser is closed and fails with `SCHEMA_INVALID` on any other
+  member, a repeated grant or a digest that does not recompute. With it, `compare(overlay, inventory, parity)` also
+  marks `WIDENED` every grant left in force (the base policy's own included) that the inventory does not admit
+  (a root inside an admitted root is a narrowing, not a widening), and the report states
+  `environment-parity inventory consumed`; so a grant that the policy and the overlay both over-grant fails the load
+  and `derive` instead of passing as reproduced. The external programme's own inventory is not available to this
+  repository: the document is the format this build consumes, and what lists the grants is the operator's.
+  Per-phase scoping of paths, tools and brokered capabilities, and a retirement proof for the manual policy, are not
+  implemented: only egress is per-phase.
 - `derive(graph, basePolicy)` returns `{ ok, overlay, trace, comparison }`. The base is only read. A grant that
   a phase asks for and the base does not hold (an egress rule, a path outside every root, `exec.shell` while
   `shellEnabled` is false) is refused with `POLICY_DENIED`, named in the trace with its phases, and left out of the
@@ -705,7 +726,7 @@ Other lanes consume this API; it is deliberately small.
   (false on any `WIDENED`). A base grant the overlay keeps is reproduced, one it drops or narrows is tightened, and
   a grant the overlay holds that the base does not is `WIDENED` (a path inside a base root is a narrowing of that
   root, not a widening). Any `WIDENED` grant fails closed: the CLI exits 1 and the policy load refuses.
-- `applyConfinementOverlay(policy, overlay)` is the merge described above; it throws `POLICY_DENIED` when
+- `applyConfinementOverlay(policy, overlay, parity?)` is the merge described above; it throws `POLICY_DENIED` when
   `compare` is not ok.
 
 `realm confinement derive --graph <file> [--json]` prints the overlay, the trace and the comparison, writes
@@ -713,8 +734,9 @@ nothing, and exits 1 on any refused or `WIDENED` grant, and for a graph that is 
 output is deterministic: the same graph and policy give the same bytes. Save the overlay (the `overlay` member of
 the `--json` output, for example `realm confinement derive --graph graph.json --json | jq .overlay > overlay.json`)
 outside the workspace roots and name it in `confinement.overlayPath`. The `realm doctor` item `confinement` (before
-`host-plugins`) reports the overlay's state: pass with the reproduced and tightened counts, warn when it was
-derived against a different policy, fail when it is unreadable, malformed, widens a grant, or sits beside `capabilityTokens.mode` other than `enforce`.
+`host-plugins`) reports the overlay's state: pass with the reproduced and tightened counts, fail when it is
+unreadable, malformed, derived against a different policy or another graph than the ones named, widens a grant
+(of the policy or of the parity inventory), or sits beside `capabilityTokens.mode` other than `enforce`.
 
 ### Per-phase egress contracts (`src/runtime/egress-contract.ts`)
 

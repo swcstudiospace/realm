@@ -10,6 +10,8 @@ import type { Policy } from "../contract/validate.js";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { loadPolicyFile } from "../core/policy.js";
 import { policyDigest } from "../health/digest.js";
+import { warmPoolPolicyOf } from "./warm-pool-host.js";
+import { scanWarmSlots } from "../session/warm-pool.js";
 import { createDriftObserver, loadToolchainBaseline, pinnedImageDigest } from "../health/drift-observer.js";
 import { startHealthMonitor, type HealAttemptResult, type HealthMonitor } from "../health/monitor.js";
 import { newCorrelationId } from "../observe/ids.js";
@@ -110,6 +112,8 @@ export function startDaemonHealth(inputs: DaemonHealthInputs): HealthMonitor | u
         readOciConfig: options.readOciConfig ?? readHostOciConfig,
         readProcStatus: options.readProcStatus ?? readHostProcStatus,
       }),
+      // The warm pool's slots are observed against the configured image and the pool's own readiness window.
+      pool: { scan: () => scanWarmSlots(inputs.stateDir), image: inputs.config.image, maxAgeMs: () => warmPoolPolicyOf(policy).maxAgeMs },
       policyDigestNow: () => {
         try {
           return policyDigest(loadPolicyFile(options.policyPath));

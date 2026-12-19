@@ -3,7 +3,8 @@
 //   realm drift [--json] [--workspace <absolute path>]
 //
 // It reads the report the daemon's sentinel persisted under the state directory and runs no probe of its own, so it works without a
-// daemon and cannot touch the sandbox. Exit 0 when the report is clean; exit 1 when it is drifted, and also when there is no report
+// daemon and cannot touch the sandbox. Exit 0 when the report is clean and current; exit 1 when it is drifted or stale (the sentinel that
+// wrote it has not written a newer one, so the session may be gone or the daemon dead), and also when there is no report
 // to read (the sentinel has not observed the session, or the file cannot be trusted): an environment that has not been shown to match
 // its baseline is not reported as matching. Exit 2 is a usage error. The workspace defaults to the current directory.
 //
@@ -18,7 +19,7 @@ import { readDriftReport } from "../health/drift-store.js";
 import type { CliResult } from "./main.js";
 
 const DRIFT_USAGE =
-  "Usage: realm drift [--json] [--workspace <absolute path>] (prints the last drift report of the workspace's session; exit 0 when clean, 1 when drifted or no report can be read, 2 on a usage error)";
+  "Usage: realm drift [--json] [--workspace <absolute path>] (prints the last drift report of the workspace's session; exit 0 when clean and current, 1 when drifted, stale or no report can be read, 2 on a usage error)";
 
 interface DriftDeps {
   readonly stateDir: string;
@@ -93,7 +94,7 @@ export function runDriftCommand(words: readonly string[], deps: DriftDeps): CliR
   const { report } = reading;
   const stale = isDriftReportStale(report, deps.now().getTime());
   return {
-    exitCode: report.drifted ? 1 : 0,
+    exitCode: report.drifted || stale ? 1 : 0,
     stdout: args.json ? `${JSON.stringify(report)}\n` : textOf(report, stale),
     stderr: stale ? `realm drift: the report for session ${sessionId} is stale\n` : "",
   };
