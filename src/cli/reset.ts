@@ -31,7 +31,7 @@ import { parseResetTarget, type ScratchItem } from "../core/reset-contract.js";
 import { sendRequest, type ControlSelection } from "../daemon/channel.js";
 import { connectDaemon, selectionOf, sendDown, type DaemonClient } from "../daemon/client.js";
 import type { EventEmitter } from "../events/emitter.js";
-import { emitResetCompleted } from "../events/lifecycle-events.js";
+import { emitResetCompleted, type ResetFact } from "../events/lifecycle-events.js";
 import { bindRoot } from "../fs/root.js";
 import { resolveQuotaLimits } from "../quotas/quotas.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "../runtime/config.js";
@@ -45,6 +45,7 @@ import {
   runReset,
   type ResetDeps,
   type ResetOutcome,
+  type ResetStatusEntry,
   type ResetPlan,
   type ResetPorts,
 } from "../session/reset.js";
@@ -304,18 +305,59 @@ function outcomeResult(result: ResetOutcome): CliResult {
   };
 }
 
-// Reports a finished reset, or a finished rollback of one, to the events spool: one realm.reset.completed under the session.
-function reportReset(deps: ResetCliDeps, stateRoot: string, now: () => Date, result: ResetOutcome): void {
-  const { journal } = result;
+// Reports how a reset, or a rollback of one, ended to the events spool: one realm.reset.completed under the session.
+function reportReset(deps: ResetCliDeps, stateRoot: string, now: () => Date, fact: ResetFact): void {
   withSeamEvents({ stateDir: stateRoot, events: deps.events, now }, (events) => {
-    emitResetCompleted(events, {
-      sessionId: journal.sessionId,
-      resetId: journal.resetId,
-      outcome: result.outcome,
-      ...(journal.receipt === undefined ? {} : { receiptDigest: journal.receipt.digest }),
-      ...(journal.failure === undefined ? {} : { failure: { step: journal.failure.step, code: journal.failure.code } }),
-    });
+    emitResetCompleted(events, fact);
   });
+}
+
+// The journal a reset whose rollback could not finish left behind, or undefined when it cannot be read. An unreadable journal
+// has no reset id to report under; the operator still receives RESET_ROLLBACK_FAILED, and `realm reset status` names the fault.
+function stuckJournal(stateRoot: string, sessionId: string): ResetStatusEntry | undefined {
+  try {
+    return resetStatus(stateRoot, sessionId).find((entry) => entry.state === "rollback-failed");
+  } catch {
+    return undefined;
+  }
+}
+
+// Runs a reset or a rollback and reports how it ended. A returned outcome is reported as committed or rolled-back. A reset
+// whose rollback could not finish throws RESET_ROLLBACK_FAILED after publishing a `rollback-failed` journal: it has ended
+// too, and is reported from that journal as rollback-failed before the error propagates. Any other throw ended nothing: a
+// refusal before the reset began, or an interruption that the next run or rollback resumes and then reports.
+async function reported(
+  deps: ResetCliDeps,
+  stateRoot: string,
+  now: () => Date,
+  sessionId: string,
+  work: () => Promise<ResetOutcome>,
+): Promise<ResetOutcome> {
+  let result: ResetOutcome;
+  try {
+    result = await work();
+  } catch (error) {
+    const stuck = error instanceof RealmError && error.code === "RESET_ROLLBACK_FAILED" ? stuckJournal(stateRoot, sessionId) : undefined;
+    if (stuck !== undefined) {
+      reportReset(deps, stateRoot, now, {
+        sessionId: stuck.sessionId,
+        resetId: stuck.resetId,
+        outcome: "rollback-failed",
+        ...(stuck.failure === undefined ? {} : { failure: { step: stuck.failure.step, code: stuck.failure.code } }),
+        ...(stuck.rollbackError === undefined ? {} : { rollbackCode: stuck.rollbackError }),
+      });
+    }
+    throw error;
+  }
+  const { journal } = result;
+  reportReset(deps, stateRoot, now, {
+    sessionId: journal.sessionId,
+    resetId: journal.resetId,
+    outcome: result.outcome,
+    ...(journal.receipt === undefined ? {} : { receiptDigest: journal.receipt.digest }),
+    ...(journal.failure === undefined ? {} : { failure: { step: journal.failure.step, code: journal.failure.code } }),
+  });
+  return result;
 }
 
 export async function runResetCommand(words: readonly string[], deps: ResetCliDeps): Promise<CliResult> {
@@ -357,12 +399,10 @@ export async function runResetCommand(words: readonly string[], deps: ResetCliDe
       return planResult(await planReset(resetDeps, sessionId), args.json);
     }
     if (args.kind === "run") {
-      const ran = await runReset(resetDeps, sessionId, args.confirm);
-      reportReset(deps, stateRoot, now, ran);
+      const ran = await reported(deps, stateRoot, now, sessionId, () => runReset(resetDeps, sessionId, args.confirm));
       return outcomeResult(ran);
     }
-    const rolledBack = await rollbackReset(resetDeps, sessionId);
-    reportReset(deps, stateRoot, now, rolledBack);
+    const rolledBack = await reported(deps, stateRoot, now, sessionId, () => rollbackReset(resetDeps, sessionId));
     return {
       exitCode: 0,
       stdout: `${JSON.stringify({ outcome: "rolled-back", resetId: rolledBack.journal.resetId, failure: rolledBack.journal.failure })}\n`,

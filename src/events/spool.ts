@@ -243,12 +243,14 @@ export function createSpoolSink(options: SpoolSinkOptions): SpoolSink {
     } catch {
       content = undefined;
     }
-    if (content !== expected) {
-      // This was another holder's lock. Restore it when the path is still free; if a third process already took the lock, the
-      // displaced holder's ownership check fails its delivery before it persists anything.
-      tryLink(moved, lockPath);
-    }
+    const displaced = content !== expected && !tryLink(moved, lockPath);
     rmSync(moved, { force: true });
+    if (displaced) {
+      // This was another holder's lock and a third process took the path before it could be put back: that holder has lost its
+      // lock. Its ownership check fails its own delivery, and this delivery fails too ("lock", counted and logged as dropped by
+      // the emitter), so the loss is explicit on both sides rather than a lock that silently vanished.
+      throw new SpoolFailure("lock");
+    }
     return content === expected;
   };
 

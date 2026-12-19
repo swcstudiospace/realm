@@ -95,13 +95,15 @@ export function emitCleanRoomCompleted(events: Emitter, fact: CleanRoomFact): vo
   });
 }
 
-// What a finished reset (or a finished rollback of one) reports.
+// What a finished reset (or a finished rollback of one) reports. A reset whose rollback could not finish is `rollback-failed`,
+// with the code the undo failed on.
 export interface ResetFact {
   readonly sessionId: string;
   readonly resetId: string;
-  readonly outcome: "committed" | "rolled-back";
+  readonly outcome: "committed" | "rolled-back" | "rollback-failed";
   readonly receiptDigest?: string;
   readonly failure?: { readonly step: string; readonly code: string };
+  readonly rollbackCode?: string;
 }
 
 // Emits `realm.reset.completed`, joined to the `reset.begin` and `reset.end` audit lines by the reset id.
@@ -115,6 +117,7 @@ export function emitResetCompleted(events: Emitter, fact: ResetFact): void {
       outcome: fact.outcome,
       ...(fact.receiptDigest === undefined ? {} : { receiptDigest: fact.receiptDigest }),
       ...(fact.failure === undefined ? {} : { failureStep: fact.failure.step, failureCode: fact.failure.code }),
+      ...(fact.rollbackCode === undefined ? {} : { rollbackCode: fact.rollbackCode }),
     },
   });
 }
