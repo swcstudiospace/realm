@@ -28,10 +28,10 @@ See: .planning/PROJECT.md (updated 2026-11-20)
 
 ## Current Position
 
-Phase: 110
+Phase: 111
 Plan: Complete
-Status: Milestone v18.0 phases shipped (audit pending); 0.18.x follow-ons through #412 landed; Phase 110 FSM lifecycle contract (Realm 20 E3, SPE-51388) merged at review 5/5 with all CI green
-Last activity: 2026-12-18 — Phase 110 FSM lifecycle contract (#412) merged (squash ae2a0f4d): the published lifecycle contract, contractVersion on every state snapshot, and state.transition.rejected events, with the tree-wide completion and gate admissions the review loop required. NOT yet live: the resident daemon serves the contract only after the live checkout is ff'd to main, rebuilt and the daemon restarted — that deploy is a separate commission.
+Status: Milestone v18.0 phases shipped (audit pending); 0.18.x follow-ons through #414 landed; Phase 111 binding receipts + pre-flight service (Realm 20 E1+E6, SPE-51387/SPE-51390) merged under the owner's 2026-12-19 score-skip-on-green-CI ruling with all CI green (no 5/5 claimed)
+Last activity: 2026-12-19 — Phase 111 binding receipts and pre-flight as a service (#414) merged (squash c777ced5): the binding-receipt contract (realm-binding-receipt v1.0) and the realm preflight issue/verify service, live-proven on the final head against the live daemon (issue → verify accepted; a 30-second receipt refused as expired at the seam). Merge basis: the owner's standing ruling of 2026-12-19 (Code Review score skipped where CI is fully green), recorded on the PR — not an exception; the review hierarchy produced no score for the final head (quota), and the last computed score (4/5, its one major F-1 fixed and regression-tested) stands un-re-scored. NOT yet live: the resident daemon serves the new CLI only after the live checkout is ff'd to main, rebuilt and the daemon restarted — that deploy is a separate commission.
 
 ## Current Recovery Boundaries
 
