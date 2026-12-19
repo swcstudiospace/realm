@@ -31,7 +31,7 @@ interface Harness {
   readonly stateDir: string;
   readonly audits: AuditEntryInput[];
   readonly resolved: { host: string; repo: string }[];
-  readonly clock: { now: number };
+  readonly clock: { now: number; mono: number };
   readonly setState: (state: State) => void;
 }
 
@@ -53,7 +53,7 @@ function harness(t: TestContext, options: HarnessOptions = {}): Harness {
   });
   const audits: AuditEntryInput[] = [];
   const resolved: { host: string; repo: string }[] = [];
-  const clock = { now: NOW };
+  const clock = { now: NOW, mono: 5_000 };
   let state: State = options.state ?? "active";
   const recording = (_dir: string, input: AuditEntryInput): void => {
     audits.push(input);
@@ -70,6 +70,7 @@ function harness(t: TestContext, options: HarnessOptions = {}): Harness {
         return Promise.resolve({ username: "x-access-token", password: TOKEN });
       }),
     nowMs: () => clock.now,
+    monotonicMs: () => clock.mono,
     ...(options.fenceGate === undefined ? {} : { fenceGate: options.fenceGate }),
     ...(options.realAudit === true ? {} : { audit: options.audit ?? recording }),
   });
@@ -238,7 +239,7 @@ void test("more than 20 requests in a minute are refused POLICY_DENIED without r
   assert.equal(h.resolved.length, 20);
   assert.equal(await refusedWith(h.broker.request(REQUEST)), "POLICY_DENIED");
   assert.equal(h.resolved.length, 20);
-  h.clock.now += 60_000;
+  h.clock.mono += 60_000;
   assert.equal((await h.broker.request(REQUEST)).password, TOKEN);
 });
 

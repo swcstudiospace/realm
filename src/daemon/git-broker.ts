@@ -33,6 +33,8 @@ export interface GitBrokerOptions {
   readonly readState: () => State;
   readonly resolve: GitCredentialResolver;
   readonly nowMs: () => number;
+  // The monotonic clock (ms) the rate windows are measured on. Absent, performance.now(); a test passes its own.
+  readonly monotonicMs?: () => number;
   // The egress admission of the session's current confinement phase (Realm 20, E10): called with the https destination
   // (host, 443) after the host and repository allowlists. It throws EGRESS_DENIED when the phase's contract does not
   // name that connection class. Absent, no phase contract applies.
@@ -58,6 +60,7 @@ export function createGitBroker(options: GitBrokerOptions): GitBroker {
     readState: options.readState,
     resolve: (_capability, host, repo) => options.resolve(host, repo),
     nowMs: options.nowMs,
+    ...(options.monotonicMs === undefined ? {} : { monotonicMs: options.monotonicMs }),
     ...(options.admitEgress === undefined ? {} : { admitEgress: options.admitEgress }),
     ...(options.fenceGate === undefined ? {} : { fenceGate: options.fenceGate }),
     ...(options.audit === undefined ? {} : { audit: options.audit }),
