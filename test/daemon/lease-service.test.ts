@@ -558,7 +558,6 @@ void test("FF-L-10: the recover op quarantines an unreadable record without need
   writeFileSync(join(r.stateDir, "leases", `${SESSION}.lease.json`), "{ corrupt");
   assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined }); }), "LEASE_STORE_FAILED");
   const result = r.service.control({ sessionId: SESSION, live: false, params: { op: "recover" } });
-  assert.equal(result.op, "recover");
   assert.equal(result.op === "recover" && result.recovered, true);
   assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined }); }), undefined, "the session is unfenced again");
   assert.equal(codeOf(() => r.service.control({ sessionId: SESSION, live: false, params: { op: "acquire", holder: "driver-b" } })), "REALM_NOT_ACTIVE", "recover is the one op that needs no live session");

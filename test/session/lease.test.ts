@@ -108,7 +108,7 @@ void test("FF-L-2: the same holder label acquiring again while live is refused L
   assert.equal(codeOf(() => w.store().acquire(SESSION, "driver-a", POLICY)), "LEASE_HELD");
   const state = w.store().read(SESSION);
   assert.equal(state?.lease?.token, first.token, "the live lease is untouched");
-  assert.equal(state?.lease?.expiresAt, first.expiresAt, "a refused acquire extends nothing");
+  assert.equal(state.lease.expiresAt, first.expiresAt, "a refused acquire extends nothing");
   assert.equal(w.store().renew(SESSION, "driver-a", first.token, POLICY).token, first.token, "the holder renews with its token");
   w.now += 31_000;
   assert.equal(w.store().acquire(SESSION, "driver-a", POLICY).token, first.token + 1, "after expiry the label acquires a new token");
@@ -457,7 +457,7 @@ void test("FF-L-10: recover quarantines an unreadable record and restarts the co
   assert.equal(statSync(file).mode & 0o777, 0o600);
   const state = w.store().read(SESSION);
   assert.equal(state?.lease, null, "no lease survives the damage");
-  assert.equal(state?.counter, w.now);
+  assert.equal(state.counter, w.now);
   assert.equal(codeOf(() => { w.store().check(SESSION, first.token); }), "LEASE_STALE_TOKEN", "the old driver's token is stale");
   const next = w.store().acquire(SESSION, "driver-b", POLICY);
   assert.ok(next.token > first.token, "a token is never issued twice");
