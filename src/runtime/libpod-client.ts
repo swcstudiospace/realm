@@ -21,7 +21,18 @@ import { request as httpRequest } from "node:http";
 import { basename, isAbsolute } from "node:path";
 import { performance } from "node:perf_hooks";
 import { makeRealmError } from "../core/errors.js";
-import { CHANNEL_MOUNT_OPTIONS, HARDENING_PROFILE, RUNTIME_ARGV, scratchVolumeNameOf, tmpfsOptionsOf } from "./hardening.js";
+import {
+  CHANNEL_MOUNT_OPTIONS,
+  encodeResources,
+  HARDENING_PROFILE,
+  profileResources,
+  RESOURCES_LABEL_KEY,
+  resourcesWithinProfile,
+  RUNTIME_ARGV,
+  scratchVolumeNameOf,
+  tmpfsOptionsOf,
+  type ContainerResources,
+} from "./hardening.js";
 import { SECCOMP_PROFILE_FILE_NAME } from "./driver/seccomp-profile.js";
 import {
   isRealmSandboxName,
@@ -114,6 +125,9 @@ export interface ContainerSpec {
   readonly stateDir: string;
   // Absolute host path, bound read-write at the channel destination. It holds the runtime's bootstrap, TLS files and socket.
   readonly channelDir: string;
+  // The tightened pids, memory and cpu limits of this sandbox (policy key budgets, E15). Absent, the profile's limits apply. Each
+  // value must be a positive integer at or under the profile's, or the spec is refused (the budget can only tighten).
+  readonly resources?: ContainerResources;
 }
 
 interface Transport {
@@ -567,6 +581,7 @@ export function validateContainerSpec(spec: ContainerSpec): void {
     sessionOfRealmSandbox(spec.sandboxName) !== undefined &&
     CONTAINER_ID_PATTERN.test(spec.sandboxName) &&
     DIGEST_PINNED_IMAGE.test(spec.image) &&
+    (spec.resources === undefined || resourcesWithinProfile(spec.resources)) &&
     hostPaths.every(
       (path) =>
         isAbsolute(path) && !path.includes("\0") && !path.split("/").some((segment) => socketNames.includes(segment)),
@@ -601,6 +616,7 @@ function containerCreateBody(
   allowRootfulPodman: boolean,
 ): Readonly<Record<string, unknown>> {
   const profile = HARDENING_PROFILE;
+  const resources = spec.resources ?? profileResources();
   // The sandbox container carries the profile's scratch paths and the runtime's CA directory.
   const scratch = [...profile.tmpfs, profile.supervisorCaDestination];
   return {
@@ -613,6 +629,8 @@ function containerCreateBody(
       [OPENSHELL_MANAGED_LABEL_KEY]: OPENSHELL_MANAGED_LABEL_VALUE,
       [OPENSHELL_SANDBOX_NAME_LABEL_KEY]: spec.sandboxName,
       [OPENSHELL_ISOLATION_ROLE_LABEL_KEY]: OPENSHELL_SANDBOX_ROLE_VALUE,
+      // Recorded only for a tightened sandbox, so the verifier knows what this container was created with (hardening.ts).
+      ...(spec.resources === undefined ? {} : { [RESOURCES_LABEL_KEY]: encodeResources(spec.resources) }),
     },
     privileged: profile.privileged,
     cap_drop: ["ALL"],
@@ -621,9 +639,9 @@ function containerCreateBody(
     seccomp_profile_path: seccompProfilePath,
     read_only_filesystem: profile.readonlyRootfs,
     resource_limits: {
-      pids: { limit: profile.pidsLimit },
-      memory: { limit: profile.memoryBytes, swap: profile.memoryBytes },
-      cpu: { quota: (profile.nanoCpus * CPU_PERIOD_MICROS) / 1_000_000_000, period: CPU_PERIOD_MICROS },
+      pids: { limit: resources.pidsLimit },
+      memory: { limit: resources.memoryBytes, swap: resources.memoryBytes },
+      cpu: { quota: (resources.nanoCpus * CPU_PERIOD_MICROS) / 1_000_000_000, period: CPU_PERIOD_MICROS },
     },
     r_limits: profile.rlimits.map(({ type, limit }) => ({ type: restRlimitType(type), hard: limit, soft: limit })),
     netns: { nsmode: profile.networkMode },

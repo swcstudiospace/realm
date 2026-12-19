@@ -9,6 +9,7 @@ import { isDirectEntry, podmanSocketPath, resolveConfigPath } from "../host-path
 import { loadRuntimeConfig, runtimeRootsOf, type RuntimeRoots } from "../config.js";
 import { readRuntimeConfigFile } from "../config-file.js";
 import { makeRealmError, RealmError } from "../../core/errors.js";
+import { HARDENING_PROFILE } from "../hardening.js";
 import { LibpodClient } from "../libpod-client.js";
 import {
   ComputeDriver,
@@ -18,6 +19,7 @@ import {
   type ComputeDriverConfig,
   type RuntimeHost,
 } from "./compute-driver.js";
+import type { DriverResourceConfig } from "./compute-driver-create.js";
 import { addCleanupNote } from "./compute-driver-state.js";
 import { awaitRuntimeListener } from "./channel.js";
 import { installSeccompProfile } from "./seccomp-delivery.js";
@@ -38,6 +40,9 @@ export const DRIVER_ENV = Object.freeze({
   gatewayEndpoint: "REALM_DRIVER_GATEWAY_ENDPOINT",
   // Optional: the lowercase hex sha256 the host supervisor file must have. Every other name here is required.
   supervisorSha256: "REALM_DRIVER_SUPERVISOR_SHA256",
+  // Optional: the pids limit of every sandbox the driver creates, a whole number at or under the hardening profile's (Realm 20,
+  // E15). Unset, the profile's limit applies.
+  pidsLimit: "REALM_DRIVER_PIDS_LIMIT",
 });
 
 // A driver name is a short lowercase token. The gateway's [openshell.drivers.<name>] table names it.
@@ -54,7 +59,7 @@ const SERVER_NOT_CLOSED = "The server was not closed and its socket removed (cle
 export interface DriverProcessConfig {
   readonly socketPath: string;
   readonly libpodSocketPath: string;
-  readonly driver: ComputeDriverConfig;
+  readonly driver: ComputeDriverConfig & DriverResourceConfig;
   // The sha256 the host supervisor file must have, checked at load and again right before each spawn. Absent means no pin.
   readonly supervisorSha256?: string;
   // Explicit operator opt-in to accept a non-rootless Podman, set only when REALM_ALLOW_ROOTFUL_PODMAN is "1". Absent means no opt-in.
@@ -81,6 +86,7 @@ export function loadDriverProcessConfig(
   const supervisorBinary = requiredExecutableFile(env, DRIVER_ENV.supervisorBinary);
   const gatewayEndpoint = requiredHttpsEndpoint(env, DRIVER_ENV.gatewayEndpoint);
   const supervisorSha256 = optionalSha256(env, DRIVER_ENV.supervisorSha256);
+  const pidsLimit = optionalPidsLimit(env, DRIVER_ENV.pidsLimit);
   // Explicit operator opt-in to serve a non-rootless Podman. Unset (or any other value) keeps the fail-closed default.
   const allowRootfulPodman = env["REALM_ALLOW_ROOTFUL_PODMAN"] === "1";
   if (supervisorSha256 !== undefined) {
@@ -107,6 +113,7 @@ export function loadDriverProcessConfig(
       gatewayId,
       supervisor: { binary: supervisorBinary, gatewayEndpoint, gatewayCaPath },
       ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
+      ...(pidsLimit === undefined ? {} : { pidsLimit }),
     },
     ...(supervisorSha256 === undefined ? {} : { supervisorSha256 }),
     ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
@@ -191,6 +198,20 @@ function optionalSha256(env: Environment, key: string): string | undefined {
     throw makeRealmError("SCHEMA_INVALID");
   }
   return value;
+}
+
+// The optional pids limit: a decimal whole number in 1..the profile's pids limit. Anything else, including a value above the
+// profile's, is SCHEMA_INVALID (a budget only tightens).
+function optionalPidsLimit(env: Environment, key: string): number | undefined {
+  const value = env[key];
+  if (value === undefined) {
+    return undefined;
+  }
+  const limit = /^[1-9][0-9]{0,5}$/.test(value) ? Number(value) : undefined;
+  if (limit === undefined || limit > HARDENING_PROFILE.pidsLimit) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return limit;
 }
 
 // An https URL with a host: the gateway's gRPC endpoint.

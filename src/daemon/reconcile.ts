@@ -22,6 +22,7 @@ import { randomUUID } from "node:crypto";
 import type { AuditEntryInput, AuditOutcome } from "../audit/log.js";
 import type { SessionRecord } from "../contract/validate.js";
 import type { ErrorCode } from "../core/errors.js";
+import type { EventEmitter } from "../events/emitter.js";
 import type { Metrics } from "../observe/metrics.js";
 import type { Logger } from "../observe/logger.js";
 import type { RealmHandle } from "../realm/compose.js";
@@ -63,6 +64,9 @@ export interface SessionReconcilerOptions {
   // reconcile.begin and reconcile.end lines into the session's audit file. Absent, a
   // flight writes no audit lines; its metrics and log lines still record it.
   readonly appendAudit?: ((entry: AuditEntryInput) => void) | undefined;
+  // The events fabric's emitter (E19): a finished flight is emitted as realm.reconcile.completed under the flight's correlation
+  // id, the one its audit pair carries. Absent, no event is emitted.
+  readonly events?: EventEmitter | undefined;
   // Absent, the reconciler is inert: transitions are observed for no purpose and no
   // flight ever runs (the pre-SPE-51270 behaviour, kept for handles built without one).
   readonly policy: SessionReconcilePolicy | undefined;
@@ -180,6 +184,7 @@ export class SessionReconciler {
       } else {
         logger.warn("reconcile.exhausted", { sessionId, attempts, code: outcome.code });
       }
+      this.#emitCompleted(outcome, attempts, correlationId);
       return outcome;
     } catch (error: unknown) {
       const code = codeOf(error);
@@ -194,6 +199,7 @@ export class SessionReconciler {
         }
       }
       logger.warn("reconcile.exhausted", { sessionId, attempts, code });
+      this.#emitCompleted({ ok: false, code }, attempts, correlationId);
       return { ok: false, code };
     }
   }
@@ -264,6 +270,16 @@ export class SessionReconciler {
       }
     }
     return { ok: false, code: lastCode ?? "LOCK_CONFLICT" };
+  }
+
+  // The finished flight as an event: its outcome, the final failure code when it failed, and the attempts it made.
+  #emitCompleted(outcome: ReconcileOutcome, attempts: number, correlationId: string): void {
+    this.#options.events?.emit({
+      name: "realm.reconcile.completed",
+      sessionId: this.#options.sessionId,
+      correlationId,
+      payload: outcome.ok ? { outcome: "success", attempts } : { outcome: "failure", code: outcome.code, attempts },
+    });
   }
 
   // One line of the reconcile audit pair (SPE-51270), mirroring the revive pair in

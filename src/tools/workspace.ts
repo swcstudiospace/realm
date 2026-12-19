@@ -99,6 +99,9 @@ export interface WorkspaceDeps {
   readonly mutationGate: () => GateOutcome;
   // Runs before the write executes, when present. A throwing hook never fails the call.
   readonly preWrite?: PreWriteHook;
+  // The write-rate budget (policy key budgets, E15): asked with the byte count of a write before it is admitted. It throws
+  // BUDGET_EXCEEDED when the write would pass writeBytesPerMin, so the refusal leaves no admission line and no write.
+  readonly checkWrite?: (bytes: number) => void;
 }
 
 // D-98: the byte count and sha256 of the write, and the advisory warning when the gate allowed
@@ -131,6 +134,8 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   }
   const target = writeTargetOf(deps, params.path);
   precheckLock(deps.locks, target, deps.sessionId);
+  const bytes = Buffer.byteLength(params.content, "utf8");
+  deps.checkWrite?.(bytes);
   const pre = readPreWrite(target);
   if (pre !== null) {
     try {
@@ -140,7 +145,6 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
       // unrestorable (no pre-image) instead of blocking the write.
     }
   }
-  const bytes = Buffer.byteLength(params.content, "utf8");
   // The digest of the input is known before the write, so the admission line names the same bytes as the result line.
   const sha256 = createHash("sha256").update(params.content, "utf8").digest("hex");
   const written = audited(

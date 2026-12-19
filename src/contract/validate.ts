@@ -95,6 +95,22 @@ export interface BrokerCapabilityPolicy {
   readonly rate?: BrokerRatePolicy;
 }
 
+// The budgets policy key (Realm 20, E15): per-sandbox resource budgets. Every dimension is optional and an absent one
+// has no budget; the key itself is absent unless the policy names it, and a policy without it behaves exactly as before.
+// cpu (cores), memoryMb and pids tighten the container limits at create; diskMb bounds the session's persisted
+// checkpoint footprint; execWallMs bounds one exec call's wall clock; writeBytesPerMin bounds the bytes written
+// through the workspace write handler in a rolling minute. softRatio is the fraction of a hard limit at which a soft
+// breach is reported (an event only); reaching the hard limit refuses with BUDGET_EXCEEDED.
+export interface BudgetsPolicy {
+  readonly cpu?: number;
+  readonly memoryMb?: number;
+  readonly pids?: number;
+  readonly diskMb?: number;
+  readonly execWallMs?: number;
+  readonly writeBytesPerMin?: number;
+  readonly softRatio: number;
+}
+
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
@@ -117,6 +133,9 @@ export interface Policy {
   // The generic broker's declared capabilities (absent: none declared). gitCredentials stays supported and is normalised
   // into the same registry as the capability "git" (src/core/broker-registry.ts).
   readonly brokers?: readonly BrokerCapabilityPolicy[];
+  // Present only when the policy names it (no schema default), and then with softRatio filled in. Absent means no
+  // budgets at all: every seam behaves as it did before the key existed.
+  readonly budgets?: BudgetsPolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.

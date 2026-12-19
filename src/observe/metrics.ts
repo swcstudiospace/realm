@@ -144,9 +144,18 @@ export interface MetricsSnapshot {
   // older daemon emits no reconcile key.
   readonly reconcile?: ReconcileCounts;
   readonly heartbeats?: number;
+  // Realm event fabric counters (Realm 20, E19): envelopes the sink took, and envelopes lost to a sink failure. Optional so a
+  // snapshot from an older daemon still validates; a daemon that knows the contract always emits it.
+  readonly events?: EventCounts;
   readonly logLinesDropped: number;
   // Lines a file sink refused or threw and that stderr received instead (owner ruling 2026-11-07, item 14).
   readonly logLinesFallback: number;
+}
+
+// How many events the fabric's sink took and how many it lost (E19). A drop never fails a tool call; this is where it shows.
+export interface EventCounts {
+  readonly emitted: number;
+  readonly dropped: number;
 }
 
 export interface Metrics {
@@ -176,6 +185,9 @@ export interface Metrics {
   recordReconcileResult(outcome: string): void;
   // Counts one emitted heartbeat (a health.heartbeat log line).
   recordHeartbeat(): void;
+  // Counts one event the fabric's sink took, and one it lost to a sink failure (E19).
+  recordEventEmitted(): void;
+  recordEventDropped(): void;
   setLogLinesDropped(count: number): void;
   setLogLinesFallback(count: number): void;
   snapshot(): MetricsSnapshot;
@@ -291,6 +303,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
   const revive: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
   const reconcile: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
   let heartbeats = 0;
+  const events = { emitted: 0, dropped: 0 };
 
   return {
     recordControl(method, refused) {
@@ -407,6 +420,12 @@ export function createMetrics(options: MetricsOptions): Metrics {
     recordHeartbeat() {
       heartbeats += 1;
     },
+    recordEventEmitted() {
+      events.emitted += 1;
+    },
+    recordEventDropped() {
+      events.dropped += 1;
+    },
     setLogLinesDropped(count) {
       logLinesDropped = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : logLinesDropped;
     },
@@ -460,6 +479,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
         revive: { ...revive },
         reconcile: { ...reconcile },
         heartbeats,
+        events: { ...events },
         logLinesDropped,
         logLinesFallback,
       };
@@ -514,7 +534,7 @@ function isTiming(value: unknown): boolean {
 }
 
 export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
-  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "statusLatency", "refresh", "revive", "reconcile", "heartbeats"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
+  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "statusLatency", "refresh", "revive", "reconcile", "heartbeats", "events"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
     return false;
   }
   const timings = value["timings"];
@@ -557,6 +577,10 @@ export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
   }
   // Revive counters and the heartbeat count are standalone-optional the same way.
   if ("revive" in value && !isReviveCounts(value["revive"])) {
+    return false;
+  }
+  // Event fabric counters are standalone-optional the same way.
+  if ("events" in value && !isEventCounts(value["events"])) {
     return false;
   }
   // Reconcile counters are standalone-optional the same way.
@@ -649,6 +673,15 @@ function isReconcileCounts(value: unknown): value is ReconcileCounts {
     isFiniteNumber(value["attempts"]) &&
     isFiniteNumber(value["success"]) &&
     isFiniteNumber(value["failures"])
+  );
+}
+
+function isEventCounts(value: unknown): value is EventCounts {
+  return (
+    isRecord(value) &&
+    keysMatch(value, ["emitted", "dropped"], ["emitted", "dropped"]) &&
+    isFiniteNumber(value["emitted"]) &&
+    isFiniteNumber(value["dropped"])
   );
 }
 

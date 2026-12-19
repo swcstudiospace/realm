@@ -1,4 +1,4 @@
-// Typed error catalogue (D-10, spec n6). Exactly these 33 codes; no others.
+// Typed error catalogue (D-10, spec n6). Exactly these 34 codes; no others.
 // The 20 spec n6 codes plus PODMAN_UNSUPPORTED_VERSION (plan 01-06, explicit override), AUDIT_WRITE_FAILED,
 // and three codes from the 2026-10-22 closure: AGENTOS_NOT_CONFIGURED, AGENTOS_STOP_FAILED, OPENSHELL_LABEL_AMBIGUOUS.
 // MCP_INPUT_FAILED and CLEANUP_FAILED are catalogued after the closure codes, then DAEMON_START_TIMEOUT and SANDBOX_NAME_IN_USE,
@@ -6,7 +6,8 @@
 // then ROLLBACK_REFUSED and ROLLBACK_STORE_FAILED (rollback replay, n2-4 SPE-45731),
 // then DAEMON_CONFINED (2026-12-10 live incident: a daemon launched under an inherited seccomp
 // USER_NOTIF filter loses every file-mutation syscall to ENOSYS when the external supervisor exits),
-// then REALM_SANDBOX_OFF (an Omp session the operator switched to sandbox-off with /realm-off or REALM_OMP_SANDBOX=off).
+// then REALM_SANDBOX_OFF (an Omp session the operator switched to sandbox-off with /realm-off or REALM_OMP_SANDBOX=off),
+// then BUDGET_EXCEEDED (Realm 20, E15: a per-sandbox resource budget declared by the policy key `budgets` reached its hard limit).
 // Only this file defines retryable values or reasons. Every code surfaces to
 // MCP and ACP hosts, so renaming one is a costly change.
 
@@ -44,6 +45,7 @@ export const ERROR_CODES = Object.freeze([
   "ROLLBACK_STORE_FAILED",
   "DAEMON_CONFINED",
   "REALM_SANDBOX_OFF",
+  "BUDGET_EXCEEDED",
 ] as const);
 
 // One of the catalogue codes listed in ERROR_CODES.
@@ -205,6 +207,11 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
     },
     REALM_SANDBOX_OFF: {
       reason: "The sandbox is switched off for this session, so no Realm tool ran and nothing was written; run /realm-on to use the realm, or work with the host's native tools.",
+      retryable: false,
+    },
+    BUDGET_EXCEEDED: {
+      reason:
+        "A per-sandbox resource budget (policy key budgets) reached its hard limit, so the call was refused and nothing ran or was written; wait for the budget window to pass or reduce the work, then retry. The breach is in the audit log and the events spool.",
       retryable: false,
     },
   });

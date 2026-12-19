@@ -21,6 +21,8 @@ import {
   type SessionQuotaUsage,
 } from "../quotas/quotas.js";
 import { AgentOsSupervisor, type AgentOsDriver } from "../runtime/agentos.js";
+import type { EventEmitter } from "../events/emitter.js";
+import { containerResourcesOf } from "../runtime/budget-resources.js";
 import type { RuntimeConfig } from "../runtime/config.js";
 import { LibpodClient } from "../runtime/libpod-client.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
@@ -102,6 +104,8 @@ export interface BuildDaemonHandleOptions {
   // The host-local skill directories of the knowledge tools (Phase 96), resolved by the daemon
   // entry from REALM_SKILL_DIRS or the HOME defaults. Absent, the skills tools read no directory.
   readonly skillDirs?: readonly string[];
+  // The events fabric's emitter (E19), shared by every session's handle. Absent, the handle emits nothing.
+  readonly events?: EventEmitter;
   // The substrate endpoint of lessons_search source "substrate" (Phase 97), resolved by the
   // daemon entry from REALM_SUBSTRATE_MCP_URL/REALM_SUBSTRATE_TOKEN. Absent, that source
   // refuses POLICY_DENIED (substrate not configured).
@@ -368,9 +372,12 @@ export function defaultExec(
     options.agentosFor ?? (options.agentosDriver !== undefined ? supervisorsOver(options.agentosDriver) : undefined);
   // No driver and no supervisor leaves AgentOS unbound: SessionExecution then refuses every runtime-touching
   // call with AGENTOS_NOT_CONFIGURED, so the handle still builds.
+  // The pids, memory and cpu budgets of the policy (E15): the create requests them and the verifier holds the container to them.
+  const resources = containerResourcesOf(policy.budgets);
   return new SessionExecution({
     libpod,
     runner: runOpenShell,
+    ...(resources !== undefined ? { resources } : {}),
     ...(agentosFor !== undefined ? { agentosFor } : {}),
     ...(options.allowRootfulPodman !== undefined ? { allowRootfulPodman: options.allowRootfulPodman } : {}),
     ...(options.secretRoot !== undefined ? { secretRoot: options.secretRoot } : {}),

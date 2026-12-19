@@ -47,6 +47,7 @@ const POLICY_KEYS = [
   "capabilityTokens",
   "gitCredentials",
   "brokers",
+  "budgets",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -58,12 +59,16 @@ function defaultOf(property: SchemaProperty): unknown {
   }
   return Object.fromEntries(Object.entries(property.properties).map(([key, member]) => [key, defaultOf(member)]));
 }
-// A key whose schema declares no default (brokers: absent means none declared) is absent from a loaded policy, not undefined.
+// A top-level key with no default of its own (brokers: absent means none declared; budgets: absent means no budgets) is
+// absent from a loaded policy that does not name it, not undefined and not filled from its members' defaults.
 const DEFAULTS = Object.fromEntries(
   Object.entries(schema.properties)
-    .map(([key, property]) => [key, defaultOf(property)] as const)
-    .filter(([, value]) => value !== undefined),
+    .filter(([, property]) => property.default !== undefined)
+    .map(([key, property]) => [key, defaultOf(property)]),
 );
+const BUDGET_SCHEMA = schema.properties["budgets"]?.properties ?? {};
+const budgetDimensionArb = (name: string): fc.Arbitrary<number> =>
+  fc.integer({ min: BUDGET_SCHEMA[name]?.minimum ?? 1, max: BUDGET_SCHEMA[name]?.maximum ?? MAX_BUDGET });
 const TOKEN_SCHEMA = schema.properties["capabilityTokens"]?.properties ?? {};
 const TOKEN_MODES = TOKEN_SCHEMA["mode"]?.enum as readonly CapabilityTokenMode[];
 const TOKEN_FORMATS = TOKEN_SCHEMA["format"]?.enum as readonly CapabilityTokenFormat[];
@@ -175,6 +180,19 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
       PLAIN,
     ),
     brokers: brokersArb,
+    budgets: fc.record(
+      {
+        cpu: budgetDimensionArb("cpu"),
+        memoryMb: budgetDimensionArb("memoryMb"),
+        pids: budgetDimensionArb("pids"),
+        diskMb: budgetDimensionArb("diskMb"),
+        execWallMs: budgetDimensionArb("execWallMs"),
+        writeBytesPerMin: budgetDimensionArb("writeBytesPerMin"),
+        // exclusiveMinimum 0 in the schema, so the smallest generated ratio is above zero.
+        softRatio: fc.double({ min: 0.001, max: BUDGET_SCHEMA["softRatio"]?.maximum ?? 1, noNaN: true }),
+      },
+      { ...PLAIN, requiredKeys: ["softRatio"] },
+    ),
   },
   PLAIN,
 );

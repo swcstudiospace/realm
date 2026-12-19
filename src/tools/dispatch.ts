@@ -46,6 +46,7 @@ import {
   type WriteParams,
 } from "../contract/validate.js";
 import { ERROR_CATALOGUE, ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import type { BudgetGate } from "../budgets/gate.js";
 import { checkExecPolicy } from "../core/policy.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { displayStatus, type DisplayStatus } from "../core/status.js";
@@ -119,6 +120,9 @@ export interface ToolDispatcherDeps {
   // checkpoint ledger's drain trigger, called with the entry after its line is
   // durable. It must not throw, as the refusal logger must not.
   readonly onAuditLine?: (entry: AuditEntryInput) => void;
+  // The session's runtime budget gate (policy key budgets, E15): the write-rate, exec wall clock and checkpoint disk
+  // budgets. Absent when the policy names no budgets, and every call then runs as it did before the key existed.
+  readonly budgets?: BudgetGate;
   // The workspace entry and stopped-sandbox predicate the checkpoint tools run against (Phase 91). Absent:
   // the stored registry entry for the session, else the entry the bound root derives, and a predicate that
   // reads the controller snapshot (any state but unbound is running, the CLI checkpoint proof's rule).
@@ -361,12 +365,14 @@ export class ToolDispatcher {
 
   constructor(deps: ToolDispatcherDeps) {
     this.deps = deps;
+    const budgets = deps.budgets;
     this.workspace = {
       sessionId: deps.sessionId,
       boundRoot: deps.boundRoot,
       locks: deps.locks,
       credentialAllow: deps.policy.credentialAllow,
       mutationGate: () => deps.controller.mutationGate(),
+      ...(budgets === undefined ? {} : { checkWrite: (bytes: number): void => { budgets.checkWrite(bytes); } }),
     };
   }
 
@@ -605,6 +611,7 @@ export class ToolDispatcher {
       scope,
       async () => {
         const { entry, sandboxRunning } = this.#checkpointScope();
+        await this.deps.budgets?.beforeCheckpoint();
         const result = await snapshotRecorded({
           entry,
           stateRoot: this.deps.stateDir,
@@ -869,17 +876,17 @@ export class ToolDispatcher {
       throw makeRealmError(execRefusalCode(state));
     }
     return this.#audited(tool, summary, scope, () =>
-      withTimeout(
-        runSandboxExec(
-          this.deps.runOpenShell,
-          this.deps.sessionId,
-          workload,
-          TOOL_CALL_TIMEOUT_MS - EXEC_RUNNER_MARGIN_MS,
-        ),
-        TOOL_CALL_TIMEOUT_MS,
-        "TOOL_TIMEOUT",
-      )
+      withTimeout(this.#runBudgeted(workload), TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT")
     , markAudited);
+  }
+
+  // One exec under the session's exec wall-clock budget, when the policy sets one (E15): the runner deadline, and so the
+  // in-sandbox watchdog built from it, is the smaller of the dispatcher's bound and execWallMs.
+  #runBudgeted(workload: readonly string[]): Promise<OpenShellRunOutcome> {
+    const defaultMs = TOOL_CALL_TIMEOUT_MS - EXEC_RUNNER_MARGIN_MS;
+    const run = (deadlineMs: number): Promise<OpenShellRunOutcome> =>
+      runSandboxExec(this.deps.runOpenShell, this.deps.sessionId, workload, deadlineMs);
+    return this.deps.budgets === undefined ? run(defaultMs) : this.deps.budgets.runExec(defaultMs, run);
   }
 
   // status is not gated. It returns the controller snapshot with its display mapping (D-27).
