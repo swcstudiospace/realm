@@ -53,6 +53,7 @@ const POLICY_KEYS = [
   "health",
   "warmPool",
   "breakGlass",
+  "crews",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -242,6 +243,13 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
         enabled: fc.boolean(),
         maxTtlSeconds: fc.integer({ min: 1, max: 86_400 }),
         ceiling: fc.uniqueArray(fc.constantFrom("registry.npmjs.org:443", "github.com:443", "/srv/shared", "/srv/data"), { maxLength: 3 }),
+      },
+      PLAIN,
+    ),
+    crews: fc.record(
+      {
+        enabled: fc.boolean(),
+        maxMembers: fc.integer({ min: 2, max: 10 }),
       },
       PLAIN,
     ),

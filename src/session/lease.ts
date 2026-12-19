@@ -172,8 +172,10 @@ export class LeaseStore {
   // Takes the lease of a session for a holder. While another holder's lease is live this is LEASE_HELD, so of two concurrent
   // acquires exactly one wins. The same holder acquiring again while its lease is live renews it and keeps its token. Any
   // other acquire (no lease, an expired lease, a fenced lease) issues the next token of the session and persists it with the
-  // lease in one atomic write.
-  acquire(sessionId: string, holder: string, policy: LeasePolicy): LeaseGrant {
+  // lease in one atomic write. above (a loop crew, src/session/crew.ts) raises the floor: the issued token is greater than both
+  // the session's counter and above, so a token issued to the next member of a crew exceeds every token the crew has issued. The
+  // counter then holds the issued token, so per-session tokens stay strictly increasing.
+  acquire(sessionId: string, holder: string, policy: LeasePolicy, above = 0): LeaseGrant {
     requireSessionId(sessionId);
     if (!isLeaseHolder(holder)) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -188,7 +190,7 @@ export class LeaseStore {
       }
       return this.#renewed(state, held, now, policy);
     }
-    const token = state.counter + 1;
+    const token = Math.max(state.counter, above) + 1;
     if (!Number.isSafeInteger(token)) {
       throw makeRealmError("LEASE_STORE_FAILED");
     }

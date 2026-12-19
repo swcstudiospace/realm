@@ -28,7 +28,11 @@ export type EventName =
   | "realm.binding.receipt.issued"
   | "realm.reap.completed"
   | "realm.reconcile.completed"
-  | "realm.budget.breach";
+  | "realm.budget.breach"
+  | "realm.crew.created"
+  | "realm.crew.handoff.completed"
+  | "realm.crew.handoff.failed"
+  | "realm.crew.dissolved";
 
 // The reserved session scope of an event that belongs to the daemon and no session (the startup reap).
 export const DAEMON_SCOPE = "daemon";

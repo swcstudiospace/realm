@@ -296,3 +296,16 @@ void test("E5: list reports every readable record and none that is absent", () =
   assert.deepEqual(listing.states.map((state) => state.sessionId).sort(), [SESSION, OTHER_SESSION].sort());
   assert.deepEqual(listing.unreadable, []);
 });
+
+void test("E13: acquire above a floor issues a token greater than the floor and the counter, and the next acquire continues from it", () => {
+  const w = world();
+  const first = w.store().acquire(SESSION, "driver-a", POLICY);
+  assert.equal(first.token, 1);
+  w.store().release(SESSION, "driver-a", first.token);
+  const raised = w.store().acquire(SESSION, "driver-b", POLICY, 7);
+  assert.equal(raised.token, 8, "the token is above both the floor and the counter");
+  assert.equal(w.store().read(SESSION)?.counter, 8, "the counter holds the issued token, so tokens stay strictly increasing");
+  w.store().release(SESSION, "driver-b", raised.token);
+  assert.equal(w.store().acquire(SESSION, "driver-c", POLICY, 3).token, 9, "a floor below the counter changes nothing");
+  assert.equal(codeOf(() => w.store().acquire(OTHER_SESSION, "driver-a", POLICY, Number.NaN)), "LEASE_STORE_FAILED", "a floor that is not an integer is refused, never issued");
+});

@@ -384,3 +384,31 @@ void test("E5 leases: an unknown key, a wrong type, a bad mode and a member outs
     assert.ok(error.detail.startsWith("/leases"), error.detail);
   }
 });
+
+void test("E13 crews: the key has no default, so a policy that omits it loads without one, and members fill one by one", () => {
+  assert.equal(Object.hasOwn(value(validate("policy", {})), "crews"), false, "crews are off by omission");
+  assert.deepEqual(value(validate("policy", { crews: {} })).crews, { enabled: false, maxMembers: 3 });
+  assert.deepEqual(value(validate("policy", { crews: { enabled: true } })).crews, { enabled: true, maxMembers: 3 });
+  assert.deepEqual(value(validate("policy", { crews: { maxMembers: 10 } })).crews, { enabled: false, maxMembers: 10 });
+  assert.deepEqual(value(validate("policy", { crews: { enabled: true, maxMembers: 2 } })).crews, { enabled: true, maxMembers: 2 });
+});
+
+void test("E13 crews: an unknown key, a wrong type and a maxMembers outside 2 to 10 are refused, and the refusal never echoes the value", () => {
+  const refused: unknown[] = [
+    { extra: true },
+    { enabled: "yes" },
+    { enabled: 1 },
+    { enabled: null },
+    { maxMembers: 1 },
+    { maxMembers: 11 },
+    { maxMembers: 2.5 },
+    { maxMembers: "3" },
+    { maxMembers: 0 },
+  ];
+  for (const crews of refused) {
+    const error = rejection(validate("policy", { crews }));
+    assert.equal(error.code, "SCHEMA_INVALID", JSON.stringify(crews));
+    assert.ok(error.detail.startsWith("/crews"), error.detail);
+  }
+  assert.equal(rejection(validate("policy", { crews: [] })).code, "SCHEMA_INVALID");
+});

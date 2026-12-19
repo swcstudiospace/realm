@@ -52,7 +52,11 @@ refused rather than treated as "no lease". The git credential broker answers no 
 (`SESSION_FENCED`) or an unreadable store.
 
 A session's lease ends with the session: `realm down`, a wedge reap and a fresh admission after a restart clear it
-(`LeaseStore.end`), so a new session starts unfenced and the old driver's token stays stale.
+(`LeaseStore.end`), so a new session starts unfenced and the old driver's token stays stale. The one exception is a
+member of an active loop crew (`docs/crews.md`): its lease is issued and ended by the crew, and it outlives the
+member's own stop and start (`retainsLease`, `src/daemon/lease-service.ts`), because a handoff snapshots the
+workspace while the sandbox is stopped. A wedge reap of such a member fences its lease and keeps it fenced until the
+crew is dissolved.
 
 ## Commands
 

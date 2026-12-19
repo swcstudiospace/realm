@@ -198,6 +198,14 @@ export interface BreakGlassPolicy {
   readonly ceiling: readonly string[];
 }
 
+// The crews policy key (Realm 20, E13): whether loop crews may be created and handed off, and the most members one crew may
+// have. A crew's member sandboxes count against the daemon's one session cap (MAX_CONCURRENT_SESSIONS), so maxMembers can lower
+// a crew, never raise the cap.
+export interface CrewsPolicy {
+  readonly enabled: boolean;
+  readonly maxMembers: number;
+}
+
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
@@ -236,6 +244,8 @@ export interface Policy {
   readonly warmPool?: WarmPoolPolicy;
   // Optional: absent means break-glass is off and every request is refused.
   readonly breakGlass?: BreakGlassPolicy;
+  // Present only when the policy names it (no schema default), and then with its members filled in. Absent means crews are off.
+  readonly crews?: CrewsPolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.

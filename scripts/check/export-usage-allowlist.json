@@ -1786,6 +1786,36 @@
       "file": "src/core/confinement-proof.ts",
       "name": "ConfinementProofInput",
       "reason": "Realm 20 E16 (SPE-51395): the evidence a confinement proof is built from; the published contract shape that tests and any future proof consumer build inputs from"
+    },
+    {
+      "file": "src/cli/crew.ts",
+      "name": "CrewDeps",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/core/crew-contract.ts",
+      "name": "HandoffReceiptInput",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/daemon/crew-host.ts",
+      "name": "CrewControlResult",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/daemon/crew-host.ts",
+      "name": "DaemonCrewsDeps",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/session/crew.ts",
+      "name": "CrewMemberRef",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/session/crew.ts",
+      "name": "CrewServiceOptions",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
     }
   ]
 }

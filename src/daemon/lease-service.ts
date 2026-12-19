@@ -110,6 +110,10 @@ export interface LeaseServiceOptions {
   readonly reap: (sessionId: string) => Promise<void>;
   // True once the daemon is stopping: a tick then does nothing.
   readonly isStopping: () => boolean;
+  // True for a session whose lease must outlive the session's own stop and start: a member of an active loop crew (E13), whose
+  // lease is issued and ended by the crew service, because a handoff snapshots the workspace while the sandbox is stopped. Absent,
+  // no lease is retained.
+  readonly retainsLease?: (sessionId: string) => boolean;
   // Test seams. Production passes none.
   readonly store?: LeaseStore;
   readonly audit?: (stateDir: string, entry: AuditEntryInput) => void;
@@ -139,8 +143,9 @@ export interface LeaseService {
   control(input: { readonly sessionId: string; readonly live: boolean; readonly params: unknown }): LeaseControlResult;
   // The additive member of a status reply: { lease } when the mode is on and the session has a lease or a reap receipt, else {}.
   statusFragment(sessionId: string): { readonly lease?: LeaseView };
-  // The session's life ended (down, a reap, a fresh admission): its lease is cleared. A store failure is logged, never thrown,
-  // so a teardown is not blocked by the lease store.
+  // The session's life ended (down, a reap, a fresh admission): its lease is cleared, unless the session is a member of an active
+  // loop crew (retainsLease), whose lease stays until the crew's own handoff or dissolve ends it. A store failure is logged,
+  // never thrown, so a teardown is not blocked by the lease store.
   sessionEnded(sessionId: string): void;
   // One pass of the wedge detector over the live sessions. Never throws.
   tick(): Promise<readonly WedgeOutcome[]>;
@@ -283,7 +288,9 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
     }
     attempts.delete(sessionId);
     try {
-      store.end(sessionId);
+      if (options.retainsLease?.(sessionId) !== true) {
+        store.end(sessionId);
+      }
     } catch (error: unknown) {
       logger.warn("lease.end_failed", { sessionId, code: leaseCodeOf(error) });
     }

@@ -39,6 +39,10 @@ is replaced by `{"truncated": true}`: the event is still delivered and the loss 
 | `realm.reap.completed` | The daemon's startup reap finishes (`sessionId` is `daemon`). | `containersRemoved`, `recordsDeleted`, `adopted`, and `reapFailure` (a catalogue code) when the reap failed. Counts only: no container id, no path. |
 | `realm.reconcile.completed` | A session reconcile flight ends. `correlationId` is the flight's, the one its `reconcile.begin` and `reconcile.end` audit lines carry. | `outcome` (`success` or `failure`), `attempts`, and `code` (a catalogue code) on failure. |
 | `realm.budget.breach` | A per-sandbox budget (policy key `budgets`, `docs/policy-reference.md`) is crossed. `correlationId` is the one of the budget audit line. | `dimension` (`cpu`, `memoryMb`, `pids`, `diskMb`, `execWallMs`, `writeBytesPerMin`), `level` (`soft` or `hard`), `limit`, `observed`, `unit`. |
+| `realm.crew.created` | `realm crew create` creates a loop crew (`docs/crews.md`). `sessionId` is the crew id; `correlationId` is the crew id. | `crewId`, `members` (`order`, `role`, `sessionId`), `contractVersion`. |
+| `realm.crew.handoff.completed` | A crew handoff committed. `sessionId` is the crew id; `correlationId` is the handoff id, the one of the `crew.handoff` audit pair of the previous holder's session. | `crewId`, `handoffId`, `fromSessionId`, `toSessionId`, `fromRole`, `toRole`, `snapshotCheckpointId`, `snapshotDigest`, `receiptDigest` (the digest of the handoff receipt), `contractVersion`. No fencing token is emitted: the tokens stay in the receipt and the crew record. |
+| `realm.crew.handoff.failed` | A crew handoff failed after its admission and was undone (or the undo failed). Same scope and correlation id. | `crewId`, `handoffId`, `fromSessionId`, `toSessionId`, `stage`, `code` (the failing catalogue code), `rolledBack` (`false` when an undo step also failed), `contractVersion`. |
+| `realm.crew.dissolved` | `realm crew dissolve` ends a crew. | `crewId`, `released` (the sessions whose crew lease was ended), `contractVersion`. |
 
 A hard breach is also refused with `BUDGET_EXCEEDED`; a soft breach is the event alone.
 
