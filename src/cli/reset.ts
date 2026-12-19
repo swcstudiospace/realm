@@ -30,6 +30,8 @@ import { lifecycleContract } from "../core/lifecycle-contract.js";
 import { parseResetTarget, type ScratchItem } from "../core/reset-contract.js";
 import { sendRequest, type ControlSelection } from "../daemon/channel.js";
 import { connectDaemon, selectionOf, sendDown, type DaemonClient } from "../daemon/client.js";
+import type { EventEmitter } from "../events/emitter.js";
+import { emitResetCompleted } from "../events/lifecycle-events.js";
 import { bindRoot } from "../fs/root.js";
 import { resolveQuotaLimits } from "../quotas/quotas.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "../runtime/config.js";
@@ -51,6 +53,7 @@ import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../se
 import { readWorkspacePin } from "../session/workspace-pin.js";
 import { runPreflightCommand, type PreflightDeps } from "./preflight.js";
 import { authorityOf, receiptAuthorityOver } from "./receipt-authority.js";
+import { withSeamEvents } from "./receipt-seam.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 const RESET_USAGE =
@@ -84,6 +87,8 @@ export interface ResetCliDeps {
   // The control request of the preflight service (default the control channel).
   readonly send?: SendControlRequest;
   readonly now?: () => Date;
+  // The events sink the finished reset is reported to (default: the spool of the state directory). A test seam.
+  readonly events?: EventEmitter;
   // Replaces the production ports entirely. The tests' fake driver; production leaves it unset.
   readonly buildPorts?: (context: ResetPortsContext) => ResetPorts;
 }
@@ -299,6 +304,20 @@ function outcomeResult(result: ResetOutcome): CliResult {
   };
 }
 
+// Reports a finished reset, or a finished rollback of one, to the events spool: one realm.reset.completed under the session.
+function reportReset(deps: ResetCliDeps, stateRoot: string, now: () => Date, result: ResetOutcome): void {
+  const { journal } = result;
+  withSeamEvents({ stateDir: stateRoot, events: deps.events, now }, (events) => {
+    emitResetCompleted(events, {
+      sessionId: journal.sessionId,
+      resetId: journal.resetId,
+      outcome: result.outcome,
+      ...(journal.receipt === undefined ? {} : { receiptDigest: journal.receipt.digest }),
+      ...(journal.failure === undefined ? {} : { failure: { step: journal.failure.step, code: journal.failure.code } }),
+    });
+  });
+}
+
 export async function runResetCommand(words: readonly string[], deps: ResetCliDeps): Promise<CliResult> {
   const args = parseResetArgs(words);
   if (args === undefined) {
@@ -338,9 +357,12 @@ export async function runResetCommand(words: readonly string[], deps: ResetCliDe
       return planResult(await planReset(resetDeps, sessionId), args.json);
     }
     if (args.kind === "run") {
-      return outcomeResult(await runReset(resetDeps, sessionId, args.confirm));
+      const ran = await runReset(resetDeps, sessionId, args.confirm);
+      reportReset(deps, stateRoot, now, ran);
+      return outcomeResult(ran);
     }
     const rolledBack = await rollbackReset(resetDeps, sessionId);
+    reportReset(deps, stateRoot, now, rolledBack);
     return {
       exitCode: 0,
       stdout: `${JSON.stringify({ outcome: "rolled-back", resetId: rolledBack.journal.resetId, failure: rolledBack.journal.failure })}\n`,

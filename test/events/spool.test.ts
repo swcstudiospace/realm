@@ -57,7 +57,8 @@ void test("spool: the first delivery creates the directory 0700 and the files 06
   assert.equal(mode(dir), 0o700);
   assert.equal(mode(join(dir, SPOOL_FILE)), 0o600);
   assert.equal(mode(join(dir, SEQ_FILE)), 0o600);
-  assert.equal(existsSync(join(dir, ".lock")), false);
+  assert.equal(existsSync(join(dir, ".seq.lock")), false);
+  assert.deepEqual(readdirSync(dir).filter((name) => name.includes("lock") || name.endsWith(".tmp")), [] as string[]);
 });
 
 void test("spool: the sequence is monotonic per session and independent across sessions", (t) => {
@@ -220,13 +221,46 @@ void test("readSpool: a missing directory is an empty reading", (t) => {
   assert.deepEqual(readSpool(dir), { events: [], unsupported: 0, invalid: 0 });
 });
 
-void test("spool: a stale lock directory is taken over", (t) => {
-  const dir = spoolDir(t);
+// A pid no process can have (above the kernel's pid limit), so the lock it names has no holder.
+const GONE_PID = 2_147_483_646;
+
+// Writes a lock file as another process would, aged by `ageMs`.
+function foreignLock(dir: string, token: string, ageMs: number): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lock = join(dir, ".lock");
-  mkdirSync(lock);
-  const past = new Date(Date.now() - 60_000);
+  const lock = join(dir, ".seq.lock");
+  writeFileSync(lock, token, { mode: 0o600 });
+  const past = new Date(Date.now() - ageMs);
   utimesSync(lock, past, past);
+  return lock;
+}
+
+void test("spool: a stale lock whose holder process is gone is taken over", (t) => {
+  const dir = spoolDir(t);
+  const lock = foreignLock(dir, `${String(GONE_PID)}:deadbeef`, 60_000);
+  const sink = createSpoolSink({ dir, lockStaleMs: 1_000, lockWaitMs: 500 });
+  t.after(() => {
+    sink.close();
+  });
+  assert.equal(delivered(sink.deliver(draft())).seq, 1);
+  assert.equal(existsSync(lock), false);
+});
+
+void test("spool: a lock past the stale bound whose holder is still alive is not stolen (a stalled holder keeps its lock)", (t) => {
+  const dir = spoolDir(t);
+  // The parent process is alive and is not this one: a stalled holder, not a crashed one.
+  const lock = foreignLock(dir, `${String(process.ppid)}:cafe`, 5_000);
+  const sink = createSpoolSink({ dir, lockStaleMs: 1_000, lockWaitMs: 20 });
+  t.after(() => {
+    sink.close();
+  });
+  assert.deepEqual(sink.deliver(draft()), { ok: false, category: "lock" });
+  assert.equal(readFileSync(lock, "utf8"), `${String(process.ppid)}:cafe`, "the live holder's lock is untouched");
+  assert.equal(sizeOf(join(dir, SPOOL_FILE)), 0);
+});
+
+void test("spool: a lock whose live holder passed the hard bound is taken over", (t) => {
+  const dir = spoolDir(t);
+  const lock = foreignLock(dir, `${String(process.ppid)}:cafe`, 120_000);
   const sink = createSpoolSink({ dir, lockStaleMs: 1_000, lockWaitMs: 500 });
   t.after(() => {
     sink.close();
@@ -238,8 +272,7 @@ void test("spool: a stale lock directory is taken over", (t) => {
 void test("spool: a fresh lock held by another process fails the delivery with the lock category and is left alone", (t) => {
   const dir = spoolDir(t);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lock = join(dir, ".lock");
-  mkdirSync(lock);
+  const lock = foreignLock(dir, `${String(GONE_PID)}:deadbeef`, 0);
   const sink = createSpoolSink({ dir, lockWaitMs: 10, lockStaleMs: 600_000 });
   t.after(() => {
     sink.close();
@@ -247,8 +280,56 @@ void test("spool: a fresh lock held by another process fails the delivery with t
   assert.deepEqual(sink.deliver(draft()), { ok: false, category: "lock" });
   assert.equal(existsSync(lock), true, "the other holder's lock is not removed");
   assert.equal(sizeOf(join(dir, SPOOL_FILE)), 0);
-  rmSync(lock, { recursive: true });
+  rmSync(lock);
   assert.equal(delivered(sink.deliver(draft())).seq, 1);
+});
+
+// A seq.json that already tracks `count` scopes, scope-0 .. scope-<count-1>, with seq i + 1.
+function seedScopes(dir: string, count: number): void {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const state: Record<string, number> = {};
+  for (let index = 0; index < count; index += 1) {
+    state[`scope-${String(index)}`] = index + 1;
+  }
+  writeFileSync(join(dir, SEQ_FILE), JSON.stringify(state), { mode: 0o600 });
+}
+
+void test("spool: a new scope at the tracked-scope bound prunes the lowest-seq scopes instead of failing, and an evicted scope never repeats a seq", (t) => {
+  const dir = spoolDir(t);
+  seedScopes(dir, 1024);
+  const sink = createSpoolSink({ dir });
+  t.after(() => {
+    sink.close();
+  });
+  // The old bound refused this delivery with the capacity category.
+  const fresh = delivered(sink.deliver(draft("room-one")));
+  // 256 scopes are evicted, the highest of them at seq 256, so the high-water mark is 256 and a new scope starts above it.
+  assert.equal(fresh.seq, 257);
+  const state = JSON.parse(readFileSync(join(dir, SEQ_FILE), "utf8")) as Record<string, number>;
+  assert.equal(Object.keys(state).length, 768 + 2, "the tracked scopes (and the high-water mark) are bounded");
+  assert.equal(state["_floor"], 256);
+  assert.equal(state["scope-0"], undefined);
+  assert.equal(state["scope-1023"], 1024);
+  // scope-0 had reached seq 1 before it was evicted; it continues above the mark, not at 2.
+  assert.equal(delivered(sink.deliver(draft("scope-0"))).seq, 257);
+  // A scope still tracked continues from its own counter.
+  assert.equal(delivered(sink.deliver(draft("scope-1023"))).seq, 1025);
+});
+
+void test("spool: the high-water mark survives a new sink and a rebuilt seq.json never drops a new scope below what was retained", (t) => {
+  const dir = spoolDir(t);
+  seedScopes(dir, 1024);
+  const first = createSpoolSink({ dir });
+  delivered(first.deliver(draft("room-one")));
+  first.close();
+  const second = createSpoolSink({ dir });
+  t.after(() => {
+    second.close();
+  });
+  assert.equal(delivered(second.deliver(draft("room-two"))).seq, 257);
+  // Lose seq.json: the highest retained seq becomes the mark, so a scope that is not in the retained files starts above it.
+  rmSync(join(dir, SEQ_FILE));
+  assert.equal(delivered(second.deliver(draft("room-three"))).seq, 258);
 });
 
 void test("spool: a regular file where the events directory belongs fails with the dir category and never throws", (t) => {

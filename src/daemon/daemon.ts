@@ -471,7 +471,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     clock,
     ...(options.leaseMonotonic === undefined ? {} : { monotonic: options.leaseMonotonic }),
     logger,
-    metrics,
+    metrics, events,
     sessions: () => registry.values(),
     reap: (sessionId) => withSessionLock(sessionId, async () => { const entry = registry.get(sessionId); if (entry !== undefined) { await destroyEntry(entry, sessionId); } }, downWaitMs),
     isStopping: isDownRequested,
@@ -760,7 +760,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     resolve: (ref, workspaceDir) => runHostGitResolve(ref, workspaceDir, options.env ?? {}),
     clock,
     monotonicMs: () => performance.now(),
-    logger,
+    logger, events,
     seams: cleanRoomSeamsOver({ stateDir, ledger, registry, probe, newEntry, discardSession }),
   };
   // The call is exec-equivalent: token-gated as exec, and limited per caller (FF-K-3).
@@ -1018,6 +1018,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           id,
           result: await runSnapshotBoundary(
             { stateDir, quota: config, logger, policyBudgets: policy.budgets, events },
+            { stateDir, quota: config, logger, events },
             resolveTarget(requireSelection(selection)),
             parseControlSelection(method, params).boundary,
           ),

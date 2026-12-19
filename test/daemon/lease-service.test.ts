@@ -86,6 +86,7 @@ interface RigOptions {
   readonly retainsLease?: (sessionId: string) => boolean;
   readonly monotonic?: MonotonicSource;
   readonly onWedge?: (sessionId: string) => void;
+  readonly events?: LeaseServiceOptions["events"];
 }
 
 function rig(options: RigOptions = {}): Rig {
@@ -130,6 +131,7 @@ function rig(options: RigOptions = {}): Rig {
     ...(options.monotonic === undefined ? {} : { monotonic: options.monotonic }),
     ...(options.retainsLease === undefined ? {} : { retainsLease: options.retainsLease }),
     ...(options.onWedge === undefined ? {} : { onWedge: options.onWedge }),
+    ...(options.events === undefined ? {} : { events: options.events }),
     // An acquire arms the detector's timer; an hour keeps it from firing between the explicit tick() calls of a case.
     tickMs: 3_600_000,
     ...(options.audit === undefined ? {} : { audit: options.audit }),
@@ -225,6 +227,27 @@ void test("E5: each wedge fence is reported once to the health monitor, and a re
   failReap = false;
   assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reaped`]);
   assert.deepEqual(wedges, [SESSION], "the retries of one wedge are not new wedges");
+void test("FF-R-8: a fence and a wedge reap are emitted as events under the session, with the reap receipt digest and no fencing token", async () => {
+  const emitted: { readonly name: string; readonly sessionId: string; readonly payload: Readonly<Record<string, unknown>> }[] = [];
+  const r = rig({
+    events: {
+      emit: (input) => {
+        emitted.push(input);
+      },
+    },
+  });
+  acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  const receipt = receiptOf(await r.service.tick());
+  assert.deepEqual(
+    emitted.map((event) => `${event.sessionId}:${event.name}`),
+    [`${SESSION}:realm.lease.fenced`, `${SESSION}:realm.lease.reaped`],
+  );
+  assert.equal(emitted[0]?.payload["holder"], "driver-a");
+  assert.equal(emitted[1]?.payload["digest"], receipt.digest);
+  assert.equal(emitted[1]?.payload["stateBefore"], "error");
+  assert.equal(JSON.stringify(emitted).includes("Token"), false, "no fencing token enters an event");
 });
 
 void test("E5: the stale driver's write is rejected with LEASE_STALE_TOKEN while the reap is pending, and a tokenless write is refused as fenced", async () => {

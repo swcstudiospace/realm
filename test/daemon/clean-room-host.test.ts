@@ -258,6 +258,33 @@ void test("E14: the audit file of the bound workspace gets one admission line an
   assert.ok(!text.includes("npm"), "the command text is not in the audit file");
 });
 
+void test("FF-R-8: a finished room is emitted as realm.cleanroom.completed under the workspace's session, joined to the audit pair, and a failed room carries its code", async (t) => {
+  const r = await rig(t, 2);
+  const emitted: { readonly name: string; readonly sessionId: string; readonly correlationId?: string; readonly payload: Readonly<Record<string, unknown>> }[] = [];
+  const deps: CleanRoomHostDeps = {
+    ...r.deps,
+    events: {
+      emit: (input) => {
+        emitted.push(input);
+      },
+    },
+  };
+  const receipt = await runVerifyClean(deps, frame({ kind: "checkpoint", id: "cp1" }));
+  const lines = auditLines(r.stateDir, r.workspaceSessionId);
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0]?.name, "realm.cleanroom.completed");
+  assert.equal(emitted[0]?.sessionId, r.workspaceSessionId, "the one-shot room id is not an event scope");
+  assert.equal(emitted[0]?.correlationId, lines[0]?.["correlationId"]);
+  assert.equal(emitted[0]?.payload["outcome"], "exited");
+  assert.equal(emitted[0]?.payload["roomId"], receipt.roomId);
+  assert.equal(emitted[0]?.payload["receiptDigest"], receipt.digest);
+  assert.ok(!JSON.stringify(emitted).includes("npm"), "the command text is not in the event");
+  r.failures.destroy = true;
+  await assert.rejects(runVerifyClean(deps, frame({ kind: "checkpoint", id: "cp1" })), refusedWith("CLEANUP_FAILED"));
+  assert.equal(emitted[1]?.payload["outcome"], "failed");
+  assert.equal(emitted[1]?.payload["code"], "CLEANUP_FAILED");
+});
+
 void test("E14: a full cap refuses the room with the capacity error; nothing is staged or opened and the result line carries the code", async (t) => {
   const r = await rig(t, 2);
   r.occupied.push("pbound1", "pbound2");

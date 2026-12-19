@@ -7,10 +7,11 @@
 // numbers, closed vocabularies and digests, and it is run through the audit redactor before it is built, so a secret that
 // slips into a free-text field (a transition reason) never reaches the spool.
 //
-// Delivery is at-least-once. sessionId + seq is unique and monotonic per session (the spool allocates seq under a lock and
-// persists it, so it survives a restart), and eventId is a digest of the envelope's identity, so a consumer that sees the
-// same event twice dedupes on either. Realm only emits: it never writes into a Substrate path, and the spool adds no
-// network egress.
+// Delivery is at-most-once into a local spool: an event is appended once or, when the spool cannot be written, dropped and
+// counted (never queued or retried). sessionId + seq is unique and monotonic per session (the spool allocates seq under an
+// owned lock and persists it durably, so it survives a restart and an eviction), and eventId is a digest of the envelope's
+// identity, so a consumer that sees the same line twice dedupes on either. Realm only emits: it never writes into a Substrate
+// path, and the spool adds no network egress.
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
@@ -32,6 +33,11 @@ export type EventName =
   | "realm.reconcile.completed"
   | "realm.budget.breach"
   | "realm.budget.forecast"
+  | "realm.checkpoint.boundary"
+  | "realm.lease.fenced"
+  | "realm.lease.reaped"
+  | "realm.cleanroom.completed"
+  | "realm.reset.completed"
   | "realm.crew.created"
   | "realm.crew.handoff.completed"
   | "realm.crew.handoff.failed"
@@ -57,7 +63,8 @@ export interface EventEnvelope {
   readonly eventId: string;
   readonly name: EventName;
   readonly sessionId: string;
-  // Monotonic per session, starting at 1. Gaps are possible (a reservation whose append was lost); a repeat is not.
+  // Monotonic per session; a scope the spool has never tracked starts above the spool's high-water mark (1 on a fresh spool). Gaps are possible
+  // (a reservation whose append was lost); a repeat is not.
   readonly seq: number;
   // Joins the event to the audit line or log line of the same flight.
   readonly correlationId: string;

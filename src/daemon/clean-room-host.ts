@@ -7,6 +7,9 @@
 import { appendAudit } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
 import { deriveCleanRoomIsolation, type CleanRoomBuilderClaim, type CleanRoomIsolation, type CleanRoomReceipt } from "../core/clean-room-receipt.js";
+import type { CleanRoomReceipt } from "../core/clean-room-receipt.js";
+import type { EventEmitter } from "../events/emitter.js";
+import { emitCleanRoomCompleted, type CleanRoomFact } from "../events/lifecycle-events.js";
 import { makeRealmError } from "../core/errors.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { bindRoot, isInsideRoot, type PinnedRoot } from "../fs/root.js";
@@ -134,6 +137,8 @@ export interface CleanRoomHostDeps {
   readonly clock: () => Date;
   readonly monotonicMs: () => number;
   readonly logger: Logger;
+  // The events fabric's emitter (E19): the call's result is emitted as realm.cleanroom.completed, under the workspace's session.
+  readonly events?: Pick<EventEmitter, "emit">;
   readonly seams: CleanRoomSeams;
 }
 
@@ -221,6 +226,21 @@ export async function runVerifyClean(deps: CleanRoomHostDeps, params: unknown): 
         correlationId,
         ...(receipt === undefined ? {} : { sha256: receipt.digest, bytes: receipt.outputBytes }),
       });
+      if (deps.events !== undefined) {
+        const fact: CleanRoomFact =
+          receipt === undefined
+            ? { workspaceSessionId: deps.workspaceSessionId, correlationId, outcome: "failed", code: outcome }
+            : {
+                workspaceSessionId: deps.workspaceSessionId,
+                correlationId,
+                outcome: receipt.outcome,
+                roomId: receipt.roomId,
+                exitCode: receipt.exitCode,
+                durationMs: receipt.durationMs,
+                receiptDigest: receipt.digest,
+              };
+        emitCleanRoomCompleted(deps.events, fact);
+      }
     },
     reserve: (roomId) => {
       deps.seams.reserve(sandboxIdOf(roomId));
