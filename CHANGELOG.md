@@ -4,6 +4,12 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.43] - 2026-12-19
+
+### Fixed
+- fix(events): bounded events spool seq state, lock ownership token, durable seq high-water, missing lifecycle events (Realm 20 FF-R-6,7,8) (#442) (eddc4d19)
+- fix(session): lease hardening — held leases refuse re-acquire, fence on control methods, audited lease ops, reap journal, recoverable records (Realm 20 FF-L-2,4,5,7,8,9,10, FF-R-5, FF-C-3) (#439) (fe674265)
+
 ## [0.18.42] - 2026-12-19
 
 ### Fixed
