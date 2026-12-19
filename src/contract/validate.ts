@@ -49,6 +49,9 @@ export interface CapabilityTokenPolicy {
   readonly auth: CapabilityAttachAuth;
   readonly ttlSeconds: number;
   readonly profiles: Readonly<Record<string, readonly string[]>>;
+  // Set only by the confinement overlay merge (src/core/confinement-derive.ts), never read from the policy file: the
+  // capabilities the overlay keeps. profileFor intersects every host's profile with it, so it can only narrow.
+  readonly ceiling?: readonly string[];
 }
 
 // Where the host-side git credential broker resolves a credential from: the host's own `git credential fill` chain
@@ -111,6 +114,80 @@ export interface BudgetsPolicy {
   readonly softRatio: number;
 }
 
+// One phase's egress contract, as the confinement overlay carries it (Realm 20, E10).
+export interface ConfinementPhaseContract {
+  readonly id: string;
+  readonly justification: string;
+  readonly egress: readonly EgressRule[];
+}
+
+// What the confinement overlay merge resolved: the phase the session starts in, the per-phase egress contracts, and the
+// order of phases (the only switches the daemon admits). Never read from the policy file.
+export interface ResolvedConfinement {
+  readonly initial: string;
+  readonly phases: readonly ConfinementPhaseContract[];
+  readonly edges: readonly { readonly from: string; readonly to: string }[];
+}
+
+// The confinement policy key (Realm 20, E4): an optional absolute path of the overlay file derived from a confinement
+// graph. The overlay is merged at load and can only narrow the policy. `resolved` is filled by that merge and is not
+// part of the schema, so a policy file that names it is refused.
+export interface ConfinementPolicy {
+  readonly overlayPath?: string;
+  readonly resolved?: ResolvedConfinement;
+}
+
+// Whether the session fencing service runs (Realm 20 E5, SPE-51389): enforce is the default, and a session with no lease
+// is unaffected by it; off is the opt-out and disables lease checks, the lease control method and the wedge detector.
+export type LeaseMode = "off" | "enforce";
+
+// The leases policy key: one live driver per sandbox under a heartbeated lease. ttlMs is how long a lease lives without a
+// heartbeat, heartbeatMs the cadence a driver is told to renew at, and wedgeAfterMs how long a heartbeat may be overdue
+// before the wedge detector probes the runner. The loader requires heartbeatMs < ttlMs <= wedgeAfterMs.
+export interface LeasePolicy {
+  readonly mode: LeaseMode;
+  readonly ttlMs: number;
+  readonly heartbeatMs: number;
+  readonly wedgeAfterMs: number;
+}
+
+// The SLO targets of the health policy key (Realm 20 E12). Each target is judged over the rolling window: statusP95Ms is the
+// status latency a 95th percentile reply must not exceed, the two ratios are the least fraction of good exec calls and
+// good runner liveness probes, and maxRecoveries is the most revive, reconcile and refresh recoveries one session may need.
+export interface HealthTargets {
+  readonly statusP95Ms: number;
+  readonly execSuccessRatio: number;
+  readonly probeSuccessRatio: number;
+  readonly maxRecoveries: number;
+}
+
+// The self-healing bounds of the health policy key: whether a sustained burn may run the existing bounded heal loop, how many
+// consecutive burning evaluations count as sustained, the most attempts per window and the quiet time after each attempt.
+export interface HealthHealPolicy {
+  readonly enabled: boolean;
+  readonly sustainedEvaluations: number;
+  readonly maxAttemptsPerWindow: number;
+  readonly cooldownMs: number;
+}
+
+// The health policy key (Realm 20 E12): the rolling window the SLIs are judged over, the burn rate at which a missed target
+// becomes a burning verdict, the targets, and the heal bounds. Read it through healthPolicyOf (src/health/slo.ts), which applies
+// the schema defaults to a hand-built Policy that carries none.
+export interface HealthPolicy {
+  readonly windowMs: number;
+  readonly burnThreshold: number;
+  readonly targets: HealthTargets;
+  readonly heal: HealthHealPolicy;
+}
+
+// The warmPool policy key (Realm 20, E7): how many cap-counted warm sandbox slots the daemon keeps ready, and how long a
+// slot's readiness evidence stays valid. size 0 (the default) is off. The slots live inside the daemon's one session cap
+// (MAX_CONCURRENT_SESSIONS); this key can lower the pool, never raise the cap.
+export interface WarmPoolPolicy {
+  readonly size: number;
+  readonly maxAgeMs: number;
+}
+
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
@@ -136,6 +213,17 @@ export interface Policy {
   // Present only when the policy names it (no schema default), and then with softRatio filled in. Absent means no
   // budgets at all: every seam behaves as it did before the key existed.
   readonly budgets?: BudgetsPolicy;
+  // Optional: absent when the policy names no overlay and no overlay was merged.
+  readonly confinement?: ConfinementPolicy;
+  // Always present on a validated policy (the schema fills the default, mode enforce). Optional in the type only so
+  // hand-built Policy literals keep compiling; read it through leasePolicyOf (src/core/lease-contract.ts).
+  readonly leases?: LeasePolicy;
+  // Always present on a validated policy (the schema fills the default, self-healing off). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means the defaults.
+  readonly health?: HealthPolicy;
+  // Always present on a validated policy (the schema fills the default, size 0 = off). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means off.
+  readonly warmPool?: WarmPoolPolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.

@@ -39,6 +39,7 @@
     "src/core/policy.schema.json",
     "src/contract/tools.schema.json",
     "src/contract/session-record.schema.json",
+    "sandbox/expected-digests.json",
     "README.md",
     "LICENSE",
     "NOTICE",

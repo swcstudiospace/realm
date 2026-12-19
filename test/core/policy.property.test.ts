@@ -48,6 +48,10 @@ const POLICY_KEYS = [
   "gitCredentials",
   "brokers",
   "budgets",
+  "confinement",
+  "leases",
+  "health",
+  "warmPool",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -192,6 +196,45 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
         softRatio: fc.double({ min: 0.001, max: BUDGET_SCHEMA["softRatio"]?.maximum ?? 1, noNaN: true }),
       },
       { ...PLAIN, requiredKeys: ["softRatio"] },
+    ),
+    // overlayPath is not generated: a path that names an overlay file makes loadPolicyFile read, verify and merge that
+    // file (it fails closed when the file is absent), so the overlay round trip is covered by the confinement tests.
+    confinement: fc.constant({}),
+    // The loader requires heartbeatMs < ttlMs <= wedgeAfterMs, so the members are built in that order, never independently.
+    leases: fc
+      .tuple(fc.constantFrom("off" as const, "enforce" as const), fc.integer({ min: 100, max: 999 }), fc.integer({ min: 0, max: 5000 }), fc.integer({ min: 0, max: 60000 }))
+      .map(([mode, heartbeatMs, ttlExtra, wedgeExtra]) => ({ mode, ttlMs: 1000 + ttlExtra, heartbeatMs, wedgeAfterMs: 1000 + ttlExtra + wedgeExtra })),
+    health: fc.record(
+      {
+        windowMs: fc.integer({ min: 60_000, max: 86_400_000 }),
+        burnThreshold: fc.constantFrom(1.5, 2, 4.25, 1000),
+        targets: fc.record(
+          {
+            statusP95Ms: fc.integer({ min: 1, max: 60_000 }),
+            execSuccessRatio: fc.constantFrom(0, 0.5, 0.99, 1),
+            probeSuccessRatio: fc.constantFrom(0, 0.5, 0.99, 1),
+            maxRecoveries: fc.integer({ min: 0, max: 1000 }),
+          },
+          PLAIN,
+        ),
+        heal: fc.record(
+          {
+            enabled: fc.boolean(),
+            sustainedEvaluations: fc.integer({ min: 1, max: 1000 }),
+            maxAttemptsPerWindow: fc.integer({ min: 1, max: 100 }),
+            cooldownMs: fc.integer({ min: 1000, max: 86_400_000 }),
+          },
+          PLAIN,
+        ),
+      },
+      PLAIN,
+    ),
+    warmPool: fc.record(
+      {
+        size: fc.integer({ min: 0, max: 10 }),
+        maxAgeMs: fc.integer({ min: 1000, max: 3600000 }),
+      },
+      PLAIN,
     ),
   },
   PLAIN,

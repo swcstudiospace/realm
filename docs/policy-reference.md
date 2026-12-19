@@ -26,11 +26,15 @@ Loading rules (`loadPolicyFile`, `src/core/policy.ts`):
   roots (both sides canonicalized with `realpathSync`, segment comparison so
   `/ws-other` is not inside `/ws`, equality counts as inside); violation, or a
   root that cannot be canonicalized, throws `POLICY_DENIED`
-  (`assertPolicyOutsideRoots`, with `canonical` and `isInside`,
-  `src/core/policy.ts`).
+  (`assertPolicyOutsideRoots`, with `canonical` in `src/core/policy.ts` and
+  `isPathInside` in `src/core/confinement-graph.ts`).
 - The brokered capability registry (`compileBrokerRegistry`, `src/core/broker-registry.ts`) is compiled
   from `gitCredentials` and `brokers` at load; an invalid declaration, a duplicate id or the reserved
   id `git` throws `SCHEMA_INVALID` (see `brokers`).
+- A policy that names `confinement.overlayPath` is merged with that overlay at load
+  (`loadPolicyFile` and `loadPolicyFileDetailed`; see `confinement`). `loadBasePolicyFile` returns the
+  policy exactly as the file states it, and is what `realm confinement derive` and the `confinement`
+  doctor item compare against.
 - Conventional on-disk location beside the state directory is
   `<stateDir>/policy.json` (`defaultPolicyPath`, `src/runtime/host-paths.ts`,
   passed by the daemon entry in `src/daemon/main.ts`); the daemon loads it
@@ -582,6 +586,213 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   checkpoint), `containerResourcesOf` (`src/runtime/budget-resources.ts`), `SessionExecution`
   (`src/runtime/session-execution.ts`), `resolveResources` (`src/runtime/driver/compute-driver-create.ts`) and
   `verifyInspect` (`src/runtime/hardening.ts`).
+
+## `confinement`
+
+- **Type:** `object` with the one optional member `overlayPath`, and no other key (the `confinement`
+  property of `src/core/policy.schema.json`; `ConfinementPolicy` and the optional `Policy.confinement` in
+  `src/contract/validate.ts`). Realm 20, E4 and E10.
+  - `overlayPath`: `string`, the absolute path of an overlay file derived from a confinement graph.
+- **Default:** absent. No overlay is merged, and egress, workspace roots, shell and capabilities are the policy
+  file's own.
+- **Effect:** the overlay is a separate file, never written by Realm and never an edit of the policy file.
+  `loadPolicyFile` reads it, requires it to lie outside the workspace roots (as the policy file must), checks it
+  with `compare`, and merges it with `applyConfinementOverlay`. The merge only intersects:
+  - `egressAllow`: the policy's own rules that the overlay's initial phase names;
+  - `workspaceRoots`: the overlay's paths that lie inside a policy root;
+  - `shellEnabled`: the policy's value, and the overlay's capabilities carry `exec.shell`;
+  - `capabilityTokens`: the policy's, plus a `ceiling` (never read from the file) that `profileFor` applies to
+    every host's profile;
+  - `confinement.resolved` (never read from the file): the phase contracts and edges the daemon switches over.
+
+  A configured overlay that is absent or unreadable fails the load with `POLICY_DENIED`, a malformed one with
+  `SCHEMA_INVALID`, and one that widens any grant of the policy with `POLICY_DENIED`: the confinement is never
+  silently off. Changing the policy after the overlay was derived can make the overlay widen a grant that the
+  policy no longer holds; the load then refuses until the overlay is derived again.
+
+### The confinement graph
+
+A small versioned JSON document (`parseConfinementGraph`, `src/core/confinement-graph.ts`); every object is closed,
+and anything else is `SCHEMA_INVALID`:
+
+```json
+{
+  "version": 1,
+  "initial": "build",
+  "phases": [
+    {
+      "id": "build",
+      "justification": "install dependencies from the npm registry",
+      "needs": {
+        "hosts": [{ "host": "registry.npmjs.org", "port": 443 }],
+        "paths": ["/work/project"],
+        "tools": ["fs.read", "fs.write", "exec.argv"]
+      }
+    },
+    { "id": "test", "needs": { "paths": ["/work/project"], "tools": ["fs.read", "exec.argv"] } }
+  ],
+  "edges": [{ "from": "build", "to": "test" }]
+}
+```
+
+- A phase id is `^[a-z0-9][a-z0-9._-]{0,62}$`. There are at most 64 phases, 512 edges and 64 hosts and paths per phase.
+- `needs.hosts` is the phase's egress contract: exact `host:port` destinations validated by `validateEgressAllow` (the
+  egress seam), so wildcards, IPv6, private ranges and `localhost` are refused. A phase with hosts needs a non-empty
+  `justification` of at most 256 printable characters.
+- `needs.paths` are absolute, normalised directories with no trailing slash. `needs.tools` are host capability names,
+  one of `daemon.attach`, `exec.argv`, `exec.shell`, `fs.destructive`, `fs.list`, `fs.read`, `fs.write`,
+  `knowledge.read` and `realm.heal` (`daemon.attach` is always kept when the policy grants it).
+- `edges` order the phases. The graph must be acyclic, every phase must be reachable from `initial`, and `initial`
+  (the one source phase when omitted) has no incoming edge. Phases and edges are normalised, so the same graph in any
+  order gives the same overlay.
+
+### Deriving and comparing (`src/core/confinement-derive.ts`)
+
+Other lanes consume this API; it is deliberately small.
+
+- `inventoryOf(policy)` returns the grant inventory of a policy: `{ source: "in-repo-derived", grants }`, each grant
+  `{ id, kind }` with ids `egress:<host>:<port>`, `workspace-root:<path>`, `capability:<host or *>:<capability>`
+  (`*` is every host without an entry in `capabilityTokens.profiles`), `shell:enabled` and `credential:<pattern>`,
+  sorted by id. The external environment-parity baseline is not available to this repository, so the source is
+  `in-repo-derived` and every report states `external baseline not yet consumed`.
+- `derive(graph, basePolicy)` returns `{ ok, overlay, trace, comparison }`. The base is only read. A grant that
+  a phase asks for and the base does not hold (an egress rule, a path outside every root, `exec.shell` while
+  `shellEnabled` is false) is refused with `POLICY_DENIED`, named in the trace with its phases, and left out of the
+  overlay, so the overlay is always a subset of the base; `ok` is then false. The trace has one entry per requested
+  grant (`granted` with the base grants that cover it, or `refused`) and is sorted by grant id.
+- `compare(overlay, inventory)` returns, per grant, `reproduced`, `tightened` or `WIDENED`, with counts and `ok`
+  (false on any `WIDENED`). A base grant the overlay keeps is reproduced, one it drops or narrows is tightened, and
+  a grant the overlay holds that the base does not is `WIDENED` (a path inside a base root is a narrowing of that
+  root, not a widening). Any `WIDENED` grant fails closed: the CLI exits 1 and the policy load refuses.
+- `applyConfinementOverlay(policy, overlay)` is the merge described above; it throws `POLICY_DENIED` when
+  `compare` is not ok.
+
+`realm confinement derive --graph <file> [--json]` prints the overlay, the trace and the comparison, writes
+nothing, and exits 1 on any refused or `WIDENED` grant, and for a graph that is malformed (`SCHEMA_INVALID`). The
+output is deterministic: the same graph and policy give the same bytes. Save the overlay (the `overlay` member of
+the `--json` output, for example `realm confinement derive --graph graph.json --json | jq .overlay > overlay.json`)
+outside the workspace roots and name it in `confinement.overlayPath`. The `realm doctor` item `confinement` (before
+`host-plugins`) reports the overlay's state: pass with the reproduced and tightened counts, warn when it was
+derived against a different policy, fail when it is unreadable, malformed or widens a grant.
+
+### Per-phase egress contracts (`src/runtime/egress-contract.ts`)
+
+Each phase's `needs.hosts` is its egress contract. With an overlay, the session starts in `initial`, and the daemon
+applies the contract of the phase in force as the effective egress rules: the sandbox network policy of each
+sandbox create is rendered from it (`egressAllowSource` of `SessionExecution`, through `renderNetworkPolicies`), and
+a connection class the contract does not name is refused with `EGRESS_DENIED` (`PhaseEgressContracts.decide`; the git
+credential broker asks it for `host:443`). A phase with no hosts admits nothing. Host capability requests for `net.egress` (`resolveCapabilities`, `src/host/capabilities.ts`) are evaluated against the merged policy's `egressAllow`, which is the initial phase's contract.
+
+`realm confinement phase [--workspace <absolute path>] [--to <phase>]` (control method `egress-phase`) prints the
+phase in force, or switches to a successor of it along an edge. A switch writes an audit pair
+(`egress.phase.begin` then `egress.phase.end`, one correlation id, path `<from>-><to>`) before the contract is
+swapped in one step, so a failed audit write leaves the previous contract in force; the previous phase's hosts are
+denied from then on. Going back, skipping ahead and an unknown phase are refused with `POLICY_DENIED`, and the
+refusal is audited as the same pair. A request for the phase already in force changes nothing. A policy with no
+overlay has no phases: `egress-phase` is refused with `POLICY_DENIED` and egress behaves as before.
+
+Limit: OpenShell 0.1.5 has no verb that Realm uses to change the network policy of a running sandbox (OQ-P4-10:
+egress is fixed at create, and live `openshell policy set` is a separate owner decision). A switch therefore governs
+the daemon's own egress decisions at once and the policy of the next sandbox create; it does not rewrite a running
+sandbox's policy.
+
+## `leases`
+
+- **Type:** object with the members `mode`, `ttlMs`, `heartbeatMs` and `wedgeAfterMs`, and no other key
+  (the `leases` property of `src/core/policy.schema.json`; `LeasePolicy` and the optional `Policy.leases`
+  in `src/contract/validate.ts`; read it through `leasePolicyOf`, `src/core/lease-contract.ts`). A loaded
+  policy always has it.
+- **Default:** `{ "mode": "enforce", "ttlMs": 30000, "heartbeatMs": 10000, "wedgeAfterMs": 60000 }`. A policy
+  with no `leases` key, a missing policy file and an object with only some members all load with the defaults
+  of the members they leave out.
+- **Members:**
+  - `mode`: `enforce` (default) or `off`. `off` disables the fence, the `lease` control method and the wedge
+    detector, adds no `lease` member to status, and `realm doctor` reports the item as off.
+  - `ttlMs` (1000 to 3600000): how long a lease lives without a heartbeat.
+  - `heartbeatMs` (100 to 600000): the cadence a driver is told to renew at. It is advice carried in the
+    grant, not a timer the daemon runs.
+  - `wedgeAfterMs` (1000 to 86400000): how overdue a heartbeat may be before the wedge detector probes the
+    runner.
+  - The loader also requires `heartbeatMs < ttlMs <= wedgeAfterMs` (`assertLeaseBounds`, `src/core/policy.ts`):
+    a driver must be able to renew before its lease expires, and the wedge bound is not shorter than the lease.
+    A policy that breaks the order fails with `SCHEMA_INVALID` naming `/leases`, never a value.
+- **Effect:** with `enforce`, one driver at a time holds the lease of a session and a mutating call for a leased
+  session runs only under the holder's current fencing token. A session that was never leased is unaffected. The
+  daemon also probes sessions whose lease heartbeat is overdue and reaps the wedged ones. See `docs/leases.md`.
+- **Enforced by:** `LeaseStore` (`src/session/lease.ts`: the persisted counter and lease), `decideFence`
+  (`src/core/lease-contract.ts`: the one fence decision), `createLeaseService` (`src/daemon/lease-service.ts`: the
+  guard, the `lease` control method and the wedge detector), the daemon's `tool` and `rollback-execute` cases
+  (`src/daemon/daemon.ts`), the git credential broker's fence gate (`src/daemon/git-broker.ts`, wired in
+  `src/realm/compose.ts`), and the `session-leases` item of `realm doctor` (`src/doctor/lease-check.ts`).
+
+## `health`
+
+- **Type:** `object` with the members `windowMs`, `burnThreshold`, `targets` and `heal`, and no other key
+  (the `health` property of `src/core/policy.schema.json`; `HealthPolicy` and the optional `Policy.health`
+  in `src/contract/validate.ts`). A loaded policy always has it, because the schema fills the default. It sets the service level objectives of the sandbox health monitor
+  (Realm 20 E12, `docs/health-slos.md`).
+  - `windowMs`: `integer`, minimum 60000, maximum 86400000. The rolling window the indicators are judged
+    over.
+  - `burnThreshold`: `number`, above 1 and at most 1000. The burn rate at which a missed target is a
+    `burning` verdict instead of `degraded`.
+  - `targets`: an object with the members below, and no other key.
+    - `statusP95Ms`: `integer`, 1 to 60000. A 95th percentile status reply may take this long.
+    - `execSuccessRatio`: `number`, 0 to 1. The least share of `exec` and `run_code` calls that must not
+      fail for a service reason.
+    - `probeSuccessRatio`: `number`, 0 to 1. The least share of runner liveness probes that must succeed.
+    - `maxRecoveries`: `integer`, 0 to 1000. The most revive, reconcile and refresh recoveries one
+      session may need in the window.
+  - `heal`: an object with the members below, and no other key.
+    - `enabled`: `boolean`. Whether a sustained burn may run the existing bounded heal loop.
+    - `sustainedEvaluations`: `integer`, 1 to 1000. How many consecutive `burning` evaluations count as
+      sustained.
+    - `maxAttemptsPerWindow`: `integer`, 1 to 100. The most heal attempts per session in one window.
+    - `cooldownMs`: `integer`, 1000 to 86400000. The quiet time after each attempt.
+- **Default:** `{ "windowMs": 3600000, "burnThreshold": 2, "targets": { "statusP95Ms": 2000,
+  "execSuccessRatio": 0.99, "probeSuccessRatio": 0.99, "maxRecoveries": 3 }, "heal": { "enabled": false,
+  "sustainedEvaluations": 3, "maxAttemptsPerWindow": 2, "cooldownMs": 600000 } }`. A policy with no `health`
+  key, a missing policy file and an object with only some members all load with the defaults of the members they
+  leave out, so every existing policy keeps judging by these targets. Self-healing is off by default: a burn is
+  reported and never repaired until the policy says `heal.enabled: true`.
+- **Effect:** the daemon judges every session each 30 seconds against these targets and reports the
+  verdict (`healthy`, `degraded` or `burning`) in the `status` reply, in `realm metrics`
+  (`sessionHealth`) and in the daemon log. With `heal.enabled`, a burn that lasts for
+  `sustainedEvaluations` consecutive evaluations runs the same bounded loop as `realm heal`, for a
+  session that is bound, at most `maxAttemptsPerWindow` times per window and `cooldownMs` apart. Each
+  attempt writes an audit pair (tool `health.heal`) before the loop runs, and an attempt that cannot
+  be audited is not made. The loop uses only its existing repairs: it never changes the policy file
+  or the workspace, and never runs for a workspace that is not bound. See `docs/health-slos.md` for the
+  indicator definitions.
+- **Not enforcement:** the monitor reads indicators and may call the heal loop. It refuses nothing,
+  changes no tool admission, and is not containment.
+
+## `warmPool`
+
+- **Type:** `object` with the members `size` and `maxAgeMs`, and no other key (the `warmPool` property of
+  `src/core/policy.schema.json`; `WarmPoolPolicy` and the optional `Policy.warmPool` in
+  `src/contract/validate.ts`). A loaded policy always has it, because the schema fills the default.
+  - `size`: `integer`, minimum 0, maximum 10. The number of warm sandbox slots the daemon keeps ready.
+    0 is off. The maximum is the daemon's session cap (`MAX_CONCURRENT_SESSIONS`, 10) as it stands; the
+    key can lower the pool, it cannot raise the cap, and a value above the cap's current maximum is refused
+    by the schema. Raising the cap itself is an owner decision and is not a policy key.
+  - `maxAgeMs`: `integer`, minimum 1000, maximum 3600000. How long a slot's readiness evidence stays
+    valid. An older slot is never claimed; the daemon rotates it out and fills a fresh one.
+- **Default:** `{ "size": 0, "maxAgeMs": 300000 }`. Off. A policy with no `warmPool` key, a missing policy
+  file and an object with only `maxAgeMs` all load with `size` 0, so a daemon started on an existing
+  policy keeps no pool.
+- **Effect:** with `size` above 0 the daemon probes the container platform in the background and records
+  up to `size` warm slots (`<stateDir>/warm/w<12 hex>.json`, mode 0600) while the daemon's one admission
+  ledger has free capacity. Warm and bound sandboxes share that ledger, so together they never exceed
+  the session cap. A new session's `up` claims one fresh slot, exactly once, and reuses the slot's proven
+  platform readiness instead of probing again; a bound request that meets the cap evicts a warm slot
+  before it is refused. See `docs/warm-pool.md` for what a slot is and the limits of the design.
+- **What it does not do:** a slot holds no container, no workspace and no token. It does not make
+  `up` faster by pre-creating a sandbox, because the compute driver binds a sandbox's workspace at
+  create and no driver verb rebinds a workspace into an existing container.
+- **Enforced by:** `WarmPool` (`src/session/warm-pool.ts`), `createDaemonWarmPool`
+  (`src/daemon/warm-pool-host.ts`) and the `evictWarm` hook of `AdmissionLedger`
+  (`src/daemon/admission.ts`). `realm doctor` reports the pool in the `warm-pool` item (last), which warns
+  and never fails.
 
 ## What is not a policy key
 

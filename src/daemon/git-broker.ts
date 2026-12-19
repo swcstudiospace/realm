@@ -7,6 +7,9 @@
 // window, the shape of the request, the admission audit line, the enabled flag, the session being active, the host and
 // repository allowlists, then the host resolver. Each refusal is a catalogue code with no text, and a credential never
 // reaches a log, an audit line, an error or a file.
+//
+// The egress contract of the session's current confinement phase (Realm 20, E10) is checked after the allowlists when one
+// applies (host:443); a host outside it is refused EGRESS_DENIED before any resolution.
 
 import type { AuditEntryInput } from "../audit/log.js";
 import type { GitCredentialsPolicy } from "../contract/validate.js";
@@ -30,6 +33,12 @@ export interface GitBrokerOptions {
   readonly readState: () => State;
   readonly resolve: GitCredentialResolver;
   readonly nowMs: () => number;
+  // The egress admission of the session's current confinement phase (Realm 20, E10): called with the https destination
+  // (host, 443) after the host and repository allowlists. It throws EGRESS_DENIED when the phase's contract does not
+  // name that connection class. Absent, no phase contract applies.
+  readonly admitEgress?: (host: string, port: number) => void;
+  // Refuses (throws) while the session is fenced (E5): a wedge-fenced session answers no credential. Absent, nothing is checked.
+  readonly fenceGate?: () => void;
   // The audit writer. Production uses appendAudit; a test passes a recording or failing function.
   readonly audit?: (stateDir: string, input: AuditEntryInput) => void;
 }
@@ -49,6 +58,8 @@ export function createGitBroker(options: GitBrokerOptions): GitBroker {
     readState: options.readState,
     resolve: (_capability, host, repo) => options.resolve(host, repo),
     nowMs: options.nowMs,
+    ...(options.admitEgress === undefined ? {} : { admitEgress: options.admitEgress }),
+    ...(options.fenceGate === undefined ? {} : { fenceGate: options.fenceGate }),
     ...(options.audit === undefined ? {} : { audit: options.audit }),
   });
   return { request: (raw) => broker.request(raw) };

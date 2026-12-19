@@ -96,7 +96,11 @@ interface Fixture {
 
 async function fixture(
   t: TestContext,
-  options: { readonly rootless?: boolean; readonly supervisorCallTimeoutMs?: number } = {},
+  options: {
+    readonly rootless?: boolean;
+    readonly supervisorCallTimeoutMs?: number;
+    readonly egressAllowSource?: () => readonly { readonly host: string; readonly port: number }[];
+  } = {},
 ): Promise<Fixture> {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-session-exec-")));
   t.after(() => {
@@ -162,6 +166,7 @@ async function fixture(
     secretRoot,
     sandboxStateRoot,
     egressAllow: EGRESS,
+    ...(options.egressAllowSource === undefined ? {} : { egressAllowSource: options.egressAllowSource }),
     readProcStatus: () => procStatus.text,
     readOciConfig,
   });
@@ -435,6 +440,18 @@ void test("RT-05, RT-03: create writes the egress list and the workload binary i
   assert.deepEqual(
     policy.network_policies,
     renderNetworkPolicies(EGRESS, AGENTOS_WORKLOAD_BINARY, ["/usr/bin/git", "/usr/bin/curl", "/usr/bin/ssh"]),
+  );
+});
+
+void test("E10: with an egress source a create renders the egress contract in force at create time, not the fixed list", async (t) => {
+  const phase = { rules: [{ host: "phase-one.example.com", port: 443 }] };
+  const f = await fixture(t, { egressAllowSource: () => phase.rules });
+  phase.rules = [{ host: "phase-two.example.com", port: 8443 }];
+  await createSession(f);
+  assert.equal(
+    readFileSync(join(f.stateDir, "runtime", `${SESSION}.policy.json`), "utf8"),
+    `${JSON.stringify(buildPolicyDocument(phase.rules, AGENTOS_WORKLOAD_BINARY), null, 2)}\n`,
+    "the sandbox carries the contract of the phase in force when it is created",
   );
 });
 

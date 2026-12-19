@@ -34,6 +34,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "host-binaries",
   "kernel-hardening",
   "runtime-roots",
+  "confinement",
   "host-plugins",
   "capability-tokens",
   "omp-plugin",
@@ -45,7 +46,10 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "muse-ssh",
   "anchor",
   "workspace-traversable",
+  "env-drift",
   "dev-tools",
+  "session-leases",
+  "warm-pool",
 ];
 
 interface Layout {

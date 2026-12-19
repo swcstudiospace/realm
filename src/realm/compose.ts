@@ -15,6 +15,7 @@ import { duBytes } from "../quotas/inventory.js";
 import { checkpointSessionDirOf } from "../session/paths.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
 import { compileBrokerRegistry } from "../core/broker-registry.js";
+import { leasePolicyOf } from "../core/lease-contract.js";
 import { loadPolicyFile } from "../core/policy.js";
 import { defaultPolicyPath } from "../runtime/host-paths.js";
 import type { ExecutionService } from "../core/ports.js";
@@ -28,10 +29,12 @@ import { runHeal } from "../doctor/heal.js";
 import { createBroker, type Broker, type BrokerResolver } from "../daemon/broker-core.js";
 import { createFileTokenResolver } from "../daemon/file-token-source.js";
 import type { GitCredentialResolver } from "../daemon/git-broker.js";
+import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
 import { runHostGit, spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
 import { createGitBrokerRelay, type RelaySpawner } from "../daemon/git-broker-relay.js";
 import { createHostCredentialResolver } from "../daemon/git-credential-source.js";
 import type { EnvironmentLike } from "../session/paths.js";
+import { LeaseStore } from "../session/lease.js";
 import { SessionStore } from "../session/store.js";
 import { ToolDispatcher } from "../tools/dispatch.js";
 import type { SubstrateConfig } from "../knowledge/substrate.js";
@@ -52,6 +55,9 @@ export interface RealmHandle {
   // The brokered capabilities and the decision counts of this session (E9), present only when the policy declares at least
   // one capability (gitCredentials enabled, or brokers). Absent, nothing is brokered. The control method `broker` reads it.
   readonly broker?: Pick<Broker, "describe">;
+  // The session's per-phase egress contracts (Realm 20, E10), present only when the policy merged a confinement
+  // overlay. The daemon's egress-phase control method switches phases through it.
+  readonly egress?: PhaseEgressContracts;
   close(): Promise<StateSnapshot>;
 }
 
@@ -75,6 +81,9 @@ export interface CreateRealmHandleOptions {
   // v3 jobs only and skips job creation while the resolver returns undefined.
   readonly anchorPseudonymOf?: (sessionId: string) => string | undefined;
   readonly exec: ExecutionService;
+  // The per-phase egress contracts the execution service renders from (src/runtime/egress-contract.ts). Absent, no
+  // confinement overlay applies and egress is the policy's fixed list.
+  readonly egress?: PhaseEgressContracts;
   readonly clock: () => Date;
   readonly runOpenShell: OpenShellRunner;
   // The bound of the controller's teardown in milliseconds. Defaults to TEARDOWN_TIMEOUT_MS.
@@ -205,6 +214,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
   // answered for an active session, and it is ended with every other state. The legacy gitCredentials key is one capability
   // of the same registry.
   const registry = compileBrokerRegistry(policy);
+  const leaseStore = new LeaseStore(config.stateDir, options.clock);
   let stopRelay: (() => void) | undefined;
   let broker: Broker | undefined;
   if (registry.length > 0) {
@@ -228,7 +238,9 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       capabilities: registry,
       readState: () => controller.snapshot().state,
       resolve,
+      ...(leasePolicyOf(policy).mode === "enforce" ? { fenceGate: () => { leaseStore.checkNotFenced(options.sessionId); } } : {}),
       nowMs: () => options.clock().getTime(),
+      ...(options.egress === undefined ? {} : { admitEgress: (host: string, port: number) => options.egress?.decide(host, port) }),
     });
     const relay = createGitBrokerRelay({
       sessionId: options.sessionId,
@@ -258,6 +270,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     ...(budgetGate === undefined ? {} : { budgets: budgetGate }),
     policyMode: policy.mode,
     ...(broker === undefined ? {} : { broker }),
+    ...(options.egress === undefined ? {} : { egress: options.egress }),
     // Stopping the ledger halts the anchor retry timer, and stopping the
     // controller settles every in-flight call. Close never publishes: the
     // anchor publish pass stays on the ledger's worker/flush path so shutdown

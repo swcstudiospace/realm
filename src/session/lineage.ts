@@ -76,9 +76,10 @@ const NODE_KEYS: readonly string[] = [
   "hash",
 ];
 
-// What a node records: a boundary snapshot (E2), a plain checkpoint create, a restore, or a checkpoint that existed before
-// the lineage did and was adopted as a root.
-const LINEAGE_KINDS = ["boundary", "create", "restore", "adopted"] as const;
+// What a node records: a boundary snapshot (E2), a plain checkpoint create, a restore, a checkpoint that existed before
+// the lineage did and was adopted as a root, or a committed Great Reset (E18): a reset node names the pre-reset snapshot
+// it was taken from, carries the reset id as its label and the digest of the new binding receipt.
+const LINEAGE_KINDS = ["boundary", "create", "restore", "adopted", "reset"] as const;
 export type LineageKind = (typeof LINEAGE_KINDS)[number];
 
 export interface LineageNode {
@@ -634,6 +635,13 @@ export class LineageStore {
       }
     }
     return undefined;
+  }
+
+  // The reset node of a Great Reset (E18), found by its label, the reset id: the key a resumed reset commit is idempotent on.
+  findReset(label: string): LineageNode | undefined {
+    return this.graph()
+      .nodes()
+      .find((node) => node.kind === "reset" && node.label === label);
   }
 
   // Appends one node. Under the session lock it reads the file, refuses one that does not verify, checks the parents

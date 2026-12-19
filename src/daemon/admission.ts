@@ -9,6 +9,10 @@ import { makeRealmError, RealmError } from "../core/errors.js";
 export interface AdmissionLedgerOptions {
   readonly maxSessions: number;
   readonly recordedIds: () => readonly string[];
+  // Realm 20 E7: called when a distinct id meets the bound. It frees one warm sandbox slot (which recordedIds counts) and
+  // returns true, or returns false when none is left to free. Only then is the request refused for capacity. It never
+  // changes maxSessions: warm and bound sandboxes share the one bound.
+  readonly evictWarm?: (claimantId: string) => boolean;
 }
 
 // A POLICY_DENIED refusal that names the counts. The code, retryable and reason
@@ -29,6 +33,7 @@ class AdmissionRefusedError extends RealmError {
 export class AdmissionLedger {
   readonly #maxSessions: number;
   readonly #recordedIds: () => readonly string[];
+  readonly #evictWarm: ((claimantId: string) => boolean) | undefined;
   // In-flight and live reservations: a session that has a slot but no proven removal and no record of its own yet.
   readonly #reserved = new Set<string>();
   // Ids whose container removal failed: the container may still exist, so the slot stays held.
@@ -40,16 +45,21 @@ export class AdmissionLedger {
     }
     this.#maxSessions = options.maxSessions;
     this.#recordedIds = options.recordedIds;
+    this.#evictWarm = options.evictWarm;
   }
 
   // Reserves a slot for the session. An id already committed is admitted without change. A distinct id at the bound is refused
   // with POLICY_DENIED before anything is recorded, and the refusal message names the active count against the bound.
   reserve(sessionId: string): void {
-    const recorded = new Set(this.#recordedIds());
+    let recorded = new Set(this.#recordedIds());
     if (recorded.has(sessionId) || this.#reserved.has(sessionId) || this.#unproven.has(sessionId)) {
       return;
     }
-    const count = this.#countIn(recorded);
+    let count = this.#countIn(recorded);
+    if (count >= this.#maxSessions && this.#evictWarm?.(sessionId) === true) {
+      recorded = new Set(this.#recordedIds());
+      count = this.#countIn(recorded);
+    }
     if (count >= this.#maxSessions) {
       throw new AdmissionRefusedError(count, this.#maxSessions);
     }

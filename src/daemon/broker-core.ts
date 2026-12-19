@@ -45,6 +45,9 @@ const UNDECLARED_AUDIT_TOOL = "broker.undeclared";
 const GUARD_REQUESTS = 120;
 const GUARD_WINDOW_MS = 60_000;
 
+// Every brokered credential is for an https request, so the connection class a request names is host:443.
+const HTTPS_PORT = 443;
+
 // What a resolver returns, and what a grant carries.
 export interface BrokerCredential {
   readonly username: string;
@@ -93,6 +96,13 @@ export interface BrokerOptions {
   readonly readState: () => State;
   readonly resolve: BrokerResolver;
   readonly nowMs: () => number;
+  // The egress admission of the session's current confinement phase (Realm 20, E10): called with the https destination
+  // (host, 443) after the host and path allowlists. It throws EGRESS_DENIED when the phase's contract does not name that
+  // connection class, and no credential is resolved. Absent, no phase contract applies.
+  readonly admitEgress?: (host: string, port: number) => void;
+  // Refuses (throws) while the session is fenced (Realm 20 E5): a wedge-fenced session answers no credential. Absent,
+  // nothing is checked.
+  readonly fenceGate?: () => void;
   // The audit writer. Production uses appendAudit; a test passes a recording or failing function.
   readonly audit?: (stateDir: string, input: AuditEntryInput) => void;
 }
@@ -249,9 +259,11 @@ export function createBroker(options: BrokerOptions): Broker {
         if (readState() !== "active") {
           throw makeRealmError("REALM_NOT_ACTIVE");
         }
+        options.fenceGate?.();
         if (!capability.hosts.includes(host) || !pathAllowed(capability, path)) {
           throw makeRealmError("POLICY_DENIED");
         }
+        options.admitEgress?.(host, HTTPS_PORT);
         const credential = await resolve(capability, host, path);
         grant = { ...credential, expiresAtMs: nowMs() + capability.ttlSeconds * 1000 };
       } catch (error: unknown) {

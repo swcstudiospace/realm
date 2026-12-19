@@ -117,6 +117,10 @@ export interface SessionExecutionOptions {
   // The session's egress allowlist, fixed for the session (D-106, OQ-P4-10). It arrives untrusted and is
   // validated by the constructor, so an invalid list throws SCHEMA_INVALID before any create.
   readonly egressAllow: unknown;
+  // The egress list of the current confinement phase (Realm 20, E10). When present, each create reads it and renders
+  // that list instead of the fixed one, so a sandbox created after a phase switch carries the phase's contract. It is
+  // validated again at every create. Absent, the list fixed at construction applies for the whole session.
+  readonly egressAllowSource?: () => readonly EgressRule[];
   // Reads the text of a host process's status file. The create-time check reads the container's init process
   // through it, to prove its capability sets are empty (D-51). Defaults to the host's /proc.
   readonly readProcStatus?: (pid: number) => string;
@@ -183,6 +187,7 @@ export class SessionExecution implements ExecutionService {
   private readonly secretRoot: string | undefined;
   private readonly sandboxStateRoot: string | undefined;
   private readonly egressAllow: readonly EgressRule[];
+  private readonly egressAllowSource: (() => readonly EgressRule[]) | undefined;
   private readonly readProcStatus: (pid: number) => string;
   private readonly readOciConfig: (path: string) => string;
   private readonly stopDeadlineMs: number;
@@ -201,6 +206,7 @@ export class SessionExecution implements ExecutionService {
   // no OpenShell or libpod call has been made by then.
   constructor(options: SessionExecutionOptions) {
     this.egressAllow = validateEgressAllow(options.egressAllow);
+    this.egressAllowSource = options.egressAllowSource;
     this.libpod = options.libpod;
     this.runner = options.runner;
     this.readProcStatus = options.readProcStatus ?? readHostProcStatus;
@@ -257,7 +263,12 @@ export class SessionExecution implements ExecutionService {
         ...sandboxBindingOf({ workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandbox),
         ...(this.resources === undefined ? {} : { resourceCeiling: this.resources }),
       };
-      const policyPath = writePolicyDocument(runtime.stateDir, sessionId, this.egressAllow, AGENTOS_WORKLOAD_BINARY);
+      const policyPath = writePolicyDocument(
+        runtime.stateDir,
+        sessionId,
+        this.egressAllowSource?.() ?? this.egressAllow,
+        AGENTOS_WORKLOAD_BINARY,
+      );
       let containerId: string;
       try {
         containerId = await runOpenShellCreate(
@@ -686,7 +697,7 @@ function hasLabel(inspect: LibpodInspect, key: string, value: string): boolean {
 
 // The create-time conformance: every hardening property, then the live capability sets, in report order. The first entry names
 // the refusal. The host evidence is attached first, so a property whose evidence cannot be read fails closed.
-function conformanceFailures(
+export function conformanceFailures(
   inspect: LibpodInspect,
   binding: HardeningBinding,
   readers: ConformanceReaders,
