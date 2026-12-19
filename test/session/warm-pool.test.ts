@@ -347,3 +347,66 @@ void test("E7: status reports the policy, the slot count and the age of the olde
   r.clock.now += 7_000;
   assert.equal(r.pool.status().expired, 2);
 });
+
+void test("FF-K-8: a slot dated in the future beyond the skew is never offered and is reaped; one within the skew is fresh at age 0", async (t) => {
+  const r = rig(t, { size: 3, maxAgeMs: 10_000 });
+  await r.pool.replenish();
+  r.clock.now -= 60_000;
+  // The clock stepped back a minute: every slot now reads as ready in the future.
+  assert.equal(r.pool.claim(), undefined, "a future-dated slot proves nothing");
+  assert.equal(r.pool.count(), 0);
+  assert.equal(kinds(r.events, "evict"), 3);
+
+  const near = rig(t, { size: 1, maxAgeMs: 10_000 });
+  await near.pool.replenish();
+  near.clock.now -= 10_000;
+  const claim = near.pool.claim();
+  assert.ok(claim !== undefined);
+  assert.equal(claim.ageMs, 0);
+});
+
+void test("FF-K-8: a slot ready before it was created is malformed", async (t) => {
+  const r = rig(t, { size: 1 });
+  mkdirSync(warmPoolDirOf(r.stateDir), { recursive: true });
+  const id = "w00000000abcd";
+  writeFileSync(
+    join(warmPoolDirOf(r.stateDir), `${id}.json`),
+    JSON.stringify({ schema: 1, slotId: id, createdAtMs: r.clock.now, readyAtMs: r.clock.now - 1, image: IMAGE }),
+  );
+  assert.deepEqual(scanWarmSlots(r.stateDir).malformedIds, [id]);
+});
+
+void test("FF-K-8: the size is enforced at runtime: forged excess slots are trimmed by the next claim and the next replenishment", async (t) => {
+  const r = rig(t, { size: 2 });
+  await r.pool.replenish();
+  const dir = warmPoolDirOf(r.stateDir);
+  const forge = (id: string): void => {
+    writeFileSync(
+      join(dir, `${id}.json`),
+      JSON.stringify({ schema: 1, slotId: id, createdAtMs: r.clock.now, readyAtMs: r.clock.now, image: IMAGE }),
+    );
+  };
+  forge("w0000000000f1");
+  forge("w0000000000f2");
+  assert.equal(r.pool.count(), 4);
+  const report = await r.pool.replenish();
+  assert.equal(report.filled, 0);
+  assert.equal(r.pool.count(), 2, "a replenishment trims the pool to its size");
+  forge("w0000000000f3");
+  assert.ok(r.pool.claim() !== undefined);
+  assert.equal(r.pool.count(), 1, "a claim trims to the size first, then consumes one");
+});
+
+void test("FF-K-9: a disabled pool never reads the warm directory: an unreadable one fails no listing, claim or eviction", (t) => {
+  const r = rig(t, { size: 0 });
+  // A regular file where the directory belongs makes every readdir fail with ENOTDIR.
+  writeFileSync(warmPoolDirOf(r.stateDir), "not a directory");
+  assert.equal(r.pool.slotIds().length, 0);
+  assert.equal(r.pool.count(), 0);
+  assert.equal(r.pool.claim(), undefined);
+  assert.equal(r.pool.evictOne(), undefined);
+
+  const on = rig(t, { size: 1 });
+  writeFileSync(warmPoolDirOf(on.stateDir), "not a directory");
+  assert.throws(() => on.pool.slotIds(), { code: "SCHEMA_INVALID" });
+});

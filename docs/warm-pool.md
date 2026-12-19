@@ -1,7 +1,19 @@
 # Warm sandbox pool
 
 Realm 20, E7 (SPE-51404). The policy key `warmPool` (`docs/policy-reference.md`) lets the daemon keep up to `size`
-warm slots ready, so binding a session claims a slot that is already proven instead of starting from nothing.
+cap-counted readiness slots, so binding a session can reuse a platform probe that already passed instead of running
+another. It is a readiness-evidence pool, not a pool of pre-started sandboxes.
+
+## What it does not give you
+
+- No start-latency benefit beyond skipping one platform probe on a claimed `up`. No container exists before the bind.
+- No cold-versus-warm timing: nothing measures a warm bind against a cold one, and the metrics are counters only.
+- No fair wait queue at the cap: a request that meets the cap evicts a slot, or is refused at once with the existing
+  capacity refusal.
+- Each slot occupies one of the daemon's sandbox slots, so a pool trades session capacity for that single probe.
+  Leave `size` at 0 unless that trade is wanted.
+- A slot's age is wall-clock time read from its file and is validated, not authenticated: a same-user process can write
+  a slot file (the record is not signed), and a claimed slot's evidence can be up to `maxAgeMs` old.
 
 ## What a warm slot is
 
@@ -43,7 +55,21 @@ capacity refusal (`POLICY_DENIED`, `(N of M sandboxes active)`).
 
 A background tick (every 15 s, plus one after every claim or eviction) fills the pool to `min(size, free capacity)`.
 A failed platform probe is retried up to three times in a row with a growing wait, each under a 10 s bound; then the
-run ends and the next tick tries again. Expired slots are rotated out first.
+run ends and the next tick tries again. Expired slots are rotated out first, and slots beyond `size` are removed
+(the freshest `size` are kept); the same size enforcement runs at the start of every claim.
+
+## Slot age
+
+A slot's readiness time is wall-clock milliseconds persisted in its file, so it cannot be monotonic across a daemon
+restart. It is validated instead: a slot whose readiness time leads the clock by more than 30 s (a clock stepped
+back, or a forged file) is expired and reaped, one within 30 s counts as age 0, and a slot recorded as ready before
+it was created is corrupt. A slot cannot stay valid forever by being dated in the future.
+
+## A disabled pool
+
+With `size` 0 the pool lists, claims and evicts nothing and never reads `<stateDir>/warm`, so an unreadable warm
+directory cannot fail an admission of a daemon that runs no pool. Slots left over from an earlier configuration are
+removed at the next start.
 
 ## Restart
 

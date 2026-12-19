@@ -1,6 +1,12 @@
 // The warm sandbox pool (Realm 20, E7, SPE-51404). The pool keeps up to `warmPool.size` cap-counted warm slots ready so
 // that binding a session claims a slot that is already proven instead of starting from nothing.
 //
+// What this pool is, and is not. It is a readiness-evidence pool, not a pool of pre-started sandboxes: it gives a claimant no
+// start-latency benefit beyond skipping one platform probe, it has no wait queue at the cap (a request at the cap evicts a slot
+// or is refused at once), and no cold-versus-warm timing is measured. The age of a slot is wall-clock time persisted in its
+// file, so it is validated rather than trusted: a slot dated in the future beyond a small skew, or ready before it was
+// created, is never offered, and the size policy is enforced on every replenishment and claim, not only at start.
+//
 // What a warm slot is, and what it is not. The compute driver mounts a sandbox's workspace at create: the sandbox name
 // realm-<sessionId>, its scratch volume, its workspace registry entry and its seccomp and secret material are all keyed by
 // one session id, and no driver verb rebinds a workspace into a container that already exists. A pre-created sandbox could
@@ -42,6 +48,9 @@ const WARM_FILL_ATTEMPTS = 3;
 const WARM_FILL_BACKOFF_MS = 500;
 // The default replenishment cadence.
 const WARM_TICK_MS = 15_000;
+// A slot's readiness time may lead the daemon's clock by this much (jitter between two processes) and still count as fresh,
+// at age 0. A slot dated further ahead is a stepped-back clock or a forged file: it proves nothing and is reaped.
+const WARM_FUTURE_SKEW_MS = 30_000;
 
 // Why a slot left the pool without being claimed.
 export type WarmEvictReason = "capacity" | "expired" | "image-changed" | "resized" | "malformed" | "disabled";
@@ -161,7 +170,7 @@ function readSlot(dir: string, slotId: string): SlotRead {
   if (typeof createdAtMs !== "number" || typeof readyAtMs !== "number" || typeof image !== "string") {
     return { status: "malformed" };
   }
-  if (!Number.isSafeInteger(createdAtMs) || !Number.isSafeInteger(readyAtMs)) {
+  if (!Number.isSafeInteger(createdAtMs) || !Number.isSafeInteger(readyAtMs) || readyAtMs < createdAtMs) {
     return { status: "malformed" };
   }
   return { status: "ok", slot: { slotId, createdAtMs, readyAtMs, image } };
@@ -224,9 +233,11 @@ export class WarmPool {
   }
 
   // The ids of the slot files, sorted. Synchronous and cheap: the daemon's ledger calls it on every reservation. A file is
-  // listed by name only, so a corrupt slot still counts against the cap until it is reaped.
+  // listed by name only, so a corrupt slot still counts against the cap until it is reaped. A disabled pool (size 0) holds no
+  // slot the ledger must count (startup adopt removed them), so it lists nothing and never touches the directory: an
+  // unreadable warm directory cannot fail the admissions of a daemon that runs no pool.
   slotIds(): string[] {
-    return listSlotIds(this.#dir);
+    return this.#disabled() ? [] : listSlotIds(this.#dir);
   }
 
   count(): number {
@@ -237,9 +248,13 @@ export class WarmPool {
   // is offered, freshest first; the consumption is an atomic rename of the slot's file, so two concurrent claimants (in this
   // process or another) never take the same slot: the loser moves on to the next slot or returns undefined (a cold bind).
   claim(hooks?: WarmAuditHooks): WarmClaim | undefined {
+    if (this.#disabled()) {
+      return undefined;
+    }
     const nowMs = this.#options.now();
     this.#reapInvalid(nowMs);
-    const offered = this.#readAll().valid.sort((a, b) => b.readyAtMs - a.readyAtMs);
+    this.#trimExcess(nowMs);
+    const offered = this.#readAll().valid.sort((a, b) => this.#freshness(b, nowMs) - this.#freshness(a, nowMs));
     for (const slot of offered) {
       if (this.#consume(slot.slotId, hooks)) {
         const ageMs = Math.max(0, nowMs - slot.readyAtMs);
@@ -254,6 +269,9 @@ export class WarmPool {
   // holds a cap slot and proves nothing), else the oldest. Returns the slot id it removed, or undefined when the pool is
   // empty. This is the one eviction path of a bound request; the cap value is untouched.
   evictOne(hooks?: WarmAuditHooks): string | undefined {
+    if (this.#disabled()) {
+      return undefined;
+    }
     const reaped = this.#reapInvalid(this.#options.now(), hooks);
     const first = reaped[0];
     if (first !== undefined) {
@@ -277,17 +295,9 @@ export class WarmPool {
   adopt(): { readonly adopted: number; readonly reaped: number } {
     this.#sweepLeftovers();
     let reaped = this.#reapInvalid(this.#options.now()).length;
-    const target = this.#options.policy().size;
-    const keep = this.#readAll().valid.sort((a, b) => b.readyAtMs - a.readyAtMs);
-    let adopted = 0;
-    for (const [index, slot] of keep.entries()) {
-      if (index < target) {
-        adopted += 1;
-      } else if (this.#consume(slot.slotId)) {
-        this.#observe({ kind: "evict", slotId: slot.slotId, reason: target === 0 ? "disabled" : "resized" });
-        reaped += 1;
-      }
-    }
+    const trim = this.#trimExcess(this.#options.now());
+    const adopted = trim.kept;
+    reaped += trim.trimmed;
     // A start that finds no slot reports nothing: a daemon with the pool off adds no line to its log.
     if (adopted > 0 || reaped > 0) {
       this.#observe({ kind: "adopt", adopted, reaped });
@@ -348,6 +358,7 @@ export class WarmPool {
 
   async #replenish(): Promise<WarmFillReport> {
     this.#reapInvalid(this.#options.now());
+    this.#trimExcess(this.#options.now());
     let filled = 0;
     let failures = 0;
     while (this.#wanted() > 0) {
@@ -405,9 +416,40 @@ export class WarmPool {
     return join(this.#dir, `${slotId}.json`);
   }
 
-  // A slot for the current image inside its readiness window.
+  // The pool is off: no slot is counted, claimed or evicted through the ledger's paths.
+  #disabled(): boolean {
+    return this.#options.policy().size === 0;
+  }
+
+  // A slot for the current image inside its readiness window. A readiness time ahead of the clock by more than the skew is not
+  // inside any window: age is never negative evidence, so a future-dated slot cannot stay valid forever.
   #usable(slot: WarmSlot, nowMs: number): boolean {
-    return slot.image === this.#options.image && nowMs - slot.readyAtMs <= this.#options.policy().maxAgeMs;
+    const ageMs = nowMs - slot.readyAtMs;
+    return slot.image === this.#options.image && ageMs >= -WARM_FUTURE_SKEW_MS && ageMs <= this.#options.policy().maxAgeMs;
+  }
+
+  // The readiness time a slot is ranked by: never later than now, so a slot within the skew does not outrank a truly fresh one.
+  #freshness(slot: WarmSlot, nowMs: number): number {
+    return Math.min(slot.readyAtMs, nowMs);
+  }
+
+  // Enforces the policy size on the slots that remain: the freshest `size` are kept and the rest are consumed (a smaller or
+  // disabled pool). Run at adopt, at every replenishment and at every claim, so a slot count beyond the size, however it came
+  // about, does not outlive the next of those.
+  #trimExcess(nowMs: number): { readonly kept: number; readonly trimmed: number } {
+    const target = this.#options.policy().size;
+    const keep = this.#readAll().valid.sort((a, b) => this.#freshness(b, nowMs) - this.#freshness(a, nowMs));
+    let kept = 0;
+    let trimmed = 0;
+    for (const [index, slot] of keep.entries()) {
+      if (index < target) {
+        kept += 1;
+      } else if (this.#consume(slot.slotId)) {
+        this.#observe({ kind: "evict", slotId: slot.slotId, reason: target === 0 ? "disabled" : "resized" });
+        trimmed += 1;
+      }
+    }
+    return { kept, trimmed };
   }
 
   #readAll(): { readonly valid: WarmSlot[]; readonly malformedIds: string[] } {
