@@ -29,6 +29,13 @@ void test("FF-R-5: a session with no audit file has no chain to anchor in", () =
   assert.equal(auditAnchorOf(stateDir(), SESSION, { tool: "session.reap", digest: DIGEST }), "no-chain");
 });
 
+void test("FF-R-5: an id that is not a session id never reaches a chain, even one that would anchor", () => {
+  const dir = stateDir();
+  appendAudit(dir, { sessionId: SESSION, tool: "session.reap", outcome: "ok", phase: "result", sha256: DIGEST });
+  assert.equal(auditAnchorOf(dir, SESSION, { tool: "session.reap", digest: DIGEST }), "anchored");
+  assert.equal(auditAnchorOf(dir, `../audit/${SESSION}`, { tool: "session.reap", digest: DIGEST }), "no-chain");
+});
+
 void test("FF-R-5: only a result line of the expected tool, outcome ok and digest anchors the receipt", () => {
   const dir = stateDir();
   const expected = { tool: "session.reap", digest: DIGEST };

@@ -136,7 +136,7 @@ runner that is in error, throws, or does not answer in time makes the session we
    `REALM_INVALID_TRANSITION` citing the contract version). There is no second teardown path, and a reap never stops the
    daemon.
 3. **Receipt.** The receipt is issued and journalled before the destroy runs: it is written under its own name
-   (`<sessionId>.reap-<fencedToken>.json`, one file per reap, so an earlier receipt can still be verified) and one audit
+   (`<sessionId>.reap-<fencedToken>-<digest>.json`, one file per reap attempt, so an earlier receipt can still be verified and a retry never overwrites the journal an earlier intent line names) and one audit
    line (tool `session.reap.intent`, `sha256` the receipt digest) records the intent, so a crash between the destroy and
    the end of the reap leaves both. A journal that cannot be written stops the attempt before anything is destroyed.
    After the destroy the reap writes the latest receipt beside the lease record (`<sessionId>.reap.json`) and appends
@@ -167,7 +167,7 @@ chain of the receipt's session and accepts only a receipt whose digest a `sessio
 the chain and says so (`anchor: skipped`) for a verifier that cannot reach it. The reset receipt has no CLI verifier.
 
 ```
-realm lease verify <stateDir>/leases/<sessionId>.reap-<fenced token>.json
+realm lease verify <stateDir>/leases/<sessionId>.reap-<fenced token>-<receipt digest>.json
 ```
 
 ## Observability

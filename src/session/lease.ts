@@ -39,6 +39,13 @@ const DIRECTORY_MODE = 0o700;
 const FILE_MODE = 0o600;
 const LEASE_SUFFIX = ".lease.json";
 const REAP_SUFFIX = ".reap.json";
+
+// The file name of one reap's own receipt: the fenced token orders the reaps, and the receipt digest (which covers reapedAt)
+// keeps a retry of the same fence from overwriting the journal an earlier intent line names.
+function reapJournalName(receipt: ReapReceipt): string {
+  return `${receipt.sessionId}.reap-${String(receipt.fencedToken)}-${receipt.digest}.json`;
+}
+
 const STATE_SCHEMA = 1;
 const STATE_FIELDS = "counter,lease,schema,sessionId";
 const LEASE_FIELDS = "acquiredAt,expiresAt,holder,lastHeartbeatAt,status,token,ttlMs";
@@ -413,8 +420,8 @@ export class LeaseStore {
   }
 
   // Records the receipt of a wedge reap beside the lease record, so status can return it after the session is gone.
-  // Every reap keeps its own file (<sessionId>.reap-<fenced token>.json) beside the latest one, so an earlier receipt can still be
-  // verified after a later reap.
+  // Every reap keeps its own file (<sessionId>.reap-<fenced token>-<receipt digest>.json) beside the latest one, so an earlier
+  // receipt can still be verified after a later reap, and a retried reap of the same fence never overwrites an earlier journal.
   writeReap(receipt: ReapReceipt): void {
     this.journalReap(receipt);
     this.#writeText(`${receipt.sessionId}${REAP_SUFFIX}`, `${JSON.stringify(receipt, null, 2)}\n`);
@@ -424,7 +431,7 @@ export class LeaseStore {
   // is written when the reap completes (writeReap).
   journalReap(receipt: ReapReceipt): void {
     requireSessionId(receipt.sessionId);
-    this.#writeText(`${receipt.sessionId}.reap-${String(receipt.fencedToken)}.json`, `${JSON.stringify(receipt, null, 2)}\n`);
+    this.#writeText(reapJournalName(receipt), `${JSON.stringify(receipt, null, 2)}\n`);
   }
 
   // The receipt of the last wedge reap of a session, or null. A record that is not a well-formed receipt of this session is

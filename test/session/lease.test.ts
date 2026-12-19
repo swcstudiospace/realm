@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError, type ErrorCode } from "../../src/core/errors.js";
-import { issueReapReceipt } from "../../src/core/lease-contract.js";
+import { issueReapReceipt, type ReapReceipt } from "../../src/core/lease-contract.js";
 import type { LeasePolicy } from "../../src/contract/validate.js";
 import { LeaseStore, type MonotonicSource } from "../../src/session/lease.js";
 
@@ -492,6 +492,27 @@ void test("FF-L-9: every reap keeps its own receipt file beside the latest one",
   w.store().writeReap(first);
   w.store().writeReap(second);
   assert.equal(w.store().readReap(SESSION)?.digest, second.digest);
-  assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.reap-2.json`), "utf8").includes(first.digest), true, "the earlier receipt survives the later reap");
-  assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.reap-4.json`), "utf8").includes(second.digest), true);
+  assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.reap-2-${first.digest}.json`), "utf8").includes(first.digest), true, "the earlier receipt survives the later reap");
+  assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.reap-4-${second.digest}.json`), "utf8").includes(second.digest), true);
+});
+
+void test("FF-L-9: a retried reap of the same fence keeps the earlier journal", () => {
+  const w = world();
+  const attempt = (reapedAt: string): ReapReceipt =>
+    issueReapReceipt({
+      sessionId: SESSION,
+      holder: "driver-a",
+      previousToken: 1,
+      fencedToken: 2,
+      lastHeartbeatAt: "2026-12-01T00:00:00.000Z",
+      overdueMs: 70_000,
+      stateBefore: "error",
+      reapedAt,
+    });
+  const first = attempt("2026-12-01T00:01:10.000Z");
+  const retry = attempt("2026-12-01T00:01:40.000Z");
+  w.store().journalReap(first);
+  w.store().journalReap(retry);
+  assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.reap-2-${first.digest}.json`), "utf8").includes(first.digest), true, "the first attempt's journal survives the retry");
+  assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.reap-2-${retry.digest}.json`), "utf8").includes(retry.digest), true);
 });

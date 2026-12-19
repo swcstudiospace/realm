@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendAudit } from "../../src/audit/log.js";
@@ -581,7 +581,9 @@ void test("FF-L-9: the reap is journalled before the destroy: the intent line an
   r.now += 61_000;
   assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reap-failed`]);
   assert.equal(seen.includes("session.reap.intent"), true, "the intent line was in the chain when the destroy ran");
-  const journal = readFileSync(join(r.stateDir, "leases", `${SESSION}.reap-${String(driver.token + 1)}.json`), "utf8");
+  const journals = readdirSync(join(r.stateDir, "leases")).filter((name) => name.startsWith(`${SESSION}.reap-${String(driver.token + 1)}-`));
+  assert.equal(journals.length, 1);
+  const journal = readFileSync(join(r.stateDir, "leases", journals[0] ?? ""), "utf8");
   const journalled = JSON.parse(journal) as ReapReceipt;
   assert.equal(r.store.readReap(SESSION), null, "the latest receipt is written only when the reap completes");
   const failed = r.auditLines(SESSION).filter((line) => line["tool"] === "session.reap");

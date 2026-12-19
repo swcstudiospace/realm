@@ -102,7 +102,8 @@ function parseWords(words: readonly string[]): Parsed | undefined {
       }
       index += 1;
     }
-    return { command, workspace, to, fence };
+    // A fence is the switch's credential: without --to there is no switch to carry it, so the pair is a usage error.
+    return fence !== undefined && to === undefined ? undefined : { command, workspace, to, fence };
   }
   if (command === "prove") {
     let workspace: string | undefined;

@@ -8,12 +8,13 @@
 //   anchored       the chain of the session verifies and holds a result line of the expected tool, outcome "ok", with this digest.
 //   not-anchored   the chain verifies and holds no such line (a forged or an unfinished receipt).
 //   chain-invalid  the chain does not verify (a broken hash link, a torn or unreadable file): nothing in it is trusted.
-//   no-chain       the session has no audit file at this state directory.
+//   no-chain       the session has no audit file at this state directory, or the id is not a session id (no file is opened).
 // The residual limit (a same-user process that can append to the chain with the daemon's own writer, or rewrite it whole) is the
 // audit chain's own, and is covered by its anchors and pins, not by this check.
 
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { isSessionId } from "../session/paths.js";
 import { checkAuditFile } from "./chain.js";
 
 // What a receipt's anchor line must look like.
@@ -41,9 +42,12 @@ function lineObject(text: string): Record<string, unknown> | undefined {
   }
 }
 
-// Looks for the anchor line of a receipt in the audit chain of a session under a state directory. The session id must be the
-// receipt's own (an audit file name is built from it, so the caller checks it is a session id).
+// Looks for the anchor line of a receipt in the audit chain of a session under a state directory. The session id comes from the
+// receipt, and an audit file name is built from it, so an id that is not a session id is refused here before any path is built.
 export function auditAnchorOf(stateDir: string, sessionId: string, expected: AnchorExpectation): AnchorVerdict {
+  if (!isSessionId(sessionId)) {
+    return "no-chain";
+  }
   const file = join(stateDir, "audit", `${sessionId}.jsonl`);
   if (!existsSync(file)) {
     return "no-chain";
