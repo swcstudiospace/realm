@@ -410,3 +410,27 @@ void test("FF-K-9: a disabled pool never reads the warm directory: an unreadable
   writeFileSync(warmPoolDirOf(on.stateDir), "not a directory");
   assert.throws(() => on.pool.slotIds(), { code: "SCHEMA_INVALID" });
 });
+
+void test("FF-K-9: a disabled pool's replenishment reads nothing; a pool resized to 0 at runtime keeps its slots counted until it removes them", async (t) => {
+  const off = rig(t, { size: 0 });
+  writeFileSync(warmPoolDirOf(off.stateDir), "not a directory");
+  assert.deepEqual(await off.pool.replenish(), { filled: 0, failed: false });
+
+  const r = rig(t, { size: 2 });
+  await r.pool.replenish();
+  r.policy.size = 0;
+  assert.equal(r.pool.slotIds().length, 2, "the ledger still counts the slots a disabled pool holds");
+  assert.equal(r.pool.claim(), undefined);
+  assert.equal(r.pool.count(), 0, "the claim removed them");
+  assert.equal(r.events.filter((event) => event.kind === "evict" && event.reason === "disabled").length, 2);
+
+  const tick = rig(t, { size: 2 });
+  await tick.pool.replenish();
+  tick.policy.size = 0;
+  assert.equal(tick.pool.evictOne() !== undefined, true, "a bound request at the cap evicts one");
+  assert.deepEqual(await tick.pool.replenish(), { filled: 0, failed: false });
+  assert.equal(tick.pool.count(), 0, "the next tick removes the rest");
+  rmSync(warmPoolDirOf(tick.stateDir), { recursive: true });
+  writeFileSync(warmPoolDirOf(tick.stateDir), "not a directory");
+  assert.equal(tick.pool.slotIds().length, 0, "once empty, the disabled pool stops reading the directory");
+});

@@ -13,7 +13,8 @@ another. It is a readiness-evidence pool, not a pool of pre-started sandboxes.
 - Each slot occupies one of the daemon's sandbox slots, so a pool trades session capacity for that single probe.
   Leave `size` at 0 unless that trade is wanted.
 - A slot's age is wall-clock time read from its file and is validated, not authenticated: a same-user process can write
-  a slot file (the record is not signed), and a claimed slot's evidence can be up to `maxAgeMs` old.
+  a slot file (the record is not signed), and a claimed slot's evidence can be up to `maxAgeMs` plus the 30 s clock
+  skew old (see Slot age).
 
 ## What a warm slot is
 
@@ -63,13 +64,16 @@ run ends and the next tick tries again. Expired slots are rotated out first, and
 A slot's readiness time is wall-clock milliseconds persisted in its file, so it cannot be monotonic across a daemon
 restart. It is validated instead: a slot whose readiness time leads the clock by more than 30 s (a clock stepped
 back, or a forged file) is expired and reaped, one within 30 s counts as age 0, and a slot recorded as ready before
-it was created is corrupt. A slot cannot stay valid forever by being dated in the future.
+it was created is corrupt. A slot cannot stay valid forever by being dated in the future. Because a slot within the
+skew is claimed at age 0, the freshness bound of a claimed slot is `maxAgeMs` plus 30 s from its recorded probe time.
 
 ## A disabled pool
 
-With `size` 0 the pool lists, claims and evicts nothing and never reads `<stateDir>/warm`, so an unreadable warm
-directory cannot fail an admission of a daemon that runs no pool. Slots left over from an earlier configuration are
-removed at the next start.
+With `size` 0 and no slot left on disk, the pool lists, claims, evicts and fills nothing and never reads
+`<stateDir>/warm`, so an unreadable warm directory cannot fail an admission or a replenishment tick of a daemon that
+runs no pool. Slots left over from an earlier configuration are removed at the next start. A pool resized to 0 while
+the daemon runs keeps listing its remaining slots, so the admission ledger still counts them against the session cap;
+the next replenishment tick or claim removes them, and a bound request at the cap evicts one before it is refused.
 
 ## Restart
 
