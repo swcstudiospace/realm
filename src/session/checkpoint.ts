@@ -64,7 +64,7 @@ import { isInsideRoot, type PinnedRoot, verifyPinnedAt } from "../fs/root.js";
 import { acquireSessionLock, releaseSessionLock } from "./checkpoint-lock.js";
 import { checkpointDirOf, checkpointSessionDirOf, checkpointsDirOf } from "./paths.js";
 import type { QuotaLimits } from "../quotas/quotas.js";
-import { type Bound, commitEvictions, planEvictions } from "./checkpoint-quota.js";
+import { type Bound, commitEvictions, planEvictions, refuseReservedBoundaryId } from "./checkpoint-quota.js";
 import { verifyWorkspaceEntry, type WorkspaceEntry } from "./workspace-registry.js";
 
 // Each copy, scan and move runs under this bound. A workspace tree can be large, so a copy of it on a loaded disk can
@@ -217,6 +217,7 @@ function resolveWorkspace(scope: CheckpointScope): Workspace {
 
 async function takeSnapshot(request: SnapshotRequest): Promise<CheckpointResult> {
   const { stateRoot } = request;
+  refuseReservedBoundaryId(request.checkpointId, request.heldByLineage === true);
   const workspace = resolveWorkspace(request);
   const checkpointDir = checkpointDirOf(stateRoot, workspace.sessionId, request.checkpointId);
   await refuseStateInsideRoot(workspace.pinned, stateRoot);

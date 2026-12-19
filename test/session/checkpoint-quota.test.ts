@@ -5,6 +5,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -194,4 +195,38 @@ void test("a plain create is evicted while an older boundary snapshot is kept", 
   await snapshotRecorded({ ...scope(f), checkpointId: "c4", quota });
   const names = checkpointIds(f).filter((name) => !name.startsWith(".") && !name.endsWith(".jsonl"));
   assert.deepEqual(names, [boundary.checkpointId, "c3", "c4"].sort());
+});
+
+void test("a plain create cannot take the reserved boundary id form", async (t) => {
+  const f = fixture(t);
+  const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 3 });
+  const reserved = `bnd-${"1".repeat(24)}`;
+  for (const run of [() => create(f, reserved, quota), () => snapshotRecorded({ ...scope(f), checkpointId: reserved, quota })]) {
+    await assert.rejects(run(), (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID");
+  }
+  assert.equal(existsSync(join(checkpointSessionDirOf(f.state, f.entry.sessionId), reserved)), false);
+});
+
+void test("the held set stays under the reserve with evicted boundary nodes and boundary ids without a node", async (t) => {
+  const f = fixture(t);
+  const quota = resolveQuotaLimits({ maxCheckpointsPerSession: 4 });
+  const sessionDir = checkpointSessionDirOf(f.state, f.entry.sessionId);
+  // Boundary nodes whose checkpoints are gone from the disk hold no slot.
+  for (const phase of ["plan", "build"]) {
+    const gone = await takeBoundarySnapshot({ ...scope(f), phase, quota });
+    rmSync(join(sessionDir, gone.checkpointId), { recursive: true, force: true });
+  }
+  const kept = await takeBoundarySnapshot({ ...scope(f), phase: "verify", quota });
+  // A boundary id on the disk without a node (a crash between the commit and the node) is held by its id and counts.
+  const orphan = `bnd-${"0".repeat(24)}`;
+  cpSync(join(sessionDir, kept.checkpointId), join(sessionDir, orphan), { recursive: true });
+  await assert.rejects(
+    takeBoundarySnapshot({ ...scope(f), phase: "ship", quota }),
+    (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED",
+  );
+  for (const id of ["c1", "c2", "c3", "c4"]) {
+    await snapshotRecorded({ ...scope(f), checkpointId: id, quota });
+  }
+  const names = checkpointIds(f).filter((name) => !name.startsWith(".") && !name.endsWith(".jsonl"));
+  assert.deepEqual(names, [kept.checkpointId, orphan, "c3", "c4"].sort());
 });

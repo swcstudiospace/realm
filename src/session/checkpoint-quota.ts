@@ -2,6 +2,7 @@
 // checkpoints it chose to evict are removed by `commitEvictions`, after the new snapshot has committed, so a snapshot that
 // fails (a changed workspace, a failed copy, a changed sandbox state) never deletes older history for nothing.
 import { appendAudit } from "../audit/log.js";
+import { makeRealmError } from "../core/errors.js";
 import { type CheckpointRecord, duBytes, listCheckpointRecords, nodeFsSeams } from "../quotas/inventory.js";
 import type { QuotaLimits } from "../quotas/quotas.js";
 import { enforceSnapshotQuota } from "../quotas/snapshot-gate.js";
@@ -14,6 +15,15 @@ import { join } from "node:path";
 export const BOUNDARY_ID_PREFIX = "bnd-";
 export const BOUNDARY_ID_HEX_LENGTH = 24;
 const BOUNDARY_ID = new RegExp(`^${BOUNDARY_ID_PREFIX}[0-9a-f]{${String(BOUNDARY_ID_HEX_LENGTH)}}$`);
+
+// The boundary id form is reserved for lineage-held creates: a checkpoint on the disk with this id is held by its id alone
+// (see lineageHeldIds), so a plain create under it would never be evicted nor checked against the reserve, and could fill
+// the caps. snapshotWorkspace refuses it with SCHEMA_INVALID before anything is written.
+export function refuseReservedBoundaryId(checkpointId: string, heldByLineage: boolean): void {
+  if (!heldByLineage && BOUNDARY_ID.test(checkpointId)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+}
 
 // Runs one step of the library under its per-step bound.
 export type Bound = <T>(work: Promise<T>) => Promise<T>;
