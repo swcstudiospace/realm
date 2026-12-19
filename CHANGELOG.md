@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.41] - 2026-12-19
+
+### Fixed
+- fix(session): clean-room hardening — policy isolation, gated verify-clean, receipt provenance, staging safety (Realm 20 FF-K-2,3,4,7,10) (#441) (1e8d3585)
+
 ## [0.18.40] - 2026-12-19
 
 ### Fixed
