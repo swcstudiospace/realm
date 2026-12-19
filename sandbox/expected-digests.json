@@ -20,11 +20,8 @@
   },
   "determinism": {
     "sourceDateEpoch": 1797638400,
+    "debianSnapshot": "20261216T000000Z",
     "acceptedUnpinned": [
-      {
-        "input": "apt-transitive-dependencies",
-        "reason": "Every apt-get install names its packages at exact versions, but the packages' own dependencies resolve from the live bookworm archive (no snapshot.debian.org source is configured). A superseded pinned version fails the build; a floating dependency does not. Pinning them fully needs a verified snapshot timestamp, which only a build host with network access can choose."
-      },
       {
         "input": "corepack-package:pnpm",
         "reason": "corepack prepare fetches pnpm at PNPM_VERSION from the npm registry without a +sha512 hash suffix on the spec. The version is pinned, the tarball is not hash-checked. Adding the hash needs the registry's published digest of that exact version."

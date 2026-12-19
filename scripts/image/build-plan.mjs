@@ -9,13 +9,17 @@ export const DOCKERFILE = "sandbox/Dockerfile";
 // is the repository's documented prerequisite).
 export const MINIMUM_PODMAN_MAJOR = 5;
 
+// A snapshot.debian.org archive id: UTC date and time, as in the archive URLs.
+const DEBIAN_SNAPSHOT_ID = /^\d{8}T\d{6}Z$/;
+
 function fail(message) {
   throw new Error(`expected-digests: ${message}`);
 }
 
-// Reads the `determinism` object of the digests file: the pinned SOURCE_DATE_EPOCH and the
-// unpinned inputs the owner has accepted, each with a reason. Throws on anything else, so a
-// build never runs with an unset or malformed epoch.
+// Reads the `determinism` object of the digests file: the pinned SOURCE_DATE_EPOCH, the
+// Debian snapshot id that every apt-get update reads, and the unpinned inputs the owner has
+// accepted, each with a reason. Throws on anything else, so a build never runs with an unset or
+// malformed epoch or snapshot id.
 export function parseDeterminism(text) {
   let data;
   try {
@@ -25,11 +29,14 @@ export function parseDeterminism(text) {
   }
   const section = typeof data === "object" && data !== null ? data.determinism : undefined;
   if (typeof section !== "object" || section === null || Array.isArray(section)) {
-    fail("determinism must be an object with sourceDateEpoch and acceptedUnpinned");
+    fail("determinism must be an object with sourceDateEpoch, debianSnapshot and acceptedUnpinned");
   }
-  const { sourceDateEpoch, acceptedUnpinned } = section;
+  const { sourceDateEpoch, debianSnapshot, acceptedUnpinned } = section;
   if (!Number.isSafeInteger(sourceDateEpoch) || sourceDateEpoch <= 0) {
     fail("determinism.sourceDateEpoch must be a positive integer of epoch seconds");
+  }
+  if (typeof debianSnapshot !== "string" || !DEBIAN_SNAPSHOT_ID.test(debianSnapshot)) {
+    fail("determinism.debianSnapshot must be a snapshot.debian.org timestamp such as 20261216T000000Z");
   }
   if (!Array.isArray(acceptedUnpinned)) {
     fail("determinism.acceptedUnpinned must be an array");
@@ -52,7 +59,7 @@ export function parseDeterminism(text) {
     seen.add(input);
     return { input, reason };
   });
-  return { sourceDateEpoch, acceptedUnpinned: accepted.sort((a, b) => (a.input < b.input ? -1 : 1)) };
+  return { sourceDateEpoch, debianSnapshot, acceptedUnpinned: accepted.sort((a, b) => (a.input < b.input ? -1 : 1)) };
 }
 
 // The podman build flags that normalise the build. --timestamp sets the created timestamp
@@ -96,5 +103,6 @@ export function buildArgPairs(expected, determinism) {
     ["BUN_VERSION", toolchains.bun.version],
     ["BUN_INTEGRITY", toolchains.bun.integrity],
     ["SOURCE_DATE_EPOCH", String(determinism.sourceDateEpoch)],
+    ["DEBIAN_SNAPSHOT", determinism.debianSnapshot],
   ];
 }

@@ -16,7 +16,7 @@ function manifest(overrides = {}) {
     agentosRunner: { path: "/usr/local/lib/realm/agentos-runner.js", sha256: "e".repeat(64) },
     agentosProbe: { path: "/usr/local/lib/realm/agentos-probe.js", sha256: "f".repeat(64) },
     runCode: { path: "/usr/local/lib/realm/run-code", sha256: "1".repeat(64) },
-    determinism: { sourceDateEpoch: 1797638400, acceptedUnpinned: [] },
+    determinism: { sourceDateEpoch: 1797638400, debianSnapshot: "20261216T000000Z", acceptedUnpinned: [] },
     toolchains: {
       typescript: { version: "5.9.3", integrity: INTEGRITY },
       python: { version: "3.11.2" },
@@ -32,7 +32,7 @@ function manifest(overrides = {}) {
   return analyse({
     expected: parseExpected(text),
     determinism: parseDeterminism(text),
-    dockerfileText: "ARG SOURCE_DATE_EPOCH=1797638400\nFROM scratch\n",
+    dockerfileText: "ARG SOURCE_DATE_EPOCH=1797638400\nARG DEBIAN_SNAPSHOT=20261216T000000Z\nFROM scratch\n",
     readContextFile: () => null,
   }).manifest;
 }

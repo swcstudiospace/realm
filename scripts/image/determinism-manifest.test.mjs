@@ -14,7 +14,8 @@ import { parseExpected } from "../check/verify-image-digests.mjs";
 const BASE = `docker.io/library/node@sha256:${"a".repeat(64)}`;
 const INTEGRITY = `sha512-${"A".repeat(86)}==`;
 const EPOCH = 1797638400;
-const ACCEPTED = [{ input: "apt-transitive-dependencies", reason: "no snapshot source is configured" }];
+const SNAPSHOT = "20261216T000000Z";
+const ACCEPTED = [];
 
 function digestsJson(overrides = {}) {
   return {
@@ -25,7 +26,7 @@ function digestsJson(overrides = {}) {
     agentosRunner: { path: "/usr/local/lib/realm/agentos-runner.js", sha256: "e".repeat(64) },
     agentosProbe: { path: "/usr/local/lib/realm/agentos-probe.js", sha256: "f".repeat(64) },
     runCode: { path: "/usr/local/lib/realm/run-code", sha256: "1".repeat(64) },
-    determinism: { sourceDateEpoch: EPOCH, acceptedUnpinned: ACCEPTED },
+    determinism: { sourceDateEpoch: EPOCH, debianSnapshot: SNAPSHOT, acceptedUnpinned: ACCEPTED },
     toolchains: {
       typescript: { version: "5.9.3", integrity: INTEGRITY },
       python: { version: "3.11.2" },
@@ -39,14 +40,18 @@ function digestsJson(overrides = {}) {
   };
 }
 
-function dockerfile({ base = `\${NODE_BASE}`, epoch = String(EPOCH), apt = "curl=1.0 jq=2.0", corepack = "+sha512.abc", extra = "" } = {}) {
+const SNAPSHOT_SOURCE =
+  "echo \"deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main\" > /etc/apt/sources.list; ";
+
+function dockerfile({ base = `\${NODE_BASE}`, epoch = String(EPOCH), snapshot = SNAPSHOT, snapshotSource = true, apt = "curl=1.0 jq=2.0", corepack = "+sha512.abc", extra = "" } = {}) {
   return [
     `ARG NODE_BASE=${BASE}`,
     `ARG SOURCE_DATE_EPOCH=${epoch}`,
+    `ARG DEBIAN_SNAPSHOT=${snapshot}`,
     "ARG PNPM_VERSION=11.8.0",
     `FROM ${base} AS builder`,
     "COPY package.json ./",
-    `RUN set -eu; apt-get update; apt-get install -y --no-install-recommends ${apt}; rm -rf /var/lib/apt/lists/*`,
+    `RUN set -eu; ${snapshotSource ? SNAPSHOT_SOURCE : ""}apt-get update; apt-get install -y --no-install-recommends ${apt}; rm -rf /var/lib/apt/lists/*`,
     "FROM builder AS runtime",
     "ARG SOURCE_DATE_EPOCH",
     "COPY --from=builder /x /y",
@@ -117,8 +122,12 @@ test("the manifest digest changes when any input changes", () => {
     aptPin: run({ docker: dockerfile({ apt: "curl=1.1 jq=2.0" }) }),
     contextFile: run({ files: { ...FILES, "package.json": '{"x":1}' } }),
     builder: run({ builderVersion: "5.4.2" }),
+    snapshot: run({
+      digests: digestsJson({ determinism: { sourceDateEpoch: EPOCH, debianSnapshot: "20261217T000000Z", acceptedUnpinned: ACCEPTED } }),
+      docker: dockerfile({ snapshot: "20261217T000000Z" }),
+    }),
     epoch: run({
-      digests: digestsJson({ determinism: { sourceDateEpoch: EPOCH + 1, acceptedUnpinned: ACCEPTED } }),
+      digests: digestsJson({ determinism: { sourceDateEpoch: EPOCH + 1, debianSnapshot: SNAPSHOT, acceptedUnpinned: ACCEPTED } }),
       docker: dockerfile({ epoch: String(EPOCH + 1) }),
     }),
   };
@@ -150,15 +159,21 @@ test("an unhashed corepack package and a remote ADD are named findings", () => {
   ]);
 });
 
-test("floating apt dependencies fail unless the digests file accepts them with a reason", () => {
-  const none = run({ digests: digestsJson({ determinism: { sourceDateEpoch: EPOCH, acceptedUnpinned: [] } }) });
-  assert.deepEqual(names(none.findings), ["unpinned apt-transitive-dependencies"]);
+test("apt sources that are not a snapshot.debian.org archive are a named finding unless accepted with a reason", () => {
+  const live = run({ docker: dockerfile({ snapshotSource: false }) });
+  assert.deepEqual(names(live.findings), ["unpinned apt-transitive-dependencies"]);
+  const accepted = [{ input: "apt-transitive-dependencies", reason: "live archive accepted for this fixture" }];
+  const allowed = run({
+    digests: digestsJson({ determinism: { sourceDateEpoch: EPOCH, debianSnapshot: SNAPSHOT, acceptedUnpinned: accepted } }),
+    docker: dockerfile({ snapshotSource: false }),
+  });
+  assert.deepEqual(allowed.findings, []);
   assert.deepEqual(run().findings, []);
 });
 
 test("an accepted unpinned input that is in fact pinned is a stale acceptance", () => {
   const accepted = [...ACCEPTED, { input: "corepack-package:pnpm", reason: "was unhashed" }];
-  const { findings } = run({ digests: digestsJson({ determinism: { sourceDateEpoch: EPOCH, acceptedUnpinned: accepted } }) });
+  const { findings } = run({ digests: digestsJson({ determinism: { sourceDateEpoch: EPOCH, debianSnapshot: SNAPSHOT, acceptedUnpinned: accepted } }) });
   assert.deepEqual(names(findings), ["stale-acceptance corepack-package:pnpm"]);
 });
 
@@ -170,21 +185,35 @@ test("a missing context file and a Dockerfile epoch that disagrees with the dige
   assert.match(mismatch.findings[0].detail, /Dockerfile default 1, digests file 1797638400/);
 });
 
-test("parseDeterminism refuses an absent section, a bad epoch and an unexplained acceptance", () => {
+test("a Dockerfile DEBIAN_SNAPSHOT that disagrees with the digests file is a finding", () => {
+  const mismatch = run({ docker: dockerfile({ snapshot: "20260101T000000Z" }) });
+  assert.deepEqual(names(mismatch.findings), ["debian-snapshot DEBIAN_SNAPSHOT"]);
+  assert.match(mismatch.findings[0].detail, /Dockerfile default 20260101T000000Z, digests file 20261216T000000Z/);
+  const undeclared = run({ docker: dockerfile().replace(/^ARG DEBIAN_SNAPSHOT=.*\n/m, "") });
+  assert.deepEqual(names(undeclared.findings), ["debian-snapshot DEBIAN_SNAPSHOT"]);
+});
+
+test("parseDeterminism refuses an absent section, a bad epoch or snapshot id and an unexplained acceptance", () => {
   const base = digestsJson();
   const { determinism, ...without } = base;
   assert.ok(determinism);
   assert.throws(() => parseDeterminism(JSON.stringify(without)), /determinism must be an object/);
   for (const epoch of [0, -1, 1.5, "1797638400"]) {
     assert.throws(
-      () => parseDeterminism(JSON.stringify({ ...base, determinism: { sourceDateEpoch: epoch, acceptedUnpinned: [] } })),
+      () => parseDeterminism(JSON.stringify({ ...base, determinism: { sourceDateEpoch: epoch, debianSnapshot: SNAPSHOT, acceptedUnpinned: [] } })),
       /sourceDateEpoch/,
+    );
+  }
+  for (const snapshot of [undefined, "", "20261216", "2026-12-16T00:00:00Z", 20261216]) {
+    assert.throws(
+      () => parseDeterminism(JSON.stringify({ ...base, determinism: { sourceDateEpoch: EPOCH, debianSnapshot: snapshot, acceptedUnpinned: [] } })),
+      /debianSnapshot/,
     );
   }
   assert.throws(
     () =>
       parseDeterminism(
-        JSON.stringify({ ...base, determinism: { sourceDateEpoch: EPOCH, acceptedUnpinned: [{ input: "x", reason: " " }] } }),
+        JSON.stringify({ ...base, determinism: { sourceDateEpoch: EPOCH, debianSnapshot: SNAPSHOT, acceptedUnpinned: [{ input: "x", reason: " " }] } }),
       ),
     /reason/,
   );
@@ -195,6 +224,7 @@ test("parseDeterminism refuses an absent section, a bad epoch and an unexplained
           ...base,
           determinism: {
             sourceDateEpoch: EPOCH,
+            debianSnapshot: SNAPSHOT,
             acceptedUnpinned: [
               { input: "x", reason: "a" },
               { input: "x", reason: "b" },

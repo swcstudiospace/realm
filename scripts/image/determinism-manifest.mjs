@@ -126,7 +126,7 @@ export function analyse({ expected, determinism, dockerfileText, readContextFile
   if (parsed.apt.length > 0 && !parsed.snapshotConfigured) {
     raised.push({
       input: "apt-transitive-dependencies",
-      detail: "no snapshot.debian.org source: dependencies of the pinned packages float",
+      detail: "no snapshot.debian.org apt source: the pinned packages and their dependencies resolve from the live archive",
     });
   }
 
@@ -150,6 +150,18 @@ export function analyse({ expected, determinism, dockerfileText, readContextFile
         declaredEpoch === undefined
           ? "the Dockerfile declares no SOURCE_DATE_EPOCH argument"
           : `Dockerfile default ${declaredEpoch}, digests file ${determinism.sourceDateEpoch}`,
+    });
+  }
+
+  const declaredSnapshot = parsed.args.DEBIAN_SNAPSHOT;
+  if (declaredSnapshot !== determinism.debianSnapshot) {
+    findings.push({
+      kind: "debian-snapshot",
+      input: "DEBIAN_SNAPSHOT",
+      detail:
+        declaredSnapshot === undefined
+          ? "the Dockerfile declares no DEBIAN_SNAPSHOT argument"
+          : `Dockerfile default ${declaredSnapshot}, digests file ${determinism.debianSnapshot}`,
     });
   }
 
