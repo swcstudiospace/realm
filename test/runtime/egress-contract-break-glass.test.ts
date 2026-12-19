@@ -82,7 +82,7 @@ void test("E20: the widening helpers are absent without a service and read the s
   const widen = egressWidener(service, "sess");
   assert.deepEqual(widen?.([GITHUB]), [GITHUB]);
   live = true;
-  assert.deepEqual(widen?.([GITHUB]), [GITHUB, PYPI]);
+  assert.deepEqual(widen([GITHUB]), [GITHUB, PYPI]);
   const policy = policyOf();
   assert.equal(rootsWidened(undefined, "sess", policy), policy);
   const widened = rootsWidened(service, "sess", policy);

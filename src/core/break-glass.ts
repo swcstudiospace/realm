@@ -70,10 +70,13 @@ export interface BreakGlassConfig {
 }
 
 function hasControlCharacter(text: string): boolean {
-  return [...text].some((char) => {
-    const code = char.charCodeAt(0);
-    return code < 0x20 || code === 0x7f;
-  });
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Parses one grant: an absolute path (it starts with a slash) or a host:port whose host passes the egress seam (an exact

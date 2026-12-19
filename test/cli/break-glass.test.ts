@@ -53,14 +53,14 @@ void test("E20: request sends the grant, the reason and the lifetime as a break-
   assert.deepEqual(JSON.parse(result.stdout), { id: ID });
   assert.equal(s.sent.length, 1);
   assert.deepEqual(s.sent[0]?.request.method, "break-glass");
-  assert.deepEqual(s.sent[0]?.request.params, {
+  assert.deepEqual(s.sent[0].request.params, {
     selection: selectionOf(s.dir),
     op: "request",
     grant: "registry.npmjs.org:443",
     reason: "fetch the lockfile",
     ttlSeconds: 300,
   });
-  assert.equal(s.sent[0]?.timeoutMs, 5_000);
+  assert.equal(s.sent[0].timeoutMs, 5_000);
 });
 
 void test("E20: the flags of a request may come in any order, and --workspace names the session", async (t) => {

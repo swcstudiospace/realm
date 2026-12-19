@@ -105,11 +105,11 @@ void test("E16: the overlay is compared with the policy file's grants: narrowing
     buildConfinementProof(depsOf({ readBasePolicy: () => baseWith(overlayPath) }), SESSION, SESSION_ACTIVE);
   const ok = await prove(narrowing);
   assert.equal(ok.comparison?.overlay, true);
-  assert.equal(ok.comparison?.widened, 0);
+  assert.equal(ok.comparison.widened, 0);
   assert.equal(comparisonCheck(ok)?.startsWith("pass:"), true);
   const wide = await prove(widening);
   assert.equal(wide.comparison?.widened, 1);
-  assert.deepEqual(wide.comparison?.widenedGrants, ["egress:evil.example.org:443"]);
+  assert.deepEqual(wide.comparison.widenedGrants, ["egress:evil.example.org:443"]);
   assert.equal(comparisonCheck(wide)?.startsWith("fail:"), true);
   assert.equal(wide.verdict, "FAIL");
   assert.equal(comparisonCheck(await prove(malformed)), "fail:overlay-unreadable-SCHEMA_INVALID");
@@ -290,7 +290,7 @@ void test("E16: a live break-glass grant is part of the proof, and its expiry ta
   const during = await buildConfinementProof(deps, SESSION, session);
   assert.equal(during.verdict, "PASS");
   assert.deepEqual(during.egress?.rules, ["github.com:443", "registry.npmjs.org:443"], "the rules in force include the grant");
-  assert.deepEqual(during.egress?.breakGlass, ["registry.npmjs.org:443"]);
+  assert.deepEqual(during.egress.breakGlass, ["registry.npmjs.org:443"]);
   assert.deepEqual(during.breakGlass?.active.map((grant) => grant.grant), ["registry.npmjs.org:443"]);
   assert.notEqual(during.policyDigest, before.policyDigest);
   nowMs += 301_000;

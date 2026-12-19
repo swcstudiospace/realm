@@ -99,7 +99,9 @@ void test("E20: a file that is not a valid store is SCHEMA_INVALID, never a part
 void test("E20: a session id outside the safe set names no file", (t) => {
   const store = new BreakGlassStore(stateDir(t));
   refuses(() => store.load("../escape"));
-  refuses(() => store.save("../escape", []));
+  refuses(() => {
+    store.save("../escape", []);
+  });
 });
 
 void test("E20: only well-named files of the directory are sessions", (t) => {

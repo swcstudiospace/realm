@@ -100,8 +100,8 @@ void test("E16: a PASS proof from the daemon is printed as a summary and exits 0
   assert.ok(result.stdout.includes(`proof digest ${PASS.digest}`));
   assert.equal(s.sent.length, 1);
   assert.equal(s.sent[0]?.request.method, "confinement-proof");
-  assert.deepEqual(s.sent[0]?.request.params, { selection: selectionOf(s.dir) });
-  assert.equal(s.sent[0]?.timeoutMs, 30_000);
+  assert.deepEqual(s.sent[0].request.params, { selection: selectionOf(s.dir) });
+  assert.equal(s.sent[0].timeoutMs, 30_000);
 });
 
 void test("E16: --json prints the proof document, which verifies", async (t) => {

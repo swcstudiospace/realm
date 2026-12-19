@@ -185,11 +185,11 @@ void test("E20: approve widens exactly the granted item and records the owner de
   const [begin, end] = h.audits;
   assert.equal(begin?.tool, "break-glass.approve.begin");
   assert.equal(end?.tool, "break-glass.approve.end");
-  assert.equal(begin?.outcome, "ok");
-  assert.equal(end?.outcome, "ok");
-  assert.equal(begin?.correlationId, end?.correlationId, "one correlation id joins the pair");
-  assert.equal(end?.path, `${pending.id} egress:registry.npmjs.org:443 uid=${String(UID)} ttl=300`);
-  assert.equal(end?.sha256, breakGlassRecordDigest(active), "the line carries the digest of the stored decision record");
+  assert.equal(begin.outcome, "ok");
+  assert.equal(end.outcome, "ok");
+  assert.equal(begin.correlationId, end.correlationId, "one correlation id joins the pair");
+  assert.equal(end.path, `${pending.id} egress:registry.npmjs.org:443 uid=${String(UID)} ttl=300`);
+  assert.equal(end.sha256, breakGlassRecordDigest(active), "the line carries the digest of the stored decision record");
   assert.deepEqual(h.store.load(SESSION).map((record) => record.status), ["active"]);
 });
 
