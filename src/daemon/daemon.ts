@@ -16,7 +16,8 @@ import { appendAudit } from "../audit/log.js";
 import { createCapabilityGate, type SiwsAttachStep } from "../capability/gate.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { nullLogger, type Logger } from "../observe/logger.js";
-import { createMetrics } from "../observe/metrics.js";
+import { createMetrics, type Metrics } from "../observe/metrics.js";
+import { startDaemonHealth, type DaemonHealthOptions } from "./health-wiring.js";
 import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
 import { loadPolicyFile } from "../core/policy.js";
@@ -188,6 +189,9 @@ export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sess
     readonly pseudonymOf?: (sessionId: string) => string | undefined;
     readonly sources?: AnchorCadenceSources;
   };
+  // The health monitor (Realm 20 E11, E12): SLO verdicts, bounded self-healing and the drift sentinel. Absent, no timer runs and no
+  // session is judged. The daemon process enables it (daemon/main.ts).
+  readonly health?: DaemonHealthOptions;
 }
 
 export interface StartedDaemon {
@@ -396,6 +400,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           entriesOf: () => registry.values(),
           ...(options.anchorCadence.sources === undefined ? {} : { sources: options.anchorCadence.sources }),
         });
+  const healthMonitor = startDaemonHealth({ options, policy, config, stateDir, metrics, logger, clock, registry, store, libpod, isStopping: () => downRequested });
+  // The registry the call sites of one session record into: with the monitor on, also that session's SLI events.
+  const metricsOf = (sessionId: string): Metrics => healthMonitor?.metricsOf(sessionId) ?? metrics;
   // The capability gate (CAPT-06): built only when the policy mode is enforce. enforce is the default (D34-1), so a policy
   // without capabilityTokens still mints and checks tokens; only mode off leaves no gate, and an incoming token member is ignored then.
   const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger });
@@ -412,7 +419,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // inventory omits the line and never fails the reply, on every surface alike.
   const withUsage = async (base: StatusResult, sessionId: string): Promise<StatusResult> => {
     const usage = await sessionQuotaUsage(stateDir, config, sessionId, Date.now());
-    return usage === undefined ? base : { ...base, usage };
+    const withQuota = usage === undefined ? base : { ...base, usage };
+    return healthMonitor === undefined ? withQuota : { ...withQuota, ...healthMonitor.summaryOf(sessionId) };
   };
   // Adopted sessions not yet hydrated: a request for one is refused at once with REALM_NOT_ACTIVE (retryable).
   const pendingHydration = new Set<string>();
@@ -437,10 +445,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     const health = new SessionHealth({
       sessionId,
       handle,
-      metrics,
+      metrics: metricsOf(sessionId),
       logger,
       isStopping: () => downRequested,
       onProbeFailure: options.onHealthProbeFailure,
+      onProbe: (ok) => {
+        healthMonitor?.recordProbe(sessionId, ok);
+      },
       // The revive audit seam (liveness contract, n2-1): revive.begin / revive.end land in the
       // session's audit file, as the refresh pair does through the controller.
       appendAudit: (entry) => {
@@ -480,7 +491,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       new SessionReconciler({
         sessionId,
         handle,
-        metrics,
+        metrics: metricsOf(sessionId),
         logger,
         isStopping: () => downRequested,
         loadRecord: () => store.load(sessionId),
@@ -703,6 +714,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const closeEverything = async (reason: ErrorCode | undefined): Promise<ErrorCode | undefined> => {
     logger.info("daemon.stopping");
     stopAnchorCadence?.();
+    healthMonitor?.stop();
     downRequested = true;
     draining = true;
     await drainOthers();
@@ -750,7 +762,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const result = await withUsage(base, resolved.sessionId);
         // Per-session status latency (SPE-51270): a session whose status reply reaches the
         // client's bound is a named row in the metrics snapshot, not a silent wedge.
-        metrics.recordStatusLatency(resolved.sessionId, performance.now() - startedAt);
+        metricsOf(resolved.sessionId).recordStatusLatency(resolved.sessionId, performance.now() - startedAt);
         return { id, result };
       }
       case "up": {
@@ -830,7 +842,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           const toolName = outcome.tool ?? "unknown";
           if (outcome.outcome === "refused") {
             const refusedCause = outcome.causeCode === undefined ? undefined : catalogueCode(outcome.causeCode);
-            metrics.recordTool(toolName, "refused", elapsed, outcome.code);
+            metricsOf(sessionId).recordTool(toolName, "refused", elapsed, outcome.code);
             logger.info("tool.result", {
               correlationId,
               sessionId,
@@ -851,7 +863,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
                   : { code: outcome.code, causeCode: outcome.causeCode },
             };
           }
-          metrics.recordTool(toolName, "done", elapsed);
+          metricsOf(sessionId).recordTool(toolName, "done", elapsed);
           logger.info("tool.result", {
             correlationId,
             sessionId,
@@ -866,7 +878,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         } catch (error: unknown) {
           const elapsed = Math.round(performance.now() - startedAt);
           const errorCause = catalogueCauseOf(error);
-          metrics.recordTool("unknown", "failed", elapsed, codeOf(error));
+          metricsOf(sessionId).recordTool("unknown", "failed", elapsed, codeOf(error));
           logger.info("tool.result", {
             correlationId,
             sessionId,

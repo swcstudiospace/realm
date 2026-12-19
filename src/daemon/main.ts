@@ -92,6 +92,10 @@ const DEFAULT_ANCHOR_RPC_URL = "https://api.devnet.solana.com";
 // digests on the Phase 92 queue through startAnchorCadence (seams.ts); publishing
 // itself stays on each ledger's drain, so a tick never blocks a tool call.
 export const ANCHOR_CADENCE_INTERVAL_MS = 300_000;
+// The health monitor's cadences (Realm 20 E11, E12): the SLO evaluation every 30 seconds, and the drift sentinel every 5 minutes.
+// Both are read-only until a sustained burn, which only the policy's health.heal.enabled lets heal (off by default).
+const HEALTH_EVALUATE_INTERVAL_MS = 30_000;
+const DRIFT_OBSERVE_INTERVAL_MS = 300_000;
 
 // The async anchor publisher of the tool-call checkpoint ledger (n2-3; Phase 92 keypair). The
 // operator opts in with the anchor key file (REALM_ANCHOR_KEY_FILE, exactly as
@@ -285,6 +289,7 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         ...(substrate === undefined ? {} : { substrate }),
         agentosDriver,
         healthReattach: HEALTH_REATTACH,
+        health: { intervalMs: HEALTH_EVALUATE_INTERVAL_MS, driftIntervalMs: DRIFT_OBSERVE_INTERVAL_MS },
         reconcile: { delaysMs: RECONCILE_DELAYS_MS },
         secretRoot: roots.secretRoot,
         sandboxStateRoot: roots.sandboxStateRoot,

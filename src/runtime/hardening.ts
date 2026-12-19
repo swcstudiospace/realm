@@ -553,7 +553,7 @@ function pathIsClear(value: unknown): boolean {
 }
 
 // The sha256 digest after the "@" of a digest-pinned reference, or undefined when there is none.
-function digestOf(imageRef: string): string | undefined {
+export function digestOf(imageRef: string): string | undefined {
   const at = imageRef.lastIndexOf("@");
   return at < 0 ? undefined : imageRef.slice(at + 1);
 }

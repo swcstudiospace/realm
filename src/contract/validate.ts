@@ -93,6 +93,33 @@ export interface BrokerCapabilityPolicy {
   readonly paths: readonly string[];
   readonly ttlSeconds?: number;
   readonly rate?: BrokerRatePolicy;
+// The SLO targets of the health policy key (Realm 20 E12). Each target is judged over the rolling window: statusP95Ms is the
+// status latency a 95th percentile reply must not exceed, the two ratios are the least fraction of good exec calls and
+// good runner liveness probes, and maxRecoveries is the most revive, reconcile and refresh recoveries one session may need.
+export interface HealthTargets {
+  readonly statusP95Ms: number;
+  readonly execSuccessRatio: number;
+  readonly probeSuccessRatio: number;
+  readonly maxRecoveries: number;
+}
+
+// The self-healing bounds of the health policy key: whether a sustained burn may run the existing bounded heal loop, how many
+// consecutive burning evaluations count as sustained, the most attempts per window and the quiet time after each attempt.
+export interface HealthHealPolicy {
+  readonly enabled: boolean;
+  readonly sustainedEvaluations: number;
+  readonly maxAttemptsPerWindow: number;
+  readonly cooldownMs: number;
+}
+
+// The health policy key (Realm 20 E12): the rolling window the SLIs are judged over, the burn rate at which a missed target
+// becomes a burning verdict, the targets, and the heal bounds. Read it through healthPolicyOf (src/health/slo.ts), which applies
+// the schema defaults to a hand-built Policy that carries none.
+export interface HealthPolicy {
+  readonly windowMs: number;
+  readonly burnThreshold: number;
+  readonly targets: HealthTargets;
+  readonly heal: HealthHealPolicy;
 }
 
 // Output of validating the policy schema: defaults are already applied.
@@ -117,6 +144,9 @@ export interface Policy {
   // The generic broker's declared capabilities (absent: none declared). gitCredentials stays supported and is normalised
   // into the same registry as the capability "git" (src/core/broker-registry.ts).
   readonly brokers?: readonly BrokerCapabilityPolicy[];
+  // Always present on a validated policy (the schema fills the default, self-healing off). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means the defaults.
+  readonly health?: HealthPolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.

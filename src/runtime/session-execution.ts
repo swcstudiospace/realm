@@ -671,7 +671,7 @@ function hasLabel(inspect: LibpodInspect, key: string, value: string): boolean {
 
 // The create-time conformance: every hardening property, then the live capability sets, in report order. The first entry names
 // the refusal. The host evidence is attached first, so a property whose evidence cannot be read fails closed.
-function conformanceFailures(
+export function conformanceFailures(
   inspect: LibpodInspect,
   binding: HardeningBinding,
   readers: ConformanceReaders,

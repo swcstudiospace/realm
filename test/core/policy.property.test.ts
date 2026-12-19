@@ -47,6 +47,7 @@ const POLICY_KEYS = [
   "capabilityTokens",
   "gitCredentials",
   "brokers",
+  "health",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -175,6 +176,31 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
       PLAIN,
     ),
     brokers: brokersArb,
+    health: fc.record(
+      {
+        windowMs: fc.integer({ min: 60_000, max: 86_400_000 }),
+        burnThreshold: fc.constantFrom(1.5, 2, 4.25, 1000),
+        targets: fc.record(
+          {
+            statusP95Ms: fc.integer({ min: 1, max: 60_000 }),
+            execSuccessRatio: fc.constantFrom(0, 0.5, 0.99, 1),
+            probeSuccessRatio: fc.constantFrom(0, 0.5, 0.99, 1),
+            maxRecoveries: fc.integer({ min: 0, max: 1000 }),
+          },
+          PLAIN,
+        ),
+        heal: fc.record(
+          {
+            enabled: fc.boolean(),
+            sustainedEvaluations: fc.integer({ min: 1, max: 1000 }),
+            maxAttemptsPerWindow: fc.integer({ min: 1, max: 100 }),
+            cooldownMs: fc.integer({ min: 1000, max: 86_400_000 }),
+          },
+          PLAIN,
+        ),
+      },
+      PLAIN,
+    ),
   },
   PLAIN,
 );

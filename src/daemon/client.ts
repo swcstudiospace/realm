@@ -40,6 +40,8 @@ import type { HostIdentity } from "../capability/host-identity.js";
 import type { BlockedStep, RollbackPlan, RollbackReceipt, ReplayDone } from "../rollback/replay.js";
 import { isSessionId, sessionIdOfWorkspace } from "../session/paths.js";
 import type { SessionQuotaUsage } from "../quotas/quotas.js";
+import type { DriftSummary } from "../health/drift.js";
+import type { HealthSummary } from "../health/slo.js";
 // The status value plus the policy mode the daemon reports (src/contract/validate.ts PolicyMode).
 // notice is present only when the daemon's startup reap destroyed a previous sandbox; it is user-facing text.
 export interface DaemonStatus extends StatusValue {
@@ -53,6 +55,10 @@ export interface DaemonStatus extends StatusValue {
   // The per-project quota line (Phase 62). Present on status replies whose inventory read finished
   // inside the bound; older daemons omit it.
   readonly usage?: SessionQuotaUsage;
+  // The health verdict (Realm 20 E12) and drift summary (Realm 20 E11) the daemon's monitor reports for the session. Absent from a
+  // daemon that predates them, runs no monitor, or has not judged the session yet.
+  readonly health?: HealthSummary;
+  readonly drift?: DriftSummary;
 }
 
 export interface DaemonClient {

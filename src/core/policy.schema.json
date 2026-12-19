@@ -96,6 +96,36 @@
       "type": "array",
       "maxItems": 16,
       "items": { "$ref": "#/$defs/brokerCapability" }
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "windowMs": { "type": "integer", "minimum": 60000, "maximum": 86400000, "default": 3600000 },
+        "burnThreshold": { "type": "number", "exclusiveMinimum": 1, "maximum": 1000, "default": 2 },
+        "targets": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "statusP95Ms": { "type": "integer", "minimum": 1, "maximum": 60000, "default": 2000 },
+            "execSuccessRatio": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.99 },
+            "probeSuccessRatio": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.99 },
+            "maxRecoveries": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 3 }
+          },
+          "default": {}
+        },
+        "heal": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "sustainedEvaluations": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 3 },
+            "maxAttemptsPerWindow": { "type": "integer", "minimum": 1, "maximum": 100, "default": 2 },
+            "cooldownMs": { "type": "integer", "minimum": 1000, "maximum": 86400000, "default": 600000 }
+          },
+          "default": {}
+        }
+      },
+      "default": {}
     }
   },
   "$defs": {

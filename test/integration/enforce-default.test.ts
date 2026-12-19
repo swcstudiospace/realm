@@ -420,7 +420,7 @@ void test("E4: the commands that use the control socket without a token still wo
   const checks: unknown = JSON.parse(doctor.stdout);
   assert.ok(Array.isArray(checks), "the daemon's doctor reply is the list of checks");
   const last: unknown = checks[checks.length - 1];
-  const capabilityItem: unknown = checks[checks.length - 11];
+  const capabilityItem: unknown = checks[checks.length - 12];
   assert.ok(typeof last === "object" && last !== null && "id" in last && "status" in last);
   assert.ok(typeof capabilityItem === "object" && capabilityItem !== null && "id" in capabilityItem && "status" in capabilityItem);
   assert.equal(last.id, "dev-tools");
@@ -560,7 +560,7 @@ void test("E9: with no policy file at all the daemon enforces: its keyring exist
   const checks: unknown = doctor.result;
   assert.ok(Array.isArray(checks));
   const last: unknown = checks[checks.length - 1];
-  const capabilityItem: unknown = checks[checks.length - 11];
+  const capabilityItem: unknown = checks[checks.length - 12];
   assert.ok(typeof last === "object" && last !== null && "id" in last && "status" in last);
   assert.ok(typeof capabilityItem === "object" && capabilityItem !== null && "id" in capabilityItem && "status" in capabilityItem);
   assert.equal(last.id, "dev-tools");

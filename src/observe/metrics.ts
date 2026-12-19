@@ -15,6 +15,7 @@ import {
   type HostBootPhase,
   type HostBootTransport,
 } from "../host/boot-report.js";
+import { HEALTH_VERDICTS, type HealthVerdict } from "../health/slo.js";
 
 const METRICS_SCHEMA = 1;
 export const BUCKET_UPPER_BOUNDS_MS = [5, 25, 100, 500, 2_000, 10_000, 60_000, 300_000] as const;
@@ -110,6 +111,25 @@ export interface StatusLatencyCount {
   readonly maxMs: number;
 }
 
+// One row per session the health monitor has judged (Realm 20 E12): the verdict of its last evaluation, the burn rate behind it and
+// the heal attempts the monitor has made for it. Bounded like statusLatency: one row per session, and the session count is the
+// registry's.
+export interface SessionHealthRow {
+  readonly sessionId: string;
+  readonly verdict: HealthVerdict;
+  readonly burnRate: number;
+  readonly healAttempts: number;
+}
+
+// One row per session the drift sentinel has observed (Realm 20 E11): whether its last report drifted, how many dimensions, and how
+// many dimension drifts the sentinel has detected for it since the daemon started.
+export interface SessionDriftRow {
+  readonly sessionId: string;
+  readonly drifted: boolean;
+  readonly driftedDimensions: number;
+  readonly detections: number;
+}
+
 // What recordHostBoot reads of a report. Strings, so a caller holding unchecked values cannot grow the snapshot.
 export interface HostBootObservation {
   readonly hostId: string;
@@ -132,6 +152,9 @@ export interface MetricsSnapshot {
   // Per-session status latency rows (SPE-51270). Optional for the same reason as hostBoot:
   // an older daemon emits no statusLatency key.
   readonly statusLatency?: readonly StatusLatencyCount[];
+  // Per-session health verdicts and drift reports (Realm 20 E12, E11). Optional for the same reason: an older daemon emits neither key.
+  readonly sessionHealth?: readonly SessionHealthRow[];
+  readonly sessionDrift?: readonly SessionDriftRow[];
   readonly timings: { readonly attachMs: Timing; readonly toolCallMs: Timing; readonly hostBootMs?: Timing };
   readonly healthProbeFailures: readonly HealthProbeFailureCount[];
   // Refresh outcome counters. Optional so a snapshot from an older daemon still validates;
@@ -158,6 +181,17 @@ export interface Metrics {
   // Counts one answered status request for a session and folds its duration into the
   // session's statusLatency row (SPE-51270).
   recordStatusLatency(sessionId: string, durationMs: number): void;
+  // Sets the verdict row of a session (Realm 20 E12). A verdict outside HEALTH_VERDICTS, or a burn rate that is not a finite
+  // non-negative number, is ignored, mirroring the closed-vocabulary guards above.
+  setSessionHealth(sessionId: string, verdict: string, burnRate: number): void;
+  // Counts one heal attempt the health monitor made for a session that has a verdict row.
+  recordHealAttempt(sessionId: string): void;
+  // Sets the drift row of a session: the number of dimensions its last report found drifted (Realm 20 E11).
+  setSessionDrift(sessionId: string, driftedDimensions: number): void;
+  // Counts dimension drifts newly detected for a session that has a drift row.
+  recordDriftDetected(sessionId: string, dimensions: number): void;
+  // Drops the health and drift rows of a session the daemon no longer holds, so a stale verdict is never reported.
+  forgetSession(sessionId: string): void;
   recordHealthProbeFailure(code: string): void;
   // Counts one begun session refresh (a refresh.begin audit line).
   recordRefreshAttempt(): void;
@@ -201,6 +235,8 @@ const MAX_HOST_BOOT_ROWS = 256;
 // The most distinct statusLatency rows one daemon keeps: one per session, and the session
 // count is the registry's, so this bounds the snapshot, not honest traffic.
 const MAX_STATUS_LATENCY_ROWS = 256;
+// The most distinct sessionHealth and sessionDrift rows one daemon keeps each, bounded the same way.
+const MAX_SESSION_ROWS = 256;
 // A status reply at or over this many milliseconds is slow: it is the control channel's
 // status bound (CONTROL_TIMEOUT_MS.status in src/daemon/channel.ts), so a slow reply is
 // one the client has already given up on.
@@ -218,6 +254,14 @@ function isCode(value: string): value is ErrorCode {
 
 function isHealthCode(value: string): value is HealthFailureCode {
   return value === PROBE_FAILED_REASON || isCode(value);
+}
+
+function isVerdict(value: string): value is HealthVerdict {
+  return (HEALTH_VERDICTS as readonly string[]).includes(value);
+}
+
+function isSessionKey(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= 128;
 }
 
 function isState(value: string): value is State {
@@ -282,6 +326,8 @@ export function createMetrics(options: MetricsOptions): Metrics {
   const health = new Map<HealthFailureCode, number>();
   const hostBoot = new Map<string, { hostId: BootReportHost; transport: HostBootTransport; phase: HostBootPhase; code?: ErrorCode; count: number }>();
   const statusLatency = new Map<string, { sessionId: string; calls: number; slow: number; maxMs: number }>();
+  const sessionHealth = new Map<string, { verdict: HealthVerdict; burnRate: number; healAttempts: number }>();
+  const sessionDrift = new Map<string, { drifted: boolean; driftedDimensions: number; detections: number }>();
   const attachMs = emptyTiming();
   const hostBootMs = emptyTiming();
   const toolCallMs = emptyTiming();
@@ -368,6 +414,46 @@ export function createMetrics(options: MetricsOptions): Metrics {
         });
       }
     },
+    setSessionHealth(sessionId, verdict, burnRate) {
+      if (!isSessionKey(sessionId) || !isVerdict(verdict) || !isFiniteNumber(burnRate) || burnRate < 0) {
+        return;
+      }
+      const existing = sessionHealth.get(sessionId);
+      if (existing !== undefined) {
+        existing.verdict = verdict;
+        existing.burnRate = burnRate;
+      } else if (sessionHealth.size < MAX_SESSION_ROWS) {
+        sessionHealth.set(sessionId, { verdict, burnRate, healAttempts: 0 });
+      }
+    },
+    recordHealAttempt(sessionId) {
+      const row = sessionHealth.get(sessionId);
+      if (row !== undefined) {
+        row.healAttempts += 1;
+      }
+    },
+    setSessionDrift(sessionId, driftedDimensions) {
+      if (!isSessionKey(sessionId) || !Number.isInteger(driftedDimensions) || driftedDimensions < 0) {
+        return;
+      }
+      const existing = sessionDrift.get(sessionId);
+      if (existing !== undefined) {
+        existing.drifted = driftedDimensions > 0;
+        existing.driftedDimensions = driftedDimensions;
+      } else if (sessionDrift.size < MAX_SESSION_ROWS) {
+        sessionDrift.set(sessionId, { drifted: driftedDimensions > 0, driftedDimensions, detections: 0 });
+      }
+    },
+    recordDriftDetected(sessionId, dimensions) {
+      const row = sessionDrift.get(sessionId);
+      if (row !== undefined && Number.isInteger(dimensions) && dimensions > 0) {
+        row.detections += dimensions;
+      }
+    },
+    forgetSession(sessionId) {
+      sessionHealth.delete(sessionId);
+      sessionDrift.delete(sessionId);
+    },
     recordHealthProbeFailure(code) {
       if (!isHealthCode(code)) {
         return;
@@ -452,6 +538,12 @@ export function createMetrics(options: MetricsOptions): Metrics {
         statusLatency: [...statusLatency.values()]
           .sort((left, right) => left.sessionId.localeCompare(right.sessionId))
           .map((row) => ({ ...row })),
+        sessionHealth: [...sessionHealth.entries()]
+          .sort((left, right) => left[0].localeCompare(right[0]))
+          .map(([sessionId, row]) => ({ sessionId, ...row })),
+        sessionDrift: [...sessionDrift.entries()]
+          .sort((left, right) => left[0].localeCompare(right[0]))
+          .map(([sessionId, row]) => ({ sessionId, ...row })),
         timings: { attachMs: freezeTiming(attachMs), toolCallMs: freezeTiming(toolCallMs), hostBootMs: freezeTiming(hostBootMs) },
         healthProbeFailures: [...health.entries()]
           .sort((left, right) => left[0].localeCompare(right[0]))
@@ -514,7 +606,7 @@ function isTiming(value: unknown): boolean {
 }
 
 export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
-  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "statusLatency", "refresh", "revive", "reconcile", "heartbeats"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
+  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "statusLatency", "sessionHealth", "sessionDrift", "refresh", "revive", "reconcile", "heartbeats"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
     return false;
   }
   const timings = value["timings"];
@@ -548,6 +640,13 @@ export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
   }
   // Status latency rows are standalone-optional the same way as the counters below.
   if ("statusLatency" in value && (!Array.isArray(value["statusLatency"]) || !value["statusLatency"].every((row) => isStatusLatencyRow(row)))) {
+    return false;
+  }
+  // The per-session health and drift rows are standalone-optional the same way.
+  if ("sessionHealth" in value && (!Array.isArray(value["sessionHealth"]) || !value["sessionHealth"].every((row) => isSessionHealthRow(row)))) {
+    return false;
+  }
+  if ("sessionDrift" in value && (!Array.isArray(value["sessionDrift"]) || !value["sessionDrift"].every((row) => isSessionDriftRow(row)))) {
     return false;
   }
   // Refresh counters are standalone-optional: an older daemon emits no refresh key, and a
@@ -660,6 +759,29 @@ function isStatusLatencyRow(value: unknown): value is StatusLatencyCount {
     isFiniteNumber(value["calls"]) &&
     isFiniteNumber(value["slow"]) &&
     isFiniteNumber(value["maxMs"])
+  );
+}
+
+function isSessionHealthRow(value: unknown): value is SessionHealthRow {
+  return (
+    isRecord(value) &&
+    keysMatch(value, ["sessionId", "verdict", "burnRate", "healAttempts"], ["sessionId", "verdict", "burnRate", "healAttempts"]) &&
+    isSessionKey(value["sessionId"]) &&
+    typeof value["verdict"] === "string" &&
+    isVerdict(value["verdict"]) &&
+    isFiniteNumber(value["burnRate"]) &&
+    isFiniteNumber(value["healAttempts"])
+  );
+}
+
+function isSessionDriftRow(value: unknown): value is SessionDriftRow {
+  return (
+    isRecord(value) &&
+    keysMatch(value, ["sessionId", "drifted", "driftedDimensions", "detections"], ["sessionId", "drifted", "driftedDimensions", "detections"]) &&
+    isSessionKey(value["sessionId"]) &&
+    typeof value["drifted"] === "boolean" &&
+    isFiniteNumber(value["driftedDimensions"]) &&
+    isFiniteNumber(value["detections"])
   );
 }
 

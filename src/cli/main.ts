@@ -59,6 +59,7 @@ import { runCheckpointCommand } from "./checkpoint.js";
 import { runRollbackCommand } from "./rollback.js";
 import { runBrokerCommand } from "./broker.js";
 import { runPreflightCommand } from "./preflight.js";
+import { runDriftCommand } from "./drift.js";
 import { runHostCommand } from "./host.js";
 import { runStdioHost, type StdioHostFormat, type StdioSignal, type StdioSignals } from "./stdio-host.js";
 import { runSshSession, sshSessionEntryOptions } from "./ssh-session.js";
@@ -69,6 +70,11 @@ export type CliCommand = (typeof CLI_COMMANDS)[number];
 
 const USAGE =
   "Usage: realm <init|up|down|status|doctor|heal|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback|preflight|broker> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|down|metrics [--workspace <absolute path>]; realm status [--workspace <absolute path>] [--minimal]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm heal [--workspace <absolute path>] [--dry-run]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>]; realm preflight --workspace <absolute path> [--ttl-seconds <seconds>] | realm preflight --verify <receipt file> --workspace <absolute path>; realm broker list --workspace <absolute path>)";
+export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "heal", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback", "preflight", "drift"] as const;
+export type CliCommand = (typeof CLI_COMMANDS)[number];
+
+const USAGE =
+  "Usage: realm <init|up|down|status|doctor|heal|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback|preflight|drift> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|down|metrics [--workspace <absolute path>]; realm status [--workspace <absolute path>] [--minimal]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm heal [--workspace <absolute path>] [--dry-run]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>]; realm preflight --workspace <absolute path> [--ttl-seconds <seconds>] | realm preflight --verify <receipt file> --workspace <absolute path>; realm drift [--json] [--workspace <absolute path>])";
 const RETRY_INTERVAL_MS = 25;
 const MCP_POLL_INTERVAL_MS = 100;
 
@@ -92,7 +98,7 @@ function isCliCommand(value: string): value is CliCommand {
 interface ParsedArgv {
   readonly command: CliCommand;
   readonly workspace: string | undefined;
-  // The words after `init`, `doctor`, `anchor`, `audit`, `checkpoint`, `host`, `rollback` or `preflight`; empty for every other command.
+  // The words after `init`, `doctor`, `anchor`, `audit`, `checkpoint`, `host`, `rollback`, `preflight` or `drift`; empty for every other command.
   readonly words: readonly string[];
   // realm mcp and realm acp only: the canonical mcp-config host id of --host, and whether --reattach was given.
   readonly host: HostId | undefined;
@@ -149,6 +155,7 @@ function parseArgv(argv: readonly string[]): ParsedArgv | undefined {
     return undefined;
   }
   if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback" || command === "preflight" || command === "broker" || command === "ssh-session") {
+  if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback" || command === "preflight" || command === "drift" || command === "ssh-session") {
     return { command, workspace: undefined, words: rest, host: undefined, reattach: false, minimal: false };
   }
   if (command === "mcp" || command === "acp") {
@@ -1007,6 +1014,8 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
       return runRollbackCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
     case "broker":
       return runBrokerCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
+    case "drift":
+      return runDriftCommand(parsed.words, { stateDir, cwd: deps.cwd ?? process.cwd(), now: resolved.now });
     case "preflight":
       return runPreflightCommand(parsed.words, {
         socketPath,

@@ -530,6 +530,47 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   counts), `createFileTokenResolver` (`src/daemon/file-token-source.ts`), `createGitBrokerRelay`
   (`src/daemon/git-broker-relay.ts`) and `createRealmHandle` (`src/realm/compose.ts`).
 
+## `health`
+
+- **Type:** `object` with the members `windowMs`, `burnThreshold`, `targets` and `heal`, and no other key
+  (the `health` property of `src/core/policy.schema.json`; `HealthPolicy` and the optional `Policy.health`
+  in `src/contract/validate.ts`). A loaded policy always has it, because the schema fills the default. It sets the service level objectives of the sandbox health monitor
+  (Realm 20 E12, `docs/health-slos.md`).
+  - `windowMs`: `integer`, minimum 60000, maximum 86400000. The rolling window the indicators are judged
+    over.
+  - `burnThreshold`: `number`, above 1 and at most 1000. The burn rate at which a missed target is a
+    `burning` verdict instead of `degraded`.
+  - `targets`: an object with the members below, and no other key.
+    - `statusP95Ms`: `integer`, 1 to 60000. A 95th percentile status reply may take this long.
+    - `execSuccessRatio`: `number`, 0 to 1. The least share of `exec` and `run_code` calls that must not
+      fail for a service reason.
+    - `probeSuccessRatio`: `number`, 0 to 1. The least share of runner liveness probes that must succeed.
+    - `maxRecoveries`: `integer`, 0 to 1000. The most revive, reconcile and refresh recoveries one
+      session may need in the window.
+  - `heal`: an object with the members below, and no other key.
+    - `enabled`: `boolean`. Whether a sustained burn may run the existing bounded heal loop.
+    - `sustainedEvaluations`: `integer`, 1 to 1000. How many consecutive `burning` evaluations count as
+      sustained.
+    - `maxAttemptsPerWindow`: `integer`, 1 to 100. The most heal attempts per session in one window.
+    - `cooldownMs`: `integer`, 1000 to 86400000. The quiet time after each attempt.
+- **Default:** `{ "windowMs": 3600000, "burnThreshold": 2, "targets": { "statusP95Ms": 2000,
+  "execSuccessRatio": 0.99, "probeSuccessRatio": 0.99, "maxRecoveries": 3 }, "heal": { "enabled": false,
+  "sustainedEvaluations": 3, "maxAttemptsPerWindow": 2, "cooldownMs": 600000 } }`. A policy with no `health`
+  key, a missing policy file and an object with only some members all load with the defaults of the members they
+  leave out, so every existing policy keeps judging by these targets. Self-healing is off by default: a burn is
+  reported and never repaired until the policy says `heal.enabled: true`.
+- **Effect:** the daemon judges every session each 30 seconds against these targets and reports the
+  verdict (`healthy`, `degraded` or `burning`) in the `status` reply, in `realm metrics`
+  (`sessionHealth`) and in the daemon log. With `heal.enabled`, a burn that lasts for
+  `sustainedEvaluations` consecutive evaluations runs the same bounded loop as `realm heal`, for a
+  session that is bound, at most `maxAttemptsPerWindow` times per window and `cooldownMs` apart. Each
+  attempt writes an audit pair (tool `health.heal`) before the loop runs, and an attempt that cannot
+  be audited is not made. The loop uses only its existing repairs: it never changes the policy file
+  or the workspace, and never runs for a workspace that is not bound. See `docs/health-slos.md` for the
+  indicator definitions.
+- **Not enforcement:** the monitor reads indicators and may call the heal loop. It refuses nothing,
+  changes no tool admission, and is not containment.
+
 ## What is not a policy key
 
 These look budget-like but are fixed constants, not policy keys (there is no

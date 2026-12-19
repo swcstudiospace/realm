@@ -206,9 +206,9 @@ void test("HOST-08: runChecks ends with host-plugins, capability-tokens, omp-plu
   };
   const plain = await runChecks({ ...options, env: { PATH: emptyPath, HOME: join(dir, "no-such-home") } });
   const withHome = await runChecks({ ...options, env: { PATH: emptyPath, HOME: homeWithClaude } });
-  const last = plain.at(-12);
+  const last = plain.at(-13);
   assert.deepEqual(last, { id: "host-plugins", status: "pass", detail: "no host plugin installed", fix: null });
-  assert.deepEqual(withHome.at(-12), last);
+  assert.deepEqual(withHome.at(-13), last);
   assert.equal(plain.filter((item) => item.id === "host-plugins").length, 1);
 });
 
