@@ -14,6 +14,7 @@ import { capturePreImage } from "../../src/rollback/store.js";
 import { type SandboxRunning } from "../../src/session/checkpoint.js";
 import { checkpointDirOf, checkpointSessionDirOf, sessionIdOfWorkspace } from "../../src/session/paths.js";
 import { writeWorkspaceEntry } from "../../src/session/workspace-registry.js";
+import { createBudgetGate, type BudgetGate } from "../../src/budgets/gate.js";
 import { type DispatcherController, ToolDispatcher } from "../../src/tools/dispatch.js";
 import { ADVISORY, refusal } from "../support/fake-tools.js";
 
@@ -53,6 +54,8 @@ interface SuiteOptions {
   readonly injectSandboxRunning?: boolean;
   // Leave the machine unbound instead of driving it connecting -> active.
   readonly startActive?: boolean;
+  // The session's runtime budget gate, handed to the dispatcher as the composition root does.
+  readonly budgets?: BudgetGate;
 }
 
 function makeSuite(
@@ -97,6 +100,7 @@ function makeSuite(
     runOpenShell: () => Promise.resolve({ exitCode: 0, stdout: "", stderr: "", truncated: false }),
     ...(options.injectEntry === false || storedEntry === undefined ? {} : { checkpointEntry: storedEntry }),
     ...(options.injectSandboxRunning === false ? {} : { sandboxRunning }),
+    ...(options.budgets === undefined ? {} : { budgets: options.budgets }),
   });
 
   const auditLines = (): Record<string, unknown>[] => {
@@ -280,6 +284,44 @@ void test("checkpoint_create: a stopped sandbox snapshots the workspace between 
       ["result", "ok"],
     ],
   );
+});
+
+const MIB = 1024 * 1024;
+
+function diskGate(footprintBytes: number): { readonly gate: BudgetGate; readonly breaches: { readonly dimension: string; readonly level: string; readonly observed: number }[] } {
+  const breaches: { readonly dimension: string; readonly level: string; readonly observed: number }[] = [];
+  const gate = createBudgetGate({
+    budgets: { diskMb: 1, softRatio: 0.8 },
+    reporter: {
+      report: (breach) => {
+        breaches.push(breach);
+      },
+      forecast: () => undefined,
+    },
+    measureDiskBytes: () => Promise.resolve(footprintBytes),
+  });
+  return { gate, breaches };
+}
+
+void test("checkpoint_create: a snapshot that would take the footprint over diskMb is admitted through the budget gate and refused BUDGET_EXCEEDED, copying nothing", async (t) => {
+  const { gate, breaches } = diskGate(MIB);
+  const s = makeSuite(t, () => false, ADVISORY, { budgets: gate });
+  const outcome = await s.dispatcher.call({ checkpoint_create: { id: "cp1" } });
+  assert.deepEqual(outcome, refusal("checkpoint_create", "BUDGET_EXCEEDED", false));
+  assert.equal(breaches.length, 1);
+  assert.equal(breaches[0]?.dimension, "diskMb");
+  assert.equal(breaches[0].level, "hard");
+  assert.ok(breaches[0].observed > 1, "the projected footprint includes the workspace bytes the snapshot would add");
+  assert.equal(existsSync(join(checkpointDirOf(s.stateDir, s.sessionId, "cp1"), "manifest.json")), false);
+});
+
+void test("checkpoint_create: a snapshot that stays inside diskMb passes the budget gate and lands", async (t) => {
+  const { gate, breaches } = diskGate(0);
+  const s = makeSuite(t, () => false, ADVISORY, { budgets: gate });
+  const outcome = await s.dispatcher.call({ checkpoint_create: { id: "cp1" } });
+  assert.equal(outcome.outcome, "done");
+  assert.deepEqual(breaches, []);
+  assert.equal(existsSync(join(checkpointDirOf(s.stateDir, s.sessionId, "cp1"), "manifest.json")), true);
 });
 
 void test("checkpoint_create: a running sandbox is refused LOCK_CONFLICT before anything is copied", async (t) => {
