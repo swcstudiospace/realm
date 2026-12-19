@@ -156,6 +156,7 @@ function tenantSeams(
       evicted.push(id);
       return Promise.resolve();
     },
+    lineageHeld: () => new Set<string>(),
     tenantOf: TENANT_OF,
     listTenantSessions: () => Promise.resolve(tenantSessions),
   };
@@ -248,6 +249,7 @@ void test("an unscoped gate call never consults the tenant seams", async () => {
       evicted.push(id);
       return Promise.resolve();
     },
+    lineageHeld: () => new Set<string>(),
     tenantOf: TENANT_OF,
     listTenantSessions: () => {
       consulted = true;

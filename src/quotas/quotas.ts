@@ -147,7 +147,7 @@ export function checkQuotaFit(input: QuotaFitInput): QuotaBreach | undefined {
   return undefined;
 }
 
-export type EvictionHold = "active-session" | "only-checkpoint" | "most-recent" | "partial";
+export type EvictionHold = "active-session" | "only-checkpoint" | "most-recent" | "partial" | "lineage";
 
 export interface HeldCheckpoint {
   readonly checkpoint: CheckpointDescriptor;
@@ -165,12 +165,15 @@ export interface EvictionPlan {
 //   - active-session: while the session's sandbox is active nothing is evictable;
 //   - only-checkpoint: the last remaining checkpoint is never evicted;
 //   - most-recent: the newest checkpoint is never evicted;
-//   - partial: incomplete entries are never evictable (recovery owns them).
+//   - partial: incomplete entries are never evictable (recovery owns them);
+//   - lineage: a checkpoint whose id is in `lineageHeld` (a phase-boundary or pre-reset snapshot that the lineage graph or a
+//     reset rollback depends on) is never evictable.
 // The input mixes committed and partial entries; only committed ones with complete: true
 // are candidates. Everything else is reported held.
 export function selectEvictionCandidates(
   checkpoints: readonly (CheckpointDescriptor & { readonly complete: boolean })[],
   isActiveSession: boolean,
+  lineageHeld: ReadonlySet<string> = new Set<string>(),
 ): EvictionPlan {
   if (isActiveSession) {
     return {
@@ -198,9 +201,16 @@ export function selectEvictionCandidates(
   if (newest === undefined) {
     return { evict: [], held: [...partials] };
   }
+  const others = oldestFirst.filter((checkpoint) => checkpoint.id !== newest.id);
   return {
-    evict: oldestFirst.filter((checkpoint) => checkpoint.id !== newest.id),
-    held: [{ checkpoint: newest, hold: "most-recent" as const }, ...partials],
+    evict: others.filter((checkpoint) => !lineageHeld.has(checkpoint.id)),
+    held: [
+      { checkpoint: newest, hold: "most-recent" as const },
+      ...others
+        .filter((checkpoint) => lineageHeld.has(checkpoint.id))
+        .map((checkpoint) => ({ checkpoint, hold: "lineage" as const })),
+      ...partials,
+    ],
   };
 }
 

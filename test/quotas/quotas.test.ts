@@ -167,6 +167,26 @@ void test("selectEvictionCandidates never evicts the most recent and evicts olde
   assert.equal(heldAt(plan, 0).hold, "most-recent");
 });
 
+void test("selectEvictionCandidates never evicts a lineage-held checkpoint", () => {
+  const plan = selectEvictionCandidates(
+    [
+      { ...descriptor("c1", 10, 1000), complete: true },
+      { ...descriptor("c2", 10, 2000), complete: true },
+      { ...descriptor("c3", 10, 3000), complete: true },
+    ],
+    false,
+    new Set(["c1"]),
+  );
+  assert.deepEqual(
+    plan.evict.map((entry) => entry.id),
+    ["c2"],
+  );
+  assert.deepEqual(
+    plan.held.map((held) => `${held.checkpoint.id}:${held.hold}`),
+    ["c3:most-recent", "c1:lineage"],
+  );
+});
+
 void test("selectEvictionCandidates never evicts a partial", () => {
   const plan = selectEvictionCandidates(
     [
