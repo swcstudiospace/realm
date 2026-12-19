@@ -58,7 +58,6 @@ interface LoggedLine {
   readonly [key: string]: unknown;
 }
 
-type LeaseServiceOptions = Parameters<typeof createLeaseService>[0];
 type LeaseService = ReturnType<typeof createLeaseService>;
 type WedgeOutcome = Awaited<ReturnType<LeaseService["tick"]>>[number];
 
