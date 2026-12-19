@@ -34,3 +34,6 @@ coverage/
 .gsd/
 .qwen/
 .runs/
+
+# Review-gate verdicts are read from the CI-side store, never from PR content
+.muse-review-artifacts/
