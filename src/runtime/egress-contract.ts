@@ -17,8 +17,9 @@
 // Known limit, recorded in docs/policy-reference.md: the pinned OpenShell CLI has no verb to change the network
 // policy of a running sandbox (OQ-P4-10; a live policy set is an owner decision, not made here). A switch therefore
 // governs the daemon's own egress decisions (the broker) at once and the sandbox network policy of the next sandbox
-// create; it does not rewrite the policy of a sandbox that is already running. The contracts record which phase the
-// sandbox was rendered from (renderForSandbox, called by each create) and sandboxState() reports it, so the egress-phase
+// create; it does not rewrite the policy of a sandbox that is already running. Each create renders through
+// renderForSandbox(), which reads only, and records the phase it rendered once the sandbox exists (its `created` call), so
+// sandboxState() reports what the running sandbox was rendered from and the egress-phase
 // reply says whether the running sandbox applies the phase in force (applied) or still carries an earlier phase's rules
 // until it is recreated (realm down, then realm up). The phase and that record are persisted per session through an
 // EgressPhaseStore (egress-phase-store.ts) and read back when the contracts are built, so a daemon restart, an adoption or
@@ -32,7 +33,7 @@ import { egressKey } from "../core/confinement-graph.js";
 import type { EgressRule, Policy, ResolvedConfinement } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { newCorrelationId } from "../observe/ids.js";
-import { validateEgressAllow } from "./egress.js";
+import { validateEgressAllow, type SandboxEgressRender } from "./egress.js";
 import { egressPhaseStore, type EgressPhaseStore } from "./egress-phase-store.js";
 
 const AUDIT_BEGIN = "egress.phase.begin";
@@ -143,13 +144,19 @@ export class PhaseEgressContracts {
     return this.#widen(this.#rules);
   }
 
-  // The rules a sandbox create renders (effective()), recording that the sandbox is rendered from the phase now in force. The
-  // record is persisted before the rules are returned, so a failed write fails the create rather than leaving daemon and
-  // sandbox disagreeing unrecorded.
-  renderForSandbox(): readonly EgressRule[] {
-    this.#persist(this.#phase, this.#phase);
-    this.#sandboxPhase = this.#phase;
-    return this.effective();
+  // The rules a sandbox create renders (effective()), read without writing anything. Its `created` call, made by the create
+  // only once the sandbox exists and is verified, records that the sandbox was rendered from the phase in force at this read
+  // (not at the call), persisting before the in-memory record changes; a failed write throws, and the create then removes the
+  // sandbox rather than leaving daemon and sandbox disagreeing unrecorded.
+  renderForSandbox(): SandboxEgressRender {
+    const rendered = this.#phase;
+    return {
+      rules: this.effective(),
+      created: (): void => {
+        this.#persist(this.#phase, rendered);
+        this.#sandboxPhase = rendered;
+      },
+    };
   }
 
   // Whether the sandbox's network policy is the phase in force's (see SandboxEgressState).
@@ -191,8 +198,16 @@ export class PhaseEgressContracts {
     try {
       this.#write(AUDIT_END, "ok", path, correlationId);
     } catch (error: unknown) {
-      // The record must not run ahead of the contract in force: put the previous phase back before the failure surfaces.
-      this.#persist(from, this.#sandboxPhase);
+      // The record must not run ahead of the contract in force: put the previous phase back before the failure surfaces. When
+      // that restore cannot be written either, the record stays at the target and a restart would come back there, so the
+      // contract in force follows the record (the audit pair's missing end is reconciled at daemon start). The audit failure is
+      // the one reported either way.
+      try {
+        this.#persist(from, this.#sandboxPhase);
+      } catch {
+        this.#phase = target;
+        this.#rules = rules;
+      }
       throw error;
     }
     this.#phase = target;

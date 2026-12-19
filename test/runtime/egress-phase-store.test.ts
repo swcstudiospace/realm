@@ -59,7 +59,10 @@ void test("FF-C-1: the record names the phase the sandbox was rendered from, and
   const dir = stateDir(t);
   const contracts = build(dir);
   assert.deepEqual(contracts.sandboxState(), { sandboxPhase: null, appliedToSandbox: false });
-  assert.deepEqual(contracts.renderForSandbox(), [GITHUB]);
+  const render = contracts.renderForSandbox();
+  assert.deepEqual(render.rules, [GITHUB]);
+  assert.deepEqual(contracts.sandboxState(), { sandboxPhase: null, appliedToSandbox: false }, "a render alone records nothing");
+  render.created?.();
   assert.deepEqual(contracts.sandboxState(), { sandboxPhase: "fetch", appliedToSandbox: true });
   contracts.switchTo("install");
   assert.deepEqual(contracts.sandboxState(), { sandboxPhase: "fetch", appliedToSandbox: false });
@@ -67,8 +70,50 @@ void test("FF-C-1: the record names the phase the sandbox was rendered from, and
   const adopted = build(dir);
   assert.equal(adopted.current().phase, "install");
   assert.deepEqual(adopted.sandboxState(), { sandboxPhase: "fetch", appliedToSandbox: false });
-  assert.deepEqual(adopted.renderForSandbox(), [NPM]);
+  const next = adopted.renderForSandbox();
+  assert.deepEqual(next.rules, [NPM]);
+  next.created?.();
   assert.deepEqual(build(dir).sandboxState(), { sandboxPhase: "install", appliedToSandbox: true });
+});
+
+void test("F-1: a create that fails after the render leaves the record as it was, and a switch during the create is not reported applied", (t) => {
+  const dir = stateDir(t);
+  const contracts = build(dir);
+  contracts.renderForSandbox();
+  assert.deepEqual(build(dir).sandboxState(), { sandboxPhase: null, appliedToSandbox: false }, "a failed create records nothing");
+  const render = contracts.renderForSandbox();
+  contracts.switchTo("install");
+  render.created?.();
+  assert.deepEqual(contracts.sandboxState(), { sandboxPhase: "fetch", appliedToSandbox: false });
+  assert.equal(build(dir).current().phase, "install");
+});
+
+void test("F-3: when the audit end and the restore of the record both fail, the phase in force follows the record and the audit failure surfaces", (t) => {
+  const dir = stateDir(t);
+  const store = egressPhaseStore(dir, SESSION);
+  let writes = 0;
+  const contracts = new PhaseEgressContracts({
+    sessionId: SESSION,
+    resolved: RESOLVED,
+    audit: (input) => {
+      if (input.tool === "egress.phase.end") {
+        throw makeRealmError("AUDIT_WRITE_FAILED");
+      }
+    },
+    store: {
+      read: () => store.read(),
+      write: (record) => {
+        writes += 1;
+        if (writes > 1) {
+          throw makeRealmError("POLICY_DENIED");
+        }
+        store.write(record);
+      },
+    },
+  });
+  assert.throws(() => contracts.switchTo("install"), isRealmError("AUDIT_WRITE_FAILED"));
+  assert.equal(build(dir).current().phase, "install");
+  assert.equal(contracts.current().phase, "install", "memory agrees with the record a restart would read");
 });
 
 void test("FF-C-2: a switch whose record cannot be written leaves the previous phase in force and ends the audit pair with the failure", (t) => {

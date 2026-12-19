@@ -27,7 +27,7 @@ import type { EgressRule } from "../contract/validate.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import type { AgentOsSupervisor } from "./agentos.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "./config.js";
-import { validateEgressAllow } from "./egress.js";
+import { validateEgressAllow, type SandboxEgressRender } from "./egress.js";
 import {
   HARDENING_PROFILE,
   verifyInspect,
@@ -119,8 +119,9 @@ export interface SessionExecutionOptions {
   readonly egressAllow: unknown;
   // The egress list of the current confinement phase (Realm 20, E10). When present, each create reads it and renders
   // that list instead of the fixed one, so a sandbox created after a phase switch carries the phase's contract. It is
-  // validated again at every create. Absent, the list fixed at construction applies for the whole session.
-  readonly egressAllowSource?: () => readonly EgressRule[];
+  // validated again at every create, and its `created` call runs only once the sandbox exists and is verified (a throw
+  // from it removes the sandbox). Absent, the list fixed at construction applies for the whole session.
+  readonly egressAllowSource?: () => SandboxEgressRender;
   // Reads the text of a host process's status file. The create-time check reads the container's init process
   // through it, to prove its capability sets are empty (D-51). Defaults to the host's /proc.
   readonly readProcStatus?: (pid: number) => string;
@@ -187,7 +188,7 @@ export class SessionExecution implements ExecutionService {
   private readonly secretRoot: string | undefined;
   private readonly sandboxStateRoot: string | undefined;
   private readonly egressAllow: readonly EgressRule[];
-  private readonly egressAllowSource: (() => readonly EgressRule[]) | undefined;
+  private readonly egressAllowSource: (() => SandboxEgressRender) | undefined;
   private readonly readProcStatus: (pid: number) => string;
   private readonly readOciConfig: (path: string) => string;
   private readonly stopDeadlineMs: number;
@@ -263,12 +264,8 @@ export class SessionExecution implements ExecutionService {
         ...sandboxBindingOf({ workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandbox),
         ...(this.resources === undefined ? {} : { resourceCeiling: this.resources }),
       };
-      const policyPath = writePolicyDocument(
-        runtime.stateDir,
-        sessionId,
-        this.egressAllowSource?.() ?? this.egressAllow,
-        AGENTOS_WORKLOAD_BINARY,
-      );
+      const egress = this.egressAllowSource?.() ?? { rules: this.egressAllow };
+      const policyPath = writePolicyDocument(runtime.stateDir, sessionId, egress.rules, AGENTOS_WORKLOAD_BINARY);
       let containerId: string;
       try {
         containerId = await runOpenShellCreate(
@@ -287,6 +284,8 @@ export class SessionExecution implements ExecutionService {
         pending.containerId = containerId;
         this.deletedSandboxes.delete(sandbox);
         await this.verifyOrRemove(containerId, binding);
+        // Recorded only once the sandbox exists and is verified; a record that cannot be written removes the sandbox below.
+        egress.created?.();
       } catch (error) {
         // From the OpenShell create to here, any throw leaves a sandbox with no owner, so its delete runs now. A failed delete is
         // reported as AGENTOS_STOP_FAILED, keeping the original code as its cause. Otherwise the original error is rethrown.

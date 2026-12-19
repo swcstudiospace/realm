@@ -696,15 +696,18 @@ Limit: OpenShell 0.1.5 has no verb that Realm uses to change the network policy 
 egress is fixed at create, and live `openshell policy set` is a separate owner decision). A switch therefore governs
 the daemon's own egress decisions at once and the policy of the next sandbox create; it does not rewrite a running
 sandbox's policy. Every `egress-phase` reply therefore carries `sandboxPhase` (the phase the sandbox's network policy was
-rendered from at its create, `null` when no sandbox was rendered from these contracts) and `appliedToSandbox` (true only
-when `sandboxPhase` is the phase in force). After a switch `appliedToSandbox` is false until the sandbox is recreated
+rendered from, recorded only once its create succeeded and the sandbox was verified, `null` when no sandbox was rendered
+from these contracts) and `appliedToSandbox` (true only when `sandboxPhase` is the phase in force). A create that fails
+leaves the record as it was. After a switch `appliedToSandbox` is false until the sandbox is recreated
 (`realm down`, then `realm up`, which renders the phase in force): the running sandbox still carries the earlier phase's
 network rules, so its hosts stay reachable and a later phase's new hosts stay blocked. The confinement proof reports
 its `egress` check as `unproven` (`phase-not-applied-to-sandbox`) while that holds.
 
 The phase in force and the rendered phase are persisted per session, atomically, as
 `<state dir>/egress-phase/<session id>.json` (mode 0600 in a 0700 directory) before a switch takes effect (a write that
-fails leaves the previous phase in force and ends the audit pair with the failure), and are read back when the session
+fails leaves the previous phase in force and ends the audit pair with the failure; when the end line of the audit pair
+cannot be written, the previous phase is written back, and if that write fails too the phase in force follows the record
+so a restart finds the same phase), and are read back when the session
 is rebuilt, so a daemon restart, an adoption or a down and up does not return the session to `initial`. A record that is
 unreadable, belongs to another session or names a phase the overlay no longer has is `SCHEMA_INVALID` and the session
 does not start; remove the file (daemon stopped) to start the session in `initial` again.
@@ -712,7 +715,8 @@ does not start; remove the file (daemon stopped) to start the session in `initia
 An overlay is refused (`POLICY_DENIED`, and a `fail` for the `confinement` doctor item) when `capabilityTokens.mode` is
 not `enforce`: its capability ceiling is applied only by the capability gate, which does not exist with tokens off.
 The overlay's `workspaceRoots` and the policy's roots are compared as real paths (`realpath`, as a workspace bind
-resolves them), so an overlay root that is a symlink leading outside every base root is a widening and is refused.
+resolves them), so an overlay root that is a symlink leading outside every base root is a widening and is refused. The
+real paths are used only for that comparison: the merged policy keeps each surviving overlay root as the overlay states it.
 
 ## `leases`
 

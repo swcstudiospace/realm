@@ -54,8 +54,7 @@ export function loadPolicyFileDetailed(explicitPath: string): LoadedPolicy {
     return base;
   }
   const overlay = readConfinementOverlay(overlayPath, base.policy);
-  const canonical = canonicalRoots(overlay, base.policy);
-  return { policy: applyConfinementOverlay(canonical.policy, canonical.overlay), modeSource: base.modeSource };
+  return { policy: narrowOnCanonicalRoots(base.policy, overlay), modeSource: base.modeSource };
 }
 
 // The policy exactly as the file states it, before any confinement overlay is merged. The confinement derivation and
@@ -158,12 +157,16 @@ function assertLeaseBounds(policy: Policy): void {
 // the same canonical paths: a lexical /ws/proj that is a symlink to somewhere else is judged where it leads, and is then
 // outside the base roots and refused as a widening. Every base root already exists (assertPolicyOutsideRoots canonicalises it
 // before this runs); an overlay root that cannot be canonicalised is POLICY_DENIED, as a root that cannot be bound would be.
-// The effective policy carries the canonical overlay roots, which is what the bind resolves to.
-function canonicalRoots(overlay: ConfinementOverlay, policy: Policy): { readonly overlay: ConfinementOverlay; readonly policy: Policy } {
-  return {
-    overlay: { ...overlay, workspaceRoots: overlay.workspaceRoots.map(canonical) },
-    policy: { ...policy, workspaceRoots: policy.workspaceRoots.map(canonical) },
-  };
+// Only the comparison sees the canonical paths: the effective policy keeps each surviving overlay root as the overlay states it,
+// so the loaded policy (and its digest) is what the files say, not what the paths resolve to on this host.
+function narrowOnCanonicalRoots(policy: Policy, overlay: ConfinementOverlay): Policy {
+  const overlayRoots = overlay.workspaceRoots.map(canonical);
+  const merged = applyConfinementOverlay(
+    { ...policy, workspaceRoots: policy.workspaceRoots.map(canonical) },
+    { ...overlay, workspaceRoots: overlayRoots },
+  );
+  const workspaceRoots = overlay.workspaceRoots.filter((_, index) => merged.workspaceRoots.includes(overlayRoots[index] ?? ""));
+  return { ...merged, workspaceRoots };
 }
 
 // D-22: the policy file must not reside inside any of its own workspace roots,

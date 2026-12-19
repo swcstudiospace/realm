@@ -36,6 +36,13 @@ export interface NetworkPolicyEntry {
 
 export type NetworkPolicies = Readonly<Record<string, NetworkPolicyEntry>>;
 
+// The egress of one sandbox create: the rules it renders and, when the caller records what a sandbox was rendered from, the
+// call that records it. The create calls `created` only once the sandbox exists and is verified.
+export interface SandboxEgressRender {
+  readonly rules: readonly EgressRule[];
+  readonly created?: () => void;
+}
+
 const LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 // Canonical decimal octets only: "0" alone or no leading zero, so octal-looking 010 or 0177 is refused.
 const OCTET_PATTERN = /^(?:0|[1-9][0-9]{0,2})$/;

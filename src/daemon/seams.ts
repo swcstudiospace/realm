@@ -28,6 +28,7 @@ import type { RuntimeConfig } from "../runtime/config.js";
 import { LibpodClient } from "../runtime/libpod-client.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
 import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
+import type { SandboxEgressRender } from "../runtime/egress.js";
 import { SessionExecution, type SessionContainers, type SupervisorFor } from "../runtime/session-execution.js";
 import { checkpointSessionDirOf, type EnvironmentLike } from "../session/paths.js";
 import type { SubstrateConfig } from "../knowledge/substrate.js";
@@ -425,8 +426,10 @@ export function defaultExec(
     ...(egress === undefined && options.breakGlass === undefined
       ? {}
       : {
-          egressAllowSource: (): readonly EgressRule[] =>
-            egress?.renderForSandbox() ?? options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
+          egressAllowSource: (): SandboxEgressRender =>
+            egress?.renderForSandbox() ?? {
+              rules: options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
+            },
         }),
   });
 }

@@ -69,7 +69,7 @@ void test("E10: a session with no confinement overlay has nothing to read or swi
 
 void test("FF-C-1: after a switch the reply says the running sandbox still carries the earlier phase until it is recreated", () => {
   const handle = { egress: contracts() };
-  handle.egress.renderForSandbox();
+  handle.egress.renderForSandbox().created?.();
   assert.deepEqual(runEgressPhase(1, handle, { selection: SELECTION }), {
     id: 1,
     result: { phase: "fetch", rules: [GITHUB], next: ["install"], sandboxPhase: "fetch", appliedToSandbox: true },
@@ -78,7 +78,9 @@ void test("FF-C-1: after a switch the reply says the running sandbox still carri
     id: 2,
     result: { phase: "install", rules: [NPM], next: [], from: "fetch", switched: true, sandboxPhase: "fetch", appliedToSandbox: false },
   });
-  assert.deepEqual(handle.egress.renderForSandbox(), [NPM], "the next create renders the phase in force");
+  const next = handle.egress.renderForSandbox();
+  assert.deepEqual(next.rules, [NPM], "the next create renders the phase in force");
+  next.created?.();
   assert.deepEqual(runEgressPhase(3, handle, { selection: SELECTION }), {
     id: 3,
     result: { phase: "install", rules: [NPM], next: [], sandboxPhase: "install", appliedToSandbox: true },

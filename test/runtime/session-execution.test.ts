@@ -13,7 +13,7 @@ import { SessionStore } from "../../src/session/store.js";
 import { createOpenShellAgentOsDriver, DEFAULT_AGENTOS_PROBE_PATH, DEFAULT_AGENTOS_RUNNER_PATH } from "../../src/runtime/agentos-driver.js";
 import { IDENTITY_DENIED } from "../../src/lifecycle/refresh-classify.js";
 import type { RunnerChild } from "../../src/runtime/agentos-workload.js";
-import { renderNetworkPolicies } from "../../src/runtime/egress.js";
+import { renderNetworkPolicies, type SandboxEgressRender } from "../../src/runtime/egress.js";
 import { HARDENING_PROFILE, RUNTIME_ARGV, RUNTIME_BINARY, scratchVolumeNameOf, tmpfsOptionsOf } from "../../src/runtime/hardening.js";
 import { LibpodClient } from "../../src/runtime/libpod-client.js";
 import { sandboxBindingOf, type SandboxBinding } from "../../src/runtime/driver/sandbox-binding.js";
@@ -99,7 +99,7 @@ async function fixture(
   options: {
     readonly rootless?: boolean;
     readonly supervisorCallTimeoutMs?: number;
-    readonly egressAllowSource?: () => readonly { readonly host: string; readonly port: number }[];
+    readonly egressAllowSource?: () => SandboxEgressRender;
   } = {},
 ): Promise<Fixture> {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-session-exec-")));
@@ -445,7 +445,15 @@ void test("RT-05, RT-03: create writes the egress list and the workload binary i
 
 void test("E10: with an egress source a create renders the egress contract in force at create time, not the fixed list", async (t) => {
   const phase = { rules: [{ host: "phase-one.example.com", port: 443 }] };
-  const f = await fixture(t, { egressAllowSource: () => phase.rules });
+  let created = 0;
+  const f = await fixture(t, {
+    egressAllowSource: () => ({
+      rules: phase.rules,
+      created: (): void => {
+        created += 1;
+      },
+    }),
+  });
   phase.rules = [{ host: "phase-two.example.com", port: 8443 }];
   await createSession(f);
   assert.equal(
@@ -453,6 +461,7 @@ void test("E10: with an egress source a create renders the egress contract in fo
     `${JSON.stringify(buildPolicyDocument(phase.rules, AGENTOS_WORKLOAD_BINARY), null, 2)}\n`,
     "the sandbox carries the contract of the phase in force when it is created",
   );
+  assert.equal(created, 1, "the render is recorded once the sandbox exists");
 });
 
 void test("RT-03, CORE-06: a session create runs exactly one sandbox create, named realm-<sessionId>, with no workload command", async (t) => {
