@@ -4,6 +4,14 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.37] - 2026-12-19
+
+### Added
+- feat(session): multi-sandbox loop crews with fenced checkpoint handoff (Realm 20 E13, SPE-52108) (#428) (b12b7bb8)
+
+### Fixed
+- fix(session): clean rooms stay hermetic under overlays and late stages are disposed (Realm 20 FF-K-1, FF-K-6) (#432) (a9101eb6)
+
 ## [0.18.36] - 2026-12-19
 
 ### Added
