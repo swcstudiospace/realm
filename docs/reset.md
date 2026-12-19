@@ -10,7 +10,7 @@ A reset is six steps, in this order:
 | --- | --- |
 | `stop` | Stops the session's sandbox through the daemon (`down`), and checks that it stopped. |
 | `snapshot` | Takes the pre-reset boundary snapshot (phase `reset`, label `<reset id>-pre`) and records it in the checkpoint lineage. The snapshot must hold exactly the content the inventory promised to preserve. |
-| `recreate` | Creates a fresh sandbox from the pinned image digest through the daemon (`up`). A sandbox created from any other image refuses the reset. |
+| `recreate` | Creates a fresh sandbox from the pinned image digest through the daemon (`up`). A sandbox created from any other image refuses the reset: the image is read back from the engine's `ImageDigest` of the recreated container, not from the configuration. |
 | `restore` | Only when the fresh sandbox changed the workspace: stops the sandbox, restores the tree from the pre-reset snapshot, starts the sandbox again. A tree that already equals the inventory needs nothing. |
 | `verify` | Reads every preserved fact again (below), then issues a new binding receipt through the preflight service and checks it at the seam. |
 | `commit` | Appends the `reset` lineage node, issues the reset receipt, publishes the committed journal, and closes the audit pair. |
@@ -21,8 +21,8 @@ The stop comes before the snapshot because the checkpoint library refuses to sna
 
 ```text
 realm reset plan --session <id> [--json]
-realm reset run --session <id> --confirm <inventory digest>
-realm reset rollback --session <id>
+realm reset run --session <id> --confirm <inventory digest> [--fence <fencing token>]
+realm reset rollback --session <id> [--fence <fencing token>]
 realm reset status [--session <id>]
 realm reset verify <receipt file> [--offline]
 ```
@@ -30,6 +30,7 @@ realm reset verify <receipt file> [--offline]
 - **`plan`** is read-only. It prints the inventory, its digest, the reset id and the steps, and ends with the exact `run` command. It stops nothing, starts nothing, and writes no file. When the inventory is not clean it prints every finding and exits 1 (`RESET_INVENTORY_DIRTY`).
 - **`run`** takes the digest `plan` printed. It recomputes the inventory and refuses (`RESET_REFUSED`) unless the inventory is clean and its digest equals the confirmation, so a plan that went stale cannot run: any preserved fact that changed after the plan, an audit line included, changes the digest, so quiesce the session before planning. A committed reset prints `{"outcome":"committed","resetId":…,"receipt":{…}}` and exits 0. A reset that failed after the stop and was rolled back prints `{"outcome":"rolled-back","code":"RESET_ROLLED_BACK","failure":{"step":…,"code":…}}` and exits 1.
 - **`rollback`** finishes an unfinished or stuck reset: an unfinished (`running`) reset is rolled back as if its next step had failed, a `rollback-failed` one retries the undo, a `rolled-back` one reports itself. A committed reset is not rolled back, and a session with no journal is refused.
+- **Lock and fence.** `run` and `rollback` take the session's exclusive reset lock for the whole run (`<state>/reset-locks/<session id>/.lock`, an owner-proof file lock: a holder that is alive keeps it, only a provably dead one is taken over). A second `run` or a `rollback` that races a running reset is refused `LOCK_CONFLICT` before it stops, starts or restores anything. Under the lock, before the first effect of a run, a resume or a rollback, the session's lease fence is applied: a session with a live lease is reset only under the holder's fencing token (`--fence`), otherwise `LEASE_HELD`, `LEASE_STALE_TOKEN` or `SESSION_FENCED` and nothing changes. The fence is checked once, not between steps: the stop step ends the session's lease with the session.
 - **`status`** prints the journals (`{"resets":[…]}`), read-only: one session's with `--session`, otherwise every session's.
 - **`verify`** checks a reset receipt file (see "The reset receipt"). It needs no daemon.
 
@@ -53,6 +54,10 @@ Before anything is destroyed, `plan` and `run` read the inventory (`Preservation
 | `image` | The digest-pinned image reference (`name@sha256:digest`) the fresh sandbox must come from. |
 | `scratch` | The scratch items the operator marked preserved, each with its sha256, in name order. |
 | `digest` | The digest of the inventory itself (canonical JSON, domain-separated sha256): the confirmation value. |
+
+### What a reset does not preserve
+
+The inventory covers the workspace and the records kept outside the sandbox. Everything that lives only inside the sandbox container is destroyed by the recreate and is not restored, by the reset or by a rollback (a rollback starts a fresh sandbox too): the sandbox user's home directory and dotfiles, software installed or changed in the sandbox after the image was built, running processes and services (a desktop session included), and the scratch volume's contents. `plan` prints this as its `not preserved` section (`notPreserved` in `--json`); it is a fixed declaration, not a measurement of the sandbox.
 
 The inventory is **clean** only when every fact could be read and both integrity chains verify. A finding refuses the reset with `RESET_INVENTORY_DIRTY` before anything is stopped, and names a kind and a stable code or reason word, never file content:
 
@@ -120,7 +125,7 @@ Proven hermetically (`test/core/reset-contract.test.ts`, `test/session/reset.tes
 Not proven:
 
 - No live reset was run. The production ports (the daemon's `down` and `up`, the config and policy facts, the preflight service) are wired but exercised only through the fake driver; the stop and recreate of a real sandbox through the OpenShell gateway and the compute driver are untested here.
-- The image of the recreated sandbox is the image of the configuration the command read, which is the configuration the daemon reads; the container's actual image is not inspected independently.
+- The production start port reads the recreated container's image digest from the Podman engine (`ImageDigest`). A rootless Podman socket the command can reach is required; a container the engine does not hold, or a report without a digest, fails the step and rolls the reset back.
 - Scratch marked preserved is a port. The production port reports none: a session's scratch volume is recreated empty with the sandbox, so scratch is not preserved unless a later change adds a marking mechanism.
 - The digest of a plan covers the audit head, so an active session that keeps appending audit lines makes the plan stale; quiesce the session first. A concurrent writer into the workspace is caught by the snapshot check, not prevented.
 - The journal and the audit pair are not protected against a process of the same user that can write the state directory.

@@ -29,7 +29,14 @@
 // resume, so the pair is at-least-once, never missing.
 //
 // Concurrency. The journal write names the content it replaces, so two runs on one session cannot both advance: the second
-// write is refused. The library calls take their own session lock.
+// write is refused. That guards the journal, not the effects, which run before the write; so `runReset` and `rollbackReset`
+// hold the session's exclusive reset lock (reset-lock.ts) for the whole run, and a second run or a rollback that races a
+// running reset is refused LOCK_CONFLICT before it stops, starts or restores anything (FF-S-8). The library calls take their
+// own session lock.
+//
+// The lease fence (FF-S-10). A caller passes `deps.fence`, which refuses (the lease codes) when the session's lease is held
+// by another driver. It runs under the lock, before the first effect of a run, a resume or a rollback, never between steps:
+// the stop step ends the session's lease with the session, so a token presented after it would read as stale.
 
 import { checkAuditFile } from "../audit/chain.js";
 import { appendAudit } from "../audit/log.js";
@@ -39,6 +46,7 @@ import {
   issueResetReceipt,
   parseResetTarget,
   resetIdOf,
+  NOT_PRESERVED_IN_SANDBOX,
   RESET_STEPS,
   verifyResetReceipt,
   type PreservationInventory,
@@ -47,6 +55,7 @@ import {
   type ScratchItem,
 } from "../core/reset-contract.js";
 import { withTimeout } from "../core/timeout.js";
+import { withResetLock } from "./reset-lock.js";
 import type { QuotaLimits } from "../quotas/quotas.js";
 import type { SandboxRunning } from "./checkpoint.js";
 import type { SnapshotAdmission } from "../budgets/snapshot-admission.js";
@@ -126,6 +135,9 @@ export interface ResetDeps {
   readonly now: () => Date;
   readonly bounds?: Partial<ResetBounds>;
   readonly lineage?: LineageStoreOptions;
+  // The session lease fence (FF-S-10): throws the typed lease refusal when the session's lease is held by a driver other than the
+  // caller. Run once at the start of a run, a resume and a rollback, before any effect. Absent, no fence is applied.
+  readonly fence?: () => void;
   // Test seam. Awaited after a step's journal write; a throw ends the run there without a rollback, as a crash would.
   readonly afterStep?: (step: ResetStep) => void | Promise<void>;
 }
@@ -192,6 +204,9 @@ export type ResetPlan =
       readonly resetId: string;
       readonly inventory: PreservationInventory;
       readonly sandboxActive: boolean;
+      // The in-sandbox state the reset destroys and does not restore (FF-S-9): the inventory preserves the workspace and the
+      // records outside the sandbox only, so this is what an operator loses.
+      readonly notPreserved: readonly { readonly id: string; readonly description: string }[];
       readonly steps: readonly ResetStepPlan[];
       // The journal of an unfinished reset of this session, if one exists: it must be resumed or rolled back first.
       readonly unfinished?: ResetStatusEntry;
@@ -299,6 +314,7 @@ export async function planReset(deps: ResetDeps, target: unknown): Promise<Reset
     resetId: resetIdOf(sessionId, outcome.inventory.digest),
     inventory: outcome.inventory,
     sandboxActive,
+    notPreserved: NOT_PRESERVED_IN_SANDBOX,
     steps: STEP_PLAN,
     ...(journal?.state === "running" ? { unfinished: summarize(journal) } : {}),
   };
@@ -395,6 +411,14 @@ export async function runReset(deps: ResetDeps, target: unknown, confirm: string
   if (!SHA256_HEX.test(confirm)) {
     throw makeRealmError("RESET_REFUSED");
   }
+  return await withResetLock(deps.stateRoot, sessionId, () => {
+    deps.fence?.();
+    return runLocked(deps, sessionId, confirm);
+  });
+}
+
+// The body of runReset, run under the session's reset lock and after the lease fence.
+async function runLocked(deps: ResetDeps, sessionId: string, confirm: string): Promise<ResetOutcome> {
   const ctx = contextOf(deps, sessionId);
   const existing = ctx.store.read();
   if (existing !== undefined) {
@@ -692,6 +716,14 @@ async function rollBack(ctx: Context, journal: ResetJournal, failure: ResetFailu
 // rolled back (RESET_REFUSED), and neither is a session that has no journal.
 export async function rollbackReset(deps: ResetDeps, target: unknown): Promise<ResetOutcome> {
   const sessionId = targetOf(deps, target);
+  return await withResetLock(deps.stateRoot, sessionId, () => {
+    deps.fence?.();
+    return rollbackLocked(deps, sessionId);
+  });
+}
+
+// The body of rollbackReset, run under the session's reset lock and after the lease fence.
+async function rollbackLocked(deps: ResetDeps, sessionId: string): Promise<ResetOutcome> {
   const ctx = contextOf(deps, sessionId);
   const journal = ctx.store.read();
   if (journal === undefined || journal.state === "committed") {

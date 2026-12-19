@@ -26,6 +26,7 @@ import { OPENSHELL_SANDBOX_NAME_LABEL_KEY, realmSandboxName } from "../../src/ru
 import type { LibpodContainerSummary } from "../../src/runtime/libpod-client.js";
 import { FakeLibpod } from "../support/fake-libpod.js";
 import { snapshotWorkspace } from "../../src/session/checkpoint.js";
+import { LeaseStore } from "../../src/session/lease.js";
 import { workspaceRegistryDirOf } from "../../src/session/workspace-registry.js";
 import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
@@ -619,4 +620,32 @@ void test("RES-04 stopped: a state root inside the workspace is refused POLICY_D
   assert.deepEqual(treeBytes(fx.workspace), before, "the workspace must be untouched");
   assert.equal(existsSync(join(insideState, "checkpoints")), false, "no checkpoint may be written under the state root");
   assert.equal(existsSync(workspaceRegistryDirOf(insideState)), false, "no registry directory may be created");
+});
+
+void test("FF-S-10: a restore on a leased session runs only under the holder's fencing token", async (t) => {
+  const fx = fixture(t);
+  assert.equal((await runCheckpointCommand(argv("create", fx.workspace, "before-edit"), fx.deps)).exitCode, 0);
+  writeFileSync(join(fx.workspace, "a.txt"), "edited by the holder's rival\n");
+  const edited = treeBytes(fx.workspace);
+  const grant = new LeaseStore(fx.stateDir, () => new Date()).acquire(fx.sessionId, "driver-a", {
+    mode: "enforce",
+    ttlMs: 30_000,
+    heartbeatMs: 10_000,
+    wedgeAfterMs: 60_000,
+  });
+
+  assertRefused(await runCheckpointCommand(argv("restore", fx.workspace, "before-edit"), fx.deps), "LEASE_HELD");
+  assertRefused(
+    await runCheckpointCommand([...argv("restore", fx.workspace, "before-edit"), "--fence", String(grant.token + 1)], fx.deps),
+    "LEASE_STALE_TOKEN",
+  );
+  assert.deepEqual(treeBytes(fx.workspace), edited, "a refused restore wrote nothing");
+
+  const restored = await runCheckpointCommand([...argv("restore", fx.workspace, "before-edit"), "--fence", String(grant.token)], fx.deps);
+  assert.equal(restored.exitCode, 0, restored.stderr);
+  assert.notDeepEqual(treeBytes(fx.workspace), edited);
+
+  // create takes no fence: it does not write the workspace.
+  const usage = await runCheckpointCommand([...argv("create", fx.workspace, "again"), "--fence", "1"], fx.deps);
+  assert.equal(usage.exitCode, 2);
 });

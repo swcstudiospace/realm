@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { runCli } from "../../src/cli/main.js";
 import { runResetCommand, type ResetCliDeps } from "../../src/cli/reset.js";
 import { ERROR_CATALOGUE } from "../../src/core/errors.js";
+import { LeaseStore } from "../../src/session/lease.js";
 import { planReset, runReset } from "../../src/session/reset.js";
 import { auditFileOf } from "../../src/session/reset-inventory.js";
 import { eventsDirOf, readSpool } from "../../src/events/spool.js";
@@ -62,6 +63,11 @@ void test("a malformed command line is a usage error before any configuration is
     ["run", "--confirm", "d"],
     ["run", "--session", "a", "--confirm"],
     ["run", "--session", "a", "--confirm", "d", "--confirm", "e"],
+    ["run", "--session", "a", "--confirm", "d", "--fence", "0"],
+    ["run", "--session", "a", "--confirm", "d", "--fence", "x"],
+    ["run", "--session", "a", "--confirm", "d", "--fence", "2", "--fence", "3"],
+    ["plan", "--session", "a", "--fence", "2"],
+    ["rollback", "--session", "a", "--fence", "1.5"],
     ["rollback"],
     ["rollback", "--session", "a", "--json"],
     ["status", "--bogus"],
@@ -296,4 +302,45 @@ void test("an unresolvable configuration is exit 2, and the entry point routes r
   const usage = await runCli(["reset"], { env: fx.deps.env });
   assert.equal(usage.exitCode, 2);
   assert.match(usage.stderr, /realm reset: usage: /);
+});
+
+void test("FF-S-10: reset run and rollback on a leased session run only under the holder's fencing token", async (t) => {
+  const fx = fixture(t);
+  const store = new LeaseStore(fx.world.state, clock);
+  const grant = store.acquire(fx.session.sessionId, "driver-a", { mode: "enforce", ttlMs: 30_000, heartbeatMs: 10_000, wedgeAfterMs: 60_000 });
+  const audited: string[] = [];
+  const deps: ResetCliDeps = {
+    ...fx.deps,
+    fence: {
+      store,
+      audit: (_dir, entry) => {
+        audited.push(`${entry.tool}:${entry.outcome}`);
+      },
+    },
+  };
+  const digest = await digestOf(fx);
+  const session = fx.session.sessionId;
+
+  const tokenless = await runResetCommand(["run", "--session", session, "--confirm", digest], deps);
+  assert.equal(tokenless.exitCode, 1);
+  assert.equal(tokenless.stdout, "LEASE_HELD\n");
+  const stale = await runResetCommand(["run", "--session", session, "--confirm", digest, "--fence", String(grant.token + 1)], deps);
+  assert.equal(stale.stdout, "LEASE_STALE_TOKEN\n");
+  const rollback = await runResetCommand(["rollback", "--session", session], deps);
+  assert.equal(rollback.stdout, "LEASE_HELD\n");
+  assert.deepEqual(fx.driver.mutations(), [], "a refused fence reached no port");
+  assert.deepEqual(audited, ["lease.reject:LEASE_HELD", "lease.reject:LEASE_STALE_TOKEN", "lease.reject:LEASE_HELD"]);
+
+  const holder = await runResetCommand(["run", "--session", session, "--confirm", digest, "--fence", String(grant.token)], deps);
+  assert.equal(holder.exitCode, 0, holder.stderr);
+  assert.equal(json(holder.stdout)["outcome"], "committed");
+});
+
+void test("FF-S-9: plan lists the in-sandbox state a reset does not preserve", async (t) => {
+  const fx = fixture(t);
+  const text = (await run(fx, "plan", "--session", fx.session.sessionId)).stdout;
+  assert.ok(text.includes("not preserved (destroyed by the reset, not restored):"));
+  assert.ok(text.includes("  sandbox-home: "));
+  const plan = json((await run(fx, "plan", "--session", fx.session.sessionId, "--json")).stdout);
+  assert.ok(Array.isArray(plan["notPreserved"]) && plan["notPreserved"].length > 0);
 });

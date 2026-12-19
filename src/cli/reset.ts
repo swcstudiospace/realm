@@ -3,10 +3,14 @@
 //   realm reset plan --session <id> [--json]
 //     Read-only. Prints the preservation inventory, its digest and the steps; exit 1 with the findings when the inventory
 //     is not clean. Nothing is stopped, started, written or created.
-//   realm reset run --session <id> --confirm <inventory digest>
+//   realm reset run --session <id> --confirm <inventory digest> [--fence <fencing token>]
 //     Runs the reset. The digest is the one `plan` printed: a stale plan, or a digest of another session, is refused.
-//   realm reset rollback --session <id>
+//   realm reset rollback --session <id> [--fence <fencing token>]
 //     Rolls back an unfinished or stuck reset to the pre-reset snapshot.
+//
+// Both mutating commands hold the session's exclusive reset lock for the whole run (a second run or a rollback that races a
+// running reset is refused LOCK_CONFLICT before it changes anything), and apply the session lease fence before their first effect:
+// a session with a live lease is reset only under the holder's fencing token (--fence), as a tool call is.
 //   realm reset status [--session <id>]
 //     Prints the reset journals (read-only).
 //   realm reset verify <receipt file> [--offline]
@@ -29,6 +33,7 @@ import { readFileSync } from "node:fs";
 import { snapshotAdmissionFromPolicyFile } from "../budgets/snapshot-admission.js";
 import { isBindingReceipt, type BindingReceipt } from "../core/binding-receipt.js";
 import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import { isFencingToken } from "../core/lease-contract.js";
 import { lifecycleContract } from "../core/lifecycle-contract.js";
 import { parseResetTarget, type ScratchItem } from "../core/reset-contract.js";
 import { sendRequest, type ControlSelection } from "../daemon/channel.js";
@@ -39,7 +44,8 @@ import { bindRoot } from "../fs/root.js";
 import { resolveQuotaLimits } from "../quotas/quotas.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "../runtime/config.js";
 import { readRuntimeConfigFile } from "../runtime/config-file.js";
-import { defaultPolicyPath, resolveConfigPath } from "../runtime/host-paths.js";
+import { defaultPolicyPath, podmanSocketPath, resolveConfigPath } from "../runtime/host-paths.js";
+import { LibpodClient } from "../runtime/libpod-client.js";
 import {
   libraryCheckpointOps,
   planReset,
@@ -52,19 +58,21 @@ import {
   type ResetPlan,
   type ResetPorts,
 } from "../session/reset.js";
+import { checkLocalLeaseFence, type LocalFenceInput } from "../session/lease-fence.js";
 import { controlSocketPath, type EnvironmentLike } from "../session/paths.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import { readWorkspacePin } from "../session/workspace-pin.js";
 import { runPreflightCommand, type PreflightDeps } from "./preflight.js";
 import { parseResetVerifyArgs, runResetVerify } from "./reset-verify.js";
+import { recreatedImageReference } from "./reset-image.js";
 import { authorityOf, receiptAuthorityOver } from "./receipt-authority.js";
 import { withSeamEvents } from "./receipt-seam.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 const RESET_USAGE =
   "realm reset: usage: realm reset plan --session <sessionId> [--json]" +
-  " | realm reset run --session <sessionId> --confirm <inventory digest>" +
-  " | realm reset rollback --session <sessionId>" +
+  " | realm reset run --session <sessionId> --confirm <inventory digest> [--fence <fencing token>]" +
+  " | realm reset rollback --session <sessionId> [--fence <fencing token>]" +
   " | realm reset status [--session <sessionId>]" +
   " | realm reset verify <receipt file> [--offline]" +
   " (exactly one session; a list, a wildcard or \"all\" is refused)";
@@ -81,6 +89,9 @@ export interface ResetPortsContext {
   readonly socketPath: string;
   readonly selection: ControlSelection;
   readonly now: () => Date;
+  // The engine inspect of a container by name (default: the host Podman socket). The recreated sandbox's real image digest is
+  // read through it.
+  readonly inspectContainer: (containerName: string) => Promise<unknown>;
 }
 
 // The seams the command reads. CliDeps satisfies this shape, so the entry edge passes its own deps through.
@@ -95,6 +106,10 @@ export interface ResetCliDeps {
   readonly now?: () => Date;
   // Reads the receipt file of `realm reset verify` (default readFileSync). A test seam.
   readonly readReceiptFile?: (path: string) => string;
+  // The engine inspect of a container by name; null for an absent one (default: the host Podman socket). A test seam.
+  readonly inspectContainer?: (containerName: string) => Promise<unknown>;
+  // The lease store, policy reader and audit writer of the session fence (defaults: the state directory's own). Test seams.
+  readonly fence?: Pick<LocalFenceInput, "readPolicy" | "store" | "audit" | "clock">;
   // The events sink the finished reset is reported to (default: the spool of the state directory). A test seam.
   readonly events?: EventEmitter;
   // Replaces the production ports entirely. The tests' fake driver; production leaves it unset.
@@ -103,8 +118,8 @@ export interface ResetCliDeps {
 
 type ResetArgs =
   | { readonly kind: "plan"; readonly session: string; readonly json: boolean }
-  | { readonly kind: "run"; readonly session: string; readonly confirm: string }
-  | { readonly kind: "rollback"; readonly session: string }
+  | { readonly kind: "run"; readonly session: string; readonly confirm: string; readonly fence: number | undefined }
+  | { readonly kind: "rollback"; readonly session: string; readonly fence: number | undefined }
   | { readonly kind: "status"; readonly session: string | undefined };
 
 // The words after `reset`: a command, then its flags, each at most once and in any order. A repeated flag (a second
@@ -115,7 +130,7 @@ function parseResetArgs(words: readonly string[]): ResetArgs | undefined {
   if (command !== "plan" && command !== "run" && command !== "rollback" && command !== "status") {
     return undefined;
   }
-  const valueFlags = command === "run" ? ["--session", "--confirm"] : ["--session"];
+  const valueFlags = command === "run" ? ["--session", "--confirm", "--fence"] : command === "rollback" ? ["--session", "--fence"] : ["--session"];
   const values = new Map<string, string>();
   let json = false;
   for (let index = 0; index < rest.length; index += 1) {
@@ -134,6 +149,11 @@ function parseResetArgs(words: readonly string[]): ResetArgs | undefined {
     }
   }
   const session = values.get("--session");
+  const fenceText = values.get("--fence");
+  const fence = fenceText === undefined ? undefined : Number(fenceText);
+  if (fence !== undefined && !isFencingToken(fence)) {
+    return undefined;
+  }
   if (command === "status") {
     return { kind: "status", session };
   }
@@ -144,10 +164,10 @@ function parseResetArgs(words: readonly string[]): ResetArgs | undefined {
     return { kind: "plan", session, json };
   }
   if (command === "rollback") {
-    return { kind: "rollback", session };
+    return { kind: "rollback", session, fence };
   }
   const confirm = values.get("--confirm");
-  return confirm === undefined ? undefined : { kind: "run", session, confirm };
+  return confirm === undefined ? undefined : { kind: "run", session, confirm, fence };
 }
 
 function refusal(error: unknown): CliResult {
@@ -182,6 +202,15 @@ function entryOfSession(stateRoot: string, sessionId: string): WorkspaceEntry {
   return workspaceEntryOf(pinned, sessionId);
 }
 
+// The engine inspect through the host Podman socket. An unresolvable socket rejects, so the recreated image stays unread.
+async function inspectThroughPodman(env: EnvironmentLike, containerName: string): Promise<unknown> {
+  const socketPath = podmanSocketPath(env);
+  if (socketPath === undefined) {
+    throw makeRealmError("REALM_NOT_ACTIVE");
+  }
+  return new LibpodClient(socketPath).inspectContainer(containerName);
+}
+
 // The production ports: the daemon's status, down and up for the sandbox, the config and policy files for the facts, and the
 // preflight service for the binding receipt.
 function productionPorts(deps: ResetCliDeps, context: ResetPortsContext): ResetPorts {
@@ -209,16 +238,17 @@ function productionPorts(deps: ResetCliDeps, context: ResetPortsContext): ResetP
   return {
     sandboxActive,
     stopSandbox: () => sendDown(socketPath, entry.workspaceRoot),
-    // The daemon's up creates the sandbox from the image of its own configuration, which is the configuration this process
-    // read, so the image reported is the pinned image of that file.
-    startSandbox: () =>
-      viaDaemon(async (client) => {
+    // The daemon's up creates the sandbox; the image reported is read back from the engine's own record of the container, never
+    // the configured reference, so a sandbox created from any other image fails the reset's pinned-image check (FF-S-9).
+    startSandbox: async () => {
+      await viaDaemon(async (client) => {
         const status = await client.up();
         if (status.snapshot.state === STOPPED_STATE) {
           throw makeRealmError("REALM_NOT_ACTIVE");
         }
-        return { imageDigest: config.image };
-      }),
+      });
+      return { imageDigest: await recreatedImageReference({ image: config.image, sessionId: entry.sessionId, inspectContainer: context.inspectContainer }) };
+    },
     readFacts: () =>
       Promise.resolve({
         policySha256: createHash("sha256").update(readFileSync(defaultPolicyPath(stateRoot))).digest("hex"),
@@ -274,6 +304,8 @@ function planText(plan: Extract<ResetPlan, { readonly clean: true }>): string {
     `image: ${inventory.image}`,
     `scratch preserved: ${String(inventory.scratch.length)} items`,
     `sandbox: ${plan.sandboxActive ? "running" : "stopped"}`,
+    "not preserved (destroyed by the reset, not restored):",
+    ...plan.notPreserved.map((item) => `  ${item.id}: ${item.description}`),
     "steps:",
     ...plan.steps.map((step, index) => `  ${String(index + 1)}. ${step.step}: ${step.description}`),
   ];
@@ -415,12 +447,24 @@ export async function runResetCommand(words: readonly string[], deps: ResetCliDe
       socketPath: controlSocketPath(stateRoot),
       selection: selectionOf(entry.workspaceRoot),
       now,
+      inspectContainer: deps.inspectContainer ?? ((name) => inspectThroughPodman(deps.env, name)),
     };
+    const fencing = args.kind === "run" || args.kind === "rollback" ? args.fence : undefined;
     const resetDeps: ResetDeps = {
       stateRoot,
       entry,
       ports: (deps.buildPorts ?? ((built) => productionPorts(deps, built)))(context),
       now,
+      fence: () => {
+        checkLocalLeaseFence({
+          ...deps.fence,
+          stateDir: stateRoot,
+          sessionId,
+          fence: fencing,
+          operation: "reset",
+          policyPath: defaultPolicyPath(stateRoot),
+        });
+      },
     };
     if (args.kind === "plan") {
       return planResult(await planReset(resetDeps, sessionId), args.json);

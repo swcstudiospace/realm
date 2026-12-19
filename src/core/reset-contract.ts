@@ -117,6 +117,18 @@ export interface ScratchItem {
   readonly sha256: string;
 }
 
+// The state inside the sandbox that a reset destroys and does not restore (FF-S-9). The preservation inventory covers the
+// workspace and the records kept outside the sandbox; everything below lives only in the sandbox container, which the reset
+// recreates from the pinned image, and a rollback restarts a fresh sandbox too, so none of it comes back. The plan reports it
+// beside the inventory so the operator confirms the loss knowingly. It is a fixed declaration, not a measurement: the reset
+// does not read the sandbox's contents.
+export const NOT_PRESERVED_IN_SANDBOX: readonly { readonly id: string; readonly description: string }[] = Object.freeze([
+  { id: "sandbox-home", description: "the sandbox user's home directory and dotfiles (shell history, tool configuration, caches)" },
+  { id: "installed-software", description: "packages and toolchains installed or changed inside the sandbox after the image was built" },
+  { id: "processes", description: "running processes and services, including a desktop session and its open windows" },
+  { id: "scratch", description: "the scratch volume's contents, unless an operator marked an item preserved (none is in production)" },
+]);
+
 // What must survive a reset, read before anything is destroyed.
 export interface PreservationInventory {
   readonly contractId: "realm-reset-inventory";

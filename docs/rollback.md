@@ -51,10 +51,18 @@ invocation with a fresh plan.
 
 | Record | Replay |
 | --- | --- |
-| `write` over an existing file, pre-image stored | Restore the stored bytes through the dispatcher (policy, locks, credentials, audit, and fresh pre-images apply). |
+| `write` over an existing file, pre-image stored | Restore the stored bytes through the dispatcher (policy, locks, credentials, audit, and fresh pre-images apply), conditional on the content the file was verified to hold. |
 | `write` that created its file | Delete the file under the workspace guards (canonicalize, credential check, session lock, unlink). An already-absent target counts as done. |
 | `write` with no, oversized, evicted, or unreadable pre-image | Unrestorable: the walk stops here. |
 | Any other tool (`exec`, `read`, `list`, `status`, `retry`) | No inverse: the walk stops here. |
+
+Before any step changes a file, replay checks that the file still holds what the
+audited write produced: the byte count and sha256 of the file, with its path, must
+reproduce the `call` digest of that write's chain record. A file that was edited
+outside the audit since, recreated after a recorded create, removed, or larger than
+the replay cap (8 MiB) is not touched: the replay stops there with `blockedAt` naming
+the step, and the later change is kept. The restore write also carries the verified
+sha256 as `ifMatchSha256`, so a change between the check and the write refuses it.
 
 Binary pre-images (no lossless UTF-8 round trip) stop the replay at that step:
 the write tool is string-shaped and replay must not corrupt bytes it cannot

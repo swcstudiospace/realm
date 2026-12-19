@@ -33,6 +33,7 @@
 import type { AuditEntryInput } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
 import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import { isFencingToken } from "../core/lease-contract.js";
 import { snapshotAdmissionFromPolicyFile, type SnapshotAdmission } from "../budgets/snapshot-admission.js";
 import { loadPolicyFile } from "../core/policy.js";
 import { withTimeout } from "../core/timeout.js";
@@ -62,6 +63,7 @@ import {
   resolveQuotaLimits,
   type QuotaLimits,
 } from "../quotas/quotas.js";
+import { checkLocalLeaseFence, type LocalFenceInput } from "../session/lease-fence.js";
 import { controlSocketPath, isSessionId, type EnvironmentLike } from "../session/paths.js";
 import type { CliResult } from "./main.js";
 import type { ReceiptAuthoritySource } from "./receipt-authority.js";
@@ -76,6 +78,9 @@ export const CHECKPOINT_USAGE =
   "realm checkpoint: usage: realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>" +
   " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>] [--receipt <absolute file>] [--fence <fencing token>]" +
   " | realm checkpoint restore --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>]" +
+  "realm checkpoint: usage: realm checkpoint create --workspace <absolute path> --id <checkpointId>" +
+  " | realm checkpoint restore --workspace <absolute path> --id <checkpointId> [--fence <fencing token>]" +
+  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--receipt <absolute file>] [--fence <fencing token>]" +
   " | realm checkpoint lineage (--workspace <absolute path> | --session <sessionId>) [--json]" +
   " | realm checkpoint verify (--workspace <absolute path> | --session <sessionId>) [--head <hash>]" +
   " | realm checkpoint pairs --graph <graphId>" +
@@ -100,6 +105,9 @@ export interface CheckpointDeps {
   // Asks the daemon for a boundary snapshot (default requestBoundarySnapshot). A daemon that is not there rejects with
   // DaemonAbsentError, and the command then runs the snapshot in this process, under the same stopped-sandbox proof.
   readonly requestBoundary?: typeof requestBoundarySnapshot;
+  // The lease store, audit writer and clock of the session fence a restore and an in-process boundary snapshot pass (defaults:
+  // the state directory's own). Test seams.
+  readonly fence?: Pick<LocalFenceInput, "store" | "audit" | "clock">;
   // The clock, the receipt authority, the audit writer and the events sink of the boundary receipt check (default: the wall
   // clock and the state directory's own). Test seams.
   readonly now?: () => Date;
@@ -112,46 +120,44 @@ interface CheckpointArgs {
   readonly command: "create" | "restore";
   readonly workspace: string;
   readonly checkpointId: string;
+  // The fencing token of the session's lease holder (E5, FF-S-10): a restore on a session with a live lease runs only under it.
+  // Accepted for restore only.
+  readonly fence?: number;
 }
 
-// The words after `checkpoint`: create or restore, then exactly two flags, --workspace and --id, each given once, in
-// either order. A missing, duplicate or unknown flag, a relative workspace, or an id outside the library's safe set is
-// a usage error.
+// The words after `checkpoint`: create or restore, then --workspace and --id, each given once, in either order, and for restore
+// an optional --fence. A missing, duplicate or unknown flag, a relative workspace, an id outside the library's safe set or a
+// fence that is not a positive integer is a usage error.
 function parseCheckpointArgs(words: readonly string[]): CheckpointArgs | undefined {
   const [command, ...flags] = words;
   if (command !== "create" && command !== "restore") {
     return undefined;
   }
-  if (flags.length !== 4) {
+  if (flags.length % 2 !== 0 || flags.length < 4 || flags.length > (command === "restore" ? 6 : 4)) {
     return undefined;
   }
-  const [firstFlag, firstValue, secondFlag, secondValue] = flags;
-  const pairs: readonly (readonly [string | undefined, string | undefined])[] = [
-    [firstFlag, firstValue],
-    [secondFlag, secondValue],
-  ];
-  let workspace: string | undefined;
-  let checkpointId: string | undefined;
-  for (const [flag, value] of pairs) {
-    if (value === undefined) {
+  const values = new Map<string, string>();
+  for (let index = 0; index < flags.length; index += 2) {
+    const flag = flags[index];
+    const value = flags[index + 1];
+    const known = flag === "--workspace" || flag === "--id" || (flag === "--fence" && command === "restore");
+    if (flag === undefined || value === undefined || !known || values.has(flag)) {
       return undefined;
     }
-    if (flag === "--workspace" && workspace === undefined) {
-      workspace = value;
-    } else if (flag === "--id" && checkpointId === undefined) {
-      checkpointId = value;
-    } else {
-      return undefined;
-    }
+    values.set(flag, value);
   }
+  const workspace = values.get("--workspace");
+  const checkpointId = values.get("--id");
+  const fenceText = values.get("--fence");
+  const fence = fenceText === undefined ? undefined : Number(fenceText);
   if (workspace === undefined || checkpointId === undefined) {
     return undefined;
   }
   // Absolute POSIX path by string operations, as the up, mcp and acp commands check it.
-  if (!workspace.startsWith("/") || !isSessionId(checkpointId)) {
+  if (!workspace.startsWith("/") || !isSessionId(checkpointId) || (fence !== undefined && !isFencingToken(fence))) {
     return undefined;
   }
-  return { command, workspace, checkpointId };
+  return { command, workspace, checkpointId, ...(fence === undefined ? {} : { fence }) };
 }
 
 // The checkpoint pair surfaces (R5): a graph lookup printing the pair set, and an
@@ -414,6 +420,23 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
     const answered = await boundaryViaDaemon(deps, stateRoot, selection, args);
     if (answered !== undefined) {
       return answered;
+    }
+  }
+  // The lease fence (E5, FF-S-10): a restore, and a boundary snapshot taken in this process (no daemon answered), change the
+  // session's workspace or checkpoint tree, so a live lease admits them only under the holder's fencing token.
+  if (args.command !== "create") {
+    try {
+      checkLocalLeaseFence({
+        ...deps.fence,
+        stateDir: stateRoot,
+        sessionId: selection.sessionId,
+        fence: args.fence,
+        operation: args.command === "restore" ? "checkpoint-restore" : "checkpoint-boundary",
+        policyPath: defaultPolicyPath(stateRoot),
+        ...(deps.readPolicy === undefined ? {} : { readPolicy: deps.readPolicy }),
+      });
+    } catch (error) {
+      return refusal(error);
     }
   }
   let client: DaemonClient;

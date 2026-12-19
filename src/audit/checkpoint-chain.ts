@@ -260,6 +260,13 @@ function canonicalCallPayload(
   }
 }
 
+// The call digest the checkpoint record of a successful write carries when the write left exactly this content at this path:
+// the digest of the canonical write payload (tool, path, byte count, sha256). Rollback replay compares it with the record to
+// prove a file still holds what the audited write produced, without storing any file content in the chain.
+export function writeCallDigestOf(path: string, bytes: number, sha256: string): string {
+  return sha256Hex(Buffer.from(canonicalJson({ tool: "write", path, bytes, sha256 }), "utf8"));
+}
+
 // Distils one completed audit pair into a checkpoint draft. Undefined unless the
 // result line closes a pair of one of the seventeen distilled tools: a result or reconciliation
 // phase, a correlation id, a seq and a timestamp, and the payload its tool needs.

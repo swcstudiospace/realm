@@ -25,9 +25,16 @@ import { join } from "node:path";
 import type { AuditEntryInput } from "../audit/log.js";
 import { verifyAnchorRecord } from "../audit/anchor.js";
 import { checkAuditFile } from "../audit/chain.js";
-import { anchorJobsOf, readCheckpointRecords, verifyCheckpointChain, type AnchorJob } from "../audit/checkpoint-chain.js";
+import {
+  anchorJobsOf,
+  readCheckpointRecords,
+  verifyCheckpointChain,
+  writeCallDigestOf,
+  type AnchorJob,
+} from "../audit/checkpoint-chain.js";
 import { canonicalize } from "../fs/canonicalize.js";
 import { assertCredentialAccess, relPathOf } from "../fs/credentials.js";
+import { readFileCapped } from "../fs/read.js";
 import type { LockTable } from "../fs/locks.js";
 import type { PinnedRoot } from "../fs/root.js";
 import { makeRealmError } from "../core/errors.js";
@@ -35,7 +42,7 @@ import type { GateOutcome } from "../lifecycle/mutation-gate.js";
 import { withTimeout } from "../core/timeout.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
-import { readPreImage, readPreImageBytes } from "./store.js";
+import { readPreImage, readPreImageBytes, ROLLBACK_FILE_MAX_BYTES } from "./store.js";
 
 // call bound; this is the replay's backstop so a wedged step cannot stall the run.
 const REPLAY_STEP_TIMEOUT_MS = 60_000;
@@ -232,22 +239,43 @@ export function planRollback(input: PlanInput): RollbackPlan {
   return { ...draft, digest: planDigestOf(draft) };
 }
 
+// The reason a step stops when the file no longer holds what the audited write left (FF-S-11).
+const STATE_MISMATCH_REASON =
+  "file no longer matches the audited write (it changed outside the audit, or is absent): replay stops here to keep that change";
+
+// The sha256 of the file at `path` when it still holds exactly what the audited write produced, whose checkpoint record carries
+// `callDigest`; undefined when the file is absent, larger than the replay cap (its bytes cannot be counted) or different. The
+// comparison is over the record's own call digest (path, byte count, sha256), so it needs no file content in the chain.
+function auditedSha256Of(deps: ReplayDeps, path: string, callDigest: string): string | undefined {
+  const read = readFileCapped(deps.pinned, path, { maxBytes: ROLLBACK_FILE_MAX_BYTES, credentialAllow: deps.credentialAllow });
+  if (read.status !== "found" || read.truncated) {
+    return undefined;
+  }
+  return writeCallDigestOf(path, read.content.byteLength, read.sha256) === callDigest ? read.sha256 : undefined;
+}
+
 // Deletes a created file under the workspace guards: canonicalize in write mode,
-// credential check, session lock, unlink, release. An already-absent target is
-// done (idempotent replay). Every failure throws a RealmError.
-function deleteCreated(deps: ReplayDeps, sessionId: string, path: string): void {
+// credential check, session lock, verify the file is still what the audited write
+// created, unlink, release. An already-absent target is done (idempotent replay).
+// Returns a reason when the file changed since the audited write and was left in
+// place; every failure throws a RealmError.
+function deleteCreated(deps: ReplayDeps, sessionId: string, path: string, callDigest: string): string | undefined {
   const gate = deps.mutationGate();
   if (gate.outcome === "refused") {
     throw makeRealmError(gate.code);
   }
   const resolved = canonicalize(deps.pinned, path, { mode: "write" });
   if (resolved.status === "absent") {
-    return;
+    return undefined;
   }
   assertCredentialAccess(relPathOf(deps.pinned, resolved), deps.credentialAllow);
   const handle = deps.locks.acquire(resolved.realPath, sessionId);
   try {
+    if (auditedSha256Of(deps, path, callDigest) === undefined) {
+      return STATE_MISMATCH_REASON;
+    }
     unlinkSync(resolved.realPath);
+    return undefined;
   } finally {
     deps.locks.release(handle);
   }
@@ -255,6 +283,8 @@ function deleteCreated(deps: ReplayDeps, sessionId: string, path: string): void 
 
 // Restores overwritten bytes through the dispatcher, so policy, locks,
 // credentials, audit, and fresh pre-images apply exactly as for a normal write.
+// The write is conditional on the sha256 the file was just verified to hold
+// (ifMatchSha256), so a change between that check and the write refuses it.
 // Binary pre-images (no lossless UTF-8 round trip) refuse the step: the write
 // tool is string-shaped and replay must not corrupt bytes it cannot represent.
 async function restoreBytes(
@@ -262,13 +292,14 @@ async function restoreBytes(
   path: string,
   bytes: Buffer,
   correlationId: string,
+  ifMatchSha256: string,
 ): Promise<void> {
   const content = bytes.toString("utf8");
   if (!Buffer.from(content, "utf8").equals(bytes)) {
     throw makeRealmError("ROLLBACK_REFUSED");
   }
   const outcome = await withTimeout(
-    deps.dispatcherCall({ write: { path, content } }, correlationId),
+    deps.dispatcherCall({ write: { path, content, ifMatchSha256 } }, correlationId),
     REPLAY_STEP_TIMEOUT_MS,
     "TOOL_TIMEOUT",
   );
@@ -362,6 +393,11 @@ export async function executeRollback(input: ExecuteInput): Promise<RollbackRece
   // Verify-before-execute (Phase 92): audit chain + covering anchor roots,
   // before any step mutates a file. A mismatch refuses with SCHEMA_INVALID.
   assertRollbackAuditVerified({ stateDir: input.stateDir, sessionId: input.sessionId, toSeq: input.toSeq });
+  // The call digest of each step's audited write, from the verified chain: the state the file must still hold (FF-S-11).
+  const callDigests = new Map<string, string>();
+  for (const record of readCheckpointRecords(input.stateDir, input.sessionId)) {
+    callDigests.set(`${String(record.seq)}:${record.correlationId}`, record.call);
+  }
   const done: ReplayDone[] = [];
   const fail = (blockedAt: BlockedStep): RollbackReceipt =>
     emitReceipt(input, plan, {
@@ -372,6 +408,10 @@ export async function executeRollback(input: ExecuteInput): Promise<RollbackRece
     });
   for (const step of plan.steps) {
     try {
+      const callDigest = callDigests.get(`${String(step.seq)}:${step.correlationId}`);
+      if (callDigest === undefined) {
+        return fail({ seq: step.seq, correlationId: step.correlationId, tool: "write", reason: "audited write record unreadable at execute time" });
+      }
       if (step.kind === "restore") {
         const bytes = readPreImageBytes(input.stateDir, input.sessionId, step.correlationId);
         if (bytes === null) {
@@ -385,9 +425,16 @@ export async function executeRollback(input: ExecuteInput): Promise<RollbackRece
         // Fresh call id: the replay write is a new call that joins its own
         // audit pair. The step's original id stays on the plan for the join
         // between the replayed call and its pre-image.
-        await restoreBytes(input.deps, step.path, bytes, newCorrelationId());
+        const current = auditedSha256Of(input.deps, step.path, callDigest);
+        if (current === undefined) {
+          return fail({ seq: step.seq, correlationId: step.correlationId, tool: "write", reason: STATE_MISMATCH_REASON });
+        }
+        await restoreBytes(input.deps, step.path, bytes, newCorrelationId(), current);
       } else {
-        deleteCreated(input.deps, input.sessionId, step.path);
+        const mismatch = deleteCreated(input.deps, input.sessionId, step.path, callDigest);
+        if (mismatch !== undefined) {
+          return fail({ seq: step.seq, correlationId: step.correlationId, tool: "write", reason: mismatch });
+        }
         input.deps.audit({
           sessionId: input.sessionId,
           tool: "rollback",
