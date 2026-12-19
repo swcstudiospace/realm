@@ -22,18 +22,20 @@ export interface RollbackDeps {
 }
 
 export const ROLLBACK_USAGE =
-  "Usage: realm rollback --workspace <absolute path> --to <seq> [--yes <digest>] (without --yes, prints the plan and its digest; with --yes, executes the confirmed replay)";
+  "Usage: realm rollback --workspace <absolute path> --to <seq> [--yes <digest> [--fence <token>]] (without --yes, prints the plan and its digest; with --yes, executes the confirmed replay; --fence is the fencing token of the session's lease holder, required to replay on a leased session)";
 
 interface RollbackArgs {
   readonly workspace: string;
   readonly toSeq: number;
   readonly yes: string | undefined;
+  readonly fence: number | undefined;
 }
 
 function parseRollbackArgs(words: readonly string[]): RollbackArgs | undefined {
   let workspace: string | undefined;
   let toSeq: number | undefined;
   let yes: string | undefined;
+  let fence: number | undefined;
   for (let index = 0; index < words.length; index += 1) {
     const word = words[index];
     if (word === "--workspace") {
@@ -52,6 +54,16 @@ function parseRollbackArgs(words: readonly string[]): RollbackArgs | undefined {
         return undefined;
       }
       toSeq = Number.parseInt(raw, 10);
+    } else if (word === "--fence") {
+      const raw = words[index + 1];
+      index += 1;
+      if (fence !== undefined || raw === undefined || !/^[1-9][0-9]{0,15}$/.test(raw)) {
+        return undefined;
+      }
+      fence = Number.parseInt(raw, 10);
+      if (!Number.isSafeInteger(fence)) {
+        return undefined;
+      }
     } else if (word === "--yes") {
       if (yes !== undefined) {
         return undefined;
@@ -68,7 +80,11 @@ function parseRollbackArgs(words: readonly string[]): RollbackArgs | undefined {
   if (workspace === undefined || toSeq === undefined || !workspace.startsWith("/")) {
     return undefined;
   }
-  return { workspace, toSeq, yes };
+  // A fence belongs to the replay: a plan reads nothing it could guard.
+  if (fence !== undefined && yes === undefined) {
+    return undefined;
+  }
+  return { workspace, toSeq, yes, fence };
 }
 
 function formatStep(step: ReplayStep): string {
@@ -149,7 +165,7 @@ export async function runRollbackCommand(words: readonly string[], deps: Rollbac
     const executeTimeoutMs = deps.timeoutMs ?? CONTROL_TIMEOUT_MS["rollback-execute"];
     const reply = await deps.send(
       deps.socketPath,
-      { id: 1, method: "rollback-execute", params: { selection, toSeq: args.toSeq, planDigest: args.yes } },
+      { id: 1, method: "rollback-execute", params: { selection, toSeq: args.toSeq, planDigest: args.yes, ...(args.fence === undefined ? {} : { fence: args.fence }) } },
       executeTimeoutMs,
     );
     if (reply.error !== undefined) {

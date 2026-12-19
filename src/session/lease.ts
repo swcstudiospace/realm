@@ -15,13 +15,17 @@ import { join } from "node:path";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import {
   decideFence,
+  isBootId,
   isFencingToken,
   isLeaseHolder,
   isLeaseLive,
   isReapReceipt,
+  leaseNowMs,
   type LeaseGrant,
+  type LeaseMonotonic,
   type LeaseRecord,
   type LeaseState,
+  type MonotonicReading,
   type ReapReceipt,
 } from "../core/lease-contract.js";
 import type { LeasePolicy } from "../contract/validate.js";
@@ -36,6 +40,8 @@ const REAP_SUFFIX = ".reap.json";
 const STATE_SCHEMA = 1;
 const STATE_FIELDS = "counter,lease,schema,sessionId";
 const LEASE_FIELDS = "acquiredAt,expiresAt,holder,lastHeartbeatAt,status,token,ttlMs";
+const LEASE_FIELDS_MONOTONIC = "acquiredAt,expiresAt,holder,lastHeartbeatAt,monotonic,status,token,ttlMs";
+const MONOTONIC_FIELDS = "bootId,heartbeatMs";
 // The most records one listing reads. The key space is the sessions ever leased, so this bounds a doctor pass, not honest use.
 const MAX_LISTED_LEASES = 4096;
 const ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
@@ -95,6 +101,25 @@ function isIso(value: unknown): value is string {
   return typeof value === "string" && ISO_PATTERN.test(value) && !Number.isNaN(Date.parse(value));
 }
 
+// The monotonic stamp of a lease record: exactly a boot id and a non-negative whole number of milliseconds.
+function monotonicFrom(value: unknown): LeaseMonotonic {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+  const fields = value as Record<string, unknown>;
+  const { bootId, heartbeatMs } = fields;
+  if (
+    Object.keys(fields).sort().join(",") !== MONOTONIC_FIELDS ||
+    !isBootId(bootId) ||
+    typeof heartbeatMs !== "number" ||
+    !Number.isSafeInteger(heartbeatMs) ||
+    heartbeatMs < 0
+  ) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+  return { bootId, heartbeatMs };
+}
+
 function leaseFrom(value: unknown, counter: number): LeaseRecord | null {
   if (value === null) {
     return null;
@@ -103,7 +128,8 @@ function leaseFrom(value: unknown, counter: number): LeaseRecord | null {
     throw makeRealmError("LEASE_STORE_FAILED");
   }
   const fields = value as Record<string, unknown>;
-  if (Object.keys(fields).sort().join(",") !== LEASE_FIELDS) {
+  const keys = Object.keys(fields).sort().join(",");
+  if (keys !== LEASE_FIELDS && keys !== LEASE_FIELDS_MONOTONIC) {
     throw makeRealmError("LEASE_STORE_FAILED");
   }
   const { holder, token, status, ttlMs, acquiredAt, lastHeartbeatAt, expiresAt } = fields;
@@ -121,7 +147,16 @@ function leaseFrom(value: unknown, counter: number): LeaseRecord | null {
   ) {
     throw makeRealmError("LEASE_STORE_FAILED");
   }
-  return { holder, token, status, ttlMs, acquiredAt, lastHeartbeatAt, expiresAt };
+  return {
+    holder,
+    token,
+    status,
+    ttlMs,
+    acquiredAt,
+    lastHeartbeatAt,
+    expiresAt,
+    ...(keys === LEASE_FIELDS_MONOTONIC ? { monotonic: monotonicFrom(fields["monotonic"]) } : {}),
+  };
 }
 
 // The exact field set and the field types; anything else is a store failure.
@@ -152,13 +187,45 @@ function requireSessionId(sessionId: string): void {
   }
 }
 
+// The monotonic time source of the lease store: a clock that never steps (CLOCK_MONOTONIC) and the id of the boot it counts from. Its
+// readings are only comparable within one boot, so each lease heartbeat is stamped with both.
+export interface MonotonicSource {
+  readonly bootId: string;
+  readonly nowMs: () => number;
+}
+
 export class LeaseStore {
   readonly #dir: string;
   readonly #clock: () => Date;
+  readonly #monotonic: MonotonicSource | undefined;
 
-  constructor(stateDir: string, clock: () => Date) {
+  // clock is the wall clock (the stamps a status shows). monotonic, when given, is what lease expiry and heartbeat age are measured
+  // on (leaseNowMs); absent, they are measured on the wall clock alone.
+  constructor(stateDir: string, clock: () => Date, monotonic?: MonotonicSource) {
     this.#dir = leasesDirOf(stateDir);
     this.#clock = clock;
+    this.#monotonic = monotonic;
+  }
+
+  // The instant at which the lease is judged, in the frame of its own wall stamps: monotonic time since its last heartbeat when it
+  // carries a stamp of this boot, the wall clock otherwise. Expiry and heartbeat age are measured against this, never against the
+  // bare wall clock.
+  nowMsFor(lease: LeaseRecord | null): number {
+    const reading: MonotonicReading | null =
+      this.#monotonic === undefined ? null : { bootId: this.#monotonic.bootId, ms: this.#monotonic.nowMs() };
+    return leaseNowMs(lease, this.#clock().getTime(), reading);
+  }
+
+  // The monotonic stamp of a heartbeat happening now, or nothing when the store has no source.
+  #stamp(): { readonly monotonic?: LeaseMonotonic } {
+    if (this.#monotonic === undefined) {
+      return {};
+    }
+    const heartbeatMs = Math.floor(this.#monotonic.nowMs());
+    if (!Number.isSafeInteger(heartbeatMs) || heartbeatMs < 0) {
+      throw makeRealmError("LEASE_STORE_FAILED");
+    }
+    return { monotonic: { bootId: this.#monotonic.bootId, heartbeatMs } };
   }
 
   // The stored state for a session, or null when it was never leased. A record that cannot be read or verified throws
@@ -170,8 +237,10 @@ export class LeaseStore {
   }
 
   // Takes the lease of a session for a holder. While another holder's lease is live this is LEASE_HELD, so of two concurrent
-  // acquires exactly one wins. The same holder acquiring again while its lease is live renews it and keeps its token. Any
-  // other acquire (no lease, an expired lease, a fenced lease) issues the next token of the session and persists it with the
+  // acquires exactly one wins. The same holder acquiring again while its lease is live renews it and keeps its token. A fenced
+  // lease is SESSION_FENCED whoever asks: the fence is the wedge detector's decision, it ends only with the session (the reap, or
+  // down), and an acquire that cleared it would un-fence a session whose reap is pending or failed. Any other acquire (no lease,
+  // an expired lease) issues the next token of the session and persists it with the
   // lease in one atomic write. above (a loop crew, src/session/crew.ts) raises the floor: the issued token is greater than both
   // the session's counter and above, so a token issued to the next member of a crew exceeds every token the crew has issued. The
   // counter then holds the issued token, so per-session tokens stay strictly increasing.
@@ -184,7 +253,10 @@ export class LeaseStore {
     const nowMs = now.getTime();
     const state: LeaseState = this.read(sessionId) ?? { schema: STATE_SCHEMA, sessionId, counter: 0, lease: null };
     const held = state.lease;
-    if (isLeaseLive(held, nowMs)) {
+    if (held !== null && held.status === "fenced") {
+      throw makeRealmError("SESSION_FENCED");
+    }
+    if (isLeaseLive(held, this.nowMsFor(held))) {
       if (held.holder !== holder) {
         throw makeRealmError("LEASE_HELD");
       }
@@ -202,6 +274,7 @@ export class LeaseStore {
       acquiredAt: now.toISOString(),
       lastHeartbeatAt: now.toISOString(),
       expiresAt: new Date(nowMs + policy.ttlMs).toISOString(),
+      ...this.#stamp(),
     };
     this.#save({ ...state, counter: token, lease });
     return grantOf(sessionId, lease, policy);
@@ -213,7 +286,7 @@ export class LeaseStore {
   renew(sessionId: string, holder: string, token: number, policy: LeasePolicy): LeaseGrant {
     const { state, lease } = this.#heldBy(sessionId, holder, token);
     const now = this.#clock();
-    if (now.getTime() >= Date.parse(lease.expiresAt)) {
+    if (this.nowMsFor(lease) >= Date.parse(lease.expiresAt)) {
       throw makeRealmError("LEASE_STALE_TOKEN");
     }
     return this.#renewed(state, lease, now, policy);
@@ -258,7 +331,8 @@ export class LeaseStore {
   // the decision names otherwise (LEASE_HELD, LEASE_STALE_TOKEN or SESSION_FENCED), and throws LEASE_STORE_FAILED when the
   // record cannot be read.
   check(sessionId: string, presented: number | undefined): void {
-    const decision = decideFence(this.read(sessionId), this.#clock().getTime(), presented);
+    const state = this.read(sessionId);
+    const decision = decideFence(state, this.nowMsFor(state?.lease ?? null), presented);
     if (decision !== "ok") {
       throw makeRealmError(decision);
     }
@@ -357,10 +431,16 @@ export class LeaseStore {
   }
 
   #renewed(state: LeaseState, lease: LeaseRecord, now: Date, policy: LeasePolicy): LeaseGrant {
+    // Rebuilt field by field: the heartbeat's own monotonic stamp replaces the old one, or removes it when the store has no source.
     const renewed: LeaseRecord = {
-      ...lease,
+      holder: lease.holder,
+      token: lease.token,
+      status: lease.status,
+      ttlMs: lease.ttlMs,
+      acquiredAt: lease.acquiredAt,
       lastHeartbeatAt: now.toISOString(),
       expiresAt: new Date(now.getTime() + lease.ttlMs).toISOString(),
+      ...this.#stamp(),
     };
     this.#save({ ...state, lease: renewed });
     return grantOf(state.sessionId, renewed, policy);

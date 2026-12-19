@@ -131,6 +131,15 @@ class Driver {
     return this.tool({ write: { path: "doc.txt", content } }, fence);
   }
 
+  rollbackExecute(fence?: number): Promise<ControlReply> {
+    return this.send("rollback-execute", "rollback-execute", {
+      selection: selectionOf(this.rig.ws),
+      toSeq: 0,
+      planDigest: "a".repeat(64),
+      ...(fence === undefined ? {} : { fence }),
+    });
+  }
+
   status(): Promise<ControlReply> {
     return this.send("status", "status", { selection: selectionOf(this.rig.ws) });
   }
@@ -320,4 +329,20 @@ void test("E5: two drivers acquiring at once over the socket leave exactly one h
   );
   const status = recordOf(recordOf(resultOf(await d.status())["lease"]));
   assert.equal(status["state"], "held");
+});
+
+void test("FF-L-3: a rollback replay on a leased session runs only under the holder's token; the fence travels in the frame", async (t) => {
+  const r = rig();
+  const daemon = await r.start(t);
+  const d = new Driver(r, daemon);
+  resultOf(await d.up());
+  const token = await d.acquire("driver-a");
+
+  assert.equal((await d.rollbackExecute()).error?.code, "LEASE_HELD", "a tokenless replay cannot run under a live lease");
+  assert.equal((await d.rollbackExecute(token + 5)).error?.code, "LEASE_STALE_TOKEN", "a stale driver's replay is refused");
+  const admitted = (await d.rollbackExecute(token)).error?.code;
+  assert.ok(admitted !== undefined && !["LEASE_HELD", "LEASE_STALE_TOKEN", "SESSION_FENCED"].includes(admitted), `the holder passed the fence and met the replay's own checks (${String(admitted)})`);
+  const rejected = auditLines(r).filter((line) => line["tool"] === "lease.reject");
+  assert.deepEqual(rejected.map((line) => line["outcome"]), ["LEASE_HELD", "LEASE_STALE_TOKEN"]);
+  assert.deepEqual(rejected.map((line) => line["path"]), ["tool:rollback", "tool:rollback"]);
 });

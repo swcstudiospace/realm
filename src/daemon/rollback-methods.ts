@@ -19,13 +19,16 @@ export interface RollbackMethodContext {
   readonly policy: Policy;
   // Resolves a session id to the pseudonym its anchored digests are published under; absent, the enqueue is skipped.
   readonly pseudonymOf: ((sessionId: string) => string | undefined) | undefined;
-  // Refuses (throws) when the session's lease fence does not admit a mutating call (Realm 20 E5); absent, nothing is checked.
-  readonly fenceGuard?: (sessionId: string, correlationId: string) => void;
+  // Refuses (throws) when the session's lease fence does not admit a mutating call (Realm 20 E5), given the fencing token the
+  // frame presented (undefined when it carried none); absent, nothing is checked.
+  readonly fenceGuard?: (sessionId: string, fence: number | undefined, correlationId: string) => void;
 }
 
 export interface RollbackFrame {
   readonly toSeq: number;
   readonly planDigest?: string;
+  // The fencing token of the session's lease holder, when the frame carried one.
+  readonly fence?: number;
 }
 
 export function rollbackPlanReply(
@@ -73,7 +76,7 @@ export async function rollbackExecuteReply(
   }
   const correlationId = newCorrelationId();
   try {
-    context.fenceGuard?.(resolved.sessionId, correlationId);
+    context.fenceGuard?.(resolved.sessionId, rollback?.fence, correlationId);
     const receipt = await executeRollback({
       stateDir: context.stateDir,
       sessionId: resolved.sessionId,

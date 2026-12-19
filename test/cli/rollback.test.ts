@@ -100,3 +100,34 @@ void test("rollback surfaces a daemon refusal with exit 1", async (t) => {
   assert.equal(result.exitCode, 1);
   assert.match(result.stderr, /realm rollback:/);
 });
+
+void test("FF-L-3: rollback --yes --fence sends the lease holder's token with the execute request", async (t) => {
+  const ws = makeWorkspace(t);
+  const receipt = { planDigest: DIGEST, done: [], blockedAt: null, pending: [], completedAt: "t" };
+  const { send, seen } = sendFor({ id: 1, result: receipt });
+  const result = await runRollbackCommand(["--workspace", ws, "--to", "0", "--yes", DIGEST, "--fence", "7"], {
+    socketPath: "/tmp/s.sock",
+    send,
+    timeoutMs: undefined,
+  });
+  assert.equal(result.exitCode, 0);
+  const sent = seen[0] as { request: { method: string; params: Record<string, unknown> } };
+  assert.equal(sent.request.method, "rollback-execute");
+  assert.equal(sent.request.params["fence"], 7);
+});
+
+void test("FF-L-3: rollback --fence is usage error without --yes, repeated, or not a positive integer", async (t) => {
+  const ws = makeWorkspace(t);
+  const { send, seen } = sendFor({ id: 1, result: {} });
+  for (const words of [
+    ["--to", "0", "--fence", "7"],
+    ["--to", "0", "--yes", DIGEST, "--fence", "7", "--fence", "8"],
+    ["--to", "0", "--yes", DIGEST, "--fence", "0"],
+    ["--to", "0", "--yes", DIGEST, "--fence", "x"],
+    ["--to", "0", "--yes", DIGEST, "--fence"],
+  ]) {
+    const result = await runRollbackCommand(["--workspace", ws, ...words], { socketPath: "/tmp/s.sock", send, timeoutMs: undefined });
+    assert.equal(result.exitCode, 2, words.join(" "));
+  }
+  assert.equal(seen.length, 0, "nothing was sent");
+});
