@@ -453,6 +453,7 @@ export function parseControlSelection(
         ...(receiptDigest === undefined ? {} : { receiptDigest }),
       },
     };
+  }
   // Clean-room verification (Realm 20, E14): the bound workspace's selection, the source (a checkpoint id or a git ref), the
   // verification argv and optionally its bound. The daemon checks the values; this checks the frame.
   if (method === "verify-clean") {
