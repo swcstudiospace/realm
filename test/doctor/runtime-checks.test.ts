@@ -270,6 +270,7 @@ void test("RT-02: the three runtime items follow the three Phase 2 items, and th
       "anchor",
       "workspace-traversable",
       "dev-tools",
+      "session-leases",
     ],
   );
 });

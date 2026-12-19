@@ -40,6 +40,10 @@ export const DRIVER_STATUS: Readonly<Record<ErrorCode, status>> = Object.freeze(
   DAEMON_CONFINED: status.FAILED_PRECONDITION,
   REALM_SANDBOX_OFF: status.FAILED_PRECONDITION,
   BUDGET_EXCEEDED: status.RESOURCE_EXHAUSTED,
+  LEASE_HELD: status.ABORTED,
+  LEASE_STALE_TOKEN: status.FAILED_PRECONDITION,
+  SESSION_FENCED: status.FAILED_PRECONDITION,
+  LEASE_STORE_FAILED: status.INTERNAL,
 });
 
 // A failure as the driver reports it on the wire: a gRPC code and the human-readable details.

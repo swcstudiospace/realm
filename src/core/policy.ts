@@ -72,6 +72,7 @@ function loadBasePolicyDetailed(explicitPath: string): LoadedPolicy {
     typeof parsed === "object" && parsed !== null && Object.hasOwn(parsed, "mode") ? "explicit" : "default";
   const policy = unwrap(validate("policy", parsed));
   assertAbsoluteRoots(policy);
+  assertLeaseBounds(policy);
   assertPolicyOutsideRoots(explicitPath, policy);
   // The brokered capability registry (E9) is compiled here only to refuse an invalid declaration at load; the result is
   // rebuilt where the broker is composed.
@@ -137,6 +138,15 @@ function assertAbsoluteRoots(policy: Policy): void {
     if (!isAbsolute(root)) {
       throw new SchemaInvalidError(`/workspaceRoots/${String(index)} must be an absolute path`);
     }
+  }
+}
+
+// E5: the schema bounds each leases member alone; the cross-member order (a driver heartbeats faster than its lease expires,
+// and the wedge bound is not shorter than the lease) is checked here. The detail names the rule, never a value.
+function assertLeaseBounds(policy: Policy): void {
+  const leases = policy.leases;
+  if (leases !== undefined && !(leases.heartbeatMs < leases.ttlMs && leases.ttlMs <= leases.wedgeAfterMs)) {
+    throw new SchemaInvalidError("/leases must satisfy heartbeatMs < ttlMs <= wedgeAfterMs");
   }
 }
 

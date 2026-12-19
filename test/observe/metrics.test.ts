@@ -259,3 +259,24 @@ void test("SPE-51270: status latency rows count calls, slow replies and the slow
   registry.recordStatusLatency("sess-c", Number.NaN);
   assert.equal(registry.snapshot().statusLatency?.length, 2, "invalid observations are ignored");
 });
+
+void test("E5: lease counters count in the closed shape, ignore an unknown event and validate", () => {
+  const registry = metrics();
+  assert.deepEqual(
+    registry.snapshot().leases,
+    { acquired: 0, renewed: 0, released: 0, rejected: 0, fenced: 0, reaped: 0, reapFailures: 0 },
+    "a daemon that knows the contract emits zeroed lease counters",
+  );
+  for (const event of ["acquired", "renewed", "renewed", "released", "rejected", "fenced", "reaped", "reapFailed", "reapFailed", "bogus"]) {
+    registry.recordLease(event);
+  }
+  const snap = registry.snapshot();
+  assert.deepEqual(snap.leases, { acquired: 1, renewed: 2, released: 1, rejected: 1, fenced: 1, reaped: 1, reapFailures: 2 });
+  assert.equal(isMetricsSnapshot(snap), true);
+  assert.equal(isMetricsSnapshot({ ...snap, leases: { acquired: 1 } }), false, "a partial lease record is refused");
+  assert.equal(isMetricsSnapshot({ ...snap, leases: { ...snap.leases, extra: 1 } }), false, "an open lease record is refused");
+  assert.equal(isMetricsSnapshot({ ...snap, leases: { ...snap.leases, reaped: Number.NaN } }), false);
+  const bare: Record<string, unknown> = { ...snap };
+  Reflect.deleteProperty(bare, "leases");
+  assert.equal(isMetricsSnapshot(bare), true, "an older daemon emits no leases key");
+});

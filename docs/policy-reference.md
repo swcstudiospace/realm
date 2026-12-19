@@ -696,6 +696,35 @@ egress is fixed at create, and live `openshell policy set` is a separate owner d
 the daemon's own egress decisions at once and the policy of the next sandbox create; it does not rewrite a running
 sandbox's policy.
 
+## `leases`
+
+- **Type:** object with the members `mode`, `ttlMs`, `heartbeatMs` and `wedgeAfterMs`, and no other key
+  (the `leases` property of `src/core/policy.schema.json`; `LeasePolicy` and the optional `Policy.leases`
+  in `src/contract/validate.ts`; read it through `leasePolicyOf`, `src/core/lease-contract.ts`). A loaded
+  policy always has it.
+- **Default:** `{ "mode": "enforce", "ttlMs": 30000, "heartbeatMs": 10000, "wedgeAfterMs": 60000 }`. A policy
+  with no `leases` key, a missing policy file and an object with only some members all load with the defaults
+  of the members they leave out.
+- **Members:**
+  - `mode`: `enforce` (default) or `off`. `off` disables the fence, the `lease` control method and the wedge
+    detector, adds no `lease` member to status, and `realm doctor` reports the item as off.
+  - `ttlMs` (1000 to 3600000): how long a lease lives without a heartbeat.
+  - `heartbeatMs` (100 to 600000): the cadence a driver is told to renew at. It is advice carried in the
+    grant, not a timer the daemon runs.
+  - `wedgeAfterMs` (1000 to 86400000): how overdue a heartbeat may be before the wedge detector probes the
+    runner.
+  - The loader also requires `heartbeatMs < ttlMs <= wedgeAfterMs` (`assertLeaseBounds`, `src/core/policy.ts`):
+    a driver must be able to renew before its lease expires, and the wedge bound is not shorter than the lease.
+    A policy that breaks the order fails with `SCHEMA_INVALID` naming `/leases`, never a value.
+- **Effect:** with `enforce`, one driver at a time holds the lease of a session and a mutating call for a leased
+  session runs only under the holder's current fencing token. A session that was never leased is unaffected. The
+  daemon also probes sessions whose lease heartbeat is overdue and reaps the wedged ones. See `docs/leases.md`.
+- **Enforced by:** `LeaseStore` (`src/session/lease.ts`: the persisted counter and lease), `decideFence`
+  (`src/core/lease-contract.ts`: the one fence decision), `createLeaseService` (`src/daemon/lease-service.ts`: the
+  guard, the `lease` control method and the wedge detector), the daemon's `tool` and `rollback-execute` cases
+  (`src/daemon/daemon.ts`), the git credential broker's fence gate (`src/daemon/git-broker.ts`, wired in
+  `src/realm/compose.ts`), and the `session-leases` item of `realm doctor` (`src/doctor/lease-check.ts`).
+
 ## What is not a policy key
 
 These look budget-like but are fixed constants, not policy keys (there is no

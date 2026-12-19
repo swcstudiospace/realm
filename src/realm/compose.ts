@@ -15,6 +15,7 @@ import { duBytes } from "../quotas/inventory.js";
 import { checkpointSessionDirOf } from "../session/paths.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
 import { compileBrokerRegistry } from "../core/broker-registry.js";
+import { leasePolicyOf } from "../core/lease-contract.js";
 import { loadPolicyFile } from "../core/policy.js";
 import { defaultPolicyPath } from "../runtime/host-paths.js";
 import type { ExecutionService } from "../core/ports.js";
@@ -33,6 +34,7 @@ import { runHostGit, spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
 import { createGitBrokerRelay, type RelaySpawner } from "../daemon/git-broker-relay.js";
 import { createHostCredentialResolver } from "../daemon/git-credential-source.js";
 import type { EnvironmentLike } from "../session/paths.js";
+import { LeaseStore } from "../session/lease.js";
 import { SessionStore } from "../session/store.js";
 import { ToolDispatcher } from "../tools/dispatch.js";
 import type { SubstrateConfig } from "../knowledge/substrate.js";
@@ -212,6 +214,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
   // answered for an active session, and it is ended with every other state. The legacy gitCredentials key is one capability
   // of the same registry.
   const registry = compileBrokerRegistry(policy);
+  const leaseStore = new LeaseStore(config.stateDir, options.clock);
   let stopRelay: (() => void) | undefined;
   let broker: Broker | undefined;
   if (registry.length > 0) {
@@ -235,6 +238,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       capabilities: registry,
       readState: () => controller.snapshot().state,
       resolve,
+      ...(leasePolicyOf(policy).mode === "enforce" ? { fenceGate: () => { leaseStore.checkNotFenced(options.sessionId); } } : {}),
       nowMs: () => options.clock().getTime(),
       ...(options.egress === undefined ? {} : { admitEgress: (host: string, port: number) => options.egress?.decide(host, port) }),
     });

@@ -194,11 +194,6 @@
     },
     {
       "file": "src/core/lifecycle-contract.ts",
-      "name": "LIFECYCLE_CONTRACT_ID",
-      "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the stable identifier of the lifecycle contract, cited by the contract document itself; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
-    },
-    {
-      "file": "src/core/lifecycle-contract.ts",
       "name": "PROGRAMME_STATE_MAP",
       "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the programme-plane state mapping as inspectable data; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
     },

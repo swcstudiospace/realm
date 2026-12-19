@@ -29,6 +29,7 @@ export const CONTROL_METHODS = [
   "rollback-plan",
   "rollback-execute",
   "snapshot-boundary",
+  "lease",
 ] as const;
 export type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -93,6 +94,7 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // gate, the lineage write and the reply. The step bound is mirrored, not imported (the five-import allowlist); the
   // boundary test pins this value above three steps.
   "snapshot-boundary": 3 * 300_000 + 120_000,
+  lease: 5_000, // E5: one lease record read or written, as status and metrics.
 });
 
 // The socket is chmod to this mode after listen (P6-D3).
@@ -275,6 +277,18 @@ function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]):
   return own.length === keys.length && keys.every((key) => own.includes(key));
 }
 
+// True when the record has every required key and no key beyond the required and optional ones.
+function hasKeysWithin(record: Record<string, unknown>, required: readonly string[], optional: readonly string[]): boolean {
+  const own = Object.keys(record);
+  return required.every((key) => own.includes(key)) && own.every((key) => required.includes(key) || optional.includes(key));
+}
+
+// A fencing token (E5): a positive safe integer.
+const isFenceToken = (value: unknown): boolean => typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+
+// The key set of each lease op (E5).
+const LEASE_FRAME_KEYS = new Map<string, readonly string[]>([["status", ["selection", "op"]], ["acquire", ["selection", "op", "holder"]], ["renew", ["selection", "op", "holder", "token"]], ["release", ["selection", "op", "holder", "token"]]]);
+
 function selectionOfRecord(value: unknown): ControlSelection | undefined {
   if (!isRecord(value) || !hasExactKeys(value, ["workspaceRoot", "sessionId"])) {
     return undefined;
@@ -366,27 +380,34 @@ export function parseControlSelection(
     return { selection };
   }
   // tool carries its ToolCall under `tool` beside the selection, optionally the capability token the client holds
-  // (CAPT-06), and optionally the caller's correlation id (Phase 64). Any other key, a host or a principal included, is
+  // (CAPT-06), optionally the caller's correlation id (Phase 64) and optionally the fencing token of a lease holder (E5: a
+  // positive integer, whose check against the session's lease is the daemon's). Any other key, a host or a principal included, is
   // refused here, so a request cannot name the identity the audit records. The token is a string of bounded length: the
   // channel checks the shape, the gate checks the secret. A valid correlation id is copied through beside the selection;
   // an absent or malformed one stays absent here (never refused for, never minted here) and the daemon mints over it.
   if (method === "tool") {
-    const plain = hasExactKeys(params, ["selection", "tool"]);
-    const withToken = hasExactKeys(params, ["selection", "tool", "token"]);
-    const withCorrelation = hasExactKeys(params, ["selection", "tool", "correlationId"]);
-    const withBoth = hasExactKeys(params, ["selection", "tool", "token", "correlationId"]);
-    if (!plain && !withToken && !withCorrelation && !withBoth) {
+    if (
+      !hasKeysWithin(params, ["selection", "tool"], ["token", "correlationId", "fence"]) ||
+      (Object.hasOwn(params, "token") && !isTokenText(params["token"])) ||
+      (Object.hasOwn(params, "fence") && !isFenceToken(params["fence"]))
+    ) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    if ((withToken || withBoth) && !isTokenText(params["token"])) {
-      throw makeRealmError("SCHEMA_INVALID");
-    }
-    const caller = withCorrelation || withBoth ? params["correlationId"] : undefined;
+    const caller = params["correlationId"];
     if (typeof caller !== "string" || !CORRELATION_ID_PATTERN.test(caller)) {
       return { selection };
     }
     return { selection, correlationId: caller };
-}
+  }
+  // lease (E5): the selection and an op, with the members of that op (LEASE_FRAME_KEYS); their shapes are the lease service's check.
+  if (method === "lease") {
+    const op = params["op"];
+    const keys = typeof op === "string" ? LEASE_FRAME_KEYS.get(op) : undefined;
+    if (keys === undefined || !hasExactKeys(params, keys)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection };
+  }
 
   // desktop-attach (Phase 71 U2, WS2) carries the selection and the
   // capability token the attach presents, plus optionally the caller's

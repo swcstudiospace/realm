@@ -40,6 +40,7 @@ import type { HostIdentity } from "../capability/host-identity.js";
 import type { BlockedStep, RollbackPlan, RollbackReceipt, ReplayDone } from "../rollback/replay.js";
 import { isSessionId, sessionIdOfWorkspace } from "../session/paths.js";
 import type { SessionQuotaUsage } from "../quotas/quotas.js";
+import type { LeaseView } from "../core/lease-contract.js";
 // The status value plus the policy mode the daemon reports (src/contract/validate.ts PolicyMode).
 // notice is present only when the daemon's startup reap destroyed a previous sandbox; it is user-facing text.
 export interface DaemonStatus extends StatusValue {
@@ -53,6 +54,9 @@ export interface DaemonStatus extends StatusValue {
   // The per-project quota line (Phase 62). Present on status replies whose inventory read finished
   // inside the bound; older daemons omit it.
   readonly usage?: SessionQuotaUsage;
+  // The session lease (E5): present when the daemon enforces leases and the session has a lease or a wedge reap receipt. Older
+  // daemons omit it. The fencing token is never reported.
+  readonly lease?: LeaseView;
 }
 
 export interface DaemonClient {
@@ -63,8 +67,9 @@ export interface DaemonClient {
   // Dispatches one raw ToolCall. A refusal is a resolved ToolOutcome, not a throw. Same signature
   // as Pick<ToolDispatcher, "call">, so the MCP server and ACP adapter accept the client unchanged.
   // The optional context carries the caller's correlation id (Phase 64): a valid id is sent as the
-  // channel field, anything else (absent or malformed) sends no field and the daemon mints over it.
-  call(tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome>;
+  // channel field, anything else (absent or malformed) sends no field and the daemon mints over it. The optional fence (E5) is the
+  // fencing token of the lease the caller holds: a mutating call on a leased session runs only under its current token.
+  call(tool: unknown, context?: { readonly correlationId?: string; readonly fence?: number }): Promise<ToolOutcome>;
   // Derives a rollback plan for the session: the replayable prefix of the chain
   // above toSeq, the first unrestorable step, and the plan digest. Refuses with
   // ROLLBACK_REFUSED when the chain is broken or the range is empty.
@@ -476,13 +481,15 @@ export function connectDaemon(
       }
       return result;
     },
-    async call(tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome> {
+    async call(tool: unknown, context?: { readonly correlationId?: string; readonly fence?: number }): Promise<ToolOutcome> {
       const token = await tokenForCall();
       const correlationId = context?.correlationId;
+      const fence = context?.fence;
       const result = await request("tool", {
         tool,
         ...selected,
         ...(token === undefined ? {} : { token }),
+        ...(fence === undefined ? {} : { fence }),
         ...(correlationId !== undefined && isCorrelationId(correlationId) ? { correlationId } : {}),
       });
       if (!isToolOutcome(result)) {

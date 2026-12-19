@@ -37,6 +37,8 @@ export interface GitBrokerOptions {
   // (host, 443) after the host and repository allowlists. It throws EGRESS_DENIED when the phase's contract does not
   // name that connection class. Absent, no phase contract applies.
   readonly admitEgress?: (host: string, port: number) => void;
+  // Refuses (throws) while the session is fenced (E5): a wedge-fenced session answers no credential. Absent, nothing is checked.
+  readonly fenceGate?: () => void;
   // The audit writer. Production uses appendAudit; a test passes a recording or failing function.
   readonly audit?: (stateDir: string, input: AuditEntryInput) => void;
 }
@@ -57,6 +59,7 @@ export function createGitBroker(options: GitBrokerOptions): GitBroker {
     resolve: (_capability, host, repo) => options.resolve(host, repo),
     nowMs: options.nowMs,
     ...(options.admitEgress === undefined ? {} : { admitEgress: options.admitEgress }),
+    ...(options.fenceGate === undefined ? {} : { fenceGate: options.fenceGate }),
     ...(options.audit === undefined ? {} : { audit: options.audit }),
   });
   return { request: (raw) => broker.request(raw) };

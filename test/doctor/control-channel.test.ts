@@ -47,6 +47,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "anchor",
   "workspace-traversable",
   "dev-tools",
+  "session-leases",
 ];
 
 interface Layout {
