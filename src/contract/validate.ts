@@ -163,6 +163,11 @@ export interface LeasePolicy {
   // holder that heartbeats forever would otherwise lock every other driver out). Optional: absent means the contract default
   // (leaseMaxLifeMs, src/core/lease-contract.ts).
   readonly maxLifeMs?: number;
+  // Opt-in (FF-L-5): when true, a host that attaches to a session (the stdio hosts and the Omp plugin) takes the session's lease
+  // after its up, heartbeats it, presents its fencing token on mutating calls and releases it when it ends. Absent or false, no host
+  // acquires a lease, as before. A host that finds the lease held by another driver stays attached read-only: its mutating calls
+  // are refused LEASE_HELD (retryable) until the lease frees.
+  readonly hostAcquire?: boolean;
 }
 
 // The SLO targets of the health policy key (Realm 20 E12). Each target is judged over the rolling window: statusP95Ms is the

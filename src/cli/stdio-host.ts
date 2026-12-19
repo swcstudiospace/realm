@@ -29,6 +29,7 @@ import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { ControlReply, ControlRequest, ControlSelection } from "../daemon/channel.js";
 import { selectionOf, type ConnectDaemonOptions, type DaemonClient, type DaemonStatus } from "../daemon/client.js";
 import { createDaemonAttach, type RefusalRetention } from "../host/attach.js";
+import { leaseHolderOf } from "../host/host-lease.js";
 import type { HostIdentity } from "../capability/host-identity.js";
 import { BOOT_BOUNDS, resolveBoot, type ResolvedBoot } from "../host/boot.js";
 import { bootHookOf, createBootDriver, type BootDriver } from "../host/boot-driver.js";
@@ -244,6 +245,8 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
     upBoundMs: input.upBoundMs,
     pollMs: input.pollMs,
     refusalRetention: retention,
+    // The session lease of this host (FF-L-5): taken only when the daemon's leases policy sets hostAcquire.
+    lease: { holder: () => leaseHolderOf(input.hostId, input.random), timers: input.timers, diagnostics: input.diagnostics },
     onSelection: (id) => {
       sessionId = id;
     },

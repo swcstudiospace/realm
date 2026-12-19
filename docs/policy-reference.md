@@ -799,7 +799,7 @@ resolves them), so an overlay root that is a symlink leading outside every base 
 
 ## `leases`
 
-- **Type:** object with the members `mode`, `ttlMs`, `heartbeatMs`, `wedgeAfterMs` and the optional `maxLifeMs`, and no other key
+- **Type:** object with the members `mode`, `ttlMs`, `heartbeatMs`, `wedgeAfterMs` and the optional `maxLifeMs` and `hostAcquire`, and no other key
   (the `leases` property of `src/core/policy.schema.json`; `LeasePolicy` and the optional `Policy.leases`
   in `src/contract/validate.ts`; read it through `leasePolicyOf`, `src/core/lease-contract.ts`). A loaded
   policy always has it.
@@ -817,6 +817,10 @@ resolves them), so an overlay root that is a symlink leading outside every base 
   - `maxLifeMs` (1000 to 604800000, no schema default; absent means four hours): the longest a lease lives from its
     acquire however often it is renewed. A `renew` at or past it is `LEASE_STALE_TOKEN` and the next acquire takes the
     session, so a holder that heartbeats forever, or an acquire no host releases, cannot lock the session out for good.
+  - `hostAcquire` (boolean, no schema default; absent means false): when true, the stdio hosts and the Omp plugin take the
+    session's lease after their `up`, heartbeat it at `heartbeatMs`, present its fencing token on mutating calls and release it at
+    shutdown. A host that finds the lease held by another driver stays attached read-only (mutating calls refused `LEASE_HELD`)
+    until it frees. A policy that leaves it out changes no host (`docs/leases.md`, "Hosts that take the lease").
   - The loader also requires `heartbeatMs < ttlMs <= wedgeAfterMs`, and `ttlMs <= maxLifeMs` when `maxLifeMs` is given
     (`assertLeaseBounds`, `src/core/policy.ts`): a driver must be able to renew before its lease expires, the wedge bound
     is not shorter than the lease, and a lease may live at least one ttl.

@@ -182,13 +182,21 @@ export interface LeaseView {
   readonly wedgeAfterMs: number;
   // The receipt of the last wedge reap of this session, when there was one.
   readonly lastReap?: ReapReceipt;
+  // Present, and true, only when the leases policy asks hosts to take the lease themselves (`leases.hostAcquire`).
+  readonly hostAcquire?: true;
 }
 
 // Pure. The status view of a persisted state: free when there is no lease, held while it is live, expired once its ttl
 // ran out without a heartbeat, fenced once the wedge detector advanced the counter.
 export function leaseViewOf(state: LeaseState | null, policy: LeasePolicy, nowMs: number, lastReap?: ReapReceipt): LeaseView {
   const lease = state?.lease ?? null;
-  const base = { mode: policy.mode, ttlMs: policy.ttlMs, heartbeatMs: policy.heartbeatMs, wedgeAfterMs: policy.wedgeAfterMs };
+  const base = {
+    mode: policy.mode,
+    ttlMs: policy.ttlMs,
+    heartbeatMs: policy.heartbeatMs,
+    wedgeAfterMs: policy.wedgeAfterMs,
+    ...(policy.hostAcquire === true ? { hostAcquire: true as const } : {}),
+  };
   const tail = lastReap === undefined ? {} : { lastReap };
   if (lease === null) {
     return { ...base, state: "free", ...tail };

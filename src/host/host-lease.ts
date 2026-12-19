@@ -1,0 +1,294 @@
+// The session lease a host takes for its own session (Realm 20, E5, FF-L-5). Opt-in by policy: only when the daemon's leases policy
+// says `hostAcquire` does a host acquire anything. The shared attach (src/host/attach.ts) wraps the client it adopts, so the stdio
+// hosts and the Omp plugin get one behavior without a second code path:
+//
+//   - after the attach, the wrapper reads the policy cadence (the `lease` status op). Leases off, or `hostAcquire` absent: it does
+//     nothing, and every call goes through unchanged, as before this module existed.
+//   - with `hostAcquire`, it acquires the lease under a holder label unique to this host process, heartbeats it every
+//     `heartbeatMs` the daemon names, and presents the fencing token on every call (the `fence` member of a tool frame and of
+//     rollbackExecute), which is what the daemon's fence checks on a mutating call.
+//   - A call refused LEASE_STALE_TOKEN (the lease expired, reached its `maxLifeMs`, or the session was recreated) drops the token,
+//     acquires again and replays the call once: a refused call ran nothing, so the replay cannot double an effect.
+//   - Fail closed on a lease another driver holds (LEASE_HELD) or a fenced session (SESSION_FENCED): the host stays attached and
+//     read-only. It presents no token, so the daemon refuses every mutating call (LEASE_HELD, retryable, or SESSION_FENCED);
+//     reads, listings and status still work. It asks again at the lease ttl cadence and takes the lease as soon as it frees. It
+//     never forces a lease and never retries the refusal itself.
+//   - end releases the lease (bounded; an unreleased lease expires at its ttl) and closes the client.
+//
+// The module spawns nothing and reads no environment. Its timers are the host's (HostTimers), so a pending heartbeat never
+// outlives the session, and every daemon request is bounded by the client's own control timeout.
+
+import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import type { DaemonClient, DaemonStatus } from "../daemon/client.js";
+import type { LeaseClientReply, LeaseClientRequest } from "../daemon/lease-reply.js";
+import type { RollbackPlan, RollbackReceipt } from "../rollback/replay.js";
+import type { ToolOutcome } from "../tools/dispatch.js";
+import type { HostTimers } from "./types.js";
+
+// The cadence of the policy read while it has not been answered yet, and the bound on a release at the end.
+const PROBE_MS = 10_000;
+const RELEASE_BOUND_MS = 2_000;
+
+export interface HostLeaseOptions {
+  // Makes the holder label of one attached client: a bounded label (isLeaseHolder), distinct per process and per attach, so a
+  // re-attach never presents the label of a lease its predecessor failed to release. See leaseHolderOf.
+  readonly holder: () => string;
+  readonly timers: HostTimers;
+  // Where the one line per change of lease state goes (stderr for a stdio host: never stdout).
+  readonly diagnostics: { write(text: string): void };
+}
+
+type CallContext = { readonly correlationId?: string; readonly fence?: number };
+
+// A client that holds a lease: end() releases it within a bound and never throws.
+export interface LeasedClient extends DaemonClient {
+  end(): Promise<void>;
+}
+
+// True for a client built by leasedClient.
+export function isLeasedClient(client: DaemonClient): client is LeasedClient {
+  return "end" in client && typeof client.end === "function";
+}
+
+// A holder label for one host process: its host id (or "stdio") and 36 bits of the injected randomness, so a host that restarts
+// never presents the label of its dead predecessor (a live lease refuses a second acquire under the same label).
+export function leaseHolderOf(host: string | null, random: () => number): string {
+  const part = (): string => Math.floor(random() * 0x10000).toString(36).padStart(4, "0");
+  return `${host ?? "stdio"}-${part()}${part()}${part()}`;
+}
+
+// Wraps a client that has just been adopted. Resolves once the policy has been read and, when it asks for it, the first acquire
+// has been tried, so the first tool call already carries the token the host got.
+export async function leasedClient(inner: DaemonClient, options: HostLeaseOptions): Promise<LeasedClient> {
+  const { timers, diagnostics } = options;
+  const holder = options.holder();
+  let closed = false;
+  let token: number | undefined;
+  let phase: "unknown" | "off" | "on" = "unknown";
+  let retryTicks = 1;
+  let idle = 0;
+  let timer: unknown;
+  let inflight: Promise<void> | undefined;
+  let announced: string | undefined;
+
+  // Reads the flag through a call: a check made before an await no longer holds after it, and flow analysis cannot see the change.
+  const isClosed = (): boolean => closed;
+  const say = (text: string): void => {
+    if (text !== announced) {
+      announced = text;
+      diagnostics.write(`realm: ${text}\n`);
+    }
+  };
+  const codeOf = (error: unknown): ErrorCode => (error instanceof RealmError ? error.code : "REALM_NOT_ACTIVE");
+  const stopTimer = (): void => {
+    if (timer !== undefined) {
+      timers.clear(timer);
+      timer = undefined;
+    }
+  };
+  const armTimer = (ms: number): void => {
+    stopTimer();
+    timer = timers.setInterval(() => {
+      void run();
+    }, ms);
+  };
+  const send = (request: LeaseClientRequest): Promise<LeaseClientReply> => {
+    if (inner.lease === undefined) {
+      return Promise.reject(makeRealmError("POLICY_DENIED"));
+    }
+    return inner.lease(request);
+  };
+
+  const acquire = async (): Promise<void> => {
+    try {
+      const reply = await send({ op: "acquire", holder });
+      if (reply.op === "acquire") {
+        token = reply.grant.token;
+        say("session lease held by this host");
+        if (isClosed()) {
+          // The client ended while the acquire was in flight: hand the lease back at once instead of holding it to its ttl.
+          await release();
+        }
+      }
+    } catch (error: unknown) {
+      const code = codeOf(error);
+      idle = retryTicks;
+      if (code === "LEASE_HELD" || code === "SESSION_FENCED") {
+        say(`session lease not taken (${code}): mutating calls are refused until it frees`);
+      } else {
+        say(`session lease not taken (${code}); retrying`);
+      }
+    }
+  };
+
+  const advance = async (): Promise<void> => {
+    if (isClosed()) {
+      return;
+    }
+    if (phase === "unknown") {
+      try {
+        const reply = await send({ op: "status" });
+        if (reply.op !== "status" || !reply.hostAcquire) {
+          phase = "off";
+          stopTimer();
+          return;
+        }
+        phase = "on";
+        retryTicks = Math.max(1, Math.ceil(reply.ttlMs / reply.heartbeatMs));
+        armTimer(reply.heartbeatMs);
+      } catch (error: unknown) {
+        // Leases off in policy (POLICY_DENIED), a daemon that predates the method (SCHEMA_INVALID) or a client that cannot lease:
+        // nothing to take, ever. Anything else is a daemon that did not answer: the policy is still unknown, and the probe cadence
+        // asks again.
+        const code = codeOf(error);
+        if (code === "POLICY_DENIED" || code === "SCHEMA_INVALID") {
+          phase = "off";
+          stopTimer();
+        }
+        return;
+      }
+    }
+    if (phase !== "on" || isClosed()) {
+      return;
+    }
+    if (token !== undefined) {
+      const held = token;
+      try {
+        const reply = await send({ op: "renew", holder, token: held });
+        if (reply.op === "renew" && token === held) {
+          token = reply.grant.token;
+        }
+        return;
+      } catch (error: unknown) {
+        const code = codeOf(error);
+        if (code !== "LEASE_STALE_TOKEN" && code !== "SESSION_FENCED") {
+          // The daemon did not answer: keep the token, ask again next tick.
+          return;
+        }
+        if (token === held) {
+          token = undefined;
+        }
+        if (code === "SESSION_FENCED") {
+          say("session lease not taken (SESSION_FENCED): mutating calls are refused until it frees");
+          idle = retryTicks;
+          return;
+        }
+      }
+    }
+    if (idle > 0) {
+      idle -= 1;
+      return;
+    }
+    await acquire();
+  };
+
+  // One step at a time: a heartbeat tick and a call that found a stale token share the one in flight.
+  const run = (): Promise<void> => {
+    inflight ??= advance()
+      .catch((error: unknown) => {
+        say(`session lease step failed (${codeOf(error)})`);
+      })
+      .finally(() => {
+        inflight = undefined;
+      });
+    return inflight;
+  };
+
+  // The release, bounded on the host's own timers. A release that fails leaves the lease to expire at its ttl.
+  const release = async (): Promise<void> => {
+    const held = token;
+    token = undefined;
+    stopTimer();
+    if (held === undefined) {
+      return;
+    }
+    const bound: unknown[] = [];
+    try {
+      await Promise.race([
+        send({ op: "release", holder, token: held }),
+        new Promise<never>((_resolve, reject) => {
+          bound.push(
+            timers.setTimeout(() => {
+              reject(makeRealmError("TOOL_TIMEOUT"));
+            }, RELEASE_BOUND_MS),
+          );
+        }),
+      ]);
+    } catch (error: unknown) {
+      say(`session lease not released (${codeOf(error)}); it expires at its ttl`);
+    } finally {
+      for (const handle of bound) {
+        timers.clear(handle);
+      }
+    }
+  };
+
+  const open = (): void => {
+    if (closed) {
+      throw makeRealmError("REALM_NOT_ACTIVE");
+    }
+  };
+  const withFence = (context: CallContext | undefined, fence: number | undefined): CallContext | undefined => (fence === undefined ? context : { ...context, fence });
+
+  const wrapped: LeasedClient = {
+    status: (): Promise<DaemonStatus> => {
+      open();
+      return inner.status();
+    },
+    up: (upOptions): Promise<DaemonStatus> => {
+      open();
+      return inner.up(upOptions);
+    },
+    call: async (tool: unknown, context?: CallContext): Promise<ToolOutcome> => {
+      open();
+      if (context?.fence !== undefined) {
+        // The caller presents a token of its own: it is the caller's to judge.
+        return inner.call(tool, context);
+      }
+      const presented = token;
+      const outcome = await inner.call(tool, withFence(context, presented));
+      if (presented === undefined || outcome.outcome !== "refused" || outcome.code !== "LEASE_STALE_TOKEN") {
+        return outcome;
+      }
+      // The token went stale under the call (expired, at its maximum life, or the session was recreated). The refusal ran nothing.
+      if (token === presented) {
+        token = undefined;
+        idle = 0;
+      }
+      await run();
+      const fresh = token;
+      return fresh === undefined || fresh === presented ? outcome : inner.call(tool, withFence(context, fresh));
+    },
+    rollbackPlan: (toSeq: number): Promise<RollbackPlan> => {
+      open();
+      return inner.rollbackPlan(toSeq);
+    },
+    rollbackExecute: (toSeq: number, planDigest: string, context?: { readonly fence?: number }): Promise<RollbackReceipt> => {
+      open();
+      const fence = context?.fence ?? token;
+      return inner.rollbackExecute(toSeq, planDigest, fence === undefined ? undefined : { fence });
+    },
+    metrics: () => {
+      open();
+      return inner.metrics();
+    },
+    end: release,
+    close: (): void => {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      void release().finally(() => {
+        inner.close();
+      });
+    },
+  };
+
+  // The first step, awaited: the policy read, and the first acquire when the policy asks for it. Until the policy is known the probe
+  // cadence asks again; a host whose policy says nothing never arms a timer.
+  await run();
+  if (phase === "unknown") {
+    armTimer(PROBE_MS);
+  }
+  return wrapped;
+}
