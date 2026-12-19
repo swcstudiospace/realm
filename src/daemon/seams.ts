@@ -162,6 +162,9 @@ export interface StatusResult extends StatusReport {
   // when the daemon runs the health monitor and has judged the session; an older daemon or a session not yet judged omits them.
   readonly health?: HealthSummary;
   readonly drift?: DriftSummary;
+  // The confinement phase in force (Realm 20 E10), with the phase the sandbox's network policy was rendered from and whether it is
+  // the phase in force's. Present only for a session whose policy merged a confinement overlay.
+  readonly egressPhase?: { readonly phase: string; readonly sandboxPhase: string | null; readonly appliedToSandbox: boolean };
 }
 
 export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: string | undefined): StatusReport {

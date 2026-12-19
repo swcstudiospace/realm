@@ -631,7 +631,7 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
 
 ## `confinement`
 
-- **Type:** `object` with the optional members `overlayPath`, `graphPath` and `parityPath`, and no other key (the
+- **Type:** `object` with the optional members `overlayPath`, `graphPath`, `parityPath` and `requireBindingReceipt`, and no other key (the
   `confinement` property of `src/core/policy.schema.json`; `ConfinementPolicy` and the optional `Policy.confinement`
   in `src/contract/validate.ts`). Realm 20, E4 and E10.
   - `overlayPath`: `string`, the absolute path of an overlay file derived from a confinement graph.
@@ -639,6 +639,17 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     (`POLICY_DENIED`) an overlay whose `graphDigest` is not the digest of this graph.
   - `parityPath`: `string`, the absolute path of an environment-parity inventory (below). When set, the comparison
     also holds every grant left in force to it.
+  - `requireBindingReceipt`: `boolean`, default off (absent is false). When `true`, a phase switch (`egress-phase` with
+    a phase; reading the phase never needs one) must also present a binding receipt, as `realm preflight` issues it
+    (`realm confinement phase --to <phase> --receipt <receipt file>`, the frame member `bindingReceipt`), on top of the
+    lease fence and the capability token. The daemon verifies it as every phase seam does
+    (`src/daemon/switch-receipt.ts`): signed by the daemon's anchor key, naming this workspace, session and the supported
+    host, inside its window with the 30 s leeway, naming the session's binding instance as it is now (a down and up, a
+    reap, a reset recreate or a lease fence since issuance supersedes it), and the session active. A switch with no
+    receipt, or a refused one, is `POLICY_DENIED` after the fence ran, and the refusal is a `control.egress-phase` audit
+    line with that outcome; an accepted switch's admission line carries the receipt's digest as its `sha256`. A
+    same-user process that can read the daemon's key file can still mint a receipt (the signature raises the credential
+    from a recomputable digest to a value only the key's holder makes; it is not containment).
 - **Default:** absent. No overlay is merged, and egress, workspace roots, shell and capabilities are the policy
   file's own.
 - **Effect:** the overlay is a separate file, never written by Realm and never an edit of the policy file.
@@ -768,9 +779,18 @@ its `egress` check as `unproven` (`phase-not-applied-to-sandbox`) while that hol
 The phase in force and the rendered phase are persisted per session, atomically, as
 `<state dir>/egress-phase/<session id>.json` (mode 0600 in a 0700 directory) before a switch takes effect (a write that
 fails leaves the previous phase in force and ends the audit pair with the failure), and are read back when the session
-is rebuilt, so a daemon restart, an adoption or a down and up does not return the session to `initial`. A record that is
-unreadable, belongs to another session or names a phase the overlay no longer has is `SCHEMA_INVALID` and the session
-does not start; remove the file (daemon stopped) to start the session in `initial` again.
+is rebuilt, so a daemon restart, an adoption or a down and up does not return the session to `initial`. The phase is
+hash-chained with the switch audit (`src/runtime/egress-phase-store.ts`): each switch makes a new link (`seq`, `prev`, and a
+canonical `digest` over the session, phase, `seq` and `prev`), and the `egress.phase.end` result line of the switch carries
+that digest as its `sha256`. A record above `seq` 0 is read back only when the session's audit chain verifies and holds that
+line, so a hand-edited file, an older link put back, or a switch the audit never saw is refused; a record at `seq` 0 must name
+the graph's initial phase. A record that is unreadable, belongs to another session, names a phase the overlay no longer has,
+fails these checks, or is in the earlier unchained format (version 1) is `SCHEMA_INVALID` and the session does not start;
+remove the file (daemon stopped) to start the session in `initial` again. A crash between persisting the link and writing its
+audit line leaves a record the chain does not anchor, and is refused the same way. `realm status` shows the phase in force
+(`egressPhase`: `phase`, `sandboxPhase`, `appliedToSandbox`) for a session with an overlay, and `realm drift` shows it
+beside the drift report (a text line, and an `egressPhase` member of `--json`; it shows `unreadable`, and no phase, for a
+record the audit chain does not anchor).
 
 An overlay is refused (`POLICY_DENIED`, and a `fail` for the `confinement` doctor item) when `capabilityTokens.mode` is
 not `enforce`: its capability ceiling is applied only by the capability gate, which does not exist with tokens off.
@@ -808,7 +828,7 @@ resolves them), so an overlay root that is a symlink leading outside every base 
   (`src/core/lease-contract.ts`: the one fence decision), `createLeaseService` (`src/daemon/lease-service.ts`: the
   guard, the `lease` control method and the wedge detector), the daemon's `tool` and `rollback-execute` cases
   (`src/daemon/daemon.ts`), the fence and token check of `egress-phase` (a switch), `snapshot-boundary` and
-  `verify-clean` (`src/daemon/control-fence.ts`), the git credential broker's fence gate (`src/daemon/git-broker.ts`, wired in
+  `verify-clean` (`src/daemon/control-fence.ts`, with the binding receipt a switch presents when `confinement.requireBindingReceipt` is set, `src/daemon/switch-receipt.ts`), the git credential broker's fence gate (`src/daemon/git-broker.ts`, wired in
   `src/realm/compose.ts`), and the `session-leases` item of `realm doctor` (`src/doctor/lease-check.ts`).
 
 ## `health`

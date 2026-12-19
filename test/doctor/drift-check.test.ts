@@ -98,3 +98,12 @@ void test("a workspace that does not resolve falls back to judging every recorde
   const result = driftCheck({ stateDir, workspace: join(stateDir, "no-such-workspace"), now: () => NOW });
   assert.equal(result.status, "warn");
 });
+
+void test("FF-H-10: a session whose dimensions could not be read warns that it is not shown to match, and does not call it drifted", () => {
+  const stateDir = dir("realm-drift-check-");
+  writeDriftReport(stateDir, driftReport({ imageDigest: undefined, toolchainsLabel: undefined, hardeningFailures: undefined, unobserved: true }, "paaaaaaaaaaaa"));
+  const result = driftCheck({ stateDir, now: () => NOW });
+  assert.equal(result.status, "warn");
+  assert.match(result.detail, /session paaaaaaaaaaaa: could not read image, toolchains, hardening/);
+  assert.ok(!result.detail.includes("drifted"));
+});

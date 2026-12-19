@@ -16,6 +16,9 @@
 //          (the CLI holds no token), so a same-user process that can open the socket and presents no token is held only by the
 //          fence. That residual is the control socket's trust boundary (user-only directory and socket), documented in
 //          docs/leases.md.
+//   bindingReceipt  a binding receipt (src/core/binding-receipt.ts), read only for a phase switch and only when the policy asks
+//          for it (confinement.requireBindingReceipt): it must verify at the seam like every other phase seam, and its digest is
+//          written into the admission line. Without the policy key the member is ignored.
 //
 // Every admitted call leaves one `control.<method>` audit line (a result line, as the lease reject lines are), carrying the
 // verified principal when there is one. A line that cannot be written refuses the call (fail closed).
@@ -24,6 +27,7 @@ import { appendAudit, type AuditEntryInput } from "../audit/log.js";
 import type { CapabilityGate, CapabilityPrincipal } from "../capability/gate.js";
 import { makeRealmError } from "../core/errors.js";
 import type { LeaseService } from "./lease-service.js";
+import type { SwitchReceiptCheck } from "./switch-receipt.js";
 
 // The control methods this module guards.
 export type GuardedControlMethod = "egress-phase" | "snapshot-boundary" | "verify-clean";
@@ -33,6 +37,9 @@ export interface ControlAdmissionDeps {
   readonly leases: Pick<LeaseService, "guard">;
   // Absent when capabilityTokens.mode is off: a token member is then ignored, as on the tool path.
   readonly gate: Pick<CapabilityGate, "check"> | undefined;
+  // Present only when the policy asks (confinement.requireBindingReceipt, FF-C-3): a phase switch must then carry a `bindingReceipt`
+  // member this check accepts (src/daemon/switch-receipt.ts), else it is refused POLICY_DENIED and the refusal is audited.
+  readonly bindingReceipt?: SwitchReceiptCheck | undefined;
   // Test seam. Production writes the real audit chain.
   readonly audit?: (stateDir: string, entry: AuditEntryInput) => void;
 }
@@ -87,7 +94,23 @@ export function createControlAdmission(deps: ControlAdmissionDeps): ControlAdmis
         fence: typeof fence === "number" ? fence : undefined,
         ...(principal === undefined ? {} : { principal }),
       });
-      write(deps.stateDir, { sessionId, tool: `control.${method}`, outcome: "ok", phase: "result", path: `method:${method}`, ...attributionOf(principal) });
+      let receiptDigest: string | undefined;
+      if (method === "egress-phase" && deps.bindingReceipt !== undefined) {
+        receiptDigest = deps.bindingReceipt({ receipt: frame["bindingReceipt"], sessionId });
+        if (receiptDigest === undefined) {
+          write(deps.stateDir, { sessionId, tool: `control.${method}`, outcome: "POLICY_DENIED", phase: "result", path: `method:${method}`, ...attributionOf(principal) });
+          throw makeRealmError("POLICY_DENIED");
+        }
+      }
+      write(deps.stateDir, {
+        sessionId,
+        tool: `control.${method}`,
+        outcome: "ok",
+        phase: "result",
+        path: `method:${method}`,
+        ...(receiptDigest === undefined ? {} : { sha256: receiptDigest }),
+        ...attributionOf(principal),
+      });
     },
   };
 }

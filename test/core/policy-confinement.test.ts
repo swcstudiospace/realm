@@ -231,3 +231,15 @@ void test("FF-C-5: with confinement.parityPath a grant the inventory does not ad
   writePolicy(l, { confinement: { overlayPath: l.overlayPath, parityPath: inside } });
   assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("POLICY_DENIED"), "an inventory inside a workspace root the agent can write");
 });
+
+void test("FF-C-3: confinement.requireBindingReceipt is an optional boolean that survives the overlay merge, and is off when absent", (t) => {
+  const l = layout(t);
+  writePolicy(l);
+  writeOverlay(l);
+  writePolicy(l, { confinement: { overlayPath: l.overlayPath, requireBindingReceipt: true } });
+  assert.equal(loadPolicyFile(l.policyPath).confinement?.requireBindingReceipt, true);
+  writePolicy(l);
+  assert.equal(loadPolicyFile(l.policyPath).confinement?.requireBindingReceipt, undefined, "absent means the switch asks for no receipt");
+  writePolicy(l, { confinement: { overlayPath: l.overlayPath, requireBindingReceipt: "yes" } });
+  assert.throws(() => loadPolicyFile(l.policyPath), isRealmError("SCHEMA_INVALID"));
+});

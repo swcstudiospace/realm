@@ -140,6 +140,10 @@ export interface ConfinementPolicy {
   // The absolute path of the environment-parity inventory (src/core/confinement-parity.ts). When set, the merge also holds every
   // grant left in force to it, and refuses (POLICY_DENIED) one the inventory does not admit.
   readonly parityPath?: string;
+  // When true, a confinement phase switch (the egress-phase control method with a phase) must present a binding receipt that
+  // verifies at the seam (signed by the daemon's key, this project and session, inside its window, naming the live binding
+  // instance), on top of the lease fence and the capability token (FF-C-3). Absent or false: the switch needs only those.
+  readonly requireBindingReceipt?: boolean;
   readonly resolved?: ResolvedConfinement;
 }
 

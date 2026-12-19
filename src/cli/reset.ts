@@ -9,6 +9,9 @@
 //     Rolls back an unfinished or stuck reset to the pre-reset snapshot.
 //   realm reset status [--session <id>]
 //     Prints the reset journals (read-only).
+//   realm reset verify <receipt file> [--offline]
+//     Verifies a reset receipt: shape, digest and the audit-chain anchor (the `reset.end` result line of the session carrying
+//     the receipt's digest); --offline skips the chain (src/cli/reset-verify.ts).
 //
 // Every mutating command takes exactly one session id. A list, a wildcard, a set word such as "all" and a repeated --session
 // are refused, so the reset of a whole estate has no spelling here; a full-estate reset is an owner operation outside this
@@ -53,6 +56,7 @@ import { controlSocketPath, type EnvironmentLike } from "../session/paths.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import { readWorkspacePin } from "../session/workspace-pin.js";
 import { runPreflightCommand, type PreflightDeps } from "./preflight.js";
+import { parseResetVerifyArgs, runResetVerify } from "./reset-verify.js";
 import { authorityOf, receiptAuthorityOver } from "./receipt-authority.js";
 import { withSeamEvents } from "./receipt-seam.js";
 import type { CliResult, SendControlRequest } from "./main.js";
@@ -62,6 +66,7 @@ const RESET_USAGE =
   " | realm reset run --session <sessionId> --confirm <inventory digest>" +
   " | realm reset rollback --session <sessionId>" +
   " | realm reset status [--session <sessionId>]" +
+  " | realm reset verify <receipt file> [--offline]" +
   " (exactly one session; a list, a wildcard or \"all\" is refused)";
 
 // The state name of a stopped session, read from the lifecycle contract rather than copied (src/core/lifecycle-contract.ts).
@@ -88,6 +93,8 @@ export interface ResetCliDeps {
   // The control request of the preflight service (default the control channel).
   readonly send?: SendControlRequest;
   readonly now?: () => Date;
+  // Reads the receipt file of `realm reset verify` (default readFileSync). A test seam.
+  readonly readReceiptFile?: (path: string) => string;
   // The events sink the finished reset is reported to (default: the spool of the state directory). A test seam.
   readonly events?: EventEmitter;
   // Replaces the production ports entirely. The tests' fake driver; production leaves it unset.
@@ -360,7 +367,27 @@ async function reported(
   return result;
 }
 
+// `realm reset verify`: the offline form needs no configuration; the anchored form reads the audit chain under the state directory.
+function verifyCommand(words: readonly string[], deps: ResetCliDeps): CliResult {
+  const args = parseResetVerifyArgs(words);
+  if (args === undefined) {
+    return { exitCode: 2, stdout: "", stderr: `${RESET_USAGE}\n` };
+  }
+  let stateDir: string | undefined;
+  if (!args.offline) {
+    try {
+      stateDir = loadRuntimeConfig((deps.readConfig ?? readRuntimeConfigFile)(resolveConfigPath(deps.env))).stateDir;
+    } catch (error) {
+      return configRefusal(error);
+    }
+  }
+  return runResetVerify(args, { stateDir, ...(deps.readReceiptFile === undefined ? {} : { readReceiptFile: deps.readReceiptFile }) });
+}
+
 export async function runResetCommand(words: readonly string[], deps: ResetCliDeps): Promise<CliResult> {
+  if (words[0] === "verify") {
+    return verifyCommand(words.slice(1), deps);
+  }
   const args = parseResetArgs(words);
   if (args === undefined) {
     return { exitCode: 2, stdout: "", stderr: `${RESET_USAGE}\n` };

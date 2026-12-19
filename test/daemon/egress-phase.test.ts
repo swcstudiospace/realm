@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseControlSelection } from "../../src/daemon/channel.js";
-import { runEgressPhase } from "../../src/daemon/egress-phase.js";
+import { egressStatusFragment, runEgressPhase } from "../../src/daemon/egress-phase.js";
 import { PhaseEgressContracts } from "../../src/runtime/egress-contract.js";
 import type { AuditEntryInput } from "../../src/audit/log.js";
 
@@ -40,6 +40,7 @@ void test("E10: the egress-phase frame carries the selection and optionally a ph
   refuses(() => parseControlSelection("egress-phase", { selection: SELECTION, phase: 7 }));
   refuses(() => parseControlSelection("egress-phase", { selection: SELECTION, phase: "" }));
   refuses(() => parseControlSelection("egress-phase", { selection: SELECTION, phase: "a".repeat(64) }));
+  assert.deepEqual(parseControlSelection("egress-phase", { selection: SELECTION, phase: "install", bindingReceipt: { digest: "x" } }), { selection: SELECTION });
   refuses(() => parseControlSelection("egress-phase", { selection: SELECTION, phase: "install", extra: true }));
   refuses(() => parseControlSelection("egress-phase", { phase: "install" }));
   refuses(() => parseControlSelection("egress-phase", undefined));
@@ -83,4 +84,14 @@ void test("FF-C-1: after a switch the reply says the running sandbox still carri
     id: 3,
     result: { phase: "install", rules: [NPM], next: [], sandboxPhase: "install", appliedToSandbox: true },
   });
+});
+
+void test("FF-C-2: the status fragment shows the phase in force and what the sandbox applies, and is empty without a confinement overlay", () => {
+  assert.deepEqual(egressStatusFragment(undefined), {});
+  const egress = contracts();
+  assert.deepEqual(egressStatusFragment(egress), { egressPhase: { phase: "fetch", sandboxPhase: null, appliedToSandbox: false } });
+  egress.renderForSandbox();
+  assert.deepEqual(egressStatusFragment(egress), { egressPhase: { phase: "fetch", sandboxPhase: "fetch", appliedToSandbox: true } });
+  egress.switchTo("install");
+  assert.deepEqual(egressStatusFragment(egress), { egressPhase: { phase: "install", sandboxPhase: "fetch", appliedToSandbox: false } });
 });

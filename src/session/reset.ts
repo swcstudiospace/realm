@@ -357,7 +357,9 @@ function openAudit(ctx: Context, journal: ResetJournal): ResetJournal {
   return persist(ctx, { ...journal, audit: { ...journal.audit, begin: true } });
 }
 
-// The reset.end audit line, written once and only after a reset.begin: the outcome is "ok" or the code the reset ended on.
+// The reset.end audit line, written once and only after a reset.begin: the outcome is "ok" or the code the reset ended on. The
+// line of a committed reset carries the reset receipt's digest (the anchor `realm reset verify` looks for, FF-R-5); any other
+// ending carries the inventory digest, as the begin line does.
 function closeAudit(ctx: Context, journal: ResetJournal, outcome: "ok" | ErrorCode): ResetJournal {
   if (journal.audit.end || !journal.audit.begin) {
     return journal;
@@ -368,7 +370,7 @@ function closeAudit(ctx: Context, journal: ResetJournal, outcome: "ok" | ErrorCo
     outcome,
     phase: "result",
     correlationId: journal.resetId,
-    sha256: journal.inventory.digest,
+    sha256: outcome === "ok" && journal.receipt !== undefined ? journal.receipt.digest : journal.inventory.digest,
   });
   return persist(ctx, { ...journal, audit: { ...journal.audit, end: true } });
 }

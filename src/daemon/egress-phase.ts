@@ -7,6 +7,7 @@
 
 import { makeRealmError } from "../core/errors.js";
 import type { RealmHandle } from "../realm/compose.js";
+import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
 import { isRecord, type ControlId, type ControlReply } from "./channel.js";
 import { refusalReply } from "./seams.js";
 
@@ -22,4 +23,17 @@ export function runEgressPhase(id: ControlId, handle: Pick<RealmHandle, "egress"
   } catch (error: unknown) {
     return refusalReply(id, error);
   }
+}
+
+// The `egressPhase` member of a status reply: the phase in force and what the running sandbox applies, so an operator sees a switch
+// that has not reached the sandbox (and a phase that survived a restart) without a control call of its own. Empty for a session
+// with no confinement overlay.
+export function egressStatusFragment(
+  egress: Pick<PhaseEgressContracts, "current" | "sandboxState"> | undefined,
+): { readonly egressPhase?: { readonly phase: string; readonly sandboxPhase: string | null; readonly appliedToSandbox: boolean } } {
+  if (egress === undefined) {
+    return {};
+  }
+  const { sandboxPhase, appliedToSandbox } = egress.sandboxState();
+  return { egressPhase: { phase: egress.current().phase, sandboxPhase, appliedToSandbox } };
 }

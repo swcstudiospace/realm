@@ -133,3 +133,41 @@ void test("FF-C-3: an admission line that cannot be written refuses the call", (
   const r = rig({ auditFails: true });
   assert.equal(codeOf(() => { createControlAdmission(r.deps).admit({ method: "verify-clean", sessionId: SESSION, params: { source: {}, argv: ["x"] } }); }), "AUDIT_WRITE_FAILED");
 });
+
+void test("FF-C-3: when the policy asks for a binding receipt, a phase switch must present one the seam accepts, and its digest reaches the audit line", () => {
+  const r = rig();
+  const presented: { readonly receipt: unknown; readonly sessionId: string }[] = [];
+  const deps: ControlAdmissionDeps = {
+    ...r.deps,
+    bindingReceipt: (input) => {
+      presented.push(input);
+      return input.receipt === "good" ? "d".repeat(64) : undefined;
+    },
+  };
+  createControlAdmission(deps).admit({ method: "egress-phase", sessionId: SESSION, params: { selection: {}, phase: "build", bindingReceipt: "good" } });
+  assert.deepEqual(presented, [{ receipt: "good", sessionId: SESSION }]);
+  assert.equal(r.lines.length, 1);
+  assert.equal(r.lines[0]?.outcome, "ok");
+  assert.equal(r.lines[0].sha256, "d".repeat(64));
+});
+
+void test("FF-C-3: a switch with no receipt, or a receipt the seam refuses, is POLICY_DENIED and audited as refused, after the fence", () => {
+  for (const params of [{ selection: {}, phase: "build" }, { selection: {}, phase: "build", bindingReceipt: "forged" }]) {
+    const r = rig();
+    const deps: ControlAdmissionDeps = { ...r.deps, bindingReceipt: () => undefined };
+    assert.equal(codeOf(() => { createControlAdmission(deps).admit({ method: "egress-phase", sessionId: SESSION, params }); }), "POLICY_DENIED");
+    assert.equal(r.guarded.length, 1, "the fence ran first");
+    assert.equal(r.lines.length, 1);
+    assert.equal(r.lines[0]?.outcome, "POLICY_DENIED");
+    assert.equal(r.lines[0].sha256, undefined);
+  }
+});
+
+void test("FF-C-3: the receipt requirement applies to a switch only: reading the phase and the other control methods are unchanged", () => {
+  const r = rig();
+  const deps: ControlAdmissionDeps = { ...r.deps, bindingReceipt: () => undefined };
+  const admission = createControlAdmission(deps);
+  admission.admit({ method: "egress-phase", sessionId: SESSION, params: { selection: {} } });
+  admission.admit({ method: "snapshot-boundary", sessionId: SESSION, params: { phase: "p" } });
+  assert.deepEqual(r.lines.map((line) => line.tool), ["control.snapshot-boundary"]);
+});

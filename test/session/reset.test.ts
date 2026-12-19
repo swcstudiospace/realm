@@ -43,6 +43,7 @@ interface AuditLine {
   readonly outcome: string;
   readonly phase?: string;
   readonly correlationId?: string;
+  readonly sha256?: string;
 }
 
 function auditLines(world: World, sessionId: string): AuditLine[] {
@@ -234,6 +235,8 @@ void test("a reset leaves the workspace byte-identical, extends a verifying line
     ],
   );
   assert.equal(verifyAuditFile(auditFileOf(world.state, session.sessionId)).ok, true, "the audit chain still verifies");
+  assert.equal(lines[0]?.sha256, plan.inventory.digest, "the begin line names the inventory");
+  assert.equal(lines[1]?.sha256, receipt.digest, "the end line of a committed reset names the receipt, the anchor `realm reset verify` looks for (FF-R-5)");
 
   const status = resetStatus(world.state, session.sessionId);
   assert.equal(status[0]?.state, "committed");

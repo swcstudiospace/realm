@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { selectionOf } from "../../src/daemon/client.js";
 import { runDriftCommand } from "../../src/cli/drift.js";
 import { writeDriftReport } from "../../src/health/drift-store.js";
+import { egressPhaseStore } from "../../src/runtime/egress-phase-store.js";
 import { AT, driftReport, INTERVAL_MS } from "../support/health-fixtures.js";
 
 type DriftDeps = Parameters<typeof runDriftCommand>[1];
@@ -142,4 +143,34 @@ void test("a workspace that does not resolve exits 1 with the catalogue code", (
   const result = runDriftCommand(["--workspace", "/no/such/workspace/anywhere"], deps);
   assert.equal(result.exitCode, 1);
   assert.equal(result.stdout, "POLICY_DENIED\n");
+});
+
+void test("FF-H-10: a dimension that could not be read this time is not clean: it exits 1 and says so, without calling the report drifted", () => {
+  const { deps, stateDir, session } = world();
+  writeDriftReport(stateDir, driftReport({ imageDigest: undefined, toolchainsLabel: undefined, hardeningFailures: undefined, unobserved: true }, session));
+  const text = runDriftCommand([], deps);
+  assert.equal(text.exitCode, 1);
+  assert.match(text.stdout, new RegExp(`session ${session} clean`), "no finding about the environment");
+  assert.match(text.stdout, /image: unavailable \(could not be read this time/);
+  assert.match(text.stdout, /policy: ok/);
+  assert.equal(runDriftCommand(["--json"], deps).exitCode, 1);
+});
+
+void test("FF-C-2: the confinement phase in force is shown beside the report, and a record the audit chain does not anchor shows nothing", () => {
+  const { deps, stateDir, session } = world();
+  writeDriftReport(stateDir, driftReport({}, session));
+  assert.equal(runDriftCommand([], deps).stdout.includes("egress phase"), false, "a session that persisted no phase shows none");
+  egressPhaseStore(stateDir, session, "fetch").write({ phase: "fetch", sandboxPhase: "fetch" });
+  assert.match(runDriftCommand([], deps).stdout, /egress phase: fetch \(0 switches; sandbox rendered from fetch\)/);
+  const json = JSON.parse(runDriftCommand(["--json"], deps).stdout) as { egressPhase?: { status: string; phase: string; seq: number } };
+  assert.ok(json.egressPhase !== undefined);
+  assert.equal(json.egressPhase.status, "present");
+  assert.equal(json.egressPhase.phase, "fetch");
+  // A switch with no line in the audit chain is a record nobody can vouch for.
+  egressPhaseStore(stateDir, session, "fetch").write({ phase: "install", sandboxPhase: "fetch" });
+  assert.match(runDriftCommand([], deps).stdout, /egress phase: unreadable/);
+  const forged = JSON.parse(runDriftCommand(["--json"], deps).stdout) as { egressPhase?: { status: string; phase?: string } };
+  assert.ok(forged.egressPhase !== undefined);
+  assert.equal(forged.egressPhase.status, "unreadable");
+  assert.equal(forged.egressPhase.phase, undefined, "no phase is shown for it");
 });

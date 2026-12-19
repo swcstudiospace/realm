@@ -21,9 +21,9 @@ export interface DriftCheckOptions {
 const FIX =
   "realm drift shows each expected and actual value; restart a drifted session (realm down, then realm up) so its sandbox is created again from the pinned image and the current policy; a stale or unreadable report means the sentinel is not running, so check the daemon";
 
-function driftedNames(report: DriftReport): string {
+function namesWith(report: DriftReport, status: "drifted" | "unavailable"): string {
   return report.dimensions
-    .filter((entry) => entry.status === "drifted")
+    .filter((entry) => entry.status === status)
     .map((entry) => entry.id)
     .join(", ");
 }
@@ -62,7 +62,9 @@ export function driftCheck(options: DriftCheckOptions): CheckResult {
     } else if (entry.reading.status === "present") {
       const { report } = entry.reading;
       if (report.drifted) {
-        problems.push(`session ${entry.sessionId} drifted: ${driftedNames(report)}`);
+        problems.push(`session ${entry.sessionId} drifted: ${namesWith(report, "drifted")}`);
+      } else if (report.dimensions.some((dimension) => dimension.status === "unavailable")) {
+        problems.push(`session ${entry.sessionId}: could not read ${namesWith(report, "unavailable")} at the last observation, so it is not shown to match`);
       } else if (isDriftReportStale(report, now)) {
         problems.push(`session ${entry.sessionId}: the report is stale, so the sentinel is not running`);
       }
