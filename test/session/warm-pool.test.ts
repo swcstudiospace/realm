@@ -397,12 +397,12 @@ void test("FF-K-8: the size is enforced at runtime: forged excess slots are trim
   assert.equal(r.pool.count(), 1, "a claim trims to the size first, then consumes one");
 });
 
-void test("FF-K-9: a disabled pool never reads the warm directory: an unreadable one fails no listing, claim or eviction", (t) => {
+void test("FF-K-9: a disabled pool's claim and eviction never read the warm directory, but its listing does and fails closed", (t) => {
   const r = rig(t, { size: 0 });
   // A regular file where the directory belongs makes every readdir fail with ENOTDIR.
   writeFileSync(warmPoolDirOf(r.stateDir), "not a directory");
-  assert.equal(r.pool.slotIds().length, 0);
-  assert.equal(r.pool.count(), 0);
+  assert.throws(() => r.pool.slotIds(), { code: "SCHEMA_INVALID" });
+  assert.throws(() => r.pool.count(), { code: "SCHEMA_INVALID" });
   assert.equal(r.pool.claim(), undefined);
   assert.equal(r.pool.evictOne(), undefined);
 
@@ -430,7 +430,10 @@ void test("FF-K-9: a disabled pool's replenishment reads nothing; a pool resized
   assert.equal(tick.pool.evictOne() !== undefined, true, "a bound request at the cap evicts one");
   assert.deepEqual(await tick.pool.replenish(), { filled: 0, failed: false });
   assert.equal(tick.pool.count(), 0, "the next tick removes the rest");
-  rmSync(warmPoolDirOf(tick.stateDir), { recursive: true });
-  writeFileSync(warmPoolDirOf(tick.stateDir), "not a directory");
-  assert.equal(tick.pool.slotIds().length, 0, "once empty, the disabled pool stops reading the directory");
+  // A slot file another process writes while this pool is off and holds none still counts against the cap.
+  const other = rig(t, { size: 1, stateDir: tick.stateDir });
+  await other.pool.replenish();
+  assert.equal(tick.pool.slotIds().length, 1, "a disabled pool counts a slot another process wrote");
+  assert.equal(tick.pool.evictOne() !== undefined, true, "and a bound request at the cap can evict it");
+  assert.equal(tick.pool.slotIds().length, 0);
 });

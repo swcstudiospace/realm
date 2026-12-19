@@ -71,17 +71,17 @@ skew is claimed at age 0, the freshness bound of a claimed slot is `maxAgeMs` pl
 
 ## A disabled pool
 
-With `size` 0 and no slot left on disk, the pool lists, claims, evicts and fills nothing and never reads
-`<stateDir>/warm`, so an unreadable warm directory cannot fail an admission or a replenishment tick of a daemon that
-runs no pool. Startup is the exception: adopt reads the directory whatever the `size`, so that slots left over from an
-earlier configuration are removed at the next start, and an unreadable warm directory still fails the daemon's start
-with `size` 0. A pool resized to 0 while
+With `size` 0 and no slot left on disk, the pool claims, evicts and fills nothing, and its claim, eviction and
+replenishment tick never read `<stateDir>/warm`. The listing the admission ledger counts reads the directory whatever
+the `size`, so a slot file any process writes into the same state directory counts against the session cap, and an
+unreadable warm directory fails the admission closed rather than counting nothing. Startup adopt also reads the
+directory whatever the `size`, so that slots left over from an earlier configuration are removed at the next start,
+and an unreadable warm directory fails the daemon's start with `size` 0. A pool resized to 0 while
 the daemon runs keeps listing its remaining slots, so the admission ledger still counts them against the session cap;
 the next replenishment tick or claim removes them, and a bound request at the cap evicts one before it is refused.
-Whether a disabled pool holds slots is the daemon process's own record, set by its writes and reads of the directory:
-a slot file that another process writes into the same state directory while the pool is off and holds none is not
-counted against the cap until something reads the directory again (the next start's adopt reaps it). The daemon is
-the one writer of `<stateDir>/warm`.
+Whether a disabled pool still holds slots to remove is the daemon process's own record, refreshed by every listing;
+a claim or eviction that empties the directory leaves it set until the next listing, which costs one extra read and
+never a wrong count.
 
 ## Restart
 

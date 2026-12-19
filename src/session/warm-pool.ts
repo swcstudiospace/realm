@@ -221,11 +221,10 @@ export class WarmPool {
   readonly #newSlotId: () => string;
   readonly #sleep: (ms: number) => Promise<void>;
   #inflight: Promise<WarmFillReport> | undefined;
-  // Slot files may exist on disk that the ledger must count. Set by a write and by every read of the directory, and cleared
-  // when a read finds none: a pool resized to 0 at runtime keeps listing its remaining slots until they are gone, and a pool
-  // that is off and holds none never touches the directory. The flag is this process's own view: slot files another process
-  // writes into the same state directory while this pool is off and holds none are not counted until a read sets it (the
-  // daemon is the one writer of `<stateDir>/warm`, and the next start's adopt reaps any such file).
+  // Slot files may exist on disk that the claim, eviction and replenishment paths of a disabled pool must remove. Set by a
+  // write and by every read of the directory (the ledger's slotIds() reads it on every reservation), and cleared when a read
+  // finds none. The consume paths (claim, evictOne, trim, reap) do not clear it: after they empty the directory the flag can
+  // stay set until the next read, which costs one extra listing and never a wrong count. The cap count never relies on it.
   #held = false;
   #stopTimer: (() => void) | undefined;
 
@@ -240,14 +239,10 @@ export class WarmPool {
   }
 
   // The ids of the slot files, sorted. Synchronous and cheap: the daemon's ledger calls it on every reservation. A file is
-  // listed by name only, so a corrupt slot still counts against the cap until it is reaped. A disabled pool (size 0) that holds
-  // no slot (startup adopt removed them) lists nothing and never touches the directory: an unreadable warm directory cannot
-  // fail the admissions of a daemon that runs no pool. A pool disabled at runtime still lists the slots it holds, so they stay
-  // counted against the cap until they are removed.
+  // listed by name only, so a corrupt slot still counts against the cap until it is reaped. The directory is read whatever
+  // the size, so a slot file any process wrote into the same state directory counts against the cap, and an unreadable
+  // warm directory fails the listing (closed) rather than counting nothing.
   slotIds(): string[] {
-    if (!this.#active()) {
-      return [];
-    }
     const ids = listSlotIds(this.#dir);
     this.#held = ids.length > 0;
     return ids;
@@ -440,7 +435,7 @@ export class WarmPool {
     return this.#options.policy().size === 0;
   }
 
-  // The pool may hold slot files the ledger must count: it is on, or it is off and has slots left to remove.
+  // The pool may hold slot files to claim or evict: it is on, or it is off and has slots left to remove.
   #active(): boolean {
     return !this.#disabled() || this.#held;
   }
