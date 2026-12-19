@@ -1760,12 +1760,12 @@
     {
       "file": "src/core/binding-receipt.ts",
       "name": "bindingChecksDigest",
-      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the check-set digest recompute, the verifier half of the contract — any provenance consumer re-derives a receipt's checksDigest with it; referenced only by tests until consumers wire in"
+      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the check-set digest recompute, the verifier half of the contract \u2014 any provenance consumer re-derives a receipt's checksDigest with it; referenced only by tests until consumers wire in"
     },
     {
-      "file": "src/core/binding-receipt.ts",
-      "name": "bindingReceiptDigest",
-      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt digest recompute, the verifier half of the contract — any provenance consumer re-derives a receipt's digest with it; referenced only by tests until consumers wire in"
+      "file": "src/session/lineage.ts",
+      "name": "LineageIo",
+      "reason": "Realm 20 E8 (SPE-51399): the two filesystem effects of a lineage publish; a documented test seam so a test can fail a write part way and prove no node or orphan is left"
     }
   ]
 }

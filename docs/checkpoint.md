@@ -9,7 +9,12 @@ The command is RES-04 (decision D19-6 and D19-9, `docs/integration/runtime-decis
 ```
 realm checkpoint create --workspace <absolute dir> --id <checkpoint-id>
 realm checkpoint restore --workspace <absolute dir> --id <checkpoint-id>
+realm checkpoint boundary --workspace <absolute dir> --phase <phase> [--label <label>] [--receipt <absolute file>]
+realm checkpoint lineage (--workspace <absolute dir> | --session <session-id>) [--json]
+realm checkpoint verify (--workspace <absolute dir> | --session <session-id>) [--head <hash>]
 ```
+
+`create` and `restore` are described first; [Phase-boundary snapshots](#phase-boundary-snapshots) and [Lineage](#lineage) describe the other three.
 
 - Both flags are required. Each is given once, in either order.
 - `--workspace` is an absolute path. It is resolved to its real path, so a symbolic link to the project names the same session as the project itself.
@@ -70,6 +75,8 @@ Restore replaces the workspace contents. The current entries under the root are 
 <state-dir>/checkpoints/<session-id>/<checkpoint-id>/
     manifest.json      the entry list: path, type, mode, size, link target or SHA-256
     tree/              the copy of the workspace tree
+<state-dir>/checkpoints/<session-id>/lineage.jsonl
+                       the session's lineage graph (see Lineage)
 ```
 
 - `<state-dir>` is the state directory from the runtime config.
@@ -113,3 +120,58 @@ A project that still has a registry entry is handled as before: the daemon's sta
   - The checkpoint lock could not be removed after the operation. The create or restore itself completed. Until this process exits, the lock still names it. After it exits, the next operation takes the lock over.
   - A restore committed, and its work directory could not be removed. The restore completed. The next operation removes the work directory.
   - A restore failed partway and its rollback could not put the original tree back in full. The restore did not complete. The work directory is kept, and the next operation recovers the original tree.
+
+## Phase-boundary snapshots
+
+`realm checkpoint boundary` takes a snapshot at a phase boundary that a loop declares. It is a thin layer over the checkpoint library above: the copy, the manifest, the lock, the quota gate and every refusal are the library's, and the library's semantics are unchanged.
+
+- `--phase` is required and `--label` is optional. Both must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`. `--workspace` is an absolute path, as for `create`.
+- The checkpoint id is derived from the phase and the label (`bnd-` and 24 hex digits), so the snapshot is **idempotent per session, phase and label**: a repeat takes nothing and returns the snapshot it made, with `"reused":true`, even while the sandbox is running. A repeat is refused with `SCHEMA_INVALID` if its checkpoint is gone from the disk or its manifest no longer matches the lineage node, because it would not be the snapshot it claims to be. Use another label for a second snapshot at the same phase.
+- The sandbox must be stopped, exactly as for `create`. A running sandbox is refused with `LOCK_CONFLICT`, and a sandbox that cannot be proven stopped with `REALM_NOT_ACTIVE`. The boundary does not stop or start a sandbox.
+- With a daemon, the command sends the daemon's `snapshot-boundary` control request (selection, `phase`, and optionally `label` and `receiptDigest`). The daemon proves the session stopped from its own controller. Without a daemon the command takes the snapshot in its own process, under the Podman proof described in [Stopped projects](#stopped-projects). A daemon's refusal is the command's result; it is not retried in the process.
+- `--receipt` names a binding receipt as `realm preflight` prints it. It must be a well-formed receipt whose own digest holds and whose workspace and session are the selected project's (`SCHEMA_INVALID` for a malformed or altered receipt, `POLICY_DENIED` for another project's). Its digest is recorded on the node as provenance. Its expiry is not checked, because a receipt issued at the start of a phase may have expired by the end of it.
+- One JSON line on stdout, exit 0: `{"command":"boundary","checkpointId":"…","nodeId":"…","phase":"…","label":"…","parents":["…"],"contentDigest":"…","receiptDigest":"…","seq":<n>,"hash":"…","reused":false}`. `label` and `receiptDigest` appear only when given. `hash` is the node's chain hash; a loop that pins it can later detect a truncated lineage (see [Lineage](#lineage)).
+- **Atomic.** The checkpoint is published whole by the library, then the lineage node is written. If the node cannot be written, the checkpoint the call just took is removed, so a failed boundary leaves no checkpoint and no node. If a crash falls between the two, the checkpoint stays without a node, and the next call for the same phase and label adopts it with the digest read back from the disk.
+- Each successful call, a repeat included, writes one audit line, `checkpoint.boundary`, carrying the content digest and no workspace content.
+
+## Lineage
+
+Every session has a lineage graph in `lineage.jsonl`, beside its checkpoints. A node stands for a point in the workspace's history; an edge is the parent relation.
+
+| Node kind | Written by | Parents |
+| --- | --- | --- |
+| `boundary` | `realm checkpoint boundary` | the lineage head |
+| `create` | `realm checkpoint create` and the `checkpoint_create` tool | the lineage head |
+| `restore` | `realm checkpoint restore` and the `checkpoint_restore` tool | the node it restored |
+| `adopted` | a restore of a checkpoint older than the lineage | none (a root) |
+
+- **A restore never rewrites history.** It appends a new `restore` node whose parent is the node it restored, with that node's content digest. The next snapshot then has the restore node as its parent, so a path from any node back to the root shows every restore it passed through. A restore that committed is never undone because its node could not be written: the failure is one `warning:` line on stderr and the exit code stays 0.
+- **A create that cannot be recorded is undone.** If the node cannot be written, the checkpoint the create just took is removed and the create fails, so there is no checkpoint outside the lineage. A create is also refused, before it copies anything, when the existing lineage does not verify.
+- **Node ids.** A node's id is its checkpoint id; a checkpoint id that is created again gets the checkpoint id with `:<seq>`, and a restore is `restore:<seq>`. Only the newest node of a checkpoint id is compared with the disk.
+- **The file is append-only and hash-chained.** Each line is one node in canonical JSON (keys sorted, no whitespace). It carries `seq` (1-based), `prev` (the hash of the line before it, 64 zeros for the first) and `hash`, the sha256 over the node's canonical body under the domain `realm-lineage-record`. Editing, deleting, reordering or inserting a line breaks the chain at a named line. A write publishes the old file plus one line as a whole new file (temporary file, sync, rename, directory sync) under the session lock, so a failed write leaves the old file intact and no temporary file.
+- **What the hash does not prove.** The hash proves self-consistency, not authorship: whoever can write the file can rewrite the whole chain, and a truncated tail still chains. A loop that must detect truncation records the `hash` of the last node it wrote (the `head` of `lineage` and `verify`) and passes it back as `verify --head`.
+- **Content digest.** A node records the sha256 of its checkpoint's `manifest.json`, which is the content identity of the copy. `verify` recomputes it from the disk. It covers the manifest, not the copied tree; a restore compares the tree with the manifest.
+
+### `realm checkpoint lineage`
+
+Prints the graph. `--session <session-id>` names the session directly; `--workspace` derives it as `create` does. No daemon and no sandbox are consulted. With `--json`, one line: `{"command":"lineage","sessionId":"…","head":"<hash>|null","records":<n>,"nodes":[…],"edges":[{"from":"<parent id>","to":"<node id>"}]}`. Without it, a header line (`session <id> head <hash>`) and one tab-separated line per node: `seq`, id, kind, `parents=<ids>`, `phase[/label]`, the first 12 digits of the content digest, and the creation time. A lineage that fails any check is refused with `SCHEMA_INVALID`; run `verify` for the reason.
+
+### `realm checkpoint verify`
+
+Checks the whole lineage and prints one JSON line, `{"command":"verify","sessionId":"…","ok":<bool>,"records":<n>,"head":"<hash>|null","issues":[…],"unavailable":[…]}`. Exit 0 when `ok`, exit 1 otherwise. Each issue is `{"kind":"…"}` with the 1-based `seq` and node `id` where known. The kinds:
+
+| Kind | What it means |
+| --- | --- |
+| `malformed` | A line is not a valid node, has an unknown key, or the file ends without a newline (a cut tail). |
+| `bad-sequence` | A line's `seq` is not its position. |
+| `broken-chain` | A line's `prev` is not the hash of the line before it: a line was deleted, inserted or reordered. |
+| `bad-hash` | A line's `hash` does not match its fields: the line was edited. |
+| `duplicate-id` | Two nodes have the same id. |
+| `dangling-parent` | A node names a parent that is not in the file. |
+| `forward-parent` | A node names a parent that comes after it. |
+| `cycle` | The parent relation has a cycle, which a valid append never makes. |
+| `digest-mismatch` | A checkpoint's `manifest.json` no longer hashes to its node's digest, or a restore node's digest differs from the node it restored. |
+| `unreadable-checkpoint` | A checkpoint's manifest exists but cannot be read. |
+| `head-mismatch` | `--head` was given and the last node's hash is another (a truncated or replaced tail). An empty lineage's head is 64 zeros. |
+
+`unavailable` lists checkpoint ids whose directory or manifest is gone from the disk, for example evicted by a quota. That is history, not a failure, and does not change the exit code. An absent lineage verifies as empty.

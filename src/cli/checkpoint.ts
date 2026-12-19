@@ -42,13 +42,18 @@ import { readRuntimeConfigFile } from "../runtime/config-file.js";
 import { defaultPolicyPath, podmanSocketPath, resolveConfigPath } from "../runtime/host-paths.js";
 import { LibpodClient, type LibpodContainerSummary } from "../runtime/libpod-client.js";
 import { OPENSHELL_SANDBOX_NAME_LABEL_KEY, realmSandboxName } from "../runtime/openshell.js";
+import { type CheckpointResult, type CheckpointScope, type SandboxRunning } from "../session/checkpoint.js";
+import { restoreRecorded, snapshotRecorded, takeBoundarySnapshot } from "../session/checkpoint-lineage.js";
+import { requestBoundarySnapshot } from "../daemon/boundary.js";
 import {
-  restoreWorkspace,
-  snapshotWorkspace,
-  type CheckpointResult,
-  type CheckpointScope,
-  type SandboxRunning,
-} from "../session/checkpoint.js";
+  boundaryOutput,
+  parseBoundaryArgs,
+  parseLineageArgs,
+  readReceiptDigest,
+  runLineageCommand,
+  type BoundaryArgs,
+  type LineageArgs,
+} from "./checkpoint-lineage.js";
 import { duBytes, listCheckpointRecords, nodeFsSeams } from "../quotas/inventory.js";
 import {
   checkQuotaFit,
@@ -62,6 +67,9 @@ import { lookupPairs, recordPair, type CheckpointPairInput } from "../session/pa
 
 export const CHECKPOINT_USAGE =
   "realm checkpoint: usage: realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>" +
+  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--receipt <absolute file>]" +
+  " | realm checkpoint lineage (--workspace <absolute path> | --session <sessionId>) [--json]" +
+  " | realm checkpoint verify (--workspace <absolute path> | --session <sessionId>) [--head <hash>]" +
   " | realm checkpoint pairs --graph <graphId>" +
   " | realm checkpoint record-pair --session <sessionId> --realm <snapshotId> --substrate <substrateId> [--graph <graphId>]";
 
@@ -81,6 +89,9 @@ export interface CheckpointDeps {
   readonly inspectContainer?: (containerName: string) => Promise<unknown>;
   // The filtered libpod listing, including stopped containers (default: the host Podman socket).
   readonly listContainersByLabel?: LibpodClient["listContainersByLabel"];
+  // Asks the daemon for a boundary snapshot (default requestBoundarySnapshot). A daemon that is not there rejects with
+  // DaemonAbsentError, and the command then runs the snapshot in this process, under the same stopped-sandbox proof.
+  readonly requestBoundary?: typeof requestBoundarySnapshot;
 }
 
 interface CheckpointArgs {
@@ -241,16 +252,54 @@ async function listThroughPodman(env: EnvironmentLike, key: string, value: strin
   }
   return new LibpodClient(socketPath).listContainersByLabel(key, value);
 }
+// The refusal when no state directory can be resolved: usage, exit 2, with the loader's catalogue code.
+function configRefusal(code: ErrorCode): CliResult {
+  return {
+    exitCode: 2,
+    stdout: "",
+    stderr: `realm checkpoint: cannot resolve a state directory (the realm config file under an absolute XDG_CONFIG_HOME or HOME must be present and valid) (${code})\n`,
+  };
+}
+
+// lineage and verify read the lineage file under the state directory: no daemon, no sandbox.
+function runLineage(args: LineageArgs, deps: CheckpointDeps): CliResult {
+  const resolved = configOf(deps);
+  if (!("config" in resolved)) {
+    return configRefusal(resolved.code);
+  }
+  try {
+    return runLineageCommand(args, resolved.config.stateDir);
+  } catch (error) {
+    return refusal(error);
+  }
+}
+
+// The boundary snapshot through a daemon that answers. Undefined when no daemon is there, so the caller runs it in this
+// process; every other outcome, a refusal included, is the command's result.
+async function boundaryViaDaemon(
+  deps: CheckpointDeps,
+  stateRoot: string,
+  selection: ControlSelection,
+  args: BoundaryArgs,
+): Promise<CliResult | undefined> {
+  try {
+    const result = await (deps.requestBoundary ?? requestBoundarySnapshot)(controlSocketPath(stateRoot), selection, {
+      phase: args.phase,
+      ...(args.label === undefined ? {} : { label: args.label }),
+      ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
+    });
+    return boundaryOutput(result);
+  } catch (error) {
+    return error instanceof DaemonAbsentError ? undefined : refusal(error);
+  }
+}
+
 // The checkpoint pair surfaces (R5): a lookup prints the pair set for a graph as JSON; record-pair writes one
 // realm-first pair and prints it back. Both need only the state directory, never the daemon.
 function runPairsCommand(args: PairsArgs | RecordPairArgs, deps: CheckpointDeps): CliResult {
   const resolved = configOf(deps);
   if (!("config" in resolved)) {
-    return {
-      exitCode: 2,
-      stdout: "",
-      stderr: `realm checkpoint: cannot resolve a state directory (the realm config file under an absolute XDG_CONFIG_HOME or HOME must be present and valid) (${resolved.code})\n`,
-    };
+    return configRefusal(resolved.code);
   }
   const { stateDir } = resolved.config;
   try {
@@ -276,26 +325,35 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
   if (pairsArgs !== undefined) {
     return runPairsCommand(pairsArgs, deps);
   }
-  const args = parseCheckpointArgs(words);
-  if (args === undefined) {
+  const lineageArgs = parseLineageArgs(words);
+  if (lineageArgs !== undefined) {
+    return runLineage(lineageArgs, deps);
+  }
+  const parsed = parseBoundaryArgs(words) ?? parseCheckpointArgs(words);
+  if (parsed === undefined) {
     return { exitCode: 2, stdout: "", stderr: `${CHECKPOINT_USAGE}\n` };
   }
   const resolved = configOf(deps);
   if (!("config" in resolved)) {
-    return {
-      exitCode: 2,
-      stdout: "",
-      stderr: `realm checkpoint: cannot resolve a state directory (the realm config file under an absolute XDG_CONFIG_HOME or HOME must be present and valid) (${resolved.code})\n`,
-    };
+    return configRefusal(resolved.code);
   }
   const { config } = resolved;
   const stateRoot = config.stateDir;
   // The same selection realm status --workspace makes: the canonical root and the session it maps to.
   let selection: ControlSelection;
   try {
-    selection = selectionOf(args.workspace);
+    selection = selectionOf(parsed.workspace);
   } catch (error) {
     return refusal(error);
+  }
+  // A receipt is read and checked against the selected project before anything else happens.
+  let args: CheckpointArgs | BoundaryArgs = parsed;
+  if (parsed.command === "boundary" && parsed.receiptFile !== undefined) {
+    try {
+      args = { ...parsed, receiptDigest: readReceiptDigest(parsed.receiptFile, selection) };
+    } catch (error) {
+      return refusal(error);
+    }
   }
   // A registered project uses its entry as it is. An unregistered one (the usual state after realm down) is pinned in
   // memory under the policy and the workspace root, before the daemon is touched; nothing is written either way.
@@ -312,6 +370,12 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
     }
   } catch (error) {
     return refusal(error);
+  }
+  if (args.command === "boundary") {
+    const answered = await boundaryViaDaemon(deps, stateRoot, selection, args);
+    if (answered !== undefined) {
+      return answered;
+    }
   }
   let client: DaemonClient;
   try {
@@ -366,7 +430,7 @@ async function labelledContainersOf(
 // Anything else refuses.
 async function runAgainstDaemon(
   client: DaemonClient,
-  args: CheckpointArgs,
+  args: CheckpointArgs | BoundaryArgs,
   entry: WorkspaceEntry,
   stateRoot: string,
   podman: PodmanProof | undefined,
@@ -454,12 +518,12 @@ async function quotaRefusal(
 // Runs the library operation for the scope and formats its result. A refusal is thrown for the caller to map,
 // except a quota refusal on create, which carries its advice.
 async function runLibrary(
-  args: CheckpointArgs,
+  args: CheckpointArgs | BoundaryArgs,
   scope: CheckpointScope,
   quota: QuotaLimits,
 ): Promise<CliResult> {
   if (args.command === "restore") {
-    const result: CheckpointResult = await restoreWorkspace({ ...scope, checkpointId: args.checkpointId });
+    const result: CheckpointResult = await restoreRecorded({ ...scope, checkpointId: args.checkpointId });
     return {
       exitCode: 0,
       stdout: `${JSON.stringify({ command: args.command, checkpointId: args.checkpointId, entries: result.manifest.entries.length })}\n`,
@@ -468,7 +532,18 @@ async function runLibrary(
     };
   }
   try {
-    const result: CheckpointResult = await snapshotWorkspace({
+    if (args.command === "boundary") {
+      return boundaryOutput(
+        await takeBoundarySnapshot({
+          ...scope,
+          quota,
+          phase: args.phase,
+          ...(args.label === undefined ? {} : { label: args.label }),
+          ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
+        }),
+      );
+    }
+    const result: CheckpointResult = await snapshotRecorded({
       ...scope,
       checkpointId: args.checkpointId,
       quota,

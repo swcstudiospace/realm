@@ -63,7 +63,8 @@ import { runSandboxExec } from "../runtime/session-execution.js";
 import { readCheckpointRecords } from "../audit/checkpoint-chain.js";
 import { listCheckpointRecords } from "../quotas/inventory.js";
 import { executeRollback, planRollback, type ReplayDeps, type RollbackPlan, type RollbackReceipt } from "../rollback/replay.js";
-import { restoreWorkspace, snapshotWorkspace, type SandboxRunning } from "../session/checkpoint.js";
+import type { SandboxRunning } from "../session/checkpoint.js";
+import { restoreRecorded, snapshotRecorded } from "../session/checkpoint-lineage.js";
 import { runHeal, type HealReport } from "../doctor/heal.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import {
@@ -592,7 +593,8 @@ export class ToolDispatcher {
     return { entry, sandboxRunning };
   }
 
-  // Checkpoint create and restore run the session checkpoint library unchanged, catalogue codes and all.
+  // Checkpoint create and restore run the session checkpoint library unchanged, catalogue codes and all, and record each
+  // in the session's lineage graph (src/session/checkpoint-lineage.ts).
   // Neither is wrapped in TOOL_CALL_TIMEOUT_MS: the library bounds every copy and move step itself, and
   // abandoning the await here would leave its lock and work directory to recovery while the caller was
   // already told the call timed out.
@@ -603,7 +605,7 @@ export class ToolDispatcher {
       scope,
       async () => {
         const { entry, sandboxRunning } = this.#checkpointScope();
-        const result = await snapshotWorkspace({
+        const result = await snapshotRecorded({
           entry,
           stateRoot: this.deps.stateDir,
           sandboxRunning,
@@ -623,7 +625,7 @@ export class ToolDispatcher {
       scope,
       async () => {
         const { entry, sandboxRunning } = this.#checkpointScope();
-        const result = await restoreWorkspace({
+        const result = await restoreRecorded({
           entry,
           stateRoot: this.deps.stateDir,
           sandboxRunning,

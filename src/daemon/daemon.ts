@@ -69,6 +69,7 @@ import {
   type SocketDirDeps,
   type Tenancy,
 } from "./channel.js";
+import { runSnapshotBoundary } from "./boundary.js";
 import { createHostBootRecorder } from "./host-boot.js";
 import {
   defaultConnectSocket,
@@ -963,6 +964,15 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           return refusalReply(id, error);
         }
       }
+      case "snapshot-boundary":
+        return {
+          id,
+          result: await runSnapshotBoundary(
+            { stateDir, quota: config, logger },
+            resolveTarget(requireSelection(selection)),
+            parseControlSelection(method, params).boundary,
+          ),
+        };
       case "capability-attach": {
         const resolved = resolveTarget(requireSelection(selection));
         if (resolved.entry === null) {
@@ -1102,7 +1112,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // connection: tool (the dispatcher bounds each call; per-path locks and the synchronous audit
   // append keep concurrent calls safe) and the read-only status, metrics and doctor. Every other
   // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
-  // rollback-execute) is an ordering barrier: it waits for every connection's in-flight dispatches
+  // rollback-execute, snapshot-boundary) is an ordering barrier: it waits for every connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
   const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor"];
   // The most concurrent-method dispatches the daemon may have in flight at once,
