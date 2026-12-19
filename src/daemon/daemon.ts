@@ -30,7 +30,6 @@ import { createRealmHandle, type RealmHandle } from "../realm/compose.js";
 import { executeRollback, planRollback } from "../rollback/replay.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import { phaseEgressFor } from "../runtime/egress-contract.js";
-import { runDesktopAttachRoute } from "../runtime/desktop-transport.js";
 import { MAX_CONCURRENT_SESSIONS } from "../runtime/hardening.js";
 import { readHostProcStatus } from "../runtime/kernel-caps.js";
 import { productionOpenShellRunner } from "../runtime/session-execution.js";

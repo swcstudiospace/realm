@@ -60,15 +60,12 @@ function defaultOf(property: SchemaProperty): unknown {
   return Object.fromEntries(Object.entries(property.properties).map(([key, member]) => [key, defaultOf(member)]));
 }
 // A key whose schema declares no default (brokers: absent means none declared) is absent from a loaded policy, not undefined.
-const DEFAULTS = Object.fromEntries(
-  Object.entries(schema.properties)
-    .map(([key, property]) => [key, defaultOf(property)] as const)
-    .filter(([, value]) => value !== undefined),
-// A top-level key whose schema states no default (confinement) is absent from a defaulted policy.
+// So is a top-level key whose schema states no default but has members (confinement).
 const DEFAULTS = Object.fromEntries(
   Object.entries(schema.properties)
     .filter(([, property]) => "default" in property || property.properties === undefined)
-    .map(([key, property]) => [key, defaultOf(property)]),
+    .map(([key, property]) => [key, defaultOf(property)] as const)
+    .filter(([, value]) => value !== undefined),
 );
 const TOKEN_SCHEMA = schema.properties["capabilityTokens"]?.properties ?? {};
 const TOKEN_MODES = TOKEN_SCHEMA["mode"]?.enum as readonly CapabilityTokenMode[];

@@ -96,6 +96,8 @@ export interface BrokerCapabilityPolicy {
   readonly paths: readonly string[];
   readonly ttlSeconds?: number;
   readonly rate?: BrokerRatePolicy;
+}
+
 // One phase's egress contract, as the confinement overlay carries it (Realm 20, E10).
 export interface ConfinementPhaseContract {
   readonly id: string;

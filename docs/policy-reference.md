@@ -26,13 +26,11 @@ Loading rules (`loadPolicyFile`, `src/core/policy.ts`):
   roots (both sides canonicalized with `realpathSync`, segment comparison so
   `/ws-other` is not inside `/ws`, equality counts as inside); violation, or a
   root that cannot be canonicalized, throws `POLICY_DENIED`
-  (`assertPolicyOutsideRoots`, with `canonical` and `isInside`,
-  `src/core/policy.ts`).
+  (`assertPolicyOutsideRoots`, with `canonical` in `src/core/policy.ts` and
+  `isPathInside` in `src/core/confinement-graph.ts`).
 - The brokered capability registry (`compileBrokerRegistry`, `src/core/broker-registry.ts`) is compiled
   from `gitCredentials` and `brokers` at load; an invalid declaration, a duplicate id or the reserved
   id `git` throws `SCHEMA_INVALID` (see `brokers`).
-  (`assertPolicyOutsideRoots`, with `canonical` in `src/core/policy.ts` and
-  `isPathInside` in `src/core/confinement-graph.ts`).
 - A policy that names `confinement.overlayPath` is merged with that overlay at load
   (`loadPolicyFile` and `loadPolicyFileDetailed`; see `confinement`). `loadBasePolicyFile` returns the
   policy exactly as the file states it, and is what `realm confinement derive` and the `confinement`

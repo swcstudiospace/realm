@@ -22,7 +22,6 @@ import { createBroker, type Broker, type BrokerResolver } from "../daemon/broker
 import { createFileTokenResolver } from "../daemon/file-token-source.js";
 import type { GitCredentialResolver } from "../daemon/git-broker.js";
 import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
-import { createGitBroker, type GitCredentialResolver } from "../daemon/git-broker.js";
 import { runHostGit, spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
 import { createGitBrokerRelay, type RelaySpawner } from "../daemon/git-broker-relay.js";
 import { createHostCredentialResolver } from "../daemon/git-credential-source.js";
