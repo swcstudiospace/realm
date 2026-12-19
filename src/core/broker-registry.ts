@@ -39,7 +39,9 @@ const MAX_CAPABILITIES = 16;
 const MAX_REQUEST_PATH_CHARS = 200;
 const MAX_TOKEN_FILE_CHARS = 4096;
 
+// A capability id: lower-case letter first, then lower-case letters, digits and hyphens, at most 63 characters.
 export const CAPABILITY_ID_PATTERN = /^[a-z][a-z0-9-]{0,62}$/;
+// A lower-case DNS host name: letters, digits, dots and hyphens, starting and ending with a letter or digit.
 export const HOST_PATTERN = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
 const USERNAME_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 // The path git sends with credential.useHttpPath: owner/name with an optional .git suffix and slashes at the ends.
