@@ -8,6 +8,11 @@
       "reason": "D-1306 test-only seam: the forecast shape BudgetReporter.forecast receives, referenced by the budget gate tests"
     },
     {
+      "file": "src/capability/gate.ts",
+      "name": "CapabilityVerdict",
+      "reason": "D-1306 test-only seam: the verdict shape of the capability gate, referenced by the gate tests"
+    },
+    {
       "file": "src/host/confinement/landlock-rules.ts",
       "name": "LANDLOCK_ABI_UNIX_CONNECT_MIN",
       "reason": "P-SPE-26 test-only seam: the first Landlock ABI with unix-socket CONNECT, named by the confinement rules tests; src importers dropped it when ssh-session began threading the probed ABI instead of the constant"

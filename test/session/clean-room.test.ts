@@ -18,11 +18,14 @@ import {
 type CleanRoomExecOutcome = Awaited<ReturnType<CleanRoomPorts["exec"]>>;
 
 const STAGE_DIGEST = "d".repeat(64);
+const STAGE_COMMIT = "e".repeat(40);
 
 interface Behaviour {
   reserveError?: Error;
   stageError?: Error;
   openError?: Error;
+  // What the open port answers: the isolation its applied policy proved. Defaults to the required one.
+  openIsolation?: CleanRoomIsolation;
   exec?: () => Promise<CleanRoomExecOutcome>;
   closeError?: Error;
   disposeError?: Error;
@@ -71,7 +74,9 @@ function fake(behaviour: Behaviour = {}): Fake {
     },
     stage: (roomId, source) => {
       log.push(`stage:${roomId}:${source.kind}`);
-      return behaviour.stageError === undefined ? Promise.resolve({ dir: "/stage/room", digest: STAGE_DIGEST }) : Promise.reject(behaviour.stageError);
+      return behaviour.stageError === undefined
+        ? Promise.resolve({ dir: "/stage/room", digest: STAGE_DIGEST, ...(source.kind === "ref" ? { commit: STAGE_COMMIT } : {}) })
+        : Promise.reject(behaviour.stageError);
     },
     dispose: () => {
       log.push("dispose");
@@ -80,7 +85,7 @@ function fake(behaviour: Behaviour = {}): Fake {
     open: (roomId, _staged, isolation) => {
       log.push(`open:${roomId}`);
       isolations.push(isolation);
-      return behaviour.openError === undefined ? Promise.resolve() : Promise.reject(behaviour.openError);
+      return behaviour.openError === undefined ? Promise.resolve(behaviour.openIsolation ?? isolation) : Promise.reject(behaviour.openError);
     },
     exec: (roomId, argv) => {
       log.push(`exec:${roomId}:${argv.join(" ")}`);
@@ -146,8 +151,42 @@ void test("E14: the room is always opened under egress denied, no git credential
 void test("E14: a git ref source is carried to the receipt with the digest the stage reported", async () => {
   const f = fake();
   const receipt = await runCleanRoom(f.ports, { ...REQUEST, source: { kind: "ref", ref: "release/1.0" } });
-  assert.deepEqual(receipt.source, { kind: "ref", ref: "release/1.0", digest: STAGE_DIGEST });
+  assert.deepEqual(receipt.source, { kind: "ref", ref: "release/1.0", commit: STAGE_COMMIT, digest: STAGE_DIGEST });
   assert.ok(f.log.includes("stage:c000000000aa:ref"));
+});
+
+void test("FF-K-2: a room whose open answers a weaker isolation ends before the command runs, is torn down and issues no receipt", async () => {
+  const weaker: CleanRoomIsolation = { egress: "denied", gitCredentials: "off", hostSecrets: "none" };
+  const f = fake({ openIsolation: { ...weaker, egress: "allowed" } as unknown as CleanRoomIsolation });
+  await assert.rejects(runCleanRoom(f.ports, REQUEST), codeOf("POLICY_DENIED"));
+  assert.ok(!f.log.some((line) => line.startsWith("exec:")), "no command ran in a room that was not isolated");
+  assert.ok(f.log.includes("close:c000000000aa"));
+  assert.equal(f.log.at(-1), "auditEnd:POLICY_DENIED:no-receipt");
+});
+
+void test("FF-K-4: a gate request refuses a checkpoint source before anything is audited, reserved or built, and accepts a ref", async () => {
+  const refused = fake();
+  await assert.rejects(runCleanRoom(refused.ports, { ...REQUEST, gate: true }), codeOf("POLICY_DENIED"));
+  assert.deepEqual(refused.log, []);
+  const accepted = fake();
+  const receipt = await runCleanRoom(accepted.ports, { ...REQUEST, source: { kind: "ref", ref: "main" }, gate: true });
+  assert.equal(receipt.gate, true);
+  assert.equal(receipt.source.kind, "ref");
+  assert.equal((await runCleanRoom(fake().ports, REQUEST)).gate, false);
+});
+
+void test("FF-K-4: a builder that passed where the clean room failed is a recorded mismatch, and agreement is a recorded match", async () => {
+  const contaminated = fake({ exec: () => Promise.resolve({ exitCode: 1, stdout: "", stderr: "cannot find ./generated.js\n", truncated: false }) });
+  const bad = await runCleanRoom(contaminated.ports, { ...REQUEST, builder: { exitCode: 0 } });
+  assert.equal(bad.exitCode, 1);
+  assert.equal(bad.comparison?.matches, false);
+  assert.equal(bad.comparison.exitCodeMatches, false);
+  const good = await runCleanRoom(fake().ports, { ...REQUEST, builder: { exitCode: 0 } });
+  assert.equal(good.comparison?.matches, true);
+  const digest = (await runCleanRoom(fake().ports, REQUEST)).outputDigest;
+  assert.equal((await runCleanRoom(fake().ports, { ...REQUEST, builder: { exitCode: 0, outputDigest: digest } })).comparison?.matches, true);
+  assert.equal((await runCleanRoom(fake().ports, { ...REQUEST, builder: { exitCode: 0, outputDigest: "f".repeat(64) } })).comparison?.outputDigestMatches, false);
+  assert.equal((await runCleanRoom(fake().ports, REQUEST)).comparison, null);
 });
 
 void test("E14: a failing command is a receipt with its exit code, and the room is torn down", async () => {
@@ -237,6 +276,8 @@ void test("E14: a request that is not a verifiable one is refused before anythin
     { ...REQUEST, timeoutMs: 1.5 },
     { ...REQUEST, source: { kind: "ref", ref: "--upload-pack=evil" } },
     { ...REQUEST, source: { kind: "checkpoint", id: "../x" } },
+    { ...REQUEST, builder: { exitCode: 1.5 } },
+    { ...REQUEST, builder: { exitCode: 0, outputDigest: "not-a-digest" } },
   ];
   for (const request of bad) {
     const f = fake();

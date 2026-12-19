@@ -3,7 +3,10 @@
 // (`git archive`, which reads objects and writes nothing), extracted into a fresh private directory. The directory lives under
 // `<workspace root>/.realm-clean-rooms/<room id>`, because the compute driver mounts only directories inside the configured
 // workspace root; a bound workspace that contains that directory (the workspace is the root itself) is refused, since the copy
-// would then be written into it. The copy is removed after the room is gone.
+// would then be written into it, and so is the staging while ANY live session's workspace contains it: that session mounts the
+// staging area and its builder could read another project's copy or change a copy before its sandbox starts (FF-K-7). A session
+// that binds the root after a copy was staged is not seen by this check; the copy lives only for the room's own bound. The copy
+// is removed after the room is gone.
 
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, readdir, rm } from "node:fs/promises";
@@ -44,15 +47,22 @@ export function isCleanRoomSource(value: unknown): value is CleanRoomSource {
   return false;
 }
 
-// Runs `git archive --format=tar <ref>` in the workspace and returns the archive. Production is runHostGitArchive
-// (src/daemon/git-broker-host.ts); a test passes a fake.
-export type GitArchiveRunner = (ref: string, workspaceDir: string) => Promise<Buffer>;
+// Runs `git archive --format=tar <revision>` in the workspace and returns the archive. The revision is the commit id the
+// resolver returned, never the mutable ref. Production is runHostGitArchive (src/daemon/git-broker-host.ts); a test passes a fake.
+export type GitArchiveRunner = (revision: string, workspaceDir: string) => Promise<Buffer>;
 
-// A copy on disk: its real path and the digest of the source it was built from.
+// Resolves a ref of the workspace to the commit id it names now (`git rev-parse --verify <ref>^{commit}`). Production is
+// runHostGitResolve; a test passes a fake.
+export type GitResolveRunner = (ref: string, workspaceDir: string) => Promise<string>;
+
+// A copy on disk: its real path, the digest of the source it was built from and, for a git ref, the commit it resolved to.
 export interface StagedCleanRoom {
   readonly dir: string;
   readonly digest: string;
+  readonly commit?: string;
 }
+
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export interface StageDeps {
   readonly stateDir: string;
@@ -62,6 +72,9 @@ export interface StageDeps {
   readonly workspace: PinnedRoot;
   readonly workspaceSessionId: string;
   readonly archive: GitArchiveRunner;
+  readonly resolve: GitResolveRunner;
+  // The workspaces of the sessions that are live now (rooms included): none may contain the staging area.
+  readonly liveWorkspaces: () => readonly PinnedRoot[];
 }
 
 // Makes every directory of a tree owner-accessible, then removes it. A checkpoint can hold a read-only directory, and a
@@ -94,8 +107,8 @@ async function makeRemovable(path: string): Promise<void> {
 export async function stageCleanRoom(deps: StageDeps, roomId: string, source: CleanRoomSource): Promise<StagedCleanRoom> {
   const root = join(deps.workspaceRoot, CLEAN_ROOM_STAGE_DIR);
   const dir = join(root, roomId);
-  if (isInsideRoot(deps.workspace, dir)) {
-    // The workspace contains the staging area: building the copy would write into it.
+  if ([deps.workspace, ...deps.liveWorkspaces()].some((workspace) => isInsideRoot(workspace, root))) {
+    // A workspace contains the staging area: building the copy would write into it, or a live session would mount it.
     throw makeRealmError("POLICY_DENIED", "PATH_ESCAPE");
   }
   await mkdir(root, { recursive: true, mode: STAGE_MODE });
@@ -109,21 +122,26 @@ export async function stageCleanRoom(deps: StageDeps, roomId: string, source: Cl
     throw makeRealmError(errnoOf(error) === "EEXIST" ? "SANDBOX_NAME_IN_USE" : "POLICY_DENIED");
   }
   try {
-    const digest = await fill(deps, dir, source);
-    return { dir, digest };
+    return await fill(deps, dir, source);
   } catch (error: unknown) {
     await removeStagedTree(dir);
     throw error;
   }
 }
 
-async function fill(deps: StageDeps, dir: string, source: CleanRoomSource): Promise<string> {
+async function fill(deps: StageDeps, dir: string, source: CleanRoomSource): Promise<StagedCleanRoom> {
   if (source.kind === "checkpoint") {
-    return exportCheckpointTree(deps.stateDir, deps.workspaceSessionId, source.id, dir);
+    return { dir, digest: await exportCheckpointTree(deps.stateDir, deps.workspaceSessionId, source.id, dir) };
   }
-  const archive = await deps.archive(source.ref, deps.workspace.realPath);
+  // The ref is resolved once and the archive is of that commit: the ref moving between the two cannot change what is staged,
+  // and the receipt names the commit that was.
+  const commit = await deps.resolve(source.ref, deps.workspace.realPath);
+  if (!COMMIT_ID.test(commit)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  const archive = await deps.archive(commit, deps.workspace.realPath);
   await extractTar(archive, dir);
-  return createHash("sha256").update(archive).digest("hex");
+  return { dir, digest: createHash("sha256").update(archive).digest("hex"), commit };
 }
 
 // The startup sweep of the staging area (FF-K-6). A daemon that crashed mid-room, or a stage that finished after its bound,

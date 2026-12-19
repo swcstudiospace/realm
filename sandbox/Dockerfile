@@ -15,7 +15,7 @@
 # https://github.com/NVIDIA/OpenShell at one commit, and downloads the crates named by
 # that source's Cargo.lock from crates.io. The agentos-builder and runtime stages' npm ci
 # download npm packages. The runtime stage also installs its pinned dev tools from the
-# same bookworm archive with apt and fetches pnpm at PNPM_VERSION with corepack prepare,
+# same bookworm archive with apt and fetches pnpm at PNPM_VERSION (checked against PNPM_SHA512) with corepack prepare,
 # so both work offline at run time. The toolchain stages download the rust archive from
 # static.rust-lang.org, the .NET SDK from builds.dotnet.microsoft.com, typescript from
 # the npm registry and the bun binary from the npm registry (@oven/bun-linux-x64), each
@@ -110,6 +110,10 @@ ARG OPENSHELL_TAG=v0.1.5
 # the host pnpm (`pnpm --version` on the build host, 2026-12-14: 11.8.0) so
 # a lockfile written inside the realm and one on the host agree.
 ARG PNPM_VERSION=11.8.0
+# The sha512 of that exact pnpm tarball as the npm registry publishes it (`npm view pnpm@11.8.0 dist.integrity`, base64
+# decoded to hex, 2026-12-19). corepack prepare checks the downloaded tarball against it, so the pnpm a build installs is
+# content-addressed, not just version-pinned. Bump it together with PNPM_VERSION.
+ARG PNPM_SHA512=c1f5e7c4cb241c8f174b743851d82f42b802324afc8b0f116b96adb15aa06664948dde36960a3ba1079ba5b4b29dd0140135b94b5b5f5263592249d68e555f26
 # The pinned build time, in epoch seconds (2026-12-19T00:00:00Z). scripts/image/build-image.mjs
 # passes it to podman as --timestamp and as this build argument, from the determinism section
 # of sandbox/expected-digests.json; npm run check:image-determinism fails when the two differ.
@@ -427,6 +431,7 @@ ARG AGENTOS_PROBE_SHA256
 ARG OPENSHELL_REVISION
 ARG OPENSHELL_TAG
 ARG PNPM_VERSION
+ARG PNPM_SHA512
 ARG RUN_CODE_SHA256
 ARG RUST_VERSION
 ARG DOTNET_SDK_VERSION
@@ -507,7 +512,7 @@ RUN corepack enable
 USER sandbox
 RUN set -eu; \
     export HOME=/scratch/home; \
-    corepack prepare "pnpm@${PNPM_VERSION}" --activate; \
+    corepack prepare "pnpm@${PNPM_VERSION}+sha512.${PNPM_SHA512}" --activate; \
     git config --global --add safe.directory /workspace; \
     git config --global --add safe.directory '*'; \
     pnpm --version >/dev/null; \

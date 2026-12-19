@@ -21,17 +21,18 @@ import {
   type GitArchiveRunner,
   type StageDeps,
 } from "../../src/session/clean-room-stage.js";
-import { runHostGitArchive } from "../../src/daemon/git-broker-host.js";
+import { runHostGitArchive, runHostGitResolve } from "../../src/daemon/git-broker-host.js";
 import { dir, file, symlinkEntry, tar } from "../support/tar-fixture.js";
 import { treeDigest } from "../support/tree-digest.js";
 
 const SESSION = "p0123456789ab";
+const COMMIT = "c".repeat(40);
 
 interface Layout {
   readonly root: string;
   readonly stateDir: string;
   readonly workspace: string;
-  readonly deps: (archive?: GitArchiveRunner) => StageDeps;
+  readonly deps: (archive?: GitArchiveRunner, overrides?: Partial<StageDeps>) => StageDeps;
 }
 
 function makeTreeWritable(path: string): void {
@@ -61,12 +62,15 @@ function layout(t: TestContext): Layout {
     root,
     stateDir,
     workspace,
-    deps: (archive) => ({
+    deps: (archive, overrides) => ({
       stateDir,
       workspaceRoot,
       workspace: bindRoot(workspace),
       workspaceSessionId: SESSION,
       archive: archive ?? (() => Promise.reject(new Error("no archive expected"))),
+      resolve: () => Promise.resolve(COMMIT),
+      liveWorkspaces: () => [],
+      ...overrides,
     }),
   };
 }
@@ -138,6 +142,21 @@ void test("E14: a workspace that contains the staging directory is refused befor
   assert.equal(existsSync(join(l.workspace, CLEAN_ROOM_STAGE_DIR)), false, "nothing was created inside the workspace");
 });
 
+void test("FF-K-7: staging is refused while any live session's workspace contains the staging area, and allowed when none does", async (t) => {
+  const l = layout(t);
+  await checkpoint(l.stateDir, "cp7", (tree) => {
+    writeFileSync(join(tree, "a"), "a");
+  });
+  // A different bound session whose workspace is the workspace root would mount `<root>/.realm-clean-rooms`.
+  const rootSession = bindRoot(join(l.root, "projects"));
+  const guarded = l.deps(undefined, { liveWorkspaces: () => [bindRoot(l.workspace), rootSession] });
+  await assert.rejects(stageCleanRoom(guarded, "c0000000000f", { kind: "checkpoint", id: "cp7" }), refusedWith("POLICY_DENIED"));
+  assert.equal(existsSync(stageRoot(l)), false, "nothing was created for a refused stage");
+  const unrelated = l.deps(undefined, { liveWorkspaces: () => [bindRoot(l.workspace)] });
+  const staged = await stageCleanRoom(unrelated, "c0000000000f", { kind: "checkpoint", id: "cp7" });
+  assert.equal(readFileSync(join(staged.dir, "a"), "utf8"), "a");
+});
+
 void test("E14: a room id that already has a copy is refused rather than reused", async (t) => {
   const l = layout(t);
   await checkpoint(l.stateDir, "cp3", (tree) => {
@@ -150,17 +169,28 @@ void test("E14: a room id that already has a copy is refused rather than reused"
 
 void test("E14: a git ref is staged from its archive: the archive runner gets the ref and the workspace, the copy matches, and a hostile archive leaves no copy", async (t) => {
   const l = layout(t);
-  const calls: Array<{ readonly ref: string; readonly dir: string }> = [];
+  const calls: Array<{ readonly revision: string; readonly dir: string }> = [];
+  const resolved: string[] = [];
   const archive = tar(dir("lib"), file("lib/a.js", "a\n"), symlinkEntry("lib/link", "a.js"));
   const staged = await stageCleanRoom(
-    l.deps((ref, workspaceDir) => {
-      calls.push({ ref, dir: workspaceDir });
-      return Promise.resolve(archive);
-    }),
+    l.deps(
+      (revision, workspaceDir) => {
+        calls.push({ revision, dir: workspaceDir });
+        return Promise.resolve(archive);
+      },
+      {
+        resolve: (ref) => {
+          resolved.push(ref);
+          return Promise.resolve(COMMIT);
+        },
+      },
+    ),
     "c00000000006",
     { kind: "ref", ref: "release/1.0" },
   );
-  assert.deepEqual(calls, [{ ref: "release/1.0", dir: l.workspace }]);
+  assert.deepEqual(resolved, ["release/1.0"]);
+  assert.deepEqual(calls, [{ revision: COMMIT, dir: l.workspace }], "the archive is of the resolved commit, not of the mutable ref");
+  assert.equal(staged.commit, COMMIT);
   assert.equal(readFileSync(join(staged.dir, "lib", "a.js"), "utf8"), "a\n");
   assert.equal(staged.digest, createHash("sha256").update(archive).digest("hex"));
 
@@ -176,6 +206,13 @@ void test("E14: a git ref is staged from its archive: the archive runner gets th
     refusedWith("SCHEMA_INVALID"),
   );
   assert.equal(existsSync(join(stageRoot(l), "c00000000008")), false);
+
+  // A resolver that answers anything but a commit id stages nothing.
+  await assert.rejects(
+    stageCleanRoom(l.deps(() => Promise.resolve(archive), { resolve: () => Promise.resolve("main") }), "c0000000000e", { kind: "ref", ref: "main" }),
+    refusedWith("SCHEMA_INVALID"),
+  );
+  assert.equal(existsSync(join(stageRoot(l), "c0000000000e")), false);
 });
 
 void test("E14: a source is a checkpoint id or a ref of a safe shape, and nothing else", () => {
@@ -230,14 +267,18 @@ void test("E14: the host git archive of a real repository stages the committed t
   writeFileSync(join(l.workspace, "untracked.txt"), "never committed\n");
   const before = treeDigest(l.workspace);
   const staged = await stageCleanRoom(
-    l.deps((ref, workspaceDir) => runHostGitArchive(ref, workspaceDir, { PATH: process.env["PATH"] })),
+    l.deps((revision, workspaceDir) => runHostGitArchive(revision, workspaceDir, { PATH: process.env["PATH"] }), {
+      resolve: (ref, workspaceDir) => runHostGitResolve(ref, workspaceDir, { PATH: process.env["PATH"] }),
+    }),
     "c00000000009",
     { kind: "ref", ref: "HEAD" },
   );
+  assert.equal(staged.commit, execFileSync("git", ["rev-parse", "HEAD"], { cwd: l.workspace, encoding: "utf8" }).trim(), "the receipt names the commit HEAD resolved to");
   assert.equal(readFileSync(join(staged.dir, "tracked.txt"), "utf8"), "committed\n");
   assert.deepEqual(readdirSync(staged.dir), ["tracked.txt"]);
   assert.equal(treeDigest(l.workspace), before, "git archive wrote nothing into the repository or its worktree");
   await assert.rejects(runHostGitArchive("no-such-ref", l.workspace, { PATH: process.env["PATH"] }), refusedWith("SCHEMA_INVALID"));
+  await assert.rejects(runHostGitResolve("no-such-ref", l.workspace, { PATH: process.env["PATH"] }), refusedWith("SCHEMA_INVALID"));
 });
 
 void test("FF-K-6: the sweep removes every staged copy except those a surviving session owns, and an absent staging area is nothing to sweep", async (t) => {

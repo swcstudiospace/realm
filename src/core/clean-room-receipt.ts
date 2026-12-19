@@ -1,7 +1,9 @@
 // The published clean-room verification receipt contract (Realm 20, E14, SPE-51412). A clean room is a one-shot, ephemeral
 // sandbox built from a checkpoint or a git ref of the bound workspace, with egress denied, no git credentials and no host
 // secrets, in which one verification command runs. The receipt is the evidence of that run: which source the room was built
-// from, which isolation it ran under, how the command ended, a digest of its bounded output, how long it took, and that the
+// from (a git ref is pinned to the commit it resolved to), which isolation the room was opened under (derived from the policy
+// the room was actually built with, never a constant), whether the call was a ref-only gate, how the command ended, how it
+// compares with the result a builder claimed for the same command, a digest of its bounded output, how long it took, and that the
 // room was torn down. It is self-verifying in the style of src/core/binding-receipt.ts: a canonical content digest anyone can
 // recompute. The digest proves the body is unchanged since issuance, not that the run happened: a forged body with a
 // recomputed digest still verifies, so the receipt is evidence for the loop that asked for it, not a credential.
@@ -14,10 +16,10 @@ import { makeRealmError } from "./errors.js";
 const CLEAN_ROOM_RECEIPT_CONTRACT_ID = "realm-clean-room-receipt";
 // Bump only with a change to the receipt shape, the digest body or the refusal vocabulary below; a verifier accepts exactly
 // the version it publishes, so a receipt of another version is malformed here.
-const CLEAN_ROOM_RECEIPT_VERSION = "1.0";
+const CLEAN_ROOM_RECEIPT_VERSION = "1.1";
 
 // The isolation every clean room runs under. Fixed literals: a receipt that names any other value is malformed, and the
-// service refuses to open a room under any other isolation.
+// service refuses to open a room whose applied policy does not derive exactly this (deriveCleanRoomIsolation).
 export interface CleanRoomIsolation {
   readonly egress: "denied";
   readonly gitCredentials: "off";
@@ -31,11 +33,49 @@ export const CLEAN_ROOM_ISOLATION: CleanRoomIsolation = Object.freeze({
   hostSecrets: "none",
 });
 
-// What the room was built from. A checkpoint is named by its id and the digest of its manifest; a git ref by the ref text
-// and the digest of the archive it produced. The workspace itself is never a source: the room holds a copy.
+// The facts of the policy and handle a room was actually built with: what the sandbox is rendered from, not what was asked.
+export interface AppliedRoomFacts {
+  // The egress rules of the room policy, and whether a per-phase egress contract was built for the room (it would replace them).
+  readonly egressRuleCount: number;
+  readonly phaseEgressContract: boolean;
+  readonly gitCredentialsEnabled: boolean;
+  // Whether the room's handle brokers any capability (a declared broker or the git broker).
+  readonly brokersLive: boolean;
+  readonly credentialAllowCount: number;
+}
+
+// The isolation the applied facts prove, or undefined when any of them is not isolated: the caller fails closed on undefined
+// and never issues a receipt that names an isolation the room did not have.
+export function deriveCleanRoomIsolation(applied: AppliedRoomFacts): CleanRoomIsolation | undefined {
+  const egressDenied = applied.egressRuleCount === 0 && !applied.phaseEgressContract;
+  const noSecrets = !applied.brokersLive && applied.credentialAllowCount === 0;
+  return egressDenied && !applied.gitCredentialsEnabled && noSecrets ? CLEAN_ROOM_ISOLATION : undefined;
+}
+
+// What the room was built from. A checkpoint is named by its id and the digest of its manifest; a git ref by the ref text,
+// the commit it resolved to (the archive is of that commit, so the ref moving later does not change the evidence) and the
+// digest of the archive it produced. The workspace itself is never a source: the room holds a copy.
 export type CleanRoomSourceEvidence =
   | { readonly kind: "checkpoint"; readonly id: string; readonly digest: string }
-  | { readonly kind: "ref"; readonly ref: string; readonly digest: string };
+  | { readonly kind: "ref"; readonly ref: string; readonly commit: string; readonly digest: string };
+
+// What a builder claims its own run of the command produced: the exit code and, optionally, the digest of its bounded output
+// (the `outputDigest` of an earlier receipt).
+export interface CleanRoomBuilderClaim {
+  readonly exitCode: number;
+  readonly outputDigest?: string;
+}
+
+// The comparison of the clean room's result with the builder's claim. A builder that passes where the clean room fails (a
+// needed file left untracked, an ignored file the command reads) is a mismatch.
+export interface CleanRoomComparison {
+  readonly builderExitCode: number;
+  readonly builderOutputDigest: string | null;
+  readonly exitCodeMatches: boolean;
+  // null when the builder named no output digest.
+  readonly outputDigestMatches: boolean | null;
+  readonly matches: boolean;
+}
 
 // How the command ended: it exited with a code, or it ran past its bound and the room was torn down under it.
 export type CleanRoomOutcome = "exited" | "timeout";
@@ -49,6 +89,11 @@ export interface CleanRoomReceipt {
   readonly roomId: string;
   readonly source: CleanRoomSourceEvidence;
   readonly isolation: CleanRoomIsolation;
+  // True when the call was a ref-only gate: a checkpoint (which carries untracked and ignored builder state) was refused as a
+  // source, so the room held only what the named commit tracks.
+  readonly gate: boolean;
+  // The comparison with the builder's claim, or null when the call named none.
+  readonly comparison: CleanRoomComparison | null;
   // The command is named by a digest and an argument count, never by its text: an argv can carry a secret.
   readonly commandDigest: string;
   readonly commandArgs: number;
@@ -70,6 +115,8 @@ export interface CleanRoomReceipt {
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const DIGEST_PATTERN = /^[0-9a-f]{64}$/;
+// A git object id: sha1 (40) or sha256 (64) hexadecimal.
+const COMMIT_PATTERN = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 // The same ref shape src/session/clean-room.ts accepts: no leading dash, no range, no path, bounded.
 const REF_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,199}$/;
@@ -116,6 +163,8 @@ function receiptBody(receipt: CleanRoomReceipt): Record<string, unknown> {
     roomId: receipt.roomId,
     source: receipt.source,
     isolation: receipt.isolation,
+    gate: receipt.gate,
+    comparison: receipt.comparison,
     commandDigest: receipt.commandDigest,
     commandArgs: receipt.commandArgs,
     outcome: receipt.outcome,
@@ -139,6 +188,10 @@ interface CleanRoomReceiptFacts {
   readonly workspaceSessionId: string;
   readonly roomId: string;
   readonly source: CleanRoomSourceEvidence;
+  // The isolation the room was opened under, as derived from its applied policy (deriveCleanRoomIsolation).
+  readonly isolation: CleanRoomIsolation;
+  readonly gate?: boolean;
+  readonly builder?: CleanRoomBuilderClaim;
   readonly argv: readonly string[];
   readonly outcome: CleanRoomOutcome;
   readonly exitCode: number | null;
@@ -150,6 +203,18 @@ interface CleanRoomReceiptFacts {
   readonly finishedAt: Date;
 }
 
+function compareToBuilder(claim: CleanRoomBuilderClaim, outcome: CleanRoomOutcome, exitCode: number | null, outputDigest: string): CleanRoomComparison {
+  const exitCodeMatches = outcome === "exited" && exitCode === claim.exitCode;
+  const outputDigestMatches = claim.outputDigest === undefined ? null : claim.outputDigest === outputDigest;
+  return {
+    builderExitCode: claim.exitCode,
+    builderOutputDigest: claim.outputDigest ?? null,
+    exitCodeMatches,
+    outputDigestMatches,
+    matches: exitCodeMatches && outputDigestMatches !== false,
+  };
+}
+
 // Issues the receipt of one finished, torn-down clean room and freezes it. The shape guard is the verifier's, so an
 // inconsistent set of facts (an exit code on a timeout, a negative duration) is refused here as it would be there.
 export function issueCleanRoomReceipt(facts: CleanRoomReceiptFacts): CleanRoomReceipt {
@@ -159,7 +224,9 @@ export function issueCleanRoomReceipt(facts: CleanRoomReceiptFacts): CleanRoomRe
     workspaceSessionId: facts.workspaceSessionId,
     roomId: facts.roomId,
     source: facts.source,
-    isolation: CLEAN_ROOM_ISOLATION,
+    isolation: facts.isolation,
+    gate: facts.gate === true,
+    comparison: facts.builder === undefined ? null : compareToBuilder(facts.builder, facts.outcome, facts.exitCode, cleanRoomOutputDigest(facts.stdout, facts.stderr)),
     commandDigest: cleanRoomCommandDigest(facts.argv),
     commandArgs: facts.argv.length,
     outcome: facts.outcome,
@@ -205,9 +272,11 @@ function isSource(value: unknown): value is CleanRoomSourceEvidence {
   if (hasExactKeys(value, ["kind", "id", "digest"])) {
     return value["kind"] === "checkpoint" && typeof value["id"] === "string" && ID_PATTERN.test(value["id"]) && typeof value["digest"] === "string" && DIGEST_PATTERN.test(value["digest"]);
   }
-  if (hasExactKeys(value, ["kind", "ref", "digest"])) {
+  if (hasExactKeys(value, ["kind", "ref", "commit", "digest"])) {
     return (
       value["kind"] === "ref" &&
+      typeof value["commit"] === "string" &&
+      COMMIT_PATTERN.test(value["commit"]) &&
       typeof value["ref"] === "string" &&
       REF_PATTERN.test(value["ref"]) &&
       !value["ref"].includes("..") &&
@@ -216,6 +285,25 @@ function isSource(value: unknown): value is CleanRoomSourceEvidence {
     );
   }
   return false;
+}
+
+function isComparison(value: unknown): value is CleanRoomComparison | null {
+  if (value === null) {
+    return true;
+  }
+  if (!isRecord(value) || !hasExactKeys(value, ["builderExitCode", "builderOutputDigest", "exitCodeMatches", "outputDigestMatches", "matches"])) {
+    return false;
+  }
+  const claimed = value["builderOutputDigest"];
+  const digestMatches = value["outputDigestMatches"];
+  const digestOk = claimed === null ? digestMatches === null : typeof claimed === "string" && DIGEST_PATTERN.test(claimed) && typeof digestMatches === "boolean";
+  return (
+    typeof value["builderExitCode"] === "number" &&
+    Number.isSafeInteger(value["builderExitCode"]) &&
+    digestOk &&
+    typeof value["exitCodeMatches"] === "boolean" &&
+    value["matches"] === (value["exitCodeMatches"] && digestMatches !== false)
+  );
 }
 
 function isIsolation(value: unknown): value is CleanRoomIsolation {
@@ -234,7 +322,7 @@ function isCleanRoomReceiptShape(value: unknown): value is CleanRoomReceipt {
   if (
     !isRecord(value) ||
     !hasExactKeys(value, [
-      "contractId", "contractVersion", "workspaceSessionId", "roomId", "source", "isolation", "commandDigest", "commandArgs",
+      "contractId", "contractVersion", "workspaceSessionId", "roomId", "source", "isolation", "gate", "comparison", "commandDigest", "commandArgs",
       "outcome", "exitCode", "outputDigest", "outputBytes", "outputTruncated", "durationMs", "startedAt", "finishedAt", "tornDown", "digest",
     ])
   ) {
@@ -253,6 +341,8 @@ function isCleanRoomReceiptShape(value: unknown): value is CleanRoomReceipt {
     ID_PATTERN.test(value["roomId"]) &&
     isSource(value["source"]) &&
     isIsolation(value["isolation"]) &&
+    typeof value["gate"] === "boolean" &&
+    isComparison(value["comparison"]) &&
     typeof value["commandDigest"] === "string" &&
     DIGEST_PATTERN.test(value["commandDigest"]) &&
     isCount(value["commandArgs"]) &&

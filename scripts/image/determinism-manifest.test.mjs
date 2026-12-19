@@ -161,14 +161,21 @@ test("an unhashed corepack package and a remote ADD are named findings", () => {
 
 test("apt sources that are not a snapshot.debian.org archive are a named finding unless accepted with a reason", () => {
   const live = run({ docker: dockerfile({ snapshotSource: false }) });
-  assert.deepEqual(names(live.findings), ["unpinned apt-transitive-dependencies"]);
-  const accepted = [{ input: "apt-transitive-dependencies", reason: "live archive accepted for this fixture" }];
+  assert.deepEqual(names(live.findings), ["unpinned apt-update:builder#1"]);
+  const accepted = [{ input: "apt-update:builder#1", reason: "live archive accepted for this fixture" }];
   const allowed = run({
     digests: digestsJson({ determinism: { sourceDateEpoch: EPOCH, debianSnapshot: SNAPSHOT, acceptedUnpinned: accepted } }),
     docker: dockerfile({ snapshotSource: false }),
   });
   assert.deepEqual(allowed.findings, []);
   assert.deepEqual(run().findings, []);
+});
+
+test("a new stage whose own apt-get update reads the live archive is a finding even when another RUN uses the snapshot", () => {
+  const extra = "RUN set -eu; apt-get update; apt-get install -y --no-install-recommends tool=1.0";
+  const { findings } = run({ docker: dockerfile({ extra }) });
+  assert.deepEqual(names(findings), ["unpinned apt-update:runtime#1"]);
+  assert.match(findings[0].detail, /no snapshot\.debian\.org apt source in its own RUN/);
 });
 
 test("an accepted unpinned input that is in fact pinned is a stale acceptance", () => {

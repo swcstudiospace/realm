@@ -14,6 +14,11 @@ const VARIABLE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g;
 const PINNED_REF = /@sha256:[0-9a-f]{64}$/;
 const HASHED_SPEC = /\+sha(?:256|512)\.[0-9a-f]+$/;
 const GLOB = /[*?[]/;
+// A RUN body that refreshes apt lists (`apt-get update`, `apt update`, with any options before the verb), and one that
+// points apt at a snapshot.debian.org archive. The two are checked in the same RUN: lists refreshed in a RUN that did not
+// replace the sources read the live archive, whatever another RUN did.
+const APT_UPDATE = /(?:^|[\s;&|(])apt(?:-get)?\s+(?:-[-\w]+\s+(?:[\w:.-]+=[^\s;&|]+\s+)?)*update\b/;
+const SNAPSHOT_ARCHIVE = /snapshot\.debian\.org\/archive\//;
 
 // The logical lines of a Dockerfile: comment lines and blank lines dropped, a trailing
 // backslash joined to the next line.
@@ -125,7 +130,8 @@ export function parseDockerfile(text) {
   const corepack = [];
   const contextFiles = new Set();
   const remoteAdds = [];
-  let snapshotConfigured = false;
+  const aptUpdates = [];
+  const updatesInStage = {};
   let current = "stage-0";
   for (const line of logicalLines(text)) {
     const split = line.match(/^([A-Za-z]+)\s+([\s\S]*)$/);
@@ -159,7 +165,10 @@ export function parseDockerfile(text) {
     } else if (keyword === "RUN") {
       apt.push(...aptPackages(rest, current));
       corepack.push(...corepackSpecs(rest, allArgs));
-      snapshotConfigured ||= rest.includes("snapshot.debian.org");
+      if (APT_UPDATE.test(rest)) {
+        updatesInStage[current] = (updatesInStage[current] ?? 0) + 1;
+        aptUpdates.push({ stage: current, run: updatesInStage[current], snapshot: SNAPSHOT_ARCHIVE.test(rest) });
+      }
     } else if (keyword === "COPY" || keyword === "ADD") {
       for (const source of copySources(rest)) {
         if (/^https?:\/\//.test(source)) {
@@ -177,6 +186,6 @@ export function parseDockerfile(text) {
     corepack,
     contextFiles: [...contextFiles].sort(),
     remoteAdds,
-    snapshotConfigured,
+    aptUpdates,
   };
 }

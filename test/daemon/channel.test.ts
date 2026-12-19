@@ -952,6 +952,10 @@ void test("E14: verify-clean accepts selection, source and argv with an optional
   assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source: "main", argv: ["true"] }));
   assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: "true" }));
   assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], extra: 1 }));
+  // The ref-only gate, a builder claim and the capability token the call is gated by (FF-K-3, FF-K-4).
+  assert.deepEqual(parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], gate: true, builder: { exitCode: 0 }, token: "rcap1.abc" }), { selection: SELECTION });
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], token: 5 }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], builder: "ok" }));
   assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", undefined));
 });
 

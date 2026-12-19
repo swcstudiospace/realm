@@ -215,13 +215,26 @@ export const runHostGit: HostGitRunner = (argv, cwd, sourceEnv) =>
     });
   });
 
+// Resolves a ref of the workspace to its commit id: `git rev-parse --verify <ref>^{commit}` under the same stripped
+// environment and safe config as the other host git commands. The ref is shape-checked by the caller (src/session/clean-room-stage.ts: it starts
+// with an alphanumeric, so it is never read as an option).
+// An unknown ref or a ref that does not name a commit is SCHEMA_INVALID; the output is the commit id alone, never trusted text.
+export async function runHostGitResolve(ref: string, workspaceDir: string, sourceEnv: EnvironmentLike): Promise<string> {
+  const result = await runHostGit(["rev-parse", "--verify", `${ref}^{commit}`], workspaceDir, sourceEnv);
+  const commit = result.stdout.trim();
+  if (result.exitCode !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return commit;
+}
+
 // The most bytes of archive one clean room's `git archive` may return (Realm 20, E14).
 const GIT_ARCHIVE_MAX_BYTES = 128 * 1024 * 1024;
 const GIT_ARCHIVE_TIMEOUT_MS = 100_000;
 
 export type HostGitArchiveRunner = (ref: string, workspaceDir: string, sourceEnv: EnvironmentLike) => Promise<Buffer>;
 
-// Runs `git archive --format=tar <ref>` in the workspace with the same stripped child environment, discovery ceiling and
+// Runs `git archive --format=tar <revision>` (the commit id the resolver returned) in the workspace with the same stripped child environment, discovery ceiling and
 // command-line safety config as runHostGit. The command reads objects and writes nothing to the repository or its worktree.
 // The ref is shape-checked by the caller (src/session/clean-room-stage.ts); `--end-of-options` keeps it a revision whatever it
 // says. An unknown ref, an over-large archive and a hung git are typed refusals, never partial output.

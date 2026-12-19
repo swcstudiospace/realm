@@ -57,8 +57,29 @@ test("apt installs are read with their version pins and the stage they belong to
     { stage: "base", name: "curl", version: "7.88.1-10+deb12u15" },
     { stage: "base", name: "jq", version: null },
   ]);
-  assert.equal(parsed.snapshotConfigured, false);
-  assert.equal(parseDockerfile("FROM scratch\nRUN echo deb http://snapshot.debian.org/archive").snapshotConfigured, true);
+  assert.deepEqual(parsed.aptUpdates, [{ stage: "base", run: 1, snapshot: false }]);
+  assert.deepEqual(parseDockerfile("FROM scratch\nRUN echo deb http://snapshot.debian.org/archive/debian/x").aptUpdates, [], "a snapshot source is not an update");
+});
+
+test("every apt-get update RUN is judged on its own snapshot source, whatever other RUNs do", () => {
+  const snapshot = 'echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" > /etc/apt/sources.list';
+  const parsed = parseDockerfile(
+    [
+      "FROM scratch AS one",
+      `RUN set -eu; rm -f /etc/apt/sources.list; ${snapshot}; apt-get -o Acquire::Check-Valid-Until=false update; apt-get install -y a=1`,
+      "RUN apt-get update && apt-get install -y b=1",
+      "FROM one AS two",
+      "RUN apt update -qq; apt-get -y install c=1",
+      `RUN ${snapshot}; apt-get -qq update`,
+      "RUN rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/update-notifier",
+    ].join("\n"),
+  );
+  assert.deepEqual(parsed.aptUpdates, [
+    { stage: "one", run: 1, snapshot: true },
+    { stage: "one", run: 2, snapshot: false },
+    { stage: "two", run: 1, snapshot: false },
+    { stage: "two", run: 2, snapshot: true },
+  ]);
 });
 
 test("corepack specs resolve ARG defaults and report whether they carry a hash", () => {

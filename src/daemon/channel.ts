@@ -524,11 +524,16 @@ export function parseControlSelection(
     return { selection };
   }
   // Clean-room verification (Realm 20, E14): the bound workspace's selection, the source (a checkpoint id or a git ref), the
-  // verification argv and optionally its bound. The daemon checks the values; this checks the frame.
+  // verification argv and optionally its bound, the ref-only `gate` flag, a `builder` claim and the capability token the caller
+  // holds (the call is exec-equivalent, so the daemon gates it like an exec). The daemon checks the values; this checks the frame.
   if (method === "verify-clean") {
-    const bare = hasExactKeys(params, ["selection", "source", "argv"]);
-    const bounded = hasExactKeys(params, ["selection", "source", "argv", "timeoutMs"]);
-    if ((!bare && !bounded) || !isRecord(params["source"]) || !Array.isArray(params["argv"])) {
+    if (
+      !hasKeysWithin(params, ["selection", "source", "argv"], ["timeoutMs", "gate", "builder", "token"]) ||
+      !isRecord(params["source"]) ||
+      !Array.isArray(params["argv"]) ||
+      (Object.hasOwn(params, "token") && !isTokenText(params["token"])) ||
+      (Object.hasOwn(params, "builder") && !isRecord(params["builder"]))
+    ) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     return { selection };
