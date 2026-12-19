@@ -7,7 +7,6 @@
 import { appendAudit } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
 import { deriveCleanRoomIsolation, type CleanRoomBuilderClaim, type CleanRoomIsolation, type CleanRoomReceipt } from "../core/clean-room-receipt.js";
-import type { CleanRoomReceipt } from "../core/clean-room-receipt.js";
 import type { EventEmitter } from "../events/emitter.js";
 import { emitCleanRoomCompleted, type CleanRoomFact } from "../events/lifecycle-events.js";
 import { makeRealmError } from "../core/errors.js";
