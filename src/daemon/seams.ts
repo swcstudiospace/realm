@@ -24,6 +24,7 @@ import { AgentOsSupervisor, type AgentOsDriver } from "../runtime/agentos.js";
 import type { RuntimeConfig } from "../runtime/config.js";
 import { LibpodClient } from "../runtime/libpod-client.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
+import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
 import { SessionExecution, type SessionContainers, type SupervisorFor } from "../runtime/session-execution.js";
 import { checkpointSessionDirOf, type EnvironmentLike } from "../session/paths.js";
 import type { SubstrateConfig } from "../knowledge/substrate.js";
@@ -359,6 +360,7 @@ export function defaultExec(
   policy: Policy,
   options: BuildDaemonHandleOptions,
   runOpenShell: OpenShellRunner,
+  egress?: PhaseEgressContracts,
 ): ExecutionService {
   const libpod = libpodOf(options);
   if (libpod === undefined) {
@@ -382,6 +384,8 @@ export function defaultExec(
       stateDir: config.stateDir,
     },
     egressAllow: policy.egressAllow,
+    // With a confinement overlay each create renders the egress contract of the phase then in force (E10).
+    ...(egress === undefined ? {} : { egressAllowSource: () => egress.current().rules }),
   });
 }
 

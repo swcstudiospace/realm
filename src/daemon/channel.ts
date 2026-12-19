@@ -23,6 +23,7 @@ export const CONTROL_METHODS = [
   "metrics",
   "broker",
   "host-boot",
+  "egress-phase",
   "capability-attach",
   "desktop-attach",
   "rollback-plan",
@@ -75,6 +76,7 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // broker reads one session's declared capabilities and decision counts from memory: the 5 s of status and metrics.
   broker: 5_000,
   "host-boot": 5_000,
+  "egress-phase": 5_000,
   "capability-attach": 5_000,
   // Phase 71 U2 (WS2): the attach probe runs inside the daemon under the
   // transport bound, so the client bound only covers the socket round trip.
@@ -448,6 +450,18 @@ export function parseControlSelection(
         ...(receiptDigest === undefined ? {} : { receiptDigest }),
       },
     };
+  }
+  // egress-phase (Realm 20, E10) carries the selection and optionally the phase to switch to: a phase id of the
+  // confinement graph (lowercase, at most 63 characters). Without it the request only reads the phase in force.
+  if (method === "egress-phase") {
+    if (!isRecord(params) || !(hasExactKeys(params, ["selection"]) || hasExactKeys(params, ["selection", "phase"]))) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const phase = params["phase"];
+    if (phase !== undefined && (typeof phase !== "string" || !/^[a-z0-9][a-z0-9._-]{0,62}$/.test(phase))) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection };
   }
   // Every other method carries the selection alone.
   if (!hasExactKeys(params, ["selection"])) {

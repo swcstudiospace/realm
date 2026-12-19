@@ -7,7 +7,7 @@
 // Nothing here executes a command. checkExecPolicy only decides.
 
 import { readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute } from "node:path";
 import {
   SchemaInvalidError,
   validate,
@@ -16,6 +16,8 @@ import {
   type ValidationResult,
 } from "../contract/validate.js";
 import { compileBrokerRegistry } from "./broker-registry.js";
+import { isPathInside, parseConfinementOverlay, type ConfinementOverlay } from "./confinement-graph.js";
+import { applyConfinementOverlay } from "./confinement-derive.js";
 import { makeRealmError } from "./errors.js";
 import type { State } from "./states.js";
 
@@ -40,9 +42,27 @@ export function loadPolicyFile(explicitPath: string): Policy {
   return loadPolicyFileDetailed(explicitPath).policy;
 }
 
-// As loadPolicyFile, and also reports where the mode came from. The provenance is read from the
-// parsed value before validation, because validation fills defaults into it.
+// As loadPolicyFile, and also reports where the mode came from. When the policy names a confinement overlay
+// (confinement.overlayPath), the overlay is read, checked against the base and merged: the result can only be narrower
+// than the file's own policy, and the file is never written (Realm 20, E4). A configured overlay that is missing,
+// unreadable, malformed or that widens any grant fails the load closed.
 export function loadPolicyFileDetailed(explicitPath: string): LoadedPolicy {
+  const base = loadBasePolicyDetailed(explicitPath);
+  const overlayPath = base.policy.confinement?.overlayPath;
+  if (overlayPath === undefined) {
+    return base;
+  }
+  const overlay = readConfinementOverlay(overlayPath, base.policy);
+  return { policy: applyConfinementOverlay(base.policy, overlay), modeSource: base.modeSource };
+}
+
+// The policy exactly as the file states it, before any confinement overlay is merged. The confinement derivation and
+// its doctor item compare against this value; every other caller wants loadPolicyFile.
+export function loadBasePolicyFile(explicitPath: string): Policy {
+  return loadBasePolicyDetailed(explicitPath).policy;
+}
+
+function loadBasePolicyDetailed(explicitPath: string): LoadedPolicy {
   const text = readPolicyText(explicitPath);
   if (text === undefined) {
     return { policy: unwrap(validate("policy", {})), modeSource: "no-file" };
@@ -57,6 +77,21 @@ export function loadPolicyFileDetailed(explicitPath: string): LoadedPolicy {
   // rebuilt where the broker is composed.
   compileBrokerRegistry(policy);
   return { policy, modeSource };
+}
+
+// Reads the overlay file named by the policy. It must be an absolute path outside the workspace roots, like the policy
+// file itself, so the agent cannot rewrite it. An absent file is POLICY_DENIED, not defaults: a configured overlay that
+// cannot be read must not silently leave the confinement off. Invalid content is SCHEMA_INVALID.
+function readConfinementOverlay(overlayPath: string, policy: Policy): ConfinementOverlay {
+  if (!isAbsolute(overlayPath)) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const text = readPolicyText(overlayPath);
+  if (text === undefined) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  assertPolicyOutsideRoots(overlayPath, policy);
+  return parseConfinementOverlay(text);
 }
 
 function unwrap(result: ValidationResult<Policy>): Policy {
@@ -115,7 +150,7 @@ function assertPolicyOutsideRoots(policyPath: string, policy: Policy): void {
   }
   const policyReal = canonical(policyPath);
   for (const root of policy.workspaceRoots) {
-    if (isInside(canonical(root), policyReal)) {
+    if (isPathInside(canonical(root), policyReal)) {
       throw makeRealmError("POLICY_DENIED");
     }
   }
@@ -127,16 +162,6 @@ function canonical(path: string): string {
   } catch {
     throw makeRealmError("POLICY_DENIED");
   }
-}
-
-// Segment comparison, not a string prefix: /ws-other is not inside /ws. Equality
-// counts as inside.
-function isInside(root: string, path: string): boolean {
-  const rel = relative(root, path);
-  if (rel === "") {
-    return true;
-  }
-  return !isAbsolute(rel) && rel.split(sep)[0] !== "..";
 }
 
 // ---- Mode decision (D-23) ---------------------------------------------------
