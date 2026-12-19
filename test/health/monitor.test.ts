@@ -307,10 +307,10 @@ void test("an attempt is receipted: the audit result line carries the receipt di
   const healEvents = r.events.filter((event) => event.name === "realm.health.heal");
   assert.equal(healEvents.length, 1);
   assert.equal(healEvents[0]?.payload["digest"], result.sha256);
-  assert.equal(healEvents[0]?.correlationId, result.correlationId, "the event joins the audit pair");
-  assert.equal(healEvents[0]?.payload["rounds"], 2);
-  assert.equal(healEvents[0]?.payload["applied"], 1);
-  assert.equal(healEvents[0]?.payload["verdict"], "burning");
+  assert.equal(healEvents[0].correlationId, result.correlationId, "the event joins the audit pair");
+  assert.equal(healEvents[0].payload["rounds"], 2);
+  assert.equal(healEvents[0].payload["applied"], 1);
+  assert.equal(healEvents[0].payload["verdict"], "burning");
   assert.equal(r.events.filter((event) => event.name === "realm.health.escalated").length, 0, "a healthy result does not escalate");
 });
 
@@ -330,10 +330,10 @@ void test("repeat failure escalates once, with an audit line and an event, and n
   const escalations = r.events.filter((event) => event.name === "realm.health.escalated");
   assert.equal(escalations.length, 1);
   assert.equal(escalations[0]?.payload["reason"], "repeat-failure");
-  assert.equal(escalations[0]?.sessionId, "p1");
+  assert.equal(escalations[0].sessionId, "p1");
   const lines = r.audits.filter((entry) => entry.tool === "health.escalate");
   assert.equal(lines.length, 1);
-  assert.equal(lines[0]?.correlationId, escalations[0]?.correlationId);
+  assert.equal(lines[0]?.correlationId, escalations[0].correlationId);
   assert.equal(eventsOf(r, "health.escalated").length, 1);
   assert.equal(calls, 2);
   for (let count = 0; count < 4; count += 1) {

@@ -217,9 +217,9 @@ void test("the heal report the dispatcher returns becomes the attempt's receipt:
   await sustainedBurn(w);
   const healed = w.emitted.find((event) => event.name === "realm.health.heal");
   assert.equal(healed?.payload["rounds"], 2);
-  assert.equal(healed?.payload["applied"], 1, "only the applied action counts");
-  assert.deepEqual(healed?.payload["remaining"], ["agentos"]);
-  assert.equal(healed?.payload["healthy"], false);
+  assert.equal(healed.payload["applied"], 1, "only the applied action counts");
+  assert.deepEqual(healed.payload["remaining"], ["agentos"]);
+  assert.equal(healed.payload["healthy"], false);
 });
 
 void test("a refused heal is audited with its catalogue code, and a heal that leaves the realm unhealthy is still a heal that ran", async (t) => {
