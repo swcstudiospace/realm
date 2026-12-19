@@ -64,6 +64,7 @@ import { isInsideRoot, type PinnedRoot, verifyPinnedAt } from "../fs/root.js";
 import { acquireSessionLock, releaseSessionLock } from "./checkpoint-lock.js";
 import { checkpointDirOf, checkpointSessionDirOf, checkpointsDirOf } from "./paths.js";
 import type { QuotaLimits } from "../quotas/quotas.js";
+import type { SnapshotAdmission } from "../budgets/snapshot-admission.js";
 import { type Bound, commitEvictions, planEvictions, refuseReservedBoundaryId } from "./checkpoint-quota.js";
 import { verifyWorkspaceEntry, type WorkspaceEntry } from "./workspace-registry.js";
 
@@ -125,6 +126,9 @@ export type SnapshotRequest = CheckpointScope & {
   // The create is a phase-boundary or pre-reset snapshot (takeBoundarySnapshot), which the lineage holds once its node is
   // written: the quota gate admits it only while the held checkpoints leave room for evictable ones.
   readonly heldByLineage?: boolean;
+  // The disk-budget admission (E15): called after the workspace scan and before the first copied byte with the bytes the
+  // snapshot is about to add. A rejection (BUDGET_EXCEEDED) refuses the create and removes its reservation.
+  readonly admit?: SnapshotAdmission;
   // The checkpoint pair (R5, Phase 81): the Substrate checkpoint id this snapshot pairs with,
   // with the graph/tenancy the host supplies. Recorded only on the commit path, so a snapshot
   // the quota gate refuses never pairs (D81-4).
@@ -225,20 +229,12 @@ async function takeSnapshot(request: SnapshotRequest): Promise<CheckpointResult>
   const lockPath = acquireSessionLock(checkpointSessionDirOf(stateRoot, workspace.sessionId));
   const steps: Steps = { pending: undefined, stuck: false };
   return settleUnderLock(lockPath, steps, () =>
-    snapshotLocked(stateRoot, workspace, checkpointDir, steps, request.quota, request.heldByLineage === true, request.pair, request.checkpointId),
+    snapshotLocked(stateRoot, workspace, checkpointDir, steps, request),
   );
 }
 
-async function snapshotLocked(
-  stateRoot: string,
-  workspace: Workspace,
-  checkpointDir: string,
-  steps: Steps,
-  quota: QuotaLimits | undefined,
-  heldByLineage: boolean,
-  pair: { readonly substrateCheckpointId: string; readonly graphId?: string; readonly tenancy?: AuditTenancy } | undefined,
-  realmSnapshotId: string,
-): Promise<CheckpointResult> {
+async function snapshotLocked(stateRoot: string, workspace: Workspace, checkpointDir: string, steps: Steps, request: SnapshotRequest): Promise<CheckpointResult> {
+  const { quota, pair, admit, heldByLineage = false, checkpointId: realmSnapshotId } = request;
   const { pinned, sessionId, workspaceRoot, sandboxRunning } = workspace;
   await requireSandboxStopped(sandboxRunning, sessionId);
   await recoverSession(stateRoot, sessionId, pinned, workspaceRoot, steps);
@@ -249,8 +245,11 @@ async function snapshotLocked(
   let manifest: CheckpointManifest;
   try {
     const before = await bounded(steps, scanTree(pinned.realPath, pinned));
+    const newBytes = before.entries.reduce((sum, entry) => sum + entry.size, 0);
+    if (admit !== undefined) {
+      await bounded(steps, admit(newBytes));
+    }
     if (quota !== undefined) {
-      const newBytes = before.entries.reduce((sum, entry) => sum + entry.size, 0);
       const bound: Bound = (work) => bounded(steps, work);
       evictions = await planEvictions({ stateRoot, sessionId, newBytes, quota, sandboxRunning, heldByLineage, bound });
     }

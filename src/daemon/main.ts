@@ -97,6 +97,9 @@ export const ANCHOR_CADENCE_INTERVAL_MS = 300_000;
 // Both are read-only until a sustained burn, which only the policy's health.heal.enabled lets heal (off by default).
 const HEALTH_EVALUATE_INTERVAL_MS = 30_000;
 const DRIFT_OBSERVE_INTERVAL_MS = 300_000;
+// The disk-budget monitor's cadence (Realm 20, E15): each active session's workspace and checkpoint footprint is observed against its
+// diskMb every minute. A session with no diskMb budget is not walked.
+const BUDGET_OBSERVE_INTERVAL_MS = 60_000;
 
 // The async anchor publisher of the tool-call checkpoint ledger (n2-3; Phase 92 keypair). The
 // operator opts in with the anchor key file (REALM_ANCHOR_KEY_FILE, exactly as
@@ -292,6 +295,7 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         leaseMonotonic: productionLeaseMonotonic(),
         healthReattach: HEALTH_REATTACH,
         health: { intervalMs: HEALTH_EVALUATE_INTERVAL_MS, driftIntervalMs: DRIFT_OBSERVE_INTERVAL_MS },
+        budgetMonitor: { intervalMs: BUDGET_OBSERVE_INTERVAL_MS },
         reconcile: { delaysMs: RECONCILE_DELAYS_MS },
         secretRoot: roots.secretRoot,
         sandboxStateRoot: roots.sandboxStateRoot,

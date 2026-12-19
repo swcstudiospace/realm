@@ -100,7 +100,7 @@ export interface BrokerCapabilityPolicy {
 
 // The budgets policy key (Realm 20, E15): per-sandbox resource budgets. Every dimension is optional and an absent one
 // has no budget; the key itself is absent unless the policy names it, and a policy without it behaves exactly as before.
-// cpu (cores), memoryMb and pids tighten the container limits at create; diskMb bounds the session's persisted
+// cpu (cores), memoryMb and pids tighten the container limits at create; diskMb bounds the session's workspace plus
 // checkpoint footprint; execWallMs bounds one exec call's wall clock; writeBytesPerMin bounds the bytes written
 // through the workspace write handler in a rolling minute. softRatio is the fraction of a hard limit at which a soft
 // breach is reported (an event only); reaching the hard limit refuses with BUDGET_EXCEEDED.

@@ -544,9 +544,11 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   - `memoryMb`: `integer`, 128 to 1024. Memory (and swap) of the sandbox container, in MiB; the profile's limit is
     1024.
   - `pids`: `integer`, 32 to 512. The container's process limit; the profile's limit is 512.
-  - `diskMb`: `integer`, minimum 1. The session's persisted footprint in MiB: the checkpoint bytes the `status`
-    usage walk measures (`sessionQuotaUsage`, `src/daemon/seams.ts`). It does not bound the workspace, which the
-    host owns, or the sandbox's tmpfs, which the hardening profile caps.
+  - `diskMb`: `integer`, minimum 1. The session's footprint in MiB: the logical bytes under its workspace plus the
+    bytes under its checkpoint directory (`sessionFootprintBytes`, `src/budgets/footprint.ts`), so build output and
+    anything an `exec` writes into the workspace count, and so does every snapshot of it. It does not bound the
+    sandbox's own writable layer in container storage (no container storage quota is set) or the tmpfs the
+    hardening profile caps.
   - `execWallMs`: `integer`, 1000 to 28000. The wall clock of one `exec` or `run_code` call: it narrows the
     runner deadline, and so the in-sandbox watchdog built from it, below the dispatcher's 28 s.
   - `writeBytesPerMin`: `integer`, minimum 1024. The bytes the workspace write handler accepts in a rolling
@@ -559,12 +561,25 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
 - **Effect:** a budget is a hard limit with a soft threshold at `softRatio` of it.
   - A hard breach fails closed with the catalogue error `BUDGET_EXCEEDED` (not retryable): a write over
     `writeBytesPerMin` is refused before its admission line and nothing is written; an `exec` that reaches
-    `execWallMs` is ended by the watchdog and refused; a `checkpoint_create` when the session's footprint has reached
-    `diskMb` is refused. Each refusal writes one audit line (tool `budget.hard.<dimension>`, outcome
+    `execWallMs` is ended by the watchdog and refused; a snapshot of the workspace (`checkpoint_create`, the
+    phase-boundary snapshot, the pre-reset snapshot and `realm checkpoint create` and `boundary`) is refused, after the
+    library has scanned the workspace and before it copies a byte, when the footprint plus the bytes the snapshot
+    would add is over `diskMb`; a `write` is refused when the last disk observation plus its bytes is over `diskMb`.
+    The bytes a process writes through `exec` are observed, not refused (a refusal there would block the command
+    that frees the space). Each refusal writes one audit line (tool `budget.hard.<dimension>`, outcome
     `BUDGET_EXCEEDED`) and emits one `realm.budget.breach` event (`docs/integration/events.md`).
   - A soft breach emits the same event with level `soft` and one audit line (outcome `ok`) and refuses
     nothing. A continuous quantity (the write window, the disk usage) reports a rise to soft or to hard once, and
     again after it has fallen back below the soft threshold, so a status poll cannot flood the audit log.
+  - The disk footprint is observed by the daemon's disk monitor every 60 seconds for each active session whose
+    budgets set `diskMb` (`src/budgets/disk-monitor.ts`, bound in `src/daemon/budget-wiring.ts`); a `status` poll is
+    not what drives it. An observation is a walk of the workspace and checkpoint trees, bounded at 60 seconds, and
+    a session whose walk is still running is skipped. The write refusal reads the last observation, so it is at most
+    one interval stale.
+  - Forecast: when the observations of the last ten minutes (at least 30 seconds apart) trend upward and would
+    reach `diskMb` within 15 minutes at the observed rate, one `realm.budget.forecast` event and one audit line (tool
+    `budget.forecast.diskMb`, outcome `ok`) are emitted before the limit is crossed, once per rise: the forecast is
+    re-armed when the trend stops. A forecast refuses nothing (`src/budgets/forecast.ts`).
   - `cpu`, `memoryMb` and `pids` tighten the container limits of the hardening profile when a sandbox is
     created: the daemon asks the driver for the cpu and memory through the OpenShell create, the driver applies them
     to the container and records them as the container label `io.realm.resources`, and the hardening verifier holds
@@ -577,11 +592,20 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   - A session can only tighten: `resolveSessionBudgets` (`src/core/budgets.ts`) takes the policy's budgets and what
     a session asks for, and a session value above the policy's for the same dimension is refused with
     `BUDGET_EXCEEDED` when the session's handle is built (`createRealmHandle`, `src/realm/compose.ts`). Where the
-    policy sets no value for a dimension, a session may set one. The driver likewise accepts a create request
+    policy sets no value for a dimension, a session may set one. A running session is tightened through the
+    `session-budgets` control method (`src/daemon/session-budgets.ts`; frame `{ selection }` to read the budgets in
+    force, `{ selection, budgets: { ... } }` to tighten them): it takes only the runtime dimensions `diskMb`,
+    `execWallMs` and `writeBytesPerMin` (`cpu`, `memoryMb` and `pids` are container limits fixed when the sandbox
+    was created, and are `SCHEMA_INVALID` there), refuses a value above the one in force with `BUDGET_EXCEEDED` and a
+    value out of range with `SCHEMA_INVALID`, writes one audit line (tool `session-budgets.tighten`) and re-judges
+    the last disk observation against the new limit. A tightening lasts as long as the session's handle in that
+    daemon: it is not written to the policy file and does not survive a daemon restart. The driver likewise accepts a create request
     whose cpu or memory is at or under the profile's and refuses one above it (`SCHEMA_INVALID`, check
     `create.resources`).
-- **Enforced by:** `createBudgetGate` (`src/budgets/gate.ts`: the write window, the exec wall clock and the disk
-  observation), `createBudgetReporter` (`src/budgets/report.ts`: the audit line, the event and the log line),
+- **Enforced by:** `createBudgetGate` (`src/budgets/gate.ts`: the write window, the exec wall clock, the disk
+  observation and forecast, and tightening), `admitSnapshotBytes` and `snapshotAdmissionFor`
+  (`src/budgets/snapshot-admission.ts`: the snapshot admission every snapshot path calls through the checkpoint
+  library's `admit` seam), `createBudgetReporter` (`src/budgets/report.ts`: the audit line, the event and the log line),
   `writeWorkspaceFile` (`src/tools/workspace.ts`), `ToolDispatcher` (`src/tools/dispatch.ts`: exec and
   checkpoint), `containerResourcesOf` (`src/runtime/budget-resources.ts`), `SessionExecution`
   (`src/runtime/session-execution.ts`), `resolveResources` (`src/runtime/driver/compute-driver-create.ts`) and

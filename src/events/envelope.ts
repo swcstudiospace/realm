@@ -31,6 +31,7 @@ export type EventName =
   | "realm.reap.completed"
   | "realm.reconcile.completed"
   | "realm.budget.breach"
+  | "realm.budget.forecast"
   | "realm.crew.created"
   | "realm.crew.handoff.completed"
   | "realm.crew.handoff.failed"

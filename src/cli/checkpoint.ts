@@ -33,6 +33,7 @@
 import type { AuditEntryInput } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
 import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import { snapshotAdmissionFromPolicyFile, type SnapshotAdmission } from "../budgets/snapshot-admission.js";
 import { loadPolicyFile } from "../core/policy.js";
 import { withTimeout } from "../core/timeout.js";
 import { DaemonAbsentError, type ControlSelection } from "../daemon/channel.js";
@@ -408,7 +409,24 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
           deps.listContainersByLabel ?? ((key, value) => listThroughPodman(deps.env, key, value)),
       }
     : undefined;
-  return runAgainstDaemon(client, args, entry, stateRoot, podman, resolveQuotaLimits(config));
+  // The create and boundary snapshots are held to the policy's diskMb (E15); restore copies back what a checkpoint holds and is not.
+  let admit: SnapshotAdmission | undefined;
+  try {
+    admit =
+      args.command === "restore"
+        ? undefined
+        : snapshotAdmissionFromPolicyFile({
+            stateDir: stateRoot,
+            sessionId: entry.sessionId,
+            workspaceRoot: entry.workspaceRoot,
+            policyPath: defaultPolicyPath(stateRoot),
+            ...(deps.readPolicy === undefined ? {} : { readPolicy: deps.readPolicy }),
+          });
+  } catch (error) {
+    client.close();
+    return refusal(error);
+  }
+  return runAgainstDaemon(client, args, entry, stateRoot, podman, resolveQuotaLimits(config), admit);
 }
 
 // The Podman calls of the daemonless proof. They exist only for an entry pinned in memory.
@@ -453,6 +471,7 @@ async function runAgainstDaemon(
   stateRoot: string,
   podman: PodmanProof | undefined,
   quota: QuotaLimits,
+  admit: SnapshotAdmission | undefined,
 ): Promise<CliResult> {
   // A property, not a let: the closure below sets it, and a narrowed local would read as constant at the catch.
   const state = { proofFailed: false };
@@ -479,7 +498,7 @@ async function runAgainstDaemon(
   try {
     // Pre-flight: the proof must finish before the library writes anything, so an unproven sandbox refuses here.
     await sandboxRunning(entry.sessionId);
-    return await runLibrary(args, { entry, stateRoot, sandboxRunning }, quota);
+    return await runLibrary(args, { entry, stateRoot, sandboxRunning }, quota, admit);
   } catch (error) {
     // The library maps a throwing predicate to REALM_NOT_ACTIVE. Here the proof is the thing that could not finish,
     // so the refusal is the not-active code whatever the library reported.
@@ -539,6 +558,7 @@ async function runLibrary(
   args: CheckpointArgs | BoundaryArgs,
   scope: CheckpointScope,
   quota: QuotaLimits,
+  admit: SnapshotAdmission | undefined,
 ): Promise<CliResult> {
   if (args.command === "restore") {
     const result: CheckpointResult = await restoreRecorded({ ...scope, checkpointId: args.checkpointId });
@@ -555,6 +575,7 @@ async function runLibrary(
         await takeBoundarySnapshot({
           ...scope,
           quota,
+          ...(admit === undefined ? {} : { admit }),
           phase: args.phase,
           ...(args.label === undefined ? {} : { label: args.label }),
           ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
@@ -565,6 +586,7 @@ async function runLibrary(
       ...scope,
       checkpointId: args.checkpointId,
       quota,
+      ...(admit === undefined ? {} : { admit }),
     });
     return {
       exitCode: 0,

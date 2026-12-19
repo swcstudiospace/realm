@@ -74,6 +74,8 @@ import {
   type Tenancy,
 } from "./channel.js";
 import { runSnapshotBoundary } from "./boundary.js";
+import { startDaemonBudgetMonitor, type DaemonBudgetOptions } from "./budget-wiring.js";
+import { runSessionBudgets } from "./session-budgets.js";
 import { desktopAttachReply } from "./desktop-attach-control.js";
 import { createEventFabric, emitReapCompleted } from "../events/fabric.js";
 import { startBreakGlass, type BreakGlassOptions } from "./break-glass.js";
@@ -217,6 +219,9 @@ export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sess
   // The health monitor (Realm 20 E11, E12): SLO verdicts, bounded self-healing and the drift sentinel. Absent, no timer runs and no
   // session is judged. The daemon process enables it (daemon/main.ts).
   readonly health?: DaemonHealthOptions;
+  // The disk-budget monitor (Realm 20, E15): observes each active session's footprint against its diskMb on a timer. Absent, no timer
+  // runs. The daemon process enables it (daemon/main.ts).
+  readonly budgetMonitor?: DaemonBudgetOptions;
 }
 
 export interface StartedDaemon {
@@ -264,6 +269,8 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
     ...(options.events !== undefined ? { events: options.events } : {}),
+    // The daemon's session-budgets control method tightens a running session's budgets through its gate.
+    adjustableBudgets: true,
   });
 }
 
@@ -443,6 +450,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           entriesOf: () => registry.values(),
           ...(options.anchorCadence.sources === undefined ? {} : { sources: options.anchorCadence.sources }),
         });
+  const budgetMonitor = startDaemonBudgetMonitor({ options, stateDir, registry, logger, isStopping: () => downRequested });
   const healthMonitor = startDaemonHealth({ options, policy, config, stateDir, metrics, logger, clock, registry, store, libpod, isStopping: () => downRequested });
   // The registry the call sites of one session record into: with the monitor on, also that session's SLI events.
   const metricsOf = (sessionId: string): Metrics => healthMonitor?.metricsOf(sessionId) ?? metrics;
@@ -479,9 +487,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // inventory omits the line and never fails the reply, on every surface alike.
   const withUsage = async (base: StatusResult, sessionId: string): Promise<StatusResult> => {
     const usage = await sessionQuotaUsage(stateDir, config, sessionId, Date.now());
-    if (usage !== undefined) {
-      registry.get(sessionId)?.handle.budgets?.observeDisk(usage.checkpointBytes);
-    }
     const withQuota = usage === undefined ? base : { ...base, usage };
     return healthMonitor === undefined ? withQuota : { ...withQuota, ...healthMonitor.summaryOf(sessionId) };
   };
@@ -832,6 +837,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     stopAnchorCadence?.();
     leases.stop();
     healthMonitor?.stop();
+    budgetMonitor?.stop();
     warm.pool.stop();
     breakGlass.dispose();
     downRequested = true;
@@ -999,7 +1005,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         return {
           id,
           result: await runSnapshotBoundary(
-            { stateDir, quota: config, logger },
+            { stateDir, quota: config, logger, policyBudgets: policy.budgets, events },
             resolveTarget(requireSelection(selection)),
             parseControlSelection(method, params).boundary,
           ),
@@ -1065,6 +1071,10 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         return runBreakGlassApprove(id, breakGlass, breakGlassSessionOf(requireSelection(selection)), params);
       case "confinement-proof":
         return runConfinementProof(id, proofDeps, resolveTarget(requireSelection(selection)));
+      case "session-budgets": {
+        const resolved = resolveTarget(requireSelection(selection));
+        return runSessionBudgets(id, { stateDir }, resolved.sessionId, resolved.entry?.handle, params);
+      }
       case "egress-phase": {
         const entry = resolveTarget(requireSelection(selection)).entry;
         if (entry === null) { throw makeRealmError("REALM_NOT_ACTIVE"); }
@@ -1127,7 +1137,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // append keep concurrent calls safe), lease (one synchronous store operation, so a heartbeat never waits behind an up) and
   // the read-only status, metrics, doctor and broker. Every other
   // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
-  // rollback-execute, snapshot-boundary, break-glass, break-glass-approve, confinement-proof, crew) is an ordering barrier: it waits for every connection's in-flight dispatches
+  // rollback-execute, snapshot-boundary, break-glass, break-glass-approve, confinement-proof, crew, session-budgets) is an ordering barrier: it waits for every connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
   const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker", "lease"];
   // The most concurrent-method dispatches the daemon may have in flight at once,

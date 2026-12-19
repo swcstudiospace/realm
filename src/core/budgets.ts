@@ -42,7 +42,7 @@ export const BUDGET_RANGES: Readonly<Record<BudgetDimension, { readonly min: num
 });
 
 // The soft threshold when the policy names a budgets object without softRatio: 80% of a hard limit.
-const DEFAULT_SOFT_RATIO = 0.8;
+export const DEFAULT_SOFT_RATIO = 0.8;
 
 // The budgets a session asks for beside the policy's: each is a tightening of the policy's value, never a raise.
 export type SessionBudgets = { readonly [D in BudgetDimension]?: number };

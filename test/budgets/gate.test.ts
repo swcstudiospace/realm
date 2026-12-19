@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { AuditEntryInput } from "../../src/audit/log.js";
 import { createBudgetGate } from "../../src/budgets/gate.js";
 import { createBudgetReporter, type BudgetReporter } from "../../src/budgets/report.js";
+import type { BudgetForecast } from "../../src/budgets/report.js";
 import { BudgetExceededError, type BudgetBreach } from "../../src/core/budgets.js";
 import type { BudgetsPolicy } from "../../src/contract/validate.js";
 import { makeRealmError, RealmError } from "../../src/core/errors.js";
@@ -19,6 +20,7 @@ function budgetsOf(fields: Omit<BudgetsPolicy, "softRatio"> & { softRatio?: numb
 
 interface Rig {
   readonly reports: BudgetBreach[];
+  readonly forecasts: BudgetForecast[];
   readonly reporter: BudgetReporter;
   readonly clock: { wall: number; mono: number };
   readonly gate: (budgets: BudgetsPolicy, extra?: Pick<Parameters<typeof createBudgetGate>[0], "measureDiskBytes">) => ReturnType<typeof createBudgetGate>;
@@ -26,14 +28,19 @@ interface Rig {
 
 function rig(): Rig {
   const reports: BudgetBreach[] = [];
+  const forecasts: BudgetForecast[] = [];
   const clock = { wall: 1_000_000, mono: 0 };
   const reporter: BudgetReporter = {
     report(breach) {
       reports.push(breach);
     },
+    forecast(forecast) {
+      forecasts.push(forecast);
+    },
   };
   return {
     reports,
+    forecasts,
     reporter,
     clock,
     gate: (budgets, extra = {}) =>
@@ -246,33 +253,38 @@ void test("observeDisk without diskMb reports nothing", () => {
   assert.deepEqual(reports, []);
 });
 
-void test("beforeCheckpoint refuses at or above diskMb and reports a hard breach", async () => {
+void test("admitSnapshot refuses a snapshot whose projected bytes would take the footprint over diskMb, and reports the projected breach", async () => {
   const { gate, reports } = rig();
-  const g = gate(budgetsOf({ diskMb: 100 }), { measureDiskBytes: () => Promise.resolve(100 * MIB) });
-  const error = await rejectionOf(g.beforeCheckpoint());
+  const g = gate(budgetsOf({ diskMb: 100 }), { measureDiskBytes: () => Promise.resolve(60 * MIB) });
+  const error = await rejectionOf(g.admitSnapshot(50 * MIB));
   assert.ok(error instanceof BudgetExceededError);
   assert.equal(error.code, "BUDGET_EXCEEDED");
-  assert.deepEqual(reports, [{ dimension: "diskMb", level: "hard", limit: 100, observed: 100, unit: "MiB" }]);
-
-  const over = gate(budgetsOf({ diskMb: 100 }), { measureDiskBytes: () => Promise.resolve(250 * MIB) });
-  assert.ok((await rejectionOf(over.beforeCheckpoint())) instanceof BudgetExceededError);
+  assert.deepEqual(reports, [{ dimension: "diskMb", level: "hard", limit: 100, observed: 110, unit: "MiB" }]);
 });
 
-void test("beforeCheckpoint passes below diskMb", async () => {
+void test("admitSnapshot admits a footprint exactly at diskMb with nothing to add, as the soft band and observeDisk judge it (over the limit is hard, at it is not)", async () => {
   const { gate, reports } = rig();
-  await gate(budgetsOf({ diskMb: 100 }), { measureDiskBytes: () => Promise.resolve(50 * MIB) }).beforeCheckpoint();
+  const g = gate(budgetsOf({ diskMb: 100 }), { measureDiskBytes: () => Promise.resolve(100 * MIB) });
+  await g.admitSnapshot(0);
+  assert.deepEqual(reports, [{ dimension: "diskMb", level: "soft", limit: 100, observed: 100, unit: "MiB" }]);
+  assert.ok((await rejectionOf(g.admitSnapshot(1))) instanceof BudgetExceededError, "one byte more is over");
+});
+
+void test("admitSnapshot passes when footprint plus projection stays under diskMb", async () => {
+  const { gate, reports } = rig();
+  await gate(budgetsOf({ diskMb: 100 }), { measureDiskBytes: () => Promise.resolve(20 * MIB) }).admitSnapshot(30 * MIB);
   assert.deepEqual(reports, []);
 });
 
-void test("beforeCheckpoint passes without a diskMb budget or without a way to measure, and does not measure then", async () => {
+void test("admitSnapshot passes without a diskMb budget or without a way to measure, and does not measure then", async () => {
   const { gate, reports } = rig();
   let measured = 0;
   const measure = (): Promise<number> => {
     measured += 1;
     return Promise.resolve(1e12);
   };
-  await gate(budgetsOf({ execWallMs: 5000 }), { measureDiskBytes: measure }).beforeCheckpoint();
-  await gate(budgetsOf({ diskMb: 100 })).beforeCheckpoint();
+  await gate(budgetsOf({ execWallMs: 5000 }), { measureDiskBytes: measure }).admitSnapshot(1e12);
+  await gate(budgetsOf({ diskMb: 100 })).admitSnapshot(1e12);
   assert.equal(measured, 0);
   assert.deepEqual(reports, []);
 });
@@ -280,10 +292,91 @@ void test("beforeCheckpoint passes without a diskMb budget or without a way to m
 void test("a measure that times out propagates TOOL_TIMEOUT and reports nothing", async () => {
   const { gate, reports } = rig();
   const g = gate(budgetsOf({ diskMb: 100 }), { measureDiskBytes: () => Promise.reject(makeRealmError("TOOL_TIMEOUT")) });
-  const error = await rejectionOf(g.beforeCheckpoint());
+  const error = await rejectionOf(g.admitSnapshot(1));
   assert.ok(error instanceof RealmError);
   assert.equal(error.code, "TOOL_TIMEOUT");
   assert.deepEqual(reports, []);
+});
+
+void test("a write that would take the last disk observation past diskMb is refused; one that fits, and any write before an observation, is not", () => {
+  const { gate, reports } = rig();
+  const g = gate(budgetsOf({ diskMb: 100 }));
+  g.checkWrite(500 * MIB); // nothing observed yet: no disk judgement
+  g.observeDisk(99 * MIB);
+  reports.length = 0;
+  assert.throws(
+    () => {
+      g.checkWrite(2 * MIB);
+    },
+    (error: unknown) => error instanceof BudgetExceededError && error.breach.dimension === "diskMb" && error.breach.level === "hard",
+  );
+  assert.equal(reports.length, 1);
+  g.checkWrite(1024);
+});
+
+// ---- the burn forecast ---------------------------------------------------------------------------------------------
+
+void test("a footprint trending to diskMb inside the horizon is forecast once per rise, before any level is crossed", () => {
+  const { gate, reports, forecasts, clock } = rig();
+  const g = gate(budgetsOf({ diskMb: 100 }));
+  g.observeDisk(10 * MIB);
+  assert.equal(forecasts.length, 0, "one observation is no trend");
+  clock.mono = 60_000;
+  g.observeDisk(40 * MIB); // 30 MiB/min, 60 MiB left: 2 minutes
+  assert.equal(forecasts.length, 1);
+  const forecast = forecasts[0];
+  assert.ok(forecast !== undefined);
+  assert.equal(forecast.dimension, "diskMb");
+  assert.equal(forecast.limit, 100);
+  assert.equal(forecast.observed, 40);
+  assert.equal(forecast.unit, "MiB");
+  assert.ok(Math.abs(forecast.ratePerMinute - 30) < 1e-6, "30 MiB a minute");
+  assert.equal(forecast.exhaustsInSeconds, 120);
+  assert.equal(forecast.horizonSeconds, 900);
+  assert.deepEqual(reports, [], "no level was crossed");
+  clock.mono = 90_000;
+  g.observeDisk(55 * MIB);
+  assert.equal(forecasts.length, 1, "the same rise is reported once");
+});
+
+void test("a footprint that is not growing, or whose limit is further off than the horizon, is not forecast", () => {
+  const flat = rig();
+  const a = flat.gate(budgetsOf({ diskMb: 100 }));
+  a.observeDisk(50 * MIB);
+  flat.clock.mono = 120_000;
+  a.observeDisk(50 * MIB);
+  assert.equal(flat.forecasts.length, 0);
+
+  const slow = rig();
+  const b = slow.gate(budgetsOf({ diskMb: 1_000_000 }));
+  b.observeDisk(10 * MIB);
+  slow.clock.mono = 60_000;
+  b.observeDisk(40 * MIB);
+  assert.equal(slow.forecasts.length, 0);
+});
+
+// ---- tightening a running gate --------------------------------------------------------------------------------------
+
+void test("tighten narrows the budgets in force, refuses a raise, and judges the last disk observation against the new limit", () => {
+  const { gate, reports } = rig();
+  const g = gate(budgetsOf({ diskMb: 100 }));
+  g.observeDisk(60 * MIB);
+  assert.deepEqual(reports, []);
+  assert.equal(g.tighten({ diskMb: 50 }).diskMb, 50);
+  assert.equal(g.budgets.diskMb, 50);
+  assert.deepEqual(reports, [{ dimension: "diskMb", level: "hard", limit: 50, observed: 60, unit: "MiB" }]);
+  assert.throws(
+    () => g.tighten({ diskMb: 80 }),
+    (error: unknown) => error instanceof BudgetExceededError && error.breach.limit === 50,
+  );
+  assert.equal(g.budgets.diskMb, 50, "a refused raise changes nothing");
+});
+
+void test("tighten applies a session's execWallMs to the next exec", async () => {
+  const { gate } = rig();
+  const g = gate(budgetsOf({}));
+  g.tighten({ execWallMs: 2000 });
+  assert.equal(await g.runExec(28_000, (deadlineMs) => Promise.resolve(deadlineMs)), 2000);
 });
 
 // ---- the reporter --------------------------------------------------------------------------------------------------
@@ -406,4 +499,41 @@ void test("the reporter works with no emitter and no logger", () => {
     },
   }).report({ dimension: "pids", level: "soft", limit: 100, observed: 90, unit: "pids" });
   assert.equal(audit.length, 1);
+});
+
+void test("a forecast appends one audit line (outcome ok) and emits one realm.budget.forecast under the same correlation id, and never throws", () => {
+  const audit: AuditEntryInput[] = [];
+  const emitted: EmitInput[] = [];
+  const reporter = createBudgetReporter({
+    sessionId: "s-1",
+    audit: (entry) => {
+      audit.push(entry);
+    },
+    events: recordingEmitter(emitted),
+  });
+  const forecast = { dimension: "diskMb", limit: 100, observed: 40, unit: "MiB", ratePerMinute: 30, exhaustsInSeconds: 120, horizonSeconds: 900 } as const;
+  reporter.forecast(forecast);
+  assert.equal(audit.length, 1);
+  assert.equal(audit[0]?.tool, "budget.forecast.diskMb");
+  assert.equal(audit[0].outcome, "ok");
+  assert.equal(emitted.length, 1);
+  assert.equal(emitted[0]?.name, "realm.budget.forecast");
+  assert.equal(emitted[0].correlationId, audit[0].correlationId);
+  assert.deepEqual(emitted[0].payload, {
+    dimension: "diskMb",
+    limit: 100,
+    observed: 40,
+    unit: "MiB",
+    ratePerMinute: 30,
+    exhaustsInSeconds: 120,
+    horizonSeconds: 900,
+  });
+
+  const failing = createBudgetReporter({
+    sessionId: "s-1",
+    audit: () => {
+      throw makeRealmError("AUDIT_WRITE_FAILED");
+    },
+  });
+  failing.forecast(forecast);
 });
