@@ -26,6 +26,7 @@ export const CONTROL_METHODS = [
   "desktop-attach",
   "rollback-plan",
   "rollback-execute",
+  "snapshot-boundary",
 ] as const;
 export type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -82,6 +83,11 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // allowlist (P6-D10). The channel test pins this bound above their product.
   "rollback-plan": 30_000,
   "rollback-execute": 6_300_000,
+  // Phase-boundary snapshot (Realm 20 E2): the checkpoint library runs three bounded steps (scan, copy, scan) of
+  // CHECKPOINT_OP_TIMEOUT_MS (300 s) each, then one lineage write. The bound is those three steps plus 120 s for the quota
+  // gate, the lineage write and the reply. The step bound is mirrored, not imported (the five-import allowlist); the
+  // boundary test pins this value above three steps.
+  "snapshot-boundary": 3 * 300_000 + 120_000,
 });
 
 // The socket is chmod to this mode after listen (P6-D3).
@@ -157,6 +163,15 @@ function isWorkspaceRoot(value: unknown): value is string {
 const CORRELATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 // The graph id shape (R1): the same safe file-name set as src/session/graph-events.ts.
 const GRAPH_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+// The arguments of a phase-boundary snapshot (E2): the phase marker the loop declares, an optional label that tells
+// two boundaries of one phase apart, and the digest of the binding receipt the loop held, when it has one. Declared here,
+// structurally identical to the checkpoint boundary request, so this module keeps its five-import allowlist (P6-D10).
+export interface BoundaryParams {
+  readonly phase: string;
+  readonly label?: string;
+  readonly receiptDigest?: string;
+}
 
 // The tenancy kind set (R3).
 export type TenancyKind = "swarm-lane" | "gsd-phase" | "autonogrammer-machine" | "human" | "other";
@@ -281,6 +296,7 @@ export function parseControlSelection(
   readonly graphId?: string;
   readonly tenancy?: Tenancy;
   readonly rollback?: { readonly toSeq: number; readonly planDigest?: string };
+  readonly boundary?: BoundaryParams;
 } {
   if (method === "up") {
     if (!isRecord(params) || !isWorkspaceRoot(params["workspaceRoot"])) {
@@ -410,11 +426,42 @@ export function parseControlSelection(
     }
     return { selection, rollback: { toSeq: rollbackToSeq(params["toSeq"]), planDigest: digest } };
   }
+  // snapshot-boundary (E2) carries selection + phase, and optionally a label and a receipt digest.
+  if (method === "snapshot-boundary") {
+    if (!Object.keys(params).every((key) => ["selection", "phase", "label", "receiptDigest"].includes(key))) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const phase = optionalText(params["phase"], isSafeId);
+    const label = optionalText(params["label"], isSafeId);
+    const receiptDigest = optionalText(params["receiptDigest"], (text) => /^[0-9a-f]{64}$/.test(text));
+    if (phase === undefined) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return {
+      selection,
+      boundary: {
+        phase,
+        ...(label === undefined ? {} : { label }),
+        ...(receiptDigest === undefined ? {} : { receiptDigest }),
+      },
+    };
+  }
   // Every other method carries the selection alone.
   if (!hasExactKeys(params, ["selection"])) {
     throw makeRealmError("SCHEMA_INVALID");
   }
   return { selection };
+}
+
+// An optional text field: absent reads as undefined; present, it must be a string the check accepts.
+function optionalText(value: unknown, accepts: (text: string) => boolean): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "string" || !accepts(value)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return value;
 }
 
 // The rollback toSeq: a non-negative integer; anything else is SCHEMA_INVALID.
