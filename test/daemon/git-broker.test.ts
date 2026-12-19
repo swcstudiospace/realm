@@ -385,9 +385,9 @@ void test("cancelling the resolver aborts the signal of every running host comma
     (failure: unknown) => failure,
   );
   assert.equal(signals.length, 1);
-  assert.equal(signals[0]?.aborted, false);
+  assert.equal(signals.some((signal) => signal.aborted), false);
   cancel.abort();
-  assert.equal(signals[0]?.aborted, true);
+  assert.equal(signals.every((signal) => signal.aborted), true);
   const error = await pending;
   assert.ok(error instanceof RealmError);
   assert.equal(error.code, "POLICY_DENIED");
