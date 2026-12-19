@@ -10,7 +10,7 @@ import { validate, type LeasePolicy, type Policy } from "../contract/validate.js
 import { RealmError } from "../core/errors.js";
 import { isLeaseLive, leasePolicyOf } from "../core/lease-contract.js";
 import { loadPolicyFileDetailed } from "../core/policy.js";
-import { LeaseStore, type LeaseListing } from "../session/lease.js";
+import { LeaseStore, type LeaseListing, type MonotonicSource } from "../session/lease.js";
 
 interface LeaseCheckResult {
   readonly id: "session-leases";
@@ -25,6 +25,8 @@ interface LeaseCheckOptions {
   readonly policyPath?: string;
   // Test seam: the clock in epoch milliseconds. Production passes none.
   readonly now?: () => number;
+  // The monotonic source the lease ages are measured on, as the daemon measures them; absent, the wall clock.
+  readonly monotonic?: MonotonicSource;
 }
 
 const ID = "session-leases";
@@ -53,9 +55,10 @@ export function leaseCheck(options: LeaseCheckOptions): LeaseCheckResult {
     return { id: ID, status: "pass", detail: "session leases are off (leases.mode is off): no fencing, no lease control and no wedge detector", fix: null };
   }
   const nowMs = (options.now ?? Date.now)();
+  const store = new LeaseStore(options.stateDir, () => new Date(nowMs), options.monotonic);
   let listing: LeaseListing;
   try {
-    listing = new LeaseStore(options.stateDir, () => new Date(nowMs)).list();
+    listing = store.list();
   } catch (error: unknown) {
     const code = error instanceof RealmError ? error.code : "an unexpected failure";
     return {
@@ -74,9 +77,9 @@ export function leaseCheck(options: LeaseCheckOptions): LeaseCheckResult {
     };
   }
   const leases = listing.states.flatMap((state) => (state.lease === null ? [] : [state.lease]));
-  const held = leases.filter((lease) => isLeaseLive(lease, nowMs)).length;
+  const held = leases.filter((lease) => isLeaseLive(lease, store.nowMsFor(lease))).length;
   const fenced = leases.filter((lease) => lease.status === "fenced").length;
-  const overdue = leases.filter((lease) => lease.status === "held" && nowMs - Date.parse(lease.lastHeartbeatAt) > policy.wedgeAfterMs).length;
+  const overdue = leases.filter((lease) => lease.status === "held" && store.nowMsFor(lease) - Date.parse(lease.lastHeartbeatAt) > policy.wedgeAfterMs).length;
   const summary = `${String(listing.states.length)} session(s) with a lease record: ${String(held)} held, ${String(fenced)} fenced, ${String(overdue)} overdue`;
   if (fenced > 0 || overdue > 0 || listing.truncated) {
     return {

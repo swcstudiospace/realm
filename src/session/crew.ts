@@ -60,7 +60,7 @@ import { readCheckpoint, scanWorkspaceEntries, type CheckpointResult } from "./c
 import { importCheckpoint, removeImportedCheckpoint, type ImportRequest } from "./checkpoint-import.js";
 import { restoreRecorded, takeBoundarySnapshot, type BoundaryRequest, type BoundaryResult, type RestoreRecordRequest } from "./checkpoint-lineage.js";
 import { CrewStore } from "./crew-store.js";
-import { LeaseStore } from "./lease.js";
+import { LeaseStore, type MonotonicSource } from "./lease.js";
 import { checkpointDirOf } from "./paths.js";
 import { verifyWorkspaceEntry, type WorkspaceEntry } from "./workspace-registry.js";
 
@@ -114,6 +114,8 @@ export interface CrewServiceOptions {
   readonly policy: CrewsPolicy;
   readonly leasePolicy: LeasePolicy;
   readonly clock: () => Date;
+  // The monotonic source the lease store measures expiry on (see LeaseServiceOptions.monotonic); absent, the wall clock.
+  readonly leaseMonotonic?: MonotonicSource;
   readonly logger: Logger;
   readonly ports: CrewPorts;
   // The quota caps the boundary snapshots are held to, as a CLI checkpoint create is.
@@ -214,7 +216,7 @@ function defaultNewId(prefix: "crew" | "hnd"): string {
 export function createCrewService(options: CrewServiceOptions): CrewService {
   const { stateRoot, policy, leasePolicy, clock, logger, ports } = options;
   const store = options.store ?? new CrewStore(stateRoot);
-  const leases = options.leases ?? new LeaseStore(stateRoot, clock);
+  const leases = options.leases ?? new LeaseStore(stateRoot, clock, options.leaseMonotonic);
   const ops: CrewOps = { ...PRODUCTION_OPS, ...options.ops };
   const audit = options.audit ?? appendAudit;
   const newId = options.newId ?? defaultNewId;
@@ -259,11 +261,10 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
     createdAt: record.createdAt,
     ...(record.dissolvedAt === undefined ? {} : { dissolvedAt: record.dissolvedAt }),
     holder: holderOf(record),
-    members: record.members.map((member) => ({
-      ...member,
-      lease: leaseViewOf(leases.read(member.sessionId), leasePolicy, clock().getTime()).state,
-      running: ports.isRunning(member.sessionId),
-    })),
+    members: record.members.map((member) => {
+      const state = leases.read(member.sessionId);
+      return { ...member, lease: leaseViewOf(state, leasePolicy, leases.nowMsFor(state?.lease ?? null)).state, running: ports.isRunning(member.sessionId) };
+    }),
     handoffs: record.handoffs.map((receipt) => ({
       handoffId: receipt.handoffId,
       fromRole: receipt.fromRole,
@@ -457,7 +458,10 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
         throw makeRealmError("LOCK_CONFLICT");
       }
       const nextLease = leases.read(to.sessionId)?.lease ?? null;
-      if (nextLease !== null && nextLease.status === "held" && Date.parse(nextLease.expiresAt) > clock().getTime()) {
+      if (nextLease !== null && nextLease.status === "fenced") {
+        throw makeRealmError("SESSION_FENCED");
+      }
+      if (nextLease !== null && nextLease.status === "held" && Date.parse(nextLease.expiresAt) > leases.nowMsFor(nextLease)) {
         throw makeRealmError("LEASE_HELD");
       }
       // The handoff is the holder's activity: its lease is extended, so a long copy does not let it expire under the handoff.

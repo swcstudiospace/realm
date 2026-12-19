@@ -865,6 +865,18 @@ void test("Rollback: rollback-plan accepts selection plus toSeq", () => {
   assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", undefined));
 });
 
+void test("FF-L-3: rollback-execute carries an optional fencing token, a positive integer, and nothing else extra", () => {
+  const digest = "a".repeat(64);
+  assert.deepEqual(parseControlSelection("rollback-execute", { selection: SELECTION, toSeq: 3, planDigest: digest, fence: 7 }), {
+    selection: SELECTION,
+    rollback: { toSeq: 3, planDigest: digest, fence: 7 },
+  });
+  for (const fence of [0, -1, 1.5, "7", null]) {
+    assertRefusesSchemaInvalid(() => parseControlSelection("rollback-execute", { selection: SELECTION, toSeq: 3, planDigest: digest, fence }));
+  }
+  assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", { selection: SELECTION, toSeq: 3, fence: 7 }));
+});
+
 void test("Rollback: rollback-execute accepts selection plus toSeq plus digest", () => {
   const digest = "a".repeat(64);
   assert.deepEqual(

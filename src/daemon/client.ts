@@ -82,7 +82,7 @@ export interface DaemonClient {
   rollbackPlan(toSeq: number): Promise<RollbackPlan>;
   // Executes a confirmed plan: the digest must match the re-derived plan or the
   // call refuses. Returns the stop-with-receipt outcome, never a partial throw.
-  rollbackExecute(toSeq: number, planDigest: string): Promise<RollbackReceipt>;
+  rollbackExecute(toSeq: number, planDigest: string, context?: { readonly fence?: number }): Promise<RollbackReceipt>;
   // Reads the in-memory counters. Absent daemon is REALM_NOT_ACTIVE; there is no local report.
   metrics(): Promise<MetricsSnapshot>;
   // Ends the client. Idempotent. Later requests refuse with REALM_NOT_ACTIVE.
@@ -519,8 +519,9 @@ export function connectDaemon(
       }
       return result;
     },
-    async rollbackExecute(toSeq: number, planDigest: string): Promise<RollbackReceipt> {
-      const params = { selection: selected.selection, toSeq, planDigest };
+    async rollbackExecute(toSeq: number, planDigest: string, context?: { readonly fence?: number }): Promise<RollbackReceipt> {
+      const fence = context?.fence;
+      const params = { selection: selected.selection, toSeq, planDigest, ...(fence === undefined ? {} : { fence }) };
       parseControlSelection("rollback-execute", params);
       const result = await request("rollback-execute", params);
       if (!isRollbackReceipt(result)) {
