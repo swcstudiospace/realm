@@ -230,7 +230,7 @@ void test("boundary: one audit line per call, carrying the digest and no workspa
   const anchors = entries.filter((entry) => entry.tool === "checkpoint.lineage");
   assert.equal(anchors.length, 1);
   assert.equal(anchors[0]?.sha256, first.hash, "the anchor line carries the node's chain hash");
-  assert.equal(anchors[0]?.bytes, first.seq);
+  assert.equal(anchors[0].bytes, first.seq);
 });
 
 void test("restore: a restore through the lineage adds a child of the node it restored, and the next boundary hangs off it", async (t) => {

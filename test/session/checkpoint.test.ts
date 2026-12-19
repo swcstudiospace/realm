@@ -293,7 +293,7 @@ void test("a symlink whose target escapes the root is recorded as a link with a 
   const result = await snapshotWorkspace({ ...scope(f), checkpointId: "c1" });
   const link = result.manifest.entries.find((entry) => entry.path === "escape");
   assert.equal(link?.type, "symlink");
-  assert.equal(link?.linkTarget, outside);
+  assert.equal(link.linkTarget, outside);
   assert.equal(result.warnings.length, 1);
   assert.match(result.warnings[0] ?? "", /^PATH_ESCAPE: escape /);
   assert.equal(readlinkSync(join(checkpointPath(f, "c1"), "tree", "escape")), outside, "the link text is stored, not the target");

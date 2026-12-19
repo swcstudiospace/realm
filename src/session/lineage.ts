@@ -840,7 +840,7 @@ export class LineageStore {
     const issues: LineageIssue[] = [];
     const first = nodes[0];
     if (first?.kind === "continuation") {
-      let linked = false;
+      let linked: boolean;
       try {
         const archived = analyze(this.#readText(archiveFileOf(this.#sessionDir, first.seq - 1)));
         const archivedHead = archived.nodes[archived.nodes.length - 1];

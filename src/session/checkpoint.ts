@@ -256,7 +256,7 @@ async function snapshotLocked(
   await reserveCheckpointDir(checkpointDir);
   let evictions: readonly string[] = [];
   let manifest: CheckpointManifest;
-  let scanNotes: readonly ScanNote[] = [];
+  let scanNotes: readonly ScanNote[];
   try {
     const before = await bounded(steps, scanTree(pinned.realPath, pinned));
     const newBytes = before.entries.reduce((sum, entry) => sum + entry.size, 0);
