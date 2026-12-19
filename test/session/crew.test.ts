@@ -436,6 +436,8 @@ void test("E13: a handoff presented with a stale, fenced, expired or foreign tok
   w.now += LEASE_POLICY.ttlMs + 1;
   assert.equal(codeOnly(await failureOf(() => service.handoff(crewId, mine.token))), "LEASE_STALE_TOKEN", "an expired lease");
   w.now = START;
+  // Back inside its ttl the lease is live again, and a live lease is held whoever asks (FF-L-2): release it to take a new token.
+  leases.release(sessionOf(w, 0), `crew:${crewId}:plan`, mine.token);
   const fresh = leases.acquire(sessionOf(w, 0), `crew:${crewId}:plan`, LEASE_POLICY);
 
   // A fenced lease is refused too.

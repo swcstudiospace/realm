@@ -334,9 +334,14 @@ void test("E5: reap retries are bounded per session: three failed attempts, then
 });
 
 void test("E5: a failed audit write does not undo the reap, and is logged with the receipt digest", async () => {
+  // Only the result line fails: the intent line is the fail-closed journal (FF-L-9) and a reap whose intent cannot be
+  // recorded destroys nothing, which the test below pins.
   const r = rig({
-    audit: () => {
-      throw makeRealmError("AUDIT_WRITE_FAILED");
+    audit: (dir, entry) => {
+      if (entry.tool === "session.reap") {
+        throw makeRealmError("AUDIT_WRITE_FAILED");
+      }
+      appendAudit(dir, entry);
     },
   });
   acquire(r, "driver-a");

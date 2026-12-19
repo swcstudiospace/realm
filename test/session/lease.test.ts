@@ -387,9 +387,11 @@ void test("FF-L-6: a forward wall-clock step does not expire a live lease, and a
   const w = world();
   const store = w.monotonicStore();
   const grant = store.acquire(SESSION, "driver-a", POLICY);
-  w.now += 86_400_000;
+  // The step stays inside the lease's maximum life (FF-L-5, four hours by default): the bound is measured from the wall-stamped
+  // acquire, so a step past it ends the lease at its next heartbeat by that bound, which is not what this test pins.
+  w.now += 3_600_000;
   w.mono += 20_000;
-  assert.equal(codeOf(() => { store.check(SESSION, grant.token); }), undefined, "a day on the wall clock is 20 s on the monotonic one");
+  assert.equal(codeOf(() => { store.check(SESSION, grant.token); }), undefined, "an hour on the wall clock is 20 s on the monotonic one");
   const renewed = store.renew(SESSION, "driver-a", grant.token, POLICY);
   assert.equal(renewed.token, grant.token);
   w.mono += 20_000;
