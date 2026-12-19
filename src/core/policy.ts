@@ -18,8 +18,6 @@ import {
 import { breakGlassConfigOf } from "./break-glass.js";
 import { compileBrokerRegistry } from "./broker-registry.js";
 import { assertTokenFilesOutsideRoots } from "./token-file-location.js";
-import { isPathInside, parseConfinementOverlay, type ConfinementOverlay } from "./confinement-graph.js";
-import { applyConfinementOverlay } from "./confinement-derive.js";
 import {
   confinementGraphDigest,
   isPathInside,
