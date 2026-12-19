@@ -65,7 +65,7 @@ function egressLine(phase: PersistedEgressPhase): string | undefined {
   }
   return phase.status === "unreadable"
     ? "  egress phase: unreadable (the record does not verify against the audit chain)"
-    : `  egress phase: ${phase.phase} (${phase.seq} switches; sandbox rendered from ${phase.sandboxPhase ?? "no phase"})`;
+    : `  egress phase: ${phase.phase} (${String(phase.seq)} switches; sandbox rendered from ${phase.sandboxPhase ?? "no phase"})`;
 }
 
 function textOf(report: DriftReport, stale: boolean, phase: PersistedEgressPhase): string {

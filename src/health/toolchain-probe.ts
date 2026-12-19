@@ -10,7 +10,9 @@
 // reports "missing" (a real finding: the declared tool does not run); a probe that cannot run at all, exits non-zero, times out or
 // answers in a shape other than one line per declared name reports nothing (unavailable, not drift).
 
-import { buildExecArgv, type OpenShellRunner } from "../runtime/openshell.js";
+import { RealmError } from "../core/errors.js";
+import type { OpenShellRunner } from "../runtime/openshell.js";
+import { runSandboxExec } from "../runtime/session-execution.js";
 
 // The command that prints each toolchain's version, as the image build's gate reads it (sandbox/Dockerfile, the toolchains gate).
 const VERSION_COMMANDS: Readonly<Record<string, string>> = {
@@ -83,7 +85,17 @@ export function createToolchainProber(options: ToolchainProberOptions): (session
     if (script === undefined) {
       return undefined;
     }
-    const outcome = await options.runner(buildExecArgv(sessionId, ["/usr/bin/bash", "-c", script]), { timeoutMs, captureOutput: true });
+    // The one sanctioned sandbox exec seam: it runs the script under the in-sandbox watchdog and maps a dead runner or a deadline to
+    // REALM_NOT_ACTIVE and TOOL_TIMEOUT. Either means the probe could not be made, which is unavailable, never drift.
+    let outcome: Awaited<ReturnType<typeof runSandboxExec>>;
+    try {
+      outcome = await runSandboxExec(options.runner, sessionId, ["/usr/bin/bash", "-c", script], timeoutMs);
+    } catch (error) {
+      if (error instanceof RealmError && (error.code === "REALM_NOT_ACTIVE" || error.code === "TOOL_TIMEOUT")) {
+        return undefined;
+      }
+      throw error;
+    }
     return outcome.exitCode === 0 && outcome.stdout !== undefined ? parseToolchainProbe(outcome.stdout, options.names) : undefined;
   };
 }

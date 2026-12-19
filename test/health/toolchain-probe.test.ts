@@ -34,13 +34,15 @@ void test("the probe runs one fixed script in the session's sandbox and reads on
   const versions = await createToolchainProber({ runner, names: NAMES })(SESSION);
   assert.deepEqual(versions, { typescript: "5.9.3", python: "3.11.2" });
   assert.equal(calls.length, 1);
-  const argv = calls[0]?.argv ?? [];
+  const call = calls[0];
+  assert.ok(call !== undefined);
+  const argv = call.argv;
   assert.deepEqual(argv.slice(0, 5), ["openshell", "sandbox", "exec", "--name", `realm-${SESSION}`]);
-  const script = argv[argv.length - 1] ?? "";
+  const script = argv.at(-1) ?? "";
   assert.ok(script.includes("/opt/typescript/bin/tsc --version") && script.includes("/usr/bin/python3 --version"), "the same version commands the image gate runs");
   assert.ok(!script.includes("php"), "only the declared names are probed");
-  assert.equal(calls[0]?.options.captureOutput, true);
-  assert.ok((calls[0]?.options.timeoutMs ?? 0) > 0, "the run is bounded");
+  assert.equal(call.options.captureOutput, true);
+  assert.ok(call.options.timeoutMs > 0, "the run is bounded");
 });
 
 void test("a toolchain that printed nothing reports missing; any answer that is not one line per declared name is no answer", async () => {
@@ -55,7 +57,7 @@ void test("a probe that failed, rejected, or has no command for a declared name 
   const failed = runnerOf(() => Promise.resolve({ exitCode: 3, stdout: "python=3.11.2\ntypescript=5.9.3\n" }));
   assert.equal(await createToolchainProber({ runner: failed.runner, names: NAMES })(SESSION), undefined);
   const rejecting = runnerOf(() => Promise.reject(new Error("spawn failed")));
-  await assert.rejects(createToolchainProber({ runner: rejecting.runner, names: NAMES })(SESSION));
+  assert.equal(await createToolchainProber({ runner: rejecting.runner, names: NAMES })(SESSION), undefined, "a dead runner is unavailable, not drift");
   const unknown = runnerOf(ok("python=3.11.2\ngo=1.22\n"));
   assert.equal(await createToolchainProber({ runner: unknown.runner, names: ["python", "go"] })(SESSION), undefined);
   assert.equal(unknown.calls.length, 0, "a name with no version command is never run");

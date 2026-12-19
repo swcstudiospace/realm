@@ -36,7 +36,9 @@ function stateDir(t: TestContext): string {
 }
 
 // The production wiring: the switch's audit lines go to the session's real chain under the state directory.
-function build(dir: string, audit: (input: AuditEntryInput) => void = (input): void => appendAudit(dir, input)): PhaseEgressContracts {
+function build(dir: string, audit: (input: AuditEntryInput) => void = (input): void => {
+    appendAudit(dir, input);
+  }): PhaseEgressContracts {
   return new PhaseEgressContracts({ sessionId: SESSION, resolved: RESOLVED, audit, store: egressPhaseStore(dir, SESSION, "fetch") });
 }
 
