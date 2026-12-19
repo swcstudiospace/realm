@@ -22,7 +22,7 @@ void test("the toolchain label is compared as a set of name=version pairs, whate
   assert.equal(driftReport({ toolchainsLabel: "python=3.11.2,rust=1.98.1,typescript=5.9.3" }).drifted, false);
   const [, toolchains] = driftReport().dimensions;
   assert.equal(toolchains?.expected, "python=3.11.2,rust=1.98.1,typescript=5.9.3");
-  assert.equal(toolchains?.actual, "python=3.11.2,rust=1.98.1,typescript=5.9.3");
+  assert.equal(toolchains.actual, "python=3.11.2,rust=1.98.1,typescript=5.9.3");
 });
 
 void test("a different image digest drifts the image dimension only, with expected and actual", () => {
@@ -32,7 +32,7 @@ void test("a different image digest drifts the image dimension only, with expect
   assert.deepEqual(drifted(report), ["image"]);
   const [image] = report.dimensions;
   assert.equal(image?.expected, IMAGE_DIGEST);
-  assert.equal(image?.actual, other);
+  assert.equal(image.actual, other);
 });
 
 void test("a changed, missing or extra toolchain version drifts the toolchains dimension only", () => {
@@ -46,7 +46,7 @@ void test("a changed, missing or extra toolchain version drifts the toolchains d
   }
   const report = driftReport({ toolchainsLabel: TOOLCHAINS_LABEL.replace("python=3.11.2", "python=3.12.0") });
   assert.equal(report.dimensions[1]?.expected, "python=3.11.2,rust=1.98.1,typescript=5.9.3");
-  assert.equal(report.dimensions[1]?.actual, "python=3.12.0,rust=1.98.1,typescript=5.9.3");
+  assert.equal(report.dimensions[1].actual, "python=3.12.0,rust=1.98.1,typescript=5.9.3");
 });
 
 void test("an unparsable toolchain label is drift, never a pass", () => {
@@ -61,14 +61,14 @@ void test("a policy digest that is not the recorded one drifts the policy dimens
   const report = driftReport({ policyDigest: "d".repeat(64) });
   assert.deepEqual(drifted(report), ["policy"]);
   assert.equal(report.dimensions[2]?.expected, POLICY_DIGEST);
-  assert.equal(report.dimensions[2]?.actual, "d".repeat(64));
+  assert.equal(report.dimensions[2].actual, "d".repeat(64));
 });
 
 void test("hardening failures drift the hardening dimension and name each failed property", () => {
   const report = driftReport({ hardeningFailures: ["privileged", "live-seccomp"] });
   assert.deepEqual(drifted(report), ["hardening"]);
   assert.equal(report.dimensions[3]?.expected, "conforming");
-  assert.equal(report.dimensions[3]?.actual, "failed: privileged,live-seccomp");
+  assert.equal(report.dimensions[3].actual, "failed: privileged,live-seccomp");
 });
 
 void test("what cannot be observed is drifted as unavailable, never assumed fine", () => {

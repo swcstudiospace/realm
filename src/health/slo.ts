@@ -17,8 +17,7 @@ import type { HealthPolicy, Policy } from "../contract/validate.js";
 export const HEALTH_VERDICTS = ["healthy", "degraded", "burning"] as const;
 export type HealthVerdict = (typeof HEALTH_VERDICTS)[number];
 
-const SLI_IDS = ["status-latency", "exec-success", "probe-success", "recoveries"] as const;
-export type SliId = (typeof SLI_IDS)[number];
+export type SliId = "status-latency" | "exec-success" | "probe-success" | "recoveries";
 
 // The fewest events an indicator needs in the window before it can burn.
 const MIN_SLI_SAMPLES = 5;
@@ -73,7 +72,7 @@ export interface HealthReport {
   readonly burnRate: number;
   readonly windowMs: number;
   readonly evaluatedAtMs: number;
-  // One reading per indicator, in SLI_IDS order.
+  // One reading per indicator, in SliId declaration order.
   readonly slis: readonly SliReading[];
 }
 

@@ -159,7 +159,7 @@ void test("a session is not judged until the first evaluation, and its verdict t
   await tick(r);
   const health = r.monitor.summaryOf("p1").health;
   assert.equal(health?.verdict, "burning");
-  assert.equal(health?.burnRate, 66.667, "10 failures in 15 calls against a budget of 1 percent");
+  assert.equal(health.burnRate, 66.667, "10 failures in 15 calls against a budget of 1 percent");
   assert.equal(r.metrics.snapshot().sessionHealth?.[0]?.verdict, "burning");
   assert.deepEqual(r.monitor.summaryOf("p1").drift, undefined, "the drift member is absent until the sentinel has observed the session");
 });
@@ -371,8 +371,8 @@ void test("a matching environment is clean: a report, a metric row and no audit 
   assert.equal(r.drift.persisted.length, 1);
   const summary = r.monitor.summaryOf("p1").drift;
   assert.equal(summary?.drifted, false);
-  assert.deepEqual(summary?.dimensions, []);
-  assert.equal(summary?.at, new Date(START).toISOString());
+  assert.deepEqual(summary.dimensions, []);
+  assert.equal(summary.at, new Date(START).toISOString());
   assert.deepEqual(r.audits, []);
   assert.deepEqual(r.metrics.snapshot().sessionDrift, [{ sessionId: "p1", drifted: false, driftedDimensions: 0, detections: 0 }]);
   assert.deepEqual(r.drift.observed, [{ sessionId: "p1", workspaceRoot: "/srv/work" }]);
@@ -392,9 +392,9 @@ for (const [dimension, introduce] of DRIFTS) {
     await r.monitor.observeDrift();
     const summary = r.monitor.summaryOf("p1").drift;
     assert.equal(summary?.drifted, true);
-    assert.deepEqual(summary?.dimensions, [dimension]);
+    assert.deepEqual(summary.dimensions, [dimension]);
     assert.deepEqual(r.audits.map((entry) => [entry.tool, entry.phase, entry.outcome, entry.sessionId]), [[`drift.detected.${dimension}`, "result", "ok", "p1"]]);
-    assert.equal(r.audits[0]?.sha256, summary?.digest, "the line names the report it records");
+    assert.equal(r.audits[0]?.sha256, summary.digest, "the line names the report it records");
     assert.equal(r.metrics.snapshot().sessionDrift?.[0]?.detections, 1);
     assert.equal(r.metrics.snapshot().sessionDrift?.[0]?.drifted, true);
     assert.equal(eventsOf(r, "drift.detected").length, 1);
@@ -426,8 +426,8 @@ void test("the persisted report is the one the status summarises, and is the sam
   await r.monitor.observeDrift();
   const [first, second] = r.drift.persisted as { readonly digest: string; readonly drifted: boolean }[];
   assert.equal(first?.drifted, true);
-  assert.equal(first?.digest, second?.digest, "the same observation at the same time is the same report");
-  assert.equal(r.monitor.summaryOf("p1").drift?.digest, first?.digest);
+  assert.equal(first.digest, second?.digest, "the same observation at the same time is the same report");
+  assert.equal(r.monitor.summaryOf("p1").drift?.digest, first.digest);
 });
 
 void test("what the observer cannot read is drifted as unavailable, and the failure is logged without the error text", async (t) => {

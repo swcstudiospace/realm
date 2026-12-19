@@ -27,7 +27,7 @@ void test("a report written is read back identical, in a private file under a pr
   writeDriftReport(dir, report);
   const reading = readDriftReport(dir, SESSION);
   assert.equal(reading.status, "present");
-  assert.deepEqual(reading.status === "present" ? reading.report : undefined, report);
+  assert.deepEqual(reading.report, report);
   assert.equal(statSync(driftDirOf(dir)).mode & 0o777, 0o700);
   assert.equal(statSync(join(driftDirOf(dir), `${SESSION}.json`)).mode & 0o777, 0o600);
 });
@@ -66,7 +66,7 @@ void test("a file that is not JSON, not a report, edited, or another session's r
 void test("an id outside the safe set is SCHEMA_INVALID on read and on write", () => {
   const dir = stateDir();
   assert.throws(() => readDriftReport(dir, "../escape"), { code: "SCHEMA_INVALID" });
-  assert.throws(() => writeDriftReport(dir, driftReport({}, "../escape")), { code: "SCHEMA_INVALID" });
+  assert.throws(() => { writeDriftReport(dir, driftReport({}, "../escape")); }, { code: "SCHEMA_INVALID" });
 });
 
 void test("listDriftReports lists every report by session id, each read on its own terms", () => {
@@ -78,7 +78,7 @@ void test("listDriftReports lists every report by session id, each read on its o
   writeFileSync(join(driftDirOf(dir), "notes.txt"), "ignored");
   const listed = listDriftReports(dir);
   assert.equal(listed.status, "listed");
-  const entries = listed.status === "listed" ? listed.entries : [];
+  const entries = listed.entries;
   assert.deepEqual(entries.map((entry) => [entry.sessionId, entry.reading.status]), [
     ["paaaaaaaaaaaa", "present"],
     ["pbbbbbbbbbbbb", "present"],
