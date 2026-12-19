@@ -12,9 +12,9 @@
 // on the snapshot as provenance, and only after the receipt is verified at this seam (verifyBindingReceiptAtBoundary): a
 // well-formed receipt whose own digest holds, signed by the key this state directory trusts, for the supported host and
 // check set, naming the selected project's workspace and session, and inside its window (with the clock-skew leeway). A
-// forged, expired, other-host or other-project receipt is refused and nothing is recorded. The snapshot needs a stopped
-// sandbox, so the two facts of the full seam that only a running session has, its current binding instance and its live
-// binding, are not checked here. Every verdict, accepted or refused, is an audit pair and an event (src/cli/receipt-seam.ts).
+// forged, expired, other-host or other-project receipt is refused and nothing is recorded. This check runs in
+// the command's process, which has no running session to ask, so the two facts of the full seam that only a running session
+// has, its current binding instance and its live binding, are not checked here. Every verdict, accepted or refused, is an audit pair and an event (src/cli/receipt-seam.ts).
 
 import { readFileSync } from "node:fs";
 import { BINDING_RECEIPT_DEFAULT_SKEW_SECONDS, verifyBindingReceiptAtBoundary } from "../core/binding-receipt.js";

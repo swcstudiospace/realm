@@ -230,19 +230,6 @@ async function takeSnapshot(request: SnapshotRequest): Promise<CheckpointResult>
 
 async function snapshotLocked(stateRoot: string, workspace: Workspace, checkpointDir: string, steps: Steps, request: SnapshotRequest): Promise<CheckpointResult> {
   const { quota, pair, admit, heldByLineage = false, checkpointId: realmSnapshotId } = request;
-  const { pinned, sessionId, workspaceRoot, sandboxRunning } = workspace;
-  await requireSandboxStopped(sandboxRunning, sessionId);
-  await recoverSession(stateRoot, sessionId, pinned, workspaceRoot, steps);
-async function snapshotLocked(
-  stateRoot: string,
-  workspace: Workspace,
-  checkpointDir: string,
-  steps: Steps,
-  quota: QuotaLimits | undefined,
-  heldByLineage: boolean,
-  pair: { readonly substrateCheckpointId: string; readonly graphId?: string; readonly tenancy?: AuditTenancy } | undefined,
-  realmSnapshotId: string,
-): Promise<CheckpointResult> {
   const { pinned, sessionId, workspaceRoot, sandboxRunning, hot } = workspace;
   if (hot) {
     // Recovery moves entries in the workspace, so a stop-free snapshot refuses while a crashed restore is unrecovered.
