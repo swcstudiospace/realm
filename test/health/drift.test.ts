@@ -135,3 +135,30 @@ void test("a report is stale after three of its own intervals and not before", (
   assert.equal(isDriftReportStale(report, at + 3 * INTERVAL_MS), false);
   assert.equal(isDriftReportStale(report, at + 3 * INTERVAL_MS + 1), true);
 });
+
+void test("FF-H-10: a container that could not be read this time is unavailable in the three container dimensions, not drifted", () => {
+  const report = driftReport({ imageDigest: undefined, toolchainsLabel: undefined, hardeningFailures: undefined, unobserved: true });
+  assert.deepEqual(report.dimensions.map((entry) => entry.status), ["unavailable", "unavailable", "ok", "unavailable"]);
+  assert.equal(report.drifted, false, "a failed read is no finding about the environment");
+  assert.ok(isDriftReport(report), "an unavailable report is a report");
+  assert.deepEqual(driftSummaryOf(report), { drifted: false, dimensions: [], unavailable: ["image", "toolchains", "hardening"], at: AT, digest: report.digest });
+  // A container that is gone is still drift (the engine answered, and the sandbox is not there).
+  assert.deepEqual(drifted(driftReport({ imageDigest: undefined, toolchainsLabel: undefined, hardeningFailures: undefined })), ["image", "toolchains", "hardening"]);
+});
+
+void test("FF-H-10: the toolchains dimension compares what the sandbox reported, so a mislabelled image is drift and a probe that failed is unavailable", () => {
+  const versions = { python: "3.11.2", rust: "1.98.1", typescript: "5.9.3" };
+  const clean = driftReport({ toolchainsProbed: { status: "probed", versions } });
+  assert.equal(clean.dimensions[1]?.status, "ok");
+  // The label says the baseline's versions; the sandbox runs another python: the label is not consulted.
+  const mislabelled = driftReport({ toolchainsProbed: { status: "probed", versions: { ...versions, python: "3.9.2" } } });
+  assert.deepEqual(drifted(mislabelled), ["toolchains"]);
+  assert.equal(mislabelled.dimensions[1]?.actual, "python=3.9.2,rust=1.98.1,typescript=5.9.3");
+  // A label that disagrees with the baseline does not drift an image whose toolchains report the baseline's versions.
+  assert.equal(driftReport({ toolchainsLabel: "python=0", toolchainsProbed: { status: "probed", versions } }).dimensions[1]?.status, "ok");
+  const failed = driftReport({ toolchainsProbed: { status: "unavailable" } });
+  assert.equal(failed.dimensions[1]?.status, "unavailable");
+  assert.equal(failed.drifted, false);
+  // A declared toolchain that does not run reports "missing" and drifts.
+  assert.deepEqual(drifted(driftReport({ toolchainsProbed: { status: "probed", versions: { ...versions, rust: "missing" } } })), ["toolchains"]);
+});

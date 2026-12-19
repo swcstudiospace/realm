@@ -138,10 +138,16 @@ function codeOf(error: unknown): ErrorCode {
   return error instanceof RealmError ? error.code : "SCHEMA_INVALID";
 }
 
-const UNOBSERVED: ContainerObservation = { imageDigest: undefined, toolchainsLabel: undefined, hardeningFailures: undefined };
+// A container the observer failed to read (the engine did not answer, the call timed out): its dimensions are unavailable this
+// time, not drifted (FF-H-10). A container that is gone is the observer's own GONE, which drifts.
+const UNOBSERVED: ContainerObservation = { imageDigest: undefined, toolchainsLabel: undefined, hardeningFailures: undefined, unobserved: true };
 
-function driftedIds(report: DriftReport | undefined): readonly DriftDimensionId[] {
-  return report === undefined ? [] : report.dimensions.filter((entry) => entry.status === "drifted").map((entry) => entry.id);
+// The dimensions in drift: those the report found drifted, and those it could not read that were in drift before it. A read that
+// fails says nothing about the dimension, so it neither starts a drift nor clears one.
+function driftedIds(report: DriftReport, before: readonly DriftDimensionId[]): readonly DriftDimensionId[] {
+  return report.dimensions
+    .filter((entry) => entry.status === "drifted" || (entry.status === "unavailable" && before.includes(entry.id)))
+    .map((entry) => entry.id);
 }
 
 export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
@@ -152,6 +158,8 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
   const scopes = new Map<string, Metrics>();
   const healthReports = new Map<string, HealthReport>();
   const driftReports = new Map<string, DriftReport>();
+  // The dimensions in drift per session as the sentinel last judged them, carried across an observation that could not read one.
+  const driftInForce = new Map<string, readonly DriftDimensionId[]>();
   // Sessions with a heal that has not settled.
   const healing = new Set<string>();
   const healDeadlineMs = deps.healDeadlineMs ?? HEAL_DEADLINE_MS;
@@ -176,6 +184,7 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     scopes.delete(sessionId);
     healthReports.delete(sessionId);
     driftReports.delete(sessionId);
+    driftInForce.delete(sessionId);
     metrics.forgetSession(sessionId);
     removeReport(sessionId);
   };
@@ -388,9 +397,10 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
       ...container,
       policyDigest: sentinel.policyDigestNow(),
     });
-    const before = driftedIds(driftReports.get(sessionId));
-    const after = driftedIds(report);
+    const before = driftInForce.get(sessionId) ?? [];
+    const after = driftedIds(report, before);
     driftReports.set(sessionId, report);
+    driftInForce.set(sessionId, after);
     try {
       (
         sentinel.persist ??
@@ -472,6 +482,7 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     for (const entry of listed.entries) {
       if (!keep.has(entry.sessionId)) {
         driftReports.delete(entry.sessionId);
+        driftInForce.delete(entry.sessionId);
         removeReport(entry.sessionId);
       }
     }

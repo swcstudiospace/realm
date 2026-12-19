@@ -69,7 +69,8 @@ async function startActive(t: TestContext, extra: Partial<StartDaemonOptions>): 
     policyPath,
     exec: new FakeExecutionService(),
     clock: () => new Date(CLOCK_ISO),
-    runOpenShell: () => Promise.resolve({ exitCode: 0, stdout: "", stderr: "", truncated: false }),
+    // The fake sandbox answers the drift sentinel's toolchain probe with the version the baseline declares.
+    runOpenShell: () => Promise.resolve({ exitCode: 0, stdout: "typescript=5.9.3\n", stderr: "", truncated: false }),
     libpod: {
       info: () => Promise.resolve({ rootless: true, version: "5.0.0" }),
       listContainersByLabel: () => Promise.resolve([]),

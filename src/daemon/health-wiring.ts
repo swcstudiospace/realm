@@ -13,12 +13,14 @@ import { policyDigest } from "../health/digest.js";
 import { warmPoolPolicyOf } from "./warm-pool-host.js";
 import { scanWarmSlots } from "../session/warm-pool.js";
 import { createDriftObserver, loadToolchainBaseline, pinnedImageDigest } from "../health/drift-observer.js";
+import { createToolchainProber } from "../health/toolchain-probe.js";
 import { startHealthMonitor, type HealAttemptResult, type HealthMonitor } from "../health/monitor.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { EventEmitter } from "../events/emitter.js";
 import type { Logger } from "../observe/logger.js";
 import type { Metrics } from "../observe/metrics.js";
 import type { RuntimeConfig } from "../runtime/config.js";
+import type { OpenShellRunner } from "../runtime/openshell.js";
 import { readHostProcStatus } from "../runtime/kernel-caps.js";
 import { readHostOciConfig } from "../runtime/seccomp-evidence.js";
 import type { ConformanceReaders, SessionContainers } from "../runtime/session-execution.js";
@@ -63,6 +65,9 @@ export interface DaemonHealthInputs {
   readonly isStopping: () => boolean;
   // The events fabric: the monitor's heal and escalation events.
   readonly events: Pick<EventEmitter, "emit">;
+  // The runner the sandbox exec goes through. When given, the drift sentinel probes the toolchains the sandbox reports (FF-H-10);
+  // absent, it compares the image label.
+  readonly runOpenShell?: OpenShellRunner;
 }
 
 function codeOf(error: unknown): ErrorCode {
@@ -111,6 +116,9 @@ export function startDaemonHealth(inputs: DaemonHealthInputs): HealthMonitor | u
         ...(options.allowRootfulPodman === undefined ? {} : { allowRootfulPodman: options.allowRootfulPodman }),
         readOciConfig: options.readOciConfig ?? readHostOciConfig,
         readProcStatus: options.readProcStatus ?? readHostProcStatus,
+        ...(inputs.runOpenShell === undefined || toolchains === undefined
+          ? {}
+          : { probeToolchains: createToolchainProber({ runner: inputs.runOpenShell, names: Object.keys(toolchains) }) }),
       }),
       // The warm pool's slots are observed against the configured image and the pool's own readiness window.
       pool: { scan: () => scanWarmSlots(inputs.stateDir), image: inputs.config.image, maxAgeMs: () => warmPoolPolicyOf(policy).maxAgeMs },

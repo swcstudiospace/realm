@@ -522,7 +522,7 @@ export function parseControlSelection(
   // egress-phase (Realm 20, E10) carries the selection and optionally the phase to switch to: a phase id of the
   // confinement graph (lowercase, at most 63 characters). Without it the request only reads the phase in force.
   if (method === "egress-phase") {
-    if (!isRecord(params) || !hasKeysWithin(params, ["selection"], ["phase", "fence", "token"]) || !guardMembersOk(params)) {
+    if (!isRecord(params) || !hasKeysWithin(params, ["selection"], ["phase", "fence", "token", "bindingReceipt"]) || !guardMembersOk(params)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const phase = params["phase"];

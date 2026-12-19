@@ -4,11 +4,12 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { AuditEntryInput } from "../../src/audit/log.js";
+import { appendAudit, type AuditEntryInput } from "../../src/audit/log.js";
 import type { ResolvedConfinement } from "../../src/contract/validate.js";
+import { canonicalDigest } from "../../src/core/canonical-json.js";
 import { makeRealmError, RealmError } from "../../src/core/errors.js";
 import { PhaseEgressContracts } from "../../src/runtime/egress-contract.js";
 import { egressPhaseStore } from "../../src/runtime/egress-phase-store.js";
@@ -34,8 +35,11 @@ function stateDir(t: TestContext): string {
   return dir;
 }
 
-function build(dir: string, audit: (input: AuditEntryInput) => void = (): void => undefined): PhaseEgressContracts {
-  return new PhaseEgressContracts({ sessionId: SESSION, resolved: RESOLVED, audit, store: egressPhaseStore(dir, SESSION) });
+// The production wiring: the switch's audit lines go to the session's real chain under the state directory.
+function build(dir: string, audit: (input: AuditEntryInput) => void = (input): void => {
+    appendAudit(dir, input);
+  }): PhaseEgressContracts {
+  return new PhaseEgressContracts({ sessionId: SESSION, resolved: RESOLVED, audit, store: egressPhaseStore(dir, SESSION, "fetch") });
 }
 
 function isRealmError(code: string): (error: unknown) => boolean {
@@ -85,6 +89,7 @@ void test("FF-C-2: a switch whose record cannot be written leaves the previous p
       write: () => {
         throw makeRealmError("AUDIT_WRITE_FAILED");
       },
+      restore: () => undefined,
     },
   });
   assert.throws(() => contracts.switchTo("install"), isRealmError("AUDIT_WRITE_FAILED"));
@@ -96,16 +101,87 @@ void test("FF-C-2: a switch whose record cannot be written leaves the previous p
   assert.equal(existsSync(join(dir, "egress-phase", `${SESSION}.json`)), false);
 });
 
+const FILE = (dir: string): string => join(dir, "egress-phase", `${SESSION}.json`);
+
 void test("FF-C-2: a record that is corrupt, for another session, or names an unknown phase is refused, never read as the initial phase", (t) => {
   const dir = stateDir(t);
-  const file = join(dir, "egress-phase", `${SESSION}.json`);
-  mkdirSync(join(dir, "egress-phase"), { recursive: true });
-  const body = (phase: string, sessionId = SESSION): string =>
-    JSON.stringify({ version: 1, sessionId, phase, sandboxPhase: null });
-  for (const text of ["{", "[]", body("nowhere"), body("install", "sess-other"), JSON.stringify({ version: 1, sessionId: SESSION, phase: "install" })]) {
-    writeFileSync(file, text);
+  const switched = build(dir);
+  switched.switchTo("install");
+  const good = JSON.parse(readFileSync(FILE(dir), "utf8")) as Record<string, unknown>;
+  for (const text of [
+    "{",
+    "[]",
+    JSON.stringify({ ...good, phase: "nowhere" }),
+    JSON.stringify({ ...good, sessionId: "sess-other" }),
+    JSON.stringify({ version: 2, sessionId: SESSION, phase: "install" }),
+    JSON.stringify({ ...good, version: 1 }),
+  ]) {
+    writeFileSync(FILE(dir), text);
     assert.throws(() => build(dir), isRealmError("SCHEMA_INVALID"), text);
   }
-  writeFileSync(file, body("install"));
+  writeFileSync(FILE(dir), JSON.stringify(good));
   assert.equal(build(dir).current().phase, "install");
+});
+
+void test("FF-C-2: the persisted phase is hash-chained with the switch audit: a hand-written record or an unanchored switch is refused", (t) => {
+  const dir = stateDir(t);
+  const audits: AuditEntryInput[] = [];
+  const contracts = build(dir, (input) => {
+    audits.push(input);
+    appendAudit(dir, input);
+  });
+  contracts.switchTo("install");
+  const record = JSON.parse(readFileSync(FILE(dir), "utf8")) as { digest: string; prev: string; seq: number };
+  assert.equal(record.seq, 1);
+  const end = audits.find((entry) => entry.tool === "egress.phase.end");
+  assert.equal(end?.sha256, record.digest, "the switch's result line carries the record's digest");
+
+  // A valid record of a session whose audit chain holds no switch line at all is refused (seq above zero needs its anchor).
+  const other = stateDir(t);
+  mkdirSync(join(other, "egress-phase"), { recursive: true });
+  writeFileSync(FILE(other), readFileSync(FILE(dir), "utf8"));
+  assert.throws(() => build(other), isRealmError("SCHEMA_INVALID"));
+
+  // A body written by hand with a correctly recomputed digest the audit chain never saw is refused too.
+  const digest = canonicalDigest("realm.egress.phase.v2", { sessionId: SESSION, phase: "install", seq: 2, prev: record.digest });
+  writeFileSync(FILE(dir), JSON.stringify({ version: 2, sessionId: SESSION, phase: "install", sandboxPhase: null, seq: 2, prev: record.digest, digest }));
+  assert.throws(() => build(dir), isRealmError("SCHEMA_INVALID"));
+});
+
+void test("FF-C-2: a record at seq zero must name the initial phase, and rendering a sandbox does not start a new link", (t) => {
+  const dir = stateDir(t);
+  const contracts = build(dir);
+  contracts.renderForSandbox();
+  const first = JSON.parse(readFileSync(FILE(dir), "utf8")) as { seq: number; phase: string; digest: string };
+  assert.equal(first.seq, 0);
+  assert.equal(build(dir).current().phase, "fetch");
+  contracts.switchTo("install");
+  contracts.renderForSandbox();
+  const after = JSON.parse(readFileSync(FILE(dir), "utf8")) as { seq: number; phase: string; prev: string; digest: string };
+  assert.equal(after.seq, 1);
+  assert.equal(after.prev, first.digest, "the link names the link before it");
+  assert.equal(build(dir).current().phase, "install");
+  writeFileSync(FILE(dir), readFileSync(FILE(dir), "utf8").replace(/"seq":1/, '"seq":0'));
+  assert.throws(() => build(dir), isRealmError("SCHEMA_INVALID"), "a digest that does not match its members is refused");
+});
+
+void test("FF-C-2: a switch whose end line cannot be written restores the previous record", (t) => {
+  const dir = stateDir(t);
+  const contracts = build(dir);
+  contracts.renderForSandbox();
+  const before = readFileSync(FILE(dir), "utf8");
+  const failing = new PhaseEgressContracts({
+    sessionId: SESSION,
+    resolved: RESOLVED,
+    audit: (input) => {
+      if (input.tool === "egress.phase.end") {
+        throw makeRealmError("AUDIT_WRITE_FAILED");
+      }
+    },
+    store: egressPhaseStore(dir, SESSION, "fetch"),
+  });
+  assert.throws(() => failing.switchTo("install"), isRealmError("AUDIT_WRITE_FAILED"));
+  assert.equal(failing.current().phase, "fetch");
+  assert.equal(readFileSync(FILE(dir), "utf8"), before);
+  assert.equal(build(dir).current().phase, "fetch");
 });

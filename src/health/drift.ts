@@ -5,8 +5,10 @@
 // baseline, observation and time always give the same report, byte for byte.
 //
 // The baseline is the one declared inside this repository. The external environment-parity programme inventory is not available to
-// this build, so nothing outside the repository is compared; a dimension the sentinel cannot observe is reported drifted with the
-// actual value "unavailable", never assumed to be fine (fail-closed).
+// this build, so nothing outside the repository is compared. A dimension whose subject is gone, or whose baseline cannot be read, is
+// reported drifted with the actual value "unavailable", never assumed to be fine (fail-closed). A dimension the sentinel could not
+// read this time (the engine did not answer, the probe in the sandbox failed) is reported with the status "unavailable": it is not a
+// finding about the environment, so it neither sets `drifted` nor is read as a pass; every reader treats it as "not shown to match".
 //
 // Every expected and actual value is a closed form (a digest, a version label, a hardening property name) and is passed through the
 // audit redactor and a length bound before it reaches the report, so a report can be logged, persisted and shown as it stands.
@@ -19,7 +21,7 @@ const DRIFT_REPORT_SCHEMA = 1;
 // The dimensions, in the one stable report order.
 const DRIFT_DIMENSION_IDS = ["image", "toolchains", "policy", "hardening"] as const;
 export type DriftDimensionId = (typeof DRIFT_DIMENSION_IDS)[number];
-export type DriftStatus = "ok" | "drifted";
+export type DriftStatus = "ok" | "drifted" | "unavailable";
 
 // The value an observation that could not be made reports in place of the actual value.
 export const DRIFT_UNAVAILABLE = "unavailable";
@@ -58,12 +60,24 @@ export interface DriftBaseline {
   readonly policyDigest: string;
 }
 
+// What a probe of the toolchains inside the running sandbox returned: the version each declared toolchain reported ("missing" when it
+// did not run), or that the probe could not be made at all (the sandbox did not answer, the output was not the closed form).
+export type ToolchainProbeResult =
+  | { readonly status: "probed"; readonly versions: Readonly<Record<string, string>> }
+  | { readonly status: "unavailable" };
+
 // What the sentinel read of the running environment. A member is undefined when it could not be read: the container is gone, the
 // policy file is unreadable, the label is absent.
 interface DriftObservation {
   readonly imageDigest: string | undefined;
   // The value of the io.realm.toolchains label of the running container.
   readonly toolchainsLabel: string | undefined;
+  // The toolchains the sandbox itself reported when asked. When present it is what the dimension compares; the label is then not
+  // consulted (a label is a claim the image makes, the probe is what runs). Absent, the label is compared.
+  readonly toolchainsProbed?: ToolchainProbeResult;
+  // True when the container could not be read this time (a transient engine failure or timeout), as opposed to being gone: the
+  // image, toolchains and hardening dimensions are then "unavailable", not drifted.
+  readonly unobserved?: boolean;
   // The digest of the policy file as it loads now.
   readonly policyDigest: string | undefined;
   // The hardening properties the verifier refuses the running container for, in verifier order.
@@ -83,7 +97,10 @@ export function isDriftReportStale(report: DriftReport, nowMs: number): boolean 
 // The additive summary a status reply carries.
 export interface DriftSummary {
   readonly drifted: boolean;
+  // The dimensions that drifted (not those that could not be read).
   readonly dimensions: readonly DriftDimensionId[];
+  // The dimensions the sentinel could not read this time. Present only when there is one.
+  readonly unavailable?: readonly DriftDimensionId[];
   readonly at: string;
   readonly digest: string;
 }
@@ -122,11 +139,27 @@ function dimension(id: DriftDimensionId, expected: string, actual: string, ok: b
   return { id, status: ok ? "ok" : "drifted", expected: shown(expected), actual: shown(actual) };
 }
 
+// A dimension that could not be read this time: neither ok nor drifted.
+function unavailableDimension(id: DriftDimensionId, expected: string): DriftDimension {
+  return { id, status: "unavailable", expected: shown(expected), actual: DRIFT_UNAVAILABLE };
+}
+
 function toolchainDimension(baseline: DriftBaseline, observation: DriftObservation): DriftDimension {
   if (baseline.toolchains === undefined) {
     return dimension("toolchains", DRIFT_UNAVAILABLE, observation.toolchainsLabel ?? DRIFT_UNAVAILABLE, false);
   }
   const expected = toolchainsText(baseline.toolchains);
+  if (observation.unobserved === true) {
+    return unavailableDimension("toolchains", expected);
+  }
+  const probed = observation.toolchainsProbed;
+  if (probed !== undefined) {
+    if (probed.status === "unavailable") {
+      return unavailableDimension("toolchains", expected);
+    }
+    const actual = toolchainsText(probed.versions);
+    return dimension("toolchains", expected, actual, actual === expected);
+  }
   if (observation.toolchainsLabel === undefined) {
     return dimension("toolchains", expected, DRIFT_UNAVAILABLE, false);
   }
@@ -139,6 +172,9 @@ function toolchainDimension(baseline: DriftBaseline, observation: DriftObservati
 }
 
 function hardeningDimension(observation: DriftObservation): DriftDimension {
+  if (observation.unobserved === true) {
+    return unavailableDimension("hardening", DRIFT_CONFORMING);
+  }
   const failures = observation.hardeningFailures;
   if (failures === undefined) {
     return dimension("hardening", DRIFT_CONFORMING, DRIFT_UNAVAILABLE, false);
@@ -159,12 +195,14 @@ export function evaluateDrift(
   observation: DriftObservation,
 ): DriftReport {
   const dimensions: readonly DriftDimension[] = [
-    dimension(
-      "image",
-      baseline.imageDigest,
-      observation.imageDigest ?? DRIFT_UNAVAILABLE,
-      observation.imageDigest !== undefined && observation.imageDigest === baseline.imageDigest,
-    ),
+    observation.unobserved === true
+      ? unavailableDimension("image", baseline.imageDigest)
+      : dimension(
+          "image",
+          baseline.imageDigest,
+          observation.imageDigest ?? DRIFT_UNAVAILABLE,
+          observation.imageDigest !== undefined && observation.imageDigest === baseline.imageDigest,
+        ),
     toolchainDimension(baseline, observation),
     dimension(
       "policy",
@@ -186,9 +224,11 @@ export function evaluateDrift(
 }
 
 export function driftSummaryOf(report: DriftReport): DriftSummary {
+  const unavailable = report.dimensions.filter((entry) => entry.status === "unavailable").map((entry) => entry.id);
   return {
     drifted: report.drifted,
     dimensions: report.dimensions.filter((entry) => entry.status === "drifted").map((entry) => entry.id),
+    ...(unavailable.length === 0 ? {} : { unavailable }),
     at: report.at,
     digest: report.digest,
   };
@@ -203,7 +243,7 @@ function isDimension(value: unknown, id: DriftDimensionId): value is DriftDimens
     isRecord(value) &&
     Object.keys(value).length === 4 &&
     value["id"] === id &&
-    (value["status"] === "ok" || value["status"] === "drifted") &&
+    (value["status"] === "ok" || value["status"] === "drifted" || value["status"] === "unavailable") &&
     typeof value["expected"] === "string" &&
     typeof value["actual"] === "string"
   );

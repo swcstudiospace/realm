@@ -83,7 +83,8 @@ import { breakGlassSessionOf, runBreakGlass, runBreakGlassApprove } from "./brea
 import { runConfinementProof, sandboxEvidenceOver, type ConfinementProofDeps } from "./confinement-proof.js";
 import type { CallLease } from "../tools/dispatch.js";
 import { createControlAdmission } from "./control-fence.js";
-import { runEgressPhase } from "./egress-phase.js";
+import { egressStatusFragment, runEgressPhase } from "./egress-phase.js";
+import { switchReceiptCheckFor } from "./switch-receipt.js";
 import { createHostBootRecorder } from "./host-boot.js";
 import { siwsStepOf } from "./siws-step.js";
 import { createLeaseService } from "./lease-service.js";
@@ -455,7 +456,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           ...(options.anchorCadence.sources === undefined ? {} : { sources: options.anchorCadence.sources }),
         });
   const budgetMonitor = startDaemonBudgetMonitor({ options, stateDir, registry, logger, isStopping: () => downRequested });
-  const healthMonitor = startDaemonHealth({ options, policy, config, stateDir, metrics, logger, clock, registry, store, libpod, events, isStopping: () => downRequested });
+  const healthMonitor = startDaemonHealth({ options, policy, config, stateDir, metrics, logger, clock, registry, store, libpod, events, runOpenShell: options.runOpenShell ?? productionOpenShellRunner(options.env ?? {}), isStopping: () => downRequested });
   // The registry the call sites of one session record into: with the monitor on, also that session's SLI events.
   const metricsOf = (sessionId: string): Metrics => healthMonitor?.metricsOf(sessionId) ?? metrics;
   // The capability gate (CAPT-06): built only when the policy mode is enforce. enforce is the default (D34-1), so a policy
@@ -481,7 +482,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   });
 
   // The lease fence and the capability token on the control methods that mutate a session besides tool calls (FF-L-4, FF-C-3).
-  const controlAdmission = createControlAdmission({ stateDir, leases, gate: capabilityGate });
+  const controlAdmission = createControlAdmission({ stateDir, leases, gate: capabilityGate, bindingReceipt: switchReceiptCheckFor(policy, stateDir, registry) });
 
   // The reply of status, up and down for a selection: the snapshot, the bound root and the session id the selection names.
   const selectedResult = (snapshot: StateSnapshot, pinned: PinnedRoot, sessionId: string): StatusResult => ({
@@ -489,6 +490,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     boundRoot: pinned.realPath,
     sessionId,
     ...leases.statusFragment(sessionId),
+    ...egressStatusFragment(registry.get(sessionId)?.handle.egress),
   });
   // The per-project quota line of a status, up or down reply (Phase 62). Every method
   // reports it the same way for the same session state: best-effort, an unreadable

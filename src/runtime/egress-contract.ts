@@ -33,10 +33,10 @@ import type { EgressRule, Policy, ResolvedConfinement } from "../contract/valida
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { validateEgressAllow } from "./egress.js";
-import { egressPhaseStore, type EgressPhaseStore } from "./egress-phase-store.js";
+import { egressPhaseStore, EGRESS_PHASE_END_TOOL, type EgressPhaseRecord, type EgressPhaseStore } from "./egress-phase-store.js";
 
 const AUDIT_BEGIN = "egress.phase.begin";
-const AUDIT_END = "egress.phase.end";
+const AUDIT_END = EGRESS_PHASE_END_TOOL;
 
 // The phase now in force and the rules it admits.
 export interface EgressPhaseView {
@@ -83,6 +83,8 @@ export class PhaseEgressContracts {
   readonly #successors: ReadonlyMap<string, readonly string[]>;
   readonly #widen: (rules: readonly EgressRule[]) => readonly EgressRule[];
   readonly #store: EgressPhaseStore | undefined;
+  // The record last read or written (undefined: none persisted yet). It is what a failed switch puts back.
+  #record: EgressPhaseRecord | undefined;
   #phase: string;
   #rules: readonly EgressRule[];
   #sandboxPhase: string | null = null;
@@ -129,6 +131,7 @@ export class PhaseEgressContracts {
       this.#phase = saved.phase;
       this.#rules = savedRules;
       this.#sandboxPhase = saved.sandboxPhase;
+      this.#record = saved;
     }
   }
 
@@ -182,17 +185,21 @@ export class PhaseEgressContracts {
       this.#write(AUDIT_END, "POLICY_DENIED", path, correlationId);
       throw makeRealmError("POLICY_DENIED");
     }
+    const before = this.#record;
+    let linked: EgressPhaseRecord | undefined;
     try {
-      this.#persist(target, this.#sandboxPhase);
+      linked = this.#persist(target, this.#sandboxPhase);
     } catch (error: unknown) {
       this.#write(AUDIT_END, error instanceof RealmError ? error.code : "AUDIT_WRITE_FAILED", path, correlationId);
       throw error;
     }
     try {
-      this.#write(AUDIT_END, "ok", path, correlationId);
+      // The result line carries the new link's digest: it is the anchor the persisted record is read back against.
+      this.#write(AUDIT_END, "ok", path, correlationId, linked?.digest);
     } catch (error: unknown) {
-      // The record must not run ahead of the contract in force: put the previous phase back before the failure surfaces.
-      this.#persist(from, this.#sandboxPhase);
+      // The record must not run ahead of the contract in force: put the previous record back before the failure surfaces.
+      this.#store?.restore(before);
+      this.#record = before;
       throw error;
     }
     this.#phase = target;
@@ -200,11 +207,13 @@ export class PhaseEgressContracts {
     return { ...this.current(), from, switched: true };
   }
 
-  #persist(phase: string, sandboxPhase: string | null): void {
-    this.#store?.write({ phase, sandboxPhase });
+  #persist(phase: string, sandboxPhase: string | null): EgressPhaseRecord | undefined {
+    const written = this.#store?.write({ phase, sandboxPhase });
+    this.#record = written;
+    return written;
   }
 
-  #write(tool: string, outcome: "ok" | ErrorCode, path: string, correlationId: string): void {
+  #write(tool: string, outcome: "ok" | ErrorCode, path: string, correlationId: string, sha256?: string): void {
     try {
       this.#audit({
         sessionId: this.#sessionId,
@@ -213,6 +222,7 @@ export class PhaseEgressContracts {
         phase: tool === AUDIT_BEGIN ? "admission" : "result",
         path,
         correlationId,
+        ...(sha256 === undefined ? {} : { sha256 }),
       });
     } catch (error: unknown) {
       throw error instanceof RealmError ? error : makeRealmError("AUDIT_WRITE_FAILED");
@@ -238,7 +248,7 @@ export function phaseEgressFor(
     audit: (input) => {
       appendAudit(stateDir, input);
     },
-    store: egressPhaseStore(stateDir, sessionId),
+    store: egressPhaseStore(stateDir, sessionId, resolved.initial),
     ...(widen === undefined ? {} : { widen }),
   });
 }

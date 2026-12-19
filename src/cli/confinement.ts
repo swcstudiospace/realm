@@ -10,9 +10,11 @@
 //     When the policy names confinement.parityPath, the comparison also holds every grant left in force to that
 //     environment-parity inventory (a grant it does not admit is WIDENED) and says so instead of "not yet consumed".
 //
-//   realm confinement phase [--workspace <absolute path>] [--to <phase> [--fence <fencing token>]]
+//   realm confinement phase [--workspace <absolute path>] [--to <phase> [--fence <fencing token>] [--receipt <file>]]
 //     Asks the daemon (control method egress-phase) for the confinement phase the workspace's session is in, or
-//     switches it to a next phase of the graph. A switch is audited as a pair and swaps the egress contract at once.
+//     switches it to a next phase of the graph. A switch is audited as a pair and swaps the egress contract at once. A policy
+//     that sets confinement.requireBindingReceipt refuses a switch that does not carry --receipt: the binding receipt file
+//     `realm preflight` issued for the workspace (FF-C-3).
 //
 //   realm confinement prove [--workspace <absolute path>] [--json]
 //     Asks the daemon (control method confinement-proof) for the CONFINEMENT PROOF of the workspace's session, collected
@@ -46,7 +48,7 @@ import { selectionOf } from "../daemon/client.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 const CONFINEMENT_USAGE =
-  "Usage: realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase> [--fence <fencing token>]] | realm confinement prove [--workspace <absolute path>] [--json] | realm confinement prove --verify <proof file> (prove prints the confinement proof of a session and exits 1 unless it is PASS, an item it cannot verify being unproven; derive prints the overlay, the grant-by-grant trace and the comparison with the policy file's own grants, writes nothing and exits 1 on any refused or WIDENED grant; phase prints the confinement phase a session is in, or switches it to a next phase of the graph)";
+  "Usage: realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase> [--fence <fencing token>] [--receipt <receipt file>]] | realm confinement prove [--workspace <absolute path>] [--json] | realm confinement prove --verify <proof file> (prove prints the confinement proof of a session and exits 1 unless it is PASS, an item it cannot verify being unproven; derive prints the overlay, the grant-by-grant trace and the comparison with the policy file's own grants, writes nothing and exits 1 on any refused or WIDENED grant; phase prints the confinement phase a session is in, or switches it to a next phase of the graph)";
 
 interface ConfinementDeps {
   readonly socketPath: string;
@@ -65,7 +67,7 @@ interface ConfinementDeps {
 
 type Parsed =
   | { readonly command: "derive"; readonly graph: string; readonly json: boolean }
-  | { readonly command: "phase"; readonly workspace: string | undefined; readonly to: string | undefined; readonly fence: number | undefined }
+  | { readonly command: "phase"; readonly workspace: string | undefined; readonly to: string | undefined; readonly fence: number | undefined; readonly receipt: string | undefined }
   | { readonly command: "prove"; readonly workspace: string | undefined; readonly json: boolean; readonly verify: string | undefined };
 
 function parseWords(words: readonly string[]): Parsed | undefined {
@@ -90,11 +92,14 @@ function parseWords(words: readonly string[]): Parsed | undefined {
     let workspace: string | undefined;
     let to: string | undefined;
     let fence: number | undefined;
+    let receipt: string | undefined;
     for (let index = 0; index < rest.length; index += 1) {
       const word = rest[index];
       const value = rest[index + 1];
       if (word === "--workspace" && workspace === undefined && value !== undefined) {
         workspace = value;
+      } else if (word === "--receipt" && receipt === undefined && value !== undefined) {
+        receipt = value;
       } else if (word === "--to" && to === undefined && value !== undefined) {
         to = value;
       } else if (word === "--fence" && fence === undefined && value !== undefined && /^[1-9][0-9]{0,15}$/.test(value)) {
@@ -104,8 +109,8 @@ function parseWords(words: readonly string[]): Parsed | undefined {
       }
       index += 1;
     }
-    // A fence is the switch's credential: without --to there is no switch to carry it, so the pair is a usage error.
-    return fence !== undefined && to === undefined ? undefined : { command, workspace, to, fence };
+    // A fence and a receipt are the switch's credentials: without --to there is no switch to carry them, so the pair is a usage error.
+    return (fence !== undefined || receipt !== undefined) && to === undefined ? undefined : { command, workspace, to, fence, receipt };
   }
   if (command === "prove") {
     let workspace: string | undefined;
@@ -192,10 +197,29 @@ function runDerive(parsed: Extract<Parsed, { command: "derive" }>, deps: Confine
   }
 }
 
+// The binding receipt a switch presents: the JSON of the named file. A file that cannot be read or parsed is SCHEMA_INVALID; the
+// daemon judges the receipt itself.
+function parseReceiptFile(path: string): unknown {
+  try {
+    return JSON.parse(readBoundedText(path)) as unknown;
+  } catch {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+}
+
 async function runPhase(parsed: Extract<Parsed, { command: "phase" }>, deps: ConfinementDeps): Promise<CliResult> {
   try {
     const selection = selectionOf(parsed.workspace ?? deps.cwd);
-    const params = parsed.to === undefined ? { selection } : { selection, phase: parsed.to, ...(parsed.fence === undefined ? {} : { fence: parsed.fence }) };
+    const bindingReceipt: unknown = parsed.receipt === undefined ? undefined : parseReceiptFile(parsed.receipt);
+    const params =
+      parsed.to === undefined
+        ? { selection }
+        : {
+            selection,
+            phase: parsed.to,
+            ...(parsed.fence === undefined ? {} : { fence: parsed.fence }),
+            ...(bindingReceipt === undefined ? {} : { bindingReceipt }),
+          };
     const reply = await deps.send(
       deps.socketPath,
       { id: 1, method: "egress-phase", params },

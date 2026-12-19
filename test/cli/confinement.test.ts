@@ -160,6 +160,9 @@ void test("E4: a usage error exits 2 with the usage on stderr", async (t) => {
     ["phase", "--to"],
     ["phase", "--bogus", "x"],
     ["phase", "--fence", "3"],
+    ["phase", "--receipt", "r.json"],
+    ["phase", "--to", "install", "--receipt"],
+    ["phase", "--to", "install", "--receipt", "a.json", "--receipt", "b.json"],
     ["unknown"],
   ];
   for (const words of cases) {
@@ -202,4 +205,18 @@ void test("E10: a daemon refusal and an absent daemon are refusals with a catalo
     stdout: "",
     stderr: "realm confinement: REALM_NOT_ACTIVE\n",
   });
+});
+
+void test("FF-C-3: a switch carries the binding receipt of --receipt as the bindingReceipt member, and a file that is not JSON is SCHEMA_INVALID before the daemon is asked", async (t) => {
+  const s = scratch(t, (request) => Promise.resolve({ id: request.id, result: { phase: "install", switched: true } }));
+  const receipt = { contractId: "realm-binding-receipt", digest: "d".repeat(64) };
+  const file = s.graph("receipt.json", JSON.stringify(receipt));
+  const switched = await runConfinementCommand(["phase", "--to", "install", "--fence", "4", "--receipt", file], s.deps);
+  assert.equal(switched.exitCode, 0);
+  const params = s.sent[0]?.request.params as { phase: string; fence: number; bindingReceipt: unknown };
+  assert.deepEqual({ phase: params.phase, fence: params.fence, bindingReceipt: params.bindingReceipt }, { phase: "install", fence: 4, bindingReceipt: receipt });
+  const broken = await runConfinementCommand(["phase", "--to", "install", "--receipt", s.graph("broken.json", "{")], s.deps);
+  assert.equal(broken.exitCode, 1);
+  assert.equal(broken.stderr, "realm confinement: SCHEMA_INVALID\n");
+  assert.equal(s.sent.length, 1, "the unreadable receipt never reached the daemon");
 });

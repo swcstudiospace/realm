@@ -2,7 +2,9 @@
 // calls that only read (info, inspect) and returns what the baseline is compared with: the image digest the engine reports, the
 // io.realm.toolchains label, and the hardening properties the existing verifier (the one the create path and the adoption verdict
 // use) refuses the container for. It starts, stops, removes and creates nothing, and its type admits no call that could: the libpod
-// dependency is narrowed to the two read methods.
+// dependency is narrowed to the two read methods. When a toolchain prober is wired (src/health/toolchain-probe.ts) it also asks the
+// sandbox which versions its toolchains report (FF-H-10), so a mislabelled image is seen for what it runs; that probe is one fixed,
+// read-only command through the runner the daemon already uses, and a probe that cannot be made is an unavailable dimension.
 //
 // The declared toolchain baseline is read from sandbox/expected-digests.json, the file the image build is verified against
 // (scripts/check/verify-image-digests.mjs), so the sentinel and the build share one source of truth. The package ships that file.
@@ -12,6 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeRealmError } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
+import type { ToolchainProbeResult } from "./drift.js";
 import { sandboxBindingOf } from "../runtime/driver/sandbox-binding.js";
 import { digestOf, type HardeningBinding } from "../runtime/hardening.js";
 import type { LibpodInspect } from "../runtime/libpod-client.js";
@@ -93,6 +96,11 @@ export interface ContainerObservation {
   readonly imageDigest: string | undefined;
   readonly toolchainsLabel: string | undefined;
   readonly hardeningFailures: readonly string[] | undefined;
+  // What the sandbox reported for its toolchains. Absent when no prober is wired.
+  readonly toolchainsProbed?: ToolchainProbeResult;
+  // True when the container could not be read this time (an engine failure or timeout), as opposed to gone: its dimensions are then
+  // unavailable, not drifted. Set by the monitor when the observation itself fails.
+  readonly unobserved?: boolean;
 }
 
 // The container a session is observed through: its id from the session record and the workspace root its binding derives from.
@@ -113,6 +121,10 @@ interface DriftObserverDeps extends ConformanceReaders {
   // The explicit operator opt-in to a rootful Podman, as the adoption verdict takes it.
   readonly allowRootfulPodman?: boolean;
   readonly callTimeoutMs?: number;
+  // Asks the running sandbox of a session which versions its declared toolchains report (src/health/toolchain-probe.ts), or resolves
+  // undefined when the probe could not be made. Absent, the toolchains dimension compares the image label. A rejection is the same
+  // as undefined.
+  readonly probeToolchains?: (sessionId: string) => Promise<Readonly<Record<string, string>> | undefined>;
 }
 
 export interface DriftObserver {
@@ -127,6 +139,20 @@ function stringAt(source: unknown, path: readonly string[]): string | undefined 
     node = isRecord(node) ? node[key] : undefined;
   }
   return typeof node === "string" ? node : undefined;
+}
+
+// One probe, bounded: its versions, or "unavailable" when it resolves nothing, rejects or does not answer in time.
+async function probeOf(
+  probe: (sessionId: string) => Promise<Readonly<Record<string, string>> | undefined>,
+  sessionId: string,
+  timeoutMs: number,
+): Promise<ToolchainProbeResult> {
+  try {
+    const versions = await withTimeout(probe(sessionId), timeoutMs, "TOOL_TIMEOUT");
+    return versions === undefined ? { status: "unavailable" } : { status: "probed", versions };
+  } catch {
+    return { status: "unavailable" };
+  }
 }
 
 export function createDriftObserver(deps: DriftObserverDeps): DriftObserver {
@@ -155,10 +181,12 @@ export function createDriftObserver(deps: DriftObserverDeps): DriftObserver {
           realmSandboxName(session.sessionId),
         ),
       };
+      const probe = deps.probeToolchains;
       return {
         imageDigest: stringAt(inspect, ["ImageDigest"]),
         toolchainsLabel: stringAt(inspect, ["Config", "Labels", TOOLCHAINS_LABEL_KEY]),
         hardeningFailures: conformanceFailures(inspect, binding, deps),
+        ...(probe === undefined ? {} : { toolchainsProbed: await probeOf(probe, session.sessionId, timeoutMs) }),
       };
     },
   };

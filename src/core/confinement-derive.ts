@@ -349,7 +349,7 @@ function basisOf(id: string, kind: GrantKind, baseIds: ReadonlySet<string>, base
 //   workspaceRoots   the overlay's roots that lie inside a base root;
 //   shellEnabled     the base value, and the overlay's ceiling carries exec.shell;
 //   capabilityTokens the base, plus the ceiling that profileFor applies to every host's profile;
-//   confinement      the base's overlayPath, graphPath and parityPath, plus `resolved`: the phase contracts and edges the daemon switches over.
+//   confinement      the base's overlayPath, graphPath, parityPath and requireBindingReceipt, plus `resolved`: the phase contracts and edges the daemon switches over.
 // An overlay applied to a policy whose capabilityTokens.mode is not enforce is refused with POLICY_DENIED (see below).
 // The base policy value is not modified.
 export function applyConfinementOverlay(policy: Policy, overlay: ConfinementOverlay, parity?: ParityInventory): Policy {
@@ -368,7 +368,7 @@ export function applyConfinementOverlay(policy: Policy, overlay: ConfinementOver
     throw makeRealmError("POLICY_DENIED");
   }
   const initialKeys = new Set(initial.egress.map(egressKey));
-  const { overlayPath, graphPath, parityPath } = policy.confinement ?? {};
+  const { overlayPath, graphPath, parityPath, requireBindingReceipt } = policy.confinement ?? {};
   return {
     ...policy,
     egressAllow: policy.egressAllow.filter((rule) => initialKeys.has(egressKey(rule))),
@@ -379,6 +379,7 @@ export function applyConfinementOverlay(policy: Policy, overlay: ConfinementOver
       ...(overlayPath === undefined ? {} : { overlayPath }),
       ...(graphPath === undefined ? {} : { graphPath }),
       ...(parityPath === undefined ? {} : { parityPath }),
+      ...(requireBindingReceipt === undefined ? {} : { requireBindingReceipt }),
       resolved: { initial: overlay.initial, phases: overlay.phases, edges: overlay.edges },
     },
   };

@@ -560,6 +560,25 @@ for (const [dimension, introduce] of DRIFTS) {
   });
 }
 
+void test("FF-H-10: an observation that fails neither clears a drift in force nor starts one, and the drift is cleared only by a read that finds it gone", async (t) => {
+  const r = rig(t);
+  r.drift.container = { ...CLEAN, imageDigest: "sha256:other" };
+  await r.monitor.observeDrift();
+  r.drift.observerError = new Error("engine down");
+  await r.monitor.observeDrift();
+  await r.monitor.observeDrift();
+  assert.deepEqual(r.audits.map((entry) => entry.tool), ["drift.detected.image"], "an engine blip is not a clear, and not a second detection");
+  assert.equal(r.metrics.snapshot().sessionDrift?.[0]?.driftedDimensions, 1, "the drift stays counted while it cannot be re-read");
+  r.drift.observerError = undefined;
+  r.drift.container = CLEAN;
+  await r.monitor.observeDrift();
+  assert.deepEqual(r.audits.map((entry) => entry.tool), ["drift.detected.image", "drift.cleared.image"]);
+  // A blip on a clean session starts no drift.
+  r.drift.observerError = new Error("engine down");
+  await r.monitor.observeDrift();
+  assert.equal(r.audits.length, 2);
+});
+
 void test("two dimensions drifting at once are each audited, in the report's dimension order", async (t) => {
   const r = rig(t);
   r.drift.container = { ...CLEAN, hardeningFailures: ["rootless"], imageDigest: "sha256:other" };
@@ -580,11 +599,15 @@ void test("the persisted report is the one the status summarises, and is the sam
   assert.equal(r.monitor.summaryOf("p1").drift?.digest, first.digest);
 });
 
-void test("what the observer cannot read is drifted as unavailable, and the failure is logged without the error text", async (t) => {
+void test("FF-H-10: what the observer cannot read this time is unavailable, not drift, and the failure is logged without the error text", async (t) => {
   const r = rig(t);
   r.drift.observerError = new Error("connect ECONNREFUSED /run/user/1000/podman/podman.sock");
   await r.monitor.observeDrift();
-  assert.deepEqual(r.monitor.summaryOf("p1").drift?.dimensions, ["image", "toolchains", "hardening"], "the policy digest was still read");
+  const summary = r.monitor.summaryOf("p1").drift;
+  assert.ok(summary !== undefined);
+  assert.equal(summary.drifted, false, "an engine blip is not a finding about the environment");
+  assert.equal(summary.dimensions.length, 0);
+  assert.deepEqual(summary.unavailable, ["image", "toolchains", "hardening"], "the policy digest was still read");
   const failure = eventsOf(r, "drift.observe_failed")[0];
   assert.equal(failure?.["code"], "SCHEMA_INVALID");
   assert.ok(!JSON.stringify(r.logs).includes("ECONNREFUSED"));
@@ -594,7 +617,7 @@ void test("an observation that never settles is bounded", async (t) => {
   const hung: DriftObserver = { observe: () => new Promise<ContainerObservation>(() => undefined) };
   const r = rig(t, { observer: hung, observeDeadlineMs: 20 });
   await r.monitor.observeDrift();
-  assert.deepEqual(r.monitor.summaryOf("p1").drift?.dimensions, ["image", "toolchains", "hardening"]);
+  assert.deepEqual(r.monitor.summaryOf("p1").drift?.unavailable, ["image", "toolchains", "hardening"]);
   assert.equal(eventsOf(r, "drift.observe_failed")[0]?.["code"], "TOOL_TIMEOUT");
 });
 

@@ -24,12 +24,14 @@ realm reset plan --session <id> [--json]
 realm reset run --session <id> --confirm <inventory digest>
 realm reset rollback --session <id>
 realm reset status [--session <id>]
+realm reset verify <receipt file> [--offline]
 ```
 
 - **`plan`** is read-only. It prints the inventory, its digest, the reset id and the steps, and ends with the exact `run` command. It stops nothing, starts nothing, and writes no file. When the inventory is not clean it prints every finding and exits 1 (`RESET_INVENTORY_DIRTY`).
 - **`run`** takes the digest `plan` printed. It recomputes the inventory and refuses (`RESET_REFUSED`) unless the inventory is clean and its digest equals the confirmation, so a plan that went stale cannot run: any preserved fact that changed after the plan, an audit line included, changes the digest, so quiesce the session before planning. A committed reset prints `{"outcome":"committed","resetId":…,"receipt":{…}}` and exits 0. A reset that failed after the stop and was rolled back prints `{"outcome":"rolled-back","code":"RESET_ROLLED_BACK","failure":{"step":…,"code":…}}` and exits 1.
 - **`rollback`** finishes an unfinished or stuck reset: an unfinished (`running`) reset is rolled back as if its next step had failed, a `rollback-failed` one retries the undo, a `rolled-back` one reports itself. A committed reset is not rolled back, and a session with no journal is refused.
 - **`status`** prints the journals (`{"resets":[…]}`), read-only: one session's with `--session`, otherwise every session's.
+- **`verify`** checks a reset receipt file (see "The reset receipt"). It needs no daemon.
 
 `plan`, `run` and `rollback` need the daemon: the reset starts a fresh sandbox, and only the daemon does. The session's workspace comes from the daemon's registry entry, or from the workspace pin a stopped session keeps.
 
@@ -77,7 +79,7 @@ Each write names the content it replaces by hash, so two runs on one session can
 
 A step is journalled `done` only after its effect happened, and every step is idempotent: the stop and the start are idempotent daemon calls, the boundary snapshot is idempotent per (phase, label), the restore runs only while the workspace digest differs, `verify` only reads and issues a receipt, and the lineage `reset` node is found by its label before it is added. A run that finds a `running` journal and the same confirmation continues from the first pending step. A different confirmation is refused (`RESET_REFUSED`) while a reset is unfinished, and `plan` shows the unfinished reset. A terminal journal with the same confirmation reports its outcome and does nothing.
 
-The audit pair (`reset.begin` at admission, `reset.end` at result with `ok`, `RESET_ROLLED_BACK` or `RESET_ROLLBACK_FAILED`) is written once each, the line first and the journal flag after. A crash between a line and its flag repeats the line on the resume, so the pair is at-least-once; a begin without an end is what the daemon's audit reconciliation marks `AUDIT_OUTCOME_UNKNOWN`.
+The audit pair (`reset.begin` at admission, `reset.end` at result with `ok`, `RESET_ROLLED_BACK` or `RESET_ROLLBACK_FAILED`; the `ok` line carries the reset receipt's digest as its `sha256`) is written once each, the line first and the journal flag after. A crash between a line and its flag repeats the line on the resume, so the pair is at-least-once; a begin without an end is what the daemon's audit reconciliation marks `AUDIT_OUTCOME_UNKNOWN`.
 
 ### Rollback
 
@@ -86,6 +88,8 @@ Any failure of a step at or after the first rolls back: stop what runs now (a sa
 ## The reset receipt
 
 A committed reset leaves a receipt (`ResetReceipt`, contract `realm-reset-receipt` version `1.0`) in the journal and on stdout: the reset id, the session, the workspace, the inventory digest, the pre-reset snapshot (checkpoint id and content digest), the lineage `reset` node (id and hash), the digest of the new binding receipt, the image, and the completion time. Like the binding receipt, it is self-verifying: its digest is a domain-separated sha256 over the canonical form of the body, and `verifyResetReceipt` recomputes it and checks the session, the workspace and, when given, the inventory digest. The digest proves that the document is unchanged since it was built, not who built it.
+
+`realm reset verify <receipt file>` therefore does not stop at the digest. It checks the shape and the digest, then looks for the anchor the committing reset wrote: the `reset.end` result line, outcome `ok`, whose `sha256` is the receipt's digest, in the hash-chained audit log of the receipt's session under the configured state directory (`src/audit/receipt-anchor.ts`, the lookup `realm lease verify` and `realm verify-clean --verify` use). The line of a committed reset carries the receipt's digest; the `reset.begin` line and the end line of a reset that did not commit carry the inventory digest. The receipt is accepted (exit 0) only when the chain verifies and holds that line; a hand-written body with a recomputed digest, a receipt of a reset that rolled back, a session with no audit file and a chain that does not verify are each refused (exit 1, the verdict's `reason` is `unanchored:<not-anchored|no-chain|chain-invalid>`). `--offline` skips the chain and prints `"anchor":"skipped"`: it proves only that the body is unchanged. The binding receipt the reset cites is not re-checked here (it expires and is superseded by the reset's own recreate).
 
 `realm reset status` reports the verdict of each committed reset's receipt.
 
