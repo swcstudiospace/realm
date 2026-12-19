@@ -77,7 +77,7 @@ const COPY_FILE_MODE = 0o600;
 const MODE_BITS = 0o7777;
 const MANIFEST_SCHEMA = 1;
 const MANIFEST_FILE = "manifest.json";
-const TREE_DIR = "tree";
+export const TREE_DIR = "tree";
 const STAGE_DIR = "stage";
 const BACKUP_DIR = "backup";
 const COMMITTED_FILE = "committed";
@@ -716,7 +716,7 @@ async function realpathOfNearest(path: string, linkTarget: boolean): Promise<str
 
 // Walks a tree and returns its manifest, sorted by path, with the per-entry stamps. Special files are refused. When
 // containment is given, a link whose target resolves outside the root is refused. Links are never followed.
-async function scanTree(treePath: string, containment?: PinnedRoot): Promise<Scan> {
+export async function scanTree(treePath: string, containment?: PinnedRoot): Promise<Scan> {
   const out: Scan = { entries: [], stamps: new Map() };
   out.stamps.set("", stampOf(await lstat(treePath, { bigint: true })));
   await scanDirectory(treePath, "", containment, out);
@@ -813,7 +813,7 @@ async function copyRegularFile(from: string, to: string): Promise<void> {
 
 // Copies a tree entry by entry. Links are recreated with their target text, never followed. A directory is created
 // private, filled, and then given its real mode, so a read-only directory never blocks its own contents.
-async function copyTree(source: string, destination: string): Promise<void> {
+export async function copyTree(source: string, destination: string): Promise<void> {
   for (const name of (await readdir(source)).sort()) {
     const from = join(source, name);
     const to = join(destination, name);
@@ -833,7 +833,7 @@ async function copyTree(source: string, destination: string): Promise<void> {
   }
 }
 
-function sameEntries(a: readonly ManifestEntry[], b: readonly ManifestEntry[]): boolean {
+export function sameEntries(a: readonly ManifestEntry[], b: readonly ManifestEntry[]): boolean {
   return a.length === b.length && a.every((entry, index) => {
     const other = b[index];
     return (
@@ -854,7 +854,7 @@ function sameStamps(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, strin
 
 // Reads the checkpoint's two entries before the lock, each under the operation bound. A missing entry is absent; any other
 // failure is refused with a typed error, never dropped.
-async function readCheckpoint(checkpointDir: string): Promise<CheckpointManifest> {
+export async function readCheckpoint(checkpointDir: string): Promise<CheckpointManifest> {
   const text = await withTimeout(
     readManifestText(join(checkpointDir, MANIFEST_FILE)),
     CHECKPOINT_OP_TIMEOUT_MS,

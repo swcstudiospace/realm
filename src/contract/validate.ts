@@ -93,6 +93,12 @@ export interface BrokerCapabilityPolicy {
   readonly paths: readonly string[];
   readonly ttlSeconds?: number;
   readonly rate?: BrokerRatePolicy;
+// The warmPool policy key (Realm 20, E7): how many cap-counted warm sandbox slots the daemon keeps ready, and how long a
+// slot's readiness evidence stays valid. size 0 (the default) is off. The slots live inside the daemon's one session cap
+// (MAX_CONCURRENT_SESSIONS); this key can lower the pool, never raise the cap.
+export interface WarmPoolPolicy {
+  readonly size: number;
+  readonly maxAgeMs: number;
 }
 
 // Output of validating the policy schema: defaults are already applied.
@@ -117,6 +123,9 @@ export interface Policy {
   // The generic broker's declared capabilities (absent: none declared). gitCredentials stays supported and is normalised
   // into the same registry as the capability "git" (src/core/broker-registry.ts).
   readonly brokers?: readonly BrokerCapabilityPolicy[];
+  // Always present on a validated policy (the schema fills the default, size 0 = off). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means off.
+  readonly warmPool?: WarmPoolPolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.

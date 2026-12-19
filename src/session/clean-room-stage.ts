@@ -1,0 +1,126 @@
+// The staged copy a clean room mounts (Realm 20, E14). A clean room never touches the bound workspace: the source is a
+// checkpoint (copied from the daemon's checkpoint store and verified against its manifest) or a git ref of the workspace
+// (`git archive`, which reads objects and writes nothing), extracted into a fresh private directory. The directory lives under
+// `<workspace root>/.realm-clean-rooms/<room id>`, because the compute driver mounts only directories inside the configured
+// workspace root; a bound workspace that contains that directory (the workspace is the root itself) is refused, since the copy
+// would then be written into it. The copy is removed after the room is gone.
+
+import { createHash } from "node:crypto";
+import { chmod, lstat, mkdir, readdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { makeRealmError } from "../core/errors.js";
+import { errnoOf } from "../fs/canonicalize.js";
+import { isInsideRoot, type PinnedRoot } from "../fs/root.js";
+import { exportCheckpointTree } from "./checkpoint-export.js";
+import { extractTar } from "./tar-extract.js";
+
+// The directory under the configured workspace root that holds every staged copy.
+export const CLEAN_ROOM_STAGE_DIR = ".realm-clean-rooms";
+const STAGE_MODE = 0o700;
+
+// A checkpoint id, or a git ref. The ref shape keeps an option out of git's argv: no leading dash, no range, no revision
+// suffix, no path, bounded.
+const CHECKPOINT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const GIT_REF = /^[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,199}$/;
+
+export type CleanRoomSource =
+  | { readonly kind: "checkpoint"; readonly id: string }
+  | { readonly kind: "ref"; readonly ref: string };
+
+export function isCleanRoomSource(value: unknown): value is CleanRoomSource {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record).sort().join(",");
+  if (keys === "id,kind") {
+    return record["kind"] === "checkpoint" && typeof record["id"] === "string" && CHECKPOINT_ID.test(record["id"]);
+  }
+  if (keys === "kind,ref") {
+    const ref = record["ref"];
+    return record["kind"] === "ref" && typeof ref === "string" && GIT_REF.test(ref) && !ref.includes("..");
+  }
+  return false;
+}
+
+// Runs `git archive --format=tar <ref>` in the workspace and returns the archive. Production is runHostGitArchive
+// (src/daemon/git-broker-host.ts); a test passes a fake.
+export type GitArchiveRunner = (ref: string, workspaceDir: string) => Promise<Buffer>;
+
+// A copy on disk: its real path and the digest of the source it was built from.
+export interface StagedCleanRoom {
+  readonly dir: string;
+  readonly digest: string;
+}
+
+export interface StageDeps {
+  readonly stateDir: string;
+  // The configured workspace root (real path): the staging directory lives under it.
+  readonly workspaceRoot: string;
+  // The bound workspace the room is requested for, and its session id (the owner of checkpoints).
+  readonly workspace: PinnedRoot;
+  readonly workspaceSessionId: string;
+  readonly archive: GitArchiveRunner;
+}
+
+// Makes every directory of a tree owner-accessible, then removes it. A checkpoint can hold a read-only directory, and a
+// directory without write permission cannot have its entries unlinked.
+export async function removeStagedTree(dir: string): Promise<void> {
+  try {
+    await makeRemovable(dir);
+    await rm(dir, { recursive: true, force: true });
+  } catch (error: unknown) {
+    if (errnoOf(error) === "ENOENT") {
+      return;
+    }
+    throw makeRealmError("CLEANUP_FAILED");
+  }
+}
+
+async function makeRemovable(path: string): Promise<void> {
+  const info = await lstat(path);
+  if (!info.isDirectory()) {
+    return;
+  }
+  await chmod(path, STAGE_MODE);
+  for (const name of await readdir(path)) {
+    await makeRemovable(join(path, name));
+  }
+}
+
+// Builds the copy of `source` for one room. On any failure the partial copy is removed before the error is rethrown, so a
+// rejected stage leaves nothing behind (and the caller disposes only a stage that resolved).
+export async function stageCleanRoom(deps: StageDeps, roomId: string, source: CleanRoomSource): Promise<StagedCleanRoom> {
+  const root = join(deps.workspaceRoot, CLEAN_ROOM_STAGE_DIR);
+  const dir = join(root, roomId);
+  if (isInsideRoot(deps.workspace, dir)) {
+    // The workspace contains the staging area: building the copy would write into it.
+    throw makeRealmError("POLICY_DENIED", "PATH_ESCAPE");
+  }
+  await mkdir(root, { recursive: true, mode: STAGE_MODE });
+  const rootInfo = await lstat(root);
+  if (!rootInfo.isDirectory()) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  try {
+    await mkdir(dir, { mode: STAGE_MODE });
+  } catch (error: unknown) {
+    throw makeRealmError(errnoOf(error) === "EEXIST" ? "SANDBOX_NAME_IN_USE" : "POLICY_DENIED");
+  }
+  try {
+    const digest = await fill(deps, dir, source);
+    return { dir, digest };
+  } catch (error: unknown) {
+    await removeStagedTree(dir);
+    throw error;
+  }
+}
+
+async function fill(deps: StageDeps, dir: string, source: CleanRoomSource): Promise<string> {
+  if (source.kind === "checkpoint") {
+    return exportCheckpointTree(deps.stateDir, deps.workspaceSessionId, source.id, dir);
+  }
+  const archive = await deps.archive(source.ref, deps.workspace.realPath);
+  await extractTar(archive, dir);
+  return createHash("sha256").update(archive).digest("hex");
+}

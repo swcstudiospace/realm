@@ -37,6 +37,7 @@ const DEFAULTS = {
   toolQueueMs: 2000,
   capabilityTokens: { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} },
   gitCredentials: { enabled: false, source: "git-helper", hosts: [], repos: [], ttlSeconds: 300 },
+  warmPool: { size: 0, maxAgeMs: 300000 },
 };
 
 void test("an empty object resolves to the D-15 defaults", () => {
@@ -291,6 +292,26 @@ void test("every host id of the schema is accepted with every capability of the 
   for (const host of HOST_IDS) {
     const profiles = { [host]: [...integrationCeiling("mcp-config")] };
     assert.deepEqual(value(validate("policy", { capabilityTokens: { profiles } })).capabilityTokens?.profiles, profiles);
+  }
+});
+
+void test("E7: warmPool is off by default (size 0), keeps its other member's default, and refuses a size above 10 (the session cap), a size below 0, a maxAgeMs outside 1000..3600000, an unknown key and a wrong type", () => {
+  assert.deepEqual(value(validate("policy", {})).warmPool, { size: 0, maxAgeMs: 300000 });
+  assert.deepEqual(value(validate("policy", { warmPool: { size: 3 } })).warmPool, { size: 3, maxAgeMs: 300000 });
+  assert.deepEqual(value(validate("policy", { warmPool: { size: 10, maxAgeMs: 1000 } })).warmPool, { size: 10, maxAgeMs: 1000 });
+  const refused: readonly unknown[] = [
+    { size: 11 },
+    { size: -1 },
+    { size: 1.5 },
+    { size: "2" },
+    { maxAgeMs: 999 },
+    { maxAgeMs: 3600001 },
+    { size: 1, extra: true },
+    [],
+    "on",
+  ];
+  for (const warmPool of refused) {
+    assert.equal(validate("policy", { warmPool }).ok, false, JSON.stringify(warmPool));
   }
 });
 

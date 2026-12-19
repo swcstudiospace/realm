@@ -1,0 +1,487 @@
+// The warm sandbox pool (Realm 20, E7, SPE-51404). The pool keeps up to `warmPool.size` cap-counted warm slots ready so
+// that binding a session claims a slot that is already proven instead of starting from nothing.
+//
+// What a warm slot is, and what it is not. The compute driver mounts a sandbox's workspace at create: the sandbox name
+// realm-<sessionId>, its scratch volume, its workspace registry entry and its seccomp and secret material are all keyed by
+// one session id, and no driver verb rebinds a workspace into a container that already exists. A pre-created sandbox could
+// therefore serve only the one session id it was created for, so the pool pre-creates no container. A slot is the part of a
+// cold bind that does not depend on the workspace: a durable, cap-counted record (`<stateDir>/warm/w<12 hex>.json`) that the
+// container platform probed ready at fill time for the configured digest-pinned image. It holds no workspace, no pin, no
+// token and no path, so nothing from the warm period can leak into a claimant. A claim consumes the slot exactly once (an
+// atomic rename of its file) and hands its cap slot and its readiness evidence to the claimant's normal bind, which still
+// pins the claimant's workspace, builds its own handle and mints its own capability token. A driver verb that rebinds a
+// workspace would let slots carry containers later; the claim contract below would not change.
+//
+// The cap. The pool owns no cap of its own: the daemon's AdmissionLedger counts the slot ids this module lists beside the
+// session records, so warm and bound sandboxes together can never exceed MAX_CONCURRENT_SESSIONS. The pool fills only while
+// the ledger has free capacity (re-checked synchronously before each write), and a bound request at the cap evicts a slot
+// (evictOne) before it is refused. The cap value is read, never set, here.
+
+import { randomBytes } from "node:crypto";
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { WarmPoolPolicy } from "../contract/validate.js";
+import { RealmError, makeRealmError, type ErrorCode } from "../core/errors.js";
+import { sleep, withTimeout } from "../core/timeout.js";
+import { errnoOf } from "../fs/canonicalize.js";
+import { warmPoolDirOf } from "./paths.js";
+
+// The warm-slot record schema version.
+const SLOT_SCHEMA = 1;
+const SLOT_FILE = /^(w[0-9a-f]{12})\.json$/;
+// A file the pool left mid-operation: a slot being written, or one taken and not yet removed. Both are swept at adopt.
+const LEFTOVER_FILE = /^w[0-9a-f]{12}\.(?:tmp|taken)-[0-9a-f]{8}$/;
+const DIR_MODE = 0o700;
+const FILE_MODE = 0o600;
+
+// The readiness probe at fill time runs under this bound.
+const WARM_PROBE_TIMEOUT_MS = 10_000;
+// One replenishment gives up after this many consecutive failed fills; the next tick tries again.
+const WARM_FILL_ATTEMPTS = 3;
+// The wait before the n-th retry is n times this, in milliseconds.
+const WARM_FILL_BACKOFF_MS = 500;
+// The default replenishment cadence.
+const WARM_TICK_MS = 15_000;
+
+// Why a slot left the pool without being claimed.
+export type WarmEvictReason = "capacity" | "expired" | "image-changed" | "resized" | "malformed" | "disabled";
+
+// What the pool reports to its observer (the daemon turns each into one log line and one metric).
+export type WarmPoolEvent =
+  | { readonly kind: "fill"; readonly slotId: string }
+  | { readonly kind: "fill-failure"; readonly code: ErrorCode }
+  | { readonly kind: "claim"; readonly slotId: string; readonly ageMs: number }
+  | { readonly kind: "evict"; readonly slotId: string; readonly reason: WarmEvictReason }
+  | { readonly kind: "adopt"; readonly adopted: number; readonly reaped: number }
+  | { readonly kind: "cleanup-failed"; readonly slotId: string; readonly code: ErrorCode };
+
+// The audit hooks of one claim or eviction attempt. begin runs before the slot is consumed (a throw aborts the attempt and
+// consumes nothing); end runs exactly once after every begin: "ok" when the slot was consumed, a catalogue code when the
+// attempt lost the slot to a concurrent consumer.
+export interface WarmAuditHooks {
+  readonly begin: (slotId: string) => void;
+  readonly end: (slotId: string, outcome: "ok" | ErrorCode) => void;
+}
+
+export interface WarmSlot {
+  readonly slotId: string;
+  readonly createdAtMs: number;
+  readonly readyAtMs: number;
+  // The digest-pinned image the platform was probed for.
+  readonly image: string;
+}
+
+// What a claim returns: the slot's readiness evidence, for the claimant's bind and for the audit join.
+export interface WarmClaim {
+  readonly slotId: string;
+  readonly readyAtMs: number;
+  readonly ageMs: number;
+}
+
+export interface WarmFillReport {
+  readonly filled: number;
+  readonly failed: boolean;
+}
+
+export interface WarmPoolStatus {
+  readonly size: number;
+  readonly maxAgeMs: number;
+  // Every slot file, corrupt ones included.
+  readonly count: number;
+  readonly malformed: number;
+  readonly expired: number;
+  readonly oldestAgeMs: number | null;
+}
+
+// The timer seam: runs fn every ms and returns the cancel. Tests inject a manual one.
+export type WarmTimer = (fn: () => void, ms: number) => () => void;
+
+export interface WarmPoolOptions {
+  readonly stateDir: string;
+  // The configured digest-pinned image reference a slot is probed for.
+  readonly image: string;
+  // The daemon's session cap. The daemon passes MAX_CONCURRENT_SESSIONS; the pool never sets it.
+  readonly maxSessions: number;
+  readonly policy: () => WarmPoolPolicy;
+  // The number of committed sandboxes (bound, reserved, unproven and warm) in the daemon's one ledger.
+  readonly committed: () => number;
+  // The platform readiness probe: undefined when the platform is ready, else the catalogue code of what is wrong.
+  readonly probe: () => Promise<ErrorCode | undefined>;
+  readonly now: () => number;
+  readonly newSlotId?: () => string;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly timer?: WarmTimer;
+  readonly observe?: (event: WarmPoolEvent) => void;
+}
+
+type SlotRead =
+  | { readonly status: "ok"; readonly slot: WarmSlot }
+  | { readonly status: "absent" }
+  | { readonly status: "malformed" };
+
+function defaultSlotId(): string {
+  return `w${randomBytes(6).toString("hex")}`;
+}
+
+function defaultTimer(fn: () => void, ms: number): () => void {
+  const handle = setInterval(fn, ms);
+  handle.unref();
+  return () => {
+    clearInterval(handle);
+  };
+}
+
+function codeOf(error: unknown): ErrorCode {
+  return error instanceof RealmError ? error.code : "CLEANUP_FAILED";
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function readSlot(dir: string, slotId: string): SlotRead {
+  let text: string;
+  try {
+    text = readFileSync(join(dir, `${slotId}.json`), "utf8");
+  } catch (error: unknown) {
+    return errnoOf(error) === "ENOENT" ? { status: "absent" } : { status: "malformed" };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { status: "malformed" };
+  }
+  if (!isRecord(parsed) || parsed["schema"] !== SLOT_SCHEMA || parsed["slotId"] !== slotId) {
+    return { status: "malformed" };
+  }
+  const createdAtMs = parsed["createdAtMs"];
+  const readyAtMs = parsed["readyAtMs"];
+  const image = parsed["image"];
+  if (typeof createdAtMs !== "number" || typeof readyAtMs !== "number" || typeof image !== "string") {
+    return { status: "malformed" };
+  }
+  if (!Number.isSafeInteger(createdAtMs) || !Number.isSafeInteger(readyAtMs)) {
+    return { status: "malformed" };
+  }
+  return { status: "ok", slot: { slotId, createdAtMs, readyAtMs, image } };
+}
+
+// Reads every slot file under the state directory: the valid slots, and the ids of the corrupt ones. A slot that vanishes
+// between the listing and the read (a concurrent claim) is in neither. The doctor item reads the pool through this too.
+export function scanWarmSlots(stateDir: string): { readonly valid: WarmSlot[]; readonly malformedIds: string[] } {
+  const dir = warmPoolDirOf(stateDir);
+  const valid: WarmSlot[] = [];
+  const malformedIds: string[] = [];
+  for (const slotId of listSlotIds(dir)) {
+    const read = readSlot(dir, slotId);
+    if (read.status === "ok") {
+      valid.push(read.slot);
+    } else if (read.status === "malformed") {
+      malformedIds.push(slotId);
+    }
+  }
+  return { valid, malformedIds };
+}
+
+// The ids of the slot files in the directory, sorted. A file is listed by name only.
+function listSlotIds(dir: string): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(dir);
+  } catch (error: unknown) {
+    if (errnoOf(error) === "ENOENT") {
+      return [];
+    }
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  const ids: string[] = [];
+  for (const name of names) {
+    const match = SLOT_FILE.exec(name);
+    if (match?.[1] !== undefined) {
+      ids.push(match[1]);
+    }
+  }
+  return ids.sort();
+}
+
+export class WarmPool {
+  readonly #options: WarmPoolOptions;
+  readonly #dir: string;
+  readonly #newSlotId: () => string;
+  readonly #sleep: (ms: number) => Promise<void>;
+  #inflight: Promise<WarmFillReport> | undefined;
+  #stopTimer: (() => void) | undefined;
+
+  constructor(options: WarmPoolOptions) {
+    if (!Number.isInteger(options.maxSessions) || options.maxSessions < 1) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    this.#options = options;
+    this.#dir = warmPoolDirOf(options.stateDir);
+    this.#newSlotId = options.newSlotId ?? defaultSlotId;
+    this.#sleep = options.sleep ?? sleep;
+  }
+
+  // The ids of the slot files, sorted. Synchronous and cheap: the daemon's ledger calls it on every reservation. A file is
+  // listed by name only, so a corrupt slot still counts against the cap until it is reaped.
+  slotIds(): string[] {
+    return listSlotIds(this.#dir);
+  }
+
+  count(): number {
+    return this.slotIds().length;
+  }
+
+  // Claims one slot for a bound session, exactly once. Only a slot that is not expired and was probed for the current image
+  // is offered, freshest first; the consumption is an atomic rename of the slot's file, so two concurrent claimants (in this
+  // process or another) never take the same slot: the loser moves on to the next slot or returns undefined (a cold bind).
+  claim(hooks?: WarmAuditHooks): WarmClaim | undefined {
+    const nowMs = this.#options.now();
+    this.#reapInvalid(nowMs);
+    const offered = this.#readAll().valid.sort((a, b) => b.readyAtMs - a.readyAtMs);
+    for (const slot of offered) {
+      if (this.#consume(slot.slotId, hooks)) {
+        const ageMs = Math.max(0, nowMs - slot.readyAtMs);
+        this.#observe({ kind: "claim", slotId: slot.slotId, ageMs });
+        return { slotId: slot.slotId, readyAtMs: slot.readyAtMs, ageMs };
+      }
+    }
+    return undefined;
+  }
+
+  // Frees one cap slot for a bound request that would otherwise be refused for capacity: a corrupt or expired slot first (it
+  // holds a cap slot and proves nothing), else the oldest. Returns the slot id it removed, or undefined when the pool is
+  // empty. This is the one eviction path of a bound request; the cap value is untouched.
+  evictOne(hooks?: WarmAuditHooks): string | undefined {
+    const reaped = this.#reapInvalid(this.#options.now(), hooks);
+    const first = reaped[0];
+    if (first !== undefined) {
+      return first;
+    }
+    const oldest = this.#readAll().valid.sort((a, b) => a.readyAtMs - b.readyAtMs)[0];
+    if (oldest === undefined) {
+      return undefined;
+    }
+    if (this.#consume(oldest.slotId, hooks)) {
+      this.#observe({ kind: "evict", slotId: oldest.slotId, reason: "capacity" });
+      return oldest.slotId;
+    }
+    // Another consumer took that slot first; look again, which ends when the pool is empty.
+    return this.evictOne(hooks);
+  }
+
+  // Startup: sweeps what a crash left mid-operation, reaps what cannot be trusted (corrupt, expired, for another image) and
+  // what the policy no longer asks for (a smaller or disabled pool), and keeps the rest. Slots hold no container, so a
+  // restart can strand none; nothing here talks to the platform.
+  adopt(): { readonly adopted: number; readonly reaped: number } {
+    this.#sweepLeftovers();
+    let reaped = this.#reapInvalid(this.#options.now()).length;
+    const target = this.#options.policy().size;
+    const keep = this.#readAll().valid.sort((a, b) => b.readyAtMs - a.readyAtMs);
+    let adopted = 0;
+    for (const [index, slot] of keep.entries()) {
+      if (index < target) {
+        adopted += 1;
+      } else if (this.#consume(slot.slotId)) {
+        this.#observe({ kind: "evict", slotId: slot.slotId, reason: target === 0 ? "disabled" : "resized" });
+        reaped += 1;
+      }
+    }
+    // A start that finds no slot reports nothing: a daemon with the pool off adds no line to its log.
+    if (adopted > 0 || reaped > 0) {
+      this.#observe({ kind: "adopt", adopted, reaped });
+    }
+    return { adopted, reaped };
+  }
+
+  status(): WarmPoolStatus {
+    const nowMs = this.#options.now();
+    const policy = this.#options.policy();
+    const read = this.#readAll();
+    const ages = read.valid.map((slot) => Math.max(0, nowMs - slot.readyAtMs));
+    return {
+      size: policy.size,
+      maxAgeMs: policy.maxAgeMs,
+      count: read.valid.length + read.malformedIds.length,
+      malformed: read.malformedIds.length,
+      expired: read.valid.filter((slot) => !this.#usable(slot, nowMs)).length,
+      oldestAgeMs: ages.length === 0 ? null : Math.max(...ages),
+    };
+  }
+
+  // Fills the pool to its target inside the cap, single-flight. Expired slots are rotated out first. A failed readiness probe
+  // is retried with a growing wait up to WARM_FILL_ATTEMPTS times in a row, then the run ends and the next tick tries again;
+  // each failure is reported to the observer, never swallowed.
+  replenish(): Promise<WarmFillReport> {
+    if (this.#inflight === undefined) {
+      this.#inflight = this.#replenish().finally(() => {
+        this.#inflight = undefined;
+      });
+    }
+    return this.#inflight;
+  }
+
+  // A detached replenishment: its failure is reported to the observer, so a caller that does not await it loses nothing.
+  kick(): void {
+    this.replenish().catch((error: unknown) => {
+      this.#observe({ kind: "fill-failure", code: codeOf(error) });
+    });
+  }
+
+  // Starts the periodic replenishment and one immediate run. A second start is a no-op.
+  start(intervalMs: number = WARM_TICK_MS): void {
+    if (this.#stopTimer !== undefined) {
+      return;
+    }
+    const timer = this.#options.timer ?? defaultTimer;
+    this.#stopTimer = timer(() => {
+      this.kick();
+    }, intervalMs);
+    this.kick();
+  }
+
+  stop(): void {
+    this.#stopTimer?.();
+    this.#stopTimer = undefined;
+  }
+
+  async #replenish(): Promise<WarmFillReport> {
+    this.#reapInvalid(this.#options.now());
+    let filled = 0;
+    let failures = 0;
+    while (this.#wanted() > 0) {
+      const code = await this.#probeReady();
+      if (code !== undefined) {
+        failures += 1;
+        this.#observe({ kind: "fill-failure", code });
+        if (failures >= WARM_FILL_ATTEMPTS) {
+          return { filled, failed: true };
+        }
+        await this.#sleep(WARM_FILL_BACKOFF_MS * failures);
+        continue;
+      }
+      // No await between this re-check and the write: a bound request that reserved during the probe is counted, so the
+      // pool never takes the slot that request needs and never pushes the ledger past the cap.
+      if (this.#wanted() <= 0) {
+        break;
+      }
+      this.#write();
+      filled += 1;
+      failures = 0;
+    }
+    return { filled, failed: false };
+  }
+
+  // How many slots to add now: bounded by the policy size and by the ledger's free capacity.
+  #wanted(): number {
+    const room = this.#options.maxSessions - this.#options.committed();
+    return Math.min(this.#options.policy().size - this.count(), room);
+  }
+
+  async #probeReady(): Promise<ErrorCode | undefined> {
+    try {
+      return await withTimeout(this.#options.probe(), WARM_PROBE_TIMEOUT_MS, "TOOL_TIMEOUT");
+    } catch (error: unknown) {
+      return codeOf(error);
+    }
+  }
+
+  #write(): void {
+    const nowMs = this.#options.now();
+    const slotId = this.#newSlotId();
+    if (!SLOT_FILE.test(`${slotId}.json`)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    mkdirSync(this.#dir, { recursive: true, mode: DIR_MODE });
+    const slot = { schema: SLOT_SCHEMA, slotId, createdAtMs: nowMs, readyAtMs: nowMs, image: this.#options.image };
+    const temp = join(this.#dir, `${slotId}.tmp-${randomBytes(4).toString("hex")}`);
+    writeFileSync(temp, `${JSON.stringify(slot)}\n`, { flag: "wx", mode: FILE_MODE });
+    renameSync(temp, this.#file(slotId));
+    this.#observe({ kind: "fill", slotId });
+  }
+
+  #file(slotId: string): string {
+    return join(this.#dir, `${slotId}.json`);
+  }
+
+  // A slot for the current image inside its readiness window.
+  #usable(slot: WarmSlot, nowMs: number): boolean {
+    return slot.image === this.#options.image && nowMs - slot.readyAtMs <= this.#options.policy().maxAgeMs;
+  }
+
+  #readAll(): { readonly valid: WarmSlot[]; readonly malformedIds: string[] } {
+    return scanWarmSlots(this.#options.stateDir);
+  }
+
+  // Removes every slot that cannot be trusted: corrupt, for another image, or past its readiness window. Returns the ids it
+  // removed, in the order removed.
+  #reapInvalid(nowMs: number, hooks?: WarmAuditHooks): string[] {
+    const reaped: string[] = [];
+    const read = this.#readAll();
+    for (const slotId of read.malformedIds) {
+      if (this.#consume(slotId, hooks)) {
+        this.#observe({ kind: "evict", slotId, reason: "malformed" });
+        reaped.push(slotId);
+      }
+    }
+    for (const slot of read.valid) {
+      if (this.#usable(slot, nowMs)) {
+        continue;
+      }
+      const reason: WarmEvictReason = slot.image === this.#options.image ? "expired" : "image-changed";
+      if (this.#consume(slot.slotId, hooks)) {
+        this.#observe({ kind: "evict", slotId: slot.slotId, reason });
+        reaped.push(slot.slotId);
+      }
+    }
+    return reaped;
+  }
+
+  // Consumes one slot atomically: the rename succeeds for exactly one caller, whose slot it then is. The audit begin line is
+  // written before the rename and its end line after it, so every begin is paired.
+  #consume(slotId: string, hooks?: WarmAuditHooks): boolean {
+    hooks?.begin(slotId);
+    const taken = join(this.#dir, `${slotId}.taken-${randomBytes(4).toString("hex")}`);
+    try {
+      renameSync(this.#file(slotId), taken);
+    } catch (error: unknown) {
+      if (errnoOf(error) === "ENOENT") {
+        hooks?.end(slotId, "LOCK_CONFLICT");
+        return false;
+      }
+      hooks?.end(slotId, "CLEANUP_FAILED");
+      throw makeRealmError("CLEANUP_FAILED");
+    }
+    try {
+      rmSync(taken, { force: true });
+    } catch {
+      // The slot is consumed (its cap slot is free) and the leftover does not match a slot name; the next adopt sweeps it.
+      // The failure is reported, not hidden.
+      this.#observe({ kind: "cleanup-failed", slotId, code: "CLEANUP_FAILED" });
+    }
+    hooks?.end(slotId, "ok");
+    return true;
+  }
+
+  #sweepLeftovers(): void {
+    let names: string[];
+    try {
+      names = readdirSync(this.#dir);
+    } catch (error: unknown) {
+      if (errnoOf(error) === "ENOENT") {
+        return;
+      }
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    for (const name of names) {
+      if (LEFTOVER_FILE.test(name)) {
+        rmSync(join(this.#dir, name), { force: true });
+      }
+    }
+  }
+
+  #observe(event: WarmPoolEvent): void {
+    this.#options.observe?.(event);
+  }
+}

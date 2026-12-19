@@ -48,6 +48,7 @@ void test("CORE-03: a missing policy file yields the default policy (fail-closed
       toolQueueMs: 2000,
       capabilityTokens: { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} },
       gitCredentials: { enabled: false, source: "git-helper", hosts: [], repos: [], ttlSeconds: 300 },
+      warmPool: { size: 0, maxAgeMs: 300000 },
     });
   });
 });

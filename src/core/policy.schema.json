@@ -96,6 +96,14 @@
       "type": "array",
       "maxItems": 16,
       "items": { "$ref": "#/$defs/brokerCapability" }
+    "warmPool": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "size": { "type": "integer", "minimum": 0, "maximum": 10, "default": 0 },
+        "maxAgeMs": { "type": "integer", "minimum": 1000, "maximum": 3600000, "default": 300000 }
+      },
+      "default": {}
     }
   },
   "$defs": {

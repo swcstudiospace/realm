@@ -33,6 +33,12 @@ export function recordFileName(sessionId: string): string {
   return `${sessionId}.json`;
 }
 
+// The warm sandbox pool's slot records (Realm 20, E7): one `w<12 hex>.json` file per cap-counted warm slot, outside every
+// workspace root and apart from the session records, so a slot is never mistaken for a session.
+export function warmPoolDirOf(stateDir: string): string {
+  return join(stateDir, "warm");
+}
+
 // Workspace bindings (CBIND, D-v9-6). One lock file per session id under the state directory's bindings
 // directory, outside every workspace root. The session id gate matches checkpointSessionDirOf.
 export function bindingsDirOf(stateDir: string): string {

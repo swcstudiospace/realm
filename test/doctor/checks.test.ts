@@ -30,6 +30,7 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "anchor",
   "workspace-traversable",
   "dev-tools",
+  "warm-pool",
 ];
 
 // The explicit host environment each doctor run receives in these tests. The doctor reads no process environment. PATH names an
