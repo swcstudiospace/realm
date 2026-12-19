@@ -31,6 +31,9 @@ export const CONTROL_METHODS = [
   "snapshot-boundary",
   "lease",
   "verify-clean",
+  "break-glass",
+  "break-glass-approve",
+  "confinement-proof",
 ] as const;
 export type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -100,6 +103,11 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // budget (230 s), runs one command (30 s, the dispatcher's call bound) and tears the room down (75 s). The bound is the
   // sum of those phases plus the reply margin; the channel test pins it above the sum.
   "verify-clean": 480_000,
+  // Break-glass (Realm 20 E20) reads and writes one small store file and at most two audit lines: the 5 s of status. The
+  // confinement proof (E16) adds one bounded libpod inspect and info call and a policy read, so it gets 30 s.
+  "break-glass": 5_000,
+  "break-glass-approve": 5_000,
+  "confinement-proof": 30_000,
 });
 
 // The socket is chmod to this mode after listen (P6-D3).
@@ -497,6 +505,10 @@ export function parseControlSelection(
     if ((!bare && !bounded) || !isRecord(params["source"]) || !Array.isArray(params["argv"])) {
       throw makeRealmError("SCHEMA_INVALID");
     }
+    return { selection };
+  }
+  // break-glass and break-glass-approve carry the selection and their own members, which src/daemon/break-glass-control.ts checks.
+  if (method === "break-glass" || method === "break-glass-approve") {
     return { selection };
   }
   // Every other method carries the selection alone.

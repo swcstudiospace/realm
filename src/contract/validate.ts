@@ -188,6 +188,16 @@ export interface WarmPoolPolicy {
   readonly maxAgeMs: number;
 }
 
+// The breakGlass policy key (Realm 20, E20): the time-boxed, audited widening of the effective confinement. Absent, the
+// feature is off. Present, `enabled` still defaults to false, `maxTtlSeconds` is the hard maximum lifetime of any grant,
+// and `ceiling` lists the only things that may ever be granted: host:port egress destinations and absolute paths (a
+// requested path must lie inside one). The base policy file is never edited by a grant (src/core/break-glass.ts).
+export interface BreakGlassPolicy {
+  readonly enabled: boolean;
+  readonly maxTtlSeconds: number;
+  readonly ceiling: readonly string[];
+}
+
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
@@ -224,6 +234,8 @@ export interface Policy {
   // Always present on a validated policy (the schema fills the default, size 0 = off). Optional in the type only so
   // hand-built Policy literals keep compiling; an absent value means off.
   readonly warmPool?: WarmPoolPolicy;
+  // Optional: absent means break-glass is off and every request is refused.
+  readonly breakGlass?: BreakGlassPolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.

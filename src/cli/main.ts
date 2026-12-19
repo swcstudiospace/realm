@@ -57,6 +57,7 @@ import { parseAnchorArgs, parseAnchorKeyArgs, runAnchor, runAnchorKey } from "./
 import { runAuditCommand } from "./audit.js";
 import { runCheckpointCommand } from "./checkpoint.js";
 import { runRollbackCommand } from "./rollback.js";
+import { runBreakGlassCommand } from "./break-glass.js";
 import { runBrokerCommand } from "./broker.js";
 import { runEventsCommand } from "./events.js";
 import { runConfinementCommand } from "./confinement.js";
@@ -70,11 +71,11 @@ import { runStdioHost, type StdioHostFormat, type StdioSignal, type StdioSignals
 import { runSshSession, sshSessionEntryOptions } from "./ssh-session.js";
 import { INIT_USAGE, InitRefusal, parseInitArgs, runInitWithHosts } from "./init.js";
 
-export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "heal", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback", "preflight", "broker", "events", "confinement", "lease", "reset", "drift", "verify-clean"] as const;
+export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "heal", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback", "preflight", "broker", "events", "confinement", "lease", "reset", "drift", "verify-clean", "break-glass"] as const;
 export type CliCommand = (typeof CLI_COMMANDS)[number];
 
 const USAGE =
-  "Usage: realm <init|up|down|status|doctor|heal|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback|preflight|broker|events|confinement|lease|reset|drift|verify-clean> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|down|metrics [--workspace <absolute path>]; realm status [--workspace <absolute path>] [--minimal]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm heal [--workspace <absolute path>] [--dry-run]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>]; realm preflight --workspace <absolute path> [--ttl-seconds <seconds>] | realm preflight --verify <receipt file> --workspace <absolute path>; realm broker list --workspace <absolute path>; realm events tail [--since <seq>] [--session <id>] [--json]; realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase>]; realm lease <status|acquire|renew|release|verify> ...; realm reset plan|run|rollback|status --session <id> [--confirm <inventory digest>]; realm drift [--json] [--workspace <absolute path>]; realm verify-clean --workspace <absolute path> (--checkpoint <id> | --ref <git ref>) [--timeout-ms <ms>] -- <argv...> | realm verify-clean --verify <receipt file>)";
+  "Usage: realm <init|up|down|status|doctor|heal|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback|preflight|broker|events|confinement|lease|reset|drift|verify-clean|break-glass> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|down|metrics [--workspace <absolute path>]; realm status [--workspace <absolute path>] [--minimal]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm heal [--workspace <absolute path>] [--dry-run]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>]; realm preflight --workspace <absolute path> [--ttl-seconds <seconds>] | realm preflight --verify <receipt file> --workspace <absolute path>; realm broker list --workspace <absolute path>; realm events tail [--since <seq>] [--session <id>] [--json]; realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase>] | realm confinement prove [--workspace <absolute path>] [--json] | realm confinement prove --verify <proof file>; realm lease <status|acquire|renew|release|verify> ...; realm reset plan|run|rollback|status --session <id> [--confirm <inventory digest>]; realm drift [--json] [--workspace <absolute path>]; realm verify-clean --workspace <absolute path> (--checkpoint <id> | --ref <git ref>) [--timeout-ms <ms>] -- <argv...> | realm verify-clean --verify <receipt file>; realm break-glass request --grant <host:port|absolute path> --reason <text> --ttl <seconds> | approve <request-id> [--ttl <seconds>] | list | status | revoke <request-id>)";
 const RETRY_INTERVAL_MS = 25;
 const MCP_POLL_INTERVAL_MS = 100;
 
@@ -154,7 +155,7 @@ function parseArgv(argv: readonly string[]): ParsedArgv | undefined {
   if (command === undefined || !isCliCommand(command)) {
     return undefined;
   }
-  if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback" || command === "preflight" || command === "broker" || command === "events" || command === "confinement" || command === "lease" || command === "reset" || command === "drift" || command === "verify-clean" || command === "ssh-session") {
+  if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback" || command === "preflight" || command === "broker" || command === "events" || command === "confinement" || command === "lease" || command === "reset" || command === "drift" || command === "verify-clean" || command === "break-glass" || command === "ssh-session") {
     return { command, workspace: undefined, words: rest, host: undefined, reattach: false, minimal: false };
   }
   if (command === "mcp" || command === "acp") {
@@ -1017,9 +1018,11 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
     case "broker":
       return runBrokerCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
     case "confinement":
-      return runConfinementCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, policyPath: defaultPolicyPath(stateDir), cwd: deps.cwd ?? process.cwd() });
+      return runConfinementCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, policyPath: defaultPolicyPath(stateDir), cwd: deps.cwd ?? process.cwd(), image: runtimeConfig.image, now: resolved.now });
     case "drift":
       return runDriftCommand(parsed.words, { stateDir, cwd: deps.cwd ?? process.cwd(), now: resolved.now });
+    case "break-glass":
+      return runBreakGlassCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: deps.cwd ?? process.cwd() });
     case "preflight":
       return runPreflightCommand(parsed.words, { ...resolved, socketPath });
     case "lease":

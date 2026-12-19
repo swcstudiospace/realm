@@ -51,6 +51,9 @@ export interface PhaseEgressContractsOptions {
   // The audit writer of the session (appendAudit bound to the state directory). A throw refuses the switch.
   readonly audit: (input: AuditEntryInput) => void;
   readonly correlationId?: () => string;
+  // Adds the live break-glass egress grants (Realm 20, E20) to the phase's rules. Absent, nothing is added. It is called on every
+  // read, so a grant that has expired or been revoked is gone from the next call, and the phase's own contract is untouched.
+  readonly widen?: (rules: readonly EgressRule[]) => readonly EgressRule[];
 }
 
 export class PhaseEgressContracts {
@@ -59,6 +62,7 @@ export class PhaseEgressContracts {
   readonly #correlationId: () => string;
   readonly #contracts: ReadonlyMap<string, readonly EgressRule[]>;
   readonly #successors: ReadonlyMap<string, readonly string[]>;
+  readonly #widen: (rules: readonly EgressRule[]) => readonly EgressRule[];
   #phase: string;
   #rules: readonly EgressRule[];
 
@@ -91,6 +95,7 @@ export class PhaseEgressContracts {
     this.#correlationId = options.correlationId ?? newCorrelationId;
     this.#contracts = contracts;
     this.#successors = successors;
+    this.#widen = options.widen ?? ((rules): readonly EgressRule[] => rules);
     this.#phase = options.resolved.initial;
     this.#rules = initial;
   }
@@ -100,11 +105,17 @@ export class PhaseEgressContracts {
     return { phase: this.#phase, rules: this.#rules, next: this.#successors.get(this.#phase) ?? [] };
   }
 
-  // Admits a connection class (host and port) only when the current phase's contract names it. Throws EGRESS_DENIED
-  // otherwise. The host is matched case-insensitively, as the egress seam resolves it.
+  // The rules in force now: the current phase's contract plus the live break-glass egress grants. A sandbox create renders
+  // these, and decide() admits exactly these. With no live grant they equal current().rules.
+  effective(): readonly EgressRule[] {
+    return this.#widen(this.#rules);
+  }
+
+  // Admits a connection class (host and port) only when the rules in force name it (the current phase's contract and any live
+  // break-glass grant). Throws EGRESS_DENIED otherwise. The host is matched case-insensitively, as the egress seam resolves it.
   decide(host: string, port: number): void {
     const wanted = egressKey({ host, port });
-    if (!this.#rules.some((rule) => egressKey(rule) === wanted)) {
+    if (!this.effective().some((rule) => egressKey(rule) === wanted)) {
       throw makeRealmError("EGRESS_DENIED");
     }
   }
@@ -149,7 +160,12 @@ export class PhaseEgressContracts {
 
 // The session's contracts, or undefined when the policy merged no confinement overlay (egress is then unchanged). The
 // audit pair of every switch goes to the session's audit file under the state directory.
-export function phaseEgressFor(policy: Policy, sessionId: string, stateDir: string): PhaseEgressContracts | undefined {
+export function phaseEgressFor(
+  policy: Policy,
+  sessionId: string,
+  stateDir: string,
+  widen?: (rules: readonly EgressRule[]) => readonly EgressRule[],
+): PhaseEgressContracts | undefined {
   const resolved = policy.confinement?.resolved;
   if (resolved === undefined) {
     return undefined;
@@ -160,5 +176,6 @@ export function phaseEgressFor(policy: Policy, sessionId: string, stateDir: stri
     audit: (input) => {
       appendAudit(stateDir, input);
     },
+    ...(widen === undefined ? {} : { widen }),
   });
 }

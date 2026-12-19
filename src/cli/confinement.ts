@@ -12,24 +12,39 @@
 //     Asks the daemon (control method egress-phase) for the confinement phase the workspace's session is in, or
 //     switches it to a next phase of the graph. A switch is audited as a pair and swaps the egress contract at once.
 //
+//   realm confinement prove [--workspace <absolute path>] [--json]
+//     Asks the daemon (control method confinement-proof) for the CONFINEMENT PROOF of the workspace's session, collected
+//     at request time: the effective policy digest, the overlay comparison (every grant reproduced or tightened, none
+//     WIDENED), the egress rules in force, the hardening verdict of the live container, the image digest and any live
+//     break-glass grants. The proof is self-verifying (a canonical content digest; the reply is verified before it is
+//     printed). Exit 0 only when the verdict is PASS; an item that could not be verified is `unproven` and the exit is 1.
+//     With no daemon the proof is built from the policy file alone and every live item is unproven. --json prints the
+//     proof document; otherwise a summary.
+//
+//   realm confinement prove --verify <proof file>
+//     Verifies a saved proof offline: it re-derives the digest and refuses a tampered or inconsistent document. Prints the
+//     verification as JSON; exit 0 only when accepted.
+//
 // Refusals print the catalogue code and exit 1; a usage error exits 2.
 
 import { readFileSync, statSync } from "node:fs";
 import { derive, type DerivationResult, type TraceEntry } from "../core/confinement-derive.js";
+import { verifyConfinementProof, type ConfinementProof } from "../core/confinement-proof.js";
 import {
   CONFINEMENT_MAX_BYTES,
   parseConfinementGraph,
   renderConfinementOverlay,
 } from "../core/confinement-graph.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
-import { loadBasePolicyFile } from "../core/policy.js";
+import { loadBasePolicyFile, loadPolicyFile } from "../core/policy.js";
 import type { Policy } from "../contract/validate.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
+import { buildConfinementProof } from "../daemon/confinement-proof.js";
 import { selectionOf } from "../daemon/client.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 const CONFINEMENT_USAGE =
-  "Usage: realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase>] (derive prints the overlay, the grant-by-grant trace and the comparison with the policy file's own grants, writes nothing and exits 1 on any refused or WIDENED grant; phase prints the confinement phase a session is in, or switches it to a next phase of the graph)";
+  "Usage: realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase>] | realm confinement prove [--workspace <absolute path>] [--json] | realm confinement prove --verify <proof file> (prove prints the confinement proof of a session and exits 1 unless it is PASS, an item it cannot verify being unproven; derive prints the overlay, the grant-by-grant trace and the comparison with the policy file's own grants, writes nothing and exits 1 on any refused or WIDENED grant; phase prints the confinement phase a session is in, or switches it to a next phase of the graph)";
 
 interface ConfinementDeps {
   readonly socketPath: string;
@@ -40,11 +55,16 @@ interface ConfinementDeps {
   readonly cwd: string;
   // Test seam: loads the policy as the file states it (default loadBasePolicyFile).
   readonly readBasePolicy?: (path: string) => Policy;
+  // The proof's inputs when no daemon answers: the configured image, the loaded policy (default loadPolicyFile) and the clock.
+  readonly image?: string;
+  readonly readPolicy?: (path: string) => Policy;
+  readonly now?: () => Date;
 }
 
 type Parsed =
   | { readonly command: "derive"; readonly graph: string; readonly json: boolean }
-  | { readonly command: "phase"; readonly workspace: string | undefined; readonly to: string | undefined };
+  | { readonly command: "phase"; readonly workspace: string | undefined; readonly to: string | undefined }
+  | { readonly command: "prove"; readonly workspace: string | undefined; readonly json: boolean; readonly verify: string | undefined };
 
 function parseWords(words: readonly string[]): Parsed | undefined {
   const [command, ...rest] = words;
@@ -81,6 +101,27 @@ function parseWords(words: readonly string[]): Parsed | undefined {
     }
     return { command, workspace, to };
   }
+  if (command === "prove") {
+    let workspace: string | undefined;
+    let verify: string | undefined;
+    let json = false;
+    for (let index = 0; index < rest.length; index += 1) {
+      const word = rest[index];
+      const value = rest[index + 1];
+      if (word === "--json" && !json) {
+        json = true;
+      } else if (word === "--workspace" && workspace === undefined && value !== undefined) {
+        workspace = value;
+        index += 1;
+      } else if (word === "--verify" && verify === undefined && value !== undefined) {
+        verify = value;
+        index += 1;
+      } else {
+        return undefined;
+      }
+    }
+    return verify !== undefined && (workspace !== undefined || json) ? undefined : { command, workspace, json, verify };
+  }
   return undefined;
 }
 
@@ -97,9 +138,9 @@ function refusal(error: unknown): CliResult {
   };
 }
 
-// The graph file's text. A file that is too large, missing or unreadable is not a valid graph: SCHEMA_INVALID, with
-// no path or system message in the refusal.
-function readGraphText(path: string): string {
+// A document file's text (a graph or a saved proof). A file that is too large, missing or unreadable is not a valid document:
+// SCHEMA_INVALID, with no path or system message in the refusal.
+function readBoundedText(path: string): string {
   try {
     if (statSync(path).size > CONFINEMENT_MAX_BYTES) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -135,7 +176,7 @@ function textReport(result: DerivationResult): string {
 function runDerive(parsed: Extract<Parsed, { command: "derive" }>, deps: ConfinementDeps): CliResult {
   try {
     const base = (deps.readBasePolicy ?? loadBasePolicyFile)(deps.policyPath);
-    const result = derive(parseConfinementGraph(readGraphText(parsed.graph)), base);
+    const result = derive(parseConfinementGraph(readBoundedText(parsed.graph)), base);
     const stdout = parsed.json
       ? `${JSON.stringify({ ok: result.ok, overlay: result.overlay, trace: result.trace, comparison: result.comparison }, null, 2)}\n`
       : textReport(result);
@@ -163,10 +204,76 @@ async function runPhase(parsed: Extract<Parsed, { command: "phase" }>, deps: Con
   }
 }
 
+function isDaemonAbsent(error: unknown): boolean {
+  const code =
+    typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
+  return code === "ENOENT" || code === "ECONNREFUSED";
+}
+
+function proofSummary(proof: ConfinementProof): string {
+  return `${[
+    `realm confinement prove: ${proof.verdict}`,
+    `session ${proof.sessionId}; issued ${proof.issuedAt}`,
+    ...proof.checks.map((entry) => `  [${entry.status}] ${entry.id}: ${entry.detail}`),
+    `policy digest ${proof.policyDigest}; image digest ${proof.imageDigest ?? "none"}`,
+    `proof digest ${proof.digest}`,
+  ].join("\n")}\n`;
+}
+
+// Prints the proof of the session. A daemon that answers owns the evidence; with none (the socket is absent or refuses) the proof
+// is built here from the policy file alone and every live item is unproven. Either way the document is verified before it is printed.
+async function runProve(parsed: Extract<Parsed, { command: "prove" }>, deps: ConfinementDeps): Promise<CliResult> {
+  try {
+    if (parsed.verify !== undefined) {
+      const verification = verifyConfinementProof(JSON.parse(readBoundedText(parsed.verify)));
+      return { exitCode: verification.accepted ? 0 : 1, stdout: `${JSON.stringify(verification)}\n`, stderr: "" };
+    }
+    const selection = selectionOf(parsed.workspace ?? deps.cwd);
+    let proof: unknown;
+    try {
+      const reply = await deps.send(
+        deps.socketPath,
+        { id: 1, method: "confinement-proof", params: { selection } },
+        deps.timeoutMs ?? CONTROL_TIMEOUT_MS["confinement-proof"],
+      );
+      if (reply.error !== undefined) {
+        throw makeRealmError(reply.error.code, reply.error.causeCode);
+      }
+      proof = reply.result;
+    } catch (error: unknown) {
+      if (!isDaemonAbsent(error)) {
+        throw error;
+      }
+      proof = await buildConfinementProof(
+        {
+          policy: (deps.readPolicy ?? loadPolicyFile)(deps.policyPath),
+          policyPath: deps.policyPath,
+          image: deps.image,
+          clock: deps.now ?? ((): Date => new Date()),
+          sandbox: () => Promise.resolve({ kind: "unproven", reason: "no-daemon" }),
+          ...(deps.readBasePolicy === undefined ? {} : { readBasePolicy: deps.readBasePolicy }),
+        },
+        selection.sessionId,
+        "no-daemon",
+      );
+    }
+    if (!verifyConfinementProof(proof).accepted) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const issued = proof as ConfinementProof;
+    return { exitCode: issued.verdict === "PASS" ? 0 : 1, stdout: parsed.json ? `${JSON.stringify(issued, null, 2)}\n` : proofSummary(issued), stderr: "" };
+  } catch (error: unknown) {
+    return refusal(error);
+  }
+}
+
 export function runConfinementCommand(words: readonly string[], deps: ConfinementDeps): Promise<CliResult> {
   const parsed = parseWords(words);
   if (parsed === undefined) {
     return Promise.resolve({ exitCode: 2, stdout: "", stderr: `${CONFINEMENT_USAGE}\n` });
   }
-  return parsed.command === "derive" ? Promise.resolve(runDerive(parsed, deps)) : runPhase(parsed, deps);
+  if (parsed.command === "derive") {
+    return Promise.resolve(runDerive(parsed, deps));
+  }
+  return parsed.command === "phase" ? runPhase(parsed, deps) : runProve(parsed, deps);
 }

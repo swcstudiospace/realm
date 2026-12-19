@@ -62,6 +62,16 @@ export function resetJournalPathOf(stateDir: string, sessionId: string): string 
   return join(resetsDirOf(stateDir), recordFileName(sessionId));
 }
 
+// Break-glass (Realm 20, E20): one store file per session under the state directory's break-glass directory, outside every
+// workspace root. The session id gate matches bindingLockPathOf.
+export function breakGlassDirOf(stateDir: string): string {
+  return join(stateDir, "break-glass");
+}
+
+export function breakGlassFileOf(stateDir: string, sessionId: string): string {
+  return join(breakGlassDirOf(stateDir), recordFileName(sessionId));
+}
+
 // Checkpoints (RES-04) live under the state directory, outside every workspace root. Each session has one
 // directory, and each checkpoint has one directory inside it. Both names come from the safe session id set.
 export function checkpointsDirOf(stateDir: string): string {

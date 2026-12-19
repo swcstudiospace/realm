@@ -15,6 +15,7 @@ import {
   type Policy,
   type ValidationResult,
 } from "../contract/validate.js";
+import { breakGlassConfigOf } from "./break-glass.js";
 import { compileBrokerRegistry } from "./broker-registry.js";
 import { isPathInside, parseConfinementOverlay, type ConfinementOverlay } from "./confinement-graph.js";
 import { applyConfinementOverlay } from "./confinement-derive.js";
@@ -77,6 +78,8 @@ function loadBasePolicyDetailed(explicitPath: string): LoadedPolicy {
   // The brokered capability registry (E9) is compiled here only to refuse an invalid declaration at load; the result is
   // rebuilt where the broker is composed.
   compileBrokerRegistry(policy);
+  // The break-glass ceiling (E20) is read here only to refuse an entry that is neither host:port nor an absolute path.
+  breakGlassConfigOf(policy);
   return { policy, modeSource };
 }
 

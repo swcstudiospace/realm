@@ -168,6 +168,21 @@
         "maxAgeMs": { "type": "integer", "minimum": 1000, "maximum": 3600000, "default": 300000 }
       },
       "default": {}
+    },
+    "breakGlass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "maxTtlSeconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 3600 },
+        "ceiling": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 4096 },
+          "default": []
+        }
+      }
     }
   },
   "$defs": {
