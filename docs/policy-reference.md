@@ -835,6 +835,8 @@ resolves them), so an overlay root that is a symlink leading outside every base 
   the session cap. A new session's `up` claims one fresh slot, exactly once, and reuses the slot's proven
   platform readiness instead of probing again (a claim skips one probe and nothing more).
   A bound request that meets the cap evicts a warm slot before it is refused, and there is no wait queue.
+  With `size` 0 a pool that holds no slot never reads `<stateDir>/warm`, so a slot file another process
+  writes there while the pool is off is not counted until the next read or start (`docs/warm-pool.md`).
   The pool keeps at most `size` slots at runtime. A slot dated ahead of the clock by more than 30 s is
   expired; one within 30 s counts as age 0, so a claimed slot's evidence can be up to `maxAgeMs` plus 30 s
   old. See `docs/warm-pool.md` for what a slot is and the limits of the design.

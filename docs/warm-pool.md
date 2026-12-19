@@ -74,6 +74,10 @@ With `size` 0 and no slot left on disk, the pool lists, claims, evicts and fills
 runs no pool. Slots left over from an earlier configuration are removed at the next start. A pool resized to 0 while
 the daemon runs keeps listing its remaining slots, so the admission ledger still counts them against the session cap;
 the next replenishment tick or claim removes them, and a bound request at the cap evicts one before it is refused.
+Whether a disabled pool holds slots is the daemon process's own record, set by its writes and reads of the directory:
+a slot file that another process writes into the same state directory while the pool is off and holds none is not
+counted against the cap until something reads the directory again (the next start's adopt reaps it). The daemon is
+the one writer of `<stateDir>/warm`.
 
 ## Restart
 

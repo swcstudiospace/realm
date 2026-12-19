@@ -223,7 +223,9 @@ export class WarmPool {
   #inflight: Promise<WarmFillReport> | undefined;
   // Slot files may exist on disk that the ledger must count. Set by a write and by every read of the directory, and cleared
   // when a read finds none: a pool resized to 0 at runtime keeps listing its remaining slots until they are gone, and a pool
-  // that is off and holds none never touches the directory.
+  // that is off and holds none never touches the directory. The flag is this process's own view: slot files another process
+  // writes into the same state directory while this pool is off and holds none are not counted until a read sets it (the
+  // daemon is the one writer of `<stateDir>/warm`, and the next start's adopt reaps any such file).
   #held = false;
   #stopTimer: (() => void) | undefined;
 
@@ -443,7 +445,8 @@ export class WarmPool {
     return !this.#disabled() || this.#held;
   }
 
-  // A disabled pool that still holds slots removes them all; one that holds none reads nothing.
+  // A disabled pool that still holds slots removes them all; one that holds none reads nothing. The held flag is refreshed
+  // from a fresh listing afterwards: the reads inside reap and trim ran before their removals, so they still saw those slots.
   #retire(): void {
     if (!this.#held) {
       return;
@@ -451,7 +454,7 @@ export class WarmPool {
     const nowMs = this.#options.now();
     this.#reapInvalid(nowMs);
     this.#trimExcess(nowMs);
-    this.slotIds();
+    this.#held = listSlotIds(this.#dir).length > 0;
   }
 
   // A slot for the current image inside its readiness window. A readiness time ahead of the clock by more than the skew is not
