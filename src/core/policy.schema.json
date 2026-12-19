@@ -91,9 +91,47 @@
         "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 300, "default": 300 }
       },
       "default": {}
+    },
+    "brokers": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/brokerCapability" }
     }
   },
   "$defs": {
+    "brokerCapability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "hosts", "paths"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+        "kind": { "type": "string", "enum": ["git-credential", "file-token"] },
+        "source": { "type": "string", "enum": ["git-helper", "gh"] },
+        "tokenFile": { "type": "string", "minLength": 2, "maxLength": 4096 },
+        "username": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+        "hosts": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$" }
+        },
+        "paths": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+        },
+        "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 300 },
+        "rate": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "windowSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 }
+          }
+        }
+      }
+    },
     "egressRule": {
       "type": "object",
       "additionalProperties": false,

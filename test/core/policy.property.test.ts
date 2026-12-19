@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import type { TokenCapability } from "../../src/capability/token.js";
-import { SchemaInvalidError, type CapabilityAttachAuth, type CapabilityTokenFormat, type CapabilityTokenMode, type ExecParams, type Policy, type PolicyMode } from "../../src/contract/validate.js";
+import { SchemaInvalidError, type CapabilityAttachAuth, type CapabilityTokenFormat, type CapabilityTokenMode, type BrokerCapabilityPolicy, type ExecParams, type Policy, type PolicyMode } from "../../src/contract/validate.js";
 import { RealmError } from "../../src/core/errors.js";
 import { checkExecPolicy, decideMutation, loadPolicyFile } from "../../src/core/policy.js";
 import { STATES } from "../../src/core/states.js";
@@ -46,6 +46,7 @@ const POLICY_KEYS = [
   "toolQueueMs",
   "capabilityTokens",
   "gitCredentials",
+  "brokers",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -57,7 +58,12 @@ function defaultOf(property: SchemaProperty): unknown {
   }
   return Object.fromEntries(Object.entries(property.properties).map(([key, member]) => [key, defaultOf(member)]));
 }
-const DEFAULTS = Object.fromEntries(Object.entries(schema.properties).map(([key, property]) => [key, defaultOf(property)]));
+// A key whose schema declares no default (brokers: absent means none declared) is absent from a loaded policy, not undefined.
+const DEFAULTS = Object.fromEntries(
+  Object.entries(schema.properties)
+    .map(([key, property]) => [key, defaultOf(property)] as const)
+    .filter(([, value]) => value !== undefined),
+);
 const TOKEN_SCHEMA = schema.properties["capabilityTokens"]?.properties ?? {};
 const TOKEN_MODES = TOKEN_SCHEMA["mode"]?.enum as readonly CapabilityTokenMode[];
 const TOKEN_FORMATS = TOKEN_SCHEMA["format"]?.enum as readonly CapabilityTokenFormat[];
@@ -101,6 +107,37 @@ const egressRuleArb = fc.record(
   },
   PLAIN,
 );
+const brokerHostsArb = fc.uniqueArray(fc.constantFrom("registry.example.org", "api.example.com", "github.com"), { maxLength: 3 });
+const brokerCommonArb = {
+  hosts: brokerHostsArb,
+  ttlSeconds: fc.integer({ min: 30, max: 300 }),
+  rate: fc.record({ requests: fc.integer({ min: 1, max: 1000 }), windowSeconds: fc.integer({ min: 1, max: 3600 }) }, PLAIN),
+};
+const brokerCapabilityArb: fc.Arbitrary<BrokerCapabilityPolicy> = fc.oneof(
+  fc.record(
+    {
+      kind: fc.constant("git-credential" as const),
+      source: fc.constantFrom("git-helper" as const, "gh" as const),
+      paths: fc.uniqueArray(fc.constantFrom("acme/widgets", "acme/gadgets"), { maxLength: 2 }),
+      ...brokerCommonArb,
+    },
+    PLAIN,
+  ),
+  fc.record(
+    {
+      kind: fc.constant("file-token" as const),
+      tokenFile: fc.constantFrom("/run/secrets/npm-token", "/home/u/.tokens/api"),
+      username: fc.constantFrom("token", "ci-bot"),
+      paths: fc.uniqueArray(fc.constantFrom("/", "/v1/", "/@acme/pkg"), { maxLength: 3 }),
+      ...brokerCommonArb,
+    },
+    PLAIN,
+  ),
+).chain((capability) =>
+  fc.constantFrom("npm", "api-token", "mirror").map((id): BrokerCapabilityPolicy => ({ id, ...capability })),
+);
+// Ids are unique within one declaration list, and "git" is reserved for the legacy gitCredentials key.
+const brokersArb = fc.uniqueArray(brokerCapabilityArb, { maxLength: 3, selector: (capability) => capability.id });
 const policyArb: fc.Arbitrary<Policy> = fc.record(
   {
     mode: fc.constantFrom(...MODES),
@@ -137,6 +174,7 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
       },
       PLAIN,
     ),
+    brokers: brokersArb,
   },
   PLAIN,
 );

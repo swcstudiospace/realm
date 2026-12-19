@@ -67,6 +67,34 @@ export interface GitCredentialsPolicy {
   readonly ttlSeconds: number;
 }
 
+// The kinds of brokered capability (policy key brokers): a git credential resolved from the host's own git helper chain or
+// gh, or a token read from a 0600 host file (a package registry token such as npm's, or a generic HTTPS API token).
+export type BrokerCapabilityKind = "git-credential" | "file-token";
+
+// The rate window of one capability: at most requests decisions in windowSeconds. Defaults (20 per 60 seconds) are applied
+// where the registry is compiled (src/core/broker-registry.ts), not by the schema.
+export interface BrokerRatePolicy {
+  readonly requests?: number;
+  readonly windowSeconds?: number;
+}
+
+// One declared capability of the brokers policy key. hosts and paths are allowlists and empty lists allow nothing. For a
+// git-credential capability paths are lowercase owner/name entries and source is git-helper (the default) or gh; for a
+// file-token capability paths are request paths (an entry ending in "/" is a prefix), tokenFile is the absolute host path
+// of a 0600 or 0400 token file, and username is the user name handed back beside the token (default "token"). ttlSeconds
+// (30 to 300, default 300) is the lifetime a grant is advertised for; it does not shorten the host credential's own.
+export interface BrokerCapabilityPolicy {
+  readonly id: string;
+  readonly kind: BrokerCapabilityKind;
+  readonly source?: GitCredentialSource;
+  readonly tokenFile?: string;
+  readonly username?: string;
+  readonly hosts: readonly string[];
+  readonly paths: readonly string[];
+  readonly ttlSeconds?: number;
+  readonly rate?: BrokerRatePolicy;
+}
+
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
@@ -86,6 +114,9 @@ export interface Policy {
   // Always present on a validated policy (the schema fills the default, enabled false). Optional in the type only so
   // hand-built Policy literals keep compiling; an absent value means off.
   readonly gitCredentials?: GitCredentialsPolicy;
+  // The generic broker's declared capabilities (absent: none declared). gitCredentials stays supported and is normalised
+  // into the same registry as the capability "git" (src/core/broker-registry.ts).
+  readonly brokers?: readonly BrokerCapabilityPolicy[];
 }
 
 // The arguments of an exec call: an argv, or a shell script.

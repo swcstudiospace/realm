@@ -4,18 +4,22 @@
 // module over the child's stdin and stdout, one JSON object per line:
 //
 //   sandbox -> daemon   {"id": <int>, "host": <string>, "path": <string>}
+//                       {"id": <int>, "capability": <string>, "host": <string>, "path": <string>}
 //   daemon -> sandbox   {"id": <int>, "ok": true, "username": ..., "password": ..., "expiresAtMs": <int>}
 //                       {"id": <int>, "ok": false}
 //
 // A credential therefore crosses only the exec pipes and the relay's memory, and the helper's stdout to git; nothing is
-// written to disk. Every request is decided by the broker (git-broker.ts); this module only frames it. A refusal answers
+// written to disk. Every request is decided by the broker (broker-core.ts); this module only frames it. A frame without a
+// capability member is the git helper's request (Phase 106) and addresses the legacy capability "git"; a frame with one asks
+// for that declared capability, so the framing carries every brokered capability, not only git credentials. A refusal answers
 // ok:false with no code and no text, and the broker has already written the audit line.
 //
 // The child's stdout is sandbox-controlled input: a line is capped, a malformed line is dropped, and a child that
 // overruns the cap is killed. Nothing a frame carries reaches a log or an error.
 
 import { buildGitBrokerRelayArgv } from "../runtime/openshell.js";
-import type { GitBroker } from "./git-broker.js";
+import { CAPABILITY_ID_PATTERN } from "../core/broker-registry.js";
+import type { BrokerRequester } from "./broker-core.js";
 
 // The longest request line accepted. A request is a host and a repository path, so this is generous.
 const MAX_LINE_CHARS = 2048;
@@ -41,7 +45,7 @@ export type RelaySpawner = (argv: readonly string[]) => RelayProcess;
 
 export interface GitBrokerRelayOptions {
   readonly sessionId: string;
-  readonly broker: GitBroker;
+  readonly broker: BrokerRequester;
   readonly startRelay: RelaySpawner;
   readonly restartDelayMs?: number;
   readonly maxRestarts?: number;
@@ -54,8 +58,8 @@ export interface GitBrokerRelay {
   stop(): void;
 }
 
-// A request frame: an integer id, a host and a path, and no other key.
-function frameOf(line: string): { id: number; host: string; path: string } | undefined {
+// A request frame: an integer id, a host and a path, and optionally a capability id; no other key.
+function frameOf(line: string): { id: number; capability: string | undefined; host: string; path: string } | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
@@ -70,8 +74,10 @@ function frameOf(line: string): { id: number; host: string; path: string } | und
   const id: unknown = Reflect.getOwnPropertyDescriptor(parsed, "id")?.value;
   const host: unknown = Reflect.getOwnPropertyDescriptor(parsed, "host")?.value;
   const path: unknown = Reflect.getOwnPropertyDescriptor(parsed, "path")?.value;
+  const capability: unknown = Reflect.getOwnPropertyDescriptor(parsed, "capability")?.value;
   if (
-    keys.length !== 3 ||
+    keys.length !== (keys.includes("capability") ? 4 : 3) ||
+    (keys.includes("capability") && (typeof capability !== "string" || !CAPABILITY_ID_PATTERN.test(capability))) ||
     typeof id !== "number" ||
     !Number.isInteger(id) ||
     id < 0 ||
@@ -81,7 +87,7 @@ function frameOf(line: string): { id: number; host: string; path: string } | und
   ) {
     return undefined;
   }
-  return { id, host, path };
+  return { id, capability: typeof capability === "string" ? capability : undefined, host, path };
 }
 
 export function createGitBrokerRelay(options: GitBrokerRelayOptions): GitBrokerRelay {
@@ -108,7 +114,11 @@ export function createGitBrokerRelay(options: GitBrokerRelayOptions): GitBrokerR
     }
     inFlight += 1;
     try {
-      const grant = await broker.request({ host: frame.host, path: frame.path });
+      const grant = await broker.request(
+        frame.capability === undefined
+          ? { host: frame.host, path: frame.path }
+          : { capability: frame.capability, host: frame.host, path: frame.path },
+      );
       current.write(`${JSON.stringify({ id: frame.id, ok: true, ...grant })}\n`);
     } catch {
       // A refusal is already audited by the broker; the sandbox learns only that there is no credential.

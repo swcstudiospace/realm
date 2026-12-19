@@ -10,16 +10,19 @@
 // fails: existing installs predate the template change, and warn is the legacy shape (as on
 // policy-file absent and workspace-traversable unbound). An unreadable or invalid policy warns
 // that it was not evaluated; the policy-file item already fails that fault, so this item does
-// not restate it. The item also reports the git credential broker (policy key gitCredentials, default off) as a
-// sentence of the detail, and warns, never fails, when an enabled broker allows nothing or names a host that
-// egressAllow does not cover at port 443; it adds no check id. Read-only and manual-only: heal has no repair for this item and never edits
+// not restate it. The item also reports the credential broker (policy keys gitCredentials, default off, and brokers; Realm 20
+// E9) as a sentence of the detail, and warns, never fails, when an enabled broker allows nothing, names a host that
+// egressAllow does not cover at port 443, or names a token file it would refuse (checked by lstat, no byte read); it adds
+// no check id. Read-only and manual-only: heal has no repair for this item and never edits
 // the policy file (see CHECK_REPAIRS in heal.ts), so the fix text is an operator step. Details
 // name only the required hosts, never a value read from the policy file. See
 // docs/integration/tool-adoption-runbook.md.
 
 import { existsSync } from "node:fs";
-import type { EgressRule, GitCredentialsPolicy } from "../contract/validate.js";
+import type { BrokerCapabilityPolicy, EgressRule, GitCredentialsPolicy } from "../contract/validate.js";
+import { compileBrokerRegistry, type BrokeredCapability } from "../core/broker-registry.js";
 import { loadPolicyFileDetailed } from "../core/policy.js";
+import { isTokenFileUnusable } from "../daemon/file-token-source.js";
 import type { CheckResult } from "./checks.js";
 
 const ID = "dev-tools" as const;
@@ -45,9 +48,17 @@ const MANUAL_EGRESS_FIX =
 // What the probe reports: present false when no policy file is configured or none exists at the
 // configured path (an existing install that predates the template), otherwise the validated
 // egressAllow the policy loader returns (the schema default [] when the file names none).
-export type DevToolsReading =
+type DevToolsReading =
   | { readonly present: false }
-  | { readonly present: true; readonly egressAllow: readonly EgressRule[]; readonly gitCredentials?: GitCredentialsPolicy };
+  | {
+      readonly present: true;
+      readonly egressAllow: readonly EgressRule[];
+      readonly gitCredentials?: GitCredentialsPolicy;
+      readonly brokers?: readonly BrokerCapabilityPolicy[];
+      // How many file-token capabilities name a token file the broker would refuse (absent, a symlink, the wrong mode or
+      // owner, oversize). Counted without reading a byte of any file; absent means not evaluated.
+      readonly unusableTokenFiles?: number;
+    };
 export type DevToolsProbe = () => DevToolsReading;
 
 export interface DevToolsCheckOptions {
@@ -63,47 +74,79 @@ function defaultReading(policyPath: string | undefined): DevToolsReading {
     return { present: false };
   }
   const policy = loadPolicyFileDetailed(policyPath).policy;
+  const unusableTokenFiles = compileBrokerRegistry(policy).filter(
+    (capability) => capability.source.type === "file-token" && isTokenFileUnusable(capability.source.tokenFile),
+  ).length;
   return {
     present: true,
     egressAllow: policy.egressAllow,
     ...(policy.gitCredentials === undefined ? {} : { gitCredentials: policy.gitCredentials }),
+    ...(policy.brokers === undefined ? {} : { brokers: policy.brokers }),
+    unusableTokenFiles,
   };
 }
 
-// The git credential broker half of the item (policy key gitCredentials, default off). Counts only: no host, repository or
-// other value read from the policy file is named. warn is set when an enabled broker cannot work as configured.
+// The broker half of the item: the brokered capabilities of the registry (policy keys gitCredentials, default off, and
+// brokers; src/core/broker-registry.ts). Counts only: no host, path, token file or other value read from the policy file is
+// named. warn is set when an enabled broker cannot work as configured: a capability that allows nothing, a host egressAllow
+// does not cover at port 443, or a token file the broker would refuse.
 interface BrokerFinding {
   readonly note: string;
   readonly warn: boolean;
   readonly fix: string | null;
 }
 
+const BROKER_FIX_SUFFIX = "(heal never edits the policy file), then realm down and realm up.";
+
 function brokerFinding(reading: Extract<DevToolsReading, { present: true }>): BrokerFinding {
-  const broker = reading.gitCredentials;
-  if (broker === undefined || !broker.enabled) {
+  let registry: readonly BrokeredCapability[];
+  try {
+    registry = compileBrokerRegistry({
+      ...(reading.gitCredentials === undefined ? {} : { gitCredentials: reading.gitCredentials }),
+      ...(reading.brokers === undefined ? {} : { brokers: reading.brokers }),
+    });
+  } catch {
     return {
-      note: "the git credential broker is off (policy gitCredentials.enabled), so git inside the realm has no credentials for private repositories and a push fails with no credentials; see docs/integration/tool-adoption-runbook.md, git push has no credentials",
+      note: "the brokered capabilities (policy gitCredentials and brokers) are invalid, so the broker answers nothing; the policy-file item names the fault",
+      warn: true,
+      fix: `correct the gitCredentials and brokers keys in the policy file yourself ${BROKER_FIX_SUFFIX}`,
+    };
+  }
+  if (registry.length === 0) {
+    return {
+      note: "the credential broker is off (no enabled policy gitCredentials and no policy brokers entry), so git inside the realm has no credentials for private repositories and a push fails with no credentials; see docs/integration/tool-adoption-runbook.md, git push has no credentials",
       warn: false,
       fix: null,
     };
   }
-  if (broker.hosts.length === 0 || broker.repos.length === 0) {
+  const empty = registry.filter((capability) => capability.hosts.length === 0 || capability.paths.length === 0).length;
+  if (empty > 0) {
     return {
-      note: "policy gitCredentials is enabled but its hosts or repos list is empty, so the broker allows no request",
+      note: `${String(empty)} brokered capability(ies) have an empty hosts or paths list, so the broker allows no request for them`,
       warn: true,
-      fix: "list the allowed hosts and repositories (owner/name) under gitCredentials in the policy file yourself (heal never edits the policy file), then realm down and realm up.",
+      fix: `list the allowed hosts and paths (owner/name for git credentials) of each capability in the policy file yourself ${BROKER_FIX_SUFFIX}`,
     };
   }
-  const unreachable = broker.hosts.filter((host) => !covers(reading.egressAllow, { host, port: 443 }));
+  const hosts = new Set(registry.flatMap((capability) => capability.hosts));
+  const unreachable = [...hosts].filter((host) => !covers(reading.egressAllow, { host, port: 443 }));
   if (unreachable.length > 0) {
     return {
-      note: `policy gitCredentials allows ${String(unreachable.length)} host(s) that egressAllow does not cover at port 443, so git cannot reach them even with a credential`,
+      note: `the broker allows ${String(unreachable.length)} host(s) that egressAllow does not cover at port 443, so the sandbox cannot reach them even with a credential`,
       warn: true,
-      fix: "add the host at port 443 to egressAllow in the policy file yourself (heal never edits the policy file), then realm down and realm up.",
+      fix: `add the host at port 443 to egressAllow in the policy file yourself ${BROKER_FIX_SUFFIX}`,
     };
   }
+  const unusable = reading.unusableTokenFiles ?? 0;
+  if (unusable > 0) {
+    return {
+      note: `${String(unusable)} file-token capability(ies) name a token file the broker would refuse (absent, a symbolic link, not owned by the daemon's user, a mode other than 0600 or 0400, or over 4096 bytes)`,
+      warn: true,
+      fix: "fix the token file on the host (a regular file owned by the daemon's user, mode 0600 or 0400, one line, at most 4096 bytes); the broker reads it afresh at every request, so no restart is needed.",
+    };
+  }
+  const kinds = [...new Set(registry.map((capability) => capability.source.type))].sort().join(", ");
   return {
-    note: `the git credential broker is on for ${String(broker.hosts.length)} host(s) and ${String(broker.repos.length)} repository(ies), resolved on the host from source ${broker.source} at request time; doctor does not probe that source, and the sandbox image must carry git-credential-realm (rebuild it if git reports the helper missing)`,
+    note: `the credential broker is on for ${String(registry.length)} capability(ies) (sources ${kinds}) across ${String(hosts.size)} host(s), resolved on the host at request time; doctor does not probe a git source, and the sandbox image must carry git-credential-realm (rebuild it if git reports the helper missing)`,
     warn: false,
     fix: null,
   };

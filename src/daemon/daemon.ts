@@ -29,7 +29,6 @@ import { isLiveState, storedPinOf } from "../lifecycle/session-state.js";
 import { createRealmHandle, type RealmHandle } from "../realm/compose.js";
 import { executeRollback, planRollback } from "../rollback/replay.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
-import { runDesktopAttachRoute } from "../runtime/desktop-transport.js";
 import { MAX_CONCURRENT_SESSIONS } from "../runtime/hardening.js";
 import { readHostProcStatus } from "../runtime/kernel-caps.js";
 import { productionOpenShellRunner } from "../runtime/session-execution.js";
@@ -47,6 +46,7 @@ import { SessionStore } from "../session/store.js";
 import { writeWorkspacePin } from "../session/workspace-pin.js";
 import { readWorkspaceEntry, removeWorkspaceEntry, writeWorkspaceEntry } from "../session/workspace-registry.js";
 import { AdmissionLedger } from "./admission.js";
+import { EMPTY_BROKER_STATUS } from "./broker-core.js";
 import {
   chmodSocket,
   CONTROL_TIMEOUT_MS,
@@ -70,6 +70,7 @@ import {
   type Tenancy,
 } from "./channel.js";
 import { runSnapshotBoundary } from "./boundary.js";
+import { desktopAttachReply } from "./desktop-attach-control.js";
 import { createHostBootRecorder } from "./host-boot.js";
 import {
   defaultConnectSocket,
@@ -995,46 +996,18 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         }
       }
       case "desktop-attach": {
-        // Phase 71 U2 (WS2 allow path): the admitted attach. The gate checks
-        // the attach capability first (without it the refusal path, 0 session
-        // bytes); the transport then probes the controller seam thrice under
-        // its own bound and decides by the pure rules. No input path, no
-        // viewer, no transport beyond this single attach.
         const entry = resolveTarget(requireSelection(selection)).entry;
         if (entry === null) {
           throw makeRealmError("REALM_NOT_ACTIVE");
         }
-        const { sessionId } = entry;
-        const frame = isRecord(params) ? params : {};
-        // The caller's valid id flows verbatim; absent or malformed mints once
-        // here, then joins the refusal or the receipt (dispatcher #audited
-        // pattern: one id on every line of the call).
-        const correlationId = callerCorrelationId ?? newCorrelationId();
-        const startedAt = performance.now();
-        const outcome = await runDesktopAttachRoute({
-          gate: capabilityGate,
-          sessionId,
-          correlationId,
-          token: frame["token"],
-          admitted: true,
-          machinePresent: false,
-          readActive: () => isLiveState(entry.handle.controller.snapshot().state),
-        });
-        const durationMs = Math.round(performance.now() - startedAt);
-        if (!outcome.ok) {
-          logger.info("desktop.attach", { correlationId, sessionId, outcome: "refused", code: outcome.refusal.code, durationMs });
-          return { id, error: { code: outcome.refusal.code } };
+        return desktopAttachReply({ id, entry, gate: capabilityGate, params, callerCorrelationId, logger });
+      }
+      case "broker": {
+        const entry = resolveTarget(requireSelection(selection)).entry;
+        if (entry === null) {
+          throw makeRealmError("REALM_NOT_ACTIVE");
         }
-        logger.info("desktop.attach", {
-          correlationId,
-          sessionId,
-          outcome: "done",
-          policyDecision: outcome.response.policyDecision,
-          capabilityTokenHash: outcome.record.capabilityTokenHash,
-          timeoutMs: outcome.response.timeoutMs,
-          durationMs,
-        });
-        return { id, result: outcome.response };
+        return { id, result: entry.handle.broker?.describe() ?? EMPTY_BROKER_STATUS };
       }
       case "down": {
         const target = requireSelection(selection);
@@ -1110,11 +1083,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
 
   // Methods a pipelined frame may run without waiting for the frames ahead of it on the same
   // connection: tool (the dispatcher bounds each call; per-path locks and the synchronous audit
-  // append keep concurrent calls safe) and the read-only status, metrics and doctor. Every other
+  // append keep concurrent calls safe) and the read-only status, metrics, doctor and broker. Every other
   // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
   // rollback-execute, snapshot-boundary) is an ordering barrier: it waits for every connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
-  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor"];
+  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker"];
   // The most concurrent-method dispatches the daemon may have in flight at once,
   // counted across every connection: a frame read past the bound waits for a
   // slot before it is fired, so opening more connections (sendRequest dials a

@@ -122,10 +122,10 @@ void test("RT-06: requests and replies round-trip over a live socket with matchi
   }
 });
 
-void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, host-boot, capability-attach, desktop-attach, rollback-plan, rollback-execute and snapshot-boundary, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
+void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, broker, host-boot, capability-attach, desktop-attach, rollback-plan, rollback-execute and snapshot-boundary, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
   assert.deepEqual(
     [...CONTROL_METHODS].sort(),
-    ["capability-attach", "desktop-attach", "doctor", "down", "host-boot", "metrics", "rollback-execute", "rollback-plan", "snapshot-boundary", "status", "tool", "up"],
+    ["broker", "capability-attach", "desktop-attach", "doctor", "down", "host-boot", "metrics", "rollback-execute", "rollback-plan", "snapshot-boundary", "status", "tool", "up"],
   );
   assert.ok(
     CONTROL_TIMEOUT_MS.tool > TOOL_CALL_TIMEOUT_MS,
@@ -149,6 +149,7 @@ void test("RT-06: the up request outlasts the policy startup budget by a positiv
   assert.equal(CONTROL_TIMEOUT_MS.tool, TOOL_CALL_TIMEOUT_MS + 10_000);
   assert.equal(CONTROL_TIMEOUT_MS["host-boot"], 5_000);
   assert.equal(CONTROL_TIMEOUT_MS["capability-attach"], 5_000);
+  assert.equal(CONTROL_TIMEOUT_MS.broker, 5_000);
 });
 
 void test("RT-06: the schema maximum of startupBudgetMs equals its default and the channel's mirrored default, and the up request outlasts it plus the reply margin", () => {
@@ -838,6 +839,14 @@ void test("Phase 71 U2: desktop-attach refuses malformed tokens and drops malfor
 void test("Phase 71 U2: desktop-attach timeout is the socket round-trip bound", () => {
   assert.equal(SOCKET_TIMEOUT_MS, 5_000);
   assert.equal(CONTROL_TIMEOUT_MS["desktop-attach"], SOCKET_TIMEOUT_MS);
+});
+
+void test("broker carries the selection alone: any other key, no selection or no params is SCHEMA_INVALID (Realm 20, E9)", () => {
+  assert.deepEqual(parseControlSelection("broker", { selection: SELECTION }), { selection: SELECTION });
+  assertRefusesSchemaInvalid(() => parseControlSelection("broker", { selection: SELECTION, capability: "npm" }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("broker", { selection: SELECTION, token: "x" }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("broker", {}));
+  assertRefusesSchemaInvalid(() => parseControlSelection("broker", undefined));
 });
 
 // Rollback (n2-4 SPE-45731) pins: rollback-plan carries exactly selection +

@@ -41,7 +41,7 @@ export function childEnvironment(source: EnvironmentLike): Readonly<Record<strin
 }
 
 // A value git can carry on one line: non-empty, bounded, and free of control characters.
-function usable(value: string): boolean {
+export function isUsableCredentialValue(value: string): boolean {
   if (value.length === 0 || value.length > MAX_VALUE_CHARS) {
     return false;
   }
@@ -65,7 +65,7 @@ function fromFill(stdout: string): GitCredential | undefined {
       password = line.slice("password=".length).replace(/\r$/, "");
     }
   }
-  return username !== undefined && password !== undefined && usable(username) && usable(password) ? { username, password } : undefined;
+  return username !== undefined && password !== undefined && isUsableCredentialValue(username) && isUsableCredentialValue(password) ? { username, password } : undefined;
 }
 
 // A resolver for the configured source over the host environment. run is the seam: production spawns the command.
@@ -81,7 +81,7 @@ export function createHostCredentialResolver(
       if (source === "gh") {
         const outcome = await withTimeout(run("gh", ["auth", "token", "--hostname", host], "", env), RESOLVE_TIMEOUT_MS, "TOOL_TIMEOUT");
         const token = outcome.stdout.trim();
-        credential = outcome.exitCode === 0 && usable(token) ? { username: GH_USERNAME, password: token } : undefined;
+        credential = outcome.exitCode === 0 && isUsableCredentialValue(token) ? { username: GH_USERNAME, password: token } : undefined;
       } else {
         const input = `protocol=https\nhost=${host}\npath=${repo}\n\n`;
         const outcome = await withTimeout(

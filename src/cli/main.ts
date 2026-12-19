@@ -57,17 +57,18 @@ import { parseAnchorArgs, parseAnchorKeyArgs, runAnchor, runAnchorKey } from "./
 import { runAuditCommand } from "./audit.js";
 import { runCheckpointCommand } from "./checkpoint.js";
 import { runRollbackCommand } from "./rollback.js";
+import { runBrokerCommand } from "./broker.js";
 import { runPreflightCommand } from "./preflight.js";
 import { runHostCommand } from "./host.js";
 import { runStdioHost, type StdioHostFormat, type StdioSignal, type StdioSignals } from "./stdio-host.js";
 import { runSshSession, sshSessionEntryOptions } from "./ssh-session.js";
 import { INIT_USAGE, InitRefusal, parseInitArgs, runInitWithHosts } from "./init.js";
 
-export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "heal", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback", "preflight"] as const;
+export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "heal", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback", "preflight", "broker"] as const;
 export type CliCommand = (typeof CLI_COMMANDS)[number];
 
 const USAGE =
-  "Usage: realm <init|up|down|status|doctor|heal|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback|preflight> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|down|metrics [--workspace <absolute path>]; realm status [--workspace <absolute path>] [--minimal]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm heal [--workspace <absolute path>] [--dry-run]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>]; realm preflight --workspace <absolute path> [--ttl-seconds <seconds>] | realm preflight --verify <receipt file> --workspace <absolute path>)";
+  "Usage: realm <init|up|down|status|doctor|heal|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback|preflight|broker> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|down|metrics [--workspace <absolute path>]; realm status [--workspace <absolute path>] [--minimal]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm heal [--workspace <absolute path>] [--dry-run]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>]; realm preflight --workspace <absolute path> [--ttl-seconds <seconds>] | realm preflight --verify <receipt file> --workspace <absolute path>; realm broker list --workspace <absolute path>)";
 const RETRY_INTERVAL_MS = 25;
 const MCP_POLL_INTERVAL_MS = 100;
 
@@ -141,13 +142,13 @@ function parseStdioArgv(command: "mcp" | "acp", rest: readonly string[]): Parsed
 
 // `up`, `down` and `metrics` take no arguments or `--workspace <path>`; `status` also takes `--minimal`, each flag at most
 // once in any order. `mcp` and `acp` also take `--host <id>` and `--reattach`. `init`, `anchor`, `audit`, `checkpoint`,
-// `host`, `rollback` and `preflight` take their own words. `doctor` takes --workspace <path>, --fix [--dry-run], or no flags.
+// `host`, `rollback`, `preflight` and `broker` take their own words. `doctor` takes --workspace <path>, --fix [--dry-run], or no flags.
 function parseArgv(argv: readonly string[]): ParsedArgv | undefined {
   const [command, ...rest] = argv;
   if (command === undefined || !isCliCommand(command)) {
     return undefined;
   }
-  if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback" || command === "preflight" || command === "ssh-session") {
+  if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback" || command === "preflight" || command === "broker" || command === "ssh-session") {
     return { command, workspace: undefined, words: rest, host: undefined, reattach: false, minimal: false };
   }
   if (command === "mcp" || command === "acp") {
@@ -996,24 +997,16 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
         : runDoctorFix(resolved, runtimeConfig, parsed.words[1] === "--dry-run");
     case "heal": {
       const workspaceRoot = parsed.workspace ?? deps.cwd ?? process.cwd();
-      const segments = workspaceRoot.split("/");
-      if (
-        !workspaceRoot.startsWith("/") ||
-        segments.filter((part) => part !== "").length === 0 ||
-        segments.includes("..")
-      ) {
-        return {
-          exitCode: 2,
-          stdout: "",
-          stderr: "realm heal: the workspace root must be an absolute path (use --workspace <path>)\n",
-        };
-      }
-      return runHealCommand(resolved, runtimeConfig, socketPath, workspaceRoot, parsed.words.includes("--dry-run"));
+      return isAbsoluteWorkspace(workspaceRoot)
+        ? runHealCommand(resolved, runtimeConfig, socketPath, workspaceRoot, parsed.words.includes("--dry-run"))
+        : { exitCode: 2, stdout: "", stderr: "realm heal: the workspace root must be an absolute path (use --workspace <path>)\n" };
     }
     case "anchor":
       return runAnchorCommand(parsed.words, deps, stateDir);
     case "rollback":
       return runRollbackCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
+    case "broker":
+      return runBrokerCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
     case "preflight":
       return runPreflightCommand(parsed.words, {
         socketPath,
@@ -1023,6 +1016,13 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
         now: resolved.now,
       });
   }
+}
+
+// An absolute workspace root by string operations (node:path is outside the P6-D7 allowlist): rooted, at least one
+// segment, no `..` segment.
+function isAbsoluteWorkspace(root: string): boolean {
+  const segments = root.split("/");
+  return root.startsWith("/") && segments.some((part) => part !== "") && !segments.includes("..");
 }
 
 // Resolves once text has been handed to the stream, so its bytes have left this process before the caller goes on.
