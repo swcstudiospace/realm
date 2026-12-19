@@ -14,6 +14,7 @@ import { createServer, type Server, type Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 import { appendAudit } from "../audit/log.js";
 import { createCapabilityGate, type SiwsAttachStep } from "../capability/gate.js";
+import { leasePolicyOf } from "../core/lease-contract.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { nullLogger, type Logger } from "../observe/logger.js";
 import { createMetrics } from "../observe/metrics.js";
@@ -72,6 +73,8 @@ import {
 import { runSnapshotBoundary } from "./boundary.js";
 import { desktopAttachReply } from "./desktop-attach-control.js";
 import { createHostBootRecorder } from "./host-boot.js";
+import { createLeaseService } from "./lease-service.js";
+import { logToolResult } from "./tool-log.js";
 import {
   defaultConnectSocket,
   defaultExec,
@@ -400,12 +403,25 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // without capabilityTokens still mints and checks tokens; only mode off leaves no gate, and an incoming token member is ignored then.
   const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger });
   const completed = new Set<Socket>();
+  // The session lease service (E5): the fence on mutating calls, the lease control method and the wedge detector. Its reap is
+  // the daemon's own destroy of the session under the session lock, never a second teardown path.
+  const leases = createLeaseService({
+    stateDir,
+    policy: leasePolicyOf(policy),
+    clock,
+    logger,
+    metrics,
+    sessions: () => registry.values(),
+    reap: (sessionId) => withSessionLock(sessionId, async () => { const entry = registry.get(sessionId); if (entry !== undefined) { await destroyEntry(entry, sessionId); } }, downWaitMs),
+    isStopping: isDownRequested,
+  });
 
   // The reply of status, up and down for a selection: the snapshot, the bound root and the session id the selection names.
   const selectedResult = (snapshot: StateSnapshot, pinned: PinnedRoot, sessionId: string): StatusResult => ({
     ...statusResult(snapshot, policy.mode, startupNotice),
     boundRoot: pinned.realPath,
     sessionId,
+    ...leases.statusFragment(sessionId),
   });
   // The per-project quota line of a status, up or down reply (Phase 62). Every method
   // reports it the same way for the same session state: best-effort, an unreadable
@@ -580,6 +596,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         throw error;
       }
       registry.set(sessionId, current);
+      leases.sessionEnded(sessionId);
     }
     const wasLive = isLiveState(current.handle.controller.snapshot().state);
     let snapshot: StateSnapshot;
@@ -616,9 +633,37 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     return withUsage(selectedResult(snapshot, pinned, sessionId), sessionId);
   };
 
+  // The end of one session's entry: its container is destroyed, then its record, registry entry, admission slot and lease are
+  // removed. A failed destroy keeps all of them and holds the slot as unproven. A down and a wedge reap both end a session here.
+  const destroyEntry = async (entry: SessionEntry, sessionId: string): Promise<void> => {
+    try {
+      await entry.handle.controller.destroy();
+    } catch (error: unknown) {
+      ledger.markUnproven(sessionId);
+      throw error;
+    }
+    // The pin is not removed here: it survives down by design, and the next up verifies it again.
+    removeWorkspaceEntry(stateDir, sessionId);
+    ledger.release(sessionId);
+    registry.delete(sessionId);
+    entry.health.dispose();
+    reconcilers.get(sessionId)?.dispose();
+    reconcilers.delete(sessionId);
+    upIds.delete(sessionId);
+    graphIds.delete(sessionId);
+    const sessionTenancy = tenancies.get(sessionId);
+    tenancies.delete(sessionId);
+    leases.sessionEnded(sessionId);
+    // The verified session ends with the session (n2-2): its records are dropped and its session_end line lands
+    // in the same audit file, before the destroy line below.
+    capabilityGate?.close(sessionId);
+    // The destroy of the session is one line in its own audit file, written before the head of that file is read.
+    appendAudit(stateDir, { sessionId, tool: "session.destroy", outcome: "ok", ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }) });
+    options.onAuditHead?.(sessionId);
+  };
+
   // The release of a session, run under the lock of its id. A down of an id with no entry replies the unbound snapshot and
-  // destroys nothing. A down of an entry destroys its container, then removes its record, registry entry and admission slot. A
-  // failed destroy keeps all three and holds the slot as unproven. After a successful destroy, or for a down that names no live
+  // destroys nothing. A down of an entry ends it (destroyEntry). After a successful destroy, or for a down that names no live
   // session, the daemon stops once its reply is written when no session is live and no admission is in flight.
   const releaseSession = async (selection: ControlSelection, waiter: boolean, dispatchedAt: number): Promise<StatusResult> => {
     const resolved = resolveTarget(selection);
@@ -630,29 +675,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           throw makeRealmError("TOOL_TIMEOUT");
         }
       }
-      try {
-        await entry.handle.controller.destroy();
-      } catch (error: unknown) {
-        ledger.markUnproven(sessionId);
-        throw error;
-      }
-      // The pin is not removed here: it survives down by design, and the next up verifies it again.
-      removeWorkspaceEntry(stateDir, sessionId);
-      ledger.release(sessionId);
-      registry.delete(sessionId);
-      entry.health.dispose();
-      reconcilers.get(sessionId)?.dispose();
-      reconcilers.delete(sessionId);
-      upIds.delete(sessionId);
-      graphIds.delete(sessionId);
-      const sessionTenancy = tenancies.get(sessionId);
-      tenancies.delete(sessionId);
-      // The verified session ends with the session (n2-2): its records are dropped and its session_end line lands
-      // in the same audit file, before the destroy line below.
-      capabilityGate?.close(sessionId);
-      // The destroy of the session is one line in its own audit file, written before the head of that file is read.
-      appendAudit(stateDir, { sessionId, tool: "session.destroy", outcome: "ok", ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }) });
-      options.onAuditHead?.(sessionId);
+      await destroyEntry(entry, sessionId);
     }
     if (!downRequested && registry.size === 0 && ledger.reservedCount() === 0) {
       // Set under the lock, so an up queued behind this down is refused with REALM_STOPPING when it is granted.
@@ -703,6 +726,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const closeEverything = async (reason: ErrorCode | undefined): Promise<ErrorCode | undefined> => {
     logger.info("daemon.stopping");
     stopAnchorCadence?.();
+    leases.stop();
     downRequested = true;
     draining = true;
     await drainOthers();
@@ -791,24 +815,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const { sessionId } = resolved;
         // Token AND policy: the token is verified before the correlation id is minted and before any dispatcher stage.
         const verdict = capabilityGate?.check({ tool, token: frame["token"], sessionId });
-        const upId = upIds.get(sessionId);
-        const sessionGraphId = graphIds.get(sessionId);
         const sessionTenancy = tenancies.get(sessionId);
+        const scope = { sessionId, upId: upIds.get(sessionId), graphId: graphIds.get(sessionId), tenancyKind: sessionTenancy?.kind };
         if (verdict?.ok === false) {
           // The denial still joins on one id: the caller's valid id verbatim, else one mint for this request.
           const denialId = callerCorrelationId ?? newCorrelationId();
           metrics.recordTool(verdict.tool, "refused", 0, "POLICY_DENIED");
-          logger.info("tool.result", {
-            correlationId: denialId,
-            sessionId,
-            ...(upId === undefined ? {} : { upId }),
-            ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
-            ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
-            tool: verdict.tool,
-            outcome: "refused",
-            code: "POLICY_DENIED",
-            durationMs: 0,
-          });
+          logToolResult(logger, scope, { correlationId: denialId, tool: verdict.tool, outcome: "refused", code: "POLICY_DENIED", durationMs: 0 });
           return { id, error: { code: "POLICY_DENIED" } };
         }
         if (!isRecord(tool)) {
@@ -819,10 +832,19 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const correlationId = callerCorrelationId ?? newCorrelationId();
         const startedAt = performance.now();
         try {
+          // The fence (E5): a mutating call runs only under the session's current lease token, or on a session with no lease.
+          leases.guard({ sessionId, tool, fence: typeof frame["fence"] === "number" ? frame["fence"] : undefined, correlationId });
+        } catch (error: unknown) {
+          const attempted = Object.keys(tool)[0] ?? "unknown";
+          metrics.recordTool(attempted, "refused", 0, codeOf(error));
+          logToolResult(logger, scope, { correlationId, tool: attempted, outcome: "refused", code: codeOf(error), durationMs: 0 });
+          return refusalReply(id, error);
+        }
+        try {
           const outcome = await resolved.entry.handle.dispatcher.call(tool, {
             correlationId,
-            ...(upId === undefined ? {} : { upId }),
-            ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
+            ...(scope.upId === undefined ? {} : { upId: scope.upId }),
+            ...(scope.graphId === undefined ? {} : { graphId: scope.graphId }),
             ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }),
             ...(verdict?.ok === true ? { principal: verdict.principal } : {}),
           });
@@ -831,18 +853,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           if (outcome.outcome === "refused") {
             const refusedCause = outcome.causeCode === undefined ? undefined : catalogueCode(outcome.causeCode);
             metrics.recordTool(toolName, "refused", elapsed, outcome.code);
-            logger.info("tool.result", {
-              correlationId,
-              sessionId,
-              ...(upId === undefined ? {} : { upId }),
-              ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
-              ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
-              tool: toolName,
-              outcome: "refused",
-              code: outcome.code,
-              ...(refusedCause === undefined ? {} : { causeCode: refusedCause }),
-              durationMs: elapsed,
-            });
+            logToolResult(logger, scope, { correlationId, tool: toolName, outcome: "refused", code: outcome.code, ...(refusedCause === undefined ? {} : { causeCode: refusedCause }), durationMs: elapsed });
             return {
               id,
               error:
@@ -852,35 +863,19 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
             };
           }
           metrics.recordTool(toolName, "done", elapsed);
-          logger.info("tool.result", {
-            correlationId,
-            sessionId,
-            ...(upId === undefined ? {} : { upId }),
-            ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
-            ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
-            tool: toolName,
-            outcome: "done",
-            durationMs: elapsed,
-          });
+          logToolResult(logger, scope, { correlationId, tool: toolName, outcome: "done", durationMs: elapsed });
           return { id, result: outcome };
         } catch (error: unknown) {
           const elapsed = Math.round(performance.now() - startedAt);
           const errorCause = catalogueCauseOf(error);
           metrics.recordTool("unknown", "failed", elapsed, codeOf(error));
-          logger.info("tool.result", {
-            correlationId,
-            sessionId,
-            ...(upId === undefined ? {} : { upId }),
-            ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
-            ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
-            tool: "unknown",
-            outcome: "error",
-            code: codeOf(error),
-            ...(errorCause === undefined ? {} : { causeCode: errorCause }),
-            durationMs: elapsed,
-          });
+          logToolResult(logger, scope, { correlationId, tool: "unknown", outcome: "error", code: codeOf(error), ...(errorCause === undefined ? {} : { causeCode: errorCause }), durationMs: elapsed });
           return refusalReply(id, error);
         }
+      }
+      case "lease": {
+        const resolved = resolveTarget(requireSelection(selection));
+        return { id, result: leases.control({ sessionId: resolved.sessionId, live: resolved.entry !== null, params }) };
       }
       case "rollback-plan": {
         const resolved = resolveTarget(requireSelection(selection));
@@ -923,6 +918,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         }
         const correlationId = newCorrelationId();
         try {
+          leases.guard({ sessionId: resolved.sessionId, tool: { rollback: {} }, fence: undefined, correlationId });
           const receipt = await executeRollback({
             stateDir,
             sessionId: resolved.sessionId,
@@ -1088,6 +1084,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // rollback-execute, snapshot-boundary) is an ordering barrier: it waits for every connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
   const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker"];
+  // append keep concurrent calls safe), lease (one synchronous store operation, so a heartbeat never waits behind an up) and
+  // the read-only status, metrics and doctor. Every other
+  // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
+  // rollback-execute, snapshot-boundary) is an ordering barrier: it waits for every connection's in-flight dispatches
+  // to settle, runs alone, and no later frame is read until its reply is written.
+  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "lease"];
   // The most concurrent-method dispatches the daemon may have in flight at once,
   // counted across every connection: a frame read past the bound waits for a
   // slot before it is fired, so opening more connections (sendRequest dials a
@@ -1372,6 +1374,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   } catch (error: unknown) {
     abortStart(error);
   }
+  leases.start();
   return {
     socketPath,
     done,

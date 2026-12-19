@@ -42,6 +42,8 @@ interface HarnessOptions {
   // Real appendAudit when false (the default is a recording writer).
   readonly realAudit?: boolean;
   readonly audit?: (stateDir: string, input: AuditEntryInput) => void;
+  // The E5 fence gate: throws while the session is fenced.
+  readonly fenceGate?: () => void;
 }
 
 function harness(t: TestContext, options: HarnessOptions = {}): Harness {
@@ -68,6 +70,7 @@ function harness(t: TestContext, options: HarnessOptions = {}): Harness {
         return Promise.resolve({ username: "x-access-token", password: TOKEN });
       }),
     nowMs: () => clock.now,
+    ...(options.fenceGate === undefined ? {} : { fenceGate: options.fenceGate }),
     ...(options.realAudit === true ? {} : { audit: options.audit ?? recording }),
   });
   return {
@@ -174,6 +177,32 @@ void test("every state but active refuses REALM_NOT_ACTIVE, and the broker answe
   assert.deepEqual(h.resolved, []);
   h.setState("active");
   assert.equal((await h.broker.request(REQUEST)).password, TOKEN);
+});
+
+void test("E5: a fenced session answers no credential: the gate refuses SESSION_FENCED, nothing is resolved, and the refusal is audited", async (t) => {
+  let fenced = true;
+  const h = harness(t, {
+    fenceGate: () => {
+      if (fenced) {
+        throw makeRealmError("SESSION_FENCED");
+      }
+    },
+  });
+  assert.equal(await refusedWith(h.broker.request(REQUEST)), "SESSION_FENCED");
+  assert.deepEqual(h.resolved, []);
+  assert.deepEqual(h.audits.map((entry) => [entry.phase, entry.outcome]), [["admission", "ok"], ["result", "SESSION_FENCED"]]);
+  fenced = false;
+  assert.equal((await h.broker.request(REQUEST)).password, TOKEN, "an unfenced session answers as before");
+});
+
+void test("E5: an unreadable lease store refuses the credential, as it refuses a mutating call", async (t) => {
+  const h = harness(t, {
+    fenceGate: () => {
+      throw makeRealmError("LEASE_STORE_FAILED");
+    },
+  });
+  assert.equal(await refusedWith(h.broker.request(REQUEST)), "LEASE_STORE_FAILED");
+  assert.deepEqual(h.resolved, []);
 });
 
 void test("a request that is not exactly a https host and an owner/name path is SCHEMA_INVALID, is not audited and is never resolved", async (t) => {

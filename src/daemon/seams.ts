@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { AnchorPublisher, CheckpointLedger } from "../audit/checkpoint-chain.js";
 import type { Policy, PolicyMode } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import type { LeaseView } from "../core/lease-contract.js";
 import type { ExecutionService } from "../core/ports.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { displayStatus, type DisplayStatus } from "../core/status.js";
@@ -125,6 +126,9 @@ export interface StatusResult extends StatusReport {
   // The per-project quota line (Phase 62). Present only when the inventory read finished inside
   // the bound; an unreadable or overlong walk omits it and never fails the status.
   readonly usage?: SessionQuotaUsage;
+  // The session lease (E5): present when the leases policy mode is enforce and the session has a lease or the receipt of a
+  // wedge reap. The fencing token is never reported.
+  readonly lease?: LeaseView;
 }
 
 export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: string | undefined): StatusReport {

@@ -93,6 +93,18 @@ export interface BrokerCapabilityPolicy {
   readonly paths: readonly string[];
   readonly ttlSeconds?: number;
   readonly rate?: BrokerRatePolicy;
+// Whether the session fencing service runs (Realm 20 E5, SPE-51389): enforce is the default, and a session with no lease
+// is unaffected by it; off is the opt-out and disables lease checks, the lease control method and the wedge detector.
+export type LeaseMode = "off" | "enforce";
+
+// The leases policy key: one live driver per sandbox under a heartbeated lease. ttlMs is how long a lease lives without a
+// heartbeat, heartbeatMs the cadence a driver is told to renew at, and wedgeAfterMs how long a heartbeat may be overdue
+// before the wedge detector probes the runner. The loader requires heartbeatMs < ttlMs <= wedgeAfterMs.
+export interface LeasePolicy {
+  readonly mode: LeaseMode;
+  readonly ttlMs: number;
+  readonly heartbeatMs: number;
+  readonly wedgeAfterMs: number;
 }
 
 // Output of validating the policy schema: defaults are already applied.
@@ -117,6 +129,9 @@ export interface Policy {
   // The generic broker's declared capabilities (absent: none declared). gitCredentials stays supported and is normalised
   // into the same registry as the capability "git" (src/core/broker-registry.ts).
   readonly brokers?: readonly BrokerCapabilityPolicy[];
+  // Always present on a validated policy (the schema fills the default, mode enforce). Optional in the type only so
+  // hand-built Policy literals keep compiling; read it through leasePolicyOf (src/core/lease-contract.ts).
+  readonly leases?: LeasePolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.

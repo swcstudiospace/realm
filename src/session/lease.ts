@@ -1,0 +1,420 @@
+// The session lease store (Realm 20, E5, SPE-51389). Each session has one record at <stateDir>/leases/<sessionId>.lease.json
+// holding its fencing counter and its lease (src/core/lease-contract.ts), and optionally the receipt of its last wedge
+// reap at <sessionId>.reap.json. The directory is mode 0700, each file mode 0600, and every write is atomic (the record
+// store's primitive). The counter is the highest fencing token ever issued for the session: it only grows, it is written
+// in the same atomic write as the lease it numbers, and the record is never deleted, so a token is never issued twice,
+// not across releases and not across daemon restarts.
+//
+// The daemon is the only writer of the state directory (it owns the control socket), and every operation here is
+// synchronous, so one process cannot interleave two acquires: the second sees the first's lease. Fail closed: a record
+// that cannot be read, parsed or verified, a directory that is not a private real directory, and a write that does not
+// land are all LEASE_STORE_FAILED, never a silent "no lease".
+
+import { closeSync, lstatSync, mkdirSync, readdirSync, readFileSync, type Stats } from "node:fs";
+import { join } from "node:path";
+import { makeRealmError, RealmError } from "../core/errors.js";
+import {
+  decideFence,
+  isFencingToken,
+  isLeaseHolder,
+  isLeaseLive,
+  isReapReceipt,
+  type LeaseGrant,
+  type LeaseRecord,
+  type LeaseState,
+  type ReapReceipt,
+} from "../core/lease-contract.js";
+import type { LeasePolicy } from "../contract/validate.js";
+import { atomicWriteFile, observeSha256 } from "../fs/atomic-write.js";
+import { openCanonical } from "../fs/canonicalize.js";
+import { bindRoot } from "../fs/root.js";
+import { isSessionId } from "./paths.js";
+
+const DIRECTORY_MODE = 0o700;
+const LEASE_SUFFIX = ".lease.json";
+const REAP_SUFFIX = ".reap.json";
+const STATE_SCHEMA = 1;
+const STATE_FIELDS = "counter,lease,schema,sessionId";
+const LEASE_FIELDS = "acquiredAt,expiresAt,holder,lastHeartbeatAt,status,token,ttlMs";
+// The most records one listing reads. The key space is the sessions ever leased, so this bounds a doctor pass, not honest use.
+const MAX_LISTED_LEASES = 4096;
+const ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
+
+function leasesDirOf(stateDir: string): string {
+  return join(stateDir, "leases");
+}
+
+// What a fence changed: the driver it fenced and the counter after it. previousToken is the token the driver held.
+export interface FenceOutcome {
+  readonly holder: string;
+  readonly previousToken: number;
+  readonly fencedToken: number;
+  readonly lastHeartbeatAt: string;
+}
+
+// The records of a listing: the readable states, and the session ids whose records could not be read or verified.
+export interface LeaseListing {
+  readonly states: readonly LeaseState[];
+  readonly unreadable: readonly string[];
+  readonly truncated: boolean;
+}
+
+// Every store failure carries the one catalogue code, with the underlying catalogue code (when it had one) as the cause.
+function storeFailure(error: unknown): RealmError {
+  if (error instanceof RealmError && error.code === "LEASE_STORE_FAILED") {
+    return error;
+  }
+  return makeRealmError("LEASE_STORE_FAILED", error instanceof RealmError ? error.code : undefined);
+}
+
+function errnoOf(error: unknown): string | undefined {
+  return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
+}
+
+// The stats of path, or null when it does not exist. Any other failure is a store failure: an unreadable parent is not
+// proof that there is no lease.
+function statIfPresent(path: string): Stats | null {
+  try {
+    return lstatSync(path);
+  } catch (error: unknown) {
+    if (errnoOf(error) === "ENOENT") {
+      return null;
+    }
+    throw storeFailure(error);
+  }
+}
+
+// The lease directory must be a real directory, not a link, at mode 0700.
+function assertPrivateDirectory(stats: Stats): void {
+  if (stats.isSymbolicLink() || !stats.isDirectory() || (stats.mode & 0o777) !== DIRECTORY_MODE) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+}
+
+function isIso(value: unknown): value is string {
+  return typeof value === "string" && ISO_PATTERN.test(value) && !Number.isNaN(Date.parse(value));
+}
+
+function leaseFrom(value: unknown, counter: number): LeaseRecord | null {
+  if (value === null) {
+    return null;
+  }
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+  const fields = value as Record<string, unknown>;
+  if (Object.keys(fields).sort().join(",") !== LEASE_FIELDS) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+  const { holder, token, status, ttlMs, acquiredAt, lastHeartbeatAt, expiresAt } = fields;
+  if (
+    !isLeaseHolder(holder) ||
+    !isFencingToken(token) ||
+    token > counter ||
+    (status !== "held" && status !== "fenced") ||
+    typeof ttlMs !== "number" ||
+    !Number.isSafeInteger(ttlMs) ||
+    ttlMs < 1 ||
+    !isIso(acquiredAt) ||
+    !isIso(lastHeartbeatAt) ||
+    !isIso(expiresAt)
+  ) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+  return { holder, token, status, ttlMs, acquiredAt, lastHeartbeatAt, expiresAt };
+}
+
+// The exact field set and the field types; anything else is a store failure.
+function stateFrom(text: string, sessionId: string): LeaseState {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+  const fields = parsed as Record<string, unknown>;
+  if (Object.keys(fields).sort().join(",") !== STATE_FIELDS) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+  const { schema, sessionId: recorded, counter, lease } = fields;
+  if (schema !== STATE_SCHEMA || recorded !== sessionId || typeof counter !== "number" || !Number.isSafeInteger(counter) || counter < 0) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+  return { schema: STATE_SCHEMA, sessionId, counter, lease: leaseFrom(lease, counter) };
+}
+
+function requireSessionId(sessionId: string): void {
+  if (!isSessionId(sessionId)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+}
+
+export class LeaseStore {
+  readonly #dir: string;
+  readonly #clock: () => Date;
+
+  constructor(stateDir: string, clock: () => Date) {
+    this.#dir = leasesDirOf(stateDir);
+    this.#clock = clock;
+  }
+
+  // The stored state for a session, or null when it was never leased. A record that cannot be read or verified throws
+  // LEASE_STORE_FAILED.
+  read(sessionId: string): LeaseState | null {
+    requireSessionId(sessionId);
+    const text = this.#readText(`${sessionId}${LEASE_SUFFIX}`);
+    return text === null ? null : stateFrom(text, sessionId);
+  }
+
+  // Takes the lease of a session for a holder. While another holder's lease is live this is LEASE_HELD, so of two concurrent
+  // acquires exactly one wins. The same holder acquiring again while its lease is live renews it and keeps its token. Any
+  // other acquire (no lease, an expired lease, a fenced lease) issues the next token of the session and persists it with the
+  // lease in one atomic write.
+  acquire(sessionId: string, holder: string, policy: LeasePolicy): LeaseGrant {
+    requireSessionId(sessionId);
+    if (!isLeaseHolder(holder)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const now = this.#clock();
+    const nowMs = now.getTime();
+    const state: LeaseState = this.read(sessionId) ?? { schema: STATE_SCHEMA, sessionId, counter: 0, lease: null };
+    const held = state.lease;
+    if (isLeaseLive(held, nowMs)) {
+      if (held.holder !== holder) {
+        throw makeRealmError("LEASE_HELD");
+      }
+      return this.#renewed(state, held, now, policy);
+    }
+    const token = state.counter + 1;
+    if (!Number.isSafeInteger(token)) {
+      throw makeRealmError("LEASE_STORE_FAILED");
+    }
+    const lease: LeaseRecord = {
+      holder,
+      token,
+      status: "held",
+      ttlMs: policy.ttlMs,
+      acquiredAt: now.toISOString(),
+      lastHeartbeatAt: now.toISOString(),
+      expiresAt: new Date(nowMs + policy.ttlMs).toISOString(),
+    };
+    this.#save({ ...state, counter: token, lease });
+    return grantOf(sessionId, lease, policy);
+  }
+
+  // The holder's heartbeat: extends the lease to now plus its ttl. A different token, an unknown holder, no lease and an
+  // expired lease are all LEASE_STALE_TOKEN (an expired lease is acquired again, never revived); a fenced lease is
+  // SESSION_FENCED.
+  renew(sessionId: string, holder: string, token: number, policy: LeasePolicy): LeaseGrant {
+    const { state, lease } = this.#heldBy(sessionId, holder, token);
+    const now = this.#clock();
+    if (now.getTime() >= Date.parse(lease.expiresAt)) {
+      throw makeRealmError("LEASE_STALE_TOKEN");
+    }
+    return this.#renewed(state, lease, now, policy);
+  }
+
+  // Frees the lease at the holder's request. The counter is kept, so the released token can never be issued again.
+  release(sessionId: string, holder: string, token: number): void {
+    const { state } = this.#heldBy(sessionId, holder, token);
+    this.#save({ ...state, lease: null });
+  }
+
+  // Fences the held lease of a session: the counter advances and the lease is marked fenced, so every token the driver holds
+  // is stale and a tokenless caller is told the session is fenced. Idempotent: fencing a fenced lease reports the same
+  // outcome, so a reap that failed after the fence can be retried. Null when the session has no lease to fence.
+  fence(sessionId: string): FenceOutcome | null {
+    const state = this.read(sessionId);
+    const lease = state?.lease ?? null;
+    if (state === null || lease === null) {
+      return null;
+    }
+    if (lease.status === "fenced") {
+      return { holder: lease.holder, previousToken: lease.token, fencedToken: state.counter, lastHeartbeatAt: lease.lastHeartbeatAt };
+    }
+    const fencedToken = state.counter + 1;
+    if (!Number.isSafeInteger(fencedToken)) {
+      throw makeRealmError("LEASE_STORE_FAILED");
+    }
+    this.#save({ ...state, counter: fencedToken, lease: { ...lease, status: "fenced" } });
+    return { holder: lease.holder, previousToken: lease.token, fencedToken, lastHeartbeatAt: lease.lastHeartbeatAt };
+  }
+
+  // Ends the lease of a session whose life ended (down, a wedge reap, a fresh admission): the lease is cleared, and the
+  // counter stays. A session that was never leased writes nothing.
+  end(sessionId: string): void {
+    const state = this.read(sessionId);
+    if (state !== null && state.lease !== null) {
+      this.#save({ ...state, lease: null });
+    }
+  }
+
+  // Applies the fence decision to one call that wants to mutate the session: returns when it may proceed, throws the code
+  // the decision names otherwise (LEASE_HELD, LEASE_STALE_TOKEN or SESSION_FENCED), and throws LEASE_STORE_FAILED when the
+  // record cannot be read.
+  check(sessionId: string, presented: number | undefined): void {
+    const decision = decideFence(this.read(sessionId), this.#clock().getTime(), presented);
+    if (decision !== "ok") {
+      throw makeRealmError(decision);
+    }
+  }
+
+  // For a caller that acts for the session without being a lease participant (the git credential broker answers the sandbox's
+  // own git, whatever driver holds the lease): refuses with SESSION_FENCED while the lease is fenced, and with LEASE_STORE_FAILED
+  // when the record cannot be read.
+  checkNotFenced(sessionId: string): void {
+    if (this.read(sessionId)?.lease?.status === "fenced") {
+      throw makeRealmError("SESSION_FENCED");
+    }
+  }
+
+  // Records the receipt of a wedge reap beside the lease record, so status can return it after the session is gone.
+  writeReap(receipt: ReapReceipt): void {
+    requireSessionId(receipt.sessionId);
+    this.#writeText(`${receipt.sessionId}${REAP_SUFFIX}`, `${JSON.stringify(receipt, null, 2)}\n`);
+  }
+
+  // The receipt of the last wedge reap of a session, or null. A record that is not a well-formed receipt of this session is
+  // LEASE_STORE_FAILED.
+  readReap(sessionId: string): ReapReceipt | null {
+    requireSessionId(sessionId);
+    const text = this.#readText(`${sessionId}${REAP_SUFFIX}`);
+    if (text === null) {
+      return null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      throw makeRealmError("LEASE_STORE_FAILED");
+    }
+    if (!isReapReceipt(parsed) || parsed.sessionId !== sessionId) {
+      throw makeRealmError("LEASE_STORE_FAILED");
+    }
+    return parsed;
+  }
+
+  // Every recorded lease, for the doctor. A record that cannot be read is listed by id, never skipped.
+  list(): LeaseListing {
+    const stats = statIfPresent(this.#dir);
+    if (stats === null) {
+      return { states: [], unreadable: [], truncated: false };
+    }
+    assertPrivateDirectory(stats);
+    let names: string[];
+    try {
+      names = readdirSync(this.#dir).filter((name) => name.endsWith(LEASE_SUFFIX)).sort();
+    } catch (error: unknown) {
+      throw storeFailure(error);
+    }
+    const states: LeaseState[] = [];
+    const unreadable: string[] = [];
+    for (const name of names.slice(0, MAX_LISTED_LEASES)) {
+      const sessionId = name.slice(0, -LEASE_SUFFIX.length);
+      if (!isSessionId(sessionId)) {
+        unreadable.push(name.slice(0, 64));
+        continue;
+      }
+      try {
+        const state = this.read(sessionId);
+        if (state !== null) {
+          states.push(state);
+        }
+      } catch (error: unknown) {
+        if (!(error instanceof RealmError) || error.code !== "LEASE_STORE_FAILED") {
+          throw error;
+        }
+        unreadable.push(sessionId);
+      }
+    }
+    return { states, unreadable, truncated: names.length > MAX_LISTED_LEASES };
+  }
+
+  // The lease a holder presented a token for, or the refusal: no lease or a different holder or token is stale, a fenced
+  // lease is fenced.
+  #heldBy(sessionId: string, holder: string, token: number): { readonly state: LeaseState; readonly lease: LeaseRecord } {
+    requireSessionId(sessionId);
+    if (!isLeaseHolder(holder) || !isFencingToken(token)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const state = this.read(sessionId);
+    const lease = state?.lease ?? null;
+    if (state === null || lease === null) {
+      throw makeRealmError("LEASE_STALE_TOKEN");
+    }
+    if (lease.status === "fenced") {
+      throw makeRealmError("SESSION_FENCED");
+    }
+    if (lease.holder !== holder || lease.token !== token) {
+      throw makeRealmError("LEASE_STALE_TOKEN");
+    }
+    return { state, lease };
+  }
+
+  #renewed(state: LeaseState, lease: LeaseRecord, now: Date, policy: LeasePolicy): LeaseGrant {
+    const renewed: LeaseRecord = {
+      ...lease,
+      lastHeartbeatAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + lease.ttlMs).toISOString(),
+    };
+    this.#save({ ...state, lease: renewed });
+    return grantOf(state.sessionId, renewed, policy);
+  }
+
+  #save(state: LeaseState): void {
+    this.#writeText(`${state.sessionId}${LEASE_SUFFIX}`, `${JSON.stringify(state, null, 2)}\n`);
+  }
+
+  // Reads one file of the lease directory, or null when the directory or the file does not exist.
+  #readText(fileName: string): string | null {
+    const stats = statIfPresent(this.#dir);
+    if (stats === null) {
+      return null;
+    }
+    assertPrivateDirectory(stats);
+    try {
+      const opened = openCanonical(bindRoot(this.#dir), fileName);
+      if (opened.status === "absent") {
+        return null;
+      }
+      try {
+        return readFileSync(opened.fd, "utf8");
+      } finally {
+        closeSync(opened.fd);
+      }
+    } catch (error: unknown) {
+      throw storeFailure(error);
+    }
+  }
+
+  #writeText(fileName: string, text: string): void {
+    try {
+      mkdirSync(this.#dir, { recursive: true, mode: DIRECTORY_MODE });
+      const stats = statIfPresent(this.#dir);
+      if (stats === null) {
+        throw makeRealmError("LEASE_STORE_FAILED");
+      }
+      assertPrivateDirectory(stats);
+      const target = join(bindRoot(this.#dir).realPath, fileName);
+      atomicWriteFile(target, text, { expectedPriorSha256: observeSha256(target) });
+    } catch (error: unknown) {
+      throw storeFailure(error);
+    }
+  }
+}
+
+function grantOf(sessionId: string, lease: LeaseRecord, policy: LeasePolicy): LeaseGrant {
+  return {
+    sessionId,
+    holder: lease.holder,
+    token: lease.token,
+    ttlMs: lease.ttlMs,
+    heartbeatMs: policy.heartbeatMs,
+    acquiredAt: lease.acquiredAt,
+    lastHeartbeatAt: lease.lastHeartbeatAt,
+    expiresAt: lease.expiresAt,
+  };
+}

@@ -48,6 +48,7 @@ void test("CORE-03: a missing policy file yields the default policy (fail-closed
       toolQueueMs: 2000,
       capabilityTokens: { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} },
       gitCredentials: { enabled: false, source: "git-helper", hosts: [], repos: [], ttlSeconds: 300 },
+      leases: { mode: "enforce", ttlMs: 30000, heartbeatMs: 10000, wedgeAfterMs: 60000 },
     });
   });
 });
@@ -243,5 +244,27 @@ void test("CORE-03: a policy path that cannot be read as a file fails POLICY_DEN
     const asDirectory = join(dir, "policy-dir");
     mkdirSync(asDirectory);
     assert.equal(codeOf(thrown(() => loadPolicyFile(asDirectory))), "POLICY_DENIED");
+  });
+});
+
+void test("E5: the loader requires heartbeatMs < ttlMs <= wedgeAfterMs and refuses a policy that breaks the order, naming /leases and no value", () => {
+  withTempDir((dir) => {
+    const load = (leases: unknown): unknown => loadPolicyFile(writeJson(join(dir, "policy.json"), { leases }));
+    assert.deepEqual(load({ heartbeatMs: 500, ttlMs: 1000, wedgeAfterMs: 1000 }), {
+      ...(loadPolicyFile(join(dir, "absent.json"))),
+      leases: { mode: "enforce", heartbeatMs: 500, ttlMs: 1000, wedgeAfterMs: 1000 },
+    });
+    for (const leases of [
+      { ttlMs: 5000 },
+      { heartbeatMs: 30000 },
+      { heartbeatMs: 2000, ttlMs: 2000, wedgeAfterMs: 4000 },
+      { ttlMs: 90000 },
+      { heartbeatMs: 500, ttlMs: 2000, wedgeAfterMs: 1999 },
+    ]) {
+      const error = thrown(() => load(leases));
+      assert.ok(error instanceof SchemaInvalidError, JSON.stringify(leases));
+      assert.equal(error.code, "SCHEMA_INVALID");
+      assert.equal(error.detail, "/leases must satisfy heartbeatMs < ttlMs <= wedgeAfterMs");
+    }
   });
 });

@@ -89,6 +89,19 @@ export interface ReconcileCounts {
   readonly failures: number;
 }
 
+// Session-lease counters (Realm 20 E5, SPE-51389): acquired, renewed and released count the lease control calls that
+// succeeded; rejected counts calls refused by the fence (stale token, held, fenced, or an unreadable store); fenced counts
+// sessions the wedge detector fenced; reaped and reapFailures count the reaps that completed and the attempts that failed.
+export interface LeaseCounts {
+  readonly acquired: number;
+  readonly renewed: number;
+  readonly released: number;
+  readonly rejected: number;
+  readonly fenced: number;
+  readonly reaped: number;
+  readonly reapFailures: number;
+}
+
 // One row per distinct (host, transport, phase, code) a host reported through host-boot. Self-reported labels (BOOT-06).
 export interface HostBootCount {
   readonly hostId: BootReportHost;
@@ -143,6 +156,8 @@ export interface MetricsSnapshot {
   // Reconcile outcome counters (SPE-51270). Optional for the same reason as revive: an
   // older daemon emits no reconcile key.
   readonly reconcile?: ReconcileCounts;
+  // Session-lease counters (E5). Optional for the same reason as reconcile: an older daemon emits no leases key.
+  readonly leases?: LeaseCounts;
   readonly heartbeats?: number;
   readonly logLinesDropped: number;
   // Lines a file sink refused or threw and that stderr received instead (owner ruling 2026-11-07, item 14).
@@ -174,6 +189,9 @@ export interface Metrics {
   // Counts one finished session reconcile (a reconcile.end audit line): "success" or "failure".
   // Any other outcome is ignored, mirroring the closed-vocabulary guards above.
   recordReconcileResult(outcome: string): void;
+  // Counts one session-lease event (E5): acquired, renewed, released, rejected, fenced, reaped or reapFailed. Any other event is
+  // ignored, mirroring the closed-vocabulary guards above.
+  recordLease(event: string): void;
   // Counts one emitted heartbeat (a health.heartbeat log line).
   recordHeartbeat(): void;
   setLogLinesDropped(count: number): void;
@@ -290,6 +308,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
   const refresh: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
   const revive: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
   const reconcile: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
+  const leases = { acquired: 0, renewed: 0, released: 0, rejected: 0, fenced: 0, reaped: 0, reapFailures: 0 };
   let heartbeats = 0;
 
   return {
@@ -404,6 +423,23 @@ export function createMetrics(options: MetricsOptions): Metrics {
         reconcile.failures += 1;
       }
     },
+    recordLease(event) {
+      switch (event) {
+        case "acquired":
+        case "renewed":
+        case "released":
+        case "rejected":
+        case "fenced":
+        case "reaped":
+          leases[event] += 1;
+          break;
+        case "reapFailed":
+          leases.reapFailures += 1;
+          break;
+        default:
+          break;
+      }
+    },
     recordHeartbeat() {
       heartbeats += 1;
     },
@@ -459,6 +495,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
         refresh: { ...refresh },
         revive: { ...revive },
         reconcile: { ...reconcile },
+        leases: { ...leases },
         heartbeats,
         logLinesDropped,
         logLinesFallback,
@@ -514,7 +551,7 @@ function isTiming(value: unknown): boolean {
 }
 
 export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
-  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "statusLatency", "refresh", "revive", "reconcile", "heartbeats"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
+  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "statusLatency", "refresh", "revive", "reconcile", "leases", "heartbeats"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
     return false;
   }
   const timings = value["timings"];
@@ -561,6 +598,10 @@ export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
   }
   // Reconcile counters are standalone-optional the same way.
   if ("reconcile" in value && !isReconcileCounts(value["reconcile"])) {
+    return false;
+  }
+  // Lease counters are standalone-optional the same way.
+  if ("leases" in value && !isLeaseCounts(value["leases"])) {
     return false;
   }
   if ("heartbeats" in value && !isFiniteNumber(value["heartbeats"])) {
@@ -650,6 +691,12 @@ function isReconcileCounts(value: unknown): value is ReconcileCounts {
     isFiniteNumber(value["success"]) &&
     isFiniteNumber(value["failures"])
   );
+}
+
+const LEASE_COUNT_KEYS = ["acquired", "renewed", "released", "rejected", "fenced", "reaped", "reapFailures"];
+
+function isLeaseCounts(value: unknown): value is LeaseCounts {
+  return isRecord(value) && keysMatch(value, LEASE_COUNT_KEYS, LEASE_COUNT_KEYS) && LEASE_COUNT_KEYS.every((key) => isFiniteNumber(value[key]));
 }
 
 function isStatusLatencyRow(value: unknown): value is StatusLatencyCount {

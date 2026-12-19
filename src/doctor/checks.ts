@@ -9,7 +9,7 @@
 // P6-D14); the list is a costly change under D-44. Phase 9.7 appends host-binaries and
 // kernel-hardening after agentos for the same reason. Phase 21 appends host-plugins, Phase 32 appends
 // capability-tokens after it, Phase 55 appends omp-plugin after capability-tokens, and Phase 62
-// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, workspace-traversable (Phase 98) after anchor, and dev-tools (Phase 99) last, after workspace-traversable.
+// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, workspace-traversable (Phase 98) after anchor, dev-tools (Phase 99) after workspace-traversable, and session-leases (Realm 20 E5) last, after dev-tools.
 //
 // Details and fixes name paths, rules, and schema pointers. They never carry a value read
 // from the policy file (the privacy rule in src/contract/validate.ts).
@@ -56,6 +56,7 @@ import { multiStackCheck, type MultiStackProbe } from "./multi-stack-check.js";
 import { museSshCheck, type MuseSshProbe, type MuseSshReading } from "./muse-ssh-check.js";
 import { anchorCheck, type AnchorProbe } from "./anchor-check.js";
 import { latencySloCheck } from "./latency-slo-check.js";
+import { leaseCheck } from "./lease-check.js";
 import { quotaCheck } from "./quota-check.js";
 import { runtimeChecks, type RuntimeCheckOptions } from "./runtime-checks.js";
 import { DESKTOP_PROOF_IMAGE, desktopState, refuseAttach } from "../runtime/desktop-attach.js";
@@ -106,7 +107,8 @@ export type CheckId =
   | "muse-ssh"
   | "anchor"
   | "workspace-traversable"
-  | "dev-tools";
+  | "dev-tools"
+  | "session-leases";
 export type CheckStatus = "pass" | "warn" | "fail";
 
 export interface CheckResult {
@@ -297,7 +299,8 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }),
     ...(options.probeDevTools === undefined ? {} : { probe: options.probeDevTools }),
   });
-  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, devTools];
+  const sessionLeases = leaseCheck({ stateDir: options.stateDir, ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }) });
+  return [...registered, ...runtime, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, devTools, sessionLeases];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.

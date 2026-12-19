@@ -1,0 +1,408 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { LeasePolicy } from "../../src/contract/validate.js";
+import { makeRealmError, RealmError, type ErrorCode } from "../../src/core/errors.js";
+import { verifyReapReceipt, type LeaseView, type ReapReceipt } from "../../src/core/lease-contract.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
+import type { StateSnapshot } from "../../src/core/state-machine.js";
+import type { State } from "../../src/core/states.js";
+import { createLeaseService } from "../../src/daemon/lease-service.js";
+import { createLogger } from "../../src/observe/logger.js";
+import { createMetrics } from "../../src/observe/metrics.js";
+import { LeaseStore } from "../../src/session/lease.js";
+
+const SESSION = "p0123456789ab";
+const OTHER_SESSION = "pba9876543210";
+const POLICY: LeasePolicy = { mode: "enforce", ttlMs: 30_000, heartbeatMs: 10_000, wedgeAfterMs: 60_000 };
+const WRITE = { write: { path: "doc.txt", content: "changed" } };
+
+const scratch: string[] = [];
+after(() => {
+  for (const dir of scratch) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A controller whose runner answers as the test scripts it. It carries only the two reads the detector uses.
+class FakeController {
+  state: State = "active";
+  probes = 0;
+  mode: "healthy" | "unhealthy" | "throws" | "hangs" = "healthy";
+
+  snapshot(): StateSnapshot {
+    return { state: this.state, reason: "test", lastTransitionAt: "2026-12-01T00:00:00.000Z", contractVersion: LIFECYCLE_CONTRACT_VERSION };
+  }
+
+  probe(): Promise<StateSnapshot> {
+    this.probes += 1;
+    switch (this.mode) {
+      case "healthy":
+        return Promise.resolve(this.snapshot());
+      case "unhealthy":
+        this.state = "error";
+        return Promise.resolve(this.snapshot());
+      case "throws":
+        return Promise.reject(makeRealmError("AGENTOS_CRASH_LOOP"));
+      case "hangs":
+        return new Promise<StateSnapshot>(() => undefined);
+    }
+  }
+}
+
+interface LoggedLine {
+  readonly event: string;
+  readonly code?: string;
+  readonly [key: string]: unknown;
+}
+
+type LeaseServiceOptions = Parameters<typeof createLeaseService>[0];
+type LeaseService = ReturnType<typeof createLeaseService>;
+type WedgeOutcome = Awaited<ReturnType<LeaseService["tick"]>>[number];
+
+interface Rig {
+  readonly stateDir: string;
+  now: number;
+  readonly service: LeaseService;
+  readonly controller: FakeController;
+  readonly store: LeaseStore;
+  readonly metrics: ReturnType<typeof createMetrics>;
+  readonly reaped: string[];
+  readonly lines: LoggedLine[];
+  // The lease status the reap seam found when it ran: the fence must precede the destroy.
+  readonly statusAtReap: (string | undefined)[];
+  auditLines(sessionId: string): Record<string, unknown>[];
+}
+
+interface RigOptions {
+  readonly policy?: LeasePolicy;
+  readonly reap?: (sessionId: string) => Promise<void>;
+  readonly audit?: LeaseServiceOptions["audit"];
+  readonly maxReapAttempts?: number;
+  readonly probeTimeoutMs?: number;
+  readonly stopping?: () => boolean;
+}
+
+function rig(options: RigOptions = {}): Rig {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-lease-svc-")));
+  scratch.push(stateDir);
+  const controller = new FakeController();
+  const live = new Map<string, FakeController>([[SESSION, controller]]);
+  const lines: LoggedLine[] = [];
+  const state = { now: Date.parse("2026-12-01T00:00:00.000Z") };
+  const clock = (): Date => new Date(state.now);
+  const logger = createLogger({
+    sink: {
+      write: (line) => {
+        lines.push(JSON.parse(line) as LoggedLine);
+        return true;
+      },
+    },
+    level: "debug",
+    now: clock,
+  });
+  const metrics = createMetrics({ now: clock, monotonicMs: () => 0 });
+  const store = new LeaseStore(stateDir, clock);
+  const reaped: string[] = [];
+  const statusAtReap: (string | undefined)[] = [];
+  const service: LeaseService = createLeaseService({
+    stateDir,
+    policy: options.policy ?? POLICY,
+    clock,
+    logger,
+    metrics,
+    sessions: () => [...live].map(([sessionId, held]) => ({ sessionId, handle: { controller: held } })),
+    reap:
+      options.reap ??
+      ((sessionId) => {
+        statusAtReap.push(store.read(sessionId)?.lease?.status);
+        reaped.push(sessionId);
+        live.delete(sessionId);
+        service.sessionEnded(sessionId);
+        return Promise.resolve();
+      }),
+    isStopping: options.stopping ?? (() => false),
+    ...(options.audit === undefined ? {} : { audit: options.audit }),
+    ...(options.maxReapAttempts === undefined ? {} : { maxReapAttempts: options.maxReapAttempts }),
+    ...(options.probeTimeoutMs === undefined ? {} : { probeTimeoutMs: options.probeTimeoutMs }),
+  });
+  return {
+    stateDir,
+    get now() {
+      return state.now;
+    },
+    set now(value: number) {
+      state.now = value;
+    },
+    service,
+    controller,
+    store,
+    metrics,
+    reaped,
+    lines,
+    statusAtReap,
+    auditLines: (sessionId) =>
+      readFileSync(join(stateDir, "audit", `${sessionId}.jsonl`), "utf8")
+        .split("\n")
+        .filter((line) => line.length > 0)
+        .map((line) => JSON.parse(line) as Record<string, unknown>),
+  };
+}
+
+function acquire(r: Rig, holder: string, sessionId = SESSION): { readonly token: number } {
+  const result = r.service.control({ sessionId, live: true, params: { op: "acquire", holder } });
+  assert.equal(result.op, "acquire");
+  return { token: result.grant.token };
+}
+
+function codeOf(work: () => unknown): ErrorCode | undefined {
+  try {
+    work();
+  } catch (error: unknown) {
+    assert.ok(error instanceof RealmError, "a typed catalogue error");
+    return error.code;
+  }
+  return undefined;
+}
+
+function actionsOf(outcomes: readonly WedgeOutcome[]): string[] {
+  return outcomes.map((outcome) => `${outcome.sessionId}:${outcome.action}`);
+}
+
+function receiptOf(outcomes: readonly WedgeOutcome[]): ReapReceipt {
+  const receipt = outcomes[0]?.receipt;
+  assert.ok(receipt !== undefined, "the reap issued a receipt");
+  return receipt;
+}
+
+function eventsOf(r: Rig): string[] {
+  return r.lines.map((line) => line.event);
+}
+
+void test("E5: a session whose heartbeat is overdue and whose runner is unresponsive is fenced, then reaped through the reap seam", async () => {
+  const r = rig();
+  const driver = acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  const outcomes = await r.service.tick();
+  assert.deepEqual(actionsOf(outcomes), [`${SESSION}:reaped`]);
+  assert.deepEqual(r.reaped, [SESSION]);
+  assert.deepEqual(r.statusAtReap, ["fenced"], "the old driver was fenced before its session was destroyed");
+  assert.equal(r.controller.probes, 1, "the runner was probed once");
+  const receipt = receiptOf(outcomes);
+  assert.equal(receipt.holder, "driver-a");
+  assert.equal(receipt.previousToken, driver.token);
+  assert.equal(receipt.fencedToken, driver.token + 1, "the fence advanced the counter");
+  assert.equal(receipt.overdueMs, 61_000);
+  assert.equal(receipt.stateBefore, "error", "the probe moved the session to error before the reap judged it");
+  assert.equal(receipt.lifecycleContractVersion, LIFECYCLE_CONTRACT_VERSION);
+  assert.deepEqual(r.metrics.snapshot().leases, { acquired: 1, renewed: 0, released: 0, rejected: 0, fenced: 1, reaped: 1, reapFailures: 0 });
+  assert.deepEqual(eventsOf(r).filter((event) => event.startsWith("lease.") && event !== "lease.acquired"), ["lease.fenced", "lease.reaped"]);
+});
+
+void test("E5: the stale driver's write is rejected with LEASE_STALE_TOKEN while the reap is pending, and a tokenless write is refused as fenced", async () => {
+  let failReap = true;
+  const r = rig({
+    reap: () => (failReap ? Promise.reject(makeRealmError("AGENTOS_STOP_FAILED")) : Promise.resolve()),
+  });
+  const driver = acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reap-failed`]);
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: driver.token, correlationId: "call-1" }); }), "LEASE_STALE_TOKEN");
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined }); }), "SESSION_FENCED");
+  const rejects = r.auditLines(SESSION).filter((line) => line["tool"] === "lease.reject");
+  assert.deepEqual(rejects.map((line) => line["outcome"]), ["LEASE_STALE_TOKEN", "SESSION_FENCED"]);
+  assert.equal(rejects[0]?.["path"], "tool:write");
+  assert.equal(rejects[0]["correlationId"], "call-1");
+  assert.equal(r.metrics.snapshot().leases?.rejected, 2);
+  failReap = false;
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reaped`], "the next tick retries the reap and completes it");
+});
+
+void test("E5: the reap receipt lands in the audit chain by its digest and the status reply returns it; a tampered receipt is refused", async () => {
+  const r = rig();
+  acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  const receipt = receiptOf(await r.service.tick());
+  const line = r.auditLines(SESSION).find((entry) => entry["tool"] === "session.reap");
+  assert.ok(line !== undefined, "the reap wrote an audit line");
+  assert.equal(line["outcome"], "ok");
+  assert.equal(line["sha256"], receipt.digest, "the chain line carries the receipt digest");
+  const view = r.service.statusFragment(SESSION).lease;
+  assert.equal(view?.state, "free", "the reaped session's lease is cleared");
+  const reported = view.lastReap;
+  assert.deepEqual(reported, receipt, "status returns the receipt");
+  assert.equal(verifyReapReceipt(reported, { sessionId: SESSION, auditDigest: line["sha256"] }).accepted, true);
+  const tampered = { ...receipt, holder: "someone-else" };
+  assert.equal(verifyReapReceipt(tampered, { sessionId: SESSION, auditDigest: line["sha256"] }).accepted, false);
+});
+
+void test("E5: a heartbeat within the wedge bound keeps the session out of the detector; an overdue lease on a responsive runner is left alone", async () => {
+  const r = rig();
+  const driver = acquire(r, "driver-a");
+  r.now += 25_000;
+  r.service.control({ sessionId: SESSION, live: true, params: { op: "renew", holder: "driver-a", token: driver.token } });
+  r.now += 50_000;
+  assert.deepEqual(await r.service.tick(), [], "50 s since the last heartbeat is inside the 60 s bound");
+  assert.equal(r.controller.probes, 0, "a healthy driver costs no probe");
+  r.now += 20_000;
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:responsive`]);
+  assert.equal(r.controller.probes, 1);
+  assert.deepEqual(r.reaped, [], "an answering runner is never reaped for a missed heartbeat");
+  assert.equal(r.store.read(SESSION)?.lease?.status, "held", "and its lease is not fenced");
+  assert.equal(acquire(r, "driver-b").token, driver.token + 1, "the lapsed lease is free for a new driver");
+});
+
+void test("E5: an error session, a throwing probe and a hanging probe all count as an unresponsive runner", async () => {
+  const errored = rig();
+  acquire(errored, "driver-a");
+  errored.controller.state = "error";
+  errored.now += 61_000;
+  assert.deepEqual(actionsOf(await errored.service.tick()), [`${SESSION}:reaped`]);
+  assert.equal(errored.controller.probes, 0, "an error session needs no probe");
+
+  const throwing = rig();
+  acquire(throwing, "driver-a");
+  throwing.controller.mode = "throws";
+  throwing.now += 61_000;
+  assert.deepEqual(actionsOf(await throwing.service.tick()), [`${SESSION}:reaped`]);
+  assert.ok(throwing.lines.some((line) => line.event === "lease.probe_failed" && line.code === "AGENTOS_CRASH_LOOP"));
+
+  const hanging = rig({ probeTimeoutMs: 20 });
+  acquire(hanging, "driver-a");
+  hanging.controller.mode = "hangs";
+  hanging.now += 61_000;
+  assert.deepEqual(actionsOf(await hanging.service.tick()), [`${SESSION}:reaped`], "the probe is bounded, so a wedged runner stalls no tick");
+  assert.ok(hanging.lines.some((line) => line.event === "lease.probe_failed" && line.code === "TOOL_TIMEOUT"));
+});
+
+void test("E5: a session that is still connecting or stopping is not the detector's to judge", async () => {
+  for (const state of ["connecting", "stopping", "unbound"] as const) {
+    const r = rig();
+    acquire(r, "driver-a");
+    r.controller.state = state;
+    r.now += 61_000;
+    assert.deepEqual(await r.service.tick(), state === "connecting" ? [{ sessionId: SESSION, action: "responsive" }] : [], state);
+    assert.deepEqual(r.reaped, [], state);
+  }
+});
+
+void test("E5: reap retries are bounded per session: three failed attempts, then the session stays fenced for an operator", async () => {
+  const r = rig({ reap: () => Promise.reject(makeRealmError("AGENTOS_STOP_FAILED")), maxReapAttempts: 3 });
+  acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  const seen: string[] = [];
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    seen.push(...actionsOf(await r.service.tick()));
+  }
+  assert.deepEqual(seen, Array<string>(3).fill(`${SESSION}:reap-failed`).concat(Array<string>(2).fill(`${SESSION}:abandoned`)));
+  assert.equal(r.metrics.snapshot().leases?.reapFailures, 3);
+  assert.equal(r.metrics.snapshot().leases?.fenced, 1, "the fence is counted once");
+  assert.equal(eventsOf(r).filter((event) => event === "lease.reap_abandoned").length, 1, "abandonment is logged once");
+  assert.equal(r.store.read(SESSION)?.lease?.status, "fenced", "the session stays fenced");
+});
+
+void test("E5: a failed audit write does not undo the reap, and is logged with the receipt digest", async () => {
+  const r = rig({
+    audit: () => {
+      throw makeRealmError("AUDIT_WRITE_FAILED");
+    },
+  });
+  acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  const receipt = receiptOf(await r.service.tick());
+  assert.deepEqual(r.reaped, [SESSION]);
+  const failure = r.lines.find((line) => line.event === "lease.reap_audit_failed");
+  assert.equal(failure?.["digest"], receipt.digest);
+});
+
+void test("E5: only mutating calls are fenced; reads, listings and status pass without a token while a driver holds the lease", () => {
+  const r = rig();
+  acquire(r, "driver-a");
+  for (const tool of [{ read: { path: "a", maxBytes: 1 } }, { list: { path: ".", depth: 1 } }, { status: {} }, { git: { op: "status" } }, { skills_list: {} }, { bogus: {} }, "not a tool", null]) {
+    assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool, fence: undefined }); }), undefined, JSON.stringify(tool));
+  }
+  for (const tool of [WRITE, { edit: { path: "a", find: "x", replace: "y" } }, { exec: { argv: ["true"] } }, { run_code: { language: "python", code: "1" } }, { git: { op: "commit" } }, { git: { op: "push" } }, { checkpoint_restore: { id: "c1" } }, { rollback: {} }]) {
+    assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool, fence: undefined }); }), "LEASE_HELD", JSON.stringify(tool));
+  }
+});
+
+void test("E5: the holder's current token passes the fence, and a session that was never leased passes tokenless", () => {
+  const r = rig();
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined }); }), undefined, "no lease, no fence");
+  const driver = acquire(r, "driver-a");
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: driver.token }); }), undefined);
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: driver.token + 1 }); }), "LEASE_STALE_TOKEN");
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: OTHER_SESSION, tool: WRITE, fence: undefined }); }), undefined, "leases are per session");
+});
+
+void test("E5: fail closed: with an unreadable lease store a mutating call is refused, a read passes, and the detector reaps nothing", async () => {
+  const r = rig();
+  const driver = acquire(r, "driver-a");
+  writeFileSync(join(r.stateDir, "leases", `${SESSION}.lease.json`), "{ corrupt");
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: driver.token }); }), "LEASE_STORE_FAILED");
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined }); }), "LEASE_STORE_FAILED");
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: { read: { path: "a", maxBytes: 1 } }, fence: undefined }); }), undefined);
+  assert.equal(codeOf(() => r.service.control({ sessionId: SESSION, live: true, params: { op: "acquire", holder: "driver-b" } })), "LEASE_STORE_FAILED");
+  assert.equal(r.service.statusFragment(SESSION).lease?.state, "unreadable");
+  r.now += 61_000;
+  assert.deepEqual(await r.service.tick(), []);
+  assert.deepEqual(r.reaped, []);
+  assert.ok(eventsOf(r).includes("lease.store_unreadable"));
+  assert.equal(codeOf(() => { r.service.sessionEnded(SESSION); }), undefined, "a failed lease clean-up never blocks a teardown");
+  assert.ok(eventsOf(r).includes("lease.end_failed"));
+});
+
+void test("E5: the lease control method acquires, renews, releases and reports status, and refuses what it cannot do", () => {
+  const r = rig();
+  const status = (): LeaseView => {
+    const result = r.service.control({ sessionId: SESSION, live: false, params: { op: "status" } });
+    if (result.op !== "status") {
+      throw new Error("expected a status result");
+    }
+    return result.lease;
+  };
+  assert.equal(status().state, "free", "status needs no running session");
+  assert.equal(codeOf(() => r.service.control({ sessionId: SESSION, live: false, params: { op: "acquire", holder: "driver-a" } })), "REALM_NOT_ACTIVE");
+  const driver = acquire(r, "driver-a");
+  assert.equal(codeOf(() => r.service.control({ sessionId: SESSION, live: true, params: { op: "acquire", holder: "driver-b" } })), "LEASE_HELD");
+  r.now += 5_000;
+  const renewed = r.service.control({ sessionId: SESSION, live: true, params: { op: "renew", holder: "driver-a", token: driver.token } });
+  assert.equal(renewed.op === "renew" && renewed.grant.expiresAt, new Date(r.now + 30_000).toISOString());
+  assert.equal(codeOf(() => r.service.control({ sessionId: SESSION, live: true, params: { op: "renew", holder: "driver-a", token: driver.token + 5 } })), "LEASE_STALE_TOKEN");
+  assert.equal(JSON.stringify(status()).includes('"token"'), false, "status never carries a fencing token");
+  const released = r.service.control({ sessionId: SESSION, live: true, params: { op: "release", holder: "driver-a", token: driver.token } });
+  assert.deepEqual(released, { op: "release", released: true });
+  assert.equal(r.service.statusFragment(SESSION).lease?.state, "free");
+  for (const params of [{ op: "acquire" }, { op: "acquire", holder: "bad holder" }, { op: "renew", holder: "driver-a" }, { op: "renew", holder: "driver-a", token: 0 }, { op: "teleport" }, null, "acquire"]) {
+    assert.equal(codeOf(() => r.service.control({ sessionId: SESSION, live: true, params })), "SCHEMA_INVALID", JSON.stringify(params));
+  }
+  assert.deepEqual(r.metrics.snapshot().leases, { acquired: 1, renewed: 1, released: 1, rejected: 2, fenced: 0, reaped: 0, reapFailures: 0 });
+});
+
+void test("E5: with the mode off nothing is fenced, nothing is reaped, no status member is added and the control method is refused", async () => {
+  const r = rig({ policy: { ...POLICY, mode: "off" } });
+  r.store.acquire(SESSION, "driver-a", POLICY);
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined }); }), undefined);
+  assert.deepEqual(await r.service.tick(), []);
+  assert.deepEqual(r.service.statusFragment(SESSION), {});
+  assert.equal(codeOf(() => r.service.control({ sessionId: SESSION, live: true, params: { op: "status" } })), "POLICY_DENIED");
+  assert.equal(r.controller.probes, 0);
+});
+
+void test("E5: a stopping daemon runs no detector pass", async () => {
+  const r = rig({ stopping: () => true });
+  acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  assert.deepEqual(await r.service.tick(), []);
+  assert.equal(r.controller.probes, 0);
+});

@@ -1,4 +1,4 @@
-// Typed error catalogue (D-10, spec n6). Exactly these 33 codes; no others.
+// Typed error catalogue (D-10, spec n6). Exactly these 37 codes; no others.
 // The 20 spec n6 codes plus PODMAN_UNSUPPORTED_VERSION (plan 01-06, explicit override), AUDIT_WRITE_FAILED,
 // and three codes from the 2026-10-22 closure: AGENTOS_NOT_CONFIGURED, AGENTOS_STOP_FAILED, OPENSHELL_LABEL_AMBIGUOUS.
 // MCP_INPUT_FAILED and CLEANUP_FAILED are catalogued after the closure codes, then DAEMON_START_TIMEOUT and SANDBOX_NAME_IN_USE,
@@ -6,7 +6,8 @@
 // then ROLLBACK_REFUSED and ROLLBACK_STORE_FAILED (rollback replay, n2-4 SPE-45731),
 // then DAEMON_CONFINED (2026-12-10 live incident: a daemon launched under an inherited seccomp
 // USER_NOTIF filter loses every file-mutation syscall to ENOSYS when the external supervisor exits),
-// then REALM_SANDBOX_OFF (an Omp session the operator switched to sandbox-off with /realm-off or REALM_OMP_SANDBOX=off).
+// then REALM_SANDBOX_OFF (an Omp session the operator switched to sandbox-off with /realm-off or REALM_OMP_SANDBOX=off),
+// then LEASE_HELD, LEASE_STALE_TOKEN, SESSION_FENCED and LEASE_STORE_FAILED (Realm 20 E5, SPE-51389: one live driver per sandbox under a fenced lease).
 // Only this file defines retryable values or reasons. Every code surfaces to
 // MCP and ACP hosts, so renaming one is a costly change.
 
@@ -44,6 +45,10 @@ export const ERROR_CODES = Object.freeze([
   "ROLLBACK_STORE_FAILED",
   "DAEMON_CONFINED",
   "REALM_SANDBOX_OFF",
+  "LEASE_HELD",
+  "LEASE_STALE_TOKEN",
+  "SESSION_FENCED",
+  "LEASE_STORE_FAILED",
 ] as const);
 
 // One of the catalogue codes listed in ERROR_CODES.
@@ -205,6 +210,22 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
     },
     REALM_SANDBOX_OFF: {
       reason: "The sandbox is switched off for this session, so no Realm tool ran and nothing was written; run /realm-on to use the realm, or work with the host's native tools.",
+      retryable: false,
+    },
+    LEASE_HELD: {
+      reason: "Another driver holds the lease of this session, so nothing ran; the lease frees when its holder releases it or stops heartbeating, then the request can be retried.",
+      retryable: true,
+    },
+    LEASE_STALE_TOKEN: {
+      reason: "The fencing token presented is not the current one for this session, so the call was rejected and nothing was written; acquire the lease again to obtain a current token.",
+      retryable: false,
+    },
+    SESSION_FENCED: {
+      reason: "The session was fenced because its driver stopped heartbeating and its runner stopped answering, so the call was rejected and nothing was written; the session is reaped, and a new session needs a new up.",
+      retryable: false,
+    },
+    LEASE_STORE_FAILED: {
+      reason: "The lease store could not be read or written, so the call was refused to keep the session fenced; run realm doctor to inspect the lease store.",
       retryable: false,
     },
   });

@@ -47,6 +47,7 @@ const POLICY_KEYS = [
   "capabilityTokens",
   "gitCredentials",
   "brokers",
+  "leases",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -175,6 +176,10 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
       PLAIN,
     ),
     brokers: brokersArb,
+    // The loader requires heartbeatMs < ttlMs <= wedgeAfterMs, so the members are built in that order, never independently.
+    leases: fc
+      .tuple(fc.constantFrom("off" as const, "enforce" as const), fc.integer({ min: 100, max: 999 }), fc.integer({ min: 0, max: 5000 }), fc.integer({ min: 0, max: 60000 }))
+      .map(([mode, heartbeatMs, ttlExtra, wedgeExtra]) => ({ mode, ttlMs: 1000 + ttlExtra, heartbeatMs, wedgeAfterMs: 1000 + ttlExtra + wedgeExtra })),
   },
   PLAIN,
 );

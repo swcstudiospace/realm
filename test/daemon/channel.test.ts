@@ -122,10 +122,10 @@ void test("RT-06: requests and replies round-trip over a live socket with matchi
   }
 });
 
-void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, broker, host-boot, capability-attach, desktop-attach, rollback-plan, rollback-execute and snapshot-boundary, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
+void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, host-boot, capability-attach, desktop-attach, rollback-plan, rollback-execute and lease, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
   assert.deepEqual(
     [...CONTROL_METHODS].sort(),
-    ["broker", "capability-attach", "desktop-attach", "doctor", "down", "host-boot", "metrics", "rollback-execute", "rollback-plan", "snapshot-boundary", "status", "tool", "up"],
+    ["broker", "capability-attach", "desktop-attach", "doctor", "down", "host-boot", "lease", "metrics", "rollback-execute", "rollback-plan", "snapshot-boundary", "status", "tool", "up"],
   );
   assert.ok(
     CONTROL_TIMEOUT_MS.tool > TOOL_CALL_TIMEOUT_MS,
@@ -889,4 +889,42 @@ void test("Rollback: rollback-execute accepts selection plus toSeq plus digest",
 void test("Rollback: timeout bounds cover a fast plan and a bounded replay", () => {
   assert.equal(CONTROL_TIMEOUT_MS["rollback-plan"], 30_000);
   assert.equal(CONTROL_TIMEOUT_MS["rollback-execute"], 6_300_000);
+});
+
+void test("E5: tool optionally carries a fencing token, a positive safe integer, beside the token and the correlation id", () => {
+  const call = { write: { path: "a.txt", content: "x" } };
+  assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, fence: 1 }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, fence: Number.MAX_SAFE_INTEGER, token: "rcap1.a.b" }), {
+    selection: SELECTION,
+  });
+  assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, fence: 4, correlationId: "call-1" }), {
+    selection: SELECTION,
+    correlationId: "call-1",
+  });
+  for (const fence of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN, "1", null, [], {}]) {
+    assertRefusesSchemaInvalid(() => parseControlSelection("tool", { selection: SELECTION, tool: call, fence }));
+  }
+});
+
+void test("E5: lease carries the selection and an op with exactly that op's members", () => {
+  assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "status" }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "acquire", holder: "driver-a" }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "renew", holder: "driver-a", token: 3 }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "release", holder: "driver-a", token: 3 }), { selection: SELECTION });
+  for (const params of [
+    { selection: SELECTION },
+    { selection: SELECTION, op: "teleport" },
+    { selection: SELECTION, op: 1 },
+    { selection: SELECTION, op: "status", holder: "driver-a" },
+    { selection: SELECTION, op: "acquire" },
+    { selection: SELECTION, op: "acquire", holder: "driver-a", token: 1 },
+    { selection: SELECTION, op: "renew", holder: "driver-a" },
+    { selection: SELECTION, op: "release", token: 3 },
+    { selection: SELECTION, op: "constructor" },
+    { op: "status" },
+  ]) {
+    assertRefusesSchemaInvalid(() => parseControlSelection("lease", params));
+  }
+  assertRefusesSchemaInvalid(() => parseControlSelection("lease", undefined));
+  assert.equal(CONTROL_TIMEOUT_MS.lease, 5_000);
 });

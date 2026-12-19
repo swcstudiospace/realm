@@ -43,6 +43,10 @@ const EXPECTED_CODES: readonly ErrorCode[] = [
   "ROLLBACK_STORE_FAILED",
   "DAEMON_CONFINED",
   "REALM_SANDBOX_OFF",
+  "LEASE_HELD",
+  "LEASE_STALE_TOKEN",
+  "SESSION_FENCED",
+  "LEASE_STORE_FAILED",
 ];
 
 // D-10: retryable true for these codes. AUDIT_WRITE_FAILED is retryable because the tool call did not run.
@@ -59,6 +63,7 @@ const RETRYABLE_TRUE: readonly ErrorCode[] = [
   "WRITE_NOT_ATOMIC",
   "AUDIT_WRITE_FAILED",
   "OPENSHELL_GATEWAY_LOST",
+  "LEASE_HELD",
 ];
 
 // D-10, amended by plan 01-06, the 2026-10-22 closure and phase 14 (AUDIT_OUTCOME_UNKNOWN: it only labels a
@@ -85,14 +90,17 @@ const RETRYABLE_FALSE: readonly ErrorCode[] = [
   "ROLLBACK_STORE_FAILED",
   "DAEMON_CONFINED",
   "REALM_SANDBOX_OFF",
+  "LEASE_STALE_TOKEN",
+  "SESSION_FENCED",
+  "LEASE_STORE_FAILED",
 ];
 
 const sorted = (xs: readonly string[]): string[] => [...xs].sort();
 
 // The size of the catalogue. Adding a code is a one-line edit here plus one entry in EXPECTED_CODES.
-const CATALOGUE_SIZE = 33;
+const CATALOGUE_SIZE = 37;
 
-void test("the catalogue holds exactly the expected codes: the 20 D-10 codes, PODMAN_UNSUPPORTED_VERSION, AUDIT_WRITE_FAILED, the three 2026-10-22 closure codes, MCP_INPUT_FAILED, CLEANUP_FAILED, DAEMON_START_TIMEOUT, SANDBOX_NAME_IN_USE, AUDIT_OUTCOME_UNKNOWN, OPENSHELL_GATEWAY_LOST, ROLLBACK_REFUSED, ROLLBACK_STORE_FAILED, DAEMON_CONFINED, and REALM_SANDBOX_OFF", () => {
+void test("the catalogue holds exactly the expected codes: the 20 D-10 codes, PODMAN_UNSUPPORTED_VERSION, AUDIT_WRITE_FAILED, the three 2026-10-22 closure codes, MCP_INPUT_FAILED, CLEANUP_FAILED, DAEMON_START_TIMEOUT, SANDBOX_NAME_IN_USE, AUDIT_OUTCOME_UNKNOWN, OPENSHELL_GATEWAY_LOST, ROLLBACK_REFUSED, ROLLBACK_STORE_FAILED, DAEMON_CONFINED, REALM_SANDBOX_OFF, and the four lease codes", () => {
   assert.equal(EXPECTED_CODES.length, CATALOGUE_SIZE);
   assert.equal(ERROR_CODES.length, CATALOGUE_SIZE);
   assert.deepEqual(sorted(ERROR_CODES), sorted(EXPECTED_CODES));
