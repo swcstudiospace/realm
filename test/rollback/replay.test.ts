@@ -409,7 +409,7 @@ void test("execute stops at a file changed after its audited write and restores 
   });
   assert.equal(receipt.done.length, 0);
   assert.equal(receipt.blockedAt?.seq, 1);
-  assert.match(receipt.blockedAt?.reason ?? "", /audited write/u);
+  assert.match(receipt.blockedAt.reason, /audited write/u);
   assert.equal(calls.length, 0);
   assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "human edit after the audited write");
 });

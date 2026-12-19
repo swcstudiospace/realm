@@ -34,7 +34,7 @@ import {
 } from "../audit/checkpoint-chain.js";
 import { canonicalize } from "../fs/canonicalize.js";
 import { assertCredentialAccess, relPathOf } from "../fs/credentials.js";
-import { readFileCapped } from "../fs/read.js";
+import { fileDigest } from "../fs/read.js";
 import type { LockTable } from "../fs/locks.js";
 import type { PinnedRoot } from "../fs/root.js";
 import { makeRealmError } from "../core/errors.js";
@@ -247,11 +247,11 @@ const STATE_MISMATCH_REASON =
 // `callDigest`; undefined when the file is absent, larger than the replay cap (its bytes cannot be counted) or different. The
 // comparison is over the record's own call digest (path, byte count, sha256), so it needs no file content in the chain.
 function auditedSha256Of(deps: ReplayDeps, path: string, callDigest: string): string | undefined {
-  const read = readFileCapped(deps.pinned, path, { maxBytes: ROLLBACK_FILE_MAX_BYTES, credentialAllow: deps.credentialAllow });
-  if (read.status !== "found" || read.truncated) {
+  const state = fileDigest(deps.pinned, path, { maxBytes: ROLLBACK_FILE_MAX_BYTES, credentialAllow: deps.credentialAllow });
+  if (state.status !== "found") {
     return undefined;
   }
-  return writeCallDigestOf(path, read.content.byteLength, read.sha256) === callDigest ? read.sha256 : undefined;
+  return writeCallDigestOf(path, state.byteLength, state.sha256) === callDigest ? state.sha256 : undefined;
 }
 
 // Deletes a created file under the workspace guards: canonicalize in write mode,

@@ -75,12 +75,10 @@ import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../se
 import { lookupPairs, recordPair, type CheckpointPairInput } from "../session/pairs.js";
 
 export const CHECKPOINT_USAGE =
-  "realm checkpoint: usage: realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>" +
-  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>] [--receipt <absolute file>] [--fence <fencing token>]" +
-  " | realm checkpoint restore --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>]" +
   "realm checkpoint: usage: realm checkpoint create --workspace <absolute path> --id <checkpointId>" +
   " | realm checkpoint restore --workspace <absolute path> --id <checkpointId> [--fence <fencing token>]" +
-  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--receipt <absolute file>] [--fence <fencing token>]" +
+  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>] [--receipt <absolute file>] [--fence <fencing token>]" +
+  " | realm checkpoint restore --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>] [--fence <fencing token>]" +
   " | realm checkpoint lineage (--workspace <absolute path> | --session <sessionId>) [--json]" +
   " | realm checkpoint verify (--workspace <absolute path> | --session <sessionId>) [--head <hash>]" +
   " | realm checkpoint pairs --graph <graphId>" +
@@ -373,7 +371,12 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
   let parsed: CheckpointArgs | BoundaryArgs;
   if (rewind !== undefined) {
     try {
-      parsed = { command: "restore", workspace: rewind.workspace, checkpointId: rewindCheckpointId(stateRoot, selection.sessionId, rewind) };
+      parsed = {
+        command: "restore",
+        workspace: rewind.workspace,
+        checkpointId: rewindCheckpointId(stateRoot, selection.sessionId, rewind),
+        ...(rewind.fence === undefined ? {} : { fence: rewind.fence }),
+      };
     } catch (error) {
       return refusal(error);
     }
