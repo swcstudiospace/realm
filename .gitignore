@@ -34,3 +34,6 @@ coverage/
 .gsd/
 .qwen/
 .runs/
+
+# Generated Muse review records (CI artifacts bound to one head SHA) — never PR content
+.muse-review-artifacts/
