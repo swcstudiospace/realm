@@ -627,7 +627,7 @@ async function undoEffects(ctx: Context, journal: ResetJournal): Promise<void> {
   // that point was changed by a writer outside the reset, so there is nothing of the reset's to restore: demanding a snapshot
   // here would wedge the rollback in `rollback-failed` with the sandbox left stopped.
   if (journal.snapshot !== undefined && (await workspaceDigestOf(deps.entry)).digest !== expected) {
-    const snapshot = journal.snapshot;
+    const snapshot = recorded(journal.snapshot);
     if (active) {
       await stopSandbox(ctx);
       active = false;
