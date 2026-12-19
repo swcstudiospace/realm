@@ -1013,12 +1013,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         return rollbackExecuteReply(rollbackContext, id, resolveTarget(requireSelection(selection)), rollback);
       case "verify-clean": {
         const bound = resolveTarget(requireSelection(selection));
+        // The fence first (a stale driver is refused before anything else), then the clean room's own capability gate and
+        // per-caller concurrency limit.
+        controlAdmission.admit({ method: "verify-clean", sessionId: bound.sessionId, params });
         return {
           id,
           result: await cleanRoomGuard.run(bound.sessionId, params, () => runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params)),
         };
-        controlAdmission.admit({ method: "verify-clean", sessionId: bound.sessionId, params });
-        return { id, result: await runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params) };
       }
       case "crew":
         return { id, result: await runCrewRequest(crews, params) };

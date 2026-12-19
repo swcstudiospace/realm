@@ -180,6 +180,7 @@ void test("FF-K-3: --host attaches as that host and presents its token; with tok
   ]);
   const d = (attach: ControlReply): VerifyCleanDeps => ({
     socketPath: "/run/realm/control.sock",
+    stateDir: "/run/realm/state-absent",
     timeoutMs: undefined,
     send: (_socket, request) => {
       sent.push(request);
@@ -228,6 +229,8 @@ void test("FF-K-4: --gate and the builder claim are carried, and a disagreement 
     const refused = await runVerifyCleanCommand(words, deps({ id: 1 }).deps);
     assert.equal(refused.exitCode, 2, words.join(" "));
   }
+});
+
 void test("E5: a fence is carried to the daemon beside the selection, the source and the argv", async (t) => {
   const ws = workspace(t);
   const { deps: d, sent } = deps({ id: 1, result: receiptOf("exited", 0) });
@@ -245,6 +248,7 @@ void test("FF-R-5: --verify accepts a receipt only when its workspace session's 
     workspaceSessionId: receipt.workspaceSessionId,
     roomId: receipt.roomId,
     source: receipt.source,
+    isolation: receipt.isolation,
     argv: ["npm", "test"],
     outcome: "exited",
     exitCode: 0,

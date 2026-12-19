@@ -1,6 +1,6 @@
 // realm verify-clean: a clean-room verification sandbox (Realm 20, E14, SPE-51412). Two invocations:
 //
-//   realm verify-clean --workspace <abs> (--checkpoint <id> | --ref <ref>) [--gate] [--timeout-ms <n>]
+//   realm verify-clean --workspace <abs> (--checkpoint <id> | --ref <ref>) [--gate] [--fence <fencing token>] [--timeout-ms <n>]
 //       [--builder-exit <n>] [--builder-output-digest <sha256>] [--host <host id>] -- <argv...>
 //     Asks the daemon to build a one-shot, ephemeral sandbox from a copy of the named checkpoint or git ref of the bound
 //     workspace, with egress denied, no git credentials and no host secrets, to run the argv in it, and to tear it down. The
@@ -41,7 +41,7 @@ interface VerifyCleanDeps {
 }
 
 const VERIFY_CLEAN_USAGE =
-  "Usage: realm verify-clean --workspace <absolute path> (--checkpoint <id> | --ref <git ref>) [--gate] [--timeout-ms <ms>] [--builder-exit <n>] [--builder-output-digest <sha256>] [--host <host id>] -- <command argv...> | realm verify-clean --verify <receipt file>";
+  "Usage: realm verify-clean --workspace <absolute path> (--checkpoint <id> | --ref <git ref>) [--gate] [--fence <fencing token>] [--timeout-ms <ms>] [--builder-exit <n>] [--builder-output-digest <sha256>] [--host <host id>] -- <command argv...> | realm verify-clean --verify <receipt file> [--offline]";
 
 type VerifyCleanArgs =
   | {
@@ -53,12 +53,8 @@ type VerifyCleanArgs =
       readonly gate: boolean;
       readonly builder: { readonly exitCode: number; readonly outputDigest?: string } | undefined;
       readonly host: string | undefined;
+      readonly fence: number | undefined;
     }
-  | { readonly mode: "verify"; readonly file: string };
-  "Usage: realm verify-clean --workspace <absolute path> (--checkpoint <id> | --ref <git ref>) [--fence <fencing token>] [--timeout-ms <ms>] -- <command argv...> | realm verify-clean --verify <receipt file> [--offline]";
-
-type VerifyCleanArgs =
-  | { readonly mode: "run"; readonly workspace: string; readonly source: CleanRoomSource; readonly argv: readonly string[]; readonly timeoutMs: number | undefined; readonly fence: number | undefined }
   | { readonly mode: "verify"; readonly file: string; readonly offline: boolean };
 
 function parseVerifyCleanArgs(words: readonly string[]): VerifyCleanArgs | undefined {
@@ -110,24 +106,22 @@ function parseVerifyCleanArgs(words: readonly string[]): VerifyCleanArgs | undef
     }
   }
   if (file !== undefined) {
-    return workspace === undefined && source === undefined && timeoutMs === undefined && !gate && builderExit === undefined && builderDigest === undefined && host === undefined && separator === -1
-      ? { mode: "verify", file }
-      : undefined;
-  }
-  // A builder output digest is a comparison against a builder claim, which needs the claim's exit code.
-  if (builderDigest !== undefined && builderExit === undefined) {
-    return workspace === undefined && source === undefined && timeoutMs === undefined && fence === undefined && separator === -1 && offlineCount <= 1
+    return workspace === undefined && source === undefined && timeoutMs === undefined && fence === undefined && !gate && builderExit === undefined && builderDigest === undefined && host === undefined && separator === -1 && offlineCount <= 1
       ? { mode: "verify", file, offline: offlineCount === 1 }
       : undefined;
   }
   if (offlineCount > 0) {
     return undefined;
   }
+  // A builder output digest is a comparison against a builder claim, which needs the claim's exit code.
+  if (builderDigest !== undefined && builderExit === undefined) {
+    return undefined;
+  }
   if (workspace === undefined || !workspace.startsWith("/") || source === undefined || !isCleanRoomSource(source) || argv.length === 0) {
     return undefined;
   }
   const builder = builderExit === undefined ? undefined : { exitCode: builderExit, ...(builderDigest === undefined ? {} : { outputDigest: builderDigest }) };
-  return { mode: "run", workspace, source, argv, timeoutMs, gate, builder, host };
+  return { mode: "run", workspace, source, argv, timeoutMs, gate, builder, host, fence };
 }
 
 // The capability token of the host the CLI attaches as, or undefined when capability tokens are off. The token is held in this
@@ -147,7 +141,6 @@ async function tokenFor(host: string, selection: ReturnType<typeof selectionOf>,
     }
   }
   throw makeRealmError("SCHEMA_INVALID");
-  return { mode: "run", workspace, source, argv, timeoutMs, fence };
 }
 
 function refusal(error: unknown): CliResult {
@@ -200,11 +193,11 @@ async function runRoom(args: Extract<VerifyCleanArgs, { mode: "run" }>, deps: Ve
           source: args.source,
           argv: args.argv,
           ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }),
+          ...(args.fence === undefined ? {} : { fence: args.fence }),
           ...(args.gate ? { gate: true } : {}),
           ...(args.builder === undefined ? {} : { builder: args.builder }),
           ...(token === undefined ? {} : { token }),
         },
-        params: { selection, source: args.source, argv: args.argv, ...(args.timeoutMs === undefined ? {} : { timeoutMs: args.timeoutMs }), ...(args.fence === undefined ? {} : { fence: args.fence }) },
       },
       deps.timeoutMs ?? CONTROL_TIMEOUT_MS["verify-clean"],
     );

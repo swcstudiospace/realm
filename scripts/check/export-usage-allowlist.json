@@ -1788,11 +1788,6 @@
       "reason": "Realm 20 E5: the options of the lease service (clock, ports, bounds); a documented test seam"
     },
     {
-      "file": "src/daemon/lease-service.ts",
-      "name": "LeaseService",
-      "reason": "Realm 20 E5: the lease service type; a documented test seam so tests hold the service without the daemon"
-    },
-    {
       "file": "src/core/confinement-proof.ts",
       "name": "ConfinementProofInput",
       "reason": "Realm 20 E16 (SPE-51395): the evidence a confinement proof is built from; the published contract shape that tests and any future proof consumer build inputs from"

@@ -52,7 +52,9 @@ checkpoint create and restore, rollback, heal, and the git ops that write or rea
 the daemon has a capability gate, an optional capability `token` whose verified principal is written into the call's
 `control.<method>` audit line (a token that does not verify is `POLICY_DENIED`). A call that presents no capability token
 is the owner's own CLI call and is held by the fence alone: a same-user process that can open the control socket is not
-stopped from a session that has no live lease (the socket's user-only directory is the boundary). `up` and `down` are
+stopped from a session that has no live lease (the socket's user-only directory is the boundary). `verify-clean` is the exception to the
+token-less owner call: the fence is checked first, and the clean room's own gate then requires an `exec.argv` token under capability tokens
+and limits a caller's rooms in flight (`docs/clean-room.md`). `up` and `down` are
 not fenced: `down` is the documented way out of a stuck session and ends the lease. Reads, listings, knowledge lookups,
 status and retry are not fenced. A tool frame
 carries the token as the optional `fence` member (`DaemonClient.call(tool, { fence })`); it is a positive integer. A

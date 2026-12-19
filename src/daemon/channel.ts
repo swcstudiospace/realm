@@ -529,19 +529,16 @@ export function parseControlSelection(
     return { selection };
   }
   // Clean-room verification (Realm 20, E14): the bound workspace's selection, the source (a checkpoint id or a git ref), the
-  // verification argv and optionally its bound, the ref-only `gate` flag, a `builder` claim and the capability token the caller
-  // holds (the call is exec-equivalent, so the daemon gates it like an exec). The daemon checks the values; this checks the frame.
+  // verification argv and optionally its bound, the ref-only `gate` flag, a `builder` claim, a fencing token and the capability token the
+  // caller holds (the call is exec-equivalent, so the daemon fences it, then gates it like an exec). The daemon checks the values; this checks the frame.
   if (method === "verify-clean") {
     if (
-      !hasKeysWithin(params, ["selection", "source", "argv"], ["timeoutMs", "gate", "builder", "token"]) ||
+      !hasKeysWithin(params, ["selection", "source", "argv"], ["timeoutMs", "gate", "builder", "fence", "token"]) ||
+      !guardMembersOk(params) ||
       !isRecord(params["source"]) ||
       !Array.isArray(params["argv"]) ||
-      (Object.hasOwn(params, "token") && !isTokenText(params["token"])) ||
       (Object.hasOwn(params, "builder") && !isRecord(params["builder"]))
     ) {
-    const bare = hasKeysWithin(params, ["selection", "source", "argv"], ["fence", "token"]);
-    const bounded = hasKeysWithin(params, ["selection", "source", "argv", "timeoutMs"], ["fence", "token"]);
-    if ((!bare && !bounded) || !guardMembersOk(params) || !isRecord(params["source"]) || !Array.isArray(params["argv"])) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     return { selection };
