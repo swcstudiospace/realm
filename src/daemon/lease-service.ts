@@ -144,7 +144,8 @@ export interface LeaseService {
   sessionEnded(sessionId: string): void;
   // One pass of the wedge detector over the live sessions. Never throws.
   tick(): Promise<readonly WedgeOutcome[]>;
-  // Starts the detector's timer. Idempotent.
+  // Arms the detector's timer when a live session already has a lease (one that survived a daemon restart); an acquire arms it
+  // too, and the last lease's end disarms it. Idempotent.
   start(): void;
   // Stops the detector's timer. Idempotent.
   stop(): void;
@@ -173,6 +174,7 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
   // Reap attempts per session, in memory: a restart gives each fenced session a fresh set of attempts.
   const attempts = new Map<string, number>();
   let ticking = false;
+  let timer: NodeJS.Timeout | undefined;
 
   const unreadableView = (): LeaseView => ({
     mode: policy.mode,
@@ -256,6 +258,7 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
         const grant = refused(sessionId, "acquire", () => store.acquire(sessionId, request.holder, policy));
         metrics.recordLease("acquired");
         logger.info("lease.acquired", { sessionId, holder: grant.holder, ttlMs: grant.ttlMs, contractVersion: LEASE_CONTRACT_VERSION });
+        arm();
         return { op: "acquire", grant };
       }
       case "renew": {
@@ -284,6 +287,7 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
     } catch (error: unknown) {
       logger.warn("lease.end_failed", { sessionId, code: leaseCodeOf(error) });
     }
+    disarmIfIdle();
   };
 
   // Whether the runner of a session answers. An error session is unresponsive without a probe; a session that is not active
@@ -407,11 +411,27 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
       return outcomes;
     } finally {
       ticking = false;
+      disarmIfIdle();
     }
   };
 
-  let timer: NodeJS.Timeout | undefined;
-  const start = (): void => {
+  // The detector's timer lives only while a live session has a lease (a record, held or fenced, or one that cannot be read, which
+  // the tick reports): a daemon with no leased session holds no timer. It is armed by an acquire and at start (a lease that
+  // survived a restart), disarmed when the last lease ends, and always unref'd.
+  const hasLease = (): boolean => {
+    for (const session of options.sessions()) {
+      try {
+        if ((store.read(session.sessionId)?.lease ?? null) !== null) {
+          return true;
+        }
+      } catch (error: unknown) {
+        logger.warn("lease.store_unreadable", { sessionId: session.sessionId, code: leaseCodeOf(error) });
+        return true;
+      }
+    }
+    return false;
+  };
+  const arm = (): void => {
     if (!enabled || timer !== undefined) {
       return;
     }
@@ -426,6 +446,16 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
     if (timer !== undefined) {
       clearInterval(timer);
       timer = undefined;
+    }
+  };
+  const disarmIfIdle = (): void => {
+    if (timer !== undefined && !hasLease()) {
+      stop();
+    }
+  };
+  const start = (): void => {
+    if (hasLease()) {
+      arm();
     }
   };
   const statusFragment = (sessionId: string): { readonly lease?: LeaseView } => {

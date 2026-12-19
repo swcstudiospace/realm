@@ -124,6 +124,8 @@ function rig(options: RigOptions = {}): Rig {
         return Promise.resolve();
       }),
     isStopping: options.stopping ?? (() => false),
+    // An acquire arms the detector's timer; an hour keeps it from firing between the explicit tick() calls of a case.
+    tickMs: 3_600_000,
     ...(options.audit === undefined ? {} : { audit: options.audit }),
     ...(options.maxReapAttempts === undefined ? {} : { maxReapAttempts: options.maxReapAttempts }),
     ...(options.probeTimeoutMs === undefined ? {} : { probeTimeoutMs: options.probeTimeoutMs }),

@@ -134,6 +134,10 @@ class Driver {
   status(): Promise<ControlReply> {
     return this.send("status", "status", { selection: selectionOf(this.rig.ws) });
   }
+
+  down(): Promise<ControlReply> {
+    return this.send("down", "down", { selection: selectionOf(this.rig.ws) });
+  }
 }
 
 function docText(r: Rig): string {
@@ -257,7 +261,10 @@ void test("E5: the fencing counter survives a daemon restart: the next driver ge
   const d1 = new Driver(r, first);
   resultOf(await d1.up());
   const token = await d1.acquire("driver-a");
-  await first.stop();
+  // A down, not a bare stop: a stopped daemon keeps its session's workspace binding, and this process is still alive to hold
+  // it against the second daemon's up (a real restart is a new process, whose predecessor's binding is stale). The down
+  // ends the session and clears its lease; the fencing counter is what must outlive it.
+  resultOf(await d1.down());
   await boundedWait(first.done, "the first daemon stops");
 
   const second = await r.start(t);

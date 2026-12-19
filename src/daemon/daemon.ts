@@ -1079,17 +1079,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
 
   // Methods a pipelined frame may run without waiting for the frames ahead of it on the same
   // connection: tool (the dispatcher bounds each call; per-path locks and the synchronous audit
-  // append keep concurrent calls safe) and the read-only status, metrics, doctor and broker. Every other
-  // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
-  // rollback-execute, snapshot-boundary) is an ordering barrier: it waits for every connection's in-flight dispatches
-  // to settle, runs alone, and no later frame is read until its reply is written.
-  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker"];
   // append keep concurrent calls safe), lease (one synchronous store operation, so a heartbeat never waits behind an up) and
-  // the read-only status, metrics and doctor. Every other
+  // the read-only status, metrics, doctor and broker. Every other
   // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
   // rollback-execute, snapshot-boundary) is an ordering barrier: it waits for every connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
-  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "lease"];
+  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker", "lease"];
   // The most concurrent-method dispatches the daemon may have in flight at once,
   // counted across every connection: a frame read past the bound waits for a
   // slot before it is fired, so opening more connections (sendRequest dials a
