@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.34] - 2026-12-19
+
+### Added
+- feat(events): versioned event spool and per-sandbox resource budgets (Realm 20 E19+E15, SPE-51416, SPE-51414) (#419) (82ca3c46)
+
 ## [0.18.33] - 2026-12-19
 
 ### Added
