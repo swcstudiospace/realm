@@ -65,7 +65,7 @@ export function leaseCheck(options: LeaseCheckOptions): LeaseCheckResult {
       id: ID,
       status: "fail",
       detail: `the lease store cannot be read (${code}): mutating calls on leased sessions are refused until it can`,
-      fix: "Make the leases directory of the state directory a real directory at mode 700 owned by the daemon user, with mode 600 records. Never edit a record by hand.",
+      fix: "Make the leases directory of the state directory a real directory at mode 700 owned by the daemon user, with mode 600 records. Never edit a record by hand: a record carries a seal made with the daemon key, and an edited one is refused (realm lease recover repairs it).",
     };
   }
   if (listing.unreadable.length > 0) {

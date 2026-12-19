@@ -61,7 +61,7 @@ export const BINDING_RECEIPT_MAX_TTL_SECONDS = 3600;
 // step, must not refuse a fresh receipt or honour a stale one by more than this. The window is widened by it on both sides.
 export const BINDING_RECEIPT_DEFAULT_SKEW_SECONDS = 30;
 // The largest leeway a presentation may carry: a larger value is clamped to it, so a verifier cannot widen the window without bound.
-const BINDING_RECEIPT_MAX_SKEW_SECONDS = 300;
+export const BINDING_RECEIPT_MAX_SKEW_SECONDS = 300;
 
 // The same bounded id shape the session paths and capability tokens validate
 // locally (a local copy, as in src/session/paths.ts and src/cli/ssh-broker.ts:
@@ -103,12 +103,26 @@ export interface ReceiptSigner {
   sign(message: Uint8Array): Uint8Array;
 }
 
+// What the issuer's own register says of one receipt digest (FF-R-11). registered is false when the register holds no record that
+// the issuer issued it (a forged receipt signed with a leaked key, a receipt older than the register's retention). Otherwise
+// elapsedMs is the time since issuance on the monotonic clock of the issuer's host, a clock that never steps, or undefined when the
+// record was made in another boot, whose readings are not comparable: the receipt's wall-clock window then stands alone.
+export type IssuanceReading =
+  | { readonly registered: false }
+  | { readonly registered: true; readonly elapsedMs: number | undefined };
+
+// The lookup of a register: the reading for one receipt digest of the session the lookup was made for.
+export type IssuanceLookup = (digest: string) => IssuanceReading;
+
 // What the verifier trusts independently of the receipt: the hex of the Ed25519 public key receipts are accepted from (absent when
 // the verifier holds none, which refuses every receipt as unauthenticated) and the session's binding instance now (absent when it
-// cannot be read, which refuses as superseded: fail closed).
+// cannot be read, which refuses as superseded: fail closed). issuance, when the verifier holds the issuer's register, is the
+// lookup that bounds a receipt's window on the issuer's monotonic clock; absent (an offline verifier), only the wall-clock window
+// is judged.
 export interface ReceiptAuthority {
   readonly signerPublicKey: string | undefined;
   readonly instance: BindingInstance | undefined;
+  readonly issuance?: IssuanceLookup | undefined;
 }
 
 // The binding receipt: the loop credential a pre-flight PASS issues. The
@@ -437,12 +451,16 @@ export function issueBindingReceipt(input: BindingReceiptInput): BindingReceipt 
 // Why a seam presentation was refused. The order verifyBindingReceipt
 // applies them is part of the contract: shape first (malformed), then the
 // self-verifying digest (digest-mismatch), then the issuance proof
-// (unauthenticated: the signer is not the key the verifier trusts, or the
-// signature does not verify), then the binding the receipt names against the
+// (unauthenticated: the signer is not the key the verifier trusts, the
+// signature does not verify, or the verifier holds the issuer's register and
+// it has no record of issuing this receipt), then the binding the receipt names against the
 // seam's binding (binding-mismatch), then the binding instance
 // (binding-superseded: the session's epoch or fencing counter moved on since
 // issuance), then the receipt's own window (not-yet-valid, expired), then
-// the live fact (binding-not-live).
+// the live fact (binding-not-live). The window is also measured on the
+// issuer's monotonic clock when the register gives it: a receipt older than
+// its ttl plus the leeway by that clock is expired whatever the wall clock
+// says, so a rewound clock cannot extend it.
 export type ReceiptRefusal =
   | "malformed"
   | "digest-mismatch"
@@ -489,6 +507,8 @@ export interface BoundaryPresentation {
   readonly now: Date;
   readonly signerPublicKey: string | undefined;
   readonly skewSeconds?: number;
+  // The issuer's register lookup for this session, as ReceiptAuthority.issuance.
+  readonly issuance?: IssuanceLookup | undefined;
 }
 
 function verdict(reason: "accepted" | ReceiptRefusal): ReceiptVerdict {
@@ -507,12 +527,23 @@ function skewMs(skewSeconds: number | undefined): number {
   return Math.min(skewSeconds, BINDING_RECEIPT_MAX_SKEW_SECONDS) * 1000;
 }
 
-// The facts every seam shares, in the contract's order: shape, digest, issuance proof, binding, window. Returns a refusal reason,
-// or the checked receipt when all passed. The instance and liveness steps differ per seam and run after the binding step.
+// A receipt that passed the shared steps, and the time since its issuance on the issuer's monotonic clock when the register gave it.
+interface Judged {
+  readonly receipt: BindingReceipt;
+  readonly elapsedMs: number | undefined;
+}
+
+// The facts every seam shares, in the contract's order: shape, digest, issuance proof, binding. Returns a refusal reason, or the
+// checked receipt when all passed. The instance, window and liveness steps differ per seam and run after the binding step.
 function judgeCommon(
   receipt: unknown,
-  seam: { readonly workspace: string; readonly sessionId: string; readonly signerPublicKey: string | undefined },
-): BindingReceipt | ReceiptRefusal {
+  seam: {
+    readonly workspace: string;
+    readonly sessionId: string;
+    readonly signerPublicKey: string | undefined;
+    readonly issuance?: IssuanceLookup | undefined;
+  },
+): Judged | ReceiptRefusal {
   if (!isBindingReceipt(receipt)) {
     return "malformed";
   }
@@ -522,6 +553,12 @@ function judgeCommon(
   // The digest is an unkeyed sha256 anyone can recompute over a forged body. The issuance proof is the signature: the receipt
   // must name the key the verifier trusts, and that key must have signed this digest.
   if (seam.signerPublicKey === undefined || receipt.signer !== seam.signerPublicKey || !signatureHolds(receipt.signer, receipt.digest, receipt.signature)) {
+    return "unauthenticated";
+  }
+  // The issuer's own record of the issuance (FF-R-11): a signed receipt the issuer never issued, or no longer remembers, is not a
+  // credential it stands behind.
+  const issued = seam.issuance?.(receipt.digest);
+  if (issued !== undefined && !issued.registered) {
     return "unauthenticated";
   }
   // The check set must be exactly the two live probes, and the host the supported one: binding evidence that does not name this
@@ -538,17 +575,23 @@ function judgeCommon(
   if (receipt.workspace !== seam.workspace || receipt.sessionId !== seam.sessionId) {
     return "binding-mismatch";
   }
-  return receipt;
+  return { receipt, elapsedMs: issued?.elapsedMs };
 }
 
-// The window step: the seam's clock inside the receipt's window widened by the leeway on both sides.
-function judgeWindow(receipt: BindingReceipt, now: Date, skewSeconds: number | undefined): ReceiptRefusal | undefined {
+// The window step: the seam's clock inside the receipt's window widened by the leeway on both sides, and, when the issuer's register
+// gave the time since issuance on its monotonic clock, that time inside the ttl widened by the leeway. The second bound is the one a
+// stepped wall clock cannot move: a backward step extends the wall window, never the monotonic one.
+function judgeWindow(judged: Judged, now: Date, skewSeconds: number | undefined): ReceiptRefusal | undefined {
+  const { receipt, elapsedMs } = judged;
   const nowMs = now.getTime();
   const leewayMs = skewMs(skewSeconds);
   if (Number.isNaN(nowMs) || nowMs < Date.parse(receipt.issuedAt) - leewayMs) {
     return "not-yet-valid";
   }
   if (nowMs >= Date.parse(receipt.expiresAt) + leewayMs) {
+    return "expired";
+  }
+  if (elapsedMs !== undefined && elapsedMs >= receipt.ttlSeconds * 1000 + leewayMs) {
     return "expired";
   }
   return undefined;
@@ -568,16 +611,17 @@ export function verifyBindingReceipt(receipt: unknown, presentation: ReceiptPres
     workspace: presentation.workspace,
     sessionId: presentation.sessionId,
     signerPublicKey: presentation.authority.signerPublicKey,
+    issuance: presentation.authority.issuance,
   });
   if (typeof common === "string") {
     return verdict(common);
   }
-  const accepted = common;
+  const accepted = common.receipt;
   const { instance } = presentation.authority;
   if (instance === undefined || accepted.epoch !== instance.epoch || accepted.fencingCounter !== instance.fencingCounter) {
     return verdict("binding-superseded");
   }
-  const window = judgeWindow(accepted, presentation.now, presentation.skewSeconds);
+  const window = judgeWindow(common, presentation.now, presentation.skewSeconds);
   if (window !== undefined) {
     return verdict(window);
   }

@@ -419,3 +419,50 @@ void test("a verdict or an issuance the audit chain cannot record is not handed 
   assert.equal(parseStdout(verified)["accepted"], false);
   assert.equal(parseStdout(verified)["reason"], "audit-unavailable");
 });
+
+void test("the issuance is recorded in the register before the receipt is handed out, and an unrecordable issuance issues nothing (FF-R-11)", async () => {
+  const recorded: string[] = [];
+  const receipt = await issueReceipt({
+    authority: {
+      ...TEST_AUTHORITY_SOURCE,
+      recordIssuance: (issued) => {
+        recorded.push(issued.digest);
+      },
+    },
+  });
+  assert.deepEqual(recorded, [receipt.digest]);
+  const refused = await runPreflightCommand(
+    ["--workspace", WORKSPACE],
+    deps({
+      authority: {
+        ...TEST_AUTHORITY_SOURCE,
+        recordIssuance: () => {
+          throw new Error("the register cannot be written");
+        },
+      },
+    }),
+  );
+  assert.equal(refused.exitCode, 1);
+  assert.equal(parseStdout(refused)["issued"], false);
+  assert.equal(parseStdout(refused)["reason"], "issuance-unrecorded");
+  assert.equal(refused.stdout.includes("signature"), false, "no receipt is printed");
+});
+
+void test("a seam holding the register refuses a receipt it did not issue and one past its monotonic window, whatever the wall clock reads (FF-R-11)", async () => {
+  const receipt = await issueReceipt();
+  const present = async (reading: { registered: false } | { registered: true; elapsedMs: number | undefined }) => {
+    const result = await runPreflightCommand(
+      ["--workspace", WORKSPACE, "--verify", "/tmp/receipt.json"],
+      deps({
+        readReceiptFile: () => JSON.stringify(receipt),
+        // The wall clock was rewound: it reads five seconds after issuance.
+        now: () => new Date(T0.getTime() + 5000),
+        authority: { ...TEST_AUTHORITY_SOURCE, issuanceOf: () => () => reading },
+      }),
+    );
+    return parseStdout(result)["reason"];
+  };
+  assert.equal(await present({ registered: true, elapsedMs: 5000 }), "accepted");
+  assert.equal(await present({ registered: false }), "unauthenticated");
+  assert.equal(await present({ registered: true, elapsedMs: (900 + 30) * 1000 }), "expired");
+});

@@ -1,7 +1,10 @@
 // The session lease store (Realm 20, E5, SPE-51389). Each session has one record at <stateDir>/leases/<sessionId>.lease.json
 // holding its fencing counter and its lease (src/core/lease-contract.ts), and optionally the receipt of its last wedge
 // reap at <sessionId>.reap.json. The directory is mode 0700, each file mode 0600, and every write is atomic (the record
-// store's primitive). The counter is the highest fencing token ever issued for the session: it only grows, it is written
+// store's primitive). The lease record carries a seal (FF-L-10, src/session/state-seal.ts): a tag over its canonical content,
+// the counter included, made with the daemon's own key, so an edit made without the key (a lowered counter, a changed holder) is a
+// LEASE_STORE_FAILED, recovered through the owner's `realm lease recover`. A same-user process that can read the key file can
+// reseal a record it edits: the seal is tamper evidence, not a boundary against the daemon's own user. The counter is the highest fencing token ever issued for the session: it only grows, it is written
 // in the same atomic write as the lease it numbers, and the record is never deleted, so a token is never issued twice,
 // not across releases and not across daemon restarts.
 //
@@ -34,6 +37,7 @@ import { atomicWriteFile, observeSha256 } from "../fs/atomic-write.js";
 import { openCanonical } from "../fs/canonicalize.js";
 import { bindRoot } from "../fs/root.js";
 import { isSessionId } from "./paths.js";
+import { stateSealerOver, type StateSealer } from "./state-seal.js";
 
 const DIRECTORY_MODE = 0o700;
 const FILE_MODE = 0o600;
@@ -48,6 +52,10 @@ function reapJournalName(receipt: ReapReceipt): string {
 
 const STATE_SCHEMA = 1;
 const STATE_FIELDS = "counter,lease,schema,sessionId";
+const STATE_FIELDS_SEALED = "counter,lease,mac,schema,sessionId";
+// The domain of the lease record's seal: the record family, so its tag is never a tag of another record.
+const SEAL_DOMAIN = "realm-lease-record";
+const MAC_PATTERN = /^[0-9a-f]{128}$/;
 const LEASE_FIELDS = "acquiredAt,expiresAt,holder,lastHeartbeatAt,status,token,ttlMs";
 const LEASE_FIELDS_MONOTONIC = "acquiredAt,expiresAt,holder,lastHeartbeatAt,monotonic,status,token,ttlMs";
 const MONOTONIC_FIELDS = "bootId,heartbeatMs";
@@ -186,8 +194,19 @@ function leaseFrom(value: unknown, counter: number): LeaseRecord | null {
   };
 }
 
+// A parsed record and the seal it carries (undefined for a record written before the seal existed).
+interface ParsedState {
+  readonly state: LeaseState;
+  readonly mac: string | undefined;
+}
+
+// What the seal covers: every member of the record except the seal itself.
+function sealPayloadOf(state: LeaseState): Readonly<Record<string, unknown>> {
+  return { schema: state.schema, sessionId: state.sessionId, counter: state.counter, lease: state.lease };
+}
+
 // The exact field set and the field types; anything else is a store failure.
-function stateFrom(text: string, sessionId: string): LeaseState {
+function stateFrom(text: string, sessionId: string): ParsedState {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -198,14 +217,21 @@ function stateFrom(text: string, sessionId: string): LeaseState {
     throw makeRealmError("LEASE_STORE_FAILED");
   }
   const fields = parsed as Record<string, unknown>;
-  if (Object.keys(fields).sort().join(",") !== STATE_FIELDS) {
+  const keys = Object.keys(fields).sort().join(",");
+  if (keys !== STATE_FIELDS && keys !== STATE_FIELDS_SEALED) {
     throw makeRealmError("LEASE_STORE_FAILED");
   }
-  const { schema, sessionId: recorded, counter, lease } = fields;
+  const { schema, sessionId: recorded, counter, lease, mac } = fields;
   if (schema !== STATE_SCHEMA || recorded !== sessionId || typeof counter !== "number" || !Number.isSafeInteger(counter) || counter < 0) {
     throw makeRealmError("LEASE_STORE_FAILED");
   }
-  return { schema: STATE_SCHEMA, sessionId, counter, lease: leaseFrom(lease, counter) };
+  if (keys === STATE_FIELDS_SEALED && (typeof mac !== "string" || !MAC_PATTERN.test(mac))) {
+    throw makeRealmError("LEASE_STORE_FAILED");
+  }
+  return {
+    state: { schema: STATE_SCHEMA, sessionId, counter, lease: leaseFrom(lease, counter) },
+    mac: typeof mac === "string" ? mac : undefined,
+  };
 }
 
 function requireSessionId(sessionId: string): void {
@@ -225,13 +251,16 @@ export class LeaseStore {
   readonly #dir: string;
   readonly #clock: () => Date;
   readonly #monotonic: MonotonicSource | undefined;
+  readonly #sealer: StateSealer;
 
   // clock is the wall clock (the stamps a status shows). monotonic, when given, is what lease expiry and heartbeat age are measured
-  // on (leaseNowMs); absent, they are measured on the wall clock alone.
-  constructor(stateDir: string, clock: () => Date, monotonic?: MonotonicSource) {
+  // on (leaseNowMs); absent, they are measured on the wall clock alone. sealer seals and checks the lease record (FF-L-10); absent,
+  // it is the state directory's daemon key.
+  constructor(stateDir: string, clock: () => Date, monotonic?: MonotonicSource, sealer?: StateSealer) {
     this.#dir = leasesDirOf(stateDir);
     this.#clock = clock;
     this.#monotonic = monotonic;
+    this.#sealer = sealer ?? stateSealerOver(stateDir);
   }
 
   // The instant at which the lease is judged, in the frame of its own wall stamps: monotonic time since its last heartbeat when it
@@ -255,12 +284,71 @@ export class LeaseStore {
     return { monotonic: { bootId: this.#monotonic.bootId, heartbeatMs } };
   }
 
-  // The stored state for a session, or null when it was never leased. A record that cannot be read or verified throws
-  // LEASE_STORE_FAILED.
+  // The stored state for a session, or null when it was never leased. A record that cannot be read, parsed or verified against
+  // its seal throws LEASE_STORE_FAILED; so does a record with no seal (sealLegacy seals the records of an older store once, at
+  // daemon start, so a record that lost its seal afterwards is refused, not trusted).
   read(sessionId: string): LeaseState | null {
+    const parsed = this.#readParsed(sessionId);
+    if (parsed === null) {
+      return null;
+    }
+    if (parsed.mac === undefined || !this.#sealHolds(parsed.state, parsed.mac)) {
+      throw makeRealmError("LEASE_STORE_FAILED");
+    }
+    return parsed.state;
+  }
+
+  // Seals every readable record that has no seal yet (written before the seal existed): the one trust-on-first-use step of the
+  // upgrade, run by the daemon at start so a lease in force across the upgrade stays readable. A record that cannot be parsed is
+  // left alone (the doctor reports it, `realm lease recover` repairs it). Returns how many records it sealed.
+  sealLegacy(): number {
+    const stats = statIfPresent(this.#dir);
+    if (stats === null) {
+      return 0;
+    }
+    assertPrivateDirectory(stats);
+    let names: string[];
+    try {
+      names = readdirSync(this.#dir).filter((name) => name.endsWith(LEASE_SUFFIX)).sort();
+    } catch (error: unknown) {
+      throw storeFailure(error);
+    }
+    let sealed = 0;
+    for (const name of names.slice(0, MAX_LISTED_LEASES)) {
+      const sessionId = name.slice(0, -LEASE_SUFFIX.length);
+      if (!isSessionId(sessionId)) {
+        continue;
+      }
+      let parsed: ParsedState | null;
+      try {
+        parsed = this.#readParsed(sessionId);
+      } catch (error: unknown) {
+        if (error instanceof RealmError && error.code === "LEASE_STORE_FAILED") {
+          continue;
+        }
+        throw error;
+      }
+      if (parsed !== null && parsed.mac === undefined) {
+        this.#save(parsed.state);
+        sealed += 1;
+      }
+    }
+    return sealed;
+  }
+
+  #readParsed(sessionId: string): ParsedState | null {
     requireSessionId(sessionId);
     const text = this.#readText(`${sessionId}${LEASE_SUFFIX}`);
     return text === null ? null : stateFrom(text, sessionId);
+  }
+
+  // Whether mac is the daemon's seal of the state. A key that cannot be read is a store failure, never a pass.
+  #sealHolds(state: LeaseState, mac: string): boolean {
+    try {
+      return this.#sealer.holds(SEAL_DOMAIN, sealPayloadOf(state), mac);
+    } catch (error: unknown) {
+      throw storeFailure(error);
+    }
   }
 
   // The typed recovery of a lease record that cannot be read or verified (FF-L-10): the record is moved aside (kept for the
@@ -529,7 +617,13 @@ export class LeaseStore {
   }
 
   #save(state: LeaseState): void {
-    this.#writeText(`${state.sessionId}${LEASE_SUFFIX}`, `${JSON.stringify(state, null, 2)}\n`);
+    let mac: string;
+    try {
+      mac = this.#sealer.seal(SEAL_DOMAIN, sealPayloadOf(state));
+    } catch (error: unknown) {
+      throw storeFailure(error);
+    }
+    this.#writeText(`${state.sessionId}${LEASE_SUFFIX}`, `${JSON.stringify({ ...state, mac }, null, 2)}\n`);
   }
 
   // Reads one file of the lease directory, or null when the directory or the file does not exist.

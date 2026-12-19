@@ -22,7 +22,8 @@
 // so a down and up, a reap, a reset or a fence invalidates it. Acquire the
 // session lease before the pre-flight: an acquire advances the counter. The
 // workspace in a receipt is the realpath of the requested workspace. The window
-// is checked with a bounded clock-skew leeway. Every issuance and every
+// is checked with a bounded clock-skew leeway and against the issuer's own record of when it issued the receipt on the monotonic
+// clock (the issuance register, src/session/receipt-register.ts), so a rewound clock cannot extend it. Every issuance and every
 // presentation, accepted or refused, is an audit pair in the session's audit
 // chain and an event (src/cli/receipt-seam.ts). The module's live probes are
 // seams: tests inject fakes, production wires the daemon control socket, the
@@ -332,6 +333,13 @@ async function runIssue(deps: PreflightDeps, args: PreflightArgs): Promise<CliRe
     });
   } catch {
     return issueRefusal(args.workspace, evaluation.sessionId, evaluation.checks, undefined);
+  }
+  // The issuer's register records the issuance (on the monotonic clock) before the credential is handed out, so a seam that holds
+  // the register can bound the receipt's window against it (FF-R-11): a receipt the register cannot record is not issued.
+  try {
+    source?.recordIssuance?.(receipt);
+  } catch {
+    return issueRefusal(args.workspace, evaluation.sessionId, evaluation.checks, "issuance-unrecorded");
   }
   // The issuance is anchored in the audit chain before the credential is handed out: a receipt whose issuance cannot be recorded
   // is not issued.

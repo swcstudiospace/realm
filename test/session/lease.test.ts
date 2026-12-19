@@ -518,3 +518,53 @@ void test("FF-L-9: a retried reap of the same fence keeps the earlier journal", 
   assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.reap-2-${first.digest}.json`), "utf8").includes(first.digest), true, "the first attempt's journal survives the retry");
   assert.equal(readFileSync(join(w.leasesDir, `${SESSION}.reap-2-${retry.digest}.json`), "utf8").includes(retry.digest), true);
 });
+
+void test("FF-L-10: a record edited without the daemon's key is refused, and recover restarts the counter above it", () => {
+  const w = world();
+  const store = w.store();
+  const first = store.acquire(SESSION, "driver-a", POLICY);
+  store.release(SESSION, "driver-a", first.token);
+  const file = join(w.leasesDir, `${SESSION}.lease.json`);
+  const sealed = JSON.parse(readFileSync(file, "utf8")) as { counter: number; mac: string };
+  assert.match(sealed.mac, /^[0-9a-f]{128}$/);
+  // A same-user edit that lowers the counter of a released record would issue token 1 a second time. The edited record is still
+  // well formed, so only the seal refuses it.
+  writeFileSync(file, `${JSON.stringify({ ...sealed, counter: 0 }, null, 2)}\n`, { mode: 0o600 });
+  assert.equal(codeOf(() => w.store().read(SESSION)), "LEASE_STORE_FAILED");
+  assert.equal(codeOf(() => w.store().acquire(SESSION, "driver-b", POLICY)), "LEASE_STORE_FAILED", "no token is issued from an edited record");
+  // The seal of another record is not this record's seal.
+  w.store().acquire(OTHER_SESSION, "driver-a", POLICY);
+  const donor = JSON.parse(readFileSync(join(w.leasesDir, `${OTHER_SESSION}.lease.json`), "utf8")) as { mac: string };
+  writeFileSync(file, `${JSON.stringify({ ...sealed, mac: donor.mac }, null, 2)}\n`, { mode: 0o600 });
+  assert.equal(codeOf(() => w.store().read(SESSION)), "LEASE_STORE_FAILED");
+  // Recovery quarantines the record and restarts the counter at a floor above every token it held.
+  const recovery = w.store().recover(SESSION);
+  assert.equal(recovery.recovered, true);
+  assert.ok((recovery.counterFloor ?? 0) > first.token);
+  assert.equal(w.store().read(SESSION)?.lease, null);
+  assert.ok(w.store().acquire(SESSION, "driver-b", POLICY).token > first.token, "a token is never issued twice");
+});
+
+void test("FF-L-10: a record with its seal removed is refused, and sealLegacy seals the records of an older store once", () => {
+  const w = world();
+  const grant = w.store().acquire(SESSION, "driver-a", POLICY);
+  const file = join(w.leasesDir, `${SESSION}.lease.json`);
+  const unsealed = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  delete unsealed["mac"];
+  writeFileSync(file, `${JSON.stringify(unsealed, null, 2)}\n`, { mode: 0o600 });
+  assert.equal(codeOf(() => w.store().read(SESSION)), "LEASE_STORE_FAILED", "a stripped seal is not trusted on a read");
+  assert.equal(w.store().sealLegacy(), 1, "the daemon seals the record of an older store at start");
+  assert.equal(w.store().sealLegacy(), 0, "nothing is left to seal");
+  const state = w.store().read(SESSION);
+  assert.equal(state?.counter, grant.token);
+  assert.equal(state?.lease?.holder, "driver-a");
+  assert.equal(codeOf(() => { w.store().check(SESSION, grant.token); }), undefined);
+});
+
+void test("FF-L-10: sealLegacy leaves a record that cannot be parsed for the doctor and recover", () => {
+  const w = world();
+  w.store().acquire(SESSION, "driver-a", POLICY);
+  writeFileSync(join(w.leasesDir, `${SESSION}.lease.json`), "{ truncated", { mode: 0o600 });
+  assert.equal(w.store().sealLegacy(), 0);
+  assert.deepEqual(w.store().list().unreadable, [SESSION]);
+});

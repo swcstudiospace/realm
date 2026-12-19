@@ -373,3 +373,53 @@ void test("the boundary seam checks signature, binding and window but not the in
   assert.equal(boundary({ ...receipt, ttlSeconds: 60 }).reason, "malformed");
   assert.equal(boundary({ ...receipt, host: "muse-code" }).reason, "digest-mismatch");
 });
+
+void test("FF-R-11: a receipt the issuer's register does not hold is unauthenticated, even when signed by the trusted key", () => {
+  const receipt = issue();
+  assert.equal(present(receipt, { authority: { ...TEST_AUTHORITY, issuance: () => ({ registered: false }) } }).reason, "unauthenticated");
+  assert.equal(
+    verifyBindingReceiptAtBoundary(receipt, {
+      workspace: "/root/src/repos/agent-realm",
+      sessionId: "pc12306457de6",
+      now: new Date(ISSUED.getTime() + 60_000),
+      signerPublicKey: TEST_SIGNER_HEX,
+      issuance: () => ({ registered: false }),
+    }).reason,
+    "unauthenticated",
+  );
+});
+
+void test("FF-R-11: the monotonic time since issuance bounds the window when the wall clock was rewound", () => {
+  const receipt = issue();
+  const ttlMs = BINDING_RECEIPT_DEFAULT_TTL_SECONDS * 1000;
+  const leewayMs = BINDING_RECEIPT_DEFAULT_SKEW_SECONDS * 1000;
+  // The wall clock reads one minute after issuance (it was stepped back), while the issuer's monotonic clock says the receipt is
+  // older than its ttl plus the leeway.
+  const rewound = (elapsedMs: number | undefined): string =>
+    present(receipt, {
+      skewSeconds: BINDING_RECEIPT_DEFAULT_SKEW_SECONDS,
+      authority: { ...TEST_AUTHORITY, issuance: () => ({ registered: true, elapsedMs }) },
+    }).reason;
+  assert.equal(rewound(ttlMs + leewayMs), "expired", "past the ttl and the leeway by the monotonic clock");
+  assert.equal(rewound(ttlMs + leewayMs - 1), "accepted", "inside the leeway by the monotonic clock");
+  assert.equal(rewound(60_000), "accepted", "a fresh receipt");
+  assert.equal(rewound(undefined), "accepted", "a record of another boot leaves the wall window alone");
+  const noLeeway = present(receipt, { authority: { ...TEST_AUTHORITY, issuance: () => ({ registered: true, elapsedMs: ttlMs }) } });
+  assert.equal(noLeeway.reason, "expired", "with no leeway the ttl itself is the bound");
+});
+
+void test("FF-R-11: the register lookup is asked for the presented receipt's own digest", () => {
+  const receipt = issue();
+  const asked: string[] = [];
+  present(receipt, {
+    authority: {
+      ...TEST_AUTHORITY,
+      issuance: (digest) => {
+        asked.push(digest);
+        return { registered: true, elapsedMs: 0 };
+      },
+    },
+  });
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0], receipt.digest);
+});
