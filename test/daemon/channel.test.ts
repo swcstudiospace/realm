@@ -122,7 +122,7 @@ void test("RT-06: requests and replies round-trip over a live socket with matchi
   }
 });
 
-void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, host-boot, capability-attach, desktop-attach, rollback-plan, rollback-execute and verify-clean, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
+void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, broker, host-boot, capability-attach, desktop-attach, rollback-plan, rollback-execute, snapshot-boundary and verify-clean, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
   assert.deepEqual(
     [...CONTROL_METHODS].sort(),
     ["broker", "capability-attach", "desktop-attach", "doctor", "down", "host-boot", "metrics", "rollback-execute", "rollback-plan", "snapshot-boundary", "status", "tool", "up", "verify-clean"],

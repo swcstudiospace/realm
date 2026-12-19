@@ -93,6 +93,8 @@ export interface BrokerCapabilityPolicy {
   readonly paths: readonly string[];
   readonly ttlSeconds?: number;
   readonly rate?: BrokerRatePolicy;
+}
+
 // The warmPool policy key (Realm 20, E7): how many cap-counted warm sandbox slots the daemon keeps ready, and how long a
 // slot's readiness evidence stays valid. size 0 (the default) is off. The slots live inside the daemon's one session cap
 // (MAX_CONCURRENT_SESSIONS); this key can lower the pool, never raise the cap.
