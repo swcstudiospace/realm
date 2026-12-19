@@ -1,7 +1,20 @@
 # Warm sandbox pool
 
 Realm 20, E7 (SPE-51404). The policy key `warmPool` (`docs/policy-reference.md`) lets the daemon keep up to `size`
-warm slots ready, so binding a session claims a slot that is already proven instead of starting from nothing.
+cap-counted readiness slots, so binding a session can reuse a platform probe that already passed instead of running
+another. It is a readiness-evidence pool, not a pool of pre-started sandboxes.
+
+## What it does not give you
+
+- No start-latency benefit beyond skipping one platform probe on a claimed `up`. No container exists before the bind.
+- No cold-versus-warm timing: nothing measures a warm bind against a cold one, and the metrics are counters only.
+- No fair wait queue at the cap: a request that meets the cap evicts a slot, or is refused at once with the existing
+  capacity refusal.
+- Each slot occupies one of the daemon's sandbox slots, so a pool trades session capacity for that single probe.
+  Leave `size` at 0 unless that trade is wanted.
+- A slot's age is wall-clock time read from its file and is validated, not authenticated: a same-user process can write
+  a slot file (the record is not signed), and a claimed slot's evidence can be up to `maxAgeMs` plus the 30 s clock
+  skew old (see Slot age).
 
 ## What a warm slot is
 
@@ -43,7 +56,32 @@ capacity refusal (`POLICY_DENIED`, `(N of M sandboxes active)`).
 
 A background tick (every 15 s, plus one after every claim or eviction) fills the pool to `min(size, free capacity)`.
 A failed platform probe is retried up to three times in a row with a growing wait, each under a 10 s bound; then the
-run ends and the next tick tries again. Expired slots are rotated out first.
+run ends and the next tick tries again. Expired slots are rotated out first, and slots beyond `size` are removed
+(the freshest `size` are kept); the same size enforcement runs at the start of every claim. Between those runs the
+pool can list, and the admission ledger count, more than `size` slots (for example after an extra file appears in
+the directory); the excess is trimmed on the next replenishment or claim.
+
+## Slot age
+
+A slot's readiness time is wall-clock milliseconds persisted in its file, so it cannot be monotonic across a daemon
+restart. It is validated instead: a slot whose readiness time leads the clock by more than 30 s (a clock stepped
+back, or a forged file) is expired and reaped, one within 30 s counts as age 0, and a slot recorded as ready before
+it was created is corrupt. A slot cannot stay valid forever by being dated in the future. Because a slot within the
+skew is claimed at age 0, the freshness bound of a claimed slot is `maxAgeMs` plus 30 s from its recorded probe time.
+
+## A disabled pool
+
+With `size` 0 and no slot left on disk, the pool claims, evicts and fills nothing, and its claim, eviction and
+replenishment tick never read `<stateDir>/warm`. The listing the admission ledger counts reads the directory whatever
+the `size`, so a slot file any process writes into the same state directory counts against the session cap, and an
+unreadable warm directory fails the admission closed rather than counting nothing. Startup adopt also reads the
+directory whatever the `size`, so that slots left over from an earlier configuration are removed at the next start,
+and an unreadable warm directory fails the daemon's start with `size` 0. A pool resized to 0 while
+the daemon runs keeps listing its remaining slots, so the admission ledger still counts them against the session cap;
+the next replenishment tick or claim removes them, and a bound request at the cap evicts one before it is refused.
+Whether a disabled pool still holds slots to remove is the daemon process's own record, refreshed by every listing;
+a claim or eviction that empties the directory leaves it set until the next listing, which costs one extra read and
+never a wrong count.
 
 ## Restart
 

@@ -833,8 +833,16 @@ resolves them), so an overlay root that is a symlink leading outside every base 
   up to `size` warm slots (`<stateDir>/warm/w<12 hex>.json`, mode 0600) while the daemon's one admission
   ledger has free capacity. Warm and bound sandboxes share that ledger, so together they never exceed
   the session cap. A new session's `up` claims one fresh slot, exactly once, and reuses the slot's proven
-  platform readiness instead of probing again; a bound request that meets the cap evicts a warm slot
-  before it is refused. See `docs/warm-pool.md` for what a slot is and the limits of the design.
+  platform readiness instead of probing again (a claim skips one probe and nothing more).
+  A bound request that meets the cap evicts a warm slot before it is refused, and there is no wait queue.
+  With `size` 0 a pool that holds no slot claims, evicts and fills nothing without reading `<stateDir>/warm`,
+  but the listing the admission ledger counts always reads it: a slot file any process writes there counts
+  against the cap, and an unreadable warm directory fails the admission closed (the startup adopt also
+  reads it, so it fails the start too; `docs/warm-pool.md`). Slots beyond `size` are removed at start, at the next replenishment and at the
+  next claim; until one of those runs, the pool can list, and the ledger count, more than `size` slots
+  (for example after an extra file appears in the directory). A slot dated ahead of the clock by more than 30 s is
+  expired; one within 30 s counts as age 0, so a claimed slot's evidence can be up to `maxAgeMs` plus 30 s
+  old. See `docs/warm-pool.md` for what a slot is and the limits of the design.
 - **What it does not do:** a slot holds no container, no workspace and no token. It does not make
   `up` faster by pre-creating a sandbox, because the compute driver binds a sandbox's workspace at
   create and no driver verb rebinds a workspace into an existing container.
