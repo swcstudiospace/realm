@@ -13,9 +13,7 @@
 // its own (insufficient data burns nothing): one failed call out of one is an anecdote, not a burn.
 
 import type { HealthPolicy, Policy } from "../contract/validate.js";
-
-export const HEALTH_VERDICTS = ["healthy", "degraded", "burning"] as const;
-export type HealthVerdict = (typeof HEALTH_VERDICTS)[number];
+import type { HealthVerdict } from "../observe/metrics.js";
 
 export type SliId = "status-latency" | "exec-success" | "probe-success" | "recoveries";
 

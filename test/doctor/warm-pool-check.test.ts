@@ -109,7 +109,7 @@ void test("E7: the item reads the policy's warmPool key and the slot files under
   assert.match(warned.detail, /1 unreadable/);
 });
 
-void test("E7: runChecks ends with warm-pool after dev-tools, reads the policy from the explicit path, and passes with the pool off", async (t) => {
+void test("E7: runChecks ends with warm-pool after session-leases and dev-tools, reads the policy from the explicit path, and passes with the pool off", async (t) => {
   const dir = scratch(t);
   const stateDir = join(dir, "state");
   mkdirSync(stateDir, { mode: 0o700 });
@@ -123,6 +123,7 @@ void test("E7: runChecks ends with warm-pool after dev-tools, reads the policy f
     connectSocket: () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
   });
   assert.equal(results.at(-1)?.id, "warm-pool");
-  assert.equal(results.at(-2)?.id, "dev-tools");
+  assert.equal(results.at(-2)?.id, "session-leases");
+  assert.equal(results.at(-3)?.id, "dev-tools");
   assert.equal(results.at(-1)?.status, "pass");
 });

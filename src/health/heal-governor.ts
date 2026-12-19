@@ -5,7 +5,7 @@
 // session that is no longer bound) spends none of the budget.
 
 import type { HealthHealPolicy } from "../contract/validate.js";
-import type { HealthVerdict } from "./slo.js";
+import type { HealthVerdict } from "../observe/metrics.js";
 
 export type HealSkipReason = "disabled" | "cooldown" | "window-cap";
 export type HealWaitReason = "not-burning" | "not-sustained";

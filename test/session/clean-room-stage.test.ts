@@ -5,7 +5,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
@@ -33,9 +33,21 @@ interface Layout {
   readonly deps: (archive?: GitArchiveRunner) => StageDeps;
 }
 
+function makeTreeWritable(path: string): void {
+  if (!lstatSync(path).isDirectory()) {
+    return;
+  }
+  chmodSync(path, 0o700);
+  for (const name of readdirSync(path)) {
+    makeTreeWritable(join(path, name));
+  }
+}
+
 function layout(t: TestContext): Layout {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-stage-")));
   t.after(() => {
+    // A fixture may leave a read-only directory in a checkpoint tree; a non-root user cannot remove its contents until it is writable.
+    makeTreeWritable(root);
     rmSync(root, { recursive: true, force: true });
   });
   const stateDir = join(root, "state");

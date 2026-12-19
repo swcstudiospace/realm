@@ -15,7 +15,11 @@ import {
   type HostBootPhase,
   type HostBootTransport,
 } from "../host/boot-report.js";
-import { HEALTH_VERDICTS, type HealthVerdict } from "../health/slo.js";
+
+// The verdicts of a session health evaluation (Realm 20 E12), defined here so the metrics registry reaches no health module: the
+// Omp extension closure loads this module (src/omp, src/host/attach.ts through src/daemon/client.ts).
+const HEALTH_VERDICTS = ["healthy", "degraded", "burning"] as const;
+export type HealthVerdict = (typeof HEALTH_VERDICTS)[number];
 
 const METRICS_SCHEMA = 1;
 export const BUCKET_UPPER_BOUNDS_MS = [5, 25, 100, 500, 2_000, 10_000, 60_000, 300_000] as const;

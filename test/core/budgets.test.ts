@@ -72,11 +72,14 @@ void test("a policy with no budgets key loads with no budgets key: the defaults 
     "credentialAllow",
     "egressAllow",
     "gitCredentials",
+    "health",
+    "leases",
     "mode",
     "sessionRefresh",
     "shellEnabled",
     "startupBudgetMs",
     "toolQueueMs",
+    "warmPool",
     "workspaceRoots",
   ]);
 });
