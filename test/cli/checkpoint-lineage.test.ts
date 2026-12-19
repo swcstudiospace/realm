@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CHECKPOINT_USAGE, runCheckpointCommand, type CheckpointDeps } from "../../src/cli/checkpoint.js";
 import { validate } from "../../src/contract/validate.js";
+import type { AuditEntryInput } from "../../src/audit/log.js";
 import { bindingReceiptDigest, issueBindingReceipt } from "../../src/core/binding-receipt.js";
 import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
 import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
@@ -15,6 +16,11 @@ import { DaemonAbsentError } from "../../src/daemon/channel.js";
 import { type DaemonClient, type DaemonStatus, selectionOf } from "../../src/daemon/client.js";
 import type { BoundaryResult } from "../../src/session/checkpoint-lineage.js";
 import { lineageFileOf } from "../../src/session/lineage.js";
+import { TEST_AUTHORITY_SOURCE, TEST_INSTANCE, TEST_SIGNER, newTestSigner } from "../support/receipt-keys.js";
+
+// The CLI's clock in these tests, a minute after the receipts' issuance.
+const ISSUED = new Date("2026-12-19T00:00:00.000Z");
+const NOW = new Date(ISSUED.getTime() + 60_000);
 
 interface Fixture {
   readonly root: string;
@@ -26,6 +32,8 @@ interface Fixture {
   // How the daemon answers a boundary request; and its status for the stopped-sandbox proof.
   readonly daemon: { boundary: "absent" | "refuse" | BoundaryResult; status: "unbound" | "absent" };
   readonly container: { present: boolean };
+  // The audit lines the boundary receipt check wrote.
+  readonly audit: AuditEntryInput[];
 }
 
 function statusUnbound(): DaemonStatus {
@@ -52,6 +60,7 @@ function fixture(t: TestContext): Fixture {
   const calls: Fixture["calls"] = { boundary: [], connects: 0, inspected: [] };
   const daemon: Fixture["daemon"] = { boundary: "absent", status: "absent" };
   const container = { present: false };
+  const audit: AuditEntryInput[] = [];
   const client: DaemonClient = {
     status: () => (daemon.status === "unbound" ? Promise.resolve(statusUnbound()) : Promise.reject(new DaemonAbsentError())),
     up: () => Promise.reject(new RealmError("REALM_NOT_ACTIVE")),
@@ -78,6 +87,12 @@ function fixture(t: TestContext): Fixture {
       return Promise.resolve(container.present ? { State: { Status: "exited" } } : null);
     },
     listContainersByLabel: () => Promise.resolve([]),
+    now: () => NOW,
+    receiptAuthority: TEST_AUTHORITY_SOURCE,
+    receiptAudit: (entry) => {
+      audit.push(entry);
+    },
+    receiptEvents: { emit: () => undefined, emitDraft: () => undefined, attachBus: () => () => undefined },
     requestBoundary: (socketPath, selection, params) => {
       calls.boundary.push({ socketPath, selection, params });
       if (daemon.boundary === "absent") {
@@ -89,7 +104,7 @@ function fixture(t: TestContext): Fixture {
       return Promise.resolve(daemon.boundary);
     },
   };
-  return { root, workspace, stateDir, sessionId: selectionOf(workspace).sessionId, deps, calls, daemon, container };
+  return { root, workspace, stateDir, sessionId: selectionOf(workspace).sessionId, deps, calls, daemon, container, audit };
 }
 
 const run = (fx: Fixture, ...words: string[]) => runCheckpointCommand(words, fx.deps);
@@ -178,21 +193,50 @@ void test("boundary: a daemon that is absent from the socket but answers status 
   assert.deepEqual(fx.calls.inspected, [], "an answering status is the proof; Podman is not consulted");
 });
 
-function receiptFile(fx: Fixture, name: string, overrides: { workspace?: string; sessionId?: string; tamper?: boolean } = {}): { path: string; digest: string } {
+interface ReceiptOverrides {
+  workspace?: string;
+  sessionId?: string;
+  tamper?: boolean;
+  issuedAt?: Date;
+  signer?: ReturnType<typeof newTestSigner>;
+  // A body edited after issuance with its digest recomputed (an unkeyed sha256), so only the signature is wrong.
+  recompute?: boolean;
+}
+
+function receiptFile(fx: Fixture, name: string, overrides: ReceiptOverrides = {}): { path: string; digest: string } {
   const receipt = issueBindingReceipt({
     workspace: overrides.workspace ?? selectionOf(fx.workspace).workspaceRoot,
     sessionId: overrides.sessionId ?? fx.sessionId,
     host: "muse-ssh",
-    checks: [{ id: "workspace-bound", outcome: "pass" }],
-    issuedAt: new Date("2020-01-01T00:00:00.000Z"),
+    checks: [
+      { id: "daemon-session-active", outcome: "pass" },
+      { id: "designated-broker-live", outcome: "pass" },
+    ],
+    issuedAt: overrides.issuedAt ?? ISSUED,
+    instance: TEST_INSTANCE,
+    signer: overrides.signer ?? TEST_SIGNER,
   });
-  const body = overrides.tamper === true ? { ...receipt, host: "muse-ssh", ttlSeconds: 31, expiresAt: "2020-01-01T00:00:31.000Z" } : receipt;
+  let body: unknown = receipt;
+  let digest = receipt.digest;
+  if (overrides.tamper === true) {
+    body = { ...receipt, ttlSeconds: 31, expiresAt: new Date(ISSUED.getTime() + 31_000).toISOString() };
+  }
+  if (overrides.recompute === true) {
+    const edited = {
+      ...receipt,
+      issuedAt: new Date(ISSUED.getTime() + 1000).toISOString(),
+      expiresAt: new Date(ISSUED.getTime() + 901_000).toISOString(),
+      digest: "",
+    };
+    digest = bindingReceiptDigest(edited);
+    body = { ...edited, digest };
+  }
   const path = join(fx.root, name);
   writeFileSync(path, JSON.stringify(body));
-  return { path, digest: bindingReceiptDigest(receipt) };
+  return { path, digest };
 }
 
-void test("boundary: a receipt of the project is recorded by its digest, even after its own window closed", async (t) => {
+void test("boundary: a verified receipt of the project is recorded by its digest and its verdict is audited", async (t) => {
   const fx = fixture(t);
   const receipt = receiptFile(fx, "receipt.json");
   const result = await run(fx, "boundary", "--workspace", fx.workspace, "--phase", "plan", "--receipt", receipt.path);
@@ -201,14 +245,24 @@ void test("boundary: a receipt of the project is recorded by its digest, even af
   const lineage = await run(fx, "lineage", "--session", fx.sessionId, "--json");
   const nodes = json(lineage.stdout)["nodes"] as { receiptDigest?: string }[];
   assert.equal(nodes[0]?.receiptDigest, receipt.digest);
+  assert.deepEqual(
+    fx.audit.map((line) => [line.sessionId, line.tool, line.phase, line.outcome, line.sha256]),
+    [
+      [fx.sessionId, "binding.verify", "admission", "ok", receipt.digest],
+      [fx.sessionId, "binding.verify", "result", "ok", receipt.digest],
+    ],
+  );
 });
 
-void test("boundary: a receipt that is tampered, of another project, or not a receipt is refused before anything happens", async (t) => {
+void test("boundary: a receipt that is forged, expired, of another project or not a receipt is refused before anything happens", async (t) => {
   const fx = fixture(t);
   const cases: [string, string, string][] = [
     ["tampered", receiptFile(fx, "t.json", { tamper: true }).path, "SCHEMA_INVALID"],
     ["other session", receiptFile(fx, "s.json", { sessionId: "p999999999999" }).path, "POLICY_DENIED"],
     ["other workspace", receiptFile(fx, "w.json", { workspace: join(fx.root, "elsewhere") }).path, "POLICY_DENIED"],
+    ["expired", receiptFile(fx, "x.json", { issuedAt: new Date("2020-01-01T00:00:00.000Z") }).path, "POLICY_DENIED"],
+    ["forged: digest recomputed, not signed", receiptFile(fx, "f.json", { recompute: true }).path, "POLICY_DENIED"],
+    ["signed by another key", receiptFile(fx, "k.json", { signer: newTestSigner() }).path, "POLICY_DENIED"],
     ["missing file", join(fx.root, "absent.json"), "SCHEMA_INVALID"],
   ];
   writeFileSync(join(fx.root, "junk.json"), "{ not json");
@@ -219,6 +273,30 @@ void test("boundary: a receipt that is tampered, of another project, or not a re
     assert.equal(result.stdout, `${code}\n`, name);
   }
   assert.deepEqual(fx.calls.boundary, [], "no request was made");
+  assert.equal(existsSync(join(fx.stateDir, "checkpoints")), false);
+  const refusals = fx.audit.filter((line) => line.phase === "result" && line.outcome === "POLICY_DENIED");
+  assert.equal(refusals.length, 6, "each presented receipt that parsed and was refused left a denied result line");
+});
+
+void test("boundary: with no trusted key, or an audit chain that refuses, no receipt digest is recorded", async (t) => {
+  const fx = fixture(t);
+  const receipt = receiptFile(fx, "receipt.json");
+  const words = ["boundary", "--workspace", fx.workspace, "--phase", "plan", "--receipt", receipt.path];
+  const noKey = await runCheckpointCommand(words, {
+    ...fx.deps,
+    receiptAuthority: { ...TEST_AUTHORITY_SOURCE, signerPublicKey: () => undefined },
+  });
+  assert.equal(noKey.exitCode, 1);
+  assert.equal(noKey.stdout, "POLICY_DENIED\n");
+  const unrecorded = await runCheckpointCommand(words, {
+    ...fx.deps,
+    receiptAudit: () => {
+      throw new Error("audit chain unavailable");
+    },
+  });
+  assert.equal(unrecorded.exitCode, 1);
+  assert.equal(unrecorded.stdout, "AUDIT_WRITE_FAILED\n");
+  assert.deepEqual(fx.calls.boundary, []);
   assert.equal(existsSync(join(fx.stateDir, "checkpoints")), false);
 });
 

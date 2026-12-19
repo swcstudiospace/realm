@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
 import {
   BINDING_RECEIPT_CONTRACT_ID,
+  BINDING_RECEIPT_DEFAULT_SKEW_SECONDS,
   BINDING_RECEIPT_DEFAULT_TTL_SECONDS,
   BINDING_RECEIPT_MAX_TTL_SECONDS,
   BINDING_RECEIPT_MIN_TTL_SECONDS,
@@ -12,9 +14,11 @@ import {
   isBindingReceipt,
   issueBindingReceipt,
   verifyBindingReceipt,
+  verifyBindingReceiptAtBoundary,
   type BindingCheck,
   type BindingReceipt,
 } from "../../src/core/binding-receipt.js";
+import { TEST_AUTHORITY, TEST_INSTANCE, TEST_SIGNER, TEST_SIGNER_HEX, newTestSigner, publicKeyHexOf } from "../support/receipt-keys.js";
 
 const ISSUED = new Date("2026-12-18T00:00:00.000Z");
 const CHECKS: readonly BindingCheck[] = [
@@ -29,8 +33,25 @@ function issue(overrides: Partial<Parameters<typeof issueBindingReceipt>[0]> = {
     host: "muse-ssh",
     checks: CHECKS,
     issuedAt: ISSUED,
+    instance: TEST_INSTANCE,
+    signer: TEST_SIGNER,
     ...overrides,
   });
+}
+
+// A receipt body changed by the holder of the trusted key: the digest is recomputed and the new digest signed, so only the
+// contract's other rules (host, check set, binding, instance, window) can refuse it.
+function resigned(base: BindingReceipt, changes: Partial<BindingReceipt>): BindingReceipt {
+  const body: BindingReceipt = { ...base, ...changes, digest: "", signature: "" };
+  const digest = bindingReceiptDigest(body);
+  const signature = Buffer.from(TEST_SIGNER.sign(Buffer.from(`realm-binding-receipt-signature\n${digest}`, "utf8"))).toString("hex");
+  return { ...body, digest, signature };
+}
+
+// A body changed by anyone: the digest is recomputed (it is an unkeyed sha256) but the signature is the original's.
+function recomputed(base: BindingReceipt, changes: Partial<BindingReceipt>): BindingReceipt {
+  const body: BindingReceipt = { ...base, ...changes, digest: "" };
+  return { ...body, digest: bindingReceiptDigest(body) };
 }
 
 function present(
@@ -42,13 +63,14 @@ function present(
     sessionId: "pc12306457de6",
     now: new Date(ISSUED.getTime() + 60_000),
     bindingLive: true,
+    authority: TEST_AUTHORITY,
     ...overrides,
   });
 }
 
 void test("the contract ids are the published literals (SPE-51387)", () => {
   assert.equal(BINDING_RECEIPT_CONTRACT_ID, "realm-binding-receipt");
-  assert.equal(BINDING_RECEIPT_VERSION, "1.0");
+  assert.equal(BINDING_RECEIPT_VERSION, "1.1");
   assert.equal(BINDING_RECEIPT_PURPOSE, "phase-start");
   assert.equal(BINDING_RECEIPT_DEFAULT_TTL_SECONDS, 900);
   assert.equal(BINDING_RECEIPT_MIN_TTL_SECONDS, 30);
@@ -102,7 +124,7 @@ void test("a valid receipt presented inside its window over a live binding is ac
   assert.deepEqual(verdict, {
     accepted: true,
     contractId: "realm-binding-receipt",
-    contractVersion: "1.0",
+    contractVersion: "1.1",
     reason: "accepted",
   });
   assert.ok(Object.isFrozen(verdict));
@@ -178,31 +200,38 @@ void test("a forged fail-check receipt with recomputed digests is malformed, not
   assert.equal(present(forged).reason, "malformed");
 });
 
-void test("a forged receipt for another host with recomputed digests is a binding mismatch (F-1)", () => {
-  const receipt = issue();
-  const body = { ...receipt, host: "evil-host", digest: "" };
-  const forged = { ...body, digest: bindingReceiptDigest(body) };
+void test("a receipt for another host is a binding mismatch even when signed by the trusted key (F-1)", () => {
+  const forged = resigned(issue(), { host: "evil-host" });
   assert.equal(present(forged).accepted, false);
   assert.equal(present(forged).reason, "binding-mismatch");
 });
 
-void test("a forged receipt with an arbitrary all-pass check set is a binding mismatch (F-2)", () => {
+void test("a signed receipt with an arbitrary all-pass check set is a binding mismatch (F-2)", () => {
   const receipt = issue();
   const forgedChecks: readonly BindingCheck[] = [{ id: "dummy-check", outcome: "pass" }];
-  const forgedBody = { ...receipt, checks: forgedChecks, checksDigest: bindingChecksDigest(forgedChecks), digest: "" };
-  const forged = { ...forgedBody, digest: bindingReceiptDigest(forgedBody) };
+  const forged = resigned(receipt, { checks: forgedChecks, checksDigest: bindingChecksDigest(forgedChecks) });
   assert.equal(present(forged).accepted, false);
   assert.equal(present(forged).reason, "binding-mismatch");
 });
 
-void test("refusal order: shape, then digest, then binding, then window, then liveness (SPE-51387)", () => {
+void test("refusal order: shape, then digest, then signature, then binding, then instance, then window, then liveness (SPE-51387)", () => {
   const receipt = issue({ ttlSeconds: 30 });
   // Expired AND tampered: the digest speaks first.
   assert.equal(
     present({ ...receipt, host: "muse-code" }, { now: new Date(ISSUED.getTime() + 60_000) }).reason,
     "digest-mismatch",
   );
-  // Expired AND wrong seam: the binding speaks before the window.
+  // Expired AND unsigned: the signature speaks before the binding and the window.
+  assert.equal(
+    present(recomputed(receipt, { host: "muse-code" }), { now: new Date(ISSUED.getTime() + 60_000) }).reason,
+    "unauthenticated",
+  );
+  // Expired AND a superseded instance: the instance speaks before the window.
+  assert.equal(
+    present(receipt, { now: new Date(ISSUED.getTime() + 60_000), authority: { ...TEST_AUTHORITY, instance: { epoch: "f".repeat(64), fencingCounter: 3 } } }).reason,
+    "binding-superseded",
+  );
+  // Expired AND wrong seam: the binding speaks before the instance and the window.
   assert.equal(
     present(receipt, { workspace: "/elsewhere", now: new Date(ISSUED.getTime() + 60_000) }).reason,
     "binding-mismatch",
@@ -230,6 +259,15 @@ void test("every shape-guard arm refuses its own malformed field (SPE-51387)", (
     { ...receipt, checks: [["daemon-session-active"]] },
     { ...receipt, checks: [{ id: "daemon-session-active" }] },
     { ...receipt, checks: [{ id: "daemon-session-active", outcome: "pass", extra: true }] },
+    { ...receipt, epoch: "not-a-digest" },
+    { ...receipt, fencingCounter: -1 },
+    { ...receipt, fencingCounter: 1.5 },
+    { ...receipt, signer: "abc" },
+    { ...receipt, signature: "abc" },
+    { ...receipt, workspace: "/root/src/repos/agent-realm/" },
+    { ...receipt, workspace: "/root//agent-realm" },
+    { ...receipt, workspace: "/root/./agent-realm" },
+    { ...receipt, workspace: "/root/agent\nrealm" },
   ]) {
     assert.equal(isBindingReceipt(bad), false, JSON.stringify(bad));
     assert.equal(present(bad).reason, "malformed", JSON.stringify(bad));
@@ -244,4 +282,94 @@ void test("the digest recompute tolerates an absent field via the canonical null
   const receipt = issue();
   const absent = { ...receipt, workspace: undefined as unknown as string };
   assert.equal(typeof bindingReceiptDigest(absent), "string");
+});
+
+void test("a forgery with a recomputed digest and the right host, check set and binding is unauthenticated (FF-R-1)", () => {
+  const receipt = issue();
+  // Anyone who knows the workspace path can build this body and recompute its sha256; none can sign it.
+  const forged = recomputed(receipt, { issuedAt: "2026-12-18T00:00:30.000Z", expiresAt: "2026-12-18T00:15:30.000Z" });
+  assert.equal(isBindingReceipt(forged), true);
+  assert.equal(present(forged).accepted, false);
+  assert.equal(present(forged).reason, "unauthenticated");
+});
+
+void test("a receipt signed by another key, or naming another signer, is unauthenticated (FF-R-1)", () => {
+  const other = newTestSigner();
+  const foreign = issue({ signer: other });
+  assert.equal(present(foreign).reason, "unauthenticated", "the signer is not the key the verifier trusts");
+  const trustingOther = present(foreign, { authority: { ...TEST_AUTHORITY, signerPublicKey: publicKeyHexOf(other) } });
+  assert.equal(trustingOther.accepted, true, "a verifier that trusts that key accepts its receipts");
+  // Naming the other key does not move a signature: the signer is in the digest body, and a bad signature under the trusted
+  // other key verifies nothing.
+  assert.equal(present({ ...issue(), signer: publicKeyHexOf(other) }).reason, "digest-mismatch");
+  const garbled = { ...foreign, signature: "0".repeat(128) };
+  assert.equal(present(garbled, { authority: { ...TEST_AUTHORITY, signerPublicKey: publicKeyHexOf(other) } }).reason, "unauthenticated");
+});
+
+void test("a verifier that trusts no key refuses every receipt as unauthenticated (FF-R-1)", () => {
+  const verdict = present(issue(), { authority: { signerPublicKey: undefined, instance: TEST_INSTANCE } });
+  assert.equal(verdict.reason, "unauthenticated");
+});
+
+void test("a receipt of an earlier binding instance is superseded: down/up, a reap or a fence invalidates it (FF-R-2)", () => {
+  const receipt = issue();
+  const next = { signerPublicKey: TEST_SIGNER_HEX };
+  assert.equal(present(receipt, { authority: { ...next, instance: { ...TEST_INSTANCE, epoch: "f".repeat(64) } } }).reason, "binding-superseded");
+  assert.equal(
+    present(receipt, { authority: { ...next, instance: { ...TEST_INSTANCE, fencingCounter: TEST_INSTANCE.fencingCounter + 1 } } }).reason,
+    "binding-superseded",
+  );
+  assert.equal(present(receipt, { authority: { ...next, instance: undefined } }).reason, "binding-superseded", "an unreadable instance fails closed");
+  assert.equal(present(receipt, { authority: { ...next, instance: TEST_INSTANCE } }).accepted, true);
+});
+
+void test("the instance is part of the digest: moving a receipt to another instance is a digest mismatch (FF-R-2)", () => {
+  const receipt = issue();
+  assert.equal(present({ ...receipt, epoch: "f".repeat(64) }).reason, "digest-mismatch");
+  assert.equal(present({ ...receipt, fencingCounter: receipt.fencingCounter + 1 }).reason, "digest-mismatch");
+});
+
+void test("the window is widened by the stated leeway on both sides and by no more than the bound (FF-R-11)", () => {
+  const receipt = issue({ ttlSeconds: 30 });
+  const at = (offsetMs: number, skewSeconds?: number) =>
+    present(receipt, { now: new Date(ISSUED.getTime() + offsetMs), ...(skewSeconds === undefined ? {} : { skewSeconds }) }).reason;
+  assert.equal(at(-10_000), "not-yet-valid", "no leeway by default");
+  assert.equal(at(-10_000, 10), "accepted", "a clock 10 s behind is inside a 10 s leeway");
+  assert.equal(at(-10_001, 10), "not-yet-valid");
+  assert.equal(at(30_000), "expired");
+  assert.equal(at(30_000 + 9_999, 10), "accepted", "a clock 10 s ahead is inside a 10 s leeway");
+  assert.equal(at(30_000 + 10_000, 10), "expired");
+  // A leeway beyond the bound is clamped to it (300 s), and a negative or NaN one is no leeway.
+  assert.equal(at(30_000 + 299_000, 100_000), "accepted");
+  assert.equal(at(30_000 + 300_000, 100_000), "expired");
+  assert.equal(at(30_000, -5), "expired");
+  assert.equal(at(30_000, Number.NaN), "expired");
+  assert.equal(BINDING_RECEIPT_DEFAULT_SKEW_SECONDS, 30);
+});
+
+void test("a receipt carries the canonical workspace only: a trailing slash or a dot segment cannot be issued (FF-R-9)", () => {
+  for (const workspace of ["/root/ws/", "/root//ws", "/root/./ws", "/root/ws/..", "/", "/root/w\u0000s"]) {
+    assert.throws(() => issue({ workspace }), /workspace/, workspace);
+  }
+});
+
+void test("the boundary seam checks signature, binding and window but not the instance or liveness (FF-R-3)", () => {
+  const receipt = issue();
+  const boundary = (value: unknown, overrides: Partial<Parameters<typeof verifyBindingReceiptAtBoundary>[1]> = {}) =>
+    verifyBindingReceiptAtBoundary(value, {
+      workspace: "/root/src/repos/agent-realm",
+      sessionId: "pc12306457de6",
+      now: new Date(ISSUED.getTime() + 60_000),
+      signerPublicKey: TEST_SIGNER_HEX,
+      ...overrides,
+    });
+  assert.equal(boundary(receipt).accepted, true, "a stopped session has no instance and no live binding to compare");
+  assert.equal(boundary(recomputed(receipt, { host: "muse-code" })).reason, "unauthenticated");
+  assert.equal(boundary(resigned(receipt, { host: "muse-code" })).reason, "binding-mismatch");
+  assert.equal(boundary(receipt, { sessionId: "p000000000000" }).reason, "binding-mismatch");
+  assert.equal(boundary(receipt, { now: new Date(ISSUED.getTime() + 15 * 60_000) }).reason, "expired");
+  assert.equal(boundary(receipt, { now: new Date(ISSUED.getTime() + 15 * 60_000 + 5_000), skewSeconds: 10 }).reason, "accepted");
+  assert.equal(boundary(receipt, { signerPublicKey: undefined }).reason, "unauthenticated");
+  assert.equal(boundary({ ...receipt, ttlSeconds: 60 }).reason, "malformed");
+  assert.equal(boundary({ ...receipt, host: "muse-code" }).reason, "digest-mismatch");
 });

@@ -9,6 +9,7 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { appendAudit } from "../../src/audit/log.js";
 import { issueBindingReceipt, type BindingReceipt } from "../../src/core/binding-receipt.js";
+import { TEST_AUTHORITY, TEST_INSTANCE, TEST_SIGNER } from "./receipt-keys.js";
 import { makeRealmError, type ErrorCode } from "../../src/core/errors.js";
 import type { ScratchItem } from "../../src/core/reset-contract.js";
 import { bindRoot } from "../../src/fs/root.js";
@@ -187,14 +188,16 @@ export class FakeDriver {
             { id: "designated-broker-live", outcome: "pass" },
           ],
           issuedAt: FIXED_NOW,
+          instance: TEST_INSTANCE,
+          signer: TEST_SIGNER,
         });
         this.issued.push(receipt);
         this.receipts.push(receipt.digest);
         return receipt;
       },
-      bindingLive: async (receipt) => {
+      bindingPresentation: async (receipt) => {
         await this.#enter("live", `live:${receipt.sessionId}`);
-        return sandboxRunning(receipt.sessionId);
+        return { live: sandboxRunning(receipt.sessionId), authority: TEST_AUTHORITY };
       },
       checkpoints: {
         snapshot: async (label) => {

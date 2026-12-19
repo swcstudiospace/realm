@@ -10,6 +10,7 @@ import { runPreflightCommand, type PreflightDeps } from "../../src/cli/preflight
 import { isBindingReceipt } from "../../src/core/binding-receipt.js";
 import type { EventEmitter } from "../../src/events/emitter.js";
 import { eventsDirOf, readSpool } from "../../src/events/spool.js";
+import { TEST_AUTHORITY_SOURCE } from "../support/receipt-keys.js";
 
 type EmitInput = Parameters<EventEmitter["emit"]>[0];
 
@@ -26,6 +27,9 @@ function deps(overrides: Partial<PreflightDeps> = {}): PreflightDeps {
     now: () => T0,
     statusOf: () => Promise.resolve({ state: "active", sessionId: SESSION }),
     brokerLive: () => Promise.resolve(true),
+    authority: TEST_AUTHORITY_SOURCE,
+    realpathOf: (path) => path,
+    audit: () => undefined,
     ...overrides,
   };
 }

@@ -30,6 +30,7 @@
 //
 // A cleanup that fails after the commit is one `warning:` line on stderr; the exit code stays 0.
 
+import type { AuditEntryInput } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
 import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { loadPolicyFile } from "../core/policy.js";
@@ -62,6 +63,8 @@ import {
 } from "../quotas/quotas.js";
 import { controlSocketPath, isSessionId, type EnvironmentLike } from "../session/paths.js";
 import type { CliResult } from "./main.js";
+import type { ReceiptAuthoritySource } from "./receipt-authority.js";
+import type { EventEmitter } from "../events/emitter.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import { lookupPairs, recordPair, type CheckpointPairInput } from "../session/pairs.js";
 
@@ -92,6 +95,12 @@ export interface CheckpointDeps {
   // Asks the daemon for a boundary snapshot (default requestBoundarySnapshot). A daemon that is not there rejects with
   // DaemonAbsentError, and the command then runs the snapshot in this process, under the same stopped-sandbox proof.
   readonly requestBoundary?: typeof requestBoundarySnapshot;
+  // The clock, the receipt authority, the audit writer and the events sink of the boundary receipt check (default: the wall
+  // clock and the state directory's own). Test seams.
+  readonly now?: () => Date;
+  readonly receiptAuthority?: ReceiptAuthoritySource;
+  readonly receiptAudit?: (entry: AuditEntryInput) => void;
+  readonly receiptEvents?: EventEmitter;
 }
 
 interface CheckpointArgs {
@@ -350,7 +359,16 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
   let args: CheckpointArgs | BoundaryArgs = parsed;
   if (parsed.command === "boundary" && parsed.receiptFile !== undefined) {
     try {
-      args = { ...parsed, receiptDigest: readReceiptDigest(parsed.receiptFile, selection) };
+      args = {
+        ...parsed,
+        receiptDigest: readReceiptDigest(parsed.receiptFile, selection, {
+          stateDir: stateRoot,
+          now: deps.now ?? (() => new Date()),
+          authority: deps.receiptAuthority,
+          audit: deps.receiptAudit,
+          events: deps.receiptEvents,
+        }),
+      };
     } catch (error) {
       return refusal(error);
     }

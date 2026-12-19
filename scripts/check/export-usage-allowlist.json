@@ -194,6 +194,11 @@
     },
     {
       "file": "src/core/lifecycle-contract.ts",
+      "name": "programmeStateOf",
+      "reason": "Realm 20 E3 published contract surface (SPE-51388, FF-R-10): derives the programme-plane state of a session from its daemon state and the binding, checkpoint and ended-run facts; kept as a documented seam, referenced only by tests until a status surface reports programme states"
+    },
+    {
+      "file": "src/core/lifecycle-contract.ts",
       "name": "transitionVerdict",
       "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the transition verdict over the published contract; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
     },

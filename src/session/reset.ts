@@ -33,7 +33,7 @@
 
 import { checkAuditFile } from "../audit/chain.js";
 import { appendAudit } from "../audit/log.js";
-import { verifyBindingReceipt, type BindingReceipt } from "../core/binding-receipt.js";
+import { verifyBindingReceipt, type BindingReceipt, type ReceiptAuthority } from "../core/binding-receipt.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import {
   issueResetReceipt,
@@ -110,9 +110,10 @@ export interface ResetPorts {
   readonly readScratch: (sessionId: string) => Promise<readonly ScratchItem[]>;
   // Issues a binding receipt through the preflight service (src/cli/preflight.ts); a failed evaluation rejects.
   readonly issueBindingReceipt: (workspaceRoot: string, sessionId: string) => Promise<BindingReceipt>;
-  // Whether the seam accepts the receipt's binding as live now (the preflight `--verify` path re-evaluates the daemon session
-  // and the designated broker): the one fact the receipt verdict needs besides the receipt itself.
-  readonly bindingLive: (receipt: BindingReceipt) => Promise<boolean>;
+  // The facts the receipt verdict needs besides the receipt itself: whether the seam accepts the receipt's binding as live now
+  // (the preflight `--verify` path re-evaluates the daemon session and the designated broker), and the verifier's own authority
+  // (the key it trusts and the session's binding instance now).
+  readonly bindingPresentation: (receipt: BindingReceipt) => Promise<{ readonly live: boolean; readonly authority: ReceiptAuthority }>;
   readonly checkpoints: ResetCheckpointOps;
 }
 
@@ -565,12 +566,13 @@ async function verifyStep(ctx: Context, journal: ResetJournal): Promise<ResetJou
     throw makeRealmError("REALM_NOT_ACTIVE");
   }
   const receipt = await within(() => deps.ports.issueBindingReceipt(inventory.workspaceRoot, sessionId), ctx.bounds.readMs);
-  const live = await within(() => deps.ports.bindingLive(receipt), ctx.bounds.readMs);
+  const presented = await within(() => deps.ports.bindingPresentation(receipt), ctx.bounds.readMs);
   const verdict = verifyBindingReceipt(receipt, {
     workspace: inventory.workspaceRoot,
     sessionId,
     now: deps.now(),
-    bindingLive: live,
+    bindingLive: presented.live,
+    authority: presented.authority,
   });
   if (!verdict.accepted) {
     throw makeRealmError("REALM_NOT_ACTIVE");
