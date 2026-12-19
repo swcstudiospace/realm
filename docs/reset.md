@@ -71,7 +71,7 @@ The journal is one file per session, `<state>/resets/<session id>.json`, publish
 - `rolled-back`: a step failed and the rollback restored the session. `failure` names the step and the catalogue code.
 - `rollback-failed`: a step failed and the rollback itself failed (`rollbackError`). The journal and the pre-reset snapshot are kept; `realm reset rollback` retries.
 
-Each write names the content it replaces by hash, so two runs on one session cannot both advance: the second write is refused (`WRITE_NOT_ATOMIC`). A journal is parsed strictly on read, its inventory digest recomputed, and a journal that fails any check is `SCHEMA_INVALID`; it must name the session whose file it was read from. The file proves what the machinery recorded, not who wrote it.
+Each write names the content it replaces by hash, so two runs on one session cannot both advance: the second write is refused (`LOCK_CONFLICT`). A journal is parsed strictly on read, its inventory digest recomputed, and a journal that fails any check is `SCHEMA_INVALID`; it must name the session whose file it was read from. The file proves what the machinery recorded, not who wrote it.
 
 ### Resume
 

@@ -1,7 +1,7 @@
 // The Great-Reset journal (Realm 20, E18): one JSON file per session, <state>/resets/<sessionId>.json, that records which step
 // of a reset has completed. Every transition is published whole through the atomic writer (src/fs/atomic-write.ts: temp
 // file, fsync, rename, directory sync), and each write names the content it replaces by hash, so a process that finds the
-// journal changed under it is refused (WRITE_NOT_ATOMIC) instead of overwriting another run's record. A crash leaves the
+// journal changed under it is refused (LOCK_CONFLICT) instead of overwriting another run's record. A crash leaves the
 // last published journal, which is what makes a reset resumable: a step is recorded `done` only after its effect has
 // happened, and every step is idempotent, so a repeat of the step a crash interrupted is safe.
 //
@@ -264,7 +264,7 @@ export class ResetJournalStore {
   }
 
   // Publishes the journal over the content this store last read or wrote. A store that never read the journal expects none
-  // (a first write); any other change since is WRITE_NOT_ATOMIC.
+  // (a first write); any other change since is LOCK_CONFLICT.
   write(journal: ResetJournal): void {
     mkdirSync(this.#dir, { recursive: true, mode: PRIVATE_DIR_MODE });
     const text = `${JSON.stringify(journal, null, 2)}\n`;

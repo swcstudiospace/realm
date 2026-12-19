@@ -80,14 +80,14 @@ void test("a writer that did not see the current journal is refused instead of o
   const blind = new ResetJournalStore(dir, id);
   assert.throws(() => {
     blind.write(journalOf(id, { state: "committed" }));
-  }, codeIs("WRITE_NOT_ATOMIC"));
+  }, codeIs("LOCK_CONFLICT"));
   // One that read it may advance it, and the first writer, now stale, may not.
   const b = new ResetJournalStore(dir, id);
   assert.equal(b.read()?.state, "running");
   b.write(journalOf(id, { sandboxWasActive: false }));
   assert.throws(() => {
     a.write(journalOf(id, { state: "rolled-back" }));
-  }, codeIs("WRITE_NOT_ATOMIC"));
+  }, codeIs("LOCK_CONFLICT"));
   assert.equal(new ResetJournalStore(dir, id).read()?.sandboxWasActive, false);
 });
 
