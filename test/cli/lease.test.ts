@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { appendAudit } from "../../src/audit/log.js";
 import { runLeaseCommand } from "../../src/cli/lease.js";
 import { makeRealmError } from "../../src/core/errors.js";
 import { issueReapReceipt, reapReceiptDigest, type ReapReceipt } from "../../src/core/lease-contract.js";
@@ -31,6 +32,7 @@ function deps(reply: ControlReply | Error, extra: Partial<LeaseDeps> = {}): { re
     sent,
     deps: {
       socketPath: "/run/realm.sock",
+      stateDir: "/run/realm-state-absent",
       timeoutMs: undefined,
       send: (socketPath, request, timeoutMs) => {
         sent.push({ socketPath, request, timeoutMs });
@@ -70,6 +72,7 @@ void test("E5: lease sends the lease control request for the workspace's session
     [["acquire", "--holder", "driver-a", "--workspace", ws], { op: "acquire", holder: "driver-a" }],
     [["renew", "--workspace", ws, "--token", "7", "--holder", "driver-a"], { op: "renew", holder: "driver-a", token: 7 }],
     [["release", "--holder", "driver-a", "--token", "7", "--workspace", ws], { op: "release", holder: "driver-a", token: 7 }],
+    [["recover", "--workspace", ws], { op: "recover" }],
   ];
   for (const [words, params] of cases) {
     const d = deps({ id: 1, result: { op: params["op"], ok: true } });
@@ -94,6 +97,8 @@ void test("E5: lease refuses a malformed command line with usage and exit 2, sen
     ["status", "--workspace", "relative/path"],
     ["status", "--workspace", ws, "--workspace", ws],
     ["status", "--workspace", ws, "--holder", "driver-a"],
+    ["recover", "--workspace", ws, "--holder", "driver-a"],
+    ["recover"],
     ["acquire", "--workspace", ws],
     ["acquire", "--holder", "bad holder!", "--workspace", ws],
     ["renew", "--holder", "driver-a", "--workspace", ws],
@@ -104,6 +109,7 @@ void test("E5: lease refuses a malformed command line with usage and exit 2, sen
     ["verify", "--audit-digest", "a".repeat(64)],
     ["verify", "receipt.json", "--audit-digest", "short"],
     ["verify", "receipt.json", "--bogus", "1"],
+    ["verify", "receipt.json", "--offline", "--offline"],
   ]) {
     const result = await runLeaseCommand(words, d.deps);
     assert.equal(result.exitCode, 2, words.join(" "));
@@ -134,13 +140,14 @@ void test("E5: a daemon refusal exits 1 with its catalogue code on stdout; a mis
 
 void test("E5: verify accepts a genuine receipt, and prints the recomputed digest to compare with the audit chain line", async () => {
   const genuine = receipt();
-  const result = await runLeaseCommand(["verify", "receipt.json"], deps({ id: 1, result: {} }, fileOf(genuine)).deps);
+  const result = await runLeaseCommand(["verify", "receipt.json", "--offline"], deps({ id: 1, result: {} }, fileOf(genuine)).deps);
   assert.equal(result.exitCode, 0);
   assert.deepEqual(JSON.parse(result.stdout), {
     accepted: true,
     contractId: "realm-session-lease",
     contractVersion: "1.0",
     reason: "accepted",
+    anchor: "skipped",
     recomputedDigest: genuine.digest,
   });
   const matched = await runLeaseCommand(["verify", "receipt.json", "--audit-digest", genuine.digest], deps({ id: 1, result: {} }, fileOf(genuine)).deps);
@@ -159,7 +166,7 @@ void test("E5: verify refuses a tampered receipt, a re-digested one against the 
   assert.equal(reasonOf(auditMismatch.stdout), "audit-mismatch");
   const malformed = await runLeaseCommand(["verify", "receipt.json"], deps({ id: 1, result: {} }, { readReceiptFile: () => "not json" }).deps);
   assert.equal(malformed.exitCode, 1);
-  assert.deepEqual(JSON.parse(malformed.stdout), { accepted: false, contractId: "realm-session-lease", contractVersion: "1.0", reason: "malformed" });
+  assert.deepEqual(JSON.parse(malformed.stdout), { accepted: false, contractId: "realm-session-lease", contractVersion: "1.0", reason: "malformed", anchor: "skipped" });
 });
 
 void test("E5: verify reads the named file, and an unreadable file is a usage-class failure that sends nothing", async (t) => {
@@ -167,10 +174,37 @@ void test("E5: verify reads the named file, and an unreadable file is a usage-cl
   const path = join(dir, "reap.json");
   writeFileSync(path, JSON.stringify(receipt()));
   const d = deps({ id: 1, result: {} });
-  const fromDisk = await runLeaseCommand(["verify", path], d.deps);
+  const fromDisk = await runLeaseCommand(["verify", path, "--offline"], d.deps);
   assert.equal(fromDisk.exitCode, 0, fromDisk.stderr);
   const absent = await runLeaseCommand(["verify", join(dir, "absent.json")], d.deps);
   assert.equal(absent.exitCode, 2);
   assert.match(absent.stderr, /could not be read/);
   assert.equal(d.sent.length, 0, "verify is offline");
+});
+
+void test("FF-R-5: verify accepts a receipt only when the session's audit chain holds the daemon's result line for it", async (t) => {
+  const stateDir = workspace(t);
+  const genuine = receipt();
+  const forged: ReapReceipt = { ...genuine, holder: "someone-else" };
+  const redigested: ReapReceipt = { ...forged, digest: reapReceiptDigest(forged) };
+  const verify = (content: ReapReceipt): ReturnType<typeof runLeaseCommand> =>
+    runLeaseCommand(["verify", "receipt.json"], deps({ id: 1, result: {} }, { ...fileOf(content), stateDir }).deps);
+
+  const noChain = await verify(genuine);
+  assert.equal(noChain.exitCode, 1, "a receipt with no audit chain is not anchored");
+  assert.equal(reasonOf(noChain.stdout), "unanchored:no-chain");
+
+  appendAudit(stateDir, { sessionId: genuine.sessionId, tool: "session.reap.intent", outcome: "ok", phase: "result", sha256: genuine.digest });
+  assert.equal((await verify(genuine)).exitCode, 1, "an intent line is not the anchor");
+  appendAudit(stateDir, { sessionId: genuine.sessionId, tool: "session.reap", outcome: "TOOL_TIMEOUT", phase: "result", sha256: genuine.digest });
+  assert.equal((await verify(genuine)).exitCode, 1, "a failed reap anchors nothing");
+
+  appendAudit(stateDir, { sessionId: genuine.sessionId, tool: "session.reap", outcome: "ok", phase: "result", sha256: genuine.digest });
+  const anchored = await verify(genuine);
+  assert.equal(anchored.exitCode, 0, anchored.stdout);
+  assert.equal((JSON.parse(anchored.stdout) as { anchor: string }).anchor, "anchored");
+
+  const forgery = await verify(redigested);
+  assert.equal(forgery.exitCode, 1, "a re-digested forged body is self-consistent but the chain never named its digest");
+  assert.equal(reasonOf(forgery.stdout), "unanchored:not-anchored");
 });

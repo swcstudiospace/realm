@@ -1,8 +1,9 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { appendAudit } from "../../src/audit/log.js";
 import type { LeasePolicy } from "../../src/contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../../src/core/errors.js";
 import { verifyReapReceipt, type LeaseView, type ReapReceipt } from "../../src/core/lease-contract.js";
@@ -333,9 +334,14 @@ void test("E5: reap retries are bounded per session: three failed attempts, then
 });
 
 void test("E5: a failed audit write does not undo the reap, and is logged with the receipt digest", async () => {
+  // Only the result line fails: the intent line is the fail-closed journal (FF-L-9) and a reap whose intent cannot be
+  // recorded destroys nothing, which the test below pins.
   const r = rig({
-    audit: () => {
-      throw makeRealmError("AUDIT_WRITE_FAILED");
+    audit: (dir, entry) => {
+      if (entry.tool === "session.reap") {
+        throw makeRealmError("AUDIT_WRITE_FAILED");
+      }
+      appendAudit(dir, entry);
     },
   });
   acquire(r, "driver-a");
@@ -493,4 +499,122 @@ void test("FF-L-1: the lease control method refuses an acquire while the session
   assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined }); }), "SESSION_FENCED");
   failReap = false;
   assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reaped`], "the retry still reaps the session");
+});
+
+void test("FF-L-8: an admitted call carries its lease: the recheck refuses once the lease is taken over, and the remaining life bounds an exec", () => {
+  const r = rig();
+  const driver = acquire(r, "driver-a");
+  const lease = r.service.guard({ sessionId: SESSION, tool: WRITE, fence: driver.token });
+  assert.ok(lease !== undefined, "a mutating call is admitted under a lease");
+  lease.recheck();
+  assert.equal(lease.remainingMs(), 30_000);
+  r.now += 10_000;
+  assert.equal(lease.remainingMs(), 20_000, "the bound shrinks with the lease");
+  r.now += 25_000;
+  assert.equal(lease.remainingMs(), 1_000, "an expired lease still leaves a deadline the watchdog can meet");
+  acquire(r, "driver-b");
+  assert.equal(codeOf(() => { lease.recheck(); }), "LEASE_STALE_TOKEN", "the takeover refuses the call that was admitted under the old token");
+  const rejects = r.auditLines(SESSION).filter((line) => line["tool"] === "lease.reject");
+  assert.deepEqual(rejects.map((line) => line["outcome"]), ["LEASE_STALE_TOKEN"]);
+  assert.equal(r.service.guard({ sessionId: SESSION, tool: { read: { path: "doc.txt" } }, fence: undefined }), undefined, "a read is not fenced and carries no lease");
+});
+
+void test("FF-L-8: a call admitted on an unleased session is refused at the recheck once another driver holds the lease", () => {
+  const r = rig();
+  const lease = r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined });
+  assert.ok(lease !== undefined);
+  assert.equal(lease.remainingMs(), undefined, "no lease to bound the exec by");
+  acquire(r, "driver-a");
+  assert.equal(codeOf(() => { lease.recheck(); }), "LEASE_HELD");
+});
+
+void test("FF-L-7: a reject line carries the verified principal of the call, and none when the call had no token", () => {
+  const r = rig();
+  const driver = acquire(r, "driver-a");
+  assert.equal(codeOf(() => r.service.guard({ sessionId: SESSION, tool: WRITE, fence: driver.token + 5, principal: { host: "omp", kid: "k1abc" } })), "LEASE_STALE_TOKEN");
+  assert.equal(codeOf(() => r.service.guard({ sessionId: SESSION, tool: WRITE, fence: driver.token + 5 })), "LEASE_STALE_TOKEN");
+  const rejects = r.auditLines(SESSION).filter((line) => line["tool"] === "lease.reject");
+  assert.equal(rejects[0]?.["host"], "omp");
+  assert.equal(rejects[0]["kid"], "k1abc");
+  assert.equal(rejects[1]?.["host"], undefined);
+});
+
+void test("FF-L-7: acquire, renew, release and every refusal are audited with the declared holder; recover is audited as the owner's", () => {
+  const r = rig();
+  const driver = acquire(r, "driver-a");
+  assert.equal(codeOf(() => r.service.control({ sessionId: SESSION, live: true, params: { op: "acquire", holder: "driver-a" } })), "LEASE_HELD", "the holder's own label is refused too");
+  assert.equal(codeOf(() => r.service.control({ sessionId: SESSION, live: true, params: { op: "renew", holder: "driver-a", token: driver.token + 1 } })), "LEASE_STALE_TOKEN");
+  r.service.control({ sessionId: SESSION, live: true, params: { op: "renew", holder: "driver-a", token: driver.token } });
+  r.service.control({ sessionId: SESSION, live: true, params: { op: "release", holder: "driver-a", token: driver.token } });
+  const lines = r.auditLines(SESSION).filter((line) => String(line["tool"]).startsWith("lease."));
+  assert.deepEqual(
+    lines.map((line) => `${String(line["tool"])}:${String(line["outcome"])}`),
+    ["lease.acquire:ok", "lease.acquire:LEASE_HELD", "lease.renew:LEASE_STALE_TOKEN", "lease.renew:ok", "lease.release:ok"],
+  );
+  assert.equal(lines.every((line) => line["path"] === "holder:driver-a"), true);
+  const recovered = r.service.control({ sessionId: SESSION, live: false, params: { op: "recover" } });
+  assert.deepEqual(recovered, { op: "recover", recovered: false });
+  assert.equal(r.auditLines(SESSION).at(-1)?.["tool"], "lease.recover");
+});
+
+void test("FF-L-10: the recover op quarantines an unreadable record without needing a live session", () => {
+  const r = rig();
+  acquire(r, "driver-a");
+  writeFileSync(join(r.stateDir, "leases", `${SESSION}.lease.json`), "{ corrupt");
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined }); }), "LEASE_STORE_FAILED");
+  const result = r.service.control({ sessionId: SESSION, live: false, params: { op: "recover" } });
+  assert.equal(result.op === "recover" && result.recovered, true);
+  assert.equal(codeOf(() => { r.service.guard({ sessionId: SESSION, tool: WRITE, fence: undefined }); }), undefined, "the session is unfenced again");
+  assert.equal(codeOf(() => r.service.control({ sessionId: SESSION, live: false, params: { op: "acquire", holder: "driver-b" } })), "REALM_NOT_ACTIVE", "recover is the one op that needs no live session");
+});
+
+void test("FF-L-9: the reap is journalled before the destroy: the intent line and the receipt exist when the destroy runs and stay when it fails", async () => {
+  const seen: string[] = [];
+  const ref: { rig?: Rig } = {};
+  let failReap = true;
+  const r = rig({
+    reap: () => {
+      const tools = (ref.rig?.auditLines(SESSION) ?? []).flatMap((line) => (typeof line["tool"] === "string" ? [line["tool"]] : []));
+      seen.push(...tools);
+      return failReap ? Promise.reject(makeRealmError("AGENTOS_STOP_FAILED")) : Promise.resolve();
+    },
+  });
+  ref.rig = r;
+  const driver = acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reap-failed`]);
+  assert.equal(seen.includes("session.reap.intent"), true, "the intent line was in the chain when the destroy ran");
+  const journals = readdirSync(join(r.stateDir, "leases")).filter((name) => name.startsWith(`${SESSION}.reap-${String(driver.token + 1)}-`));
+  assert.equal(journals.length, 1);
+  const journal = readFileSync(join(r.stateDir, "leases", journals[0] ?? ""), "utf8");
+  const journalled = JSON.parse(journal) as ReapReceipt;
+  assert.equal(r.store.readReap(SESSION), null, "the latest receipt is written only when the reap completes");
+  const failed = r.auditLines(SESSION).filter((line) => line["tool"] === "session.reap");
+  assert.deepEqual(failed.map((line) => line["outcome"]), ["AGENTOS_STOP_FAILED"], "a failed destroy writes a result line that anchors nothing");
+  failReap = false;
+  const outcomes = await r.service.tick();
+  const receipt = receiptOf(outcomes);
+  assert.equal(receipt.fencedToken, journalled.fencedToken);
+  const done = r.auditLines(SESSION).filter((line) => line["tool"] === "session.reap" && line["outcome"] === "ok");
+  assert.equal(done.length, 1);
+  assert.equal(done[0]?.["sha256"], receipt.digest);
+  assert.equal(r.store.readReap(SESSION)?.digest, receipt.digest);
+});
+
+void test("FF-L-9: a reap whose journal cannot be written destroys nothing", async () => {
+  const r = rig({
+    audit: (dir, entry) => {
+      if (entry.tool === "session.reap.intent") {
+        throw makeRealmError("AUDIT_WRITE_FAILED");
+      }
+      appendAudit(dir, entry);
+    },
+  });
+  acquire(r, "driver-a");
+  r.controller.mode = "unhealthy";
+  r.now += 61_000;
+  assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reap-failed`]);
+  assert.deepEqual(r.reaped, [], "the session was not destroyed without its intent on record");
+  assert.equal(r.metrics.snapshot().leases?.reapFailures, 1);
 });

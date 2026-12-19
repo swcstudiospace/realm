@@ -126,8 +126,9 @@ export async function requestBoundarySnapshot(
   socketPath: string,
   selection: ControlSelection,
   boundary: BoundaryParams,
+  fence?: number,
 ): Promise<BoundaryResult> {
-  const params = { selection: { workspaceRoot: selection.workspaceRoot, sessionId: selection.sessionId }, ...boundary };
+  const params = { selection: { workspaceRoot: selection.workspaceRoot, sessionId: selection.sessionId }, ...boundary, ...(fence === undefined ? {} : { fence }) };
   parseControlSelection("snapshot-boundary", params);
   const reply: ControlReply = await sendRequest(
     socketPath,

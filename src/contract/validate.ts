@@ -149,6 +149,10 @@ export interface LeasePolicy {
   readonly ttlMs: number;
   readonly heartbeatMs: number;
   readonly wedgeAfterMs: number;
+  // The longest a lease may live from its acquire, however often it is renewed (FF-L-5: no host acquires a lease by itself, so a
+  // holder that heartbeats forever would otherwise lock every other driver out). Optional: absent means the contract default
+  // (leaseMaxLifeMs, src/core/lease-contract.ts).
+  readonly maxLifeMs?: number;
 }
 
 // The SLO targets of the health policy key (Realm 20 E12). Each target is judged over the rolling window: statusP95Ms is the

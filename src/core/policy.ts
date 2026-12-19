@@ -147,11 +147,14 @@ function assertAbsoluteRoots(policy: Policy): void {
 }
 
 // E5: the schema bounds each leases member alone; the cross-member order (a driver heartbeats faster than its lease expires,
-// and the wedge bound is not shorter than the lease) is checked here. The detail names the rule, never a value.
+// the wedge bound is not shorter than the lease, and a maximum lease life is not shorter than one ttl) is checked here. The detail names the rule, never a value.
 function assertLeaseBounds(policy: Policy): void {
   const leases = policy.leases;
   if (leases !== undefined && !(leases.heartbeatMs < leases.ttlMs && leases.ttlMs <= leases.wedgeAfterMs)) {
     throw new SchemaInvalidError("/leases must satisfy heartbeatMs < ttlMs <= wedgeAfterMs");
+  }
+  if (leases?.maxLifeMs !== undefined && leases.maxLifeMs < leases.ttlMs) {
+    throw new SchemaInvalidError("/leases must satisfy ttlMs <= maxLifeMs");
   }
 }
 

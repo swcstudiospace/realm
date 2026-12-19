@@ -275,3 +275,18 @@ void test("E5: the loader requires heartbeatMs < ttlMs <= wedgeAfterMs and refus
     }
   });
 });
+
+void test("FF-L-5: maxLifeMs is optional, may not be shorter than one ttl, and the refusal names /leases and no value", () => {
+  withTempDir((dir) => {
+    const load = (leases: unknown): unknown => loadPolicyFile(writeJson(join(dir, "policy.json"), { leases }));
+    assert.deepEqual(load({ maxLifeMs: 30000 }), {
+      ...(loadPolicyFile(join(dir, "absent.json"))),
+      leases: { mode: "enforce", heartbeatMs: 10000, ttlMs: 30000, wedgeAfterMs: 60000, maxLifeMs: 30000 },
+    });
+    for (const leases of [{ maxLifeMs: 29999 }, { ttlMs: 5000, heartbeatMs: 1000, wedgeAfterMs: 9000, maxLifeMs: 4000 }]) {
+      const error = thrown(() => load(leases));
+      assert.ok(error instanceof SchemaInvalidError, JSON.stringify(leases));
+      assert.equal(error.detail, "/leases must satisfy ttlMs <= maxLifeMs");
+    }
+  });
+});

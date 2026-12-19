@@ -1027,9 +1027,9 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
     case "preflight":
       return runPreflightCommand(parsed.words, { ...resolved, socketPath });
     case "lease":
-      return runLeaseCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
+      return runLeaseCommand(parsed.words, { socketPath, stateDir, send: resolved.send, timeoutMs: resolved.timeoutMs });
     case "verify-clean":
-      return runVerifyCleanCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
+      return runVerifyCleanCommand(parsed.words, { socketPath, stateDir, send: resolved.send, timeoutMs: resolved.timeoutMs });
     case "crew":
       return runCrewCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
   }

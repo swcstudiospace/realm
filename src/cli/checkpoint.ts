@@ -71,7 +71,7 @@ import { lookupPairs, recordPair, type CheckpointPairInput } from "../session/pa
 
 export const CHECKPOINT_USAGE =
   "realm checkpoint: usage: realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>" +
-  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--receipt <absolute file>]" +
+  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--receipt <absolute file>] [--fence <fencing token>]" +
   " | realm checkpoint lineage (--workspace <absolute path> | --session <sessionId>) [--json]" +
   " | realm checkpoint verify (--workspace <absolute path> | --session <sessionId>) [--head <hash>]" +
   " | realm checkpoint pairs --graph <graphId>" +
@@ -297,7 +297,7 @@ async function boundaryViaDaemon(
       phase: args.phase,
       ...(args.label === undefined ? {} : { label: args.label }),
       ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
-    });
+    }, args.fence);
     return boundaryOutput(result);
   } catch (error) {
     return error instanceof DaemonAbsentError ? undefined : refusal(error);

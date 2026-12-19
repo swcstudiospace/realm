@@ -73,7 +73,7 @@ export function leaseCheck(options: LeaseCheckOptions): LeaseCheckResult {
       id: ID,
       status: "fail",
       detail: `${String(listing.unreadable.length)} lease record(s) cannot be read or verified: mutating calls on those sessions are refused`,
-      fix: "Restore the unreadable records from a backup. Only with the daemon stopped and every driver ended (realm down) may a record be removed, because a record carries the fencing counter.",
+      fix: "Run realm lease recover --workspace <path> for the affected workspace: it moves the unreadable record aside and restarts the session's fencing counter above every token the record could have issued. Never edit or delete a record by hand, because a record carries the fencing counter.",
     };
   }
   const leases = listing.states.flatMap((state) => (state.lease === null ? [] : [state.lease]));

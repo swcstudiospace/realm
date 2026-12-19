@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { appendAudit } from "../../src/audit/log.js";
 import { runVerifyCleanCommand } from "../../src/cli/verify-clean.js";
 import { CLEAN_ROOM_ISOLATION, issueCleanRoomReceipt, type CleanRoomReceipt } from "../../src/core/clean-room-receipt.js";
 import { CONTROL_TIMEOUT_MS, type ControlReply, type ControlRequest } from "../../src/daemon/channel.js";
@@ -51,6 +52,7 @@ function deps(reply: ControlReply | Error, extra: Partial<VerifyCleanDeps> = {})
     sent,
     deps: {
       socketPath: "/run/realm/control.sock",
+      stateDir: "/run/realm/state-absent",
       timeoutMs: undefined,
       send: (socketPath, request, timeoutMs) => {
         sent.push({ socketPath, request, timeoutMs });
@@ -140,6 +142,9 @@ void test("E14: a malformed command line is a usage error with exit 2 and sends 
     ["--workspace", ws, "--ref"],
     ["--verify", "r.json", "--workspace", ws],
     ["--verify", "r.json", "--", "x"],
+    ["--verify", "r.json", "--fence", "3"],
+    ["--workspace", ws, "--ref", "main", "--offline", "--", "x"],
+    ["--workspace", ws, "--ref", "main", "--fence", "0", "--", "x"],
   ];
   for (const words of cases) {
     const { deps: d, sent } = deps({ id: 1, result: receiptOf("exited", 0) });
@@ -153,7 +158,7 @@ void test("E14: a malformed command line is a usage error with exit 2 and sends 
 void test("E14: --verify recomputes a receipt's digest: valid exits 0, a tampered or malformed one exits 1", async () => {
   const receipt = receiptOf("exited", 0);
   const read = (text: string): Partial<VerifyCleanDeps> => ({ readReceiptFile: () => text });
-  const valid = await runVerifyCleanCommand(["--verify", "r.json"], deps({ id: 1 }, read(JSON.stringify(receipt))).deps);
+  const valid = await runVerifyCleanCommand(["--verify", "r.json", "--offline"], deps({ id: 1 }, read(JSON.stringify(receipt))).deps);
   assert.equal(valid.exitCode, 0);
   assert.equal((JSON.parse(valid.stdout) as { valid: boolean }).valid, true);
   const tampered = await runVerifyCleanCommand(["--verify", "r.json"], deps({ id: 1 }, read(JSON.stringify({ ...receipt, exitCode: 9 }))).deps);
@@ -175,6 +180,7 @@ void test("FF-K-3: --host attaches as that host and presents its token; with tok
   ]);
   const d = (attach: ControlReply): VerifyCleanDeps => ({
     socketPath: "/run/realm/control.sock",
+    stateDir: "/run/realm/state-absent",
     timeoutMs: undefined,
     send: (_socket, request) => {
       sent.push(request);
@@ -223,4 +229,49 @@ void test("FF-K-4: --gate and the builder claim are carried, and a disagreement 
     const refused = await runVerifyCleanCommand(words, deps({ id: 1 }).deps);
     assert.equal(refused.exitCode, 2, words.join(" "));
   }
+});
+
+void test("E5: a fence is carried to the daemon beside the selection, the source and the argv", async (t) => {
+  const ws = workspace(t);
+  const { deps: d, sent } = deps({ id: 1, result: receiptOf("exited", 0) });
+  await runVerifyCleanCommand(["--workspace", ws, "--ref", "main", "--fence", "7", "--", "npm", "test"], d);
+  const params = sent[0]?.request.params as { fence?: number; argv: string[] };
+  assert.equal(params.fence, 7);
+  assert.deepEqual(params.argv, ["npm", "test"]);
+});
+
+void test("FF-R-5: --verify accepts a receipt only when its workspace session's audit chain holds the daemon's result line", async (t) => {
+  const stateDir = workspace(t);
+  const receipt = receiptOf("exited", 0);
+  // A hand-made receipt the daemon never issued: well formed, and its digest recomputes over its own body.
+  const forgedReceipt = issueCleanRoomReceipt({
+    workspaceSessionId: receipt.workspaceSessionId,
+    roomId: receipt.roomId,
+    source: receipt.source,
+    isolation: receipt.isolation,
+    argv: ["npm", "test"],
+    outcome: "exited",
+    exitCode: 0,
+    stdout: "forged",
+    stderr: "",
+    outputTruncated: false,
+    durationMs: 10,
+    startedAt: new Date("2026-12-19T10:00:00.000Z"),
+    finishedAt: new Date("2026-12-19T10:00:01.000Z"),
+  });
+  const verify = (content: CleanRoomReceipt): ReturnType<typeof runVerifyCleanCommand> =>
+    runVerifyCleanCommand(["--verify", "r.json"], deps({ id: 1 }, { readReceiptFile: () => JSON.stringify(content), stateDir }).deps);
+
+  const noChain = await verify(receipt);
+  assert.equal(noChain.exitCode, 1);
+  assert.equal((JSON.parse(noChain.stdout) as { reason: string }).reason, "unanchored:no-chain");
+
+  appendAudit(stateDir, { sessionId: receipt.workspaceSessionId, tool: "verify.clean", outcome: "ok", phase: "result", sha256: receipt.digest });
+  const anchored = await verify(receipt);
+  assert.equal(anchored.exitCode, 0, anchored.stdout);
+  assert.equal((JSON.parse(anchored.stdout) as { anchor: string }).anchor, "anchored");
+
+  const forgery = await verify(forgedReceipt);
+  assert.equal(forgery.exitCode, 1, "a re-digested forged body verifies by digest but the chain never named it");
+  assert.equal((JSON.parse(forgery.stdout) as { reason: string }).reason, "unanchored:not-anchored");
 });

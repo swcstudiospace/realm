@@ -159,6 +159,7 @@ void test("E4: a usage error exits 2 with the usage on stderr", async (t) => {
     ["derive", "--graph", "a.json", "extra"],
     ["phase", "--to"],
     ["phase", "--bogus", "x"],
+    ["phase", "--fence", "3"],
     ["unknown"],
   ];
   for (const words of cases) {

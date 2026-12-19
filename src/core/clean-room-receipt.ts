@@ -318,7 +318,7 @@ function isIsolation(value: unknown): value is CleanRoomIsolation {
 
 // True when the value has the exact shape and the internal consistency of a version 1 receipt. The digest is checked
 // separately (verifyCleanRoomReceipt), so a shape-valid body with a wrong digest is still shaped.
-function isCleanRoomReceiptShape(value: unknown): value is CleanRoomReceipt {
+export function isCleanRoomReceiptShape(value: unknown): value is CleanRoomReceipt {
   if (
     !isRecord(value) ||
     !hasExactKeys(value, [

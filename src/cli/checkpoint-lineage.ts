@@ -4,7 +4,7 @@
 // `boundary` shares the project selection, the stopped-sandbox proof and the refusal mapping of create and restore, so
 // checkpoint.ts runs it; this module only owns what is specific to the three commands.
 //
-//   realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--receipt <absolute file>]
+//   realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--receipt <absolute file>] [--fence <fencing token>]
 //   realm checkpoint lineage (--workspace <absolute path> | --session <sessionId>) [--json]
 //   realm checkpoint verify (--workspace <absolute path> | --session <sessionId>) [--head <hash>]
 //
@@ -40,6 +40,8 @@ export interface BoundaryArgs {
   readonly phase: string;
   readonly label?: string;
   readonly receiptFile?: string;
+  // The fencing token of the session's lease holder (E5): a session with a live lease admits the daemon request only under it.
+  readonly fence?: number;
   // Set by the command once the receipt file has been read and checked: the digest the snapshot records.
   readonly receiptDigest?: string;
 }
@@ -92,18 +94,21 @@ export function parseBoundaryArgs(words: readonly string[]): BoundaryArgs | unde
   if (command !== "boundary") {
     return undefined;
   }
-  const flags = flagsOf(rest, ["--workspace", "--phase", "--label", "--receipt"], []);
+  const flags = flagsOf(rest, ["--workspace", "--phase", "--label", "--receipt", "--fence"], []);
   const workspace = flags?.values.get("--workspace");
   const phase = flags?.values.get("--phase");
   const label = flags?.values.get("--label");
   const receiptFile = flags?.values.get("--receipt");
+  const fenceText = flags?.values.get("--fence");
+  const fence = fenceText === undefined ? undefined : Number(fenceText);
   if (
     workspace === undefined ||
     phase === undefined ||
     !isAbsolutePath(workspace) ||
     !isSessionId(phase) ||
     (label !== undefined && !isSessionId(label)) ||
-    (receiptFile !== undefined && !isAbsolutePath(receiptFile))
+    (receiptFile !== undefined && !isAbsolutePath(receiptFile)) ||
+    (fence !== undefined && !(Number.isSafeInteger(fence) && fence >= 1))
   ) {
     return undefined;
   }
@@ -113,6 +118,7 @@ export function parseBoundaryArgs(words: readonly string[]): BoundaryArgs | unde
     phase,
     ...(label === undefined ? {} : { label }),
     ...(receiptFile === undefined ? {} : { receiptFile }),
+    ...(fence === undefined ? {} : { fence }),
   };
 }
 
