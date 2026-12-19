@@ -109,6 +109,11 @@
       "owner": "SPE-47110",
       "expires": "2027-06-30"
     },
+    "src/health": {
+      "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
+      "owner": "SPE-47110",
+      "expires": "2027-06-30"
+    },
     "src/host-context": {
       "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
       "owner": "SPE-47110",

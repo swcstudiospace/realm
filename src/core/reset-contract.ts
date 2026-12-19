@@ -22,6 +22,7 @@ const RESET_CONTRACT_VERSION = "1.0";
 // snapshot or a restore while a sandbox runs (src/session/checkpoint.ts); the restore comes after the recreate because
 // only the fresh sandbox's start can change the workspace, and it re-stops the sandbox when it has to put the tree back.
 export const RESET_STEPS = ["stop", "snapshot", "recreate", "restore", "verify", "commit"] as const;
+// One step of a Great-Reset run, in order.
 export type ResetStep = (typeof RESET_STEPS)[number];
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -103,6 +104,7 @@ export function resetIdOf(sessionId: string, inventoryDigest: string): string {
   return `rst-${hex.slice(0, 24)}`;
 }
 
+// Whether a value is a well-formed reset id (a safe identifier).
 export function isResetId(value: unknown): value is string {
   return typeof value === "string" && RESET_ID.test(value);
 }
@@ -146,6 +148,7 @@ export interface PreservationInventory {
   readonly digest: string;
 }
 
+// The inventory fields that are digested; the contract id, version and digest are stamped around them.
 export type InventoryBody = Omit<PreservationInventory, "contractId" | "contractVersion" | "digest">;
 
 function inventoryBodyOf(inventory: Omit<PreservationInventory, "digest">): Record<string, unknown> {
@@ -281,6 +284,7 @@ export interface ResetReceipt {
   readonly digest: string;
 }
 
+// The facts a reset receipt is built from; the contract stamp, digest and completion time are added when it is issued.
 export type ResetReceiptInput = Omit<ResetReceipt, "contractId" | "contractVersion" | "digest" | "completedAt"> & {
   readonly completedAt: Date;
 };
@@ -385,8 +389,10 @@ export function isResetReceipt(value: unknown): value is ResetReceipt {
   );
 }
 
+// Why a reset receipt was refused: malformed, digest mismatch, or not bound to the expected binding.
 export type ResetReceiptRefusal = "malformed" | "digest-mismatch" | "binding-mismatch";
 
+// The verdict of verifying a reset receipt: accepted, or refused with the named reason.
 export interface ResetReceiptVerdict {
   readonly accepted: boolean;
   readonly contractId: "realm-reset-receipt";

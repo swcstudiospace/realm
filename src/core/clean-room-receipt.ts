@@ -24,6 +24,7 @@ export interface CleanRoomIsolation {
   readonly hostSecrets: "none";
 }
 
+// The fixed isolation facts every clean room runs under: egress denied, no git credentials, no host secrets, read-only source.
 export const CLEAN_ROOM_ISOLATION: CleanRoomIsolation = Object.freeze({
   egress: "denied",
   gitCredentials: "off",
@@ -39,6 +40,7 @@ export type CleanRoomSourceEvidence =
 // How the command ended: it exited with a code, or it ran past its bound and the room was torn down under it.
 export type CleanRoomOutcome = "exited" | "timeout";
 
+// The clean-room verification receipt: the command's outcome, bounded output digest and the isolation facts, self-verified by its digest.
 export interface CleanRoomReceipt {
   readonly contractId: typeof CLEAN_ROOM_RECEIPT_CONTRACT_ID;
   readonly contractVersion: typeof CLEAN_ROOM_RECEIPT_VERSION;
@@ -270,8 +272,10 @@ function isCleanRoomReceiptShape(value: unknown): value is CleanRoomReceipt {
   );
 }
 
+// Why a clean-room receipt was refused: its shape is wrong, or its digest does not match its content.
 export type CleanRoomReceiptRefusal = "malformed" | "digest-mismatch";
 
+// The verdict of verifying a clean-room receipt: accepted, or refused with the named reason.
 export interface CleanRoomReceiptVerdict {
   readonly valid: boolean;
   readonly contractId: typeof CLEAN_ROOM_RECEIPT_CONTRACT_ID;

@@ -124,11 +124,6 @@
     },
     {
       "file": "src/audit/chain.ts",
-      "name": "formatAuditCheckpoint",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/audit/chain.ts",
       "name": "verifyAuditFile",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
@@ -196,11 +191,6 @@
       "file": "src/core/lifecycle-contract.ts",
       "name": "PROGRAMME_STATE_MAP",
       "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the programme-plane state mapping as inspectable data; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
-    },
-    {
-      "file": "src/core/lifecycle-contract.ts",
-      "name": "lifecycleContract",
-      "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the accessor for the frozen contract document; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
     },
     {
       "file": "src/core/lifecycle-contract.ts",
@@ -1204,11 +1194,6 @@
     },
     {
       "file": "src/session/workspace-pin.ts",
-      "name": "readWorkspacePin",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/session/workspace-pin.ts",
       "name": "workspacePinDirOf",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
@@ -1728,11 +1713,6 @@
       "reason": "Realm 20 E6 service surface (Phase 111, SPE-51390): the preflight command's usage line, printed by the command itself on a usage error; referenced only by tests, in the ROLLBACK_USAGE/CHECKPOINT_USAGE seam pattern"
     },
     {
-      "file": "src/cli/preflight.ts",
-      "name": "PreflightDeps",
-      "reason": "Realm 20 E6 service surface (Phase 111, SPE-51390): the preflight command's injectable seam surface (status, broker dial, receipt read, clock) named by the command's tests; main.ts supplies the live deps inline at the dispatch"
-    },
-    {
       "file": "src/core/binding-receipt.ts",
       "name": "BINDING_RECEIPT_PURPOSE",
       "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt's purpose literal, part of the versioned contract document; referenced only by tests until Core/Substrate consumers cite it"
@@ -1766,6 +1746,41 @@
       "file": "src/core/budgets.ts",
       "name": "BUDGET_RANGES",
       "reason": "Realm 20 E15 test-only seam: the budget dimension ranges as inspectable data; test/core/budgets.test.ts pins them to src/core/policy.schema.json, the hardening profile and the exec runner bound so the three copies cannot drift"
+    },
+    {
+      "file": "src/cli/lease.ts",
+      "name": "LeaseDeps",
+      "reason": "Realm 20 E5 (SPE-51389): the injectable dependencies of the lease command; a documented test seam so tests drive the CLI with fakes"
+    },
+    {
+      "file": "src/cli/reset.ts",
+      "name": "ResetCliDeps",
+      "reason": "Realm 20 E18 (SPE-51402): the injectable dependencies of the reset command; a documented test seam so tests drive the CLI with fakes"
+    },
+    {
+      "file": "src/core/reset-contract.ts",
+      "name": "InventoryBody",
+      "reason": "Realm 20 E18: the digested fields of a preservation inventory; the published contract shape that consumers and tests build inventories from"
+    },
+    {
+      "file": "src/core/reset-contract.ts",
+      "name": "ResetReceiptInput",
+      "reason": "Realm 20 E18: the facts a reset receipt is issued from; the published contract shape that consumers and tests build receipts from"
+    },
+    {
+      "file": "src/daemon/lease-service.ts",
+      "name": "WedgeOutcome",
+      "reason": "Realm 20 E5: the outcome of one wedge probe; a documented test seam for the lease service"
+    },
+    {
+      "file": "src/daemon/lease-service.ts",
+      "name": "LeaseServiceOptions",
+      "reason": "Realm 20 E5: the options of the lease service (clock, ports, bounds); a documented test seam"
+    },
+    {
+      "file": "src/daemon/lease-service.ts",
+      "name": "LeaseService",
+      "reason": "Realm 20 E5: the lease service type; a documented test seam so tests hold the service without the daemon"
     }
   ]
 }
