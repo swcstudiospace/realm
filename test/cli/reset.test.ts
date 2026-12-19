@@ -182,10 +182,12 @@ void test("FF-R-8: a committed reset is emitted as realm.reset.completed under t
   const committed = json((await run(fx, "run", "--session", fx.session.sessionId, "--confirm", await digestOf(fx))).stdout);
   const events = resetEvents(fx);
   assert.equal(events.length, 1);
-  const receiptDigest = events[0]?.payload["receiptDigest"];
-  assert.equal(events[0]?.payload["outcome"], "committed");
-  assert.equal(events[0]?.payload["resetId"], committed["resetId"]);
-  assert.equal(events[0]?.correlationId, committed["resetId"]);
+  const [event] = events;
+  assert.ok(event !== undefined);
+  const receiptDigest = event.payload["receiptDigest"];
+  assert.equal(event.payload["outcome"], "committed");
+  assert.equal(event.payload["resetId"], committed["resetId"]);
+  assert.equal(event.correlationId, committed["resetId"]);
   assert.ok(typeof receiptDigest === "string" && /^[0-9a-f]{64}$/.test(receiptDigest));
 });
 
@@ -196,9 +198,11 @@ void test("FF-R-8: a rolled-back reset is emitted as realm.reset.completed with 
   assert.equal(refused.exitCode, 1);
   const events = resetEvents(fx);
   assert.equal(events.length, 1);
-  assert.equal(events[0]?.payload["outcome"], "rolled-back");
-  assert.equal(events[0]?.payload["failureStep"], "snapshot");
-  assert.equal(events[0]?.payload["failureCode"], "WRITE_NOT_ATOMIC");
+  const [event] = events;
+  assert.ok(event !== undefined);
+  assert.equal(event.payload["outcome"], "rolled-back");
+  assert.equal(event.payload["failureStep"], "snapshot");
+  assert.equal(event.payload["failureCode"], "WRITE_NOT_ATOMIC");
 });
 
 void test("FF-R-8: a reset whose rollback cannot finish is emitted as rollback-failed before the command fails", async (t) => {
@@ -212,11 +216,13 @@ void test("FF-R-8: a reset whose rollback cannot finish is emitted as rollback-f
   const events = resetEvents(fx);
   assert.equal(events.length, 1);
   const stuck = json((await run(fx, "status", "--session", fx.session.sessionId)).stdout)["resets"] as readonly { readonly resetId: string }[];
-  assert.equal(events[0]?.correlationId, stuck[0]?.resetId);
-  assert.equal(events[0]?.payload["outcome"], "rollback-failed");
-  assert.equal(events[0]?.payload["failureStep"], "snapshot");
-  assert.equal(events[0]?.payload["failureCode"], "WRITE_NOT_ATOMIC");
-  assert.equal(events[0]?.payload["rollbackCode"], "REALM_NOT_ACTIVE");
+  const [event] = events;
+  assert.ok(event !== undefined);
+  assert.equal(event.correlationId, stuck[0]?.resetId);
+  assert.equal(event.payload["outcome"], "rollback-failed");
+  assert.equal(event.payload["failureStep"], "snapshot");
+  assert.equal(event.payload["failureCode"], "WRITE_NOT_ATOMIC");
+  assert.equal(event.payload["rollbackCode"], "REALM_NOT_ACTIVE");
 
   fx.driver.clearFailures();
   const rolled = await run(fx, "rollback", "--session", fx.session.sessionId);

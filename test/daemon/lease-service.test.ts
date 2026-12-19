@@ -9,7 +9,7 @@ import { verifyReapReceipt, type LeaseView, type ReapReceipt } from "../../src/c
 import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 import type { StateSnapshot } from "../../src/core/state-machine.js";
 import type { State } from "../../src/core/states.js";
-import { createLeaseService } from "../../src/daemon/lease-service.js";
+import { createLeaseService, type LeaseServiceOptions } from "../../src/daemon/lease-service.js";
 import { createLogger } from "../../src/observe/logger.js";
 import { createMetrics } from "../../src/observe/metrics.js";
 import { LeaseStore, type MonotonicSource } from "../../src/session/lease.js";
@@ -227,6 +227,8 @@ void test("E5: each wedge fence is reported once to the health monitor, and a re
   failReap = false;
   assert.deepEqual(actionsOf(await r.service.tick()), [`${SESSION}:reaped`]);
   assert.deepEqual(wedges, [SESSION], "the retries of one wedge are not new wedges");
+});
+
 void test("FF-R-8: a fence and a wedge reap are emitted as events under the session, with the reap receipt digest and no fencing token", async () => {
   const emitted: { readonly name: string; readonly sessionId: string; readonly payload: Readonly<Record<string, unknown>> }[] = [];
   const r = rig({
@@ -244,9 +246,11 @@ void test("FF-R-8: a fence and a wedge reap are emitted as events under the sess
     emitted.map((event) => `${event.sessionId}:${event.name}`),
     [`${SESSION}:realm.lease.fenced`, `${SESSION}:realm.lease.reaped`],
   );
-  assert.equal(emitted[0]?.payload["holder"], "driver-a");
-  assert.equal(emitted[1]?.payload["digest"], receipt.digest);
-  assert.equal(emitted[1]?.payload["stateBefore"], "error");
+  const [fenced, reaped] = emitted;
+  assert.ok(fenced !== undefined && reaped !== undefined);
+  assert.equal(fenced.payload["holder"], "driver-a");
+  assert.equal(reaped.payload["digest"], receipt.digest);
+  assert.equal(reaped.payload["stateBefore"], "error");
   assert.equal(JSON.stringify(emitted).includes("Token"), false, "no fencing token enters an event");
 });
 

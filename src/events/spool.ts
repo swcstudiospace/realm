@@ -259,7 +259,7 @@ export function createSpoolSink(options: SpoolSinkOptions): SpoolSink {
   // bound is taken over; a lock held by a live process is taken over only past the hard bound; a lock not obtained within
   // lockWaitMs fails the delivery.
   const acquire = (): string => {
-    const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
+    const token = `${String(process.pid)}:${randomBytes(8).toString("hex")}`;
     const candidate = join(dir, `${LOCK_FILE}.${token.replace(":", "-")}`);
     try {
       writeFileSync(candidate, token, { mode: 0o600, flag: "wx" });

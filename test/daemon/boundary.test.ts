@@ -165,9 +165,11 @@ void test("FF-R-8: each boundary reached is emitted as realm.checkpoint.boundary
     emitted.map((event) => `${event.sessionId}:${event.name}:${String(event.payload["reused"])}`),
     [`${f.sessionId}:realm.checkpoint.boundary:false`, `${f.sessionId}:realm.checkpoint.boundary:true`],
   );
-  assert.equal(emitted[0]?.payload["checkpointId"], first.checkpointId);
-  assert.equal(emitted[0]?.payload["contentDigest"], first.contentDigest);
-  assert.equal(emitted[0]?.payload["phase"], "plan");
+  const [boundary] = emitted;
+  assert.ok(boundary !== undefined);
+  assert.equal(boundary.payload["checkpointId"], first.checkpointId);
+  assert.equal(boundary.payload["contentDigest"], first.contentDigest);
+  assert.equal(boundary.payload["phase"], "plan");
 });
 
 void test("handler: the receipt digest is recorded, and a session that is not unbound refuses with the library's code", async (t) => {
