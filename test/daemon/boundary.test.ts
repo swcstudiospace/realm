@@ -169,14 +169,16 @@ void test("FF-R-8: each boundary reached is emitted as realm.checkpoint.boundary
     runSnapshotBoundary({ ...deps, policyBudgets: { diskMb: 4, softRatio: 0.8 } }, f.resolved, { phase: "plan" }),
     (error: unknown) => error instanceof BudgetExceededError,
   );
-  assert.equal(emitted.length, 0);
+  // The budget breach itself is reported on the same fabric as realm.budget.*; a refused boundary emits no boundary event.
+  const boundaryEvents = (): typeof emitted => emitted.filter((event) => event.name === "realm.checkpoint.boundary");
+  assert.equal(boundaryEvents().length, 0);
   const first = await runSnapshotBoundary(deps, f.resolved, { phase: "plan", label: "end" });
   await runSnapshotBoundary(deps, f.resolved, { phase: "plan", label: "end" });
   assert.deepEqual(
-    emitted.map((event) => `${event.sessionId}:${event.name}:${String(event.payload["reused"])}`),
+    boundaryEvents().map((event) => `${event.sessionId}:${event.name}:${String(event.payload["reused"])}`),
     [`${f.sessionId}:realm.checkpoint.boundary:false`, `${f.sessionId}:realm.checkpoint.boundary:true`],
   );
-  const [boundary] = emitted;
+  const [boundary] = boundaryEvents();
   assert.ok(boundary !== undefined);
   assert.equal(boundary.payload["checkpointId"], first.checkpointId);
   assert.equal(boundary.payload["contentDigest"], first.contentDigest);
