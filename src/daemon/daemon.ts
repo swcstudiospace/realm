@@ -452,7 +452,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           ...(options.anchorCadence.sources === undefined ? {} : { sources: options.anchorCadence.sources }),
         });
   const budgetMonitor = startDaemonBudgetMonitor({ options, stateDir, registry, logger, isStopping: () => downRequested });
-  const healthMonitor = startDaemonHealth({ options, policy, config, stateDir, metrics, logger, clock, registry, store, libpod, isStopping: () => downRequested });
   const healthMonitor = startDaemonHealth({ options, policy, config, stateDir, metrics, logger, clock, registry, store, libpod, events, isStopping: () => downRequested });
   // The registry the call sites of one session record into: with the monitor on, also that session's SLI events.
   const metricsOf = (sessionId: string): Metrics => healthMonitor?.metricsOf(sessionId) ?? metrics;

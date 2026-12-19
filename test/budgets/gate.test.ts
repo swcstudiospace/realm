@@ -29,7 +29,6 @@ interface Rig {
 function rig(): Rig {
   const reports: BudgetBreach[] = [];
   const forecasts: BudgetForecast[] = [];
-  const clock = { wall: 1_000_000, mono: 0 };
   const clock = { mono: 0 };
   const reporter: BudgetReporter = {
     report(breach) {

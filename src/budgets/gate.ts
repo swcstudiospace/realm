@@ -73,8 +73,6 @@ export interface BudgetGate {
 export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
   const { reporter } = options;
   let budgets = options.budgets;
-  const nowMs = options.nowMs ?? Date.now;
-  const { budgets, reporter } = options;
   const monotonicMs = options.monotonicMs ?? ((): number => performance.now());
   // The writes of the last WRITE_WINDOW_MS: when each landed and how many bytes it carried.
   let recent: { at: number; bytes: number }[] = [];
