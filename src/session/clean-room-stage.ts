@@ -17,9 +17,8 @@ import { bindRoot, isInsideRoot, type PinnedRoot } from "../fs/root.js";
 import { exportCheckpointTree } from "./checkpoint-export.js";
 import { sessionIdOfWorkspace } from "./paths.js";
 import { extractTar } from "./tar-extract.js";
+import { CLEAN_ROOM_STAGE_DIR } from "./workspace-scan-rules.js";
 
-// The directory under the configured workspace root that holds every staged copy.
-export const CLEAN_ROOM_STAGE_DIR = ".realm-clean-rooms";
 const STAGE_MODE = 0o700;
 
 // A checkpoint id, or a git ref. The ref shape keeps an option out of git's argv: no leading dash, no range, no revision

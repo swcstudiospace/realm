@@ -16,6 +16,8 @@ import { newCorrelationId } from "../observe/ids.js";
 import type { Logger } from "../observe/logger.js";
 import { runCleanRoom, type CleanRoomPorts, type CleanRoomRequest } from "../session/clean-room.js";
 import { CLEAN_ROOM_STAGE_DIR, isCleanRoomSource, removeStagedTree, stageCleanRoom, type GitArchiveRunner, type GitResolveRunner, type StageDeps } from "../session/clean-room-stage.js";
+import { isCleanRoomSource, removeStagedTree, stageCleanRoom, type GitArchiveRunner, type StageDeps } from "../session/clean-room-stage.js";
+import { CLEAN_ROOM_STAGE_DIR } from "../session/workspace-scan-rules.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import { catalogueCode, type SessionEntry, type SessionRegistry } from "./sessions.js";
 import type { AdmissionLedger } from "./admission.js";

@@ -101,6 +101,10 @@ void test("channel: snapshot-boundary carries selection and phase, and optionall
     parseControlSelection("snapshot-boundary", { selection: SELECTION, phase: "plan", label: "end", receiptDigest: DIGEST }),
     { selection: SELECTION, boundary: { phase: "plan", label: "end", receiptDigest: DIGEST } },
   );
+  assert.deepEqual(parseControlSelection("snapshot-boundary", { selection: SELECTION, phase: "plan", iteration: "2" }), {
+    selection: SELECTION,
+    boundary: { phase: "plan", iteration: "2" },
+  });
 });
 
 void test("channel: a snapshot-boundary frame that is not exactly that shape is SCHEMA_INVALID", () => {
@@ -115,6 +119,8 @@ void test("channel: a snapshot-boundary frame that is not exactly that shape is 
     { selection: SELECTION, phase: 7 },
     { selection: SELECTION, phase: "plan", label: "a/b" },
     { selection: SELECTION, phase: "plan", label: 3 },
+    { selection: SELECTION, phase: "plan", iteration: "a/b" },
+    { selection: SELECTION, phase: "plan", iteration: 2 },
     { selection: SELECTION, phase: "plan", receiptDigest: "short" },
     { selection: SELECTION, phase: "plan", receiptDigest: "A".repeat(64) },
     { selection: SELECTION, phase: "plan", extra: true },
@@ -173,15 +179,17 @@ void test("FF-R-8: each boundary reached is emitted as realm.checkpoint.boundary
 });
 
 void test("handler: the receipt digest is recorded, and a session that is not unbound refuses with the library's code", async (t) => {
+void test("handler: the receipt digest is recorded, and a live session is snapshotted without being stopped", async (t) => {
   const f = fixture(t);
   const deps = { stateDir: f.state, quota: {}, logger: f.logger };
-  for (const state of ["active", "connecting", "stopping", "error"]) {
-    await assert.rejects(runSnapshotBoundary(deps, withSession(f, state), { phase: "plan" }), codeIs("LOCK_CONFLICT"), state);
+  // The boundary is stop-free: a session in any controller state gets its snapshot, because the library's before and after
+  // stamp check proves the copied tree was not written to.
+  for (const state of ["active", "connecting", "stopping", "error", "unbound"]) {
+    const result = await runSnapshotBoundary(deps, withSession(f, state), { phase: `p-${state}`, receiptDigest: DIGEST });
+    assert.equal(result.reused, false, state);
+    assert.equal(result.receiptDigest, DIGEST, state);
   }
-  assert.equal(existsSync(join(f.state, "checkpoints", f.sessionId, "lineage.jsonl")), false);
-  assert.deepEqual(f.logs, []);
-  const stopped = await runSnapshotBoundary(deps, withSession(f, "unbound"), { phase: "plan", receiptDigest: DIGEST });
-  assert.equal(stopped.receiptDigest, DIGEST);
+  assert.equal(new LineageStore(f.state, f.sessionId).verify().ok, true);
 });
 
 void test("handler: a request without its parsed boundary is refused", async (t) => {

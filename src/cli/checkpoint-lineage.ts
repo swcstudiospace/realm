@@ -39,6 +39,7 @@ export interface BoundaryArgs {
   readonly workspace: string;
   readonly phase: string;
   readonly label?: string;
+  readonly iteration?: string;
   readonly receiptFile?: string;
   // The fencing token of the session's lease holder (E5): a session with a live lease admits the daemon request only under it.
   readonly fence?: number;
@@ -95,9 +96,11 @@ export function parseBoundaryArgs(words: readonly string[]): BoundaryArgs | unde
     return undefined;
   }
   const flags = flagsOf(rest, ["--workspace", "--phase", "--label", "--receipt", "--fence"], []);
+  const flags = flagsOf(rest, ["--workspace", "--phase", "--label", "--iteration", "--receipt"], []);
   const workspace = flags?.values.get("--workspace");
   const phase = flags?.values.get("--phase");
   const label = flags?.values.get("--label");
+  const iteration = flags?.values.get("--iteration");
   const receiptFile = flags?.values.get("--receipt");
   const fenceText = flags?.values.get("--fence");
   const fence = fenceText === undefined ? undefined : Number(fenceText);
@@ -109,6 +112,8 @@ export function parseBoundaryArgs(words: readonly string[]): BoundaryArgs | unde
     (label !== undefined && !isSessionId(label)) ||
     (receiptFile !== undefined && !isAbsolutePath(receiptFile)) ||
     (fence !== undefined && !(Number.isSafeInteger(fence) && fence >= 1))
+    (iteration !== undefined && !isSessionId(iteration)) ||
+    (receiptFile !== undefined && !isAbsolutePath(receiptFile))
   ) {
     return undefined;
   }
@@ -117,6 +122,7 @@ export function parseBoundaryArgs(words: readonly string[]): BoundaryArgs | unde
     workspace,
     phase,
     ...(label === undefined ? {} : { label }),
+    ...(iteration === undefined ? {} : { iteration }),
     ...(receiptFile === undefined ? {} : { receiptFile }),
     ...(fence === undefined ? {} : { fence }),
   };

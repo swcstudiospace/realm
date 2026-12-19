@@ -14,7 +14,7 @@ import type { StateSnapshot } from "../../src/core/state-machine.js";
 import { bindRoot, type PinnedRoot } from "../../src/fs/root.js";
 import { nullLogger } from "../../src/observe/logger.js";
 import { scanTree } from "../../src/session/checkpoint.js";
-import { CLEAN_ROOM_STAGE_DIR } from "../../src/session/clean-room-stage.js";
+import { CLEAN_ROOM_STAGE_DIR } from "../../src/session/workspace-scan-rules.js";
 import { checkpointDirOf, sessionIdOfWorkspace } from "../../src/session/paths.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import { AdmissionLedger } from "../../src/daemon/admission.js";

@@ -23,6 +23,18 @@
 // crash before the committed marker is undone by recovery. Without the backed-up marker, recovery moves the backup's
 // originals back. With it, every root entry is a staged entry, so recovery sets those aside before the originals return.
 //
+// Durability. A snapshot syncs every copied file and directory before it publishes the manifest, and the manifest is
+// published whole (checkpoint-manifest.ts), so a crash leaves a checkpoint with no manifest, which recovery removes, or a
+// complete one. The restore commit marker is synced like the backed-up marker.
+//
+// A stop-free snapshot (`hot`, the boundary snapshot of a live session) skips the stopped-sandbox proof and the recovery of a
+// crashed restore (which moves entries in the workspace, so it needs a stopped sandbox). Its consistency is the stamp check
+// above: a copy during which any entry changed is refused LOCK_CONFLICT, so a snapshot that commits is of a tree no writer
+// touched.
+//
+// What a scan does not capture (workspace-scan-rules.ts): an escaping symlink is recorded as a link and a special file is
+// skipped, each reported as a warning; the clean-room staging directory at the root is left out. None of them refuses.
+//
 // Documented limits: a hard link becomes a separate file. Content is not filtered, so the state root must lie outside
 // the workspace root; a root that holds the state directory is refused. A lock file that is not a regular file, empty or
 // unreadable is refused, not taken over, so it needs manual removal.
@@ -36,7 +48,6 @@ import {
   closeSync,
   constants,
   createReadStream,
-  createWriteStream,
   fstatSync,
   openSync,
 } from "node:fs";
@@ -53,7 +64,6 @@ import {
   rm,
   stat,
   symlink,
-  writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -66,7 +76,18 @@ import { checkpointDirOf, checkpointSessionDirOf, checkpointsDirOf } from "./pat
 import type { QuotaLimits } from "../quotas/quotas.js";
 import type { SnapshotAdmission } from "../budgets/snapshot-admission.js";
 import { type Bound, commitEvictions, planEvictions, refuseReservedBoundaryId } from "./checkpoint-quota.js";
+import {
+  type CheckpointManifest,
+  type ManifestEntry,
+  MANIFEST_FILE,
+  MANIFEST_SCHEMA,
+  MODE_BITS,
+  parseManifest,
+  syncDirectory,
+  writeManifestDurably,
+} from "./checkpoint-manifest.js";
 import { verifyWorkspaceEntry, type WorkspaceEntry } from "./workspace-registry.js";
+import { isExcludedRootEntry, noteWarning, type ScanNote } from "./workspace-scan-rules.js";
 
 // Each copy, scan and move runs under this bound. A workspace tree can be large, so a copy of it on a loaded disk can
 // take minutes; five minutes allows that. A hung filesystem call still fails the operation rather than holding the
@@ -74,31 +95,12 @@ import { verifyWorkspaceEntry, type WorkspaceEntry } from "./workspace-registry.
 const CHECKPOINT_OP_TIMEOUT_MS = 300_000;
 const PRIVATE_DIR_MODE = 0o700;
 const COPY_FILE_MODE = 0o600;
-const MODE_BITS = 0o7777;
-const MANIFEST_SCHEMA = 1;
-const MANIFEST_FILE = "manifest.json";
 export const TREE_DIR = "tree";
 const STAGE_DIR = "stage";
 const BACKUP_DIR = "backup";
 const COMMITTED_FILE = "committed";
 const BACKED_UP_FILE = "backed-up";
 const WORK_DIR_PREFIX = ".restore-";
-const SHA256_HEX = /^[0-9a-f]{64}$/;
-
-export interface ManifestEntry {
-  readonly path: string;
-  readonly type: "file" | "directory" | "symlink";
-  readonly mode: number;
-  // Byte length for a file or a link (the target's length); zero for a directory.
-  readonly size: number;
-  readonly linkTarget?: string;
-  readonly sha256?: string;
-}
-
-export interface CheckpointManifest {
-  readonly schema: 1;
-  readonly entries: readonly ManifestEntry[];
-}
 
 // The result of a committed operation. A cleanup that failed after the commit is a warning, one per failure, naming the
 // stable code and the path. It is empty when every cleanup succeeded.
@@ -129,6 +131,9 @@ export type SnapshotRequest = CheckpointScope & {
   // The disk-budget admission (E15): called after the workspace scan and before the first copied byte with the bytes the
   // snapshot is about to add. A rejection (BUDGET_EXCEEDED) refuses the create and removes its reservation.
   readonly admit?: SnapshotAdmission;
+  // A stop-free snapshot: the stopped-sandbox proof and the crash recovery are skipped (see the module comment). Only the
+  // boundary snapshot of a live session asks for it.
+  readonly hot?: boolean;
   // The checkpoint pair (R5, Phase 81): the Substrate checkpoint id this snapshot pairs with,
   // with the graph/tenancy the host supplies. Recorded only on the commit path, so a snapshot
   // the quota gate refuses never pairs (D81-4).
@@ -163,21 +168,8 @@ interface MovedNames {
 interface Scan {
   readonly entries: ManifestEntry[];
   readonly stamps: Map<string, string>;
-}
-
-// Untrusted JSON read from disk. Each field is checked with typeof before it is used.
-interface RawManifest {
-  readonly schema?: unknown;
-  readonly entries?: unknown;
-}
-
-interface RawEntry {
-  readonly path?: unknown;
-  readonly type?: unknown;
-  readonly mode?: unknown;
-  readonly size?: unknown;
-  readonly linkTarget?: unknown;
-  readonly sha256?: unknown;
+  // The entries the scan reported instead of refusing (workspace-scan-rules.ts).
+  readonly notes: ScanNote[];
 }
 
 export async function snapshotWorkspace(request: SnapshotRequest): Promise<CheckpointResult> {
@@ -208,21 +200,24 @@ interface Workspace {
   readonly workspaceRoot: string;
   readonly pinned: PinnedRoot;
   readonly sandboxRunning: SandboxRunning;
+  // True for a stop-free snapshot: the operation does not require the sandbox to be stopped.
+  readonly hot: boolean;
 }
 
-function resolveWorkspace(scope: CheckpointScope): Workspace {
+function resolveWorkspace(scope: CheckpointScope, hot = false): Workspace {
   return {
     sessionId: scope.entry.sessionId,
     workspaceRoot: scope.entry.workspaceRoot,
     pinned: verifyWorkspaceEntry(scope.entry),
     sandboxRunning: scope.sandboxRunning,
+    hot,
   };
 }
 
 async function takeSnapshot(request: SnapshotRequest): Promise<CheckpointResult> {
   const { stateRoot } = request;
   refuseReservedBoundaryId(request.checkpointId, request.heldByLineage === true);
-  const workspace = resolveWorkspace(request);
+  const workspace = resolveWorkspace(request, request.hot === true);
   const checkpointDir = checkpointDirOf(stateRoot, workspace.sessionId, request.checkpointId);
   await refuseStateInsideRoot(workspace.pinned, stateRoot);
   await ensureSessionDir(stateRoot, workspace.sessionId);
@@ -238,11 +233,30 @@ async function snapshotLocked(stateRoot: string, workspace: Workspace, checkpoin
   const { pinned, sessionId, workspaceRoot, sandboxRunning } = workspace;
   await requireSandboxStopped(sandboxRunning, sessionId);
   await recoverSession(stateRoot, sessionId, pinned, workspaceRoot, steps);
+async function snapshotLocked(
+  stateRoot: string,
+  workspace: Workspace,
+  checkpointDir: string,
+  steps: Steps,
+  quota: QuotaLimits | undefined,
+  heldByLineage: boolean,
+  pair: { readonly substrateCheckpointId: string; readonly graphId?: string; readonly tenancy?: AuditTenancy } | undefined,
+  realmSnapshotId: string,
+): Promise<CheckpointResult> {
+  const { pinned, sessionId, workspaceRoot, sandboxRunning, hot } = workspace;
+  if (hot) {
+    // Recovery moves entries in the workspace, so a stop-free snapshot refuses while a crashed restore is unrecovered.
+    await refuseUnrecoveredRestore(stateRoot, sessionId);
+  } else {
+    await requireSandboxStopped(sandboxRunning, sessionId);
+    await recoverSession(stateRoot, sessionId, pinned, workspaceRoot, steps);
+  }
   await removePartialCheckpoint(checkpointDir);
   // The reservation runs outside the try below: a collision must not remove the checkpoint that already holds the id.
   await reserveCheckpointDir(checkpointDir);
   let evictions: readonly string[] = [];
   let manifest: CheckpointManifest;
+  let scanNotes: readonly ScanNote[] = [];
   try {
     const before = await bounded(steps, scanTree(pinned.realPath, pinned));
     const newBytes = before.entries.reduce((sum, entry) => sum + entry.size, 0);
@@ -255,18 +269,20 @@ async function snapshotLocked(stateRoot: string, workspace: Workspace, checkpoin
     }
     const treeDir = join(checkpointDir, TREE_DIR);
     await makePrivateDir(treeDir);
-    await bounded(steps, copyTree(pinned.realPath, treeDir));
+    await bounded(steps, copyTree(pinned.realPath, treeDir, true));
     verifyPinnedAt(pinned, workspaceRoot);
-    await requireSandboxStopped(sandboxRunning, sessionId);
+    if (!hot) {
+      await requireSandboxStopped(sandboxRunning, sessionId);
+    }
     const after = await bounded(steps, scanTree(pinned.realPath, pinned));
     if (!sameEntries(before.entries, after.entries) || !sameStamps(before.stamps, after.stamps)) {
       throw makeRealmError("LOCK_CONFLICT");
     }
     manifest = { schema: MANIFEST_SCHEMA, entries: before.entries };
-    await writeFile(join(checkpointDir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`, {
-      flag: "wx",
-      mode: 0o600,
-    });
+    // The tree is durable (copyTree synced it), so the manifest is published whole after it, and only then is the snapshot
+    // complete: a lineage node written by the caller never describes a torn manifest.
+    await bounded(steps, writeManifestDurably(checkpointDir, manifest));
+    scanNotes = before.notes;
     if (pair !== undefined) {
       recordPair(stateRoot, sessionId, {
         substrateCheckpointId: pair.substrateCheckpointId,
@@ -281,7 +297,17 @@ async function snapshotLocked(stateRoot: string, workspace: Workspace, checkpoin
   }
   // The snapshot has committed, so the evictions the gate planned run now.
   const removeBounded = (path: string): Promise<void> => bounded(steps, removeDir(path));
-  return { manifest, warnings: await commitEvictions(stateRoot, sessionId, evictions, removeBounded) };
+  const evictionWarnings = await commitEvictions(stateRoot, sessionId, evictions, removeBounded);
+  return { manifest, warnings: [...scanNotes.map(noteWarning), ...evictionWarnings] };
+}
+
+// A stop-free snapshot does not run the recovery of a crashed restore: that recovery moves entries in the workspace, so it
+// needs a stopped sandbox. It refuses while a work directory is left, and the next stopped operation recovers it.
+async function refuseUnrecoveredRestore(stateRoot: string, sessionId: string): Promise<void> {
+  const names = await withTimeout(readdir(checkpointSessionDirOf(stateRoot, sessionId)), CHECKPOINT_OP_TIMEOUT_MS, "TOOL_TIMEOUT");
+  if (names.some((name) => name.startsWith(WORK_DIR_PREFIX))) {
+    throw makeRealmError("LOCK_CONFLICT");
+  }
 }
 
 // A failed snapshot removes its partial checkpoint. A step still running keeps it, since the step may still write there.
@@ -342,7 +368,7 @@ async function restoreLocked(
       throw makeRealmError("SCHEMA_INVALID");
     }
     await swapEntries(request, workspace, workDir, stored, steps, moved);
-    await writeFile(join(workDir, COMMITTED_FILE), "", { flag: "wx" });
+    await bounded(steps, writeDurableMarker(workDir, COMMITTED_FILE));
   } catch (error) {
     throw await undoRestore(error, pinned.realPath, workDir, moved, steps);
   }
@@ -439,7 +465,7 @@ async function returnOriginalTree(workDir: string, root: string, steps: Steps): 
   }
   await mkdir(stage, { recursive: true, mode: PRIVATE_DIR_MODE });
   for (const name of await readdir(root)) {
-    if (allBackedUp || backedUp.includes(name)) {
+    if (!isExcludedRootEntry(name) && (allBackedUp || backedUp.includes(name))) {
       await bounded(steps, rename(join(root, name), join(stage, name)));
     }
   }
@@ -463,13 +489,18 @@ async function swapEntries(
   const stage = join(workDir, STAGE_DIR);
   const backup = join(workDir, BACKUP_DIR);
   for (const name of (await readdir(pinned.realPath)).sort()) {
+    if (isExcludedRootEntry(name)) {
+      // The clean-room staging directory is another operation's scratch space: it is not in any checkpoint, so a restore
+      // neither moves it aside nor deletes it with the backup.
+      continue;
+    }
     // A name is logged before its move starts, so rollback can find a move that completed after its bound expired.
     moved.movedOut.push(name);
     await bounded(steps, moveEntry(request.beforeMove, name, join(pinned.realPath, name), join(backup, name)));
   }
   // Every root entry is in the backup now. The marker is durable before the first move into the root, so a crash after
   // this point leaves a marker that means the root holds only staged entries.
-  await bounded(steps, writeBackedUpMarker(workDir));
+  await bounded(steps, writeDurableMarker(workDir, BACKED_UP_FILE));
   for (const name of (await readdir(stage)).sort()) {
     moved.movedIn.push(name);
     await bounded(steps, moveEntry(request.beforeMove, name, join(stage, name), join(pinned.realPath, name)));
@@ -543,16 +574,16 @@ async function presentAt(path: string): Promise<boolean> {
   }
 }
 
-// Writes the backed-up marker and makes it durable: the file is synced, then its directory. Nothing moves into the root
-// until this returns.
-async function writeBackedUpMarker(workDir: string): Promise<void> {
-  const handle = await open(join(workDir, BACKED_UP_FILE), "wx", 0o600);
+// Writes a marker (backed-up, committed) and makes it durable: the file is synced, then its directory. For the backed-up
+// marker, nothing moves into the root until this returns; the committed marker is the commit point of a restore.
+async function writeDurableMarker(workDir: string, name: string): Promise<void> {
+  const handle = await open(join(workDir, name), "wx", 0o600);
   try {
     await handle.sync();
   } finally {
     await handle.close();
   }
-  await syncDir(workDir);
+  await syncDirectory(workDir);
 }
 
 // Removes the backed-up marker and makes the removal durable. Recovery reads the marker as "every root entry came from
@@ -563,17 +594,7 @@ async function removeBackedUpMarker(workDir: string): Promise<void> {
     return;
   }
   await rm(marker);
-  await syncDir(workDir);
-}
-
-// Flushes a directory's entries to disk, so a file created or removed in it survives a crash.
-async function syncDir(dir: string): Promise<void> {
-  const handle = await open(dir, "r");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
+  await syncDirectory(workDir);
 }
 
 // ---- Shared helpers --------------------------------------------------------------------------------------------------
@@ -723,10 +744,12 @@ async function realpathOfNearest(path: string, linkTarget: boolean): Promise<str
   }
 }
 
-// Walks a tree and returns its manifest, sorted by path, with the per-entry stamps. Special files are refused. When
-// containment is given, a link whose target resolves outside the root is refused. Links are never followed.
+// Walks a tree and returns its manifest, sorted by path, with the per-entry stamps. Nothing is refused for what it finds:
+// a special file is left out of the manifest and a link whose target resolves outside the containment root is recorded as
+// the link it is, each as a note on the scan (workspace-scan-rules.ts), and the clean-room staging directory at the root is
+// left out. Links are never followed.
 export async function scanTree(treePath: string, containment?: PinnedRoot): Promise<Scan> {
-  const out: Scan = { entries: [], stamps: new Map() };
+  const out: Scan = { entries: [], stamps: new Map(), notes: [] };
   out.stamps.set("", stampOf(await lstat(treePath, { bigint: true })));
   await scanDirectory(treePath, "", containment, out);
   out.entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -735,6 +758,9 @@ export async function scanTree(treePath: string, containment?: PinnedRoot): Prom
 
 async function scanDirectory(dir: string, prefix: string, containment: PinnedRoot | undefined, out: Scan): Promise<void> {
   for (const name of (await readdir(dir)).sort()) {
+    if (prefix === "" && isExcludedRootEntry(name)) {
+      continue;
+    }
     const path = join(dir, name);
     const relPath = prefix === "" ? name : `${prefix}/${name}`;
     const info = await lstat(path, { bigint: true });
@@ -750,11 +776,11 @@ async function scanDirectory(dir: string, prefix: string, containment: PinnedRoo
       const target = await readlink(path);
       const resolved = await realpathOfNearest(resolve(dirname(path), target), true);
       if (containment !== undefined && !isInsideRoot(containment, resolved)) {
-        throw makeRealmError("PATH_ESCAPE");
+        out.notes.push({ path: relPath, code: "PATH_ESCAPE" });
       }
       out.entries.push({ path: relPath, type: "symlink", mode, size, linkTarget: target });
     } else {
-      throw makeRealmError("POLICY_DENIED");
+      out.notes.push({ path: relPath, code: "POLICY_DENIED" });
     }
   }
 }
@@ -814,31 +840,49 @@ async function hashFile(path: string): Promise<string> {
 
 // Copies a regular file through a descriptor from openSourceFile, as hashFile does. The read stream closes the descriptor
 // on success and on failure, since pipeline destroys it when the copy fails. The destination is created exclusively, as
-// COPYFILE_EXCL made it; the caller sets its mode afterwards.
-async function copyRegularFile(from: string, to: string): Promise<void> {
-  const fd = await openSourceFile(from);
-  await pipeline(createReadStream(from, { fd }), createWriteStream(to, { flags: "wx", mode: COPY_FILE_MODE }));
+// COPYFILE_EXCL made it; the caller sets its mode afterwards. A durable copy syncs the file before it closes it.
+async function copyRegularFile(from: string, to: string, durable: boolean): Promise<void> {
+  const out = await open(to, "wx", COPY_FILE_MODE);
+  try {
+    const fd = await openSourceFile(from);
+    await pipeline(createReadStream(from, { fd }), out.createWriteStream({ autoClose: false }));
+    if (durable) {
+      await out.sync();
+    }
+  } finally {
+    await out.close();
+  }
 }
 
 // Copies a tree entry by entry. Links are recreated with their target text, never followed. A directory is created
-// private, filled, and then given its real mode, so a read-only directory never blocks its own contents.
-export async function copyTree(source: string, destination: string): Promise<void> {
+// private, filled, and then given its real mode, so a read-only directory never blocks its own contents. A special file
+// is not copied and the clean-room staging directory at the root is left out, as scanTree leaves them out of the manifest.
+// A durable copy syncs every file and directory it writes, so a checkpoint's tree is on disk before its manifest is.
+export function copyTree(source: string, destination: string, durable = false): Promise<void> {
+  return copyEntries(source, destination, durable, true);
+}
+
+async function copyEntries(source: string, destination: string, durable: boolean, atRoot: boolean): Promise<void> {
   for (const name of (await readdir(source)).sort()) {
+    if (atRoot && isExcludedRootEntry(name)) {
+      continue;
+    }
     const from = join(source, name);
     const to = join(destination, name);
     const info = await lstat(from);
     if (info.isDirectory()) {
       await makePrivateDir(to);
-      await copyTree(from, to);
+      await copyEntries(from, to, durable, false);
       await chmod(to, info.mode & MODE_BITS);
     } else if (info.isFile()) {
-      await copyRegularFile(from, to);
+      await copyRegularFile(from, to, durable);
       await chmod(to, info.mode & MODE_BITS);
     } else if (info.isSymbolicLink()) {
       await symlink(await readlink(from), to);
-    } else {
-      throw makeRealmError("POLICY_DENIED");
     }
+  }
+  if (durable) {
+    await syncDirectory(destination);
   }
 }
 
@@ -938,61 +982,3 @@ async function closeHandle(handle: FileHandle): Promise<void> {
   }
 }
 
-// A manifest read from disk is untrusted. Every path must stay inside the tree, so a restore cannot write outside it.
-function parseManifest(text: string): CheckpointManifest {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-  if (typeof value !== "object" || value === null) {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-  const { schema, entries } = value as RawManifest;
-  if (schema !== MANIFEST_SCHEMA || !Array.isArray(entries)) {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-  return { schema: MANIFEST_SCHEMA, entries: entries.map(parseEntry) };
-}
-
-function parseEntry(value: unknown): ManifestEntry {
-  if (typeof value !== "object" || value === null) {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-  const { path, type, mode, size, linkTarget, sha256 } = value as RawEntry;
-  if (typeof path !== "string" || !isSafeRelativePath(path)) {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-  if (typeof mode !== "number" || !Number.isInteger(mode) || mode < 0 || mode > MODE_BITS) {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-  if (typeof size !== "number" || !Number.isInteger(size) || size < 0) {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-  if (type === "file") {
-    if (typeof sha256 !== "string" || !SHA256_HEX.test(sha256) || linkTarget !== undefined) {
-      throw makeRealmError("SCHEMA_INVALID");
-    }
-    return { path, type, mode, size, sha256 };
-  }
-  if (type === "symlink") {
-    if (typeof linkTarget !== "string" || sha256 !== undefined) {
-      throw makeRealmError("SCHEMA_INVALID");
-    }
-    return { path, type, mode, size, linkTarget };
-  }
-  if (type === "directory" && size === 0 && linkTarget === undefined && sha256 === undefined) {
-    return { path, type, mode, size };
-  }
-  throw makeRealmError("SCHEMA_INVALID");
-}
-
-function isSafeRelativePath(path: string): boolean {
-  if (path === "" || path.startsWith("/")) {
-    return false;
-  }
-  return path
-    .split("/")
-    .every((segment) => segment !== "" && segment !== "." && segment !== ".." && !segment.includes("\0"));
-}

@@ -101,7 +101,7 @@ export async function importCheckpoint(request: ImportRequest): Promise<string> 
       const treeDir = join(importDir, TREE_DIR);
       await mkdir(treeDir, { mode: PRIVATE_DIR_MODE });
       await chmod(treeDir, PRIVATE_DIR_MODE);
-      await step(copyTree(join(sourceDir, TREE_DIR), treeDir));
+      await step(copyTree(join(sourceDir, TREE_DIR), treeDir, true));
       const copied = await step(scanTree(treeDir));
       if (!sameEntries(manifest.entries, copied.entries)) {
         throw makeRealmError("SCHEMA_INVALID");

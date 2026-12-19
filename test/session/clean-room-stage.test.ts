@@ -12,8 +12,8 @@ import { RealmError } from "../../src/core/errors.js";
 import { bindRoot } from "../../src/fs/root.js";
 import { checkpointDirOf, sessionIdOfWorkspace } from "../../src/session/paths.js";
 import { scanTree } from "../../src/session/checkpoint.js";
+import { CLEAN_ROOM_STAGE_DIR } from "../../src/session/workspace-scan-rules.js";
 import {
-  CLEAN_ROOM_STAGE_DIR,
   isCleanRoomSource,
   removeStagedTree,
   sweepCleanRoomStages,

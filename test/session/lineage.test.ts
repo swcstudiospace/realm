@@ -263,10 +263,11 @@ void test("lineage: a pinned head detects a truncated tail that still chains", (
   assert.match(pinned ?? "", /^[0-9a-f]{64}$/);
   const lines = readFileSync(f.file, "utf8").trimEnd().split("\n");
   writeFileSync(f.file, `${lines.slice(0, 2).join("\n")}\n`);
-  assert.equal(store.verify().ok, true, "a shorter prefix is a valid chain on its own");
+  // A shorter prefix is a valid chain on its own, but the audit chain anchored the node that was cut off (record 4).
+  assert.deepEqual(store.verify().issues, [{ kind: "anchor-mismatch", seq: 4 }]);
   const pinnedResult = store.verify({ expectedHead: pinned ?? "" });
   assert.equal(pinnedResult.ok, false);
-  assert.deepEqual(pinnedResult.issues, [{ kind: "head-mismatch" }]);
+  assert.deepEqual(pinnedResult.issues, [{ kind: "anchor-mismatch", seq: 4 }, { kind: "head-mismatch" }]);
   // An empty lineage pins to the zero hash.
   const empty = fixture(t);
   assert.equal(storeOf(empty).verify({ expectedHead: ZERO }).ok, true);
@@ -361,7 +362,7 @@ void test("lineage: findBoundary answers by phase and label, and the latest wins
   const store = storeOf(f);
   store.add({ kind: "boundary", checkpointId: "b1", contentDigest: checkpoint(f, "b1"), phase: "plan" });
   store.add({ kind: "boundary", checkpointId: "b2", contentDigest: checkpoint(f, "b2"), phase: "plan", label: "end" });
-  assert.equal(store.findBoundary("plan", undefined)?.id, "b1");
-  assert.equal(store.findBoundary("plan", "end")?.id, "b2");
-  assert.equal(store.findBoundary("build", undefined), undefined);
+  assert.equal(store.findBoundary("plan", undefined, undefined)?.id, "b1");
+  assert.equal(store.findBoundary("plan", "end", undefined)?.id, "b2");
+  assert.equal(store.findBoundary("build", undefined, undefined), undefined);
 });
