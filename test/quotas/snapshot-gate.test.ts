@@ -173,3 +173,25 @@ void test("the same over-cap input carries operator advice naming the key", () =
   assert.match(breach.advice, /maxCheckpointsPerSession/);
   assert.match(breach.advice, /config\.json/);
 });
+
+void test("a lineage-held create that leaves no evictable room under maxStateBytes is refused on the state cap", async () => {
+  const quota = resolveQuotaLimits({
+    maxCheckpointsPerSession: 100,
+    maxCheckpointBytesPerSession: 100_000,
+    maxStateBytes: 1_000,
+  });
+  const held = new Set(["b1", "b2"]);
+  const records = [record("b1", 300, 1000), record("b2", 300, 2000), record("c3", 100, 3000)];
+  const evicted: string[] = [];
+  // Held 600 plus other state 200 plus the create and two reserve slots of 100 = 1100 > 1000.
+  await assert.rejects(
+    enforceSnapshotQuota("p1", 100, quota, { ...seamsOf({ records, stateBytes: 900, active: false }, evicted), lineageHeld: () => held }, { heldByLineage: true }),
+    (error: unknown) =>
+      error instanceof RealmError && error.code === "POLICY_DENIED" &&
+      (error as RealmError & { quota: QuotaBreach }).quota.scope === "state-bytes",
+  );
+  assert.deepEqual(evicted, []);
+  // The evictable c3 is not counted against the reserve: at stateBytes 700 it fits (700 - 100 + 300 = 900).
+  await enforceSnapshotQuota("p1", 100, quota, { ...seamsOf({ records, stateBytes: 700, active: false }, evicted), lineageHeld: () => held }, { heldByLineage: true });
+  assert.deepEqual(evicted, []);
+});

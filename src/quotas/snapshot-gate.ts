@@ -57,41 +57,61 @@ export interface SnapshotQuotaOptions {
   // and the eviction are exactly the unscoped Phase 62 behavior.
   readonly tenant?: string;
   // The create is itself lineage-held once committed (a phase-boundary or pre-reset snapshot). It is admitted only while
-  // the held checkpoints, itself included, leave room for EVICTABLE_RESERVE evictable ones under the per-session caps.
+  // the held checkpoints, itself included, leave room for EVICTABLE_RESERVE evictable ones under the per-session caps and
+  // the whole-state cap.
   readonly heldByLineage?: boolean;
 }
 
-// The room a lineage-held create must leave under the per-session caps: the newest checkpoint, which is never evicted, and
-// the next create. Held checkpoints therefore never fill a cap, so a plain create always has a checkpoint to evict.
+// The room a lineage-held create must leave under the per-session and whole-state caps: the newest checkpoint, which is
+// never evicted, and the next create. Held checkpoints therefore never fill a cap, so a plain create always has a checkpoint
+// to evict.
 const EVICTABLE_RESERVE = 2;
 
 // The breach a lineage-held create would cause by leaving less than EVICTABLE_RESERVE evictable slots, each estimated at the
-// new create's size (the same workspace). The whole-state cap is the main fit's, so it is not checked here.
+// new create's size (the same workspace). The whole-state figure is the state with every evictable checkpoint of the session
+// removed, plus the create and the reserve: eviction can free nothing more, so held bytes never fill the state budget.
 function heldReserveBreach(
   sessionId: string,
   committed: readonly CheckpointRecord[],
   held: ReadonlySet<string>,
   newBytes: number,
+  stateBytes: number,
   quota: QuotaLimits,
 ): QuotaBreach | undefined {
-  const kept = committed.filter((record) => held.has(record.id));
+  let keptCount = 0;
+  let keptBytes = 0;
+  let evictableBytes = 0;
+  for (const record of committed) {
+    if (held.has(record.id)) {
+      keptCount += 1;
+      keptBytes += record.bytes;
+    } else {
+      evictableBytes += record.bytes;
+    }
+  }
+  const reserveBytes = newBytes * (1 + EVICTABLE_RESERVE);
   const breach = checkQuotaFit({
     sessionId,
-    checkpointCount: kept.length + 1 + EVICTABLE_RESERVE,
-    checkpointBytes: kept.reduce((sum, record) => sum + record.bytes, 0) + newBytes * (1 + EVICTABLE_RESERVE),
-    stateBytes: 0,
+    checkpointCount: keptCount + 1 + EVICTABLE_RESERVE,
+    checkpointBytes: keptBytes + reserveBytes,
+    stateBytes: Math.max(0, stateBytes - evictableBytes) + reserveBytes,
     limits: quota,
   });
   if (breach === undefined) {
     return undefined;
   }
-  const key = breach.scope === "checkpoints-per-session" ? "maxCheckpointsPerSession" : "maxCheckpointBytesPerSession";
+  const key =
+    breach.scope === "checkpoints-per-session"
+      ? "maxCheckpointsPerSession"
+      : breach.scope === "checkpoint-bytes-per-session"
+        ? "maxCheckpointBytesPerSession"
+        : "maxStateBytes";
   return {
     ...breach,
     advice:
       `session ${sessionId}: boundary and pre-reset snapshots, which are never evicted, would leave no room for ` +
       `${String(EVICTABLE_RESERVE)} evictable checkpoints under ${key}: remove old boundary checkpoint directories ` +
-      `of this session or raise ${key} in config.json`,
+      `or raise ${key} in config.json`,
   };
 }
 
@@ -169,7 +189,7 @@ export async function enforceSnapshotQuota(
   };
   const held = options?.heldByLineage === true ? seams.lineageHeld() : undefined;
   if (held !== undefined) {
-    const reserve = heldReserveBreach(sessionId, committed, held, newBytes, quota);
+    const reserve = heldReserveBreach(sessionId, committed, held, newBytes, stateBytes, quota);
     if (reserve !== undefined) {
       throw new QuotaRefusalError(reserve);
     }

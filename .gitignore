@@ -34,3 +34,6 @@ coverage/
 .gsd/
 .qwen/
 .runs/
+
+# Generated review artifacts (CI machine output) — never PR content
+.muse-review-artifacts/
