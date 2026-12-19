@@ -4,6 +4,12 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.38] - 2026-12-19
+
+### Fixed
+- fix(session): lease fencing hardening — acquire never un-fences, rollback fence presentable, monotonic lease age (Realm 20 FF-L-1, FF-L-3, FF-L-6) (#430) (d96f53ec)
+- fix(session): reset rollback never wedges and retention never evicts reset or boundary snapshots (Realm 20 FF-S-1, FF-S-3) (#431) (ec263603)
+
 ## [0.18.37] - 2026-12-19
 
 ### Added
