@@ -766,6 +766,34 @@ sandbox's policy.
 - **Not enforcement:** the monitor reads indicators and may call the heal loop. It refuses nothing,
   changes no tool admission, and is not containment.
 
+## `warmPool`
+
+- **Type:** `object` with the members `size` and `maxAgeMs`, and no other key (the `warmPool` property of
+  `src/core/policy.schema.json`; `WarmPoolPolicy` and the optional `Policy.warmPool` in
+  `src/contract/validate.ts`). A loaded policy always has it, because the schema fills the default.
+  - `size`: `integer`, minimum 0, maximum 10. The number of warm sandbox slots the daemon keeps ready.
+    0 is off. The maximum is the daemon's session cap (`MAX_CONCURRENT_SESSIONS`, 10) as it stands; the
+    key can lower the pool, it cannot raise the cap, and a value above the cap's current maximum is refused
+    by the schema. Raising the cap itself is an owner decision and is not a policy key.
+  - `maxAgeMs`: `integer`, minimum 1000, maximum 3600000. How long a slot's readiness evidence stays
+    valid. An older slot is never claimed; the daemon rotates it out and fills a fresh one.
+- **Default:** `{ "size": 0, "maxAgeMs": 300000 }`. Off. A policy with no `warmPool` key, a missing policy
+  file and an object with only `maxAgeMs` all load with `size` 0, so a daemon started on an existing
+  policy keeps no pool.
+- **Effect:** with `size` above 0 the daemon probes the container platform in the background and records
+  up to `size` warm slots (`<stateDir>/warm/w<12 hex>.json`, mode 0600) while the daemon's one admission
+  ledger has free capacity. Warm and bound sandboxes share that ledger, so together they never exceed
+  the session cap. A new session's `up` claims one fresh slot, exactly once, and reuses the slot's proven
+  platform readiness instead of probing again; a bound request that meets the cap evicts a warm slot
+  before it is refused. See `docs/warm-pool.md` for what a slot is and the limits of the design.
+- **What it does not do:** a slot holds no container, no workspace and no token. It does not make
+  `up` faster by pre-creating a sandbox, because the compute driver binds a sandbox's workspace at
+  create and no driver verb rebinds a workspace into an existing container.
+- **Enforced by:** `WarmPool` (`src/session/warm-pool.ts`), `createDaemonWarmPool`
+  (`src/daemon/warm-pool-host.ts`) and the `evictWarm` hook of `AdmissionLedger`
+  (`src/daemon/admission.ts`). `realm doctor` reports the pool in the `warm-pool` item (last), which warns
+  and never fails.
+
 ## What is not a policy key
 
 These look budget-like but are fixed constants, not policy keys (there is no

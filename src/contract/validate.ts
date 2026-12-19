@@ -180,6 +180,14 @@ export interface HealthPolicy {
   readonly heal: HealthHealPolicy;
 }
 
+// The warmPool policy key (Realm 20, E7): how many cap-counted warm sandbox slots the daemon keeps ready, and how long a
+// slot's readiness evidence stays valid. size 0 (the default) is off. The slots live inside the daemon's one session cap
+// (MAX_CONCURRENT_SESSIONS); this key can lower the pool, never raise the cap.
+export interface WarmPoolPolicy {
+  readonly size: number;
+  readonly maxAgeMs: number;
+}
+
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
@@ -213,6 +221,9 @@ export interface Policy {
   // Always present on a validated policy (the schema fills the default, self-healing off). Optional in the type only so
   // hand-built Policy literals keep compiling; an absent value means the defaults.
   readonly health?: HealthPolicy;
+  // Always present on a validated policy (the schema fills the default, size 0 = off). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means off.
+  readonly warmPool?: WarmPoolPolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.

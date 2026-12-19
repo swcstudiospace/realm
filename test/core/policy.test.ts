@@ -55,6 +55,7 @@ void test("CORE-03: a missing policy file yields the default policy (fail-closed
         targets: { statusP95Ms: 2000, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 3 },
         heal: { enabled: false, sustainedEvaluations: 3, maxAttemptsPerWindow: 2, cooldownMs: 600000 },
       },
+      warmPool: { size: 0, maxAgeMs: 300000 },
     });
   });
 });

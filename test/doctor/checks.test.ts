@@ -33,6 +33,7 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "env-drift",
   "dev-tools",
   "session-leases",
+  "warm-pool",
 ];
 
 // The explicit host environment each doctor run receives in these tests. The doctor reads no process environment. PATH names an

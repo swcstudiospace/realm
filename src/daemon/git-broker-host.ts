@@ -214,3 +214,57 @@ export const runHostGit: HostGitRunner = (argv, cwd, sourceEnv) =>
       resolve({ exitCode: code ?? 1, stdout, stderr: stderrTail });
     });
   });
+
+// The most bytes of archive one clean room's `git archive` may return (Realm 20, E14).
+const GIT_ARCHIVE_MAX_BYTES = 128 * 1024 * 1024;
+const GIT_ARCHIVE_TIMEOUT_MS = 100_000;
+
+export type HostGitArchiveRunner = (ref: string, workspaceDir: string, sourceEnv: EnvironmentLike) => Promise<Buffer>;
+
+// Runs `git archive --format=tar <ref>` in the workspace with the same stripped child environment, discovery ceiling and
+// command-line safety config as runHostGit. The command reads objects and writes nothing to the repository or its worktree.
+// The ref is shape-checked by the caller (src/session/clean-room-stage.ts); `--end-of-options` keeps it a revision whatever it
+// says. An unknown ref, an over-large archive and a hung git are typed refusals, never partial output.
+export const runHostGitArchive: HostGitArchiveRunner = (ref, workspaceDir, sourceEnv) =>
+  new Promise((resolve, reject) => {
+    const child = spawn("git", [...SAFE_GIT_CONFIG, "archive", "--format=tar", "--end-of-options", ref], {
+      shell: false,
+      cwd: workspaceDir,
+      env: { ...childEnvironment(sourceEnv), GIT_CEILING_DIRECTORIES: workspaceDir },
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let over = false;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, GIT_ARCHIVE_TIMEOUT_MS);
+    timer.unref();
+    child.stdout.on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > GIT_ARCHIVE_MAX_BYTES) {
+        over = true;
+        child.kill("SIGKILL");
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        reject(makeRealmError("TOOL_TIMEOUT"));
+      } else if (over) {
+        reject(makeRealmError("POLICY_DENIED"));
+      } else if (code !== 0) {
+        reject(makeRealmError("SCHEMA_INVALID"));
+      } else {
+        resolve(Buffer.concat(chunks));
+      }
+    });
+  });

@@ -30,6 +30,7 @@ export const CONTROL_METHODS = [
   "rollback-execute",
   "snapshot-boundary",
   "lease",
+  "verify-clean",
 ] as const;
 export type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -95,6 +96,10 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // boundary test pins this value above three steps.
   "snapshot-boundary": 3 * 300_000 + 120_000,
   lease: 5_000, // E5: one lease record read or written, as status and metrics.
+  // Clean-room verification (Realm 20, E14): one request stages a copy (120 s), starts the room under the policy startup
+  // budget (230 s), runs one command (30 s, the dispatcher's call bound) and tears the room down (75 s). The bound is the
+  // sum of those phases plus the reply margin; the channel test pins it above the sum.
+  "verify-clean": 480_000,
 });
 
 // The socket is chmod to this mode after listen (P6-D3).
@@ -480,6 +485,16 @@ export function parseControlSelection(
     }
     const phase = params["phase"];
     if (phase !== undefined && (typeof phase !== "string" || !/^[a-z0-9][a-z0-9._-]{0,62}$/.test(phase))) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection };
+  }
+  // Clean-room verification (Realm 20, E14): the bound workspace's selection, the source (a checkpoint id or a git ref), the
+  // verification argv and optionally its bound. The daemon checks the values; this checks the frame.
+  if (method === "verify-clean") {
+    const bare = hasExactKeys(params, ["selection", "source", "argv"]);
+    const bounded = hasExactKeys(params, ["selection", "source", "argv", "timeoutMs"]);
+    if ((!bare && !bounded) || !isRecord(params["source"]) || !Array.isArray(params["argv"])) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     return { selection };

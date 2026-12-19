@@ -49,6 +49,7 @@ const EXPECTED_IDS: readonly CheckId[] = [
   "env-drift",
   "dev-tools",
   "session-leases",
+  "warm-pool",
 ];
 
 interface Layout {

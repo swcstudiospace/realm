@@ -9,7 +9,7 @@
 // P6-D14); the list is a costly change under D-44. Phase 9.7 appends host-binaries and
 // kernel-hardening after agentos for the same reason. Phase 21 appends host-plugins, Phase 32 appends
 // capability-tokens after it, Phase 55 appends omp-plugin after capability-tokens, and Phase 62
-// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, workspace-traversable (Phase 98) after anchor, env-drift (Realm 20 E11) after workspace-traversable, dev-tools (Phase 99) after env-drift, and session-leases (Realm 20 E5) last, after dev-tools. confinement (Realm 20, E4) sits between the runtime items and host-plugins, so no position counted from the end of the report moved.
+// appends disk-quotas after omp-plugin; gateway-store is appended after desktop, multi-stack after gateway-store, muse-ssh after multi-stack, anchor (Phase 92) after muse-ssh, workspace-traversable (Phase 98) after anchor, env-drift (Realm 20 E11) after workspace-traversable, dev-tools (Phase 99) after env-drift, session-leases (Realm 20 E5) after dev-tools, and warm-pool (Realm 20 E7) last, after session-leases. confinement (Realm 20, E4) sits between the runtime items and host-plugins, so no position counted from the end of the report moved.
 //
 // Details and fixes name paths, rules, and schema pointers. They never carry a value read
 // from the policy file (the privacy rule in src/contract/validate.ts).
@@ -64,6 +64,7 @@ import { workspaceTraversableCheck } from "./workspace-check.js";
 import { confinementCheck, type ConfinementProbe } from "./confinement-check.js";
 import { devToolsCheck, type DevToolsProbe } from "./dev-tools-check.js";
 import { driftCheck } from "./drift-check.js";
+import { warmPoolCheck, type WarmPoolProbe } from "./warm-pool-check.js";
 
 export type { ConnectSocket } from "../runtime/podman-probe.js";
 export type { MuseSshProbe, MuseSshReading };
@@ -112,7 +113,8 @@ export type CheckId =
   | "workspace-traversable"
   | "env-drift"
   | "dev-tools"
-  | "session-leases";
+  | "session-leases"
+  | "warm-pool";
 export type CheckStatus = "pass" | "warn" | "fail";
 
 export interface CheckResult {
@@ -180,6 +182,9 @@ export interface DoctorOptions {
   // names. Tests inject a fake so no file is read. The item sits before host-plugins, so no item counted from the end
   // of the report moved.
   readonly probeConfinement?: ConfinementProbe;
+  // Warm-pool seam (Realm 20, E7). Absent, the check reads the policy's warmPool key and the slot records under the state
+  // directory. Tests inject a fake so no file is read. The item is appended last, after dev-tools.
+  readonly probeWarmPool?: WarmPoolProbe;
 }
 
 // What the Omp plugin probe reports (Phase 55, HEALTH-01). installed false: no omp receipt.
@@ -316,7 +321,12 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.probeDevTools === undefined ? {} : { probe: options.probeDevTools }),
   });
   const sessionLeases = leaseCheck({ stateDir: options.stateDir, ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }) });
-  return [...registered, ...runtime, confinement, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, envDrift, devTools, sessionLeases];
+  const warmPool = warmPoolCheck({
+    stateDir: options.stateDir,
+    ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }),
+    ...(options.probeWarmPool === undefined ? {} : { probe: options.probeWarmPool }),
+  });
+  return [...registered, ...runtime, confinement, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, envDrift, devTools, sessionLeases, warmPool];
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.

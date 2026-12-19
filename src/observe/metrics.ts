@@ -103,6 +103,21 @@ export interface LeaseCounts {
   readonly reapFailures: number;
 }
 
+// Warm sandbox pool counters (Realm 20, E7): a closed set of monotonic counters, so a caller cannot grow the snapshot.
+// fills and fillFailures count background replenishment writes and failed readiness probes; claims count slots a bound
+// session consumed; evictions count slots removed without a claim (a bound request at the cap, expiry, a smaller pool);
+// adopted and reaped count what the startup adoption kept and removed.
+export interface WarmPoolCounts {
+  readonly fills: number;
+  readonly fillFailures: number;
+  readonly claims: number;
+  readonly evictions: number;
+  readonly adopted: number;
+  readonly reaped: number;
+}
+
+export type WarmPoolMetric = keyof WarmPoolCounts;
+
 // One row per distinct (host, transport, phase, code) a host reported through host-boot. Self-reported labels (BOOT-06).
 export interface HostBootCount {
   readonly hostId: BootReportHost;
@@ -181,6 +196,9 @@ export interface MetricsSnapshot {
   readonly reconcile?: ReconcileCounts;
   // Session-lease counters (E5). Optional for the same reason as reconcile: an older daemon emits no leases key.
   readonly leases?: LeaseCounts;
+  // Warm sandbox pool counters (Realm 20, E7). Optional for the same reason as reconcile: an older daemon emits no
+  // warmPool key.
+  readonly warmPool?: WarmPoolCounts;
   readonly heartbeats?: number;
   // Realm event fabric counters (Realm 20, E19): envelopes the sink took, and envelopes lost to a sink failure. Optional so a
   // snapshot from an older daemon still validates; a daemon that knows the contract always emits it.
@@ -240,6 +258,8 @@ export interface Metrics {
   // Counts one event the fabric's sink took, and one it lost to a sink failure (E19).
   recordEventEmitted(): void;
   recordEventDropped(): void;
+  // Adds n (default 1) to one warm pool counter (Realm 20, E7).
+  recordWarmPool(metric: WarmPoolMetric, n?: number): void;
   setLogLinesDropped(count: number): void;
   setLogLinesFallback(count: number): void;
   snapshot(): MetricsSnapshot;
@@ -367,10 +387,16 @@ export function createMetrics(options: MetricsOptions): Metrics {
   const revive: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
   const reconcile: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
   const leases = { acquired: 0, renewed: 0, released: 0, rejected: 0, fenced: 0, reaped: 0, reapFailures: 0 };
+  const warmPool = { fills: 0, fillFailures: 0, claims: 0, evictions: 0, adopted: 0, reaped: 0 };
   let heartbeats = 0;
   const events = { emitted: 0, dropped: 0 };
 
   return {
+    recordWarmPool(metric, n = 1) {
+      if (Number.isSafeInteger(n) && n > 0) {
+        warmPool[metric] += n;
+      }
+    },
     recordControl(method, refused) {
       if (!isMethod(method)) {
         return;
@@ -605,6 +631,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
           .map(([code, count]) => ({ code, count })),
         refresh: { ...refresh },
         revive: { ...revive },
+        warmPool: { ...warmPool },
         reconcile: { ...reconcile },
         leases: { ...leases },
         heartbeats,
@@ -663,7 +690,7 @@ function isTiming(value: unknown): boolean {
 }
 
 export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
-  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "statusLatency", "sessionHealth", "sessionDrift", "refresh", "revive", "reconcile", "leases", "heartbeats", "events"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
+  if (!isRecord(value) || !keysMatch(value, [...SNAPSHOT_KEYS, "hostBoot", "statusLatency", "sessionHealth", "sessionDrift", "refresh", "revive", "reconcile", "leases", "warmPool", "heartbeats", "events"], SNAPSHOT_KEYS) || value["schema"] !== 1) {
     return false;
   }
   const timings = value["timings"];
@@ -709,6 +736,10 @@ export function isMetricsSnapshot(value: unknown): value is MetricsSnapshot {
   // Refresh counters are standalone-optional: an older daemon emits no refresh key, and a
   // newer one always emits all three closed counters.
   if ("refresh" in value && !isRefreshCounts(value["refresh"])) {
+    return false;
+  }
+  // The warm pool counters are standalone-optional the same way.
+  if ("warmPool" in value && !isWarmPoolCounts(value["warmPool"])) {
     return false;
   }
   // Revive counters and the heartbeat count are standalone-optional the same way.
@@ -804,6 +835,12 @@ function isReviveCounts(value: unknown): value is ReviveCounts {
     isFiniteNumber(value["success"]) &&
     isFiniteNumber(value["failures"])
   );
+}
+
+const WARM_POOL_KEYS: readonly string[] = ["fills", "fillFailures", "claims", "evictions", "adopted", "reaped"];
+
+function isWarmPoolCounts(value: unknown): value is WarmPoolCounts {
+  return isRecord(value) && keysMatch(value, WARM_POOL_KEYS, WARM_POOL_KEYS) && WARM_POOL_KEYS.every((key) => isFiniteNumber(value[key]));
 }
 
 function isReconcileCounts(value: unknown): value is ReconcileCounts {

@@ -21,6 +21,7 @@ import { createMetrics, type Metrics } from "../observe/metrics.js";
 import { startDaemonHealth, type DaemonHealthOptions } from "./health-wiring.js";
 import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
+import type { Policy } from "../contract/validate.js";
 import { loadPolicyFile } from "../core/policy.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { sleep } from "../core/timeout.js";
@@ -29,7 +30,6 @@ import { bindRoot, type PinnedRoot } from "../fs/root.js";
 import { TEARDOWN_TIMEOUT_MS } from "../lifecycle/bounds.js";
 import { isLiveState, storedPinOf } from "../lifecycle/session-state.js";
 import { createRealmHandle, type RealmHandle } from "../realm/compose.js";
-import { executeRollback, planRollback } from "../rollback/replay.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import { phaseEgressFor } from "../runtime/egress-contract.js";
 import { MAX_CONCURRENT_SESSIONS } from "../runtime/hardening.js";
@@ -80,6 +80,10 @@ import { createHostBootRecorder } from "./host-boot.js";
 import { siwsStepOf } from "./siws-step.js";
 import { createLeaseService } from "./lease-service.js";
 import { logToolResult } from "./tool-log.js";
+import { cleanRoomSeamsOver, runVerifyClean, type CleanRoomHostDeps } from "./clean-room-host.js";
+import { runHostGitArchive } from "./git-broker-host.js";
+import { rollbackExecuteReply, rollbackPlanReply, type RollbackMethodContext } from "./rollback-methods.js";
+import { createDaemonWarmPool, warmPoolPolicyOf } from "./warm-pool-host.js";
 import {
   defaultConnectSocket,
   defaultExec,
@@ -92,7 +96,6 @@ import {
   sessionQuotaUsage,
   statusResult,
   supervisorsOver,
-  enqueueRollbackReceiptDigest,
   startAnchorCadence,
   workspaceRootOf,
   type BuildDaemonHandleOptions,
@@ -288,9 +291,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const upWaitMs = upLockWaitMs(clientBoundMs("up"), probeTimeoutMs, replyAllowanceMs);
   const downWaitMs = downLockWaitMs(clientBoundMs("down"), replyAllowanceMs);
   // The one admission ledger of the daemon: the count of admitted sessions is the daemon's, never the driver's (C7).
+  const maxSessions = options.maxSessions ?? MAX_CONCURRENT_SESSIONS;
+  // Warm sandbox slots (Realm 20, E7) count in the same ledger beside the session records, so warm and bound sandboxes share
+  // the one bound; a request at the bound evicts a warm slot before it is refused.
   const ledger = new AdmissionLedger({
-    maxSessions: options.maxSessions ?? MAX_CONCURRENT_SESSIONS,
-    recordedIds: () => store.list(),
+    maxSessions,
+    recordedIds: () => [...store.list(), ...warm.slotIds()],
+    evictWarm: (claimantId) => warm.evictFor(claimantId),
   });
   const registry = new SessionRegistry();
   // The correlation id of the up that last reached the create of each session. Its tool calls and its lifecycle transitions
@@ -370,6 +377,30 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const metrics = createMetrics({ now: () => new Date(), monotonicMs: () => performance.now() });
   // The events fabric (E19): the spool under the state directory, counted into the metrics. An emit never fails a call.
   const events = createEventFabric({ stateDir, clock, counters: metrics, logger });
+  const warm = createDaemonWarmPool({
+    stateDir,
+    image: config.image,
+    policy,
+    maxSessions,
+    committed: () => ledger.committedCount(),
+    probe: async () => {
+      const ready = await probe();
+      return ready.ok ? undefined : ready.code;
+    },
+    now: () => clock().getTime(),
+    metrics,
+    logger,
+  });
+  const rollbackContext: RollbackMethodContext = {
+    stateDir,
+    logger,
+    policy,
+    pseudonymOf: options.anchorCadence?.pseudonymOf ?? options.anchorPseudonymOf,
+    // The lease fence (E5): a rollback replay is a mutating call, checked against the session's lease before anything is replayed.
+    fenceGuard: (sessionId, correlationId) => {
+      leases.guard({ sessionId, tool: { rollback: {} }, fence: undefined, correlationId });
+    },
+  };
   // The one writer of the host-boot audit chain and the host.boot log lines (BOOT-06, BOOT-07).
   const hostBoot = createHostBootRecorder({
     logger,
@@ -442,11 +473,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // Builds the entry of a new session: its pin, its handle, its workspace entry and its health loop. The pin is written
   // first: up binds the current directory identity at the path into the pin before the handle exists. Nothing is created
   // yet, so a failure here leaves no container.
-  const newEntry = (sessionId: string, pinned: PinnedRoot): SessionEntry => {
+  const newEntry = (sessionId: string, pinned: PinnedRoot, handlePolicy: Policy = policy): SessionEntry => {
     writeWorkspacePin(stateDir, pinned, sessionId);
     const handle = buildHandle({
       ...handleBase,
       events,
+      policy: handlePolicy,
       sessionId,
       runtimeInput: runtimeInputAt(options.runtimeInput, pinned.realPath),
     });
@@ -572,6 +604,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         throw makeRealmError("STARTUP_BUDGET_EXCEEDED");
       }
     }
+    // A new session claims one warm slot first (E7): its cap slot and its proven platform readiness pass to this bind.
+    const claimed = entry === null && !ledger.isCommitted(sessionId) ? warm.claimFor(sessionId) : undefined;
     const fresh = reserveAdmission(ledger, sessionId);
     // A reservation this request created is released when no container can exist for the id.
     const releaseFresh = (): void => {
@@ -580,7 +614,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       }
     };
     try {
-      const probeResult = await probe();
+      const probeResult = claimed === undefined ? await probe() : { ok: true as const };
       if (!probeResult.ok) {
         throw makeRealmError(probeResult.code);
       }
@@ -638,15 +672,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     return withUsage(selectedResult(snapshot, pinned, sessionId), sessionId);
   };
 
-  // The end of one session's entry: its container is destroyed, then its record, registry entry, admission slot and lease are
-  // removed. A failed destroy keeps all of them and holds the slot as unproven. A down and a wedge reap both end a session here.
-  const destroyEntry = async (entry: SessionEntry, sessionId: string): Promise<void> => {
-    try {
-      await entry.handle.controller.destroy();
-    } catch (error: unknown) {
-      ledger.markUnproven(sessionId);
-      throw error;
-    }
+  // The bookkeeping that follows a proven destroy: the session's workspace entry, admission slot, registry entry, health loop,
+  // reconciler, verified session and audit head. A down and a clean room's teardown (E14) both end a session this way.
+  const discardSession = (sessionId: string, entry: SessionEntry): void => {
     // The pin is not removed here: it survives down by design, and the next up verifies it again.
     removeWorkspaceEntry(stateDir, sessionId);
     ledger.release(sessionId);
@@ -665,6 +693,30 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     // The destroy of the session is one line in its own audit file, written before the head of that file is read.
     appendAudit(stateDir, { sessionId, tool: "session.destroy", outcome: "ok", ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }) });
     options.onAuditHead?.(sessionId);
+  };
+
+  // Clean-room verification sandboxes (E14): a room is admitted, run and torn down as a session, under its own narrowed policy.
+  const cleanRoomDeps: Omit<CleanRoomHostDeps, "workspace" | "workspaceSessionId"> = {
+    stateDir,
+    policy,
+    ceiling,
+    archive: (ref, workspaceDir) => runHostGitArchive(ref, workspaceDir, options.env ?? {}),
+    clock,
+    monotonicMs: () => performance.now(),
+    logger,
+    seams: cleanRoomSeamsOver({ stateDir, ledger, registry, probe, newEntry, discardSession }),
+  };
+
+  // The end of one session's entry: its container is destroyed, then its record, registry entry, admission slot and lease are
+  // removed. A failed destroy keeps all of them and holds the slot as unproven. A down and a wedge reap both end a session here.
+  const destroyEntry = async (entry: SessionEntry, sessionId: string): Promise<void> => {
+    try {
+      await entry.handle.controller.destroy();
+    } catch (error: unknown) {
+      ledger.markUnproven(sessionId);
+      throw error;
+    }
+    discardSession(sessionId, entry);
   };
 
   // The release of a session, run under the lock of its id. A down of an id with no entry replies the unbound snapshot and
@@ -733,6 +785,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     stopAnchorCadence?.();
     leases.stop();
     healthMonitor?.stop();
+    warm.pool.stop();
     downRequested = true;
     draining = true;
     await drainOthers();
@@ -884,89 +937,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const resolved = resolveTarget(requireSelection(selection));
         return { id, result: leases.control({ sessionId: resolved.sessionId, live: resolved.entry !== null, params }) };
       }
-      case "rollback-plan": {
-        const resolved = resolveTarget(requireSelection(selection));
-        if (resolved.entry === null) {
-          throw makeRealmError("REALM_NOT_ACTIVE");
-        }
-        try {
-          // parseControlSelection validated the frame; the dispatch carries the
-          // values, so the case lifts them without re-reading params.
-          const toSeq = rollback?.toSeq;
-          if (toSeq === undefined) {
-            throw makeRealmError("SCHEMA_INVALID");
-          }
-          const plan = planRollback({
-            stateDir,
-            sessionId: resolved.sessionId,
-            toSeq,
-          });
-          logger.info("rollback.plan", {
-            sessionId: resolved.sessionId,
-            toSeq: plan.toSeq,
-            headSeq: plan.headSeq,
-            steps: plan.steps.length,
-          });
-          return { id, result: plan };
-        } catch (error: unknown) {
-          return refusalReply(id, error);
-        }
-      }
-      case "rollback-execute": {
-        const resolved = resolveTarget(requireSelection(selection));
-        const entry = resolved.entry;
-        if (entry === null) {
-          throw makeRealmError("REALM_NOT_ACTIVE");
-        }
-        const toSeq = rollback?.toSeq;
-        const planDigest = rollback?.planDigest;
-        if (toSeq === undefined || planDigest === undefined) {
-          throw makeRealmError("SCHEMA_INVALID");
-        }
-        const correlationId = newCorrelationId();
-        try {
-          leases.guard({ sessionId: resolved.sessionId, tool: { rollback: {} }, fence: undefined, correlationId });
-          const receipt = await executeRollback({
-            stateDir,
-            sessionId: resolved.sessionId,
-            toSeq,
-            planDigest,
-            deps: {
-              pinned: resolved.pinned,
-              locks: entry.handle.locks,
-              credentialAllow: policy.credentialAllow,
-              audit: (entry) => {
-                appendAudit(stateDir, entry);
-              },
-              mutationGate: () => entry.handle.controller.mutationGate(),
-              dispatcherCall: (tool, callId) => entry.handle.dispatcher.call(tool, { correlationId: callId }),
-            },
-          });
-          // Feature 9 (event-driven, not cadence-polled): a returned receipt
-          // enqueues its digest on this session's ledger. Enqueue failure never
-          // fails the rollback: the receipt still returns and the failure logs
-          // one warn line. Without a pseudonym resolver the enqueue is skipped
-          // fail-closed (a sessionId-bearing cadence record is never minted).
-          const rollbackEnqueue = enqueueRollbackReceiptDigest({
-            ledger: entry.handle.ledger,
-            sessionId: resolved.sessionId,
-            receipt,
-            pseudonymOf: options.anchorCadence?.pseudonymOf ?? options.anchorPseudonymOf,
-          });
-          if (rollbackEnqueue.outcome === "failed") {
-            logger.warn("rollback.anchor-enqueue-failed", { code: rollbackEnqueue.code, sessionId: resolved.sessionId });
-          }
-          logger.info("rollback.result", {
-            correlationId,
-            sessionId: resolved.sessionId,
-            toSeq,
-            done: receipt.done.length,
-            blockedAt: receipt.blockedAt?.seq ?? null,
-          });
-          return { id, result: receipt };
-        } catch (error: unknown) {
-          return refusalReply(id, error);
-        }
+      case "rollback-plan":
+        return rollbackPlanReply(rollbackContext, id, resolveTarget(requireSelection(selection)), rollback);
+      case "rollback-execute":
+        return rollbackExecuteReply(rollbackContext, id, resolveTarget(requireSelection(selection)), rollback);
+      case "verify-clean": {
+        const bound = resolveTarget(requireSelection(selection));
+        return { id, result: await runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params) };
       }
       case "snapshot-boundary":
         return {
@@ -1347,6 +1324,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   }
 
   try {
+    warm.pool.adopt();
     await runStartupMaintenance({
       store,
       reap: reapSeams,
@@ -1383,6 +1361,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     abortStart(error);
   }
   leases.start();
+  if (warmPoolPolicyOf(policy).size > 0) {
+    warm.pool.start();
+  }
   return {
     socketPath,
     done,

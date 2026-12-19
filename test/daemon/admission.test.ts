@@ -149,3 +149,56 @@ void test("reservedCount counts an in-flight reservation and is zero after every
   ledger.release("p-b");
   assert.equal(ledger.reservedCount(), 0);
 });
+
+void test("E7: at the bound a distinct id first asks evictWarm to free a slot, and is admitted when one is freed; the bound itself never changes", () => {
+  const recorded = ["p-a", "w-warm-1", "w-warm-2"];
+  const asked: string[] = [];
+  const ledger = new AdmissionLedger({
+    maxSessions: 3,
+    recordedIds: () => recorded,
+    evictWarm: (claimant) => {
+      asked.push(claimant);
+      const index = recorded.findIndex((id) => id.startsWith("w-warm"));
+      if (index === -1) {
+        return false;
+      }
+      recorded.splice(index, 1);
+      return true;
+    },
+  });
+  assert.equal(ledger.committedCount(), 3);
+  ledger.reserve("p-b");
+  assert.deepEqual(asked, ["p-b"]);
+  assert.equal(ledger.committedCount(), 3, "one warm slot out, one bound session in: still the bound");
+  ledger.reserve("p-c");
+  assert.equal(ledger.committedCount(), 3);
+  // No slot left to free: the request is refused for capacity, as before.
+  assert.throws(() => {
+    ledger.reserve("p-d");
+  }, refusedWith("POLICY_DENIED"));
+  assert.deepEqual(asked, ["p-b", "p-c", "p-d"]);
+  assert.equal(ledger.committedCount(), 3);
+});
+
+void test("E7: evictWarm is not asked below the bound, nor for an id that is already committed", () => {
+  const asked: string[] = [];
+  const ledger = new AdmissionLedger({
+    maxSessions: 2,
+    recordedIds: () => ["p-a"],
+    evictWarm: (claimant) => {
+      asked.push(claimant);
+      return true;
+    },
+  });
+  ledger.reserve("p-b");
+  ledger.reserve("p-a");
+  ledger.reserve("p-b");
+  assert.deepEqual(asked, []);
+});
+
+void test("E7: an evictWarm that reports a slot freed without freeing one does not loop: the request is refused", () => {
+  const ledger = new AdmissionLedger({ maxSessions: 1, recordedIds: () => ["p-a"], evictWarm: () => true });
+  assert.throws(() => {
+    ledger.reserve("p-b");
+  }, refusedWith("POLICY_DENIED"));
+});

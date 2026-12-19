@@ -280,3 +280,26 @@ void test("E5: lease counters count in the closed shape, ignore an unknown event
   Reflect.deleteProperty(bare, "leases");
   assert.equal(isMetricsSnapshot(bare), true, "an older daemon emits no leases key");
 });
+
+void test("E7: warm pool counters count in the closed shape, ignore a non-positive or fractional increment, and validate", () => {
+  const registry = metrics();
+  assert.deepEqual(registry.snapshot().warmPool, { fills: 0, fillFailures: 0, claims: 0, evictions: 0, adopted: 0, reaped: 0 });
+  registry.recordWarmPool("fills");
+  registry.recordWarmPool("fills");
+  registry.recordWarmPool("fillFailures");
+  registry.recordWarmPool("claims");
+  registry.recordWarmPool("evictions");
+  registry.recordWarmPool("adopted", 3);
+  registry.recordWarmPool("reaped", 2);
+  registry.recordWarmPool("reaped", 0);
+  registry.recordWarmPool("reaped", -1);
+  registry.recordWarmPool("reaped", 1.5);
+  const snap = registry.snapshot();
+  assert.deepEqual(snap.warmPool, { fills: 2, fillFailures: 1, claims: 1, evictions: 1, adopted: 3, reaped: 2 });
+  assert.equal(isMetricsSnapshot(snap), true);
+  assert.equal(isMetricsSnapshot({ ...snap, warmPool: { ...snap.warmPool, extra: 1 } }), false);
+  assert.equal(isMetricsSnapshot({ ...snap, warmPool: { fills: "1" } }), false);
+  // A daemon older than the pool emits no warmPool key: that still validates.
+  const older = Object.fromEntries(Object.entries(snap).filter(([key]) => key !== "warmPool"));
+  assert.equal(isMetricsSnapshot(older), true);
+});

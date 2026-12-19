@@ -122,10 +122,10 @@ void test("RT-06: requests and replies round-trip over a live socket with matchi
   }
 });
 
-void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, broker, host-boot, egress-phase, capability-attach, desktop-attach, rollback-plan, rollback-execute, snapshot-boundary and lease, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
+void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, broker, host-boot, egress-phase, capability-attach, desktop-attach, rollback-plan, rollback-execute, snapshot-boundary, lease and verify-clean, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
   assert.deepEqual(
     [...CONTROL_METHODS].sort(),
-    ["broker", "capability-attach", "desktop-attach", "doctor", "down", "egress-phase", "host-boot", "lease", "metrics", "rollback-execute", "rollback-plan", "snapshot-boundary", "status", "tool", "up"],
+    ["broker", "capability-attach", "desktop-attach", "doctor", "down", "egress-phase", "host-boot", "lease", "metrics", "rollback-execute", "rollback-plan", "snapshot-boundary", "status", "tool", "up", "verify-clean"],
   );
   assert.ok(
     CONTROL_TIMEOUT_MS.tool > TOOL_CALL_TIMEOUT_MS,
@@ -927,4 +927,24 @@ void test("E5: lease carries the selection and an op with exactly that op's memb
   }
   assertRefusesSchemaInvalid(() => parseControlSelection("lease", undefined));
   assert.equal(CONTROL_TIMEOUT_MS.lease, 5_000);
+});
+
+// Clean-room verification (Realm 20, E14) pins: the frame is exactly selection, source, argv and an optional timeoutMs, and the
+// request outlasts the sum of the phases the daemon bounds one room by.
+void test("E14: verify-clean accepts selection, source and argv with an optional timeoutMs, and refuses any other frame", () => {
+  const source = { kind: "ref", ref: "main" };
+  assert.deepEqual(parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["npm", "test"] }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], timeoutMs: 5000 }), { selection: SELECTION });
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, argv: ["true"] }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source: "main", argv: ["true"] }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: "true" }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], extra: 1 }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", undefined));
+});
+
+void test("E14: the verify-clean bound covers staging, the startup budget, one command and the teardown", () => {
+  // The phase bounds of src/session/clean-room.ts (not exported there): stage 120 s, open 230 s, one command 30 s, teardown 75 s.
+  const phases = 120_000 + 230_000 + 30_000 + 75_000;
+  assert.ok(CONTROL_TIMEOUT_MS["verify-clean"] > phases);
 });

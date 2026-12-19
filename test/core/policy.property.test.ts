@@ -51,6 +51,7 @@ const POLICY_KEYS = [
   "confinement",
   "leases",
   "health",
+  "warmPool",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -225,6 +226,13 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
           },
           PLAIN,
         ),
+      },
+      PLAIN,
+    ),
+    warmPool: fc.record(
+      {
+        size: fc.integer({ min: 0, max: 10 }),
+        maxAgeMs: fc.integer({ min: 1000, max: 3600000 }),
       },
       PLAIN,
     ),
