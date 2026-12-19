@@ -4,6 +4,12 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.39] - 2026-12-19
+
+### Fixed
+- fix(runtime): apply and persist per-phase egress; refuse unsafe confinement overlays (Realm 20 FF-C-1,2,4,6) (#436) (84b59a31)
+- fix(core): authenticated, epoch-bound binding receipts with audited seam verdicts (Realm 20 FF-R-1,2,3,4,9,10,11) (#435) (a49e75d1)
+
 ## [0.18.38] - 2026-12-19
 
 ### Fixed
