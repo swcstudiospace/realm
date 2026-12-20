@@ -122,8 +122,11 @@ export interface Broker {
   describe(): BrokerStatus;
 }
 
-// The part of a broker the relay drives.
-export type BrokerRequester = Pick<Broker, "request">;
+// What the relay drives: one raw frame in, the answer object out (a grant, or with the ticket layer, src/daemon/broker-tickets.ts,
+// a ticket), or a rejection with a RealmError. A Broker is one; so is the ticket broker that wraps it.
+export interface BrokerRequester {
+  request(raw: unknown): Promise<object>;
+}
 
 interface ParsedRequest {
   readonly capabilityId: string;

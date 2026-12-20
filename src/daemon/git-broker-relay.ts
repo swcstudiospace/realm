@@ -5,11 +5,14 @@
 //
 //   sandbox -> daemon   {"id": <int>, "host": <string>, "path": <string>}
 //                       {"id": <int>, "capability": <string>, "host": <string>, "path": <string>}
-//   daemon -> sandbox   {"id": <int>, "ok": true, "username": ..., "password": ..., "expiresAtMs": <int>}
+//                       and, to redeem a ticket, the same frame with a "ticket": <string> member
+//   daemon -> sandbox   {"id": <int>, "ok": true, "ticket": ..., "expiresAtMs": <int>}   (answer to a request)
+//                       {"id": <int>, "ok": true, "username": ..., "password": ..., "expiresAtMs": <int>}   (answer to a redeem)
 //                       {"id": <int>, "ok": false}
 //
-// A credential therefore crosses only the exec pipes and the relay's memory, and the helper's stdout to git; nothing is
-// written to disk. Every request is decided by the broker (broker-core.ts); this module only frames it. A frame without a
+// A request is answered with a single-use ticket and only the redeem of that ticket is answered with the credential (the
+// ticket layer, broker-tickets.ts, holds the credential on the host between the two frames). A credential therefore crosses
+// only the exec pipes and the relay's memory, and the helper's stdout to git; nothing is written to disk. Every request is decided by the broker (broker-core.ts); this module only frames it. A frame without a
 // capability member is the git helper's request (Phase 106) and addresses the legacy capability "git"; a frame with one asks
 // for that declared capability, so the framing carries every brokered capability, not only git credentials. A refusal answers
 // ok:false with no code and no text, and the broker has already written the audit line.
@@ -20,6 +23,7 @@
 import { buildGitBrokerRelayArgv } from "../runtime/openshell.js";
 import { CAPABILITY_ID_PATTERN } from "../core/broker-registry.js";
 import type { BrokerRequester } from "./broker-core.js";
+import { TICKET_PATTERN } from "./broker-tickets.js";
 
 // The longest request line accepted. A request is a host and a repository path, so this is generous.
 const MAX_LINE_CHARS = 2048;
@@ -58,8 +62,10 @@ export interface GitBrokerRelay {
   stop(): void;
 }
 
-// A request frame: an integer id, a host and a path, and optionally a capability id; no other key.
-function frameOf(line: string): { id: number; capability: string | undefined; host: string; path: string } | undefined {
+// A request frame: an integer id, a host and a path, and optionally a capability id and a ticket; no other key.
+function frameOf(
+  line: string,
+): { id: number; capability: string | undefined; ticket: string | undefined; host: string; path: string } | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
@@ -75,9 +81,14 @@ function frameOf(line: string): { id: number; capability: string | undefined; ho
   const host: unknown = Reflect.getOwnPropertyDescriptor(parsed, "host")?.value;
   const path: unknown = Reflect.getOwnPropertyDescriptor(parsed, "path")?.value;
   const capability: unknown = Reflect.getOwnPropertyDescriptor(parsed, "capability")?.value;
+  const ticket: unknown = Reflect.getOwnPropertyDescriptor(parsed, "ticket")?.value;
   if (
-    keys.length !== (keys.includes("capability") ? 4 : 3) ||
+    keys.length !== 3 + (keys.includes("capability") ? 1 : 0) + (keys.includes("ticket") ? 1 : 0) ||
+    !keys.includes("id") ||
+    !keys.includes("host") ||
+    !keys.includes("path") ||
     (keys.includes("capability") && (typeof capability !== "string" || !CAPABILITY_ID_PATTERN.test(capability))) ||
+    (keys.includes("ticket") && (typeof ticket !== "string" || !TICKET_PATTERN.test(ticket))) ||
     typeof id !== "number" ||
     !Number.isInteger(id) ||
     id < 0 ||
@@ -87,7 +98,13 @@ function frameOf(line: string): { id: number; capability: string | undefined; ho
   ) {
     return undefined;
   }
-  return { id, capability: typeof capability === "string" ? capability : undefined, host, path };
+  return {
+    id,
+    capability: typeof capability === "string" ? capability : undefined,
+    ticket: typeof ticket === "string" ? ticket : undefined,
+    host,
+    path,
+  };
 }
 
 export function createGitBrokerRelay(options: GitBrokerRelayOptions): GitBrokerRelay {
@@ -114,12 +131,13 @@ export function createGitBrokerRelay(options: GitBrokerRelayOptions): GitBrokerR
     }
     inFlight += 1;
     try {
-      const grant = await broker.request(
-        frame.capability === undefined
-          ? { host: frame.host, path: frame.path }
-          : { capability: frame.capability, host: frame.host, path: frame.path },
-      );
-      current.write(`${JSON.stringify({ id: frame.id, ok: true, ...grant })}\n`);
+      const answered = await broker.request({
+        host: frame.host,
+        path: frame.path,
+        ...(frame.capability === undefined ? {} : { capability: frame.capability }),
+        ...(frame.ticket === undefined ? {} : { ticket: frame.ticket }),
+      });
+      current.write(`${JSON.stringify({ id: frame.id, ok: true, ...answered })}\n`);
     } catch {
       // A refusal is already audited by the broker; the sandbox learns only that there is no credential.
       current.write(`${JSON.stringify({ id: frame.id, ok: false })}\n`);
