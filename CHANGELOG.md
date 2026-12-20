@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.54] - 2026-12-20
+
+### Fixed
+- fix(runtime): concurrent AgentOS stops must not cancel each other and a session's ends run one at a time (SPE-52840) (#458) (9fef849f)
+
 ## [0.18.53] - 2026-12-20
 
 ### Fixed
