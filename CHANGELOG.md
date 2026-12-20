@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.51] - 2026-12-20
+
+### Fixed
+- fix(health): the monitor never heals a session while an operation is in flight or one that never reached active (Realm 20 FF-H-5 regression) (#452) (80b9fa28)
+
 ## [0.18.50] - 2026-12-20
 
 ### Fixed
