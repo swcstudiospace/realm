@@ -1,6 +1,6 @@
 {
   "src/lifecycle/controller.ts": 1407,
-  "src/daemon/daemon.ts": 1464,
+  "src/daemon/daemon.ts": 1465,
   "src/daemon/channel.ts": 1133,
   "src/audit/checkpoint-chain.ts": 1048,
   "src/runtime/driver/compute-driver.ts": 1068,

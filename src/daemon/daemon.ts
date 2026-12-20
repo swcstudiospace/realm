@@ -599,6 +599,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         logger,
         events,
         isStopping: () => downRequested,
+        operationInFlight: isSessionLockHeld,
         loadRecord: () => store.load(sessionId),
         appendAudit: (entry) => {
           appendAudit(stateDir, entry);

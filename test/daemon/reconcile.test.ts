@@ -101,7 +101,7 @@ interface Harness {
 
 function harness(
   script: (call: number) => Promise<StateSnapshot>,
-  options: { delaysMs?: readonly number[]; containerId?: string | null } = {},
+  options: { delaysMs?: readonly number[]; containerId?: string | null; operationInFlight?: () => boolean } = {},
 ): Harness {
   const { handle, controller } = fakeHandle(script);
   const metrics = createMetrics({ now: () => new Date(), monotonicMs: () => 0 });
@@ -121,6 +121,7 @@ function harness(
       },
     } as unknown as Logger,
     isStopping: () => false,
+    operationInFlight: options.operationInFlight,
     loadRecord: () => record(options.containerId === undefined ? null : options.containerId),
     appendAudit: (entry) => {
       audit.push(entry);
@@ -284,4 +285,38 @@ void test("SPE-51270: a handover that throws for one seed fails that seed alone,
   assert.equal(outcome.failed, 1);
   assert.deepEqual(outcome.failureCodes, ["POLICY_DENIED"]);
   assert.deepEqual(outcome.failures, [{ sessionId: "pin-session", code: "POLICY_DENIED" }]);
+});
+
+void test("SPE-52838: a later transition to error while an operation holds the session lock never creates", async () => {
+  const h = harness(() => Promise.resolve(snap("active")), { operationInFlight: () => true });
+  h.controller.emit("error");
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  assert.equal(h.controller.createCalls.length, 0, "the up that hit the failure reports it; no create races it");
+  assert.equal(h.audit.length, 0, "no reconcile audit pair");
+  assert.deepEqual(h.metrics.snapshot().reconcile, { attempts: 0, success: 0, failures: 0 }, "no retry budget spent");
+  assert.ok(h.logs.some((line) => line.event === "reconcile.skipped" && line.fields?.reason === "operation-in-flight"));
+});
+
+void test("SPE-52838: reconcile() while an operation holds the lock returns the skip outcome without creating", async () => {
+  const h = harness(() => Promise.resolve(snap("active")), { operationInFlight: () => true });
+  const outcome = await h.reconciler.reconcile();
+  assert.deepEqual(outcome, { ok: false, code: "LOCK_CONFLICT" });
+  assert.equal(h.controller.createCalls.length, 0);
+  assert.equal(h.audit.length, 0);
+});
+
+void test("SPE-52838: a flight ends when an operation takes the session during its backoff", async () => {
+  let held = false;
+  const h = harness(
+    () => {
+      held = true;
+      return Promise.resolve(snap("error", "OPENSHELL_START_FAILED"));
+    },
+    { operationInFlight: () => held },
+  );
+  const outcome = await h.reconciler.reconcile();
+  assert.deepEqual(outcome, { ok: false, code: "OPENSHELL_START_FAILED" });
+  assert.equal(h.controller.createCalls.length, 1, "no second create under the operation's lock");
 });
