@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.56] - 2026-12-20
+
+### Maintenance
+- test: judge driver readiness from the journal after the unit's latest start (SPE-52840) (#460) (1f88b9aa)
+
 ## [0.18.55] - 2026-12-20
 
 ### Maintenance
