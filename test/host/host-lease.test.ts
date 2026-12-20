@@ -6,7 +6,6 @@ import { isLeaseHolder, type LeaseClientReply, type LeaseClientRequest } from ".
 import type { DaemonClient, DaemonStatus } from "../../src/daemon/client.js";
 import { isLeaseHolder } from "../../src/core/lease-contract.js";
 import type { DaemonClient, DaemonStatus } from "../../src/daemon/client.js";
-import type { LeaseClientReply, LeaseClientRequest } from "../../src/daemon/lease-reply.js";
 import { isLeasedClient, leaseHolderOf, leasedClient, type HostLeaseOptions } from "../../src/host/host-lease.js";
 import type { HostTimers } from "../../src/host/types.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
@@ -203,10 +202,10 @@ void test("FF-L-5: a lease another driver holds leaves the host attached read-on
   assert.equal(refused.outcome === "refused" ? refused.code : "done", "LEASE_HELD", "no token is presented, so the daemon refuses the mutation");
   assert.equal(w.calls.at(0)?.context?.fence, undefined);
   const client = await leasedClient(clientOver(w), options(rig.timers));
-  assert.equal(w.lease, null);
+  assert.equal(leased(), false);
   const refused = await client.call({ write: {} });
   assert.equal(refused.outcome === "refused" ? refused.code : "done", "LEASE_HELD", "no token is presented, so the daemon refuses the mutation");
-  assert.equal(w.calls[0]?.context?.fence, undefined);
+  assert.equal(w.calls.at(0)?.context?.fence, undefined);
   const acquiresBefore = w.requests.filter((r) => r.op === "acquire").length;
   await rig.fire();
   await rig.fire();
