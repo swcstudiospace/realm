@@ -1417,6 +1417,15 @@ void test("B2: stop deletes the session's realm sandbox, and a repeated stop mak
   assert.deepEqual(sandboxDeletes(f), [[OPENSHELL_BINARY, "sandbox", "delete", realmSandboxName(SESSION)]]);
 });
 
+void test("SPE-52840: two concurrent stops of one sandbox make one delete call and both resolve", async (t) => {
+  const f = await fixture(t);
+  const { containerId } = await createSession(f);
+  const sandbox = realmSandboxName(SESSION);
+  const results = await Promise.allSettled([f.exec.stop(containerId, sandbox), f.exec.stop(containerId, sandbox)]);
+  assert.deepEqual(results.map((result) => result.status), ["fulfilled", "fulfilled"]);
+  assert.equal(sandboxDeletes(f).length, 1, "the second stop sees the recorded delete and makes no second call");
+});
+
 void test("B2: destroy deletes the session's realm sandbox the caller names, before the container goes", async (t) => {
   const f = await fixture(t);
   const { containerId } = await createSession(f);
