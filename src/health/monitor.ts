@@ -53,6 +53,9 @@ interface MonitoredSession {
   readonly state: State;
   // The realpath of the root the session is pinned to.
   readonly workspaceRoot: string;
+  // True while a request holds the session's lock (an up, a down or another operation is in flight). The operation owns the
+  // session's state until it settles, and reports its own failure to its caller, so no heal runs against it. Absent: none.
+  readonly operationInFlight?: boolean;
 }
 
 // The outcome of one heal attempt: ok when the loop ran (healthy says whether it left the realm healthy), or the catalogue code that
@@ -162,6 +165,9 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
   const driftInForce = new Map<string, readonly DriftDimensionId[]>();
   // Sessions with a heal that has not settled.
   const healing = new Set<string>();
+  // Sessions seen active (or whose up settled active) since the daemon began to hold them. A session in error that is not in it
+  // never reached active: its start failure belongs to the up that reports it, and a heal would restart it behind that up.
+  const reachedActive = new Set<string>();
   const healDeadlineMs = deps.healDeadlineMs ?? HEAL_DEADLINE_MS;
   const observeDeadlineMs = deps.observeDeadlineMs ?? OBSERVE_DEADLINE_MS;
   const { logger, metrics } = deps;
@@ -185,13 +191,14 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
     healthReports.delete(sessionId);
     driftReports.delete(sessionId);
     driftInForce.delete(sessionId);
+    reachedActive.delete(sessionId);
     metrics.forgetSession(sessionId);
     removeReport(sessionId);
   };
 
   // Drops what a session that is no longer held left behind.
   const sweep = (held: ReadonlySet<string>): void => {
-    const known = new Set([...scopes.keys(), ...healthReports.keys(), ...driftReports.keys()]);
+    const known = new Set([...scopes.keys(), ...healthReports.keys(), ...driftReports.keys(), ...reachedActive]);
     for (const sessionId of known) {
       if (!held.has(sessionId)) {
         forget(sessionId);
@@ -321,6 +328,17 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
       governor.reset(sessionId);
       if (report.verdict === "burning") {
         logger.info("health.heal_skipped", { sessionId, reason: session.state === "unbound" ? "unbound" : "transitioning" });
+      }
+      return;
+    }
+    if (session.state === "active") {
+      reachedActive.add(sessionId);
+    }
+    // A session an operation is working on is not healed: the operation owns its state and reports its own outcome. A session in
+    // error that never reached active is a start failure the up reports. Neither spends the governor's budget or resets its run.
+    if (session.operationInFlight === true || (session.state === "error" && !reachedActive.has(sessionId))) {
+      if (report.verdict === "burning") {
+        logger.info("health.heal_skipped", { sessionId, reason: session.operationInFlight === true ? "operation-in-flight" : "never-active" });
       }
       return;
     }
@@ -557,6 +575,7 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
       recorder.recordProbe(sessionId, monotonicMs(), ok);
     },
     recordStart(sessionId, latencyMs) {
+      reachedActive.add(sessionId);
       recorder.recordStart(sessionId, monotonicMs(), latencyMs);
     },
     recordWedge(sessionId) {

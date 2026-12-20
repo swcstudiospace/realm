@@ -68,6 +68,10 @@ seconds) runs the heal loop of `realm heal` (`src/doctor/heal.ts`) through the s
 - `cooldownMs` of quiet after each attempt, and a fresh sustained run before the next;
 - never for a session that is not bound: unbound sessions, and sessions that are connecting or stopping, are skipped;
   a session in error with its binding kept is healed, which is the state the loop exists for;
+- never while an operation holds the session's lock (an `up`, `down` or similar in flight: the operation owns the state and
+  reports its own outcome, so a heal would restart a failed start behind the caller; logged as `operation-in-flight`), and
+  never for a session in error that has not reached active since the daemon began to hold it (a start failure belongs to
+  the `up` that reports it; logged as `never-active`). Neither spends any of the budget;
 - never two at once for one session: a heal that outlives its 120-second wait is recorded as `TOOL_TIMEOUT` and the
   session stays in flight until the loop settles;
 - each attempt writes an audit pair (tool `health.heal`, admission then result) in the session's chain before and after

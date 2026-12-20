@@ -25,7 +25,7 @@ import { readHostProcStatus } from "../runtime/kernel-caps.js";
 import { readHostOciConfig } from "../runtime/seccomp-evidence.js";
 import type { ConformanceReaders, SessionContainers } from "../runtime/session-execution.js";
 import type { SessionStore } from "../session/store.js";
-import type { SessionRegistry } from "./sessions.js";
+import { isSessionLockHeld, type SessionRegistry } from "./sessions.js";
 
 // The cadences of the two monitor jobs, in milliseconds. The daemon entry enables the monitor by passing them (daemon/main.ts);
 // without them no timer runs and no session is judged.
@@ -104,6 +104,7 @@ export function startDaemonHealth(inputs: DaemonHealthInputs): HealthMonitor | u
         sessionId: entry.sessionId,
         state: entry.handle.controller.snapshot().state,
         workspaceRoot: entry.pinned.realPath,
+        operationInFlight: isSessionLockHeld(entry.sessionId),
       })),
     drift: {
       baseline: { imageDigest: pinnedImageDigest(inputs.config.image), toolchains, policyDigest: policyDigest(policy) },
