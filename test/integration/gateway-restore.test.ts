@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { restoreStack, type RestorePlan, type UnitControl } from "../support/gateway-restore.js";
+import { driverReadyInJournal, restoreStack, type RestorePlan, type UnitControl } from "../support/gateway-restore.js";
 import type { PollClock } from "../support/production-live.js";
 
 const GATEWAY = "gateway.service";
@@ -72,31 +72,88 @@ void test("a driver that never serves is not ok, within the bound", async () => 
   const clock = fakeClock();
   const result = await restoreStack(fakeControl([]), plan(), { accepts: () => Promise.resolve(false), clock });
   assert.equal(result.ok, false);
-  assert.match(result.detail, /does not accept connections/);
-  assert.ok(clock.time() <= 30_000, `the wait ran ${String(clock.time())} ms, past the bound`);
+  assert.match(result.detail, /the socket wait expired/);
+  assert.ok(clock.time() <= 60_000, `the wait ran ${String(clock.time())} ms, past the bound`);
 });
 
 void test("a socket that accepts while the driver is still adopting is not ready: the restore waits for the ready line", async () => {
   const clock = fakeClock();
   const readyAfterMs = 12_000;
-  const sinces: number[] = [];
-  const control = fakeControl([], [], (_unit, since) => {
-    sinces.push(since);
+  let polls = 0;
+  const control = fakeControl([], [], () => {
+    polls += 1;
     return Promise.resolve(clock.time() >= readyAfterMs);
   });
-  const result = await restoreStack(control, plan(), { accepts: () => Promise.resolve(true), clock, now: () => 1_700_000_005_500 });
+  const result = await restoreStack(control, plan(), { accepts: () => Promise.resolve(true), clock });
   assert.equal(result.ok, true, result.detail);
   assert.ok(clock.time() >= readyAfterMs, `the restore returned at ${String(clock.time())} ms, before the driver was ready`);
-  assert.ok(sinces.length > 1, "readiness must be polled until true");
-  assert.ok(sinces.every((since) => since === 1_700_000_004), "the ready marker is taken once, a second before the driver start");
+  assert.ok(polls > 1, "readiness must be polled until true");
+});
+
+void test("a driver that restarts once and is ready after 33 s is restored within the bound", async () => {
+  const clock = fakeClock();
+  const result = await restoreStack(fakeControl([], [], () => Promise.resolve(clock.time() >= 33_000)), plan(), { accepts: () => Promise.resolve(true), clock });
+  assert.equal(result.ok, true, result.detail);
+});
+
+void test("a second restore after the driver is already ready returns ok: no marker can hide the earlier ready line", async () => {
+  const journal = [`Started ${DRIVER} - the driver`, `realm compute driver realm listening on ${SOCKET}`].join("\n");
+  const control = fakeControl([], [], (unit) => Promise.resolve(driverReadyInJournal(journal, unit, SOCKET)));
+  const first = await restoreStack(control, plan(), { accepts: () => Promise.resolve(true), clock: fakeClock() });
+  assert.equal(first.ok, true, first.detail);
+  const second = await restoreStack(control, plan(), { accepts: () => Promise.resolve(true), clock: fakeClock() });
+  assert.equal(second.ok, true, second.detail);
+});
+
+void test("driverReadyInJournal: started then listening on the same socket is ready", () => {
+  const journal = [`Started ${DRIVER} - the driver`, "adoption adopted: container=abc", `realm compute driver realm listening on ${SOCKET}`].join("\n");
+  assert.equal(driverReadyInJournal(journal, DRIVER, SOCKET), true);
+});
+
+void test("driverReadyInJournal: started with only watch polls after it is not ready", () => {
+  const journal = [`Started ${DRIVER}`, "watch poll failed: code=REALM_NOT_ACTIVE", "watch poll failed: code=REALM_NOT_ACTIVE"].join("\n");
+  assert.equal(driverReadyInJournal(journal, DRIVER, SOCKET), false);
+});
+
+void test("driverReadyInJournal: a listening line before the newest start (the restart case) is not ready", () => {
+  const journal = [
+    `Started ${DRIVER}`,
+    `realm compute driver realm listening on ${SOCKET}`,
+    "realm compute driver failed to start: OPENSHELL_START_FAILED cause=SCHEMA_INVALID",
+    "Scheduled restart job, restart counter is at 1",
+    `Started ${DRIVER}`,
+    "adoption adopted: container=abc",
+  ].join("\n");
+  assert.equal(driverReadyInJournal(journal, DRIVER, SOCKET), false);
+});
+
+void test("driverReadyInJournal: the newest start followed by the newest listening line is ready", () => {
+  const journal = [
+    `Started ${DRIVER}`,
+    "realm compute driver failed to start: OPENSHELL_START_FAILED cause=SCHEMA_INVALID",
+    `Started ${DRIVER}`,
+    `realm compute driver realm listening on ${SOCKET}`,
+  ].join("\n");
+  assert.equal(driverReadyInJournal(journal, DRIVER, SOCKET), true);
+});
+
+void test("driverReadyInJournal: a listening line for another socket path is not ready, and any socket counts when none is named", () => {
+  const journal = [`Started ${DRIVER}`, "realm compute driver realm listening on /run/other.sock", "realm compute driver realm listening on /run/driver.sock.old"].join("\n");
+  assert.equal(driverReadyInJournal(journal, DRIVER, SOCKET), false);
+  assert.equal(driverReadyInJournal(journal, DRIVER, undefined), true);
+});
+
+void test("driverReadyInJournal: no start line is not ready", () => {
+  assert.equal(driverReadyInJournal(`realm compute driver realm listening on ${SOCKET}`, DRIVER, SOCKET), false);
+  assert.equal(driverReadyInJournal("", DRIVER, SOCKET), false);
 });
 
 void test("a driver that accepts connections but never becomes ready is not ok, within the bound", async () => {
   const clock = fakeClock();
   const result = await restoreStack(fakeControl([], [], () => Promise.resolve(false)), plan(), { accepts: () => Promise.resolve(true), clock });
   assert.equal(result.ok, false);
-  assert.match(result.detail, /driver readiness wait failed/);
-  assert.ok(clock.time() <= 30_000, `the wait ran ${String(clock.time())} ms, past the bound`);
+  assert.match(result.detail, /driver readiness wait failed: the ready-line wait expired/);
+  assert.ok(clock.time() <= 60_000, `the wait ran ${String(clock.time())} ms, past the bound`);
 });
 
 void test("readiness is not polled when the driver was not active or the gateway failed to start", async () => {
