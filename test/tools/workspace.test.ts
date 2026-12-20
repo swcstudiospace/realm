@@ -448,3 +448,22 @@ void test("an edit preserves the existing file's mode: createMode never applies 
   assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "updated");
   assert.equal(statSync(join(f.ws, "doc.txt")).mode & 0o777, 0o640);
 });
+
+void test("FF-C-5: a call the confinement phase's path scope refuses is POLICY_DENIED before any audit line, and no file changes", (t) => {
+  const f = makeFixture(t);
+  const scoped: WorkspaceDeps = {
+    ...depsFor(f),
+    admitPath: (relPath) => {
+      if (!relPath.startsWith("sub/")) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+    },
+  };
+  assertRejectsWith(() => readWorkspaceFile(scoped, { path: "doc.txt", maxBytes: 64 }), "POLICY_DENIED");
+  assertRejectsWith(() => listWorkspaceDir(scoped, { path: "." }), "POLICY_DENIED");
+  assertRejectsWith(() => writeWorkspaceFile(scoped, { path: "doc.txt", content: "changed" }), "POLICY_DENIED");
+  assertRejectsWith(() => editWorkspaceFile(scoped, { path: "doc.txt", find: "original", replace: "changed" }), "POLICY_DENIED");
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "original");
+  assert.equal(auditText(f), "", "a refusal before admission leaves no audit line");
+  assert.equal(writeWorkspaceFile(scoped, { path: "sub/in.txt", content: "ok" }).bytes, 2);
+});

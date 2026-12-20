@@ -8,8 +8,16 @@
 import { makeRealmError } from "../core/errors.js";
 import type { RealmHandle } from "../realm/compose.js";
 import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
+import type { PhaseScope } from "../runtime/phase-scope.js";
 import { isRecord, type ControlId, type ControlReply } from "./channel.js";
 import { refusalReply } from "./seams.js";
+
+// The `scope` member of a reply: the limits the phase in force puts on the other dimensions (paths, tools, brokers). Absent when the phase
+// scopes none of them, so a reply for an overlay without per-phase scopes is what it was before.
+function scopeMember(egress: Pick<PhaseEgressContracts, "scope">): { readonly scope?: PhaseScope } {
+  const scope = egress.scope();
+  return Object.keys(scope).length === 0 ? {} : { scope };
+}
 
 export function runEgressPhase(id: ControlId, handle: Pick<RealmHandle, "egress">, params: unknown): ControlReply {
   try {
@@ -19,7 +27,7 @@ export function runEgressPhase(id: ControlId, handle: Pick<RealmHandle, "egress"
     }
     const phase = isRecord(params) ? params["phase"] : undefined;
     const view = typeof phase === "string" ? egress.switchTo(phase) : egress.current();
-    return { id, result: { ...view, ...egress.sandboxState() } };
+    return { id, result: { ...view, ...egress.sandboxState(), ...scopeMember(egress) } };
   } catch (error: unknown) {
     return refusalReply(id, error);
   }
@@ -29,11 +37,22 @@ export function runEgressPhase(id: ControlId, handle: Pick<RealmHandle, "egress"
 // that has not reached the sandbox (and a phase that survived a restart) without a control call of its own. Empty for a session
 // with no confinement overlay.
 export function egressStatusFragment(
-  egress: Pick<PhaseEgressContracts, "current" | "sandboxState"> | undefined,
-): { readonly egressPhase?: { readonly phase: string; readonly sandboxPhase: string | null; readonly appliedToSandbox: boolean } } {
+  egress: (Pick<PhaseEgressContracts, "current" | "sandboxState"> & { readonly scope?: PhaseEgressContracts["scope"] }) | undefined,
+): {
+  readonly egressPhase?: { readonly phase: string; readonly sandboxPhase: string | null; readonly appliedToSandbox: boolean; readonly scope?: PhaseScope };
+} {
   if (egress === undefined) {
     return {};
   }
   const { sandboxPhase, appliedToSandbox } = egress.sandboxState();
-  return { egressPhase: { phase: egress.current().phase, sandboxPhase, appliedToSandbox } };
+  // The scope shows only when the phase in force scopes paths, tools or brokers (FF-C-5).
+  const scope = egress.scope?.();
+  return {
+    egressPhase: {
+      phase: egress.current().phase,
+      sandboxPhase,
+      appliedToSandbox,
+      ...(scope === undefined || Object.keys(scope).length === 0 ? {} : { scope }),
+    },
+  };
 }

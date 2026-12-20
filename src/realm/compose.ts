@@ -211,6 +211,8 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
         ...sessionHealSeams({ controller, stateDir: config.stateDir, workspace: config.workspaceRoot }),
       }),
     ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
+    // The paths the confinement phase in force admits (FF-C-5); the file handlers ask it before any audit line.
+    ...(options.egress === undefined ? {} : { admitPath: (relPath: string) => options.egress?.admitPath(boundRoot, relPath) }),
     // The daemon-side git tool's production runner (P-SPE-26, ruling B): host git in the bound
     // workspace with the credential broker's stripped child environment, from the one
     // spawn-allowlisted host module. The environment is the entry edge's, never process.env read here.
@@ -267,7 +269,9 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       resolve,
       ...(leasePolicyOf(policy).mode === "enforce" ? { fenceGate: () => { leaseStore.checkNotFenced(options.sessionId); } } : {}),
       nowMs: () => options.clock().getTime(),
-      ...(options.egress === undefined ? {} : { admitEgress: (host: string, port: number) => options.egress?.decide(host, port) }),
+      ...(options.egress === undefined
+        ? {}
+        : { admitEgress: (host: string, port: number) => options.egress?.decide(host, port), admitCapability: (id: string) => options.egress?.admitBroker(id) }),
     });
     // The relay never receives a credential from a request: the ticket layer answers a request with a single-use ticket and
     // releases the credential once, to the redeem of that ticket, while the session is active.

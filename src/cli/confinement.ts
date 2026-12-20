@@ -29,6 +29,11 @@
 //     Verifies a saved proof offline: it re-derives the digest and refuses a tampered or inconsistent document. Prints the
 //     verification as JSON; exit 0 only when accepted.
 //
+//   realm confinement verify <receipt file> [--offline]
+//     Verifies the phase retirement receipt the daemon issued when a session left a confinement phase (the `retirement` member of the
+//     `phase --to` reply; the file may be that whole reply): its digest, its link in the phase chain and, unless --offline, the
+//     egress.phase.end line of the session's audit chain that anchors it (src/cli/confinement-verify.ts). Exit 0 only when accepted.
+//
 // Refusals print the catalogue code and exit 1; a usage error exits 2.
 
 import { readFileSync, statSync } from "node:fs";
@@ -45,10 +50,11 @@ import type { Policy } from "../contract/validate.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { buildConfinementProof } from "../daemon/confinement-proof.js";
 import { selectionOf } from "../daemon/client.js";
+import { parsePhaseVerifyArgs, runPhaseVerify } from "./confinement-verify.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 const CONFINEMENT_USAGE =
-  "Usage: realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase> [--fence <fencing token>] [--receipt <receipt file>]] | realm confinement prove [--workspace <absolute path>] [--json] | realm confinement prove --verify <proof file> (prove prints the confinement proof of a session and exits 1 unless it is PASS, an item it cannot verify being unproven; derive prints the overlay, the grant-by-grant trace and the comparison with the policy file's own grants, writes nothing and exits 1 on any refused or WIDENED grant; phase prints the confinement phase a session is in, or switches it to a next phase of the graph)";
+  "Usage: realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase> [--fence <fencing token>] [--receipt <receipt file>]] | realm confinement prove [--workspace <absolute path>] [--json] | realm confinement prove --verify <proof file> | realm confinement verify <receipt file> [--offline] (verify checks the phase retirement receipt a switch issued, against its link and the audit chain; prove prints the confinement proof of a session and exits 1 unless it is PASS, an item it cannot verify being unproven; derive prints the overlay, the grant-by-grant trace and the comparison with the policy file's own grants, writes nothing and exits 1 on any refused or WIDENED grant; phase prints the confinement phase a session is in, or switches it to a next phase of the graph)";
 
 interface ConfinementDeps {
   readonly socketPath: string;
@@ -57,6 +63,8 @@ interface ConfinementDeps {
   // The policy file the derivation compares against, and the working directory `phase` defaults its workspace to.
   readonly policyPath: string;
   readonly cwd: string;
+  // The state directory whose audit chain anchors a phase retirement receipt (`verify`). Absent, only an --offline check can accept.
+  readonly stateDir?: string;
   // Test seam: loads the policy as the file states it (default loadBasePolicyFile).
   readonly readBasePolicy?: (path: string) => Policy;
   // The proof's inputs when no daemon answers: the configured image, the loaded policy (default loadPolicyFile) and the clock.
@@ -298,6 +306,12 @@ async function runProve(parsed: Extract<Parsed, { command: "prove" }>, deps: Con
 }
 
 export function runConfinementCommand(words: readonly string[], deps: ConfinementDeps): Promise<CliResult> {
+  if (words[0] === "verify") {
+    const args = parsePhaseVerifyArgs(words.slice(1));
+    return Promise.resolve(
+      args === undefined ? { exitCode: 2, stdout: "", stderr: `${CONFINEMENT_USAGE}\n` } : runPhaseVerify(args, { stateDir: deps.stateDir }),
+    );
+  }
   const parsed = parseWords(words);
   if (parsed === undefined) {
     return Promise.resolve({ exitCode: 2, stdout: "", stderr: `${CONFINEMENT_USAGE}\n` });

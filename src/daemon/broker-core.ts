@@ -107,6 +107,10 @@ export interface BrokerOptions {
   // (host, 443) after the host and path allowlists. It throws EGRESS_DENIED when the phase's contract does not name that
   // connection class, and no credential is resolved. Absent, no phase contract applies.
   readonly admitEgress?: (host: string, port: number) => void;
+  // The broker selection of the session's current confinement phase (Realm 20, FF-C-5): called with the declared capability's id
+  // after the host and path allowlists and before the egress check. It throws POLICY_DENIED when the phase lists brokers and this
+  // id is not one of them, and no credential is resolved. Absent, no phase scopes brokers.
+  readonly admitCapability?: (capabilityId: string) => void;
   // Refuses (throws) while the session is fenced (Realm 20 E5): a wedge-fenced session answers no credential. Absent,
   // nothing is checked.
   readonly fenceGate?: () => void;
@@ -282,6 +286,7 @@ export function createBroker(options: BrokerOptions): Broker {
         if (!capability.hosts.includes(host) || !pathAllowed(capability, path)) {
           throw makeRealmError("POLICY_DENIED");
         }
+        options.admitCapability?.(capability.id);
         options.admitEgress?.(host, HTTPS_PORT);
         // A decision that reaches the resolver is the only one charged to the capability's window (no await since the check).
         windows.get(capability.id)?.push(monotonicMs());

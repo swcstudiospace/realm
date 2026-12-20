@@ -70,7 +70,9 @@ function errnoCode(error: unknown): string | undefined {
   return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
 }
 
-function linkDigest(sessionId: string, phase: string, seq: number, prev: string): string {
+// The canonical digest of one link of the phase chain. The phase retirement receipt names the new link, and its verifier
+// (`realm confinement verify`) recomputes it here to bind the entered phase to the anchor.
+export function linkDigest(sessionId: string, phase: string, seq: number, prev: string): string {
   return canonicalDigest(DIGEST_DOMAIN, { sessionId, phase, seq, prev });
 }
 

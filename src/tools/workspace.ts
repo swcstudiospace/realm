@@ -102,6 +102,9 @@ export interface WorkspaceDeps {
   // The write-rate budget (policy key budgets, E15): asked with the byte count of a write before it is admitted. It throws
   // BUDGET_EXCEEDED when the write would pass writeBytesPerMin, so the refusal leaves no admission line and no write.
   readonly checkWrite?: (bytes: number) => void;
+  // The confinement phase's path scope (Realm 20, FF-C-5): asked with the call's workspace-relative path before the call runs, and throws
+  // POLICY_DENIED when the phase in force does not admit the target. A refusal leaves no audit line, like the mutation gate's.
+  readonly admitPath?: (relPath: string) => void;
 }
 
 // D-98: the byte count and sha256 of the write, and the advisory warning when the gate allowed
@@ -132,6 +135,7 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   if (gate.outcome === "refused") {
     throw makeRealmError(gate.code);
   }
+  deps.admitPath?.(params.path);
   const target = writeTargetOf(deps, params.path);
   precheckLock(deps.locks, target, deps.sessionId);
   const bytes = Buffer.byteLength(params.content, "utf8");
@@ -170,6 +174,7 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
 }
 
 export function readWorkspaceFile(deps: WorkspaceDeps, params: ReadParams): ReadResult {
+  deps.admitPath?.(params.path);
   return audited(
     deps,
     "read",
@@ -185,6 +190,7 @@ export function readWorkspaceFile(deps: WorkspaceDeps, params: ReadParams): Read
 }
 
 export function listWorkspaceDir(deps: WorkspaceDeps, params: Pick<ListParams, "path">): ListResult {
+  deps.admitPath?.(params.path);
   return audited(
     deps,
     "list",
@@ -211,6 +217,7 @@ export function editWorkspaceFile(deps: WorkspaceDeps, params: EditParams): Writ
   if (gate.outcome === "refused") {
     throw makeRealmError(gate.code);
   }
+  deps.admitPath?.(params.path);
   const read = readFileCapped(deps.boundRoot, params.path, {
     maxBytes: EDIT_MAX_BYTES,
     credentialAllow: deps.credentialAllow,

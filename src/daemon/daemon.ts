@@ -461,7 +461,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const metricsOf = (sessionId: string): Metrics => healthMonitor?.metricsOf(sessionId) ?? metrics;
   // The capability gate (CAPT-06): built only when the policy mode is enforce. enforce is the default (D34-1), so a policy
   // without capabilityTokens still mints and checks tokens; only mode off leaves no gate, and an incoming token member is ignored then.
-  const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger });
+  const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger, phaseTools: (sessionId) => registry.get(sessionId)?.handle.egress?.scope().tools });
   const completed = new Set<Socket>();
   // The loop-crew records (E13): the lease service keeps the lease of a member of an active crew across the member's stop and start.
   const crewStore = new CrewStore(stateDir);
