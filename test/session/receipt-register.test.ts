@@ -61,8 +61,8 @@ void test("FF-R-11: a recorded receipt reads back with the time since issuance o
   w.mono += 120_000;
   w.wall -= 3_600_000;
   const reading = w.register().reading(SESSION, digestOf(1));
-  assert.equal(reading.registered, true);
-  assert.equal(reading.registered && reading.elapsedMs, 120_000);
+  assert.ok(reading.registered);
+  assert.equal(reading.elapsedMs, 120_000);
   assert.equal(w.register().lookupFor(SESSION)(digestOf(1)).registered, true);
 });
 
@@ -79,8 +79,8 @@ void test("FF-R-11: a record made in another boot is registered with no monotoni
   const w = world();
   w.register("boot-1").record(receiptOf(w, 1));
   const reading = w.register("boot-2").reading(SESSION, digestOf(1));
-  assert.equal(reading.registered, true);
-  assert.equal(reading.registered && reading.elapsedMs, undefined);
+  assert.ok(reading.registered);
+  assert.equal(reading.elapsedMs, undefined);
 });
 
 void test("FF-R-11: a record edited without the daemon's key, or that is not private, is not registered", () => {

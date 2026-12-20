@@ -556,8 +556,9 @@ void test("FF-L-10: a record with its seal removed is refused, and sealLegacy se
   assert.equal(w.store().sealLegacy(), 1, "the daemon seals the record of an older store at start");
   assert.equal(w.store().sealLegacy(), 0, "nothing is left to seal");
   const state = w.store().read(SESSION);
-  assert.equal(state?.counter, grant.token);
-  assert.equal(state?.lease?.holder, "driver-a");
+  assert.ok(state);
+  assert.equal(state.counter, grant.token);
+  assert.equal(state.lease?.holder, "driver-a");
   assert.equal(codeOf(() => { w.store().check(SESSION, grant.token); }), undefined);
 });
 
