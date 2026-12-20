@@ -124,6 +124,7 @@ import {
   removedCausesOf,
   adoptedIdsOf,
 } from "../support/production-live.js";
+import { restoreStack, type UnitControl } from "../support/gateway-restore.js";
 
 // The compiled CLI beside the compiled tests: this file runs from dist/test/integration, the CLI from dist/src/cli.
 const CLI_PATH = fileURLToPath(new URL("../../src/cli/main.js", import.meta.url));
@@ -1088,18 +1089,31 @@ void test("production live 10: a stopped gateway is OPENSHELL_GATEWAY_LOST, not 
   let stopped = false;
   // The shared gateway must come back whatever happens below. The restart runs in this finally, inside the test body, before the
   // scenario cleanup runs, and a failed restart is retried here rather than left to a hook that may run after the cleanup.
-  const restoreGateway = async (): Promise<void> => {
+  // The driver unit requires the gateway unit, so the gateway stop also stops the driver and a gateway start does not bring it
+  // back. restoreStack starts both and waits for the driver socket; without a serving driver the gateway cannot delete the
+  // sandbox and `realm down` fails with AGENTOS_STOP_FAILED.
+  const driverUnit = process.env[DRIVER_UNIT_VARIABLE];
+  const systemctlUser = (verb: string, unit: string): Promise<CommandResult> =>
+    runCommand("systemctl", ["--user", verb, unit], { env: scenario.environment.cliEnvironment, timeoutMs: 30_000, cwd: tmpdir() });
+  const unitControl: UnitControl = {
+    isActive: async (unit) => (await systemctlUser("is-active", unit)).exitCode === 0,
+    start: async (unit) => (await systemctlUser("start", unit)).exitCode === 0,
+  };
+  const driverWasActive = driverUnit !== undefined && driverUnit !== "" && (await unitControl.isActive(driverUnit));
+  const restoreGateway = async (): Promise<string> => {
     if (!stopped) {
-      return;
+      return "";
     }
-    const restarted = await runCommand("systemctl", ["--user", "start", GATEWAY_UNIT], {
-      env: scenario.environment.cliEnvironment,
-      timeoutMs: 30_000,
-      cwd: tmpdir(),
+    const restored = await restoreStack(unitControl, {
+      gatewayUnit: GATEWAY_UNIT,
+      ...(driverUnit === undefined || driverUnit === "" ? {} : { driverUnit }),
+      driverWasActive,
+      ...(scenario.inputs.driverSocketPath === undefined ? {} : { driverSocketPath: scenario.inputs.driverSocketPath }),
     });
-    if (restarted.exitCode === 0) {
+    if (restored.ok) {
       stopped = false;
     }
+    return restored.ok ? "" : restored.detail;
   };
   try {
     await assertActive(scenario);
@@ -1141,7 +1155,8 @@ void test("production live 10: a stopped gateway is OPENSHELL_GATEWAY_LOST, not 
     const lost = snap.healthProbeFailures?.find((row) => row.code === "OPENSHELL_GATEWAY_LOST");
     assert.ok(lost !== undefined && (lost.count ?? 0) >= 1, `realm metrics must count OPENSHELL_GATEWAY_LOST: ${metrics.stdout}`);
 
-    await restoreGateway();
+    const restoreFailure = await restoreGateway();
+    assert.equal(restoreFailure, "", "the gateway and driver units must start again and the driver socket must accept");
     assert.equal(stopped, false, "the gateway unit must start again");
     await assertDownAndClean(scenario);
     await assertActive(scenario);
