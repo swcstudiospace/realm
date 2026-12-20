@@ -20,7 +20,7 @@
 
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { DaemonClient, DaemonStatus } from "../daemon/client.js";
-import type { LeaseClientReply, LeaseClientRequest } from "../daemon/lease-reply.js";
+import type { LeaseClientReply, LeaseClientRequest } from "../core/lease-contract.js";
 import type { RollbackPlan, RollbackReceipt } from "../rollback/replay.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import type { HostTimers } from "./types.js";
@@ -65,6 +65,8 @@ export async function leasedClient(inner: DaemonClient, options: HostLeaseOption
   let closed = false;
   let token: number | undefined;
   let phase: "unknown" | "off" | "on" = "unknown";
+  // Read through a function: `run` assigns phase from a closure, which flow analysis of the code after `await run()` cannot see.
+  const phaseNow = (): "unknown" | "off" | "on" => phase;
   let retryTicks = 1;
   let idle = 0;
   let timer: unknown;
@@ -287,7 +289,7 @@ export async function leasedClient(inner: DaemonClient, options: HostLeaseOption
   // The first step, awaited: the policy read, and the first acquire when the policy asks for it. Until the policy is known the probe
   // cadence asks again; a host whose policy says nothing never arms a timer.
   await run();
-  if (phase === "unknown") {
+  if (phaseNow() === "unknown") {
     armTimer(PROBE_MS);
   }
   return wrapped;
