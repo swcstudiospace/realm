@@ -94,6 +94,13 @@ void test("E5: the status view reports free, held, expired and fenced, and never
   assert.equal(leaseViewOf(null, POLICY, T0, receipt()).lastReap?.fencedToken, 4);
 });
 
+void test("FF-L-5: the status view tells a host to take the lease only when the policy sets hostAcquire", () => {
+  assert.equal(Object.hasOwn(leaseViewOf(null, POLICY, T0), "hostAcquire"), false);
+  assert.equal(Object.hasOwn(leaseViewOf(null, { ...POLICY, hostAcquire: false }, T0), "hostAcquire"), false);
+  assert.equal(leaseViewOf(null, { ...POLICY, hostAcquire: true }, T0).hostAcquire, true);
+  assert.equal(leaseViewOf(stateOf(lease()), { ...POLICY, hostAcquire: true }, T0 + 1).hostAcquire, true);
+});
+
 void test("E5: leasePolicyOf returns the policy member, or the enforcing default for a hand-built policy", () => {
   const given: LeasePolicy = { mode: "off", ttlMs: 2000, heartbeatMs: 500, wedgeAfterMs: 4000 };
   const base = { mode: "fail-closed", workspaceRoots: [], credentialAllow: [], egressAllow: [], shellEnabled: false, startupBudgetMs: 1, toolQueueMs: 1 } satisfies Policy;

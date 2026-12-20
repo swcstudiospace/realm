@@ -41,6 +41,8 @@ import type { BlockedStep, RollbackPlan, RollbackReceipt, ReplayDone } from "../
 import { isSessionId, sessionIdOfWorkspace } from "../session/paths.js";
 import type { SessionQuotaUsage } from "../quotas/quotas.js";
 import type { LeaseView } from "../core/lease-contract.js";
+import type { LeaseClientReply, LeaseClientRequest } from "../core/lease-contract.js";
+import { leaseReplyOf } from "./lease-reply.js";
 import type { DriftSummary } from "../health/drift.js";
 import type { HealthSummary } from "../health/slo.js";
 // The status value plus the policy mode the daemon reports (src/contract/validate.ts PolicyMode).
@@ -85,6 +87,10 @@ export interface DaemonClient {
   rollbackExecute(toSeq: number, planDigest: string, context?: { readonly fence?: number }): Promise<RollbackReceipt>;
   // Reads the in-memory counters. Absent daemon is REALM_NOT_ACTIVE; there is no local report.
   metrics(): Promise<MetricsSnapshot>;
+  // The session lease of this client's workspace (E5): read the policy cadence, acquire, renew or release. A refusal is the
+  // daemon's catalogue code (LEASE_HELD, LEASE_STALE_TOKEN, SESSION_FENCED, POLICY_DENIED while leases are off). Optional because
+  // only a host that takes a lease (src/host/host-lease.ts) uses it: a fake client that never leases need not implement it.
+  lease?(request: LeaseClientRequest): Promise<LeaseClientReply>;
   // Ends the client. Idempotent. Later requests refuse with REALM_NOT_ACTIVE.
   close(): void;
 }
@@ -502,6 +508,11 @@ export function connectDaemon(
         throw makeRealmError("SCHEMA_INVALID");
       }
       return result;
+    },
+    async lease(leaseRequest: LeaseClientRequest): Promise<LeaseClientReply> {
+      const params = { ...selected, ...leaseRequest };
+      parseControlSelection("lease", params);
+      return leaseReplyOf(leaseRequest, await request("lease", params));
     },
     async metrics(): Promise<MetricsSnapshot> {
       const result = await request("metrics", selected);

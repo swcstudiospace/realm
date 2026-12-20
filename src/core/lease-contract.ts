@@ -164,6 +164,19 @@ export interface LeaseGrant {
   readonly expiresAt: string;
 }
 
+// One lease request of a driver for its own session: read the policy cadence, take the lease, heartbeat it, release it.
+export type LeaseClientRequest =
+  | { readonly op: "status" }
+  | { readonly op: "acquire"; readonly holder: string }
+  | { readonly op: "renew" | "release"; readonly holder: string; readonly token: number };
+
+// What the daemon answers, by op. status carries the cadence of the leases policy and whether it asks hosts to take the lease
+// (`leases.hostAcquire`); acquire and renew carry the grant; release acknowledges.
+export type LeaseClientReply =
+  | { readonly op: "status"; readonly hostAcquire: boolean; readonly ttlMs: number; readonly heartbeatMs: number }
+  | { readonly op: "acquire" | "renew"; readonly grant: LeaseGrant }
+  | { readonly op: "release"; readonly released: true };
+
 // The lease as status reports it. The fencing token is deliberately absent: it is the credential of the holder, and the
 // holder already has it.
 export type LeaseDisplayState = "free" | "held" | "expired" | "fenced" | "unreadable";
@@ -182,13 +195,21 @@ export interface LeaseView {
   readonly wedgeAfterMs: number;
   // The receipt of the last wedge reap of this session, when there was one.
   readonly lastReap?: ReapReceipt;
+  // Present, and true, only when the leases policy asks hosts to take the lease themselves (`leases.hostAcquire`).
+  readonly hostAcquire?: true;
 }
 
 // Pure. The status view of a persisted state: free when there is no lease, held while it is live, expired once its ttl
 // ran out without a heartbeat, fenced once the wedge detector advanced the counter.
 export function leaseViewOf(state: LeaseState | null, policy: LeasePolicy, nowMs: number, lastReap?: ReapReceipt): LeaseView {
   const lease = state?.lease ?? null;
-  const base = { mode: policy.mode, ttlMs: policy.ttlMs, heartbeatMs: policy.heartbeatMs, wedgeAfterMs: policy.wedgeAfterMs };
+  const base = {
+    mode: policy.mode,
+    ttlMs: policy.ttlMs,
+    heartbeatMs: policy.heartbeatMs,
+    wedgeAfterMs: policy.wedgeAfterMs,
+    ...(policy.hostAcquire === true ? { hostAcquire: true as const } : {}),
+  };
   const tail = lastReap === undefined ? {} : { lastReap };
   if (lease === null) {
     return { ...base, state: "free", ...tail };

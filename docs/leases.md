@@ -94,6 +94,27 @@ member's own stop and start (`retainsLease`, `src/daemon/lease-service.ts`), bec
 workspace while the sandbox is stopped. A wedge reap of such a member fences its lease and keeps it fenced until the
 crew is dissolved.
 
+## Hosts that take the lease (`leases.hostAcquire`)
+
+With `"leases": { "hostAcquire": true }` the stdio hosts (`realm mcp`, `realm acp`) and the Omp plugin take the lease of their
+own session (FF-L-5). The key is absent by default, so an existing install is unchanged: no host acquires anything, and a
+policy with leases `off` (or a daemon that predates the key) never makes a host touch a lease. The shared attach
+(`src/host/attach.ts`) wraps the client it adopts (`src/host/host-lease.ts`):
+
+- After a successful `up` the host reads the policy cadence (the `lease` status op), acquires under a holder label unique to
+  the process and to the attach (`<host id>-<12 random characters>`), and heartbeats every `heartbeatMs`.
+- It presents the fencing token on every call (the `fence` member of a tool frame and of `rollback-execute`), so mutating
+  calls run under the lease and a stale duplicate host is refused.
+- A call refused `LEASE_STALE_TOKEN` (the lease expired, reached `maxLifeMs`, or the session was recreated) makes the host
+  drop the token, acquire again and replay that call once; a refused call ran nothing, so the replay doubles no effect.
+  `maxLifeMs` still bounds every lease: at it the host simply takes a new one.
+- **Held by another driver (`LEASE_HELD`) or fenced (`SESSION_FENCED`): the host fails closed and stays attached read-only.**
+  It presents no token, so the daemon refuses its mutating calls (`LEASE_HELD`, retryable, or `SESSION_FENCED`) while reads,
+  listings, knowledge lookups and status keep working. It says so once on stderr (never stdout), asks again about once per
+  `ttlMs`, and takes the lease as soon as it frees. It never forces a lease.
+- At shutdown (stdin end, a signal, the end of an Omp session) it releases the lease within two seconds; one it cannot
+  release expires at `ttlMs`.
+
 ## Commands
 
 ```
@@ -194,10 +215,10 @@ realm lease verify <stateDir>/leases/<sessionId>.reap-<fenced token>-<receipt di
 
 ## What it does not do
 
-- No host plugin acquires a lease by itself: a driver that wants fencing calls `lease acquire`, heartbeats, and sends
-  `fence` with its calls. A session that is never leased behaves as before. Because a stray `lease acquire` followed by a
-  renew loop would lock every standard host out of mutating calls, a lease ends at its maximum life (`maxLifeMs`) however it
-  is renewed, and `realm down` ends it at once.
+- No host plugin acquires a lease unless the policy asks it to (`leases.hostAcquire`, below): by default a driver that wants
+  fencing calls `lease acquire`, heartbeats, and sends `fence` with its calls. A session that is never leased behaves as
+  before. Because a stray `lease acquire` followed by a renew loop would lock every standard host out of mutating calls, a
+  lease ends at its maximum life (`maxLifeMs`) however it is renewed, and `realm down` ends it at once.
 - The fencing token is not a secret. A process of the same user that can read the state directory or call the control
   socket can read the lease record or acquire after expiry. The fence stops a stale or duplicate driver, not a hostile
   same-user process.

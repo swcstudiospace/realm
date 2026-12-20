@@ -30,11 +30,12 @@ import { controlSocketPath } from "../session/paths.js";
 import { ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
 import { createDaemonAttach } from "../host/attach.js";
+import { leaseHolderOf } from "../host/host-lease.js";
 import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
 import { resolveBoot } from "../host/boot.js";
 import { createBootObserver } from "../host/boot-observer.js";
 import { defaultManifestFor, parseHostPluginManifest } from "../host/manifest.js";
-import type { BootBounds } from "../host/types.js";
+import type { BootBounds, HostTimers } from "../host/types.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { createLogger, parseLogLevel, type LogLevel } from "../observe/logger.js";
 import { createStderrSink } from "../observe/log-file.js";
@@ -46,6 +47,17 @@ import {
   type RealmPluginHandle,
   type RealmPluginView,
 } from "./plugin.js";
+
+// The lease heartbeat's timers (FF-L-5): real ones, unref'd so a pending heartbeat never holds the host process open.
+const leaseTimers: HostTimers = {
+  setTimeout: (callback, ms) => setTimeout(callback, ms).unref(),
+  setInterval: (callback, ms) => setInterval(callback, ms).unref(),
+  clear: (handle) => {
+    if (typeof handle === "object" && handle !== null) {
+      clearTimeout(handle as NodeJS.Timeout);
+    }
+  },
+};
 
 // The re-attach switch (O4). Unset and 0 leave re-attach off, 1 turns it on. Any other value is a bad setting and fails the load.
 export function reattachEnabledOf(value: string | undefined): boolean {
@@ -185,6 +197,8 @@ export default function realmExtension(pi: OmpExtensionApi, installed?: unknown)
     pollMs: 100,
     // A refused up keeps the client only when its status answers and names this root and session (src/host/attach.ts).
     refusalRetention: "verified",
+    // The session lease of this host (FF-L-5): taken only when the daemon's leases policy sets hostAcquire.
+    lease: { holder: () => leaseHolderOf("omp", Math.random), timers: leaseTimers, diagnostics: process.stderr },
     onSelection: (sessionId) => {
       attachedSessionId = sessionId;
     },

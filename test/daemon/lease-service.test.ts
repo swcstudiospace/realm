@@ -416,6 +416,18 @@ void test("E5: fail closed: with an unreadable lease store a mutating call is re
   assert.ok(eventsOf(r).includes("lease.end_failed"));
 });
 
+void test("FF-L-5: the lease status a host reads tells it to take the lease only under hostAcquire", () => {
+  const hostAcquireOf = (policy: LeasePolicy): boolean | undefined => {
+    const result = rig({ policy }).service.control({ sessionId: SESSION, live: false, params: { op: "status" } });
+    if (result.op !== "status") {
+      throw new Error("expected a status result");
+    }
+    return result.lease.hostAcquire;
+  };
+  assert.equal(hostAcquireOf(POLICY), undefined);
+  assert.equal(hostAcquireOf({ ...POLICY, hostAcquire: true }), true);
+});
+
 void test("E5: the lease control method acquires, renews, releases and reports status, and refuses what it cannot do", () => {
   const r = rig();
   const status = (): LeaseView => {
