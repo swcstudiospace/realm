@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.55] - 2026-12-20
+
+### Maintenance
+- test: wait for the restarted driver's post-adoption readiness in live scenario 10 (SPE-52840) (#459) (d0e562ad)
+
 ## [0.18.54] - 2026-12-20
 
 ### Fixed
