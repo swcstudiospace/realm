@@ -329,14 +329,21 @@ export class LibpodClient {
     expectStatus(reply, [204, 304]);
   }
 
-  // Creates a named volume with the given labels. Podman answers 201. A volume of that name already present is a 409, which is the
+  // Creates a named volume with the given labels, owned by the sandbox workload uid and gid: the image's /scratch is root-owned,
+  // so a volume without an owner would keep a root-owned root directory the workload cannot write under. A volume created by an
+  // earlier build stays root-owned until its session is torn down. Podman answers 201. A volume of that name already present is a 409, which is the
   // sandbox name in use: the caller refuses, and removes nothing. Any other status is an unexpected reply.
   async createVolume(name: string, labels: Readonly<Record<string, string>>): Promise<void> {
     const labelsValid = Object.keys(labels).every((key) => LABEL_KEY_PATTERN.test(key));
     if (!VOLUME_NAME_PATTERN.test(name) || !labelsValid) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    const body = JSON.stringify({ Name: name, Labels: { ...labels } });
+    const body = JSON.stringify({
+      Name: name,
+      Labels: { ...labels },
+      UID: HARDENING_PROFILE.workloadUid,
+      GID: HARDENING_PROFILE.workloadGid,
+    });
     const reply = await exchangeRoute(this.transport, LIBPOD_ROUTES.createVolume, { body });
     if (reply.status === 409) {
       throw makeRealmError("SANDBOX_NAME_IN_USE");

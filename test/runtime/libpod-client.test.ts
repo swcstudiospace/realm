@@ -16,6 +16,7 @@ import {
 } from "../../src/runtime/libpod-client.js";
 import { LIBPOD_API_VERSION_HEADER, LIBPOD_ROUTES, matchLibpodRoute, PING_PATH, type LibpodRouteName } from "../../src/runtime/libpod-routes.js";
 import { SECCOMP_PROFILE_FILE_NAME } from "../../src/runtime/driver/seccomp-profile.js";
+import { HARDENING_PROFILE } from "../../src/runtime/hardening.js";
 import { FakeLibpod, type FakeLibpodOptions, type RecordedRequest } from "../support/fake-libpod.js";
 
 const LABEL_KEY = "openshell.managed";
@@ -535,14 +536,19 @@ void test("RT-09 (R2): each scratch volume call is bounded, and a reply that nev
   await assertCode(client.removeVolume("realm-scratch-a"), "PODMAN_MACHINE_DOWN");
 });
 
-void test("RT-09 (R2): createVolume posts the name and labels to the volume create route, and 201 is success", async (t) => {
+void test("RT-09 (R2): createVolume posts the name, labels and workload owner to the volume create route, and 201 is success", async (t) => {
   const { socketPath, requests } = await startVolumeFake(t, () => ({ status: 201, body: "{}" }));
   await new LibpodClient(socketPath).createVolume("realm-scratch-a", { "io.realm.managed": "true", "io.realm.session": "a" });
   const create = requests.find((request) => request.route === "createVolume");
   assert.ok(create !== undefined);
   assert.equal(create.method, "POST");
   assert.match(create.target, /^\/v5\.7\.1\/libpod\/volumes\/create$/);
-  assert.deepEqual(JSON.parse(create.body), { Name: "realm-scratch-a", Labels: { "io.realm.managed": "true", "io.realm.session": "a" } });
+  assert.deepEqual(JSON.parse(create.body), {
+    Name: "realm-scratch-a",
+    Labels: { "io.realm.managed": "true", "io.realm.session": "a" },
+    UID: HARDENING_PROFILE.workloadUid,
+    GID: HARDENING_PROFILE.workloadGid,
+  });
 });
 
 void test("RT-09 (R2): createVolume maps a 409 to SANDBOX_NAME_IN_USE, and any other status to SCHEMA_INVALID with no engine text", async (t) => {
