@@ -329,21 +329,14 @@ export class LibpodClient {
     expectStatus(reply, [204, 304]);
   }
 
-  // Creates a named volume with the given labels, owned by the sandbox workload uid and gid: the image's /scratch is root-owned,
-  // so a volume without an owner would keep a root-owned root directory the workload cannot write under. A volume created by an
-  // earlier build stays root-owned until its session is torn down. Podman answers 201. A volume of that name already present is a 409, which is the
+  // Creates a named volume with the given labels. Podman answers 201. A volume of that name already present is a 409, which is the
   // sandbox name in use: the caller refuses, and removes nothing. Any other status is an unexpected reply.
   async createVolume(name: string, labels: Readonly<Record<string, string>>): Promise<void> {
     const labelsValid = Object.keys(labels).every((key) => LABEL_KEY_PATTERN.test(key));
     if (!VOLUME_NAME_PATTERN.test(name) || !labelsValid) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    const body = JSON.stringify({
-      Name: name,
-      Labels: { ...labels },
-      UID: HARDENING_PROFILE.workloadUid,
-      GID: HARDENING_PROFILE.workloadGid,
-    });
+    const body = JSON.stringify({ Name: name, Labels: { ...labels } });
     const reply = await exchangeRoute(this.transport, LIBPOD_ROUTES.createVolume, { body });
     if (reply.status === 409) {
       throw makeRealmError("SANDBOX_NAME_IN_USE");
@@ -656,8 +649,10 @@ function containerCreateBody(
     use_image_resolve_conf: true,
     tty: false,
     // The session's scratch volume, a named volume mounted read-write at the scratch destination (R2). Podman's named-volume field
-    // carries it beside the bind and tmpfs mounts.
-    volumes: [{ name: scratchVolumeOfSandbox(spec.sandboxName), dest: profile.scratchDestination, options: ["rw", "noexec", "nosuid", "nodev"] }],
+    // carries it beside the bind and tmpfs mounts. The U option chowns the volume to the container user when the container is created:
+    // the image's /scratch is root-owned and the volume-create UID and GID fields are ignored by the supported Podman (5.4.2), so
+    // without U the workload cannot write under /scratch.
+    volumes: [{ name: scratchVolumeOfSandbox(spec.sandboxName), dest: profile.scratchDestination, options: ["rw", "noexec", "nosuid", "nodev", "U"] }],
     mounts: [
       ...scratch.map((destination) => ({ type: "tmpfs", destination, options: [...tmpfsOptionsOf(destination)] })),
       { type: "bind", source: spec.workspaceDir, destination: profile.workspaceDestination, options: WORKSPACE_OPTIONS },
