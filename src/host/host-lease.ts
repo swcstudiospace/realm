@@ -21,7 +21,6 @@
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { DaemonClient, DaemonStatus } from "../daemon/client.js";
 import type { LeaseClientReply, LeaseClientRequest } from "../core/lease-contract.js";
-import type { LeaseClientReply, LeaseClientRequest } from "../daemon/lease-reply.js";
 import type { RollbackPlan, RollbackReceipt } from "../rollback/replay.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import type { HostTimers } from "./types.js";
@@ -291,7 +290,6 @@ export async function leasedClient(inner: DaemonClient, options: HostLeaseOption
   // cadence asks again; a host whose policy says nothing never arms a timer.
   await run();
   if (phaseNow() === "unknown") {
-  if (phase === "unknown") {
     armTimer(PROBE_MS);
   }
   return wrapped;

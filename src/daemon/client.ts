@@ -43,7 +43,6 @@ import type { SessionQuotaUsage } from "../quotas/quotas.js";
 import type { LeaseView } from "../core/lease-contract.js";
 import type { LeaseClientReply, LeaseClientRequest } from "../core/lease-contract.js";
 import { leaseReplyOf } from "./lease-reply.js";
-import { leaseReplyOf, type LeaseClientReply, type LeaseClientRequest } from "./lease-reply.js";
 import type { DriftSummary } from "../health/drift.js";
 import type { HealthSummary } from "../health/slo.js";
 // The status value plus the policy mode the daemon reports (src/contract/validate.ts PolicyMode).
