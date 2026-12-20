@@ -645,7 +645,9 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     lease fence and the capability token. The daemon verifies it as every phase seam does
     (`src/daemon/switch-receipt.ts`): signed by the daemon's anchor key, naming this workspace, session and the supported
     host, inside its window with the 30 s leeway, naming the session's binding instance as it is now (a down and up, a
-    reap, a reset recreate or a lease fence since issuance supersedes it), and the session active. A switch with no
+    reap, a reset recreate or a lease fence since issuance supersedes it), recorded in the daemon's own issuance register
+    (a receipt the issuer has no record of is refused, and one older than its ttl plus the leeway on the monotonic clock
+    is expired whatever the wall clock reads), and the session active. A switch with no
     receipt, or a refused one, is `POLICY_DENIED` after the fence ran, and the refusal is a `control.egress-phase` audit
     line with that outcome; an accepted switch's admission line carries the receipt's digest as its `sha256`. A
     same-user process that can read the daemon's key file can still mint a receipt (the signature raises the credential

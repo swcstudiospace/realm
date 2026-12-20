@@ -200,6 +200,18 @@ export function createLeaseService(options: LeaseServiceOptions): LeaseService {
   const maxReapAttempts = options.maxReapAttempts ?? MAX_REAP_ATTEMPTS;
   const tickMs = options.tickMs ?? Math.max(MIN_TICK_MS, Math.floor(Math.min(policy.heartbeatMs, policy.wedgeAfterMs / 4)));
   const enabled = policy.mode === "enforce";
+  // Records of a store older than the seal (FF-L-10) are sealed once here, so a lease in force across the upgrade stays readable;
+  // a failure is logged, and the unsealed record is then refused LEASE_STORE_FAILED until `realm lease recover`.
+  if (enabled) {
+    try {
+      const sealed = store.sealLegacy();
+      if (sealed > 0) {
+        logger.info("lease.records_sealed", { sealed });
+      }
+    } catch (error: unknown) {
+      logger.warn("lease.seal_failed", { code: leaseCodeOf(error) });
+    }
+  }
   // Reap attempts per session, in memory: a restart gives each fenced session a fresh set of attempts.
   const attempts = new Map<string, number>();
   let ticking = false;

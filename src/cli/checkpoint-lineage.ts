@@ -193,11 +193,13 @@ export function readReceiptDigest(file: string, selection: ControlSelection, dep
     throw makeRealmError("SCHEMA_INVALID");
   }
   const authority = deps.authority ?? receiptAuthorityOver(deps.stateDir, deps.now);
+  const issuance = authority.issuanceOf?.(selection.sessionId);
   const verdict = verifyBindingReceiptAtBoundary(parsed, {
     workspace: selection.workspaceRoot,
     sessionId: selection.sessionId,
     now: deps.now(),
     signerPublicKey: authority.signerPublicKey(),
+    issuance,
     skewSeconds: deps.skewSeconds ?? BINDING_RECEIPT_DEFAULT_SKEW_SECONDS,
   });
   const digest = presentedDigestOf(parsed);
