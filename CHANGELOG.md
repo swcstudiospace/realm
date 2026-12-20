@@ -4,6 +4,14 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.49] - 2026-12-20
+
+### Fixed
+- fix(test): re-pin the Omp extension closure for the host lease session (Realm 20 FF-L-5) (#451) (8ac2cd3e)
+- fix(daemon): the credential broker hands the sandbox single-use scope-bound credentials, never the host token (Realm 20 FF-C-7) (#450) (a93453fa)
+- fix(host): host boot driver acquires, heartbeats and releases a session lease (Realm 20 FF-L-5) (#449) (e33b2967)
+- fix(session): seal the lease record and register receipt issuance on a monotonic clock (Realm 20 FF-L-10, FF-R-11) (#447) (0d740471)
+
 ## [0.18.48] - 2026-12-19
 
 ### Changed
