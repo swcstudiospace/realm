@@ -217,14 +217,19 @@ export class AgentOsSupervisor {
   // read as success. That rejection does not stop the caller's teardown: the lifecycle still stops the session container
   // regardless, and only a destroy removes it, which is the hard guarantee. So a stop whose sandbox delete fails leaves the
   // container stopped, not removed. Stop cancels every driver call and backoff wait still in flight, so none of
-  // them starts the driver again afterwards. After stop the supervisor stays stopped until start() is called.
+  // them starts the driver again afterwards. Concurrent stops do not cancel each other: each one's driver stop is
+  // raced apart from inFlight. After stop the supervisor stays stopped until start() is called.
   async stop(): Promise<void> {
     this.phase = "stopped";
     this.aliveSince = null;
     for (const cancel of [...this.inFlight]) {
       cancel();
     }
-    const stopped = await this.race(() => this.driver.stop(this.sessionId));
+    // Invariant: a stop cancels the start, probe and backoff work in inFlight, but never another stop's driver.stop.
+    // Its own driver.stop is therefore raced against a private cancel set no other call reaches, so two concurrent stops
+    // (the lifecycle teardown runs one per pending start beside the container stop) each settle on their own driver.stop,
+    // and the driver chains them. Each stop still has its own callTimeoutMs bound.
+    const stopped = await settle(() => this.driver.stop(this.sessionId), this.callTimeoutMs, new Set<() => void>());
     if (!stopped.ok) {
       throw makeRealmError("AGENTOS_STOP_FAILED", stopped.causeCode);
     }

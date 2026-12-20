@@ -41,6 +41,7 @@ import { liveCapabilityFailures, readHostProcStatus, type LiveProperty } from ".
 import { readHostOciConfig } from "./seccomp-evidence.js";
 import { sandboxBindingOf } from "./driver/sandbox-binding.js";
 import { watchdogWorkload } from "./exec-watchdog.js";
+import { SandboxSerial } from "./driver/sandbox-serial.js";
 import {
   AGENTOS_STOP_DEADLINE_MS,
   CONTAINER_CONFIRM_POLL_MS,
@@ -196,6 +197,10 @@ export class SessionExecution implements ExecutionService {
   private readonly resources: ContainerResources | undefined;
   // Sandbox names this instance has deleted with no create since, so a repeated stop makes no second delete call.
   private readonly deletedSandboxes = new Set<string>();
+  // Runs the stops and destroys of one sandbox name one at a time. Two concurrent ends (the lifecycle teardown stops once for the
+  // container and once per pending start) would otherwise run two container stops and two sandbox deletes, and the second delete
+  // of an already gone sandbox exits non-zero, a false AGENTOS_STOP_FAILED. Queued, the second sees the recorded delete.
+  private readonly endSerial = new SandboxSerial();
   // The sandbox name known for each container id, recorded when a create or a stop names it and cleared by a successful delete.
   // It is a cache only: a stop or destroy deletes the sandbox its caller names, and no lookup reads this map. In memory only.
   private readonly pendingDeletes = new Map<string, string>();
@@ -393,6 +398,13 @@ export class SessionExecution implements ExecutionService {
 
   // The shared body of stop and destroy. The name is checked first, so a refused call reaches no later step.
   private async endSession(containerId: string, sandbox: string, mode: "stop" | "remove"): Promise<void> {
+    const { name } = requireSandbox(sandbox);
+    // Every step of an end is bounded, so the wait for the ends queued before it is bounded by their sum.
+    const waitMs = 3 * this.stopDeadlineMs + SANDBOX_DELETE_DEADLINE_MS;
+    await this.endSerial.run(name, waitMs, () => this.endSessionSerial(containerId, sandbox, mode));
+  }
+
+  private async endSessionSerial(containerId: string, sandbox: string, mode: "stop" | "remove"): Promise<void> {
     const { name, sessionId } = requireSandbox(sandbox);
     const waited = await this.settleCreatesFor(containerId, name);
     const agentosStop = await this.stopAgentOs(sessionId);
