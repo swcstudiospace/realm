@@ -4,6 +4,12 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.53] - 2026-12-20
+
+### Fixed
+- fix(driver): serialise create and delete of one sandbox name (SPE-52841) (#457) (5af28944)
+- fix(runtime): mount the scratch volume with Podman's U option, not a create-time UID/GID (SPE-52839) (#456) (f3a04898)
+
 ## [0.18.52] - 2026-12-20
 
 ### Fixed
