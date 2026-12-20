@@ -1090,7 +1090,7 @@ void test("production live 10: a stopped gateway is OPENSHELL_GATEWAY_LOST, not 
   // The shared gateway must come back whatever happens below. The restart runs in this finally, inside the test body, before the
   // scenario cleanup runs, and a failed restart is retried here rather than left to a hook that may run after the cleanup.
   // The driver unit requires the gateway unit, so the gateway stop also stops the driver and a gateway start does not bring it
-  // back. restoreStack starts both and waits for the driver socket; without a serving driver the gateway cannot delete the
+  // back. restoreStack starts both and waits for the driver to finish adopting; without a serving driver the gateway cannot delete the
   // sandbox and `realm down` fails with AGENTOS_STOP_FAILED.
   const driverUnit = process.env[DRIVER_UNIT_VARIABLE];
   const systemctlUser = (verb: string, unit: string): Promise<CommandResult> =>
@@ -1098,6 +1098,17 @@ void test("production live 10: a stopped gateway is OPENSHELL_GATEWAY_LOST, not 
   const unitControl: UnitControl = {
     isActive: async (unit) => (await systemctlUser("is-active", unit)).exitCode === 0,
     start: async (unit) => (await systemctlUser("start", unit)).exitCode === 0,
+    // The driver listens on its socket before it adopts its sandboxes and prints this line only afterwards; the concrete
+    // socket path keeps another driver's line from counting.
+    driverReady: async (unit, sinceEpochSec) => {
+      const journal = await runCommand(
+        "journalctl",
+        ["--user", "-u", unit, "-o", "cat", "-g", "listening on", "--since", `@${String(sinceEpochSec)}`, "--no-pager"],
+        { env: scenario.environment.cliEnvironment, timeoutMs: 30_000, cwd: tmpdir() },
+      );
+      const socketPath = scenario.inputs.driverSocketPath;
+      return journal.exitCode === 0 && journal.stdout.includes(socketPath === undefined ? "realm compute driver realm listening on" : `listening on ${socketPath}`);
+    },
   };
   const driverWasActive = driverUnit !== undefined && driverUnit !== "" && (await unitControl.isActive(driverUnit));
   const restoreGateway = async (): Promise<string> => {
