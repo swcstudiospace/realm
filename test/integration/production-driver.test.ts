@@ -124,7 +124,7 @@ import {
   removedCausesOf,
   adoptedIdsOf,
 } from "../support/production-live.js";
-import { restoreStack, type UnitControl } from "../support/gateway-restore.js";
+import { driverReadyInJournal, restoreStack, type UnitControl } from "../support/gateway-restore.js";
 
 // The compiled CLI beside the compiled tests: this file runs from dist/test/integration, the CLI from dist/src/cli.
 const CLI_PATH = fileURLToPath(new URL("../../src/cli/main.js", import.meta.url));
@@ -1098,16 +1098,16 @@ void test("production live 10: a stopped gateway is OPENSHELL_GATEWAY_LOST, not 
   const unitControl: UnitControl = {
     isActive: async (unit) => (await systemctlUser("is-active", unit)).exitCode === 0,
     start: async (unit) => (await systemctlUser("start", unit)).exitCode === 0,
-    // The driver listens on its socket before it adopts its sandboxes and prints this line only afterwards; the concrete
-    // socket path keeps another driver's line from counting.
-    driverReady: async (unit, sinceEpochSec) => {
-      const journal = await runCommand(
-        "journalctl",
-        ["--user", "-u", unit, "-o", "cat", "-g", "listening on", "--since", `@${String(sinceEpochSec)}`, "--no-pager"],
-        { env: scenario.environment.cliEnvironment, timeoutMs: 30_000, cwd: tmpdir() },
-      );
-      const socketPath = scenario.inputs.driverSocketPath;
-      return journal.exitCode === 0 && journal.stdout.includes(socketPath === undefined ? "realm compute driver realm listening on" : `listening on ${socketPath}`);
+    // The driver listens on its socket before it adopts its sandboxes and prints its ready line only afterwards. The unit's
+    // latest journal lines are judged against its newest "Started" line, so a systemd restart or a ready line printed before
+    // this call cannot be missed or mistaken for the new run.
+    driverReady: async (unit) => {
+      const journal = await runCommand("journalctl", ["--user", "-u", unit, "-o", "cat", "--no-pager", "-n", "200"], {
+        env: scenario.environment.cliEnvironment,
+        timeoutMs: 30_000,
+        cwd: tmpdir(),
+      });
+      return journal.exitCode === 0 && driverReadyInJournal(journal.stdout, unit, scenario.inputs.driverSocketPath);
     },
   };
   const driverWasActive = driverUnit !== undefined && driverUnit !== "" && (await unitControl.isActive(driverUnit));
