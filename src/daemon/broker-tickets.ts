@@ -50,7 +50,7 @@ const REDEEM_WINDOW_MS = 60_000;
 const TICKET_AUDIT_TOOL = "broker.ticket";
 
 // What an issue answers: the ticket and the wall-clock instant (ms since the epoch) after which it is refused.
-export interface BrokerTicket {
+interface BrokerTicket {
   readonly ticket: string;
   readonly expiresAtMs: number;
 }
@@ -72,7 +72,7 @@ export interface TicketBrokerOptions {
 
 // The relay's requester with the ticket lifecycle: a frame without a ticket answers a BrokerTicket, a frame with one answers
 // the grant.
-export interface TicketBroker extends BrokerRequester {
+interface TicketBroker extends BrokerRequester {
   request(raw: unknown): Promise<BrokerTicket | BrokerGrant>;
   // Drops every live ticket, so no grant issued before it can be released. Called when the session leaves `active`.
   revokeAll(): void;
@@ -175,7 +175,7 @@ export function createTicketBroker(options: TicketBrokerOptions): TicketBroker {
   // True, and the attempt recorded, while fewer than REDEEM_ATTEMPTS lie within the last REDEEM_WINDOW_MS.
   const attemptAllowed = (): boolean => {
     const at = monotonicMs();
-    while (attempts.length > 0 && at - (attempts[0] ?? at) >= REDEEM_WINDOW_MS) {
+    while (attempts.length > 0 && at - (attempts.at(0) ?? at) >= REDEEM_WINDOW_MS) {
       attempts.shift();
     }
     if (attempts.length >= REDEEM_ATTEMPTS) {

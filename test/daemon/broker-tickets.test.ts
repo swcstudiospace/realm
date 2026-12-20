@@ -8,7 +8,13 @@ import type { AuditEntryInput } from "../../src/audit/log.js";
 import { makeRealmError, RealmError } from "../../src/core/errors.js";
 import type { State } from "../../src/core/states.js";
 import type { BrokerGrant, BrokerRequester } from "../../src/daemon/broker-core.js";
-import { createTicketBroker, TICKET_PATTERN, type TicketBroker, type BrokerTicket } from "../../src/daemon/broker-tickets.js";
+import { createTicketBroker, TICKET_PATTERN } from "../../src/daemon/broker-tickets.js";
+
+type TicketBroker = ReturnType<typeof createTicketBroker>;
+interface BrokerTicket {
+  readonly ticket: string;
+  readonly expiresAtMs: number;
+}
 
 const TOKEN = "ghp_" + "TICKETSECRETTOKEN" + "0123456789abcdef";
 const NOW = 1_800_000_000_000;
