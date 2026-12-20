@@ -4,6 +4,13 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.52] - 2026-12-20
+
+### Fixed
+- fix(test): restore the driver with the gateway in live scenario 10 (SPE-52840) (#455) (4cb7fbca)
+- fix(runtime): create the scratch volume owned by the sandbox workload uid and gid (SPE-52839) (#454) (fef301a9)
+- fix(daemon): the reconcile never creates while an operation holds the session lock (SPE-52838) (#453) (68f1bf8d)
+
 ## [0.18.51] - 2026-12-20
 
 ### Fixed
