@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.50] - 2026-12-20
+
+### Fixed
+- fix(core): per-phase confinement scopes for paths, tools and brokers with retirement receipts (Realm 20 FF-C-5) (#448) (7aae3d5f)
+
 ## [0.18.49] - 2026-12-20
 
 ### Fixed
