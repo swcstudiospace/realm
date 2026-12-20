@@ -444,9 +444,50 @@ void test("heal never runs for a session that is not bound, and a session that b
 void test("a session in error with its binding kept is healed, as the heal loop is for exactly that state", async (t) => {
   const r = rig(t, { health: HEAL_ON });
   burn(r);
+  r.monitor.recordStart("p1", 10);
   const [session] = r.sessions;
   assert.ok(session);
   r.sessions[0] = { ...session, state: "error" };
+  await tick(r);
+  await tick(r);
+  assert.deepEqual(r.heals, ["p1"]);
+});
+
+void test("a session in error is not healed while an operation holds its lock, and the heal seam is never called", async (t) => {
+  const r = rig(t, { health: HEAL_ON });
+  burn(r);
+  r.monitor.recordStart("p1", 10);
+  const [session] = r.sessions;
+  assert.ok(session);
+  r.sessions[0] = { ...session, state: "error", operationInFlight: true };
+  for (let count = 0; count < 5; count += 1) {
+    await tick(r);
+  }
+  assert.equal(r.heals.length, 0);
+  assert.equal(r.audits.length, 0, "no attempt, so no audit line");
+  assert.equal(eventsOf(r, "health.heal_skipped").at(-1)?.["reason"], "operation-in-flight");
+  r.sessions[0] = { ...session, state: "error", operationInFlight: false };
+  await tick(r);
+  await tick(r);
+  assert.deepEqual(r.heals, ["p1"], "once the operation settles the sustained burn is healed: no budget was spent");
+});
+
+void test("a session in error that never reached active is not healed", async (t) => {
+  const r = rig(t, { health: HEAL_ON });
+  burn(r);
+  const [session] = r.sessions;
+  assert.ok(session);
+  r.sessions[0] = { ...session, state: "error" };
+  for (let count = 0; count < 5; count += 1) {
+    await tick(r);
+  }
+  assert.equal(r.heals.length, 0);
+  assert.equal(eventsOf(r, "health.heal_skipped").at(-1)?.["reason"], "never-active");
+});
+
+void test("an idle session that was seen active still heals on a sustained burn", async (t) => {
+  const r = rig(t, { health: HEAL_ON });
+  burn(r);
   await tick(r);
   await tick(r);
   assert.deepEqual(r.heals, ["p1"]);
