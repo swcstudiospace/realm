@@ -75,8 +75,9 @@ void test("FF-C-5: the overlay with phase scopes renders and parses back to the 
   assert.deepEqual(parseConfinementOverlay(renderConfinementOverlay(overlay)), overlay);
   const merged = applyConfinementOverlay(BASE, overlay);
   const build = merged.confinement?.resolved?.phases.find((phase) => phase.id === "build");
-  assert.deepEqual(build?.brokers, ["npm"]);
-  assert.deepEqual(build?.paths, ["/ws"]);
+  assert.ok(build !== undefined);
+  assert.deepEqual(build.brokers, ["npm"]);
+  assert.deepEqual(build.paths, ["/ws"]);
 });
 
 void test("FF-C-5: a phase that asks for a broker the base does not declare is refused in the trace and scoped to nothing", () => {
@@ -84,8 +85,9 @@ void test("FF-C-5: a phase that asks for a broker the base does not declare is r
   const result = derive(parseConfinementGraph(text), BASE);
   assert.equal(result.ok, false);
   const refused = result.trace.find((entry) => entry.grant === "broker:rogue");
-  assert.equal(refused?.outcome, "refused");
-  assert.equal(refused?.code, "POLICY_DENIED");
+  assert.ok(refused !== undefined);
+  assert.equal(refused.outcome, "refused");
+  assert.equal(refused.code, "POLICY_DENIED");
   assert.equal(result.overlay.phases[0]?.brokers?.length, 0);
 });
 
