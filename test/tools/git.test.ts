@@ -964,9 +964,9 @@ void test("git round-2 findings: malformed worktree config, symlink gitdir layou
   for (const text of ["[filter \"x\"]\n\tsmudge evil %f\n", "garbage line here\n", "[filter \"x\"\n\tsmudge = evil\n", "[core]\n\tbare = false\n\tstray continuation\n", "[user]\n\tname#comment\n", "[user]\n\tname;comment\n", "[core]\n\tbare#comment\n", "include.path#x\n", "bare#x\n"]) {
     assert.deepEqual(await withWorktree(text).dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), text.trim());
   }
-  assert.equal((await withWorktree("[user]\n\tname # a comment\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "valueless key with trailing comment stays admissible");
+  assert.deepEqual(await withWorktree("[user]\n\tname # a comment\n").dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "valueless key with trailing comment fails closed (F-5)");
   assert.equal((await withWorktree("[user]\n\tname\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "bare valueless key stays admissible");
-  assert.equal((await withWorktree("[user]\n\tname\t; comment\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "valueless key with tabbed comment stays admissible");
+  assert.deepEqual(await withWorktree("[user]\n\tname\t; comment\n").dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "valueless key with tabbed comment fails closed (F-5)");
   // F-5/F-7/F-6/F-10 via submodule status scan.
   const statusWith = (policy: Policy, listing: string) => makeHarness(t, { policy, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: listing }, status: { exitCode: 0, stdout: "## main\n" } }) });
   const v6 = (hosts: string[]): Policy => ({ ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts } });
@@ -976,7 +976,7 @@ void test("git round-2 findings: malformed worktree config, symlink gitdir layou
   assert.equal((await statusWith(v6(["2001:db8::1:0:0:1"]), "submodule.ok.url=ssh://git@[2001:db8:0:0:1::1]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "equal zero runs compressed differently match by groups");
   assert.equal((await statusWith(v6(["2001:db8::203.0.113.9"]), "submodule.ok.url=ssh://git@[2001:db8::cb00:7109]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "embedded-IPv4 allowlist entry matches hex remote by groups");
   const encGit = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, repos: ["swcstudiospace/agent-realm%2Egit"] } };
-  assert.equal((await statusWith(encGit, "submodule.ok.url=https://github.com/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "encoded .git suffix allowlist entry matches");
+  assert.deepEqual(await statusWith(encGit, "submodule.ok.url=https://github.com/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "encoded .git suffix allowlist entry no longer widens to decoded repo (F-9)");
   const dashEntry = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, repos: ["swcstudiospace/agent%2Drealm"] } };
   assert.equal((await statusWith(dashEntry, "submodule.ok.url=https://github.com/swcstudiospace/agent%2Drealm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "percent-encoded allowlist entry denotes the decoded repo only");
   assert.deepEqual(await statusWith(dashEntry, "submodule.ok.url=https://github.com/swcstudiospace/agent%252Drealm.git\n").dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "legacy literal match on a double-encoded repo no longer admits");
@@ -1131,8 +1131,7 @@ void test("git round-5 findings: in-root commondir proof, quoted/comment continu
   writeFileSync(join(dirCand, "HEAD"), "ref: refs/heads/wt\n");
   writeFileSync(join(dirCand, "commondir"), "../..\n");
   writeFileSync(join(dirCand, "gitdir"), `${dirMain}\n`);
-  assert.deepEqual(await dirBound.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "reciprocal proof anchored to a .git directory refused (F-3)");
-  assert.ok(!dirBound.gitRuns.some((a) => a[0] === "status"), "no op argv ran");
+  assert.equal((await dirBound.dispatcher.call({ git: { op: "status" } })).outcome, "done", "in-root main with .git directory admitted without reciprocal .git-file proof (F-4)");
 });
 
 void test("git round-6 findings: linked fail/empty worktree scan, traversal submodule names, symlinked layout (F-4/F-5/F-6)", async (t) => {
@@ -1171,6 +1170,26 @@ void test("git round-6 findings: linked fail/empty worktree scan, traversal subm
   assert.equal((await linked({ exitCode: 0, stdout: "" }, "[core]\n\tbare = false\n", false).dispatcher.call({ git: { op: "status" } })).outcome, "done", "benign linked config.worktree admitted on empty listing");
   // F-6: a genuinely linked worktree with a symlinked objects dir is admitted.
   assert.equal((await linked({ exitCode: 0, stdout: "" }, "[core]\n\tbare = false\n", true).dispatcher.call({ git: { op: "status" } })).outcome, "done", "symlinked objects directory admitted (F-6)");
+  // F-6: malformed section header under a benign previous section fails closed.
+  assert.deepEqual(await linked({ exitCode: 0, stdout: "" }, '[core]\n\tbare = false\n[filter "x"] garbage\n\tsmudge = evil\n', false).dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "malformed section header fails closed");
+  // F-3/F-7/F-9/F-11/F-12 regressions.
+  for (const host of ["169.254.169.254", "10.0.0.5", "192.168.1.1", "172.16.0.1", "100.64.0.1", "198.18.0.1", "203.0.113.9"]) {
+    const h = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: [host] } }, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: `https://${host}/swcstudiospace/agent-realm.git\n` }, push: { exitCode: 0, stdout: "" } }) });
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), `non-public IPv4 ${host} refused even when allowlisted`);
+  }
+  const nat64 = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["64:ff9b::a9fe:a9fe"] } }, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "submodule.ok.url=ssh://git@[64:ff9b::a9fe:a9fe]/swcstudiospace/agent-realm.git\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+  assert.deepEqual(await nat64.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "NAT64 of IMDS refused");
+  for (const flag of ["extensions.worktreeconfig=0x1\n", "extensions.worktreeconfig=enable\n", "extensions.worktreeconfig=t\n"]) {
+    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: `core.repositoryformatversion=0\n${flag}` }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), flag.trim());
+  }
+  const encDot = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "submodule.evil.url=https://github.com/swcstudiospace/agent%2Erealm.git\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+  assert.deepEqual(await encDot.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "encoded-dot remote segment refused");
+  const dotEntry = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["2001:db8::1."] } }, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "submodule.ok.url=ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+  assert.equal((await dotEntry.dispatcher.call({ git: { op: "status" } })).outcome, "done", "trailing-dot IPv6 allowlist entry matches");
+  const oversizedGitFile = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 128, stdout: "", stderr: "fatal\n" }, status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" } }) });
+  writeFileSync(join(oversizedGitFile.ws, ".git"), `gitdir: ${"x".repeat(9000)}\n`);
+  assert.equal((await oversizedGitFile.dispatcher.call({ git: { op: "status" } })).outcome, "done", "oversized .git file keeps non-repo pass-through");
 });
 
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {

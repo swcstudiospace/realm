@@ -169,6 +169,28 @@ function ipv6Groups(inner: string): number[] | undefined {
   return groups;
 }
 
+// F-3: non-public IPv4 ranges (unspecified/loopback, private, link-local
+// incl. cloud IMDS 169.254/16, CGNAT, benchmarking, documentation,
+// 192.0.0.0/24, multicast/reserved) are refused like loopback: admitting
+// them, even allowlisted, would hand credentials to metadata/private
+// endpoints. Judged on canonical octets, so embedded spellings agree.
+function isRefusedIpv4Octets(a: number, b: number, c: number): boolean {
+  return (
+    a === 0 ||
+    a === 127 ||
+    a === 10 ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 169 && b === 254) ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 192 && b === 0 && c === 0) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    (a === 198 && b === 51 && c === 100) ||
+    (a === 203 && b === 0 && c === 113) ||
+    a >= 224
+  );
+}
+
 // The unspecified/loopback addresses, link-local fe80::/10, and
 // IPv4-mapped ::ffff:0:0/96 are refused even if an operator allowlists
 // them: handing broker credentials to a loopback/link-local/mapped host
@@ -190,11 +212,13 @@ function isRefusedIpv6Groups(groups: readonly number[]): boolean {
   }
   // Translation prefixes that embed an IPv4 in the last 32 bits (NAT64
   // 64:ff9b::/96 and the deprecated IPv4-compatible ::/96): an embedded
-  // loopback (127/8) or unspecified (0.0.0.0) IPv4 is refused like a
-  // loopback host name, in hex or dotted spelling alike.
-  const firstOctet = ((groups[6] ?? 0) >> 8) & 0xff;
-  const embeddedIsLoopbackOrUnspecified = firstOctet === 127 || ((groups[6] ?? 0) === 0 && groups[7] === 0);
-  if (embeddedIsLoopbackOrUnspecified) {
+  // non-public IPv4 (loopback, private, link-local/IMDS, CGNAT, doc,
+  // unspecified) is refused like a non-public host name, in hex or dotted
+  // spelling alike (e.g. 64:ff9b::a9fe:a9fe of 169.254.169.254).
+  const embeddedA = ((groups[6] ?? 0) >> 8) & 0xff;
+  const embeddedB = (groups[6] ?? 0) & 0xff;
+  const embeddedC = ((groups[7] ?? 0) >> 8) & 0xff;
+  if (isRefusedIpv4Octets(embeddedA, embeddedB, embeddedC)) {
     const nat64 = groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((value) => value === 0);
     const ipv4Compatible = groups.slice(0, 6).every((value) => value === 0);
     if (nat64 || ipv4Compatible) {
@@ -283,6 +307,11 @@ function hasExactOwnerRepoSegments(rawPath: string): boolean {
   if (segments.length !== 2 || segments.some((part) => part === "")) {
     return false;
   }
+  // F-9: an encoded dot (%2e) is refused raw, so 'a%2eb' cannot decode
+  // to a dotted segment a downstream parser may re-judge.
+  if (segments.some((part) => /%2e/i.test(part))) {
+    return false;
+  }
   const decoded = segments.map((part) => decodeSegment(part));
   if (decoded.some((part) => part === undefined || part === "." || part === ".." || /[/\\\s:@;\u0000-\u001f\u007f?#]/.test(part ?? "") || /%(?:2e|2f|5c|3a|40)/i.test(part ?? ""))) {
     return false;
@@ -302,7 +331,7 @@ function isSafeSubmoduleUrl(value: string): boolean {
   // parseGitRemote percent-decodes before the allowlist comparison. Only a
   // leading transport-command "::" (ext::, fd::) is refused here: "::" later
   // in a scheme URL's path is data.
-  if (trimmed === "" || trimmed.startsWith("-") || /^[^/\s]+::/.test(trimmed) || /[\s\\#?\u0000-\u001f\u007f]/.test(trimmed)) {
+  if (trimmed === "" || trimmed.startsWith("-") || /^(?:[A-Za-z][A-Za-z0-9+.-]*|)::/.test(trimmed) || /[\s\\#?\u0000-\u001f\u007f]/.test(trimmed)) {
     return false;
   }
   const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
@@ -374,8 +403,12 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
   // runner. A valueless key (value "" from --list, "true" in-process) and
   // every git-true spelling (true/yes/on/nonzero integer) count as truthy.
   if (lower === "extensions.worktreeconfig") {
+    // F-7: fail closed — dangerous unless clearly git-false
+    // (false/no/off or a zero integer in any zero spelling). Every other
+    // spelling (valueless, true/yes/on, nonzero, 0x1, t/y/enable, 0.0)
+    // is refused rather than admitted on an incomplete truthy table.
     const flagValue = value.trim().toLowerCase();
-    return flagValue === "" || flagValue === "true" || flagValue === "yes" || flagValue === "on" || (/^[+-]?\d+$/.test(flagValue) && Number.parseInt(flagValue, 10) !== 0);
+    return !(flagValue === "false" || flagValue === "no" || flagValue === "off" || (/^[+-]?\d+$/.test(flagValue) && Number.parseInt(flagValue, 10) === 0));
   }
   // Working-tree and repository redirection (F-4): a bare repository or a worktree pointing
   // anywhere but the bound root would move every later op's tree outside it. The judgement is
@@ -602,15 +635,23 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
       subsection = sectionMatch[2]?.replace(/\\(["\\])/g, "$1");
       continue;
     }
+    // F-6: a '[' line that did not match the section grammar above is a
+    // malformed header (e.g. '[filter "x"] garbage', '[a]b'): fail closed
+    // instead of judging it as a key under the previous section.
+    if (line.startsWith("[")) {
+      throw makeRealmError("POLICY_DENIED");
+    }
     // Fail closed on any line that is neither a section header nor a
     // key assignment (e.g. a malformed section, a valueless "key value"
     // line, or a stray continuation): git would treat it as a config
     // error or a different key, never as benign data to skip.
     const withValue = /^([A-Za-z0-9][A-Za-z0-9.-]*)\s*=\s*(.*)$/.exec(line);
-    // A valueless key must stand alone or be followed by whitespace before
-    // any comment: 'bare#x' (no '=') is a gitconfig error, not a bare key
-    // with value "true", so it fails closed below instead of being judged.
-    const valueless = withValue === null ? /^([A-Za-z0-9][A-Za-z0-9.-]*)(?:\s+(?:[#;].*)?)?$/.exec(line) : null;
+    // F-5: a valueless key must stand alone on the (trimmed) line.
+    // 'name # comment' / 'name ; comment' and 'bare#x' are not admitted
+    // as value "true": git does not judge those shapes as a bare key, so
+    // they fail closed below instead of being judged benign/dangerous
+    // under a value git would never produce.
+    const valueless = withValue === null ? /^([A-Za-z0-9][A-Za-z0-9.-]*)$/.exec(line) : null;
     if (withValue === null && valueless === null) {
       throw makeRealmError("POLICY_DENIED");
     }
@@ -725,6 +766,12 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
   void mainLexical;
   if (!follows(join(candidate, "HEAD"), "file")) {
     return undefined;
+  }
+  // F-4: an in-root main gitdir (the standard '<root>/.git/worktrees/<wt>'
+  // layout, main .git a directory) needs only the commondir resolution
+  // above staying in-root (plus layout), not out-of-root reciprocal proof.
+  if (main === root || main.startsWith(`${root}${sep}`)) {
+    return main;
   }
   const gitdirContent = readFirstLineBounded(join(candidate, "gitdir"));
   if (gitdirContent === undefined || gitdirContent === "" || /[\u0000-\u001f\u007f]/.test(gitdirContent)) {
@@ -915,8 +962,11 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       candidate = canonicalDotGit;
     } else if (target.isFile()) {
       const content = readFirstLineBounded(canonicalDotGit);
+      // F-11: an unreadable/oversized/non-gitdir .git file is an unresolved
+      // pass-through here (failing/empty --local): let the op report git's
+      // own failure instead of converting a non-repo outcome to denied.
       if (content === undefined || !content.startsWith("gitdir:")) {
-        throw makeRealmError("POLICY_DENIED");
+        return undefined;
       }
       const dotGitTarget = content.slice("gitdir:".length).trim();
       if (dotGitTarget === "" || dotGitTarget.startsWith("-") || /[\u0000-\u001f\u007f]/.test(dotGitTarget)) {
@@ -1066,6 +1116,15 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   scanWorktreeFileInProcess(canonicalWorktree);
   const worktreeExistsBefore = existsSync(canonicalWorktree);
   const worktreeFileOutcome = await run(["config", "--file", canonicalWorktree, "--list"]);
+  // F-10: re-canonicalize and re-scan in-process after the --file read, so
+  // a parent/symlink swap between canonicalization and that read is caught
+  // against the scanned file rather than the path string alone.
+  if (existsSync(canonicalWorktree) && canonicalizePath(canonicalWorktree) !== canonicalWorktree) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  if (existsSync(canonicalWorktree)) {
+    scanWorktreeFileInProcess(canonicalWorktree);
+  }
   if (worktreeFileOutcome.exitCode === 0) {
     scan(worktreeFileOutcome.stdout);
   } else if (worktreeExistsBefore || existsSync(canonicalWorktree)) {
@@ -1143,7 +1202,15 @@ function isLoopbackHostName(host: string): boolean {
     if (numeric > 4294967295) {
       return true;
     }
-    return numeric === 0 || Math.floor(numeric / 16777216) === 127;
+    if (numeric === 0) {
+      return true;
+    }
+    // A full 32-bit single-number encoding of a non-public quad is refused;
+    // a small single label (< 2^24, first octet 0) stays a hostname.
+    if (numeric >= 16777216) {
+      return isRefusedIpv4Octets(Math.floor(numeric / 16777216), Math.floor(numeric / 65536) % 256, Math.floor(numeric / 256) % 256);
+    }
+    return false;
   }
   // inet_aton numeric forms (127.1, 2130706433, 0x7f000001, 0177.0.0.1) are
   // interpreted as IPv4 by getaddrinfo-based resolvers. Refuse every
@@ -1157,10 +1224,10 @@ function isLoopbackHostName(host: string): boolean {
     if (!canonical) {
       return true;
     }
-    // F-4: 0/8 (unspecified/software scope, like 0.0.0.0) is refused
-    // whole, exactly as 127/8 loopback already is.
-    const firstOctet = Number(parts[0]);
-    return firstOctet === 0 || firstOctet === 127;
+    // F-3: every non-public range (0/8, 127/8, 10/8, 172.16/12,
+    // 192.168/16, 169.254/16 incl. IMDS, 100.64/10, 198.18/15,
+    // documentation, 192.0.0/24, multicast/reserved) is refused.
+    return isRefusedIpv4Octets(Number(parts[0]), Number(parts[1]), Number(parts[2]));
   }
   return false;
 }
@@ -1214,7 +1281,8 @@ function allowlistBareHost(entry: string): string {
   if (host.includes("%")) {
     return host.replace(/\.$/, "");
   }
-  return host.includes(":") ? host : host.replace(/\.$/, "");
+  // F-12: strip one trailing dot uniformly, ':' hosts included.
+  return host.replace(/\.$/, "");
 }
 
 // Allowlist-side IPv6 parse: ipv6Groups, whose trailing embedded IPv4
@@ -1252,6 +1320,10 @@ function normalizeAllowlistedRepo(entry: string): string {
   const joined = lowered
     .split("/")
     .map((part) => {
+      // F-9: keep %2e encoded so 'repo%2Egit' cannot decode+strip to 'repo'.
+      if (/%2e/i.test(part)) {
+        return part;
+      }
       const decoded = decodeSegment(part);
       return decoded === undefined || /[/\\\s:@;\u0000-\u001f\u007f?#]/.test(decoded) ? part : decoded;
     })
@@ -1321,6 +1393,9 @@ function parseGitRemote(url: string): { readonly host: string; readonly repo: st
   const decodedSegments: string[] = [];
   for (const segment of path.replace(/\/$/, "").split("/")) {
     const decoded = decodeSegment(segment);
+    if (/%2e/i.test(segment)) {
+      return undefined;
+    }
     // F-5: '/' only separates owner/name before decoding; a decoded %2F
     // inside a segment is a smuggled separator, not a path split.
     if (decoded === undefined || decoded.includes("/") || decoded === "." || decoded === ".." || /%(?:2e|2f|5c|3a|40)/i.test(decoded)) {
