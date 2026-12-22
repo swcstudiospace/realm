@@ -17,6 +17,7 @@
 // field carrying the summary built here (op, branch, and for network ops host/repo) — the
 // git.credential broker's precedent. Commit message text and diff content never reach a line.
 
+import { relative, resolve, sep } from "node:path";
 import type { GitParams, Policy } from "../contract/validate.js";
 import type { EventBus } from "../core/events.js";
 import type { StateSnapshot } from "../core/state-machine.js";
@@ -89,38 +90,37 @@ export function gitClassOf(op: string): GitClass {
 // reference paths outside the bound root if any later op dereferences it.
 function isSafeSubmoduleUrl(value: string): boolean {
   const trimmed = value.trim();
-  if (trimmed === "" || trimmed.startsWith("-") || trimmed.includes("::")) {
+  if (trimmed === "" || trimmed.startsWith("-") || trimmed.includes("::") || /\s/.test(trimmed)) {
     return false;
   }
   const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
   if (scheme !== null) {
-    return ["https", "http", "ssh", "git", "git+ssh", "ssh+git"].includes((scheme[1] ?? "").toLowerCase());
+    if (!["https", "http", "ssh", "git", "git+ssh", "ssh+git"].includes((scheme[1] ?? "").toLowerCase())) {
+      return false;
+    }
+    // Judge the authority, not just the scheme: a user or host beginning with
+    // "-" (ssh://git@-oProxyCommand=evil/repo, ssh://-oProxyCommand=evil@host/repo)
+    // is an ssh option-injection shape if a later op dereferences the URL.
+    const authority = trimmed.slice((scheme[0] ?? "").length).split("/")[0] ?? "";
+    if (authority === "") {
+      return false;
+    }
+    const at = authority.lastIndexOf("@");
+    const user = at === -1 ? undefined : authority.slice(0, at);
+    const hostPort = at === -1 ? authority : authority.slice(at + 1);
+    if (user !== undefined && (user === "" || user.includes("@") || user.startsWith("-"))) {
+      return false;
+    }
+    const host = hostPort.split(":")[0] ?? "";
+    return host !== "" && !host.startsWith("-");
   }
   // scp-shaped user@host:path; anything else (file:, /abs, ./rel, ../rel, ~/rel, bare) is local.
-  return /^[^/@:\s]+@[^/:\s]+:.+$/.test(trimmed);
-}
-
-// Git's boolean spelling (git-config): a valueless key is true; true/yes/on and any
-// non-zero number are true; false/no/off/0 and the empty string are false. `git config
-// --list` preserves a stored yes/on/1 verbatim and prints a valueless key with no "=".
-// Unrecognised non-empty spellings fail closed as true.
-function isGitTrue(line: string): boolean {
-  const equals = line.indexOf("=");
-  if (equals === -1) {
-    return line.trim().toLowerCase() === "extensions.worktreeconfig";
-  }
-  if (line.slice(0, equals).toLowerCase() !== "extensions.worktreeconfig") {
+  // The user and host components are judged too: a@-oProxyCommand=evil:path is refused.
+  const scp = /^([^/@:\s]+)@([^/:\s]+):(.+)$/.exec(trimmed);
+  if (scp === null) {
     return false;
   }
-  const value = line.slice(equals + 1).trim().toLowerCase();
-  if (value === "" || value === "false" || value === "no" || value === "off" || value === "0") {
-    return false;
-  }
-  if (value === "true" || value === "yes" || value === "on" || value === "1") {
-    return true;
-  }
-  const numeric = Number(value);
-  return Number.isNaN(numeric) ? true : numeric !== 0;
+  return !(scp[1] ?? "").startsWith("-") && !(scp[2] ?? "").startsWith("-");
 }
 
 function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, boundRoot: string): boolean {
@@ -143,8 +143,9 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
   // extensions.worktreeConfig is a layout flag, not a command: the runner pins it off for
   // its own invocations (-c extensions.worktreeConfig=false in git-broker-host.ts), so the
   // key cannot pull config into a daemon git run, and assertLocalConfigSafe reads
-  // .git/config.worktree directly whenever the flag is set, so the judgement does not
-  // depend on a runner reporting that scope. Ordinary worktree-using
+  // .git/config.worktree directly on every scan, so the judgement depends on neither
+  // that pin, the flag's value (including duplicate last-value-wins spellings), nor a
+  // runner reporting that scope. Ordinary worktree-using
   // repositories (git worktree writes this key itself) stay admissible.
   // Working-tree and repository redirection (F-4): a bare repository or a worktree pointing
   // anywhere but the bound root would move every later op's tree outside it. The judgement is
@@ -166,13 +167,22 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
   // only url/active/branch in .git/config and stay admissible. The origin remote's
   // URL is judged separately, at network time, against the gitCredentials allowlist.
   if (lower.startsWith("submodule.")) {
-    if (lower.endsWith(".url")) {
+    // Parse submodule.<name>.<setting> as git does (the last dot separates the
+    // setting), rather than endsWith on the full key: submodule.url and
+    // submodule..url carry no name and are not the plain url setting, and no
+    // suffix other than exactly url/active/branch is admitted. The one
+    // nameless key git defines, submodule.active (a pathspec pattern), is
+    // judged on its value like the named active/branch settings.
+    const rest = lower.slice("submodule.".length);
+    const dot = rest.lastIndexOf(".");
+    if (dot <= 0) {
+      return rest === "active" ? value.trim().startsWith("-") : true;
+    }
+    const setting = rest.slice(dot + 1);
+    if (setting === "url") {
       return !isSafeSubmoduleUrl(value);
     }
-    if (lower.endsWith(".active")) {
-      return false;
-    }
-    if (lower.endsWith(".branch")) {
+    if (setting === "active" || setting === "branch") {
       return value.trim().startsWith("-");
     }
     return true;
@@ -213,27 +223,40 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       }
     }
   };
-  const worktreeConfig = outcome.stdout.split("\n").some(isGitTrue);
   scan(outcome.stdout);
-  if (worktreeConfig) {
-    // Read the worktree scope directly: a runner that pins the extension off never
-    // reports it, so this judgement cannot rely on the --worktree listing below alone.
-    // The file lives at GIT_DIR/config.worktree, and the gitdir is not always
-    // ".git": in a linked worktree ".git" is a file (gitdir: ...) and the real
-    // per-worktree config lives in that gitdir. Resolve it via rev-parse instead
-    // of hard-coding .git/config.worktree; fall back to the ordinary layout when
-    // rev-parse yields nothing. A missing file exits non-zero and is skipped.
-    const gitDirOutcome = await run(["rev-parse", "--absolute-git-dir"]);
-    const gitDir = gitDirOutcome.exitCode === 0 ? (gitDirOutcome.stdout.trim().split("\n")[0]?.trim() ?? "") : "";
-    let worktreePath = ".git/config.worktree";
-    if (gitDir !== "") {
-      const base = gitDir.startsWith("/") ? gitDir : `${boundRoot.replace(/\/+$/, "")}/${gitDir.replace(/^\.\//, "")}`;
-      worktreePath = `${base.replace(/\/+$/, "")}/config.worktree`;
+  // Read the worktree scope directly on every scan, unconditionally: a runner
+  // that pins the extension off never reports it, git ignores the file when
+  // the flag is off only under that pin, and duplicate flag spellings are
+  // last-value-wins in git while a .some() scan would differ. Scanning the
+  // file itself needs none of those judgements; a missing file exits
+  // non-zero and is skipped. The file lives at GIT_DIR/config.worktree, and
+  // the gitdir is not always ".git": in a linked worktree ".git" is a file
+  // (gitdir: ...) and the real per-worktree config lives in that gitdir.
+  // Resolve it via rev-parse instead of hard-coding .git/config.worktree;
+  // fall back to the ordinary layout when rev-parse yields nothing.
+  const gitDirOutcome = await run(["rev-parse", "--absolute-git-dir"]);
+  const gitDir = gitDirOutcome.exitCode === 0 ? (gitDirOutcome.stdout.trim().split("\n")[0]?.trim() ?? "") : "";
+  let worktreePath = ".git/config.worktree";
+  if (gitDir !== "") {
+    if (gitDir.startsWith("/")) {
+      worktreePath = `${resolve(gitDir)}/config.worktree`;
+    } else {
+      // Normalize ".." segments and confine a relative gitdir to the bound
+      // root: a crafted relative gitdir escaping it would otherwise point
+      // the scan at a clean external file while the real config.worktree
+      // stayed unscanned. Refuse instead of reading outside the root.
+      const root = resolve(boundRoot);
+      const base = resolve(root, gitDir);
+      const rel = relative(root, base);
+      if (rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../")) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      worktreePath = `${base}/config.worktree`;
     }
-    const worktreeFileOutcome = await run(["config", "--file", worktreePath, "--list"]);
-    if (worktreeFileOutcome.exitCode === 0) {
-      scan(worktreeFileOutcome.stdout);
-    }
+  }
+  const worktreeFileOutcome = await run(["config", "--file", worktreePath, "--list"]);
+  if (worktreeFileOutcome.exitCode === 0) {
+    scan(worktreeFileOutcome.stdout);
   }
   // With extensions.worktreeConfig=true the later git invocation also reads .git/config.worktree,
   // which `--local` alone never lists. Scan that scope too so exec keys planted there are caught.
