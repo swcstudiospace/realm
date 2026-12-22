@@ -1215,6 +1215,24 @@ void test("git round-6 findings: linked fail/empty worktree scan, traversal subm
   assert.deepEqual(await encDot.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "encoded-dot remote segment refused");
   const dotEntry = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["2001:db8::1."] } }, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "submodule.ok.url=ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
   assert.equal((await dotEntry.dispatcher.call({ git: { op: "status" } })).outcome, "done", "trailing-dot IPv6 allowlist entry matches");
+  // F-3 (round 8): case is normalized inside ipv6Groups for every caller,
+  // so an uppercase allowlist entry matches a lowercase remote; a
+  // bracketed trailing-dot entry matches, while a malformed entry with a
+  // missing close bracket or a double trailing dot never matches.
+  for (const [hosts, expected, label] of [
+    [["[2001:DB8::1]"], "done", "uppercase bracketed IPv6 allowlist entry matches lowercase remote"],
+    [["[2001:db8::1.]"], "done", "bracketed trailing-dot IPv6 allowlist entry matches"],
+    [["[2001:db8::1"], "refused", "IPv6 allowlist entry missing its close bracket never matches"],
+    [["2001:db8::1.."], "refused", "double trailing dot keeps a dot and never matches"],
+  ] as const) {
+    const h = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: [...hosts] } }, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "submodule.ok.url=ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    const outcome = await h.dispatcher.call({ git: { op: "status" } });
+    if (expected === "done") {
+      assert.equal(outcome.outcome, "done", label);
+    } else {
+      assert.deepEqual(outcome, refusal("git", "POLICY_DENIED", false), label);
+    }
+  }
   // F-7 (round 7): ':'/backslash/separator-shaped named branch/active refused.
   for (const listing of ["submodule.ok.branch=:evil\n", "submodule.ok.branch=a:b\n", "submodule.ok.active=a\\b\n", "submodule.ok.branch=;evil\n"]) {
     const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: listing }, status: { exitCode: 0, stdout: "" } }) });

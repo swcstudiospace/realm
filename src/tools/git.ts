@@ -109,6 +109,10 @@ function isValidUrlPort(port: string): boolean {
 }
 
 function ipv6Groups(inner: string, depth = 0): number[] | undefined {
+  // F-3: lowercase once here so every caller (canonicalIpv6, the allowlist
+  // side, the remote side) parses case identically, rather than relying
+  // on the group regex's case-insensitivity at some call sites only.
+  inner = inner.toLowerCase();
   // F-5: bound the embedded-IPv4 folding recursion (one fold is the only
   // legitimate nesting; deeper dotted forms are not an IPv6 spelling).
   if (depth > 1) {
@@ -251,7 +255,7 @@ function isValidIpv6(inner: string): boolean {
 // no leading zeros) so allowlist matching is not spelling-sensitive:
 // "2001:0db8::1", "2001:db8:0:0:0:0:0:1" and "[2001:DB8::1]" all agree.
 function canonicalIpv6(inner: string): string | undefined {
-  const groups = ipv6Groups(inner.toLowerCase());
+  const groups = ipv6Groups(inner);
   if (groups === undefined) {
     return undefined;
   }
@@ -1318,19 +1322,25 @@ function allowlistBareHost(entry: string): string {
   let host = trimmed;
   if (trimmed.startsWith("[")) {
     const close = trimmed.indexOf("]");
-    host = close === -1 ? trimmed : trimmed.slice(1, close);
+    // F-3: a missing close bracket ("[2001:db8::1") is malformed, not an
+    // unbracketed IPv6 spelling: return it verbatim so it can never match
+    // (it keeps '[', which ipv6Groups refuses) — fail-closed, never a
+    // widening normalization.
+    if (close === -1) {
+      return trimmed;
+    }
+    host = trimmed.slice(1, close);
   } else if (trimmed.split(":").length === 2) {
     const [name, port] = trimmed.split(":");
     host = port !== undefined && isValidUrlPort(port) ? (name ?? "") : trimmed;
   }
   // F-5: never percent-decode an allowlist entry. Remotes refuse '%' in the
   // authority, so a '%' entry (github%2Ecom, zone ids) must stay encoded and
-  // simply never match, rather than decoding into a different host.
-  if (host.includes("%")) {
-    return host.replace(/\.$/, "");
-  }
-  // F-12: strip one trailing dot uniformly, ':' hosts included.
-  return host.replace(/\.$/, "");
+  // simply never match, rather than decoding into a different host; the
+  // encoded spelling is returned as-is apart from F-12 below.
+  // F-12: strip one trailing dot uniformly, ':' hosts included (exactly
+  // one: "2001:db8::1.." keeps a dot and never parses).
+  return stripOneTrailingDot(host);
 }
 
 // Allowlist-side IPv6 parse: ipv6Groups, whose trailing embedded IPv4
