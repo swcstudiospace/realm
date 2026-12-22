@@ -157,7 +157,7 @@ function isValidIpv6(inner: string): boolean {
   if (groups.slice(0, 7).every((value) => value === 0) && groups[7] === 1) {
     return false; // ::1 loopback
   }
-  if ((groups[0] ?? 0) & 0xffc0 === 0xfe80) {
+  if (((groups[0] ?? 0) & 0xffc0) === 0xfe80) {
     return false; // fe80::/10 link-local
   }
   if (groups.slice(0, 5).every((value) => value === 0) && groups[5] === 0xffff) {
@@ -485,57 +485,69 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
 // the worktree gitdir). Proof requires that content to resolve back to a
 // gitdir whose worktrees/<name> is exactly this candidate, and that main
 // gitdir to sit inside the bound root or carry a real gitdir layout.
+// An out-of-root main additionally requires the reciprocal binding git itself
+// writes for a genuine linked worktree: the candidate carries HEAD and a
+// gitdir file naming this bound root's .git file, and that .git file names
+// the candidate back. HEAD/config/objects/refs alone are plantable by a
+// workspace attacker in an arbitrary directory (e.g. /tmp), so they never
+// admit an out-of-root gitdir on their own.
 function linkedWorktreeMainGitDir(candidate: string, root: string): string | undefined {
   // Bounded fd read like config.worktree: lstat (no symlink, regular file,
   // small size cap), O_NOFOLLOW open, dev/ino rechecked, and only the first
   // line (what git rev-parse reads) is used. A hostile huge/symlinked
   // commondir therefore cannot force an unbounded in-process read.
-  const commondirPath = join(candidate, "commondir");
-  const COMMONDIR_MAX_BYTES = 8192;
-  let before: ReturnType<typeof lstatSync>;
-  try {
-    before = lstatSync(commondirPath);
-  } catch {
-    return undefined;
-  }
-  if (before.isSymbolicLink() || !before.isFile() || before.size > COMMONDIR_MAX_BYTES) {
-    return undefined;
-  }
-  let fd: number;
-  try {
-    fd = openSync(commondirPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  } catch {
-    return undefined;
-  }
-  let raw: string;
-  try {
-    const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > COMMONDIR_MAX_BYTES) {
+  const readFirstLineBounded = (path: string): string | undefined => {
+    const MAX_BYTES = 8192;
+    let before: ReturnType<typeof lstatSync>;
+    try {
+      before = lstatSync(path);
+    } catch {
       return undefined;
     }
-    const buffer = Buffer.alloc(Math.max(opened.size, 1));
-    let offset = 0;
-    while (offset < opened.size) {
-      const read = readSync(fd, buffer, offset, opened.size - offset, offset);
-      if (read === 0) break;
-      offset += read;
+    if (before.isSymbolicLink() || !before.isFile() || before.size > MAX_BYTES) {
+      return undefined;
     }
-    raw = buffer.subarray(0, offset).toString("utf8");
-  } catch {
+    let fd: number;
+    try {
+      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    } catch {
+      return undefined;
+    }
+    let raw: string;
+    try {
+      const opened = fstatSync(fd);
+      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > MAX_BYTES) {
+        return undefined;
+      }
+      const buffer = Buffer.alloc(Math.max(opened.size, 1));
+      let offset = 0;
+      while (offset < opened.size) {
+        const read = readSync(fd, buffer, offset, opened.size - offset, offset);
+        if (read === 0) break;
+        offset += read;
+      }
+      raw = buffer.subarray(0, offset).toString("utf8");
+    } catch {
+      return undefined;
+    } finally {
+      closeSync(fd);
+    }
+    const newline = raw.indexOf("\n");
+    return (newline === -1 ? raw : raw.slice(0, newline)).replace(/\r$/, "");
+  };
+  const content = readFirstLineBounded(join(candidate, "commondir"));
+  if (content === undefined || content === "" || content.startsWith("-") || /[\u0000-\u001f\u007f]/.test(content)) {
     return undefined;
-  } finally {
-    closeSync(fd);
   }
-  const newline = raw.indexOf("\n");
-  const content = (newline === -1 ? raw : raw.slice(0, newline)).replace(/\r$/, "");
-  if (content === "" || content.startsWith("-") || /[\u0000-\u001f\u007f]/.test(content)) {
-    return undefined;
-  }
-  const main = canonicalizePath(isAbsolute(content) ? content : resolve(candidate, content));
+  const mainLexical = isAbsolute(content) ? resolve(content) : resolve(candidate, content);
+  const main = canonicalizePath(mainLexical);
   if (canonicalizePath(join(main, "worktrees", basename(candidate))) !== candidate) {
     return undefined;
   }
   const mainInsideRoot = main === root || main.startsWith(`${root}${sep}`);
+  if (mainInsideRoot) {
+    return main;
+  }
   // Type-checked, non-symlink layout: existsSync alone follows symlinks and
   // would admit a crafted out-of-root gitdir with planted HEAD/config files.
   const nonSymlink = (path: string, kind: "file" | "dir"): boolean => {
@@ -548,7 +560,36 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
   };
   const mainIsValidGitDir =
     nonSymlink(join(main, "HEAD"), "file") && nonSymlink(join(main, "config"), "file") && nonSymlink(join(main, "objects"), "dir") && nonSymlink(join(main, "refs"), "dir");
-  return mainInsideRoot || mainIsValidGitDir ? main : undefined;
+  if (!mainIsValidGitDir) {
+    return undefined;
+  }
+  // The commondir-resolved main itself (not just its entries) must be a real
+  // directory, never a symlink to one elsewhere.
+  if (!nonSymlink(main, "dir") || !nonSymlink(mainLexical, "dir") || !nonSymlink(join(main, "worktrees"), "dir") || !nonSymlink(candidate, "dir")) {
+    return undefined;
+  }
+  if (!nonSymlink(join(candidate, "HEAD"), "file")) {
+    return undefined;
+  }
+  const gitdirContent = readFirstLineBounded(join(candidate, "gitdir"));
+  if (gitdirContent === undefined || gitdirContent === "" || /[\u0000-\u001f\u007f]/.test(gitdirContent)) {
+    return undefined;
+  }
+  if (canonicalizePath(isAbsolute(gitdirContent) ? gitdirContent : resolve(candidate, gitdirContent)) !== canonicalizePath(join(root, ".git"))) {
+    return undefined;
+  }
+  const dotGitContent = readFirstLineBounded(join(root, ".git"));
+  if (dotGitContent === undefined || !dotGitContent.startsWith("gitdir:")) {
+    return undefined;
+  }
+  const dotGitTarget = dotGitContent.slice("gitdir:".length).trim();
+  if (dotGitTarget === "" || /[\u0000-\u001f\u007f]/.test(dotGitTarget)) {
+    return undefined;
+  }
+  if (canonicalizePath(isAbsolute(dotGitTarget) ? dotGitTarget : resolve(root, dotGitTarget)) !== candidate) {
+    return undefined;
+  }
+  return main;
 }
 
 async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<GitRunOutcome>, isNetwork: boolean, boundRoot: string, credentials?: GitCredentialsPolicy): Promise<void> {
@@ -803,10 +844,11 @@ function normalizeRemoteHost(hostPort: string): string | undefined {
   return host.length <= 253 && HOST_PATTERN.test(host) && !isLoopbackHostName(host) ? host : undefined;
 }
 
-function normalizeAllowlistedHost(entry: string): string {
-  // Strip brackets, an optional port, and a zone id so operator spellings
+function allowlistBareHost(entry: string): string {
+  // Strip brackets and an optional port so operator spellings
   // "[::1]", "::1", "[2001:db8::1]:2222", "2001:db8::1", and "github.com:443"
-  // all normalize to the bare host normalizeRemoteHost returns.
+  // all reduce to the bare host. IPv6 comparison happens on parsed groups
+  // (allowlistedHostMatches), not on a canonical spelling.
   const trimmed = entry.trim().toLowerCase();
   let host = trimmed;
   if (trimmed.startsWith("[")) {
@@ -822,7 +864,41 @@ function normalizeAllowlistedHost(entry: string): string {
   if (host.includes("%")) {
     return host.replace(/\.$/, "");
   }
-  return host.includes(":") ? (canonicalIpv6(host) ?? host) : host.replace(/\.$/, "");
+  return host.includes(":") ? host : host.replace(/\.$/, "");
+}
+
+// Allowlist-side IPv6 parse: like ipv6Groups, plus a trailing embedded IPv4
+// (::ffff:203.0.113.9) folded into its two hex groups. Remote spellings stay
+// on the stricter ipv6Groups path; this only widens what an operator entry
+// can denote, compared group-by-group against the parsed remote.
+function ipv6GroupsAllowlist(inner: string): number[] | undefined {
+  if (!inner.includes(".")) {
+    return ipv6Groups(inner);
+  }
+  const embedded = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(inner);
+  if (embedded === null) {
+    return undefined;
+  }
+  const octets = [embedded[2], embedded[3], embedded[4], embedded[5]].map((part) => Number(part ?? ""));
+  if (octets.some((octet) => octet > 255)) {
+    return undefined;
+  }
+  const hi = (((octets[0] ?? 0) << 8) | (octets[1] ?? 0)).toString(16);
+  const lo = (((octets[2] ?? 0) << 8) | (octets[3] ?? 0)).toString(16);
+  return ipv6Groups(`${embedded[1] ?? ""}${hi}:${lo}`);
+}
+
+function allowlistedHostMatches(entry: string, remoteHost: string): boolean {
+  const bare = allowlistBareHost(entry);
+  if (bare.includes(":") || remoteHost.includes(":")) {
+    if (!bare.includes(":") || !remoteHost.includes(":")) {
+      return false;
+    }
+    const allowGroups = ipv6GroupsAllowlist(bare);
+    const remoteGroups = ipv6Groups(remoteHost);
+    return allowGroups !== undefined && remoteGroups !== undefined && allowGroups.length === remoteGroups.length && allowGroups.every((value, index) => value === remoteGroups[index]);
+  }
+  return bare === remoteHost;
 }
 
 function normalizeAllowlistedRepo(entry: string): string {
@@ -942,7 +1018,7 @@ function isAllowlistedRemote(remote: { readonly host: string; readonly repo: str
   if (hosts.length === 0 || repos.length === 0) {
     return false;
   }
-  const hostAllowed = hosts.some((entry) => normalizeAllowlistedHost(entry) === remote.host);
+  const hostAllowed = hosts.some((entry) => allowlistedHostMatches(entry, remote.host));
   if (!hostAllowed) {
     return false;
   }

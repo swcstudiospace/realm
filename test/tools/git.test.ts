@@ -764,10 +764,16 @@ void test("git admits normalized, IPv6, and percent-encoded allowlisted submodul
 
 void test("git network ops refuse loopback/link-local/mapped IPv6 and loopback names even when allowlisted (F-3/F-8)", async (t) => {
   const loopPolicy: Policy = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["[::1]", "[fe80::1]", "[::ffff:0:0]", "[0:0:0:0:0:0:0:1]", "[1::2:]", "localhost", "127.0.0.1"] } };
-  for (const url of ["ssh://git@[::1]/swcstudiospace/agent-realm.git", "git@[::1]:swcstudiospace/agent-realm.git", "ssh://git@[fe80::1]/swcstudiospace/agent-realm.git", "ssh://git@[::ffff:0:0]/swcstudiospace/agent-realm.git", "ssh://git@[::ffff:7f00:1]/swcstudiospace/agent-realm.git", "ssh://git@[0:0:0:0:0:0:0:1]/swcstudiospace/agent-realm.git", "ssh://git@[1::2:]/swcstudiospace/agent-realm.git", "ssh://git@[1:::2]/swcstudiospace/agent-realm.git", "ssh://git@localhost/swcstudiospace/agent-realm.git", "ssh://git@127.0.0.1/swcstudiospace/agent-realm.git"]) {
+  for (const url of ["ssh://git@[::1]/swcstudiospace/agent-realm.git", "git@[::1]:swcstudiospace/agent-realm.git", "ssh://git@[fe80::1]/swcstudiospace/agent-realm.git", "ssh://git@[febf::1]/swcstudiospace/agent-realm.git", "ssh://git@[fe80:0:0:0:0:0:0:1]/swcstudiospace/agent-realm.git", "ssh://git@[::ffff:0:0]/swcstudiospace/agent-realm.git", "ssh://git@[::ffff:7f00:1]/swcstudiospace/agent-realm.git", "ssh://git@[0:0:0:0:0:0:0:1]/swcstudiospace/agent-realm.git", "ssh://git@[1::2:]/swcstudiospace/agent-realm.git", "ssh://git@[1:::2]/swcstudiospace/agent-realm.git", "ssh://git@localhost/swcstudiospace/agent-realm.git", "ssh://git@127.0.0.1/swcstudiospace/agent-realm.git"]) {
     const h = makeHarness(t, { policy: loopPolicy, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: `${url}\n` }, push: { exitCode: 0, stdout: "" } }) });
     assert.deepEqual(await h.dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), url);
     assert.ok(!h.gitRuns.some((argv) => argv[0] === "push"), url);
+  }
+  // Just outside fe80::/10 (fe9f below, fec0 above) is not link-local.
+  for (const host of ["fe9f::1", "fec0::1"]) {
+    const p: Policy = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: [`[${host}]`] } };
+    const h = makeHarness(t, { policy: p, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: `ssh://git@[${host}]/swcstudiospace/agent-realm.git\n` }, push: { exitCode: 0, stdout: "" } }) });
+    assert.equal((await h.dispatcher.call({ git: { op: "push" } })).outcome, "done", host);
   }
 });
 
@@ -801,6 +807,13 @@ void test("git linked-worktree commondir proof, empty-local worktree scan, and i
   writeFileSync(join(mainGitDir, "config"), "[core]\n\trepositoryformatversion = 0\n");
   writeFileSync(join(genuineCandidate, "commondir"), "../..\n");
   const genuine2 = makeHarness(t, { gitRunner: (argv) => argv.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${genuineCandidate}\n`, stderr: "" }) : argv.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : argv[0] === "status" ? Promise.resolve({ exitCode: 0, stdout: "## main\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+  // Planted HEAD/config/objects/refs alone never admit an out-of-root gitdir.
+  assert.deepEqual(await genuine2.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "fabricated out-of-root layout without reciprocal gitdir binding refused");
+  assert.ok(!genuine2.gitRuns.some((argv) => argv[1] === "--file"));
+  // The reciprocal binding git writes for a genuine linked worktree admits it.
+  writeFileSync(join(genuineCandidate, "HEAD"), "ref: refs/heads/wt\n");
+  writeFileSync(join(genuineCandidate, "gitdir"), `${join(realpathSync(genuine.ws), ".git")}\n`);
+  writeFileSync(join(genuine.ws, ".git"), `gitdir: ${genuineCandidate}\n`);
   const genuineOutcome = await genuine2.dispatcher.call({ git: { op: "status" } });
   if (genuineOutcome.outcome !== "done" || genuineOutcome.tool !== "git") {
     assert.fail("expected a done status for a genuine linked worktree whose commondir resolves back to a valid main gitdir");
@@ -851,6 +864,7 @@ void test("git commondir proof is bounded, O_NOFOLLOW, and first-line only (F-3)
     const cand = join(main, "worktrees", "wt");
     mkdirSync(join(main, "objects"), { recursive: true }); mkdirSync(join(main, "refs"), { recursive: true }); mkdirSync(cand, { recursive: true });
     writeFileSync(join(main, "HEAD"), "ref: refs/heads/main\n"); writeFileSync(join(main, "config"), "[core]\n");
+    writeFileSync(join(cand, "HEAD"), "ref: refs/heads/wt\n"); writeFileSync(join(cand, "gitdir"), `${join(realpathSync(h.ws), ".git")}\n`); writeFileSync(join(h.ws, ".git"), `gitdir: ${cand}\n`);
     makeCommondir(cand, main);
     return makeHarness(t, { gitRunner: (a) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${cand}\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : a[0] === "status" ? Promise.resolve({ exitCode: 0, stdout: "## main\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
   };
@@ -879,6 +893,9 @@ void test("git round-2 findings: malformed worktree config, symlink gitdir layou
   const v6 = (hosts: string[]): Policy => ({ ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts } });
   assert.equal((await statusWith(v6(["2001:0db8::1"]), "submodule.ok.url=ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "zero-padded IPv6 allowlist entry matches compressed remote");
   assert.equal((await statusWith(v6(["[2001:0DB8:0:0:0:0:0:1]"]), "submodule.ok.url=ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "expanded IPv6 allowlist entry matches compressed remote");
+  assert.equal((await statusWith(v6(["2001:db8:0:1:1:1:1:1"]), "submodule.ok.url=ssh://git@[2001:db8::1:1:1:1:1]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "single explicit zero entry matches :: remote");
+  assert.equal((await statusWith(v6(["2001:db8::1:0:0:1"]), "submodule.ok.url=ssh://git@[2001:db8:0:0:1::1]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "equal zero runs compressed differently match by groups");
+  assert.equal((await statusWith(v6(["2001:db8::203.0.113.9"]), "submodule.ok.url=ssh://git@[2001:db8::cb00:7109]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "embedded-IPv4 allowlist entry matches hex remote by groups");
   const encGit = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, repos: ["swcstudiospace/agent-realm%2Egit"] } };
   assert.equal((await statusWith(encGit, "submodule.ok.url=https://github.com/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "encoded .git suffix allowlist entry matches");
   for (const listing of ["submodule.evil.url=https://github.com/%2e%2e/agent-realm.git\n", "submodule.evil.url=git@git%2Ehub.com:swcstudiospace/agent-realm.git\n", "submodule.evil.url=https://github.com/swcstudiospace/agent%0Areamevil.git\n"]) {
