@@ -370,7 +370,7 @@ void test("git admits a gitdir under a directory name containing a space", async
   assert.ok(spaced.gitRuns.some((argv) => argv.join(" ") === `config --file ${spaced.ws}/my repo/.git/config.worktree --list`), "the spaced gitdir's config.worktree was scanned");
 });
 
-void test("git admits and scans an absolute gitdir outside the bound root, passes through an unresolvable gitdir, and refuses a failing worktree-file scan", async (t) => {
+void test("git admits and scans an absolute gitdir outside the bound root, fails closed on an unresolvable gitdir, and refuses a failing worktree-file scan", async (t) => {
   const outside = makeHarness(t, {
     gitRunner: fakeRunner({
       "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" },
@@ -388,6 +388,7 @@ void test("git admits and scans an absolute gitdir outside the bound root, passe
     { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
     { exitCode: 0, stdout: "\n", stderr: "" },
     { exitCode: 0, stdout: "/a/.git\n/b/.git\n", stderr: "" },
+    { exitCode: 0, stdout: "/a/b\nc/.git\n", stderr: "" },
   ]) {
     const unresolved = makeHarness(t, {
       gitRunner: fakeRunner({
@@ -396,11 +397,9 @@ void test("git admits and scans an absolute gitdir outside the bound root, passe
         status: { exitCode: 0, stdout: "## main\n" },
       }),
     });
-    const unresolvedOutcome = await unresolved.dispatcher.call({ git: { op: "status" } });
-    if (unresolvedOutcome.outcome !== "done" || unresolvedOutcome.tool !== "git") {
-      assert.fail("expected the op to report its own outcome when the gitdir is unresolvable");
-    }
+    assert.deepEqual(await unresolved.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
     assert.ok(!unresolved.gitRuns.some((argv) => argv[1] === "--file"), "no fallback .git read when the gitdir is unresolvable");
+    assert.ok(!unresolved.gitRuns.some((argv) => argv[0] === "status"), "no op argv ran when the gitdir is unresolvable");
   }
 
   const scanFails = makeHarness(t, {
@@ -452,12 +451,11 @@ void test("git non-repo paths fail through the op, not POLICY_DENIED, when local
       status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
     }),
   });
-  const emptyOutcome = await emptyLocal.dispatcher.call({ git: { op: "status" } });
-  if (emptyOutcome.outcome !== "done" || emptyOutcome.tool !== "git") {
-    assert.fail("expected a done outcome when an empty local listing precedes a rev-parse failure");
-  }
-  assert.equal(emptyOutcome.value.exitCode, 128);
-  assert.deepEqual(emptyLocal.gitRuns, [["config", "--local", "--list"], ["rev-parse", "--absolute-git-dir"], ["status", "--porcelain=v2", "--branch"]]);
+  // A successful (empty) local listing followed by a rev-parse failure is an
+  // unresolvable gitdir in a repository: fail closed rather than skipping the
+  // worktree scans (the both-fail case above still fails through the op).
+  assert.deepEqual(await emptyLocal.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+  assert.deepEqual(emptyLocal.gitRuns, [["config", "--local", "--list"], ["rev-parse", "--absolute-git-dir"]]);
 });
 
 void test("git refuses a config.worktree symlinked outside the bound root without reading it", async (t) => {
@@ -519,6 +517,8 @@ void test("git refuses submodule URLs outside the credential allowlist or with o
     "https://github.com/swcstudiospace/agent-realm.git#frag",
     "https://github.com/swcstudiospace/agent-realm.git?x=1",
     "https://github.com\\swcstudiospace/agent-realm.git",
+    "http://github.com/swcstudiospace/agent-realm.git",
+    "git://github.com/swcstudiospace/agent-realm.git",
     "ssh://git%40evil@github.com/swcstudiospace/agent-realm.git",
     "ssh://git@[::1]/swcstudiospace/agent-realm.git",
     "ssh://git@[dead:beef]/swcstudiospace/agent-realm.git",
@@ -658,6 +658,32 @@ void test("git push judges ssh and scp-shaped remotes against the same allowlist
     }
     assert.equal(outcome.value.branch, "feat/x");
     assert.deepEqual(h.gitRuns.at(-1), ["push", "origin", "feat/x"]);
+  }
+});
+
+void test("git network ops refuse option-shaped or password userinfo and plaintext remotes", async (t) => {
+  const hostileRemotes = [
+    "ssh://-oProxyCommand=evil@github.com/swcstudiospace/agent-realm.git",
+    "https://user:pass@github.com/swcstudiospace/agent-realm.git",
+    "https://user:-oProxyCommand@github.com/swcstudiospace/agent-realm.git",
+    "ssh://git@github.com:-oProxyCommand/swcstudiospace/agent-realm.git",
+    "-oProxyCommand=evil@github.com:swcstudiospace/agent-realm.git",
+    "http://github.com/swcstudiospace/agent-realm.git",
+    "git://github.com/swcstudiospace/agent-realm.git",
+  ];
+  for (const url of hostileRemotes) {
+    const h = makeHarness(t, {
+      policy: NETWORK_POLICY,
+      gitRunner: fakeRunner({
+        "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
+        "remote get-url --push origin": { exitCode: 0, stdout: `${url}\n` },
+        "remote get-url origin": { exitCode: 0, stdout: `${url}\n` },
+        push: { exitCode: 0, stdout: "" },
+        fetch: { exitCode: 0, stdout: "" },
+      }),
+    });
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), url);
+    assert.ok(!h.gitRuns.some((argv) => argv[0] === "push" || argv[0] === "fetch"), `no network argv ran for ${url}`);
   }
 });
 

@@ -85,7 +85,10 @@ export function gitClassOf(op: string): GitClass {
 // local presence does not refuse the op; the multi-valued or arbitrarily-named helpers below cannot
 // be overridden with one -c, so their local presence refuses the whole op.
 // A submodule URL is admissible only as a remote transport this scan can name:
-// an https/http/ssh/git scheme URL or an scp-shaped user@host:path. The "::" form
+// an https/ssh scheme URL (git+ssh/ssh+git included) or an scp-shaped
+// user@host:path. Plaintext http:// and git:// are refused: unauthenticated and
+// unencrypted, they would let an on-path attacker spoof repository content to an
+// allowlisted host. The "::" form
 // names a transport command (ext::, fd::), a leading "-" would be parsed as an
 // option, and a local path or file: URL (absolute, ./, ../, ~/, or bare) can
 // reference paths outside the bound root if any later op dereferences it.
@@ -146,7 +149,7 @@ function isSafeSubmoduleUrl(value: string): boolean {
   }
   const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
   if (scheme !== null) {
-    if (!["https", "http", "ssh", "git", "git+ssh", "ssh+git"].includes((scheme[1] ?? "").toLowerCase())) {
+    if (!["https", "ssh", "git+ssh", "ssh+git"].includes((scheme[1] ?? "").toLowerCase())) {
       return false;
     }
     // Judge the authority, not just the scheme: a user or host beginning with
@@ -327,10 +330,11 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   const gitDirOutcome = await run(["rev-parse", "--absolute-git-dir"]);
   const gitDir = gitDirOutcome.stdout.trim();
   if (gitDirOutcome.exitCode !== 0 || gitDir === "" || /[\u0000-\u001f\u007f]/.test(gitDir) || gitDir.includes("\n")) {
-    // Unresolvable gitdir (not a repository, or a runner whose local listing
-    // came from elsewhere): stay out of the way and let the op report its own
-    // failure instead of masking it as POLICY_DENIED.
-    return;
+    // Fail closed: the local listing succeeded, so this is a repository whose
+    // gitdir cannot be resolved to a single path (including a gitdir path
+    // containing a newline). Returning here would also skip the worktree
+    // scans below and let a hostile config.worktree evade detection.
+    throw makeRealmError("POLICY_DENIED");
   }
   const root = canonicalizePath(boundRoot);
   const candidate = canonicalizePath(isAbsolute(gitDir) ? gitDir : resolve(boundRoot, gitDir));
@@ -445,22 +449,52 @@ function normalizeAllowlistedRepo(entry: string): string {
 
 // The lowercase host and owner/name of an origin URL, or undefined when the URL is not an
 // https or ssh GitHub-shaped remote the allowlist can judge. Local-path and file remotes are
-// undefined by design: network ops reach only allowlisted hosts. Percent-encoded path
-// segments (repo%20name, owner%2Frepo) and percent-encoded userinfo/host bytes are decoded
-// before judging, bracketed IPv6 hosts and git+ssh/ssh+git schemes are admitted, and
-// underscores / a trailing dot in the host are normalized away.
+// undefined by design: network ops reach only allowlisted hosts. Plaintext http:// and
+// git:// are refused (unauthenticated, unencrypted transports). Userinfo is judged, not
+// stripped: a dash-leading or option-shaped user, password userinfo, multiple "@", or
+// "%" in the authority is refused, exactly as isSafeSubmoduleUrl refuses it, so such a
+// URL never reaches git/ssh. Percent-encoded path segments (repo%20name, owner%2Frepo)
+// are decoded before judging, bracketed IPv6 hosts and git+ssh/ssh+git schemes are
+// admitted, and underscores / a trailing dot in the host are normalized away.
 function parseGitRemote(url: string): { readonly host: string; readonly repo: string } | undefined {
   const trimmed = url.trim();
+  if (trimmed === "" || trimmed.startsWith("-") || /[\s\\#?\u0000-\u001f\u007f]/.test(trimmed)) {
+    return undefined;
+  }
   let hostPort: string | undefined;
   let path: string | undefined;
-  const schemeUrl = /^(?:https?|ssh|git\+ssh|ssh\+git|git):\/\/(?:[^@/]+@)?([^/]+)\/(.+)$/i.exec(trimmed);
-  const scp = /^[^@/]+@(\[[^\]]+\]|[^:/]+):(.+)$/.exec(trimmed);
+  const schemeUrl = /^([a-z][a-z0-9+.-]*):\/\/(.*)$/i.exec(trimmed);
   if (schemeUrl !== null) {
-    hostPort = schemeUrl[1];
-    path = schemeUrl[2];
-  } else if (scp !== null) {
-    hostPort = scp[1];
-    path = scp[2];
+    if (!["https", "ssh", "git+ssh", "ssh+git"].includes((schemeUrl[1] ?? "").toLowerCase())) {
+      return undefined;
+    }
+    const afterScheme = schemeUrl[2] ?? "";
+    const slash = afterScheme.indexOf("/");
+    if (slash <= 0) {
+      return undefined;
+    }
+    const authority = afterScheme.slice(0, slash);
+    path = afterScheme.slice(slash + 1);
+    if (authority === "" || authority.includes("%") || authority.indexOf("@") !== authority.lastIndexOf("@")) {
+      return undefined;
+    }
+    const at = authority.lastIndexOf("@");
+    const user = at === -1 ? undefined : authority.slice(0, at);
+    hostPort = at === -1 ? authority : authority.slice(at + 1);
+    if ((user !== undefined && !URL_USER_PATTERN.test(user)) || !isValidUrlHostPort(hostPort)) {
+      return undefined;
+    }
+  } else {
+    const scp = /^([^/@:\s]+)@(\[[^\]/\s]+\]|[^/:\s]+):(.+)$/.exec(trimmed);
+    if (scp === null) {
+      return undefined;
+    }
+    const scpPath = scp[3] ?? "";
+    if (!URL_USER_PATTERN.test(scp[1] ?? "") || (scp[2] ?? "").includes("%") || !isValidUrlHostPort(scp[2] ?? "") || scpPath === "" || scpPath.startsWith("-")) {
+      return undefined;
+    }
+    hostPort = scp[2];
+    path = scpPath;
   }
   if (hostPort === undefined || path === undefined) {
     return undefined;
