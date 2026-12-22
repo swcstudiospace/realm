@@ -803,11 +803,20 @@ void test("git local-config scan refuses a submodule URL hidden behind '=' in th
 });
 
 void test("git network ops refuse loopback/link-local/mapped IPv6 and loopback names even when allowlisted (F-3/F-8)", async (t) => {
-  const loopPolicy: Policy = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["[::1]", "[fe80::1]", "[::ffff:0:0]", "[0:0:0:0:0:0:0:1]", "[1::2:]", "localhost", "127.0.0.1"] } };
-  for (const url of ["ssh://git@[::1]/swcstudiospace/agent-realm.git", "git@[::1]:swcstudiospace/agent-realm.git", "ssh://git@[fe80::1]/swcstudiospace/agent-realm.git", "ssh://git@[febf::1]/swcstudiospace/agent-realm.git", "ssh://git@[fe80:0:0:0:0:0:0:1]/swcstudiospace/agent-realm.git", "ssh://git@[::ffff:0:0]/swcstudiospace/agent-realm.git", "ssh://git@[::ffff:7f00:1]/swcstudiospace/agent-realm.git", "ssh://git@[0:0:0:0:0:0:0:1]/swcstudiospace/agent-realm.git", "ssh://git@[1::2:]/swcstudiospace/agent-realm.git", "ssh://git@[1:::2]/swcstudiospace/agent-realm.git", "ssh://git@localhost/swcstudiospace/agent-realm.git", "ssh://git@127.0.0.1/swcstudiospace/agent-realm.git"]) {
+  const loopPolicy: Policy = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["[::1]", "[::]", "[:]", "[:::]", "[1:]", "[1::]", "[1:::]", "[1::2]", "[fe80::1]", "[::ffff:0:0]", "[0:0:0:0:0:0:0:1]", "[1::2:]", "localhost", "127.0.0.1"] } };
+  for (const url of ["ssh://git@[::1]/swcstudiospace/agent-realm.git", "git@[::1]:swcstudiospace/agent-realm.git", "ssh://git@[fe80::1]/swcstudiospace/agent-realm.git", "ssh://git@[febf::1]/swcstudiospace/agent-realm.git", "ssh://git@[fe80:0:0:0:0:0:0:1]/swcstudiospace/agent-realm.git", "ssh://git@[::ffff:0:0]/swcstudiospace/agent-realm.git", "ssh://git@[::ffff:7f00:1]/swcstudiospace/agent-realm.git", "ssh://git@[0:0:0:0:0:0:0:1]/swcstudiospace/agent-realm.git", "ssh://git@[1::2:]/swcstudiospace/agent-realm.git", "ssh://git@[1:::2]/swcstudiospace/agent-realm.git", "ssh://git@[::]/swcstudiospace/agent-realm.git", "ssh://git@[:]/swcstudiospace/agent-realm.git", "git@[:]:swcstudiospace/agent-realm.git", "ssh://git@[:::]/swcstudiospace/agent-realm.git", "git@[:::]:swcstudiospace/agent-realm.git", "ssh://git@[1:]/swcstudiospace/agent-realm.git", "ssh://git@[1:::]/swcstudiospace/agent-realm.git", "ssh://git@localhost/swcstudiospace/agent-realm.git", "ssh://git@127.0.0.1/swcstudiospace/agent-realm.git"]) {
     const h = makeHarness(t, { policy: loopPolicy, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: `${url}\n` }, push: { exitCode: 0, stdout: "" } }) });
     assert.deepEqual(await h.dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), url);
     assert.ok(!h.gitRuns.some((argv) => argv[0] === "push"), url);
+  }
+  // F-3: a single ':' or a ':::' run in an allowlist entry must not denote the
+  // valid groups empty-group filtering would mask it as (1::: as 1::, 1:::2 as
+  // 1::2); the remote side above pins the same spellings in the URL.
+  for (const [allowHost, urlHost] of [["1:::", "1::"], ["1:::2", "1::2"]] as const) {
+    const p: Policy = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: [`[${allowHost}]`] } };
+    const h = makeHarness(t, { policy: p, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: `ssh://git@[${urlHost}]/swcstudiospace/agent-realm.git\n` }, push: { exitCode: 0, stdout: "" } }) });
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), `[${allowHost}] must not allowlist [${urlHost}]`);
+    assert.ok(!h.gitRuns.some((argv) => argv[0] === "push"), `[${allowHost}] must not allowlist [${urlHost}]`);
   }
   // Just outside fe80::/10 (fe7f below, fec0 above) is not link-local.
   for (const host of ["fe7f::1", "fec0::1"]) {
