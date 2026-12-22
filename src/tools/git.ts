@@ -736,6 +736,13 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
   // any other .git file the gitdir file happens to name is rejected.
   const boundDotGitLexical = join(root, ".git");
   const boundDotGit = canonicalizePath(boundDotGitLexical);
+  // F-3: anchor the reciprocal binding to a .git *file* at the bound root.
+  // A main worktree's .git is a directory; candidate/gitdir naming that
+  // directory is not a gitdir: file binding, judged by type here rather
+  // than inferred from the bounded read failing on a directory below.
+  if (!follows(boundDotGitLexical, "file")) {
+    return undefined;
+  }
   const gitdirTarget = canonicalizePath(isAbsolute(gitdirContent) ? gitdirContent : resolve(candidate, gitdirContent));
   if (gitdirTarget !== boundDotGit) {
     return undefined;
@@ -1129,7 +1136,14 @@ function isLoopbackHostName(host: string): boolean {
   // refused as non-canonical IP spellings.
   if (/^(?:0|[1-9]\d*)$/.test(host)) {
     const numeric = Number(host);
-    return numeric === 0 || (numeric <= 4294967295 && Math.floor(numeric / 16777216) === 127);
+    // F-4: the hostname exception ends at uint32. Beyond it a truncating
+    // inet_aton parser wraps (4294967296 -> 0.0.0.0, +2130706433 ->
+    // 127.0.0.1) and Number() loses precision on long digit strings, so
+    // an out-of-range single numeric label is refused, not admitted.
+    if (numeric > 4294967295) {
+      return true;
+    }
+    return numeric === 0 || Math.floor(numeric / 16777216) === 127;
   }
   // inet_aton numeric forms (127.1, 2130706433, 0x7f000001, 0177.0.0.1) are
   // interpreted as IPv4 by getaddrinfo-based resolvers. Refuse every
@@ -1143,7 +1157,10 @@ function isLoopbackHostName(host: string): boolean {
     if (!canonical) {
       return true;
     }
-    return Number(parts[0]) === 127 || parts.every((part) => Number(part) === 0);
+    // F-4: 0/8 (unspecified/software scope, like 0.0.0.0) is refused
+    // whole, exactly as 127/8 loopback already is.
+    const firstOctet = Number(parts[0]);
+    return firstOctet === 0 || firstOctet === 127;
   }
   return false;
 }

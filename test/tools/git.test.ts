@@ -908,7 +908,7 @@ void test("git linked-worktree commondir proof, empty-local worktree scan, and i
 });
 
 void test("git refuses non-canonical numeric loopback hosts even when allowlisted (F-4)", async (t) => {
-  const hosts = ["127.1", "2130706433", "0x7f000001", "0177.0.0.1", "0x7f.0.0.1", "127.0.1", "0"];
+  const hosts = ["127.1", "2130706433", "0x7f000001", "0177.0.0.1", "0x7f.0.0.1", "127.0.1", "0", "4294967296", "6425673729", "0.1.2.3", "999.1.1.1"];
   const p: Policy = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts } };
   for (const host of hosts) {
     const h = makeHarness(t, { policy: p, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: `ssh://git@${host}/swcstudiospace/agent-realm.git\n` }, push: { exitCode: 0, stdout: "" } }) });
@@ -1117,6 +1117,22 @@ void test("git round-5 findings: in-root commondir proof, quoted/comment continu
   writeFileSync(commondirTarget, "../..\n");
   symlinkSync(commondirTarget, join(symCand, "commondir"));
   assert.deepEqual(await symlinked.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "present-but-invalid symlinked commondir fails closed (F-3)");
+  // F-3: reciprocal binding anchored to a .git *directory* (main-worktree
+  // shape) is refused even with a complete planted layout: gitdir naming
+  // the directory is not a gitdir: file binding.
+  const dirBound = makeHarness(t, { gitRunner: (a, cwd) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${cwd}/.git/worktrees/wt\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+  const dirMain = join(realpathSync(dirBound.ws), ".git");
+  const dirCand = join(dirMain, "worktrees", "wt");
+  mkdirSync(join(dirMain, "objects"), { recursive: true });
+  mkdirSync(join(dirMain, "refs"), { recursive: true });
+  mkdirSync(dirCand, { recursive: true });
+  writeFileSync(join(dirMain, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(dirMain, "config"), "[core]\n\trepositoryformatversion = 0\n");
+  writeFileSync(join(dirCand, "HEAD"), "ref: refs/heads/wt\n");
+  writeFileSync(join(dirCand, "commondir"), "../..\n");
+  writeFileSync(join(dirCand, "gitdir"), `${dirMain}\n`);
+  assert.deepEqual(await dirBound.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "reciprocal proof anchored to a .git directory refused (F-3)");
+  assert.ok(!dirBound.gitRuns.some((a) => a[0] === "status"), "no op argv ran");
 });
 
 void test("git round-6 findings: linked fail/empty worktree scan, traversal submodule names, symlinked layout (F-4/F-5/F-6)", async (t) => {
