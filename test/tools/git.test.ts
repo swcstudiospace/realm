@@ -879,20 +879,21 @@ void test("git linked-worktree commondir proof, empty-local worktree scan, and i
   assert.ok(!genuine2.gitRuns.some((argv) => argv[1] === "--file"));
   // The reciprocal binding git writes for a genuine linked worktree admits it.
   writeFileSync(join(genuineCandidate, "HEAD"), "ref: refs/heads/wt\n");
-  writeFileSync(join(genuineCandidate, "gitdir"), `${join(realpathSync(genuine.ws), ".git")}\n`);
-  writeFileSync(join(genuine.ws, ".git"), `gitdir: ${genuineCandidate}\n`);
+  writeFileSync(join(genuineCandidate, "gitdir"), `${join(realpathSync(genuine2.ws), ".git")}\n`);
+  writeFileSync(join(genuine2.ws, ".git"), `gitdir: ${genuineCandidate}\n`);
   const genuineOutcome = await genuine2.dispatcher.call({ git: { op: "status" } });
   if (genuineOutcome.outcome !== "done" || genuineOutcome.tool !== "git") {
     assert.fail("expected a done status for a genuine linked worktree whose commondir resolves back to a valid main gitdir");
   }
   assert.ok(genuine2.gitRuns.some((argv) => argv.join(" ") === `config --file ${join(realpathSync(genuineCandidate), "config.worktree")} --list`));
-  // F-3: reciprocal proof through the .git file the gitdir file names
-  // admits even when that file is not <boundRoot>/.git.
+  // F-3: reciprocal proof through any other .git file the candidate's
+  // gitdir file names (a planted file in an arbitrary outside directory)
+  // must not admit the out-of-root gitdir; only <boundRoot>/.git anchors it.
   const otherWt = join(dirname(genuine.ws), "other-wt");
   mkdirSync(otherWt, { recursive: true });
   writeFileSync(join(otherWt, ".git"), `gitdir: ${genuineCandidate}\n`);
   writeFileSync(join(genuineCandidate, "gitdir"), `${join(otherWt, ".git")}\n`);
-  assert.equal((await genuine2.dispatcher.call({ git: { op: "status" } })).outcome, "done", "linked worktree recognised through another worktree's .git file");
+  assert.deepEqual(await genuine2.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "reciprocal proof through a .git file other than <boundRoot>/.git refused (F-3)");
 
   const emptyLocal = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "" }, "rev-parse --absolute-git-dir": { exitCode: 128, stdout: "", stderr: "fatal\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "filter.x.smudge=evil %f\n" }, status: { exitCode: 0, stdout: "" } }) });
   mkdirSync(join(emptyLocal.ws, ".git"), { recursive: true });
@@ -935,14 +936,14 @@ void test("git config.worktree inline comments, mixed quotes, and unterminated q
 
 void test("git commondir proof is bounded, O_NOFOLLOW, and first-line only (F-3)", async (t) => {
   const setup = (makeCommondir: (candidate: string, main: string) => void) => {
-    const h = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    const h = makeHarness(t, { gitRunner: (a) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${join(dirname(h.ws), "real-main-f3", "worktrees", "wt")}\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : a[0] === "status" ? Promise.resolve({ exitCode: 0, stdout: "## main\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
     const main = join(dirname(h.ws), "real-main-f3");
     const cand = join(main, "worktrees", "wt");
     mkdirSync(join(main, "objects"), { recursive: true }); mkdirSync(join(main, "refs"), { recursive: true }); mkdirSync(cand, { recursive: true });
     writeFileSync(join(main, "HEAD"), "ref: refs/heads/main\n"); writeFileSync(join(main, "config"), "[core]\n");
     writeFileSync(join(cand, "HEAD"), "ref: refs/heads/wt\n"); writeFileSync(join(cand, "gitdir"), `${join(realpathSync(h.ws), ".git")}\n`); writeFileSync(join(h.ws, ".git"), `gitdir: ${cand}\n`);
     makeCommondir(cand, main);
-    return makeHarness(t, { gitRunner: (a) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${cand}\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : a[0] === "status" ? Promise.resolve({ exitCode: 0, stdout: "## main\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+    return h;
   };
   const huge = setup((cand) => writeFileSync(join(cand, "commondir"), `../..\n${"x".repeat(20000)}\n`));
   assert.deepEqual(await huge.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "oversized commondir refused");
@@ -1116,6 +1117,44 @@ void test("git round-5 findings: in-root commondir proof, quoted/comment continu
   writeFileSync(commondirTarget, "../..\n");
   symlinkSync(commondirTarget, join(symCand, "commondir"));
   assert.deepEqual(await symlinked.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "present-but-invalid symlinked commondir fails closed (F-3)");
+});
+
+void test("git round-6 findings: linked fail/empty worktree scan, traversal submodule names, symlinked layout (F-4/F-5/F-6)", async (t) => {
+  // F-5: traversal/absolute submodule names refused even with an allowlisted URL.
+  for (const listing of ["submodule.../evil.url=https://github.com/swcstudiospace/agent-realm.git\n", "submodule.a/../../evil.url=https://github.com/swcstudiospace/agent-realm.git\n", "submodule./abs.url=https://github.com/swcstudiospace/agent-realm.git\n"]) {
+    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: listing }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), listing.trim());
+  }
+  // Linked-worktree fixture anchored at the harness bound root's .git file.
+  const linked = (local: { exitCode: number; stdout: string }, worktreeText: string, symlinkedObjects: boolean) => {
+    const h = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": local, "rev-parse --absolute-git-dir": { exitCode: 128, stdout: "", stderr: "fatal\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    const main = join(dirname(h.ws), "round6-main");
+    const cand = join(main, "worktrees", "wt");
+    mkdirSync(join(main, "refs"), { recursive: true });
+    if (symlinkedObjects) {
+      const realObjects = join(dirname(h.ws), "round6-real-objects");
+      mkdirSync(realObjects, { recursive: true });
+      symlinkSync(realObjects, join(main, "objects"));
+    } else {
+      mkdirSync(join(main, "objects"), { recursive: true });
+    }
+    mkdirSync(cand, { recursive: true });
+    writeFileSync(join(main, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(main, "config"), "[core]\n\trepositoryformatversion = 0\n");
+    writeFileSync(join(cand, "HEAD"), "ref: refs/heads/wt\n");
+    writeFileSync(join(cand, "commondir"), "../..\n");
+    writeFileSync(join(cand, "gitdir"), `${join(realpathSync(h.ws), ".git")}\n`);
+    writeFileSync(join(h.ws, ".git"), `gitdir: ${cand}\n`);
+    writeFileSync(join(cand, "config.worktree"), worktreeText);
+    return h;
+  };
+  // F-4: failing --local scans the linked gitdir's real config.worktree.
+  assert.deepEqual(await linked({ exitCode: 128, stdout: "" }, '[filter "x"]\n\tsmudge = evil %f\n', false).dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "linked config.worktree scanned on failing --local (F-4)");
+  // F-4: empty listing likewise, and a benign linked config.worktree passes.
+  assert.deepEqual(await linked({ exitCode: 0, stdout: "" }, '[filter "x"]\n\tsmudge = evil %f\n', false).dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "linked config.worktree scanned on empty listing (F-4)");
+  assert.equal((await linked({ exitCode: 0, stdout: "" }, "[core]\n\tbare = false\n", false).dispatcher.call({ git: { op: "status" } })).outcome, "done", "benign linked config.worktree admitted on empty listing");
+  // F-6: a genuinely linked worktree with a symlinked objects dir is admitted.
+  assert.equal((await linked({ exitCode: 0, stdout: "" }, "[core]\n\tbare = false\n", true).dispatcher.call({ git: { op: "status" } })).outcome, "done", "symlinked objects directory admitted (F-6)");
 });
 
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {

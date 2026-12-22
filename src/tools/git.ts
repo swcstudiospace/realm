@@ -17,7 +17,7 @@
 // field carrying the summary built here (op, branch, and for network ops host/repo) — the
 // git.credential broker's precedent. Commit message text and diff content never reach a line.
 
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { GitCredentialsPolicy, GitParams, Policy } from "../contract/validate.js";
 import type { EventBus } from "../core/events.js";
@@ -412,7 +412,18 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
       const pathspec = value.trim();
       return pathspec.startsWith("-") || pathspec.startsWith("/") || pathspec.startsWith(":") || pathspec.split("/").includes("..");
     }
-    if (rest.slice(0, dot).startsWith("-")) {
+    // The name becomes a path under .git/modules in later submodule
+    // handling, so traversal-shaped names (a ".." or "." segment, an empty
+    // segment, a leading separator, an absolute name) fail closed even when
+    // the URL itself is allowlisted.
+    const submoduleName = rest.slice(0, dot);
+    if (
+      submoduleName.startsWith("-") ||
+      submoduleName.startsWith("/") ||
+      submoduleName.startsWith("\\") ||
+      isAbsolute(submoduleName) ||
+      submoduleName.split(/[/\\]/).some((part) => part === "" || part === "." || part === "..")
+    ) {
       return true;
     }
     const setting = rest.slice(dot + 1);
@@ -690,50 +701,55 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
   // F-3: an in-root main needs the same reciprocal proof as an out-of-root
   // one; a planted commondir under <root>/.git/worktrees/ must not redirect
   // the main-config scan to a wrong in-root gitdir.
-  // Type-checked, non-symlink layout: existsSync alone follows symlinks and
-  // would admit a crafted out-of-root gitdir with planted HEAD/config files.
-  const nonSymlink = (path: string, kind: "file" | "dir"): boolean => {
+  // Type-checked layout, following symlinks: a symlinked objects/refs
+  // directory (or symlinked HEAD/config) is a common genuine git layout and
+  // must not refuse every op, as the previous --local scan admitted it. The
+  // bound-root reciprocal binding below, not layout non-symlinkness, is
+  // what keeps a planted layout in an arbitrary directory from admitting.
+  const follows = (path: string, kind: "file" | "dir"): boolean => {
     try {
-      const stat = lstatSync(path);
-      return !stat.isSymbolicLink() && (kind === "file" ? stat.isFile() : stat.isDirectory());
+      const stat = statSync(path);
+      return kind === "file" ? stat.isFile() : stat.isDirectory();
     } catch {
       return false;
     }
   };
   const mainIsValidGitDir =
-    nonSymlink(join(main, "HEAD"), "file") && nonSymlink(join(main, "config"), "file") && nonSymlink(join(main, "objects"), "dir") && nonSymlink(join(main, "refs"), "dir");
+    follows(join(main, "HEAD"), "file") && follows(join(main, "config"), "file") && follows(join(main, "objects"), "dir") && follows(join(main, "refs"), "dir");
   if (!mainIsValidGitDir) {
     return undefined;
   }
-  // The commondir-resolved main itself (not just its entries) must be a real
-  // directory, never a symlink to one elsewhere.
-  if (!nonSymlink(main, "dir") || !nonSymlink(mainLexical, "dir") || !nonSymlink(join(main, "worktrees"), "dir") || !nonSymlink(candidate, "dir")) {
+  if (!follows(main, "dir") || !follows(join(main, "worktrees"), "dir") || !follows(candidate, "dir")) {
     return undefined;
   }
-  if (!nonSymlink(join(candidate, "HEAD"), "file")) {
+  void mainLexical;
+  if (!follows(join(candidate, "HEAD"), "file")) {
     return undefined;
   }
   const gitdirContent = readFirstLineBounded(join(candidate, "gitdir"));
   if (gitdirContent === undefined || gitdirContent === "" || /[\u0000-\u001f\u007f]/.test(gitdirContent)) {
     return undefined;
   }
-  // F-3: the gitdir file names the linked worktree's .git *file*, which
-  // need not be <boundRoot>/.git (boundRoot may be the main root while the
-  // candidate is a linked gitdir naming another worktree's .git file, and
-  // symlinked roots canonicalize differently). Proof is reciprocal naming
-  // through whichever .git file the gitdir file points at, or through
-  // <boundRoot>/.git as before; requiring exactly <boundRoot>/.git refused
-  // legitimate linked worktrees in those shapes.
+  // The candidate's gitdir file must name exactly the bound root's .git
+  // file (canonicalized, so a symlinked bound root or .git still matches),
+  // and that file must name this candidate back. Reciprocal proof through
+  // any other .git file the gitdir file happens to name is rejected.
+  const boundDotGitLexical = join(root, ".git");
+  const boundDotGit = canonicalizePath(boundDotGitLexical);
   const gitdirTarget = canonicalizePath(isAbsolute(gitdirContent) ? gitdirContent : resolve(candidate, gitdirContent));
-  const namesCandidate = (file: string): boolean => {
-    const content = readFirstLineBounded(file);
-    if (content === undefined || !content.startsWith("gitdir:")) {
-      return false;
-    }
-    const target = content.slice("gitdir:".length).trim();
-    return target !== "" && !/[\u0000-\u001f\u007f]/.test(target) && canonicalizePath(isAbsolute(target) ? target : resolve(dirname(file), target)) === candidate;
-  };
-  if (!namesCandidate(gitdirTarget) && !(gitdirTarget === canonicalizePath(join(root, ".git")) && namesCandidate(join(root, ".git")))) {
+  if (gitdirTarget !== boundDotGit) {
+    return undefined;
+  }
+  const dotGitContent = readFirstLineBounded(boundDotGit);
+  if (dotGitContent === undefined || !dotGitContent.startsWith("gitdir:")) {
+    return undefined;
+  }
+  const dotGitTarget = dotGitContent.slice("gitdir:".length).trim();
+  if (
+    dotGitTarget === "" ||
+    /[\u0000-\u001f\u007f]/.test(dotGitTarget) ||
+    canonicalizePath(isAbsolute(dotGitTarget) ? dotGitTarget : resolve(dirname(boundDotGitLexical), dotGitTarget)) !== candidate
+  ) {
     return undefined;
   }
   return main;
@@ -849,7 +865,21 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       return;
     }
     if (entry.isSymbolicLink()) {
-      throw makeRealmError("POLICY_DENIED");
+      // A symlinked main config is a genuine layout in some repos: scan its
+      // canonical target in-process rather than refusing outright. A dangling
+      // or non-regular target still fails closed (it cannot be scanned).
+      const canonicalConfig = canonicalizePath(lexicalConfig);
+      let targetStat: ReturnType<typeof statSync>;
+      try {
+        targetStat = statSync(canonicalConfig);
+      } catch {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      if (!targetStat.isFile()) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      scanWorktreeFileInProcess(canonicalConfig);
+      return;
     }
     scanWorktreeFileInProcess(canonicalizePath(lexicalConfig));
   };
@@ -858,13 +888,13 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   // demands the same in-root / linked-worktree admission before scanning
   // its main config, so a present main config is scanned (a missing one
   // alone is the pass-through) even when rev-parse failed.
-  const scanDefaultMainConfigInProcess = (): void => {
+  const scanDefaultMainConfigInProcess = (): string | undefined => {
     const earlyRoot = canonicalizePath(boundRoot);
     const dotGitLexical = join(boundRoot, ".git");
     try {
       lstatSync(dotGitLexical);
     } catch {
-      return;
+      return undefined;
     }
     const canonicalDotGit = canonicalizePath(dotGitLexical);
     let target: ReturnType<typeof lstatSync>;
@@ -895,13 +925,19 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       throw makeRealmError("POLICY_DENIED");
     }
     scanMainConfigFileInProcess(candidate);
+    return candidate;
   };
   if (outcome.exitCode !== 0) {
     // F-7: a failing --local must not skip the worktree judgement: scan the
     // default/resolved main config and config.worktree in-process (missing
-    // files keep the pass-through to the op's own failure).
-    scanDefaultMainConfigInProcess();
-    const lexicalWorktree = join(boundRoot, ".git", "config.worktree");
+    // files keep the pass-through to the op's own failure). The worktree
+    // file lives in the resolved gitdir, which for a linked worktree is not
+    // <boundRoot>/.git (that is a file); never hard-code .git/config.worktree.
+    const defaultCandidate = scanDefaultMainConfigInProcess();
+    if (defaultCandidate === undefined) {
+      return;
+    }
+    const lexicalWorktree = join(defaultCandidate, "config.worktree");
     let worktreeEntry: ReturnType<typeof lstatSync> | undefined;
     try { worktreeEntry = lstatSync(lexicalWorktree); } catch { worktreeEntry = undefined; }
     if (worktreeEntry !== undefined) {
@@ -938,14 +974,18 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
     if (outcome.stdout.trim() === "") {
       // F-9: an empty listing also must not skip a present main config:
       // scan it in-process (missing alone keeps the pass-through below).
-      scanDefaultMainConfigInProcess();
-      // F-6: an empty local listing must not skip the worktree scan. When a
-      // default .git/config.worktree exists on disk, scan it (in-process and
-      // via --file) before letting the op report git's own failure; only a
-      // genuinely missing file keeps the non-repository pass-through.
-      const earlyRoot = canonicalizePath(boundRoot);
-      const defaultGitDir = canonicalizePath(join(boundRoot, ".git"));
-      const lexicalDefault = join(boundRoot, ".git", "config.worktree");
+      const defaultCandidate = scanDefaultMainConfigInProcess();
+      // F-6: an empty local listing must not skip the worktree scan. When the
+      // resolved gitdir's config.worktree exists on disk, scan it (in-process
+      // and via --file) before letting the op report git's own failure; only
+      // a genuinely missing file keeps the non-repository pass-through. The
+      // gitdir is resolved through the bound root's .git file/commondir
+      // proof, never hard-coded as .git/config.worktree (a linked worktree's
+      // .git is a file, so that lexical path never finds its real file).
+      if (defaultCandidate === undefined) {
+        return;
+      }
+      const lexicalDefault = join(defaultCandidate, "config.worktree");
       const canonicalDefault = canonicalizePath(lexicalDefault);
       // lstat the lexical path, not existsSync on the canonical one: a
       // broken symlink at config.worktree canonicalizes to its missing
@@ -958,9 +998,11 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
         defaultEntryExists = false;
       }
       if (defaultEntryExists) {
-        const defaultInsideRoot = defaultGitDir === earlyRoot || defaultGitDir.startsWith(`${earlyRoot}${sep}`);
-        const defaultRel = relative(defaultGitDir, canonicalDefault);
-        if (!defaultInsideRoot || defaultRel === ".." || defaultRel.startsWith(`..${sep}`) || isAbsolute(defaultRel) || !existsSync(canonicalDefault)) {
+        // The candidate was already admitted (in-root, or out-of-root only
+        // on bound-root reciprocal linked proof); the worktree file must
+        // stay inside that gitdir.
+        const defaultRel = relative(defaultCandidate, canonicalDefault);
+        if (defaultRel === ".." || defaultRel.startsWith(`..${sep}`) || isAbsolute(defaultRel) || !existsSync(canonicalDefault)) {
           throw makeRealmError("POLICY_DENIED");
         }
         scanWorktreeFileInProcess(canonicalDefault);
