@@ -95,24 +95,56 @@ export function gitClassOf(op: string): GitClass {
 const URL_USER_PATTERN = /^[A-Za-z0-9._][A-Za-z0-9._-]*$/;
 // Underscores are admitted (git/ssh accept them in hostnames, e.g.
 // git_host.example.com) and so is a single trailing dot (github.com.).
-const URL_HOST_PATTERN = /^[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)*\.?$/;
+const URL_HOST_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)*\.?$/;
 
 function isValidUrlPort(port: string): boolean {
   return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
 }
 
 function isValidIpv6(inner: string): boolean {
-  if (inner === "" || inner.includes("%")) {
+  // Own parser, not new URL(): the URL parser accepts forms ssh/git judge
+  // differently (and the "[dead:beef]" case must be refused deterministically).
+  // Embedded IPv4 (::ffff:127.0.0.1), zone ids, the unspecified/loopback
+  // addresses, link-local fe80::/10, and IPv4-mapped ::ffff:0:0/96 are refused
+  // even if an operator allowlists them: handing broker credentials to a
+  // loopback/link-local/mapped host is never a legitimate remote.
+  if (inner === "" || inner.includes("%") || inner.includes(".")) {
     return false;
   }
-  try {
-    // The URL parser is the authority on IPv6 syntax: it refuses ":::" ,
-    // "1::2::3" and short forms like "dead:beef" ssh parses differently.
-    const parsed = new URL(`ssh://[${inner}]/`);
-    return parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]");
-  } catch {
+  const halves = inner.split("::");
+  if (halves.length > 2) {
     return false;
   }
+  const group = /^[0-9a-f]{1,4}$/i;
+  const head = (halves[0] ?? "").split(":").filter((part) => part !== "");
+  const tail = halves.length === 2 ? (halves[1] ?? "").split(":").filter((part) => part !== "") : [];
+  if (halves.length === 1 && inner.startsWith(":") || halves.length === 1 && inner.endsWith(":")) {
+    return false;
+  }
+  if (!head.every((part) => group.test(part)) || !tail.every((part) => group.test(part))) {
+    return false;
+  }
+  if (halves.length === 1 ? head.length !== 8 : head.length + tail.length > 7) {
+    return false;
+  }
+  const missing = 8 - head.length - tail.length;
+  const groups = [...head, ...Array.from({ length: halves.length === 2 ? missing : 0 }, () => "0"), ...tail].map((part) => Number.parseInt(part, 16));
+  if (groups.length !== 8 || groups.some((value) => Number.isNaN(value))) {
+    return false;
+  }
+  if (groups.every((value) => value === 0)) {
+    return false; // ::
+  }
+  if (groups.slice(0, 7).every((value) => value === 0) && groups[7] === 1) {
+    return false; // ::1 loopback
+  }
+  if ((groups[0] ?? 0) & 0xffc0 === 0xfe80) {
+    return false; // fe80::/10 link-local
+  }
+  if (groups.slice(0, 5).every((value) => value === 0) && groups[5] === 0xffff) {
+    return false; // ::ffff:0:0/96 IPv4-mapped
+  }
+  return true;
 }
 
 function isValidUrlHostPort(hostPort: string): boolean {
@@ -237,7 +269,14 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
     const rest = lower.slice("submodule.".length);
     const dot = rest.lastIndexOf(".");
     if (dot <= 0) {
-      return rest === "active" ? value.trim().startsWith("-") : true;
+      if (rest !== "active") {
+        return true;
+      }
+      const pathspec = value.trim();
+      return pathspec.startsWith("-") || pathspec.startsWith("/") || pathspec.startsWith(":") || pathspec.split("/").includes("..");
+    }
+    if (rest.slice(0, dot).startsWith("-")) {
+      return true;
     }
     const setting = rest.slice(dot + 1);
     if (setting === "url") {
@@ -255,7 +294,8 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
       return remote === undefined || !isAllowlistedRemote(remote, credentials);
     }
     if (setting === "active" || setting === "branch") {
-      return value.trim().startsWith("-");
+      const settingValue = value.trim();
+      return settingValue.startsWith("-") || settingValue.startsWith("/") || settingValue.includes("..") || /\s/.test(settingValue);
     }
     return true;
   }
@@ -328,21 +368,32 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   // miss a linked worktree's real file. extensions.worktreeConfig stays
   // admissible only because this scan and the file scan below fail closed.
   const gitDirOutcome = await run(["rev-parse", "--absolute-git-dir"]);
-  const gitDir = gitDirOutcome.stdout.trim();
-  if (gitDirOutcome.exitCode !== 0 || gitDir === "" || /[\u0000-\u001f\u007f]/.test(gitDir) || gitDir.includes("\n")) {
-    // Fail closed: the local listing succeeded, so this is a repository whose
-    // gitdir cannot be resolved to a single path (including a gitdir path
-    // containing a newline). Returning here would also skip the worktree
-    // scans below and let a hostile config.worktree evade detection.
+  // Strip exactly one trailing newline (rev-parse terminates its one-line
+  // output); internal newlines/control characters fail closed below.
+  const gitDir = gitDirOutcome.stdout.replace(/\r?\n$/, "").replace(/\n$/, "");
+  if (gitDirOutcome.exitCode !== 0 || gitDir.trim() === "" || /[\u0000-\u001f\u007f]/.test(gitDir) || gitDir.includes("\n") || gitDir.includes("\r")) {
+    // A successful but empty local listing with a failing rev-parse is a
+    // non-repository-shaped result (both-fail already returned above): let
+    // the op report git's own failure instead of POLICY_DENIED. A non-empty
+    // listing proves a repository, so an unresolvable gitdir fails closed
+    // rather than skipping the worktree scans.
+    if (outcome.stdout.trim() === "") {
+      return;
+    }
     throw makeRealmError("POLICY_DENIED");
   }
   const root = canonicalizePath(boundRoot);
   const candidate = canonicalizePath(isAbsolute(gitDir) ? gitDir : resolve(boundRoot, gitDir));
-  // A linked worktree's gitdir legitimately lives outside the bound root
-  // (its .git file points at the main worktree's .git/worktrees/<name>), so
-  // an out-of-root gitdir is not by itself refused; its config.worktree is
-  // still scanned below, and the runner's extensions.worktreeConfig pin
-  // keeps git itself from reading it during the op.
+  // Gitdir admission (F-4): the gitdir is runner-reported from a possibly
+  // hostile .git file, so an arbitrary out-of-root path (e.g. /tmp/evil) must
+  // not be trusted to define the scan location. Admission requires either
+  // the gitdir inside the bound root, or proof of a genuine linked worktree:
+  // <main-gitdir>/worktrees/<name> carrying git's own commondir file.
+  const insideRoot = candidate === root || candidate.startsWith(`${root}${sep}`);
+  const linkedWorktreeProof = basename(dirname(candidate)) === "worktrees" && existsSync(join(candidate, "commondir"));
+  if (!insideRoot && !linkedWorktreeProof) {
+    throw makeRealmError("POLICY_DENIED");
+  }
   const worktreeFilePath = join(candidate, "config.worktree");
   // The file itself may be a symlink: canonicalize it and refuse before any
   // read when its target leaves the gitdir (git --file would follow it).
@@ -351,22 +402,30 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   if (worktreeRel === ".." || worktreeRel.startsWith(`..${sep}`) || isAbsolute(worktreeRel)) {
     throw makeRealmError("POLICY_DENIED");
   }
-  // Pass the canonical path to git for non-default gitdirs so a symlink
-  // swapped between the check and the invocation cannot redirect the read
-  // (the window is narrowed to the canonical target, not closed).
-  const worktreePath = candidate === canonicalizePath(join(root, ".git")) ? ".git/config.worktree" : canonicalWorktree;
-  const worktreeFileOutcome = await run(["config", "--file", worktreePath, "--list"]);
+  // Always pass the canonical path (also for the default .git case, F-5) so
+  // a symlink swapped after canonicalization cannot redirect the read to a
+  // path that was never checked; the residual parent-directory swap window
+  // stays narrowed to the canonical target, not closed.
+  const worktreeExistsBefore = existsSync(canonicalWorktree);
+  const worktreeFileOutcome = await run(["config", "--file", canonicalWorktree, "--list"]);
   if (worktreeFileOutcome.exitCode === 0) {
     scan(worktreeFileOutcome.stdout);
-  } else if (existsSync(canonicalWorktree)) {
-    // The file exists but could not be scanned (unreadable/corrupt): fail
-    // closed. A missing file is benign on every platform, whatever wording
-    // this git build puts in stderr for it.
+  } else if (worktreeExistsBefore || existsSync(canonicalWorktree)) {
+    // The file existed before the run or exists after a failed scan
+    // (unreadable/corrupt, or deleted/created in between): fail closed.
+    // Checking only afterwards would admit a file deleted in that window.
+    // A file missing on both sides is benign, whatever this git build's
+    // stderr wording for it.
     throw makeRealmError("POLICY_DENIED");
   }
   // Belt-and-suspenders only: the direct --file read above is authoritative
   // and unconditional (so a runner pinning the extension off is still scanned
-  // via the file); this scope depends on the runner pin, so errors are not fail-closed.
+  // via the file, and a failed --file scan of an existing file already failed
+  // closed above); this scope depends on the runner pin, so its errors are
+  // not fail-closed. The production runner pins extensions.worktreeConfig=false
+  // (src/daemon/git-broker-host.ts); extensions.worktreeConfig remains
+  // admissible only under that pin plus the unconditional --file scan and the
+  // gitdir admission above.
   const worktreeOutcome = await run(["config", "--worktree", "--list"]);
   if (worktreeOutcome.exitCode === 0) {
     scan(worktreeOutcome.stdout);
@@ -396,7 +455,7 @@ function assertRefName(value: string | undefined): string {
 
 // The host and repo patterns of the credential broker (src/daemon/git-broker.ts), restated so a
 // remote URL is judged by the same shapes the allowlist was written against.
-const HOST_PATTERN = /^[a-z0-9_](?:[a-z0-9._-]{0,250}[a-z0-9_])?$/;
+const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?)*$/;
 const REPO_PATTERN = /^([^/]{1,100})\/([^/]{1,100}?)(?:\.git)?$/;
 
 function decodeSegment(segment: string): string | undefined {
@@ -431,14 +490,24 @@ function normalizeRemoteHost(hostPort: string): string | undefined {
     return undefined;
   }
   const host = decoded.toLowerCase().replace(/\.$/, "");
-  return HOST_PATTERN.test(host) ? host : undefined;
+  return host.length <= 253 && HOST_PATTERN.test(host) ? host : undefined;
 }
 
 function normalizeAllowlistedHost(entry: string): string {
+  // Strip brackets, an optional port, and a zone id so operator spellings
+  // "[::1]", "::1", "[2001:db8::1]:2222", "2001:db8::1", and "github.com:443"
+  // all normalize to the bare host normalizeRemoteHost returns.
   const trimmed = entry.trim().toLowerCase();
-  const unbracketed = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
-  const decoded = decodeSegment(unbracketed);
-  return (decoded ?? unbracketed).replace(/\.$/, "");
+  let host = trimmed;
+  if (trimmed.startsWith("[")) {
+    const close = trimmed.indexOf("]");
+    host = close === -1 ? trimmed : trimmed.slice(1, close);
+  } else if (trimmed.split(":").length === 2) {
+    const [name, port] = trimmed.split(":");
+    host = port !== undefined && isValidUrlPort(port) ? (name ?? "") : trimmed;
+  }
+  const decoded = decodeSegment(host) ?? host;
+  return decoded.split("%")[0]!.replace(/\.$/, "");
 }
 
 function normalizeAllowlistedRepo(entry: string): string {
@@ -453,9 +522,10 @@ function normalizeAllowlistedRepo(entry: string): string {
 // git:// are refused (unauthenticated, unencrypted transports). Userinfo is judged, not
 // stripped: a dash-leading or option-shaped user, password userinfo, multiple "@", or
 // "%" in the authority is refused, exactly as isSafeSubmoduleUrl refuses it, so such a
-// URL never reaches git/ssh. Percent-encoded path segments (repo%20name, owner%2Frepo)
-// are decoded before judging, bracketed IPv6 hosts and git+ssh/ssh+git schemes are
-// admitted, and underscores / a trailing dot in the host are normalized away.
+// URL never reaches git/ssh. Percent-encoded path segments are decoded before
+// judging (decoded whitespace/':'/'@'/';' are refused; encoded '-' etc. are
+// data), bracketed IPv6 hosts and git+ssh/ssh+git schemes are admitted, and
+// underscores inside labels / a trailing dot in the host are normalized away.
 function parseGitRemote(url: string): { readonly host: string; readonly repo: string } | undefined {
   const trimmed = url.trim();
   if (trimmed === "" || trimmed.startsWith("-") || /[\s\\#?\u0000-\u001f\u007f]/.test(trimmed)) {
@@ -512,7 +582,10 @@ function parseGitRemote(url: string): { readonly host: string; readonly repo: st
     decodedSegments.push(decoded);
   }
   const decodedPath = decodedSegments.join("/");
-  if (/[\\\u0000-\u001f\u007f?#]/.test(decodedPath)) {
+  // Whitespace (incl. decoded %20), colon/@/semicolon and other separators
+  // decoded from %XX are refused: only '/' splits owner/name, so a decoded
+  // ':' or '@' cannot smuggle a second authority into the repo segment.
+  if (/[\\\s:@;\u0000-\u001f\u007f?#]/.test(decodedPath)) {
     return undefined;
   }
   const repoMatch = REPO_PATTERN.exec(decodedPath);

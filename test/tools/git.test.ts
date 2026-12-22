@@ -27,7 +27,10 @@ const NETWORK_POLICY: Policy = {
 function fakeRunner(responses: Readonly<Record<string, { exitCode: number; stdout: string; stderr?: string }>>): GitRunner {
   return (argv, cwd) => {
     const key = argv.join(" ");
-    const found = responses[key] ?? responses[argv[0] ?? ""];
+    // The --file scan now passes the canonical absolute path; a canned
+    // "config --file .git/config.worktree --list" key matches any --file argv.
+    const fileKey = "config --file .git/config.worktree --list";
+    const found = responses[key] ?? (argv[1] === "--file" ? (responses[fileKey] ?? responses["config --file"]) : undefined) ?? responses[argv[0] ?? ""];
     if (found === undefined && key === "rev-parse --absolute-git-dir") {
       return Promise.resolve({ exitCode: 0, stdout: `${cwd}/.git\n`, stderr: "" });
     }
@@ -47,7 +50,7 @@ void test("git status runs its constructed argv between the audit pair", async (
   }
   assert.equal(outcome.value.exitCode, 0);
   assert.equal(outcome.value.output, "## main\n");
-  assert.deepEqual(h.gitRuns, [["config", "--local", "--list"], ["rev-parse", "--absolute-git-dir"], ["config", "--file", ".git/config.worktree", "--list"], ["config", "--worktree", "--list"], ["status", "--porcelain=v2", "--branch"]]);
+  assert.deepEqual(h.gitRuns, [["config", "--local", "--list"], ["rev-parse", "--absolute-git-dir"], ["config", "--file", join(h.ws, ".git", "config.worktree"), "--list"], ["config", "--worktree", "--list"], ["status", "--porcelain=v2", "--branch"]]);
   assert.deepEqual(h.phases(), ["admission", "result"]);
   const lines = h.auditLines();
   const first = lines[0];
@@ -74,7 +77,7 @@ void test("git argv construction: diff, log, branch_create, checkout, add, commi
   await h.dispatcher.call({ git: { op: "commit", message: "all of it" } });
   const configCheck = ["config", "--local", "--list"] as const;
   const gitDirCheck = ["rev-parse", "--absolute-git-dir"] as const;
-  const worktreeFileCheck = ["config", "--file", ".git/config.worktree", "--list"] as const;
+  const worktreeFileCheck = ["config", "--file", join(h.ws, ".git", "config.worktree"), "--list"] as const;
   const worktreeCheck = ["config", "--worktree", "--list"] as const;
   assert.deepEqual(h.gitRuns, [
     [...configCheck], [...gitDirCheck], [...worktreeFileCheck], [...worktreeCheck], ["diff", "--no-ext-diff", "--cached", "--", "doc.txt"],
@@ -152,7 +155,7 @@ void test("git push runs origin's current branch only, against the allowlisted r
   assert.deepEqual(h.gitRuns, [
     ["config", "--local", "--list"],
     ["rev-parse", "--absolute-git-dir"],
-    ["config", "--file", ".git/config.worktree", "--list"],
+    ["config", "--file", join(h.ws, ".git", "config.worktree"), "--list"],
     ["config", "--worktree", "--list"],
     ["symbolic-ref", "--short", "HEAD"],
     ["remote", "get-url", "--push", "origin"],
@@ -175,7 +178,7 @@ void test("git push refuses an unlisted repository and never runs the push argv"
   assert.deepEqual(h.gitRuns, [
     ["config", "--local", "--list"],
     ["rev-parse", "--absolute-git-dir"],
-    ["config", "--file", ".git/config.worktree", "--list"],
+    ["config", "--file", join(h.ws, ".git", "config.worktree"), "--list"],
     ["config", "--worktree", "--list"],
     ["symbolic-ref", "--short", "HEAD"],
     ["remote", "get-url", "--push", "origin"],
@@ -316,7 +319,7 @@ void test("git refuses config.worktree hostile keys under every git-true spellin
       }),
     });
     assert.deepEqual(await plantedOff.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), flagLine.trim());
-    assert.ok(plantedOff.gitRuns.some((argv) => argv.join(" ") === "config --file .git/config.worktree --list"), "direct worktree read runs even when the extension is off");
+    assert.ok(plantedOff.gitRuns.some((argv) => argv[1] === "--file" && argv[2]?.endsWith(join(".git", "config.worktree"))), "direct worktree read runs even when the extension is off");
   }
 });
 
@@ -378,11 +381,11 @@ void test("git admits and scans an absolute gitdir outside the bound root, fails
       status: { exitCode: 0, stdout: "## main\n" },
     }),
   });
-  const outsideOutcome = await outside.dispatcher.call({ git: { op: "status" } });
-  if (outsideOutcome.outcome !== "done" || outsideOutcome.tool !== "git") {
-    assert.fail("expected a done status for an out-of-root gitdir with a benign config.worktree scan");
-  }
-  assert.ok(outside.gitRuns.some((argv) => argv.join(" ") === "config --file /tmp/evil-gitdir/config.worktree --list"), "the out-of-root gitdir's config.worktree was scanned at its canonical path");
+  // An arbitrary out-of-root gitdir (no linked-worktree commondir proof) is
+  // refused before any --file read: a hostile .git file cannot define the
+  // scan location.
+  assert.deepEqual(await outside.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+  assert.ok(!outside.gitRuns.some((argv) => argv[1] === "--file"), "the out-of-root gitdir was never read");
 
   for (const revParse of [
     { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
@@ -451,11 +454,16 @@ void test("git non-repo paths fail through the op, not POLICY_DENIED, when local
       status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
     }),
   });
-  // A successful (empty) local listing followed by a rev-parse failure is an
-  // unresolvable gitdir in a repository: fail closed rather than skipping the
-  // worktree scans (the both-fail case above still fails through the op).
-  assert.deepEqual(await emptyLocal.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
-  assert.deepEqual(emptyLocal.gitRuns, [["config", "--local", "--list"], ["rev-parse", "--absolute-git-dir"]]);
+  // A successful-but-empty local listing with a failing rev-parse is a
+  // non-repository result: the op reports git's failure (done, exit 128),
+  // not POLICY_DENIED. A non-empty listing + unresolvable gitdir still fails
+  // closed (covered above).
+  const emptyOutcome = await emptyLocal.dispatcher.call({ git: { op: "status" } });
+  if (emptyOutcome.outcome !== "done" || emptyOutcome.tool !== "git") {
+    assert.fail("expected a done outcome carrying the status failure for an empty local listing");
+  }
+  assert.equal(emptyOutcome.value.exitCode, 128);
+  assert.deepEqual(emptyLocal.gitRuns, [["config", "--local", "--list"], ["rev-parse", "--absolute-git-dir"], ["status", "--porcelain=v2", "--branch"]]);
 });
 
 void test("git refuses a config.worktree symlinked outside the bound root without reading it", async (t) => {
@@ -466,7 +474,7 @@ void test("git refuses a config.worktree symlinked outside the bound root withou
     }),
   });
   mkdirSync(join(h.ws, ".git"), { recursive: true });
-  const outsidePath = join(dirname(h.ws), "outside-config.worktree");
+  const outsidePath = join(dirname(h.ws), `outside-config-${process.pid}-${Date.now()}.worktree`);
   writeFileSync(outsidePath, "filter.x.smudge=evil %f\n");
   symlinkSync(outsidePath, join(h.ws, ".git", "config.worktree"));
   assert.deepEqual(await h.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
@@ -558,11 +566,11 @@ void test("git admits and scans a relative gitdir outside the bound root and nor
       status: { exitCode: 0, stdout: "## main\n" },
     }),
   });
-  const escapingOutcome = await escaping.dispatcher.call({ git: { op: "status" } });
-  if (escapingOutcome.outcome !== "done" || escapingOutcome.tool !== "git") {
-    assert.fail("expected a done status for an out-of-root linked-worktree gitdir");
-  }
-  assert.ok(escaping.gitRuns.some((argv) => argv[1] === "--file" && argv.join(" ").includes("outside-gitdir/config.worktree")), "the out-of-root gitdir's config.worktree was scanned");
+  // A relative gitdir escaping the root without linked-worktree proof
+  // (a commondir file under a worktrees/<name> directory) is refused before
+  // any --file read: a hostile .git file cannot define the scan location.
+  assert.deepEqual(await escaping.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+  assert.ok(!escaping.gitRuns.some((argv) => argv[1] === "--file"), "the escaping gitdir was never read");
   const escapingHostile = makeHarness(t, {
     gitRunner: (argv, cwd) => {
       const key = argv.join(" ");
@@ -709,6 +717,49 @@ void test("git log defaults, branch_list, and output truncation", async (t) => {
     ["log", "--oneline", "-10"],
     ["branch", "--format=%(refname:short)"],
   ]);
+});
+
+void test("git admits normalized, IPv6, and percent-encoded allowlisted submodule remotes and refuses decoded separators and duplicate hostile keys", async (t) => {
+  const statusWith = (policy: Policy, listing: string): Harness =>
+    makeHarness(t, {
+      policy,
+      gitRunner: fakeRunner({
+        "config --local --list": { exitCode: 0, stdout: listing },
+        status: { exitCode: 0, stdout: "## main\n" },
+      }),
+    });
+  const expectDone = async (h: Harness, label: string): Promise<void> => {
+    const outcome = await h.dispatcher.call({ git: { op: "status" } });
+    if (outcome.outcome !== "done" || outcome.tool !== "git") {
+      assert.fail(`expected a done status for ${label}`);
+    }
+  };
+  // Uppercase scheme/host, trailing-dot host, and explicit :443 normalize to github.com.
+  await expectDone(statusWith(NETWORK_POLICY, "submodule.ok.url=HTTPS://git@GITHUB.COM.:443/swcstudiospace/agent-realm.git\n"), "uppercase HTTPS://GITHUB.COM.:443 submodule URL");
+  // Percent-encoded '-' in the repo segment decodes to the allowlisted name.
+  await expectDone(statusWith(NETWORK_POLICY, "submodule.ok.url=https://github.com/swcstudiospace/agent%2Drealm.git\n"), "percent-encoded repo name");
+  // IPv6: bracketed remote matches bracketed-with-port, unbracketed, and scp allowlist entries.
+  const ipv6Policy = (hosts: string[]): Policy => ({ ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts } });
+  await expectDone(statusWith(ipv6Policy(["[2001:db8::1]:2222"]), "submodule.ok.url=ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git\n"), "bracketed IPv6 remote with bracketed/port allowlist entry");
+  await expectDone(statusWith(ipv6Policy(["2001:db8::1"]), "submodule.ok.url=ssh://git@[2001:db8::1]:2222/swcstudiospace/agent-realm.git\n"), "bracketed IPv6 remote with unbracketed allowlist entry");
+  await expectDone(statusWith(ipv6Policy(["[2001:db8::1]"]), "submodule.ok.url=git@[2001:db8::1]:swcstudiospace/agent-realm.git\n"), "scp-shaped IPv6 submodule URL");
+  // Refusals: decoded whitespace/colon/@ separators, loopback IPv6 even when
+  // allowlisted, and a hostile first duplicate submodule URL key (every line
+  // is judged; last-value-wins does not rescue it).
+  const hostileListings = [
+    "submodule.evil.url=https://github.com/swcstudiospace/agent%20realm.git\n",
+    "submodule.evil.url=https://github.com/swcstudiospace%3Aevil/agent-realm.git\n",
+    "submodule.evil.url=https://github.com/swcstudiospace%40evil/agent-realm.git\n",
+    "submodule.evil.url=https://evil.example/swcstudiospace/agent-realm.git\nsubmodule.evil.url=https://github.com/swcstudiospace/agent-realm.git\n",
+  ];
+  for (const listing of hostileListings) {
+    assert.deepEqual(await statusWith(NETWORK_POLICY, listing).dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), listing.trim());
+  }
+  assert.deepEqual(
+    await statusWith(ipv6Policy(["[::1]"]), "submodule.evil.url=ssh://git@[::1]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } }),
+    refusal("git", "POLICY_DENIED", false),
+    "loopback IPv6 refused even when allowlisted",
+  );
 });
 
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {
