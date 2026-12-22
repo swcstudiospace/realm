@@ -107,7 +107,7 @@ function ipv6Groups(inner: string): number[] | undefined {
   // Embedded IPv4 (::ffff:127.0.0.1) and zone ids are not syntactically
   // admitted here; the unspecified/loopback/link-local/mapped refusals are
   // layered on in isValidIpv6.
-  if (inner === "" || inner.includes("%") || inner.includes(".")) {
+  if (inner === "" || inner === ":" || inner.includes("%") || inner.includes(".")) {
     return undefined;
   }
   const halves = inner.split("::");
@@ -230,6 +230,24 @@ function isValidUrlHostPort(hostPort: string): boolean {
   return parts.length === 1 || isValidUrlPort(parts[1] ?? "");
 }
 
+// F-3/F-4: exactly owner/name raw segments (no empty segment from "//"),
+// decoded here so this judgement alone never admits an encoded separator
+// (%2F/%5C/%20/%3A/%40) or an encoded dot segment (%2e%2e) that
+// parseGitRemote would refuse after decoding.
+function hasExactOwnerRepoSegments(rawPath: string): boolean {
+  const segments = rawPath.replace(/\/$/, "").split("/");
+  if (segments.length !== 2 || segments.some((part) => part === "")) {
+    return false;
+  }
+  const decoded = segments.map((part) => decodeSegment(part));
+  if (decoded.some((part) => part === undefined || part === "." || part === ".." || /[/\\\s:@;\u0000-\u001f\u007f?#]/.test(part ?? ""))) {
+    return false;
+  }
+  const owner = decoded[0] ?? "";
+  const name = (decoded[1] ?? "").replace(/\.git$/i, "");
+  return owner.length >= 1 && owner.length <= 100 && name.length >= 1 && name.length <= 100;
+}
+
 function isSafeSubmoduleUrl(value: string): boolean {
   const trimmed = value.trim();
   // Backslash, control characters, and '#'/'?' fragments can make git/ssh
@@ -259,10 +277,10 @@ function isSafeSubmoduleUrl(value: string): boolean {
     if (authority === "" || authority.includes("%") || !urlPath.startsWith("/") || urlPath.length < 2) {
       return false;
     }
-    // Require exactly owner/name: '/a' and '//x' carry fewer segments and
-    // '/a/b/c' more than parseGitRemote's REPO_PATTERN admits, so the two
-    // judgements agree on admissibility (F-5).
-    if (urlPath.slice(1).split("/").filter((part) => part !== "").length !== 2) {
+    // Require exactly owner/name: '/a', '//owner/repo' (empty segment) and
+    // '/a/b/c' do not match parseGitRemote's REPO_PATTERN, and encoded
+    // separators/dot segments are refused decoded (F-3/F-4).
+    if (!hasExactOwnerRepoSegments(urlPath.slice(1))) {
       return false;
     }
     if (authority.indexOf("@") !== authority.lastIndexOf("@")) {
@@ -283,9 +301,8 @@ function isSafeSubmoduleUrl(value: string): boolean {
     return false;
   }
   const scpPath = scp[3] ?? "";
-  // Exactly owner/name, matching parseGitRemote's REPO_PATTERN (F-5).
-  const scpSegments = scpPath.replace(/\/$/, "").split("/");
-  return URL_USER_PATTERN.test(scp[1] ?? "") && !(scp[2] ?? "").includes("%") && isValidUrlHostPort(scp[2] ?? "") && scpPath !== "" && !scpPath.startsWith("-") && scpSegments.length === 2 && scpSegments.every((part) => part !== "");
+  // Exactly owner/name, matching parseGitRemote's REPO_PATTERN (F-3/F-4).
+  return URL_USER_PATTERN.test(scp[1] ?? "") && !(scp[2] ?? "").includes("%") && isValidUrlHostPort(scp[2] ?? "") && scpPath !== "" && !scpPath.startsWith("-") && hasExactOwnerRepoSegments(scpPath);
 }
 
 function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, boundRoot: string, credentials?: GitCredentialsPolicy): boolean {
@@ -632,9 +649,6 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
 
 async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<GitRunOutcome>, isNetwork: boolean, boundRoot: string, credentials?: GitCredentialsPolicy): Promise<void> {
   const outcome = await run(["config", "--local", "--list"]);
-  if (outcome.exitCode !== 0) {
-    return;
-  }
   const scan = (stdout: string): void => {
     for (const line of stdout.split("\n")) {
       if (line === "") {
@@ -648,7 +662,6 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       }
     }
   };
-  scan(outcome.stdout);
   // F-7: in-process fd read of an existing config.worktree (O_NOFOLLOW on the
   // canonical path, dev/ino rechecked against lstat, realpath rechecked after
   // the read). A missing file is a no-op; an existing but unreadable or
@@ -776,6 +789,21 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
     }
     scanMainConfigFileInProcess(candidate);
   };
+  if (outcome.exitCode !== 0) {
+    // F-7: a failing --local must not skip the worktree judgement: scan the
+    // default/resolved main config and config.worktree in-process (missing
+    // files keep the pass-through to the op's own failure).
+    scanDefaultMainConfigInProcess();
+    const lexicalWorktree = join(boundRoot, ".git", "config.worktree");
+    let worktreeEntry: ReturnType<typeof lstatSync> | undefined;
+    try { worktreeEntry = lstatSync(lexicalWorktree); } catch { worktreeEntry = undefined; }
+    if (worktreeEntry !== undefined) {
+      if (worktreeEntry.isSymbolicLink()) throw makeRealmError("POLICY_DENIED");
+      scanWorktreeFileInProcess(canonicalizePath(lexicalWorktree));
+    }
+    return;
+  }
+  scan(outcome.stdout);
   // Read the worktree scope directly on every scan, unconditionally: a runner
   // that pins the extension off never reports it, git ignores the file when
   // the flag is off only under that pin, and duplicate flag spellings are
@@ -873,6 +901,12 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   // needs the runner pin (extensions.worktreeConfig=false) to hold, which
   // production applies and tests fake.
   scanMainConfigFileInProcess(candidate);
+  // F-15: a symlinked config.worktree is refused like a symlinked main config.
+  let lexicalWtEntry: ReturnType<typeof lstatSync> | undefined;
+  try { lexicalWtEntry = lstatSync(worktreeFilePath); } catch { lexicalWtEntry = undefined; }
+  if (lexicalWtEntry?.isSymbolicLink()) {
+    throw makeRealmError("POLICY_DENIED");
+  }
   scanWorktreeFileInProcess(canonicalWorktree);
   const worktreeExistsBefore = existsSync(canonicalWorktree);
   const worktreeFileOutcome = await run(["config", "--file", canonicalWorktree, "--list"]);

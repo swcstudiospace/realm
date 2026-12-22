@@ -32,7 +32,7 @@ function fakeRunner(responses: Readonly<Record<string, { exitCode: number; stdou
     const fileKey = "config --file .git/config.worktree --list";
     const found = responses[key] ?? (argv[1] === "--file" ? (responses[fileKey] ?? responses["config --file"]) : undefined) ?? responses[argv[0] ?? ""];
     if (found === undefined && key === "rev-parse --absolute-git-dir") {
-      return Promise.resolve({ exitCode: 0, stdout: `${cwd}/.git\n`, stderr: "" });
+      return Promise.resolve({ exitCode: 128, stdout: "", stderr: "fatal: fakeRunner requires a canned rev-parse response\n" });
     }
     return Promise.resolve({
       exitCode: found?.exitCode ?? 0,
