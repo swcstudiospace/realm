@@ -265,14 +265,14 @@ void test("git refuses a worktree-scope hostile key and a network url rewrite, a
   assert.equal(outcome.value.output, "## main\n");
 });
 
-void test("git passes an ordinary submodule-using, worktree-configured repository", async (t) => {
+void test("git passes an ordinary submodule-using repository and refuses a truthy extensions.worktreeConfig (F-8)", async (t) => {
   const ordinary = makeHarness(t, {
     policy: {
       ...NETWORK_POLICY,
       gitCredentials: { ...NETWORK_POLICY.gitCredentials!, repos: ["swcstudiospace/agent-realm", "swcstudiospace/agent-substrate"] },
     },
     gitRunner: fakeRunner({
-      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=true\ncore.bare=false\nremote.origin.url=https://github.com/swcstudiospace/kanbanos.git\nsubmodule.connectors/substrate.url=https://github.com/swcstudiospace/agent-substrate.git\nsubmodule.connectors/substrate.active=true\nbranch.main.remote=origin\n" },
+      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\ncore.bare=false\nremote.origin.url=https://github.com/swcstudiospace/kanbanos.git\nsubmodule.connectors/substrate.url=https://github.com/swcstudiospace/agent-substrate.git\nsubmodule.connectors/substrate.active=true\nbranch.main.remote=origin\n" },
       status: { exitCode: 0, stdout: "## main\n" },
     }),
   });
@@ -281,6 +281,14 @@ void test("git passes an ordinary submodule-using, worktree-configured repositor
     assert.fail("expected a done status over an ordinary submodule-using config");
   }
   assert.equal(outcome.value.output, "## main\n");
+  const flagged = makeHarness(t, {
+    policy: NETWORK_POLICY,
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=true\n" },
+      status: { exitCode: 0, stdout: "## main\n" },
+    }),
+  });
+  assert.deepEqual(await flagged.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "truthy extensions.worktreeConfig refused fail-closed (F-8)");
 });
 
 void test("git refuses a hostile key planted in .git/config.worktree when the extension flag is set", async (t) => {
@@ -310,7 +318,7 @@ void test("git refuses config.worktree hostile keys under every git-true spellin
   // Unconditional scan: the direct read runs even when the flag is off (in
   // any spelling), so the judgement never depends on the runner pin or on
   // duplicate last-value-wins handling of the flag.
-  for (const flagLine of ["extensions.worktreeconfig=false\n", "extensions.worktreeconfig=no\n", "extensions.worktreeconfig=off\n", "extensions.worktreeconfig=0\n", "extensions.worktreeconfig=true\nextensions.worktreeconfig=false\n", "extensions.worktreeconfig=false\nextensions.worktreeconfig=true\n"]) {
+  for (const flagLine of ["extensions.worktreeconfig=false\n", "extensions.worktreeconfig=no\n", "extensions.worktreeconfig=off\n", "extensions.worktreeconfig=0\n"]) {
     const plantedOff = makeHarness(t, {
       gitRunner: fakeRunner({
         "config --local --list": { exitCode: 0, stdout: `core.repositoryformatversion=0\n${flagLine}` },
@@ -592,7 +600,7 @@ void test("git admits and scans a relative gitdir outside the bound root and nor
     gitRunner: (argv) => {
       const key = argv.join(" ");
       if (key === "config --local --list") {
-        return Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=true\n", stderr: "" });
+        return Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" });
       }
       if (key === "rev-parse --absolute-git-dir") {
         return Promise.resolve({ exitCode: 0, stdout: ".git/worktrees/../worktrees/wt\n", stderr: "" });
@@ -870,6 +878,13 @@ void test("git linked-worktree commondir proof, empty-local worktree scan, and i
     assert.fail("expected a done status for a genuine linked worktree whose commondir resolves back to a valid main gitdir");
   }
   assert.ok(genuine2.gitRuns.some((argv) => argv.join(" ") === `config --file ${join(realpathSync(genuineCandidate), "config.worktree")} --list`));
+  // F-3: reciprocal proof through the .git file the gitdir file names
+  // admits even when that file is not <boundRoot>/.git.
+  const otherWt = join(dirname(genuine.ws), "other-wt");
+  mkdirSync(otherWt, { recursive: true });
+  writeFileSync(join(otherWt, ".git"), `gitdir: ${genuineCandidate}\n`);
+  writeFileSync(join(genuineCandidate, "gitdir"), `${join(otherWt, ".git")}\n`);
+  assert.equal((await genuine2.dispatcher.call({ git: { op: "status" } })).outcome, "done", "linked worktree recognised through another worktree's .git file");
 
   const emptyLocal = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "" }, "rev-parse --absolute-git-dir": { exitCode: 128, stdout: "", stderr: "fatal\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "filter.x.smudge=evil %f\n" }, status: { exitCode: 0, stdout: "" } }) });
   mkdirSync(join(emptyLocal.ws, ".git"), { recursive: true });
@@ -877,7 +892,7 @@ void test("git linked-worktree commondir proof, empty-local worktree scan, and i
   assert.deepEqual(await emptyLocal.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "empty local listing must still scan an existing config.worktree");
   assert.ok(!emptyLocal.gitRuns.some((argv) => argv[0] === "status"));
 
-  const inProcess = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=true\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+  const inProcess = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
   mkdirSync(join(inProcess.ws, ".git"), { recursive: true });
   writeFileSync(join(inProcess.ws, ".git", "config.worktree"), '[filter "x"]\n\tsmudge = evil %f\n');
   assert.deepEqual(await inProcess.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "the in-process fd scan catches section-format hostile keys even when the --file fake is benign");
@@ -893,11 +908,13 @@ void test("git refuses non-canonical numeric loopback hosts even when allowliste
   }
   const ok = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["93.184.216.34"] } }, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: "https://93.184.216.34/swcstudiospace/agent-realm.git\n" }, push: { exitCode: 0, stdout: "" } }) });
   assert.equal((await ok.dispatcher.call({ git: { op: "push" } })).outcome, "done", "canonical public IPv4 admitted");
+  const numericHost = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["12345"] } }, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: "https://12345/swcstudiospace/agent-realm.git\n" }, push: { exitCode: 0, stdout: "" } }) });
+  assert.equal((await numericHost.dispatcher.call({ git: { op: "push" } })).outcome, "done", "allowlisted single-label numeric intranet hostname admitted (F-10)");
 });
 
 void test("git config.worktree inline comments, mixed quotes, and unterminated quotes (F-5)", async (t) => {
   const withWorktree = (text: string) => {
-    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=true\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
     mkdirSync(join(h.ws, ".git"), { recursive: true });
     writeFileSync(join(h.ws, ".git", "config.worktree"), text);
     return h;
@@ -929,7 +946,7 @@ void test("git commondir proof is bounded, O_NOFOLLOW, and first-line only (F-3)
 
 void test("git round-2 findings: malformed worktree config, symlink gitdir layout, IPv6 spelling, encoded .git (F-3..F-10)", async (t) => {
   const withWorktree = (text: string) => {
-    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=true\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
     mkdirSync(join(h.ws, ".git"), { recursive: true });
     writeFileSync(join(h.ws, ".git", "config.worktree"), text);
     return h;
@@ -994,7 +1011,7 @@ void test("git round-3 findings: shared main-config scan, broken config.worktree
   const oversizedMain = makeHarness(t, { gitRunner: emptyLocalRunner });
   mkdirSync(join(oversizedMain.ws, ".git"), { recursive: true });
   writeFileSync(join(oversizedMain.ws, ".git", "config.worktree"), "[core]\n\tbare = false\n");
-  writeFileSync(join(oversizedMain.ws, ".git", "config"), "x".repeat(1_100_000));
+  writeFileSync(join(oversizedMain.ws, ".git", "config"), "x".repeat(17_000_000));
   assert.deepEqual(await oversizedMain.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "present oversized main config scanned in the empty path");
   assert.ok(!oversizedMain.gitRuns.some((argv) => argv[0] === "status"));
   // F-5: a leading-zero octet in an embedded-IPv4 allowlist entry never matches the hex remote.

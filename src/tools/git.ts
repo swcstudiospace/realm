@@ -284,7 +284,7 @@ function hasExactOwnerRepoSegments(rawPath: string): boolean {
     return false;
   }
   const decoded = segments.map((part) => decodeSegment(part));
-  if (decoded.some((part) => part === undefined || part === "." || part === ".." || /[/\\\s:@;\u0000-\u001f\u007f?#]/.test(part ?? ""))) {
+  if (decoded.some((part) => part === undefined || part === "." || part === ".." || /[/\\\s:@;\u0000-\u001f\u007f?#]/.test(part ?? "") || /%(?:2e|2f|5c|3a|40)/i.test(part ?? ""))) {
     return false;
   }
   const owner = decoded[0] ?? "";
@@ -366,13 +366,17 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
   if (lower === "gpg.program" || lower === "gpg.ssh.program" || lower === "commit.gpgsign" || lower === "gpg.format" || (lower.startsWith("gpg.") && lower.endsWith(".program"))) {
     return true;
   }
-  // extensions.worktreeConfig is a layout flag, not a command: the runner pins it off for
-  // its own invocations (-c extensions.worktreeConfig=false in git-broker-host.ts), so the
-  // key cannot pull config into a daemon git run, and assertLocalConfigSafe reads
-  // .git/config.worktree directly on every scan, so the judgement depends on neither
-  // that pin, the flag's value (including duplicate last-value-wins spellings), nor a
-  // runner reporting that scope. Ordinary worktree-using
-  // repositories (git worktree writes this key itself) stay admissible.
+  // F-8: refuse a truthy extensions.worktreeConfig outright (defense in
+  // depth). The unconditional config.worktree scan below and the runner's
+  // -c extensions.worktreeConfig=false pin make a truthy flag unnecessary
+  // to admit, and fail-closed refusal of the flag itself keeps a swapped-in
+  // config.worktree unread even if that pin ever regresses in another
+  // runner. A valueless key (value "" from --list, "true" in-process) and
+  // every git-true spelling (true/yes/on/nonzero integer) count as truthy.
+  if (lower === "extensions.worktreeconfig") {
+    const flagValue = value.trim().toLowerCase();
+    return flagValue === "" || flagValue === "true" || flagValue === "yes" || flagValue === "on" || (/^-?\d+$/.test(flagValue) && Number.parseInt(flagValue, 10) !== 0);
+  }
   // Working-tree and repository redirection (F-4): a bare repository or a worktree pointing
   // anywhere but the bound root would move every later op's tree outside it. The judgement is
   // value-aware because every ordinary repository's local config carries core.bare=false.
@@ -586,6 +590,13 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
       throw makeRealmError("POLICY_DENIED");
     }
     const rawKey = (withValue ?? valueless)?.[1] ?? "";
+    // F-5: inside a section a dotted key is a gitconfig error (dots are the
+    // section/key separator, never part of a key name), so fail closed
+    // instead of judging a flattened key git would never produce here.
+    // A dotted key with no section is an already-flattened --list line.
+    if (rawKey.includes(".") && section !== "") {
+      throw makeRealmError("POLICY_DENIED");
+    }
     const value = withValue === null ? "true" : parseWorktreeConfigValue(withValue[2] ?? "");
     const key = rawKey.includes(".")
       ? rawKey.toLowerCase()
@@ -692,18 +703,23 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
   if (gitdirContent === undefined || gitdirContent === "" || /[\u0000-\u001f\u007f]/.test(gitdirContent)) {
     return undefined;
   }
-  if (canonicalizePath(isAbsolute(gitdirContent) ? gitdirContent : resolve(candidate, gitdirContent)) !== canonicalizePath(join(root, ".git"))) {
-    return undefined;
-  }
-  const dotGitContent = readFirstLineBounded(join(root, ".git"));
-  if (dotGitContent === undefined || !dotGitContent.startsWith("gitdir:")) {
-    return undefined;
-  }
-  const dotGitTarget = dotGitContent.slice("gitdir:".length).trim();
-  if (dotGitTarget === "" || /[\u0000-\u001f\u007f]/.test(dotGitTarget)) {
-    return undefined;
-  }
-  if (canonicalizePath(isAbsolute(dotGitTarget) ? dotGitTarget : resolve(root, dotGitTarget)) !== candidate) {
+  // F-3: the gitdir file names the linked worktree's .git *file*, which
+  // need not be <boundRoot>/.git (boundRoot may be the main root while the
+  // candidate is a linked gitdir naming another worktree's .git file, and
+  // symlinked roots canonicalize differently). Proof is reciprocal naming
+  // through whichever .git file the gitdir file points at, or through
+  // <boundRoot>/.git as before; requiring exactly <boundRoot>/.git refused
+  // legitimate linked worktrees in those shapes.
+  const gitdirTarget = canonicalizePath(isAbsolute(gitdirContent) ? gitdirContent : resolve(candidate, gitdirContent));
+  const namesCandidate = (file: string): boolean => {
+    const content = readFirstLineBounded(file);
+    if (content === undefined || !content.startsWith("gitdir:")) {
+      return false;
+    }
+    const target = content.slice("gitdir:".length).trim();
+    return target !== "" && !/[\u0000-\u001f\u007f]/.test(target) && canonicalizePath(isAbsolute(target) ? target : resolve(dirname(file), target)) === candidate;
+  };
+  if (!namesCandidate(gitdirTarget) && !(gitdirTarget === canonicalizePath(join(root, ".git")) && namesCandidate(join(root, ".git")))) {
     return undefined;
   }
   return main;
@@ -736,7 +752,7 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
     } catch {
       return;
     }
-    if (before.isSymbolicLink() || !before.isFile() || before.size > 1_048_576) {
+    if (before.isSymbolicLink() || !before.isFile() || before.size > 16_777_216) {
       throw makeRealmError("POLICY_DENIED");
     }
     let fd: number;
@@ -747,7 +763,7 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
     }
     try {
       const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > 1_048_576) {
+      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > 16_777_216) {
         throw makeRealmError("POLICY_DENIED");
       }
       const buffer = Buffer.alloc(Math.max(opened.size, 1));
@@ -1033,6 +1049,16 @@ function isLoopbackHostName(host: string): boolean {
   if (host === "localhost" || host.endsWith(".localhost") || host === "0.0.0.0") {
     return true;
   }
+  // F-10: a single canonical decimal label (e.g. an intranet host named
+  // "12345") is a hostname, not an inet_aton IPv4 spelling, so it stays
+  // admissible when allowlisted — except the single-number encodings of
+  // the unspecified address (0) and loopback 127.0.0.0/8 (2130706433),
+  // which remain refused. Hex/octal and dotted numeric forms below stay
+  // refused as non-canonical IP spellings.
+  if (/^(?:0|[1-9]\d*)$/.test(host)) {
+    const numeric = Number(host);
+    return numeric === 0 || (numeric <= 4294967295 && Math.floor(numeric / 16777216) === 127);
+  }
   // inet_aton numeric forms (127.1, 2130706433, 0x7f000001, 0177.0.0.1) are
   // interpreted as IPv4 by getaddrinfo-based resolvers. Refuse every
   // all-numeric host that is not a canonical dotted quad, and refuse
@@ -1208,7 +1234,7 @@ function parseGitRemote(url: string): { readonly host: string; readonly repo: st
     const decoded = decodeSegment(segment);
     // F-5: '/' only separates owner/name before decoding; a decoded %2F
     // inside a segment is a smuggled separator, not a path split.
-    if (decoded === undefined || decoded.includes("/") || decoded === "." || decoded === "..") {
+    if (decoded === undefined || decoded.includes("/") || decoded === "." || decoded === ".." || /%(?:2e|2f|5c|3a|40)/i.test(decoded)) {
       return undefined;
     }
     decodedSegments.push(decoded);
