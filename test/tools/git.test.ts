@@ -1146,7 +1146,7 @@ void test("git round-5 findings: in-root commondir proof, quoted/comment continu
   writeFileSync(join(dirCand, "HEAD"), "ref: refs/heads/wt\n");
   writeFileSync(join(dirCand, "commondir"), "../..\n");
   writeFileSync(join(dirCand, "gitdir"), `${dirMain}\n`);
-  assert.equal((await dirBound.dispatcher.call({ git: { op: "status" } })).outcome, "done", "in-root main with .git directory admitted without reciprocal .git-file proof (F-4)");
+  assert.deepEqual(await dirBound.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "in-root main with .git directory and no reciprocal .git-file proof refused (F-3)");
 });
 
 void test("git round-6 findings: linked fail/empty worktree scan, traversal submodule names, symlinked layout (F-4/F-5/F-6)", async (t) => {
@@ -1228,6 +1228,25 @@ void test("git round-6 findings: linked fail/empty worktree scan, traversal subm
   const oversizedGitFile = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 128, stdout: "", stderr: "fatal\n" }, status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" } }) });
   writeFileSync(join(oversizedGitFile.ws, ".git"), `gitdir: ${"x".repeat(9000)}\n`);
   assert.equal((await oversizedGitFile.dispatcher.call({ git: { op: "status" } })).outcome, "done", "oversized .git file keeps non-repo pass-through");
+});
+
+void test("git round-7 findings: planted in-root commondir and percent-encoded hosts refused (F-3/F-4)", async (t) => {
+  const planted = makeHarness(t, { gitRunner: (a, cwd) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${join(realpathSync(cwd), "fake-main", "worktrees", "wt")}\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+  const fakeMain = join(realpathSync(planted.ws), "fake-main");
+  const cand = join(fakeMain, "worktrees", "wt");
+  mkdirSync(join(fakeMain, "objects"), { recursive: true });
+  mkdirSync(join(fakeMain, "refs"), { recursive: true });
+  mkdirSync(cand, { recursive: true });
+  writeFileSync(join(fakeMain, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(fakeMain, "config"), "[core]\n\trepositoryformatversion = 0\n");
+  writeFileSync(join(cand, "HEAD"), "ref: refs/heads/wt\n");
+  writeFileSync(join(cand, "commondir"), `${fakeMain}\n`);
+  assert.deepEqual(await planted.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "planted in-root commondir without reciprocal proof refused");
+  assert.ok(!planted.gitRuns.some((a) => a[0] === "status"), "no op argv ran for planted in-root commondir");
+  for (const listing of ["submodule.ok.url=ssh://git@%67ithub.com/swcstudiospace/agent-realm.git\n", "submodule.ok.url=git@git%2Dhub.com:swcstudiospace/agent-realm.git\n", "submodule.ok.url=https://github%252ecom/swcstudiospace/agent-realm.git\n"]) {
+    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: listing }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), listing.trim());
+  }
 });
 
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {

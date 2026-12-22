@@ -296,7 +296,7 @@ function isValidUrlHostPort(hostPort: string): boolean {
   // overlong hostname parseGitRemote would refuse.
   const hostName = parts[0] ?? "";
   const decodedHost = decodeSegment(hostName);
-  if (decodedHost === undefined || !URL_HOST_PATTERN.test(decodedHost) || stripOneTrailingDot(decodedHost).length > MAX_REMOTE_HOST_LENGTH || stripOneTrailingDot(hostName).length > MAX_REMOTE_HOST_LENGTH) {
+  if (hostName.includes("%") || decodedHost === undefined || decodedHost.includes("%") || !URL_HOST_PATTERN.test(decodedHost) || stripOneTrailingDot(decodedHost).length > MAX_REMOTE_HOST_LENGTH || stripOneTrailingDot(hostName).length > MAX_REMOTE_HOST_LENGTH) {
     return false;
   }
   return parts.length === 1 || isValidUrlPort(parts[1] ?? "");
@@ -742,7 +742,10 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
   }
   const mainLexical = isAbsolute(content) ? resolve(content) : resolve(candidate, content);
   const main = canonicalizePath(mainLexical);
-  if (canonicalizePath(join(main, "worktrees", basename(candidate))) !== candidate) {
+  // F-3: candidate must be exactly <main>/worktrees/<basename> lexically
+  // on canonical strings; canonicalizing the join would let a symlinked
+  // worktrees dir alias a planted fake main onto the real candidate.
+  if (dirname(candidate) !== join(main, "worktrees")) {
     return undefined;
   }
   // F-3: an in-root main needs the same reciprocal proof as an out-of-root
@@ -782,15 +785,11 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
   if (!isRegularFile(join(candidate, "HEAD"))) {
     return undefined;
   }
-  // F-4/F-11 (round 7): the in-root shortcut applies only when the
-  // candidate itself is also inside the bound root (the standard
-  // '<root>/.git/worktrees/<wt>' layout where main .git is a directory and
-  // no reciprocal .git file exists). A candidate canonicalizing outside
-  // the root (e.g. via a symlinked worktrees dir) whose commondir points
-  // at an in-root main still needs the reciprocal proof below.
-  if ((main === root || main.startsWith(`${root}${sep}`)) && (candidate === root || candidate.startsWith(`${root}${sep}`))) {
-    return main;
-  }
+  // F-3: no in-root shortcut. A planted in-root candidate with a crafted
+  // commondir and regular HEAD/config/objects/refs (all plantable inside
+  // the workspace) must not redirect the main-config scan to an
+  // attacker-chosen in-root gitdir; the reciprocal proof below, anchored
+  // at the bound root's .git file, is required in-root too.
   const gitdirContent = readFirstLineBounded(join(candidate, "gitdir"));
   if (gitdirContent === undefined || gitdirContent === "" || /[\u0000-\u001f\u007f]/.test(gitdirContent)) {
     return undefined;
@@ -913,7 +912,7 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       if (commondir === "" || commondir.startsWith("-") || /[\u0000-\u001f\u007f]/.test(commondir)) {
         throw makeRealmError("POLICY_DENIED");
       }
-      const resolved = canonicalizePath(resolve(candidateGitDir, commondir));
+      const resolved = canonicalizePath(isAbsolute(commondir) ? resolve(commondir) : resolve(candidateGitDir, commondir));
       // F-10: bound the commondir resolution as linkedWorktreeMainGitDir
       // does. Inside the root it is the ordinary linked-worktree layout;
       // outside it is admitted only on that function's reciprocal proof
@@ -1280,7 +1279,7 @@ function normalizeRemoteHost(hostPort: string): string | undefined {
     return undefined;
   }
   const decoded = decodeSegment(parts[0] ?? "");
-  if (decoded === undefined) {
+  if (decoded === undefined || (parts[0] ?? "").includes("%") || decoded.includes("%")) {
     return undefined;
   }
   const host = stripOneTrailingDot(decoded.toLowerCase());
