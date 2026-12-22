@@ -268,7 +268,7 @@ function isValidUrlHostPort(hostPort: string): boolean {
   // overlong hostname parseGitRemote would refuse.
   const hostName = parts[0] ?? "";
   const decodedHost = decodeSegment(hostName);
-  if (decodedHost === undefined || stripOneTrailingDot(decodedHost).length > MAX_REMOTE_HOST_LENGTH || stripOneTrailingDot(hostName).length > MAX_REMOTE_HOST_LENGTH) {
+  if (decodedHost === undefined || !URL_HOST_PATTERN.test(decodedHost) || stripOneTrailingDot(decodedHost).length > MAX_REMOTE_HOST_LENGTH || stripOneTrailingDot(hostName).length > MAX_REMOTE_HOST_LENGTH) {
     return false;
   }
   return parts.length === 1 || isValidUrlPort(parts[1] ?? "");
@@ -486,7 +486,11 @@ function parseWorktreeConfigValue(raw: string): string {
         throw makeRealmError("POLICY_DENIED");
       }
       i++;
-      if (next === "n") value += "\n";
+      // F-5: git decodes \n/\t/\b (and \; /\#) only outside quotes; inside
+      // quotes only \" and \\ are escapes, other sequences stay literal.
+      if (inQuote) {
+        value += next === '"' || next === "\\" ? next : `\\${next}`;
+      } else if (next === "n") value += "\n";
       else if (next === "t") value += "\t";
       else if (next === "b") value += "\b";
       else if (next === '"' || next === "\\" || next === ";" || next === "#") value += next;
@@ -536,6 +540,21 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
     const prev = prevIndex >= 0 ? (logicalLines[prevIndex] ?? "") : undefined;
     const trailingBackslashes = prev === undefined ? 0 : (/\\+$/.exec(prev)?.[0].length ?? 0);
     if (prev !== undefined && trailingBackslashes % 2 === 1) {
+      // F-4: a continuation inside a comment or quoted segment (or on a
+      // blank line) cannot be joined safely: git's lexical state differs
+      // there and joining could hide the next line's key. Fail closed.
+      let inQuote = false;
+      let inComment = false;
+      for (let i = 0; i < prev.length; i++) {
+        const c = prev[i] ?? "";
+        if (c === "\\") { i++; continue; }
+        if (inQuote) { if (c === '"') inQuote = false; continue; }
+        if (c === '"') { inQuote = true; continue; }
+        if (c === ";" || c === "#") { inComment = true; break; }
+      }
+      if (inQuote || inComment || prev.trim().replace(/\\+$/, "").trim() === "") {
+        throw makeRealmError("POLICY_DENIED");
+      }
       logicalLines[prevIndex] = `${prev.slice(0, -1)}${physical}`;
     } else {
       logicalLines.push(physical);
@@ -643,10 +662,9 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
   if (canonicalizePath(join(main, "worktrees", basename(candidate))) !== candidate) {
     return undefined;
   }
-  const mainInsideRoot = main === root || main.startsWith(`${root}${sep}`);
-  if (mainInsideRoot) {
-    return main;
-  }
+  // F-3: an in-root main needs the same reciprocal proof as an out-of-root
+  // one; a planted commondir under <root>/.git/worktrees/ must not redirect
+  // the main-config scan to a wrong in-root gitdir.
   // Type-checked, non-symlink layout: existsSync alone follows symlinks and
   // would admit a crafted out-of-root gitdir with planted HEAD/config files.
   const nonSymlink = (path: string, kind: "file" | "dir"): boolean => {
@@ -768,8 +786,7 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       // resolving to exactly this directory, never on the commondir text
       // alone redirecting the scan to an arbitrary planted file.
       const rootCanon = canonicalizePath(boundRoot);
-      const insideRoot = resolved === rootCanon || resolved.startsWith(`${rootCanon}${sep}`);
-      if (!insideRoot && linkedWorktreeMainGitDir(candidateGitDir, rootCanon) !== resolved) {
+      if (linkedWorktreeMainGitDir(candidateGitDir, rootCanon) !== resolved) {
         throw makeRealmError("POLICY_DENIED");
       }
       commonDir = resolved;

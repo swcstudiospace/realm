@@ -1053,6 +1053,29 @@ void test("git round-4 findings: continuation/CR lines, exact segment and host c
   assert.deepEqual(await real.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "real git listing shifted by '=' in a subsection, in-process scan catches it");
 });
 
+void test("git round-5 findings: in-root commondir proof, quoted/comment continuations, quoted escapes (F-3/F-4/F-5/F-6)", async (t) => {
+  const withWorktree = (text: string) => {
+    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    mkdirSync(join(h.ws, ".git"), { recursive: true });
+    writeFileSync(join(h.ws, ".git", "config.worktree"), text);
+    return h;
+  };
+  // F-4: continuation in a comment must not hide the next line's hostile key.
+  assert.deepEqual(await withWorktree('# benign \\\n[filter "x"]\n\tsmudge = evil %f\n').dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "comment continuation fails closed");
+  // F-4: continuation inside quotes fails closed rather than joining.
+  assert.deepEqual(await withWorktree('[user]\n\tname = "abc\\\ndef"\n').dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "quoted continuation fails closed");
+  // F-5: \n inside quotes stays literal (backslash), so the URL is refused, not trimmed into a benign one.
+  assert.deepEqual(await withWorktree('[submodule "ok"]\n\turl = "https://github.com/swcstudiospace/agent-realm.git\\n"\n').dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "quoted \\n is not decoded to a newline");
+  // F-3: an in-root commondir without reciprocal HEAD/gitdir proof is refused.
+  const planted = makeHarness(t, { gitRunner: (a, cwd) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${cwd}/.git/worktrees/wt\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+  const cand = join(realpathSync(planted.ws), ".git", "worktrees", "wt");
+  mkdirSync(cand, { recursive: true });
+  writeFileSync(join(realpathSync(planted.ws), ".git", "config"), "[core]\n\trepositoryformatversion = 0\n");
+  writeFileSync(join(cand, "commondir"), "../..\n");
+  assert.deepEqual(await planted.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "in-root commondir without reciprocal proof refused");
+  assert.ok(!planted.gitRuns.some((a) => a[0] === "status"), "no op argv ran");
+});
+
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {
   const h = makeHarness(t, {
     gitRunner: fakeRunner({ status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" } }),
