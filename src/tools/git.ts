@@ -480,7 +480,9 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
     }
     if (setting === "active" || setting === "branch") {
       const settingValue = value.trim();
-      return settingValue.startsWith("-") || settingValue.startsWith("/") || settingValue.includes("..") || /\s/.test(settingValue);
+      // F-7 (round 7): ':'-leading pathspec magic, backslash traversal and
+      // ':',';','#' separators are refused like the nameless pathspec form.
+      return settingValue.startsWith("-") || settingValue.startsWith("/") || settingValue.startsWith(":") || settingValue.startsWith("\\") || settingValue.includes("..") || /[\s\\:;#]/.test(settingValue);
     }
     return true;
   }
@@ -746,11 +748,13 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
   // F-3: an in-root main needs the same reciprocal proof as an out-of-root
   // one; a planted commondir under <root>/.git/worktrees/ must not redirect
   // the main-config scan to a wrong in-root gitdir.
-  // Type-checked layout, following symlinks: a symlinked objects/refs
-  // directory (or symlinked HEAD/config) is a common genuine git layout and
-  // must not refuse every op, as the previous --local scan admitted it. The
-  // bound-root reciprocal binding below, not layout non-symlinkness, is
-  // what keeps a planted layout in an arbitrary directory from admitting.
+  // Layout proof (F-3, round 7): HEAD and config in the main gitdir and
+  // HEAD in the candidate must be regular files reached without a symlink
+  // (lstat): a symlinked HEAD/config following statSync to a benign planted
+  // file would satisfy this layout even with reciprocal proof, hiding the
+  // real main config the scan must judge. objects/refs/worktrees may be
+  // symlinked directories (a shared object store is a genuine layout) and
+  // keep the following type check.
   const follows = (path: string, kind: "file" | "dir"): boolean => {
     try {
       const stat = statSync(path);
@@ -759,8 +763,15 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
       return false;
     }
   };
+  const isRegularFile = (path: string): boolean => {
+    try {
+      return lstatSync(path).isFile();
+    } catch {
+      return false;
+    }
+  };
   const mainIsValidGitDir =
-    follows(join(main, "HEAD"), "file") && follows(join(main, "config"), "file") && follows(join(main, "objects"), "dir") && follows(join(main, "refs"), "dir");
+    isRegularFile(join(main, "HEAD")) && isRegularFile(join(main, "config")) && follows(join(main, "objects"), "dir") && follows(join(main, "refs"), "dir");
   if (!mainIsValidGitDir) {
     return undefined;
   }
@@ -768,13 +779,16 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
     return undefined;
   }
   void mainLexical;
-  if (!follows(join(candidate, "HEAD"), "file")) {
+  if (!isRegularFile(join(candidate, "HEAD"))) {
     return undefined;
   }
-  // F-4: an in-root main gitdir (the standard '<root>/.git/worktrees/<wt>'
-  // layout, main .git a directory) needs only the commondir resolution
-  // above staying in-root (plus layout), not out-of-root reciprocal proof.
-  if (main === root || main.startsWith(`${root}${sep}`)) {
+  // F-4/F-11 (round 7): the in-root shortcut applies only when the
+  // candidate itself is also inside the bound root (the standard
+  // '<root>/.git/worktrees/<wt>' layout where main .git is a directory and
+  // no reciprocal .git file exists). A candidate canonicalizing outside
+  // the root (e.g. via a symlinked worktrees dir) whose commondir points
+  // at an in-root main still needs the reciprocal proof below.
+  if ((main === root || main.startsWith(`${root}${sep}`)) && (candidate === root || candidate.startsWith(`${root}${sep}`))) {
     return main;
   }
   const gitdirContent = readFirstLineBounded(join(candidate, "gitdir"));
@@ -927,6 +941,14 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       // canonical target in-process rather than refusing outright. A dangling
       // or non-regular target still fails closed (it cannot be scanned).
       const canonicalConfig = canonicalizePath(lexicalConfig);
+      // F-3 (round 7): the scanned target must stay inside the main gitdir
+      // or the bound root; a symlinked config pointing at a benign planted
+      // file elsewhere would otherwise hide the real main config.
+      const commonCanon = canonicalizePath(commonDir);
+      const rootCanon = canonicalizePath(boundRoot);
+      if (!canonicalConfig.startsWith(`${commonCanon}${sep}`) && !canonicalConfig.startsWith(`${rootCanon}${sep}`)) {
+        throw makeRealmError("POLICY_DENIED");
+      }
       let targetStat: ReturnType<typeof statSync>;
       try {
         targetStat = statSync(canonicalConfig);

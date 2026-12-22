@@ -983,20 +983,35 @@ void test("git round-2 findings: malformed worktree config, symlink gitdir layou
   for (const listing of ["submodule.evil.url=https://github.com/%2e%2e/agent-realm.git\n", "submodule.evil.url=git@git%2Ehub.com:swcstudiospace/agent-realm.git\n", "submodule.evil.url=https://github.com/swcstudiospace/agent%0Areamevil.git\n"]) {
     assert.deepEqual(await statusWith(NETWORK_POLICY, listing).dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), listing.trim());
   }
-  // F-4: out-of-root main gitdir whose HEAD is a symlink (not a regular file) is not admitted.
-  const fake = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
-  const main = join(dirname(fake.ws), "symlink-main");
-  const cand = join(main, "worktrees", "wt");
-  mkdirSync(join(main, "objects"), { recursive: true });
-  mkdirSync(join(main, "refs"), { recursive: true });
-  mkdirSync(cand, { recursive: true });
-  writeFileSync(join(main, "real-head"), "ref: refs/heads/main\n");
-  symlinkSync(join(main, "real-head"), join(main, "HEAD"));
-  writeFileSync(join(main, "config"), "[core]\n");
-  writeFileSync(join(cand, "commondir"), "../..\n");
-  const symlinked = makeHarness(t, { gitRunner: (a) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${cand}\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
-  assert.deepEqual(await symlinked.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "symlinked HEAD must not admit an out-of-root gitdir");
+  // F-4/F-15 (round 7): out-of-root main whose HEAD is a symlink is not
+  // admitted even with a complete reciprocal gitdir/.git binding planted,
+  // and the identical fixture with a regular HEAD (control) is admitted,
+  // so the refusal can only be the symlinked HEAD.
+  const symlinkedHeadFixture = (symlinkHead: boolean) => {
+    const fake = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    const main = join(dirname(fake.ws), symlinkHead ? "symlink-main" : "regular-main");
+    const cand = join(main, "worktrees", "wt");
+    mkdirSync(join(main, "objects"), { recursive: true });
+    mkdirSync(join(main, "refs"), { recursive: true });
+    mkdirSync(cand, { recursive: true });
+    if (symlinkHead) {
+      writeFileSync(join(main, "real-head"), "ref: refs/heads/main\n");
+      symlinkSync(join(main, "real-head"), join(main, "HEAD"));
+    } else {
+      writeFileSync(join(main, "HEAD"), "ref: refs/heads/main\n");
+    }
+    writeFileSync(join(main, "config"), "[core]\n");
+    writeFileSync(join(cand, "HEAD"), "ref: refs/heads/wt\n");
+    writeFileSync(join(cand, "commondir"), "../..\n");
+    const symlinked = makeHarness(t, { gitRunner: (a) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${cand}\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+    writeFileSync(join(cand, "gitdir"), `${join(realpathSync(symlinked.ws), ".git")}\n`);
+    writeFileSync(join(symlinked.ws, ".git"), `gitdir: ${cand}\n`);
+    return symlinked;
+  };
+  const symlinked = symlinkedHeadFixture(true);
+  assert.deepEqual(await symlinked.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "symlinked HEAD must not admit an out-of-root gitdir even with reciprocal binding");
   assert.ok(!symlinked.gitRuns.some((a) => a[1] === "--file"));
+  assert.equal((await symlinkedHeadFixture(false).dispatcher.call({ git: { op: "status" } })).outcome, "done", "regular HEAD with reciprocal binding admitted (control)");
   // F-8: a second trailing newline in rev-parse output fails closed.
   const dbl = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, "rev-parse --absolute-git-dir": { exitCode: 0, stdout: "/tmp/x/.git\n\n", stderr: "" }, status: { exitCode: 0, stdout: "" } }) });
   assert.deepEqual(await dbl.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "double newline gitdir refused");
@@ -1187,6 +1202,29 @@ void test("git round-6 findings: linked fail/empty worktree scan, traversal subm
   assert.deepEqual(await encDot.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "encoded-dot remote segment refused");
   const dotEntry = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["2001:db8::1."] } }, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "submodule.ok.url=ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
   assert.equal((await dotEntry.dispatcher.call({ git: { op: "status" } })).outcome, "done", "trailing-dot IPv6 allowlist entry matches");
+  // F-7 (round 7): ':'/backslash/separator-shaped named branch/active refused.
+  for (const listing of ["submodule.ok.branch=:evil\n", "submodule.ok.branch=a:b\n", "submodule.ok.active=a\\b\n", "submodule.ok.branch=;evil\n"]) {
+    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: listing }, status: { exitCode: 0, stdout: "" } }) });
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), listing.trim());
+  }
+  // F-11 (round 7): candidate canonicalizing outside the root (symlinked
+  // worktrees dir) with commondir to an in-root main and no reciprocal
+  // .git-file binding is refused; the in-root shortcut no longer admits it.
+  const outsideCand = makeHarness(t, { gitRunner: (a, cwd) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${join(realpathSync(cwd), ".git", "worktrees", "wt")}\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+  const ocRoot = realpathSync(outsideCand.ws);
+  const ocMain = join(ocRoot, ".git");
+  const ocOutside = join(dirname(outsideCand.ws), "round7-outside-worktrees");
+  const ocCand = join(ocOutside, "worktrees", "wt");
+  mkdirSync(join(ocMain, "objects"), { recursive: true });
+  mkdirSync(join(ocMain, "refs"), { recursive: true });
+  mkdirSync(ocCand, { recursive: true });
+  symlinkSync(join(ocOutside, "worktrees"), join(ocMain, "worktrees"));
+  writeFileSync(join(ocMain, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(join(ocMain, "config"), "[core]\n\trepositoryformatversion = 0\n");
+  writeFileSync(join(ocCand, "HEAD"), "ref: refs/heads/wt\n");
+  writeFileSync(join(ocCand, "commondir"), `${ocMain}\n`);
+  assert.deepEqual(await outsideCand.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "outside candidate with in-root main without reciprocal proof refused (F-11)");
+  assert.ok(!outsideCand.gitRuns.some((a) => a[0] === "status"), "no op argv ran for outside candidate");
   const oversizedGitFile = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 128, stdout: "", stderr: "fatal\n" }, status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" } }) });
   writeFileSync(join(oversizedGitFile.ws, ".git"), `gitdir: ${"x".repeat(9000)}\n`);
   assert.equal((await oversizedGitFile.dispatcher.call({ git: { op: "status" } })).outcome, "done", "oversized .git file keeps non-repo pass-through");
