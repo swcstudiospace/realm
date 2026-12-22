@@ -784,6 +784,33 @@ void test("git network ops refuse loopback/link-local/mapped IPv6 and loopback n
   }
 });
 
+void test("git embedded-IPv4 IPv6 spellings fold on both sides and refused groups never match (F-3)", async (t) => {
+  const pushWith = (hosts: string[], url: string): Harness =>
+    makeHarness(t, {
+      policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts } },
+      gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: `${url}\n` }, push: { exitCode: 0, stdout: "" } }),
+    });
+  // A public embedded spelling on the remote folds to the hex groups an
+  // allowlist entry (either spelling) denotes.
+  assert.equal((await pushWith(["2001:db8::cb00:7109"], "ssh://git@[2001:db8::203.0.113.9]/swcstudiospace/agent-realm.git").dispatcher.call({ git: { op: "push" } })).outcome, "done", "embedded-IPv4 remote matches hex allowlist entry");
+  assert.equal((await pushWith(["2001:db8::203.0.113.9"], "ssh://git@[2001:db8::203.0.113.9]/swcstudiospace/agent-realm.git").dispatcher.call({ git: { op: "push" } })).outcome, "done", "embedded-IPv4 remote matches embedded allowlist entry");
+  // Mapped/loopback/link-local groups are refused after folding, whatever
+  // spelling either side uses, even when the operator entry names them.
+  for (const [hosts, url] of [
+    [["::ffff:127.0.0.1"], "ssh://git@[::ffff:127.0.0.1]/swcstudiospace/agent-realm.git"],
+    [["::ffff:127.0.0.1"], "ssh://git@[::ffff:7f00:1]/swcstudiospace/agent-realm.git"],
+    [["::ffff:7f00:1"], "ssh://git@[::ffff:127.0.0.1]/swcstudiospace/agent-realm.git"],
+    [["fe80::127.0.0.1"], "ssh://git@[fe80::7f00:1]/swcstudiospace/agent-realm.git"],
+    [["::0.0.0.1"], "ssh://git@[::1]/swcstudiospace/agent-realm.git"],
+    [["64:ff9b::127.0.0.1"], "ssh://git@[64:ff9b::7f00:1]/swcstudiospace/agent-realm.git"],
+    [["64:ff9b::7f00:1"], "ssh://git@[64:ff9b::7f00:1]/swcstudiospace/agent-realm.git"],
+  ] as const) {
+    const h = pushWith([...hosts], url);
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), url);
+    assert.ok(!h.gitRuns.some((argv) => argv[0] === "push"), url);
+  }
+});
+
 void test("git allowlist entries are not percent-decoded into a different host or repo (F-5)", async (t) => {
   for (const credentials of [
     { ...NETWORK_POLICY.gitCredentials!, hosts: ["github%2Ecom"] },

@@ -104,11 +104,31 @@ function isValidUrlPort(port: string): boolean {
 function ipv6Groups(inner: string): number[] | undefined {
   // Own parser, not new URL(): the URL parser accepts forms ssh/git judge
   // differently (and the "[dead:beef]" case must be refused deterministically).
-  // Embedded IPv4 (::ffff:127.0.0.1) and zone ids are not syntactically
-  // admitted here; the unspecified/loopback/link-local/mapped refusals are
-  // layered on in isValidIpv6.
-  if (inner === "" || inner === ":" || inner.includes("%") || inner.includes(".")) {
+  // A trailing embedded IPv4 (::ffff:127.0.0.1) folds into its two hex
+  // groups, so the unspecified/loopback/link-local/mapped refusals layered
+  // on in isValidIpv6 judge the folded groups on both the remote and the
+  // allowlist side. Zone ids are not admitted.
+  if (inner === "" || inner === ":" || inner.includes("%")) {
     return undefined;
+  }
+  if (inner.includes(".")) {
+    const embedded = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(inner);
+    if (embedded === null) {
+      return undefined;
+    }
+    const octetParts = [embedded[2], embedded[3], embedded[4], embedded[5]];
+    // Leading zeros ("001", "09") are not a canonical octet spelling: refuse
+    // rather than folding them to the same groups as "1"/"9".
+    if (octetParts.some((part) => /^0\d+$/.test(part ?? ""))) {
+      return undefined;
+    }
+    const octets = octetParts.map((part) => Number(part ?? ""));
+    if (octets.some((octet) => octet > 255)) {
+      return undefined;
+    }
+    const hi = (((octets[0] ?? 0) << 8) | (octets[1] ?? 0)).toString(16);
+    const lo = (((octets[2] ?? 0) << 8) | (octets[3] ?? 0)).toString(16);
+    return ipv6Groups(`${embedded[1] ?? ""}${hi}:${lo}`);
   }
   const halves = inner.split("::");
   if (halves.length > 2) {
@@ -142,28 +162,44 @@ function ipv6Groups(inner: string): number[] | undefined {
   return groups;
 }
 
-function isValidIpv6(inner: string): boolean {
-  // The unspecified/loopback addresses, link-local fe80::/10, and
-  // IPv4-mapped ::ffff:0:0/96 are refused even if an operator allowlists
-  // them: handing broker credentials to a loopback/link-local/mapped host
-  // is never a legitimate remote.
-  const groups = ipv6Groups(inner);
-  if (groups === undefined) {
-    return false;
-  }
+// The unspecified/loopback addresses, link-local fe80::/10, and
+// IPv4-mapped ::ffff:0:0/96 are refused even if an operator allowlists
+// them: handing broker credentials to a loopback/link-local/mapped host
+// is never a legitimate remote. Judged on the folded groups, so embedded
+// spellings (::ffff:127.0.0.1, fe80::127.0.0.1) are refused exactly like
+// their hex forms, on the remote side and the allowlist side alike.
+function isRefusedIpv6Groups(groups: readonly number[]): boolean {
   if (groups.every((value) => value === 0)) {
-    return false; // ::
+    return true; // ::
   }
   if (groups.slice(0, 7).every((value) => value === 0) && groups[7] === 1) {
-    return false; // ::1 loopback
+    return true; // ::1 loopback
   }
   if (((groups[0] ?? 0) & 0xffc0) === 0xfe80) {
-    return false; // fe80::/10 link-local
+    return true; // fe80::/10 link-local
   }
   if (groups.slice(0, 5).every((value) => value === 0) && groups[5] === 0xffff) {
-    return false; // ::ffff:0:0/96 IPv4-mapped
+    return true; // ::ffff:0:0/96 IPv4-mapped
   }
-  return true;
+  // Translation prefixes that embed an IPv4 in the last 32 bits (NAT64
+  // 64:ff9b::/96 and the deprecated IPv4-compatible ::/96): an embedded
+  // loopback (127/8) or unspecified (0.0.0.0) IPv4 is refused like a
+  // loopback host name, in hex or dotted spelling alike.
+  const firstOctet = ((groups[6] ?? 0) >> 8) & 0xff;
+  const embeddedIsLoopbackOrUnspecified = firstOctet === 127 || ((groups[6] ?? 0) === 0 && groups[7] === 0);
+  if (embeddedIsLoopbackOrUnspecified) {
+    const nat64 = groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((value) => value === 0);
+    const ipv4Compatible = groups.slice(0, 6).every((value) => value === 0);
+    if (nat64 || ipv4Compatible) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isValidIpv6(inner: string): boolean {
+  const groups = ipv6Groups(inner);
+  return groups !== undefined && !isRefusedIpv6Groups(groups);
 }
 
 // Canonical compressed spelling (longest zero run >= 2, leftmost on ties,
@@ -1041,31 +1077,14 @@ function allowlistBareHost(entry: string): string {
   return host.includes(":") ? host : host.replace(/\.$/, "");
 }
 
-// Allowlist-side IPv6 parse: like ipv6Groups, plus a trailing embedded IPv4
-// (::ffff:203.0.113.9) folded into its two hex groups. Remote spellings stay
-// on the stricter ipv6Groups path; this only widens what an operator entry
-// can denote, compared group-by-group against the parsed remote.
+// Allowlist-side IPv6 parse: ipv6Groups, whose trailing embedded IPv4
+// (::ffff:203.0.113.9) folds into its two hex groups. Both sides now parse
+// the same spellings; allowlistedHostMatches additionally refuses the
+// folded groups isRefusedIpv6Groups refuses, so an operator entry can
+// never denote an unspecified/loopback/link-local/mapped host (in hex or
+// dotted spelling) even though folding alone would produce its groups.
 function ipv6GroupsAllowlist(inner: string): number[] | undefined {
-  if (!inner.includes(".")) {
-    return ipv6Groups(inner);
-  }
-  const embedded = /^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(inner);
-  if (embedded === null) {
-    return undefined;
-  }
-  const octetParts = [embedded[2], embedded[3], embedded[4], embedded[5]];
-  // Leading zeros ("001", "09") are not a canonical octet spelling: refuse
-  // rather than folding them to the same groups as "1"/"9".
-  if (octetParts.some((part) => /^0\d+$/.test(part ?? ""))) {
-    return undefined;
-  }
-  const octets = octetParts.map((part) => Number(part ?? ""));
-  if (octets.some((octet) => octet > 255)) {
-    return undefined;
-  }
-  const hi = (((octets[0] ?? 0) << 8) | (octets[1] ?? 0)).toString(16);
-  const lo = (((octets[2] ?? 0) << 8) | (octets[3] ?? 0)).toString(16);
-  return ipv6Groups(`${embedded[1] ?? ""}${hi}:${lo}`);
+  return ipv6Groups(inner);
 }
 
 function allowlistedHostMatches(entry: string, remoteHost: string): boolean {
@@ -1076,7 +1095,10 @@ function allowlistedHostMatches(entry: string, remoteHost: string): boolean {
     }
     const allowGroups = ipv6GroupsAllowlist(bare);
     const remoteGroups = ipv6Groups(remoteHost);
-    return allowGroups !== undefined && remoteGroups !== undefined && allowGroups.length === remoteGroups.length && allowGroups.every((value, index) => value === remoteGroups[index]);
+    // F-3: the folded allowlist groups get the same refusals as the remote
+    // (an entry like ::ffff:127.0.0.1 must not denote a mapped host) --
+    // defence in depth beside isAllowlistedRemote's remote-side check.
+    return allowGroups !== undefined && remoteGroups !== undefined && !isRefusedIpv6Groups(allowGroups) && !isRefusedIpv6Groups(remoteGroups) && allowGroups.length === remoteGroups.length && allowGroups.every((value, index) => value === remoteGroups[index]);
   }
   return bare === remoteHost;
 }
