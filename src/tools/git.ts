@@ -17,8 +17,9 @@
 // field carrying the summary built here (op, branch, and for network ops host/repo) — the
 // git.credential broker's precedent. Commit message text and diff content never reach a line.
 
-import { relative, resolve, sep } from "node:path";
-import type { GitParams, Policy } from "../contract/validate.js";
+import { realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { GitCredentialsPolicy, GitParams, Policy } from "../contract/validate.js";
 import type { EventBus } from "../core/events.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import type { GateOutcome } from "../lifecycle/mutation-gate.js";
@@ -88,9 +89,41 @@ export function gitClassOf(op: string): GitClass {
 // names a transport command (ext::, fd::), a leading "-" would be parsed as an
 // option, and a local path or file: URL (absolute, ./, ../, ~/, or bare) can
 // reference paths outside the bound root if any later op dereferences it.
+const URL_USER_PATTERN = /^[A-Za-z0-9._-]+$/;
+const URL_HOST_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
+
+function isValidUrlPort(port: string): boolean {
+  return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+}
+
+function isValidUrlHostPort(hostPort: string): boolean {
+  if (hostPort === "" || hostPort.startsWith("-")) {
+    return false;
+  }
+  if (hostPort.startsWith("[")) {
+    const close = hostPort.indexOf("]");
+    if (close === -1) {
+      return false;
+    }
+    const inside = hostPort.slice(1, close);
+    if (!/^[0-9A-Fa-f:.]+$/.test(inside) || !inside.includes(":")) {
+      return false;
+    }
+    const rest = hostPort.slice(close + 1);
+    return rest === "" || (rest.startsWith(":") && isValidUrlPort(rest.slice(1)));
+  }
+  const parts = hostPort.split(":");
+  if (parts.length > 2 || !URL_HOST_PATTERN.test(parts[0] ?? "")) {
+    return false;
+  }
+  return parts.length === 1 || isValidUrlPort(parts[1] ?? "");
+}
+
 function isSafeSubmoduleUrl(value: string): boolean {
   const trimmed = value.trim();
-  if (trimmed === "" || trimmed.startsWith("-") || trimmed.includes("::") || /\s/.test(trimmed)) {
+  // Backslash, control characters, and '#'/'?' fragments can make git/ssh
+  // parse the URL differently from this judgement; refuse them outright.
+  if (trimmed === "" || trimmed.startsWith("-") || trimmed.includes("::") || /[\s\\#?\u0000-\u001f\u007f]/.test(trimmed)) {
     return false;
   }
   const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
@@ -99,20 +132,26 @@ function isSafeSubmoduleUrl(value: string): boolean {
       return false;
     }
     // Judge the authority, not just the scheme: a user or host beginning with
-    // "-" (ssh://git@-oProxyCommand=evil/repo, ssh://-oProxyCommand=evil@host/repo)
-    // is an ssh option-injection shape if a later op dereferences the URL.
-    const authority = trimmed.slice((scheme[0] ?? "").length).split("/")[0] ?? "";
-    if (authority === "") {
+    // "-" (ssh://git@-oProxyCommand=evil/repo, ssh://-oProxyCommand=evil@host/repo),
+    // password userinfo (https://user:-evil@host/repo), or a non-numeric dash
+    // port (ssh://git@host:-oProxyCommand/repo) is an ssh option-injection
+    // shape if a later op dereferences the URL.
+    const afterScheme = trimmed.slice((scheme[0] ?? "").length);
+    const authority = afterScheme.split("/")[0] ?? "";
+    const urlPath = afterScheme.slice(authority.length);
+    if (authority === "" || !urlPath.startsWith("/") || urlPath.length < 2) {
+      return false;
+    }
+    if (authority.indexOf("@") !== authority.lastIndexOf("@")) {
       return false;
     }
     const at = authority.lastIndexOf("@");
     const user = at === -1 ? undefined : authority.slice(0, at);
     const hostPort = at === -1 ? authority : authority.slice(at + 1);
-    if (user !== undefined && (user === "" || user.includes("@") || user.startsWith("-"))) {
+    if (user !== undefined && !URL_USER_PATTERN.test(user)) {
       return false;
     }
-    const host = hostPort.split(":")[0] ?? "";
-    return host !== "" && !host.startsWith("-");
+    return isValidUrlHostPort(hostPort);
   }
   // scp-shaped user@host:path; anything else (file:, /abs, ./rel, ../rel, ~/rel, bare) is local.
   // The user and host components are judged too: a@-oProxyCommand=evil:path is refused.
@@ -120,10 +159,11 @@ function isSafeSubmoduleUrl(value: string): boolean {
   if (scp === null) {
     return false;
   }
-  return !(scp[1] ?? "").startsWith("-") && !(scp[2] ?? "").startsWith("-");
+  const scpPath = scp[3] ?? "";
+  return URL_USER_PATTERN.test(scp[1] ?? "") && isValidUrlHostPort(scp[2] ?? "") && scpPath !== "" && !scpPath.startsWith("-");
 }
 
-function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, boundRoot: string): boolean {
+function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, boundRoot: string, credentials?: GitCredentialsPolicy): boolean {
   const lower = key.toLowerCase();
   if (lower === "credential.helper" || (lower.startsWith("credential.") && lower.endsWith(".helper"))) {
     return true;
@@ -180,7 +220,18 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
     }
     const setting = rest.slice(dot + 1);
     if (setting === "url") {
-      return !isSafeSubmoduleUrl(value);
+      if (!isSafeSubmoduleUrl(value)) {
+        return true;
+      }
+      // A submodule URL is not the origin remote: it must be vetted against
+      // the gitCredentials host/repo allowlist itself. Any other external
+      // host is refused fail-closed, as a later submodule update/fetch could
+      // dereference it (SSRF / credential leakage).
+      if (credentials === undefined || !credentials.enabled) {
+        return true;
+      }
+      const remote = parseGitRemote(value);
+      return remote === undefined || !credentials.hosts.includes(remote.host) || !credentials.repos.includes(remote.repo);
     }
     if (setting === "active" || setting === "branch") {
       return value.trim().startsWith("-");
@@ -205,7 +256,26 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
 // Refuses when the local config defines a workspace-controlled command that an op would execute.
 // A non-zero exit means there is no local config to judge (not a repository, for example); the op's
 // own outcome then reports the failure, so this check stays out of the way.
-async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<GitRunOutcome>, isNetwork: boolean, boundRoot: string): Promise<void> {
+function canonicalizePath(value: string): string {
+  const absolute = resolve(value);
+  const suffix: string[] = [];
+  let current = absolute;
+  for (;;) {
+    try {
+      const real = realpathSync(current);
+      return suffix.length === 0 ? real : join(real, ...suffix);
+    } catch {
+      const parent = dirname(current);
+      if (parent === current) {
+        return absolute;
+      }
+      suffix.unshift(basename(current));
+      current = parent;
+    }
+  }
+}
+
+async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<GitRunOutcome>, isNetwork: boolean, boundRoot: string, credentials?: GitCredentialsPolicy): Promise<void> {
   const outcome = await run(["config", "--local", "--list"]);
   if (outcome.exitCode !== 0) {
     return;
@@ -218,7 +288,7 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       const equals = line.indexOf("=");
       const key = equals === -1 ? line : line.slice(0, equals);
       const value = equals === -1 ? "" : line.slice(equals + 1);
-      if (isDangerousLocalKey(key, value, isNetwork, boundRoot)) {
+      if (isDangerousLocalKey(key, value, isNetwork, boundRoot, credentials)) {
         throw makeRealmError("POLICY_DENIED");
       }
     }
@@ -228,38 +298,38 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   // that pins the extension off never reports it, git ignores the file when
   // the flag is off only under that pin, and duplicate flag spellings are
   // last-value-wins in git while a .some() scan would differ. Scanning the
-  // file itself needs none of those judgements; a missing file exits
-  // non-zero and is skipped. The file lives at GIT_DIR/config.worktree, and
-  // the gitdir is not always ".git": in a linked worktree ".git" is a file
-  // (gitdir: ...) and the real per-worktree config lives in that gitdir.
-  // Resolve it via rev-parse instead of hard-coding .git/config.worktree;
-  // fall back to the ordinary layout when rev-parse yields nothing.
+  // file itself needs none of those judgements. The file lives at
+  // GIT_DIR/config.worktree, and the gitdir is not always ".git": in a linked
+  // worktree ".git" is a file (gitdir: ...) and the real per-worktree config
+  // lives in that gitdir. Resolve it via rev-parse instead of hard-coding
+  // .git/config.worktree, and fail closed when it cannot be resolved to a
+  // single in-root path: falling back to .git/config.worktree would silently
+  // miss a linked worktree's real file. extensions.worktreeConfig stays
+  // admissible only because this scan and the file scan below fail closed.
   const gitDirOutcome = await run(["rev-parse", "--absolute-git-dir"]);
-  const gitDir = gitDirOutcome.exitCode === 0 ? (gitDirOutcome.stdout.trim().split("\n")[0]?.trim() ?? "") : "";
-  let worktreePath = ".git/config.worktree";
-  if (gitDir !== "") {
-    if (gitDir.startsWith("/")) {
-      worktreePath = `${resolve(gitDir)}/config.worktree`;
-    } else {
-      // Normalize ".." segments and confine a relative gitdir to the bound
-      // root: a crafted relative gitdir escaping it would otherwise point
-      // the scan at a clean external file while the real config.worktree
-      // stayed unscanned. Refuse instead of reading outside the root.
-      const root = resolve(boundRoot);
-      const base = resolve(root, gitDir);
-      const rel = relative(root, base);
-      if (rel === ".." || rel.startsWith(`..${sep}`) || rel.startsWith("../")) {
-        throw makeRealmError("POLICY_DENIED");
-      }
-      worktreePath = `${base}/config.worktree`;
-    }
+  if (gitDirOutcome.exitCode !== 0) {
+    throw makeRealmError("POLICY_DENIED");
   }
+  const gitDir = gitDirOutcome.stdout.trim();
+  if (gitDir === "" || /[\s\u0000-\u001f\u007f]/.test(gitDir)) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const root = canonicalizePath(boundRoot);
+  const candidate = canonicalizePath(isAbsolute(gitDir) ? gitDir : resolve(boundRoot, gitDir));
+  const rel = relative(root, candidate);
+  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const worktreePath = candidate === join(root, ".git") ? ".git/config.worktree" : `${candidate}/config.worktree`;
   const worktreeFileOutcome = await run(["config", "--file", worktreePath, "--list"]);
   if (worktreeFileOutcome.exitCode === 0) {
     scan(worktreeFileOutcome.stdout);
+  } else if (!/no such file or directory|does not exist/i.test(worktreeFileOutcome.stderr)) {
+    // A scan error (unreadable/corrupt file) must not silently skip the file.
+    throw makeRealmError("POLICY_DENIED");
   }
-  // With extensions.worktreeConfig=true the later git invocation also reads .git/config.worktree,
-  // which `--local` alone never lists. Scan that scope too so exec keys planted there are caught.
+  // Belt-and-suspenders only: the direct --file read above is authoritative.
+  // This scope depends on the runner pin, so its errors are not fail-closed.
   const worktreeOutcome = await run(["config", "--worktree", "--list"]);
   if (worktreeOutcome.exitCode === 0) {
     scan(worktreeOutcome.stdout);
@@ -479,7 +549,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
   const run = async (argv: readonly string[]): Promise<GitRunOutcome> => runGit(argv, cwd);
 
   if (gitClassOf(params.op) !== "network") {
-    await assertLocalConfigSafe(run, false, cwd);
+    await assertLocalConfigSafe(run, false, cwd, deps.policy.gitCredentials);
     const argv = localArgv(params);
     const path = params.op === "checkout" || params.op === "branch_create" ? `git ${params.op} ${params.name ?? ""}` : `git ${params.op}`;
     return deps.audited(path, async () => valueOf(params.op, undefined, await run(argv)));
@@ -491,7 +561,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
   if (credentials === undefined || !credentials.enabled) {
     throw makeRealmError("POLICY_DENIED");
   }
-  await assertLocalConfigSafe(run, true, cwd);
+  await assertLocalConfigSafe(run, true, cwd, credentials);
   const branchOutcome = await run(["symbolic-ref", "--short", "HEAD"]);
   const branch = branchOutcome.exitCode === 0 ? branchOutcome.stdout.trim() : "";
   if (branch === "") {
