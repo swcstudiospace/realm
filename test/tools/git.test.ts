@@ -932,6 +932,47 @@ void test("git round-2 findings: malformed worktree config, symlink gitdir layou
   assert.deepEqual(await dbl.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "double newline gitdir refused");
 });
 
+void test("git round-3 findings: shared main-config scan, broken config.worktree symlink, empty-local main config, embedded IPv4 leading zeros (F-3/F-4/F-5/F-7)", async (t) => {
+  const emptyLocalRunner = fakeRunner({
+    "config --local --list": { exitCode: 0, stdout: "" },
+    "rev-parse --absolute-git-dir": { exitCode: 128, stdout: "", stderr: "fatal\n" },
+    "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" },
+    status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
+  });
+  // F-4: a broken symlink at .git/config.worktree must fail closed, not skip the scan.
+  const broken = makeHarness(t, { gitRunner: emptyLocalRunner });
+  mkdirSync(join(broken.ws, ".git"), { recursive: true });
+  symlinkSync(join(broken.ws, ".git", "missing-target"), join(broken.ws, ".git", "config.worktree"));
+  assert.deepEqual(await broken.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "broken config.worktree symlink refused");
+  assert.ok(!broken.gitRuns.some((argv) => argv[0] === "status"), "no op argv ran for a broken config.worktree symlink");
+  // F-4: an empty local listing with a benign config.worktree passes through to the op
+  // outcome even when .git/config is oversized (the main config listed nothing).
+  const oversizedMain = makeHarness(t, { gitRunner: emptyLocalRunner });
+  mkdirSync(join(oversizedMain.ws, ".git"), { recursive: true });
+  writeFileSync(join(oversizedMain.ws, ".git", "config.worktree"), "[core]\n\tbare = false\n");
+  writeFileSync(join(oversizedMain.ws, ".git", "config"), "x".repeat(1_100_000));
+  const oversizedOutcome = await oversizedMain.dispatcher.call({ git: { op: "status" } });
+  if (oversizedOutcome.outcome !== "done" || oversizedOutcome.tool !== "git") {
+    assert.fail("expected a done outcome carrying the status failure for an empty local listing");
+  }
+  assert.equal(oversizedOutcome.value.exitCode, 128);
+  // F-5: a leading-zero octet in an embedded-IPv4 allowlist entry never matches the hex remote.
+  const leadingZero = makeHarness(t, {
+    policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["2001:db8::203.0.113.09"] } },
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "submodule.ok.url=ssh://git@[2001:db8::cb00:7109]/swcstudiospace/agent-realm.git\n" },
+      status: { exitCode: 0, stdout: "## main\n" },
+    }),
+  });
+  assert.deepEqual(await leadingZero.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "leading-zero embedded octet refused");
+  // F-7: a single-segment scheme submodule URL is refused.
+  const singleSegment = makeHarness(t, {
+    policy: NETWORK_POLICY,
+    gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "submodule.evil.url=https://github.com/a\n" }, status: { exitCode: 0, stdout: "## main\n" } }),
+  });
+  assert.deepEqual(await singleSegment.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "single-segment submodule URL refused");
+});
+
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {
   const h = makeHarness(t, {
     gitRunner: fakeRunner({ status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" } }),

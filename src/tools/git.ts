@@ -252,6 +252,11 @@ function isSafeSubmoduleUrl(value: string): boolean {
     if (authority === "" || authority.includes("%") || !urlPath.startsWith("/") || urlPath.length < 2) {
       return false;
     }
+    // Require at least owner/name: '/a' and '//x' carry fewer than two
+    // non-empty segments and can never name an allowlisted repo.
+    if (urlPath.slice(1).split("/").filter((part) => part !== "").length < 2) {
+      return false;
+    }
     if (authority.indexOf("@") !== authority.lastIndexOf("@")) {
       return false;
     }
@@ -485,6 +490,50 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
   }
 }
 
+// Bounded first-line read shared by the commondir/gitdir proof and the
+// main-config scan: lstat (no symlink, regular file, small size cap),
+// O_NOFOLLOW open, dev/ino rechecked, first line only. Module-level so
+// every caller in this file resolves the same name (F-3/F-8).
+function readFirstLineBounded(path: string): string | undefined {
+  const MAX_BYTES = 8192;
+  let before: ReturnType<typeof lstatSync>;
+  try {
+    before = lstatSync(path);
+  } catch {
+    return undefined;
+  }
+  if (before.isSymbolicLink() || !before.isFile() || before.size > MAX_BYTES) {
+    return undefined;
+  }
+  let fd: number;
+  try {
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  } catch {
+    return undefined;
+  }
+  let raw: string;
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > MAX_BYTES) {
+      return undefined;
+    }
+    const buffer = Buffer.alloc(Math.max(opened.size, 1));
+    let offset = 0;
+    while (offset < opened.size) {
+      const read = readSync(fd, buffer, offset, opened.size - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    raw = buffer.subarray(0, offset).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+  const newline = raw.indexOf("\n");
+  return (newline === -1 ? raw : raw.slice(0, newline)).replace(/\r$/, "");
+}
+
 // F-4: a linked worktree's commondir file names its main gitdir (relative to
 // the worktree gitdir). Proof requires that content to resolve back to a
 // gitdir whose worktrees/<name> is exactly this candidate, and that main
@@ -496,49 +545,6 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
 // workspace attacker in an arbitrary directory (e.g. /tmp), so they never
 // admit an out-of-root gitdir on their own.
 function linkedWorktreeMainGitDir(candidate: string, root: string): string | undefined {
-  // Bounded fd read like config.worktree: lstat (no symlink, regular file,
-  // small size cap), O_NOFOLLOW open, dev/ino rechecked, and only the first
-  // line (what git rev-parse reads) is used. A hostile huge/symlinked
-  // commondir therefore cannot force an unbounded in-process read.
-  const readFirstLineBounded = (path: string): string | undefined => {
-    const MAX_BYTES = 8192;
-    let before: ReturnType<typeof lstatSync>;
-    try {
-      before = lstatSync(path);
-    } catch {
-      return undefined;
-    }
-    if (before.isSymbolicLink() || !before.isFile() || before.size > MAX_BYTES) {
-      return undefined;
-    }
-    let fd: number;
-    try {
-      fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-    } catch {
-      return undefined;
-    }
-    let raw: string;
-    try {
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > MAX_BYTES) {
-        return undefined;
-      }
-      const buffer = Buffer.alloc(Math.max(opened.size, 1));
-      let offset = 0;
-      while (offset < opened.size) {
-        const read = readSync(fd, buffer, offset, opened.size - offset, offset);
-        if (read === 0) break;
-        offset += read;
-      }
-      raw = buffer.subarray(0, offset).toString("utf8");
-    } catch {
-      return undefined;
-    } finally {
-      closeSync(fd);
-    }
-    const newline = raw.indexOf("\n");
-    return (newline === -1 ? raw : raw.slice(0, newline)).replace(/\r$/, "");
-  };
   const content = readFirstLineBounded(join(candidate, "commondir"));
   if (content === undefined || content === "" || content.startsWith("-") || /[\u0000-\u001f\u007f]/.test(content)) {
     return undefined;
@@ -702,15 +708,30 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       // genuinely missing file keeps the non-repository pass-through.
       const earlyRoot = canonicalizePath(boundRoot);
       const defaultGitDir = canonicalizePath(join(boundRoot, ".git"));
-      const canonicalDefault = canonicalizePath(join(boundRoot, ".git", "config.worktree"));
-      if (existsSync(canonicalDefault)) {
+      const lexicalDefault = join(boundRoot, ".git", "config.worktree");
+      const canonicalDefault = canonicalizePath(lexicalDefault);
+      // lstat the lexical path, not existsSync on the canonical one: a
+      // broken symlink at config.worktree canonicalizes to its missing
+      // target, so existsSync alone would skip the scan entirely.
+      let defaultEntryExists = false;
+      try {
+        lstatSync(lexicalDefault);
+        defaultEntryExists = true;
+      } catch {
+        defaultEntryExists = false;
+      }
+      if (defaultEntryExists) {
         const defaultInsideRoot = defaultGitDir === earlyRoot || defaultGitDir.startsWith(`${earlyRoot}${sep}`);
         const defaultRel = relative(defaultGitDir, canonicalDefault);
-        if (!defaultInsideRoot || defaultRel === ".." || defaultRel.startsWith(`..${sep}`) || isAbsolute(defaultRel)) {
+        if (!defaultInsideRoot || defaultRel === ".." || defaultRel.startsWith(`..${sep}`) || isAbsolute(defaultRel) || !existsSync(canonicalDefault)) {
           throw makeRealmError("POLICY_DENIED");
         }
         scanWorktreeFileInProcess(canonicalDefault);
-        scanWorktreeFileInProcess(canonicalizePath(join(boundRoot, ".git", "config")));
+        // No in-process main-config scan here: the empty successful
+        // --local listing already proves the main config lists nothing,
+        // and scanning .git/config unconditionally would deny a linked
+        // worktree (where that path is not the main config at all) for a
+        // missing, symlinked, or oversized file git never listed.
         const defaultFileOutcome = await run(["config", "--file", canonicalDefault, "--list"]);
         if (defaultFileOutcome.exitCode === 0) {
           scan(defaultFileOutcome.stdout);
@@ -898,7 +919,13 @@ function ipv6GroupsAllowlist(inner: string): number[] | undefined {
   if (embedded === null) {
     return undefined;
   }
-  const octets = [embedded[2], embedded[3], embedded[4], embedded[5]].map((part) => Number(part ?? ""));
+  const octetParts = [embedded[2], embedded[3], embedded[4], embedded[5]];
+  // Leading zeros ("001", "09") are not a canonical octet spelling: refuse
+  // rather than folding them to the same groups as "1"/"9".
+  if (octetParts.some((part) => /^0\d+$/.test(part ?? ""))) {
+    return undefined;
+  }
+  const octets = octetParts.map((part) => Number(part ?? ""));
   if (octets.some((octet) => octet > 255)) {
     return undefined;
   }
