@@ -375,7 +375,7 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
   // every git-true spelling (true/yes/on/nonzero integer) count as truthy.
   if (lower === "extensions.worktreeconfig") {
     const flagValue = value.trim().toLowerCase();
-    return flagValue === "" || flagValue === "true" || flagValue === "yes" || flagValue === "on" || (/^-?\d+$/.test(flagValue) && Number.parseInt(flagValue, 10) !== 0);
+    return flagValue === "" || flagValue === "true" || flagValue === "yes" || flagValue === "on" || (/^[+-]?\d+$/.test(flagValue) && Number.parseInt(flagValue, 10) !== 0);
   }
   // Working-tree and repository redirection (F-4): a bare repository or a worktree pointing
   // anywhere but the bound root would move every later op's tree outside it. The judgement is
@@ -479,8 +479,18 @@ function canonicalizePath(value: string): string {
 // (\n, \t, \b, \\, \", \;, \#) yield the escaped character. Leading/trailing
 // whitespace is discarded. An unterminated quote or a bad escape is a
 // gitconfig error, so it fails closed (POLICY_DENIED) rather than guessing.
+// F-5: only unquoted edge whitespace is discarded; whitespace inside quotes
+// is preserved exactly as git keeps it, so an exact-comparison key cannot be
+// trimmed into a different (safe-looking) value by this parser.
 function parseWorktreeConfigValue(raw: string): string {
-  let value = "";
+  const chars: string[] = [];
+  const quoted: boolean[] = [];
+  const push = (text: string, wasQuoted: boolean): void => {
+    for (const c of text) {
+      chars.push(c);
+      quoted.push(wasQuoted);
+    }
+  };
   let inQuote = false;
   for (let i = 0; i < raw.length; i++) {
     const ch = raw[i] ?? "";
@@ -493,17 +503,17 @@ function parseWorktreeConfigValue(raw: string): string {
       // F-5: git decodes \n/\t/\b (and \; /\#) only outside quotes; inside
       // quotes only \" and \\ are escapes, other sequences stay literal.
       if (inQuote) {
-        value += next === '"' || next === "\\" ? next : `\\${next}`;
-      } else if (next === "n") value += "\n";
-      else if (next === "t") value += "\t";
-      else if (next === "b") value += "\b";
-      else if (next === '"' || next === "\\" || next === ";" || next === "#") value += next;
+        push(next === '"' || next === "\\" ? next : `\\${next}`, true);
+      } else if (next === "n") push("\n", false);
+      else if (next === "t") push("\t", false);
+      else if (next === "b") push("\b", false);
+      else if (next === '"' || next === "\\" || next === ";" || next === "#") push(next, false);
       else throw makeRealmError("POLICY_DENIED");
       continue;
     }
     if (inQuote) {
       if (ch === '"') inQuote = false;
-      else value += ch;
+      else push(ch, true);
       continue;
     }
     if (ch === '"') {
@@ -513,12 +523,16 @@ function parseWorktreeConfigValue(raw: string): string {
     if (ch === ";" || ch === "#") {
       break;
     }
-    value += ch;
+    push(ch, false);
   }
   if (inQuote) {
     throw makeRealmError("POLICY_DENIED");
   }
-  return value.trim();
+  let start = 0;
+  let end = chars.length;
+  while (start < end && quoted[start] === false && /\s/.test(chars[start] ?? "")) start++;
+  while (end > start && quoted[end - 1] === false && /\s/.test(chars[end - 1] ?? "")) end--;
+  return chars.slice(start, end).join("");
 }
 
 // F-7: scan a config.worktree's raw gitconfig text in-process (section +
@@ -790,7 +804,23 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   // in-process section/subsection parse cannot shift that boundary.
   const scanMainConfigFileInProcess = (candidateGitDir: string): void => {
     let commonDir = candidateGitDir;
-    const commondir = readFirstLineBounded(join(candidateGitDir, "commondir"));
+    // F-3: distinguish a missing commondir from one that is present but
+    // unreadable by the bounded read (symlink, oversized, non-regular).
+    // Git follows a symlinked commondir, so falling through to
+    // candidate/config would silently skip the real main config this scan
+    // exists to catch; a present-but-invalid commondir fails closed.
+    const commondirPath = join(candidateGitDir, "commondir");
+    let commondirPresent = false;
+    try {
+      lstatSync(commondirPath);
+      commondirPresent = true;
+    } catch {
+      commondirPresent = false;
+    }
+    const commondir = commondirPresent ? readFirstLineBounded(commondirPath) : undefined;
+    if (commondirPresent && commondir === undefined) {
+      throw makeRealmError("POLICY_DENIED");
+    }
     if (commondir !== undefined) {
       if (commondir === "" || commondir.startsWith("-") || /[\u0000-\u001f\u007f]/.test(commondir)) {
         throw makeRealmError("POLICY_DENIED");

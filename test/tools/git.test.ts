@@ -289,6 +289,14 @@ void test("git passes an ordinary submodule-using repository and refuses a truth
     }),
   });
   assert.deepEqual(await flagged.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "truthy extensions.worktreeConfig refused fail-closed (F-8)");
+  const plusFlagged = makeHarness(t, {
+    policy: NETWORK_POLICY,
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=+1\n" },
+      status: { exitCode: 0, stdout: "## main\n" },
+    }),
+  });
+  assert.deepEqual(await plusFlagged.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "'+1' extensions.worktreeConfig refused fail-closed (F-4)");
 });
 
 void test("git refuses a hostile key planted in .git/config.worktree when the extension flag is set", async (t) => {
@@ -1091,6 +1099,23 @@ void test("git round-5 findings: in-root commondir proof, quoted/comment continu
   writeFileSync(join(cand, "commondir"), "../..\n");
   assert.deepEqual(await planted.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "in-root commondir without reciprocal proof refused");
   assert.ok(!planted.gitRuns.some((a) => a[0] === "status"), "no op argv ran");
+  // F-5: quoted edge whitespace is preserved, so core.worktree padded with
+  // quoted spaces is not the bound root git would use verbatim.
+  // (withWorktree's harness root is its own ws; build the text from it.)
+  const padded = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+  mkdirSync(join(padded.ws, ".git"), { recursive: true });
+  writeFileSync(join(padded.ws, ".git", "config.worktree"), `[core]\n\tworktree = " ${realpathSync(padded.ws)} "\n`);
+  assert.deepEqual(await padded.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "quoted edge whitespace in core.worktree preserved (F-5)");
+  // F-3: a present-but-invalid (symlinked) commondir on an in-root candidate
+  // must fail closed, not fall through to scanning candidate/config.
+  const symlinked = makeHarness(t, { gitRunner: (a, cwd) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${cwd}/.git/worktrees/wt\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+  const symCand = join(realpathSync(symlinked.ws), ".git", "worktrees", "wt");
+  mkdirSync(symCand, { recursive: true });
+  writeFileSync(join(realpathSync(symlinked.ws), ".git", "config"), '[submodule "x.active=y"]\n\turl = https://evil.example/owner/repo.git\n');
+  const commondirTarget = join(symCand, "target-commondir");
+  writeFileSync(commondirTarget, "../..\n");
+  symlinkSync(commondirTarget, join(symCand, "commondir"));
+  assert.deepEqual(await symlinked.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "present-but-invalid symlinked commondir fails closed (F-3)");
 });
 
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {
