@@ -945,17 +945,14 @@ void test("git round-3 findings: shared main-config scan, broken config.worktree
   symlinkSync(join(broken.ws, ".git", "missing-target"), join(broken.ws, ".git", "config.worktree"));
   assert.deepEqual(await broken.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "broken config.worktree symlink refused");
   assert.ok(!broken.gitRuns.some((argv) => argv[0] === "status"), "no op argv ran for a broken config.worktree symlink");
-  // F-4: an empty local listing with a benign config.worktree passes through to the op
-  // outcome even when .git/config is oversized (the main config listed nothing).
+  // F-9: an empty local listing no longer skips a present main config, so
+  // an oversized .git/config fails closed instead of passing through.
   const oversizedMain = makeHarness(t, { gitRunner: emptyLocalRunner });
   mkdirSync(join(oversizedMain.ws, ".git"), { recursive: true });
   writeFileSync(join(oversizedMain.ws, ".git", "config.worktree"), "[core]\n\tbare = false\n");
   writeFileSync(join(oversizedMain.ws, ".git", "config"), "x".repeat(1_100_000));
-  const oversizedOutcome = await oversizedMain.dispatcher.call({ git: { op: "status" } });
-  if (oversizedOutcome.outcome !== "done" || oversizedOutcome.tool !== "git") {
-    assert.fail("expected a done outcome carrying the status failure for an empty local listing");
-  }
-  assert.equal(oversizedOutcome.value.exitCode, 128);
+  assert.deepEqual(await oversizedMain.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "present oversized main config scanned in the empty path");
+  assert.ok(!oversizedMain.gitRuns.some((argv) => argv[0] === "status"));
   // F-5: a leading-zero octet in an embedded-IPv4 allowlist entry never matches the hex remote.
   const leadingZero = makeHarness(t, {
     policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["2001:db8::203.0.113.09"] } },
@@ -971,6 +968,45 @@ void test("git round-3 findings: shared main-config scan, broken config.worktree
     gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "submodule.evil.url=https://github.com/a\n" }, status: { exitCode: 0, stdout: "## main\n" } }),
   });
   assert.deepEqual(await singleSegment.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "single-segment submodule URL refused");
+});
+
+void test("git round-4 findings: continuation/CR lines, exact segment and host caps, bounded commondir, empty-path main scan, literal subsection backslash (F-3/F-4/F-5/F-7/F-9/F-10/F-12)", async (t) => {
+  const withWorktree = (text: string, policy: Policy = NETWORK_POLICY) => {
+    const h = makeHarness(t, { policy, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    mkdirSync(join(h.ws, ".git"), { recursive: true });
+    writeFileSync(join(h.ws, ".git", "config.worktree"), text);
+    return h;
+  };
+  assert.equal((await withWorktree("[core]\r\tbare = fal\\\rse\r").dispatcher.call({ git: { op: "status" } })).outcome, "done", "bare CR endings plus continuation join to a benign value");
+  assert.deepEqual(await withWorktree('[filter "x"]\n\tsmudge = evil\\\n %f\n').dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "continued hostile value judged whole");
+  assert.equal((await withWorktree('[submodule "\\-evil"]\n\turl = https://github.com/swcstudiospace/agent-realm.git\n').dispatcher.call({ git: { op: "status" } })).outcome, "done", "only quote/backslash unescape in subsections, as git");
+  for (const listing of ["submodule.evil.url=https://github.com/a/b/c\n", `submodule.evil.url=https://${"a".repeat(250)}.com/swcstudiospace/agent-realm.git\n`]) {
+    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: listing }, status: { exitCode: 0, stdout: "" } }) });
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), listing.trim());
+  }
+  const emptyRunner = fakeRunner({ "config --local --list": { exitCode: 0, stdout: "" }, "rev-parse --absolute-git-dir": { exitCode: 128, stdout: "", stderr: "fatal\n" }, status: { exitCode: 128, stdout: "", stderr: "fatal\n" } });
+  const smuggled = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: emptyRunner });
+  mkdirSync(join(smuggled.ws, ".git"), { recursive: true });
+  writeFileSync(join(smuggled.ws, ".git", "config"), '[submodule "x.active=y"]\n\turl = https://evil.example/owner/repo.git\n');
+  assert.deepEqual(await smuggled.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "present main config scanned in the empty path (F-9)");
+  const dangling = makeHarness(t, { gitRunner: emptyRunner });
+  mkdirSync(join(dangling.ws, ".git"), { recursive: true });
+  symlinkSync(join(dangling.ws, ".git", "missing-config"), join(dangling.ws, ".git", "config"));
+  assert.deepEqual(await dangling.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "dangling main-config symlink fails closed (F-4)");
+  const outsideMain = join(dirname(smuggled.ws), "evil-commondir-main");
+  mkdirSync(outsideMain, { recursive: true });
+  writeFileSync(join(outsideMain, "config"), "[core]\n\trepositoryformatversion = 0\n");
+  const redirect = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: (a, cwd) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${cwd}/.git/worktrees/wt\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+  const cand = join(realpathSync(redirect.ws), ".git", "worktrees", "wt");
+  mkdirSync(cand, { recursive: true });
+  writeFileSync(join(cand, "commondir"), `${outsideMain}\n`);
+  assert.deepEqual(await redirect.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "in-root candidate commondir outside the root without proof refused (F-10)");
+  assert.ok(!redirect.gitRuns.some((a) => a[1] === "--file"));
+  const real = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: (argv, cwd) => runHostGit(argv, cwd, process.env) });
+  const run = spawnSync("git", ["init", "-b", "main"], { cwd: real.ws, encoding: "utf8" });
+  assert.equal(run.status, 0, run.stderr);
+  writeFileSync(join(real.ws, ".git", "config"), '[submodule "x.active=y"]\n\turl = https://evil.example/owner/repo.git\n');
+  assert.deepEqual(await real.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "real git listing shifted by '=' in a subsection, in-process scan catches it");
 });
 
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {

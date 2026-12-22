@@ -220,6 +220,13 @@ function isValidUrlHostPort(hostPort: string): boolean {
   if (parts.length > 2 || !URL_HOST_PATTERN.test(parts[0] ?? "")) {
     return false;
   }
+  // F-7: cap the host here too (253 after one trailing dot, as
+  // normalizeRemoteHost does), so isValidUrlHostPort alone never admits an
+  // overlong hostname parseGitRemote would refuse.
+  const hostName = parts[0] ?? "";
+  if ((hostName.endsWith(".") ? hostName.slice(0, -1) : hostName).length > 253) {
+    return false;
+  }
   return parts.length === 1 || isValidUrlPort(parts[1] ?? "");
 }
 
@@ -252,9 +259,10 @@ function isSafeSubmoduleUrl(value: string): boolean {
     if (authority === "" || authority.includes("%") || !urlPath.startsWith("/") || urlPath.length < 2) {
       return false;
     }
-    // Require at least owner/name: '/a' and '//x' carry fewer than two
-    // non-empty segments and can never name an allowlisted repo.
-    if (urlPath.slice(1).split("/").filter((part) => part !== "").length < 2) {
+    // Require exactly owner/name: '/a' and '//x' carry fewer segments and
+    // '/a/b/c' more than parseGitRemote's REPO_PATTERN admits, so the two
+    // judgements agree on admissibility (F-5).
+    if (urlPath.slice(1).split("/").filter((part) => part !== "").length !== 2) {
       return false;
     }
     if (authority.indexOf("@") !== authority.lastIndexOf("@")) {
@@ -275,7 +283,9 @@ function isSafeSubmoduleUrl(value: string): boolean {
     return false;
   }
   const scpPath = scp[3] ?? "";
-  return URL_USER_PATTERN.test(scp[1] ?? "") && !(scp[2] ?? "").includes("%") && isValidUrlHostPort(scp[2] ?? "") && scpPath !== "" && !scpPath.startsWith("-");
+  // Exactly owner/name, matching parseGitRemote's REPO_PATTERN (F-5).
+  const scpSegments = scpPath.replace(/\/$/, "").split("/");
+  return URL_USER_PATTERN.test(scp[1] ?? "") && !(scp[2] ?? "").includes("%") && isValidUrlHostPort(scp[2] ?? "") && scpPath !== "" && !scpPath.startsWith("-") && scpSegments.length === 2 && scpSegments.every((part) => part !== "");
 }
 
 function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, boundRoot: string, credentials?: GitCredentialsPolicy): boolean {
@@ -454,15 +464,33 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
       throw makeRealmError("POLICY_DENIED");
     }
   };
-  for (const rawLine of content.split("\n")) {
-    const line = rawLine.replace(/\r$/, "").trim();
+  // F-3: gitconfig lines end at LF, CRLF, or a bare CR, and a backslash at
+  // end-of-line (odd trailing run, so "\\" is an escaped backslash, not a
+  // continuation) joins the next physical line into one logical line the
+  // value parser then judges whole. A trailing backslash on the final line
+  // stays and fails closed in parseWorktreeConfigValue.
+  const logicalLines: string[] = [];
+  for (const physical of content.split(/\r\n|\r|\n/)) {
+    const prevIndex = logicalLines.length - 1;
+    const prev = prevIndex >= 0 ? (logicalLines[prevIndex] ?? "") : undefined;
+    const trailingBackslashes = prev === undefined ? 0 : (/\\+$/.exec(prev)?.[0].length ?? 0);
+    if (prev !== undefined && trailingBackslashes % 2 === 1) {
+      logicalLines[prevIndex] = `${prev.slice(0, -1)}${physical}`;
+    } else {
+      logicalLines.push(physical);
+    }
+  }
+  for (const rawLine of logicalLines) {
+    const line = rawLine.trim();
     if (line === "" || line.startsWith("#") || line.startsWith(";")) {
       continue;
     }
     const sectionMatch = /^\[\s*([A-Za-z0-9.-]+)(?:\s+"((?:[^"\\]|\\.)*)")?\s*\]\s*(?:[#;].*)?$/.exec(line);
     if (sectionMatch !== null) {
       section = (sectionMatch[1] ?? "").toLowerCase();
-      subsection = sectionMatch[2]?.replace(/\\(.)/g, "$1");
+      // F-12: git unescapes only \" and \\ in subsection names; any other
+      // backslash is literal, so 'a\nb' stays 'a\nb' here as in git.
+      subsection = sectionMatch[2]?.replace(/\\(["\\])/g, "$1");
       continue;
     }
     // Fail closed on any line that is neither a section header nor a
@@ -672,10 +700,81 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   const scanMainConfigFileInProcess = (candidateGitDir: string): void => {
     let commonDir = candidateGitDir;
     const commondir = readFirstLineBounded(join(candidateGitDir, "commondir"));
-    if (commondir !== undefined && commondir !== "") {
-      commonDir = canonicalizePath(resolve(candidateGitDir, commondir));
+    if (commondir !== undefined) {
+      if (commondir === "" || commondir.startsWith("-") || /[\u0000-\u001f\u007f]/.test(commondir)) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      const resolved = canonicalizePath(resolve(candidateGitDir, commondir));
+      // F-10: bound the commondir resolution as linkedWorktreeMainGitDir
+      // does. Inside the root it is the ordinary linked-worktree layout;
+      // outside it is admitted only on that function's reciprocal proof
+      // resolving to exactly this directory, never on the commondir text
+      // alone redirecting the scan to an arbitrary planted file.
+      const rootCanon = canonicalizePath(boundRoot);
+      const insideRoot = resolved === rootCanon || resolved.startsWith(`${rootCanon}${sep}`);
+      if (!insideRoot && linkedWorktreeMainGitDir(candidateGitDir, rootCanon) !== resolved) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      commonDir = resolved;
     }
-    scanWorktreeFileInProcess(canonicalizePath(join(commonDir, "config")));
+    // F-4: judge presence on the lexical path first. A missing config is a
+    // no-op, but an entry that is there — a symlink, including a dangling
+    // one whose canonical target is missing — fails closed instead of
+    // being silently skipped after canonicalization.
+    const lexicalConfig = join(commonDir, "config");
+    let entry: ReturnType<typeof lstatSync>;
+    try {
+      entry = lstatSync(lexicalConfig);
+    } catch {
+      return;
+    }
+    if (entry.isSymbolicLink()) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    scanWorktreeFileInProcess(canonicalizePath(lexicalConfig));
+  };
+  // F-9: the empty-listing path resolves the default candidate the same
+  // bounded way (a .git directory, or a .git file's gitdir: target) and
+  // demands the same in-root / linked-worktree admission before scanning
+  // its main config, so a present main config is scanned (a missing one
+  // alone is the pass-through) even when rev-parse failed.
+  const scanDefaultMainConfigInProcess = (): void => {
+    const earlyRoot = canonicalizePath(boundRoot);
+    const dotGitLexical = join(boundRoot, ".git");
+    try {
+      lstatSync(dotGitLexical);
+    } catch {
+      return;
+    }
+    const canonicalDotGit = canonicalizePath(dotGitLexical);
+    let target: ReturnType<typeof lstatSync>;
+    try {
+      target = lstatSync(canonicalDotGit);
+    } catch {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    let candidate: string;
+    if (target.isDirectory()) {
+      candidate = canonicalDotGit;
+    } else if (target.isFile()) {
+      const content = readFirstLineBounded(canonicalDotGit);
+      if (content === undefined || !content.startsWith("gitdir:")) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      const dotGitTarget = content.slice("gitdir:".length).trim();
+      if (dotGitTarget === "" || dotGitTarget.startsWith("-") || /[\u0000-\u001f\u007f]/.test(dotGitTarget)) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      candidate = canonicalizePath(isAbsolute(dotGitTarget) ? dotGitTarget : resolve(boundRoot, dotGitTarget));
+    } else {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    const insideRoot = candidate === earlyRoot || candidate.startsWith(`${earlyRoot}${sep}`);
+    const linkedProof = basename(dirname(candidate)) === "worktrees" && linkedWorktreeMainGitDir(candidate, earlyRoot) !== undefined;
+    if (!insideRoot && !linkedProof) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    scanMainConfigFileInProcess(candidate);
   };
   // Read the worktree scope directly on every scan, unconditionally: a runner
   // that pins the extension off never reports it, git ignores the file when
@@ -702,6 +801,9 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
     // listing proves a repository, so an unresolvable gitdir fails closed
     // rather than skipping the worktree scans.
     if (outcome.stdout.trim() === "") {
+      // F-9: an empty listing also must not skip a present main config:
+      // scan it in-process (missing alone keeps the pass-through below).
+      scanDefaultMainConfigInProcess();
       // F-6: an empty local listing must not skip the worktree scan. When a
       // default .git/config.worktree exists on disk, scan it (in-process and
       // via --file) before letting the op report git's own failure; only a
@@ -727,11 +829,9 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
           throw makeRealmError("POLICY_DENIED");
         }
         scanWorktreeFileInProcess(canonicalDefault);
-        // No in-process main-config scan here: the empty successful
-        // --local listing already proves the main config lists nothing,
-        // and scanning .git/config unconditionally would deny a linked
-        // worktree (where that path is not the main config at all) for a
-        // missing, symlinked, or oversized file git never listed.
+        // The in-process main-config scan already ran above (F-9), with
+        // the candidate resolved through any .git file/commondir rather
+        // than assumed to be .git/config.
         const defaultFileOutcome = await run(["config", "--file", canonicalDefault, "--list"]);
         if (defaultFileOutcome.exitCode === 0) {
           scan(defaultFileOutcome.stdout);
