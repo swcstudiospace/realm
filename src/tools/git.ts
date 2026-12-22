@@ -82,6 +82,47 @@ export function gitClassOf(op: string): GitClass {
 // are neutralized by the runner's -c overrides (src/daemon/git-broker-host.ts) instead, so their
 // local presence does not refuse the op; the multi-valued or arbitrarily-named helpers below cannot
 // be overridden with one -c, so their local presence refuses the whole op.
+// A submodule URL is admissible only as a remote transport this scan can name:
+// an https/http/ssh/git scheme URL or an scp-shaped user@host:path. The "::" form
+// names a transport command (ext::, fd::), a leading "-" would be parsed as an
+// option, and a local path or file: URL (absolute, ./, ../, ~/, or bare) can
+// reference paths outside the bound root if any later op dereferences it.
+function isSafeSubmoduleUrl(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed === "" || trimmed.startsWith("-") || trimmed.includes("::")) {
+    return false;
+  }
+  const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
+  if (scheme !== null) {
+    return ["https", "http", "ssh", "git", "git+ssh", "ssh+git"].includes((scheme[1] ?? "").toLowerCase());
+  }
+  // scp-shaped user@host:path; anything else (file:, /abs, ./rel, ../rel, ~/rel, bare) is local.
+  return /^[^/@:\s]+@[^/:\s]+:.+$/.test(trimmed);
+}
+
+// Git's boolean spelling (git-config): a valueless key is true; true/yes/on and any
+// non-zero number are true; false/no/off/0 and the empty string are false. `git config
+// --list` preserves a stored yes/on/1 verbatim and prints a valueless key with no "=".
+// Unrecognised non-empty spellings fail closed as true.
+function isGitTrue(line: string): boolean {
+  const equals = line.indexOf("=");
+  if (equals === -1) {
+    return line.trim().toLowerCase() === "extensions.worktreeconfig";
+  }
+  if (line.slice(0, equals).toLowerCase() !== "extensions.worktreeconfig") {
+    return false;
+  }
+  const value = line.slice(equals + 1).trim().toLowerCase();
+  if (value === "" || value === "false" || value === "no" || value === "off" || value === "0") {
+    return false;
+  }
+  if (value === "true" || value === "yes" || value === "on" || value === "1") {
+    return true;
+  }
+  const numeric = Number(value);
+  return Number.isNaN(numeric) ? true : numeric !== 0;
+}
+
 function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, boundRoot: string): boolean {
   const lower = key.toLowerCase();
   if (lower === "credential.helper" || (lower.startsWith("credential.") && lower.endsWith(".helper"))) {
@@ -116,25 +157,25 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
   if (lower === "core.worktree") {
     return value !== boundRoot;
   }
-  // The submodule family (F-1): a submodule update command or a recurse switch must never
-  // come from the workspace's own config. The registration data git itself writes -
-  // submodule.<name>.url, .active and .branch - is judged differently: no op in this tool's
-  // set consumes a submodule URL (there is no submodule op, and the runner's -c overrides
-  // force recurse off for every op), so that data is inert here and ordinary
-  // submodule-using repositories stay admissible. The origin remote's URL is judged
-  // separately, at network time, against the gitCredentials allowlist.
-  if (
-    lower.startsWith("submodule.") &&
-    (lower === "submodule.recurse" || lower.endsWith(".update") || lower.endsWith(".fetchrecursesubmodules"))
-  ) {
+  // The submodule family (F-1): fail closed. Only the registration data git itself
+  // writes - submodule.<name>.url, .active and .branch - is admissible (judged below);
+  // every other submodule.* key (submodule.recurse, *.update including a custom update
+  // command, *.fetchRecurseSubmodules, *.fetchJobs, *.propagateError, *.ignore, ...)
+  // is refused, so a key this scan does not enumerate cannot be admitted on the
+  // assumption that no op consumes it. Ordinary submodule-using repositories carry
+  // only url/active/branch in .git/config and stay admissible. The origin remote's
+  // URL is judged separately, at network time, against the gitCredentials allowlist.
+  if (lower.startsWith("submodule.")) {
+    if (lower.endsWith(".url")) {
+      return !isSafeSubmoduleUrl(value);
+    }
+    if (lower.endsWith(".active")) {
+      return false;
+    }
+    if (lower.endsWith(".branch")) {
+      return value.trim().startsWith("-");
+    }
     return true;
-  }
-  // A submodule URL is registration data, but its transport is judged in this scan: the
-  // "::" form names a transport command (ext::, fd::) and a leading "-" would be parsed
-  // as an option by any future consumer. Ordinary https/ssh/scp-shaped URLs carry
-  // neither and stay admissible.
-  if (lower.startsWith("submodule.") && lower.endsWith(".url")) {
-    return value.startsWith("-") || value.includes("::");
   }
   // Includes pull further config files into every git invocation; the scan follows them, but
   // a bound workspace's repository has no need to define them locally.
@@ -172,21 +213,24 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       }
     }
   };
-  const worktreeConfig = outcome.stdout.split("\n").some((line) => {
-    const equals = line.indexOf("=");
-    return (
-      equals !== -1 &&
-      line.slice(0, equals).toLowerCase() === "extensions.worktreeconfig" &&
-      line.slice(equals + 1).toLowerCase() === "true"
-    );
-  });
+  const worktreeConfig = outcome.stdout.split("\n").some(isGitTrue);
   scan(outcome.stdout);
   if (worktreeConfig) {
     // Read the worktree scope directly: a runner that pins the extension off never
     // reports it, so this judgement cannot rely on the --worktree listing below alone.
-    // The file's location is fixed by git (GIT_DIR/config.worktree); a missing file
-    // exits non-zero and is skipped like any absent config.
-    const worktreeFileOutcome = await run(["config", "--file", ".git/config.worktree", "--list"]);
+    // The file lives at GIT_DIR/config.worktree, and the gitdir is not always
+    // ".git": in a linked worktree ".git" is a file (gitdir: ...) and the real
+    // per-worktree config lives in that gitdir. Resolve it via rev-parse instead
+    // of hard-coding .git/config.worktree; fall back to the ordinary layout when
+    // rev-parse yields nothing. A missing file exits non-zero and is skipped.
+    const gitDirOutcome = await run(["rev-parse", "--absolute-git-dir"]);
+    const gitDir = gitDirOutcome.exitCode === 0 ? (gitDirOutcome.stdout.trim().split("\n")[0]?.trim() ?? "") : "";
+    let worktreePath = ".git/config.worktree";
+    if (gitDir !== "") {
+      const base = gitDir.startsWith("/") ? gitDir : `${boundRoot.replace(/\/+$/, "")}/${gitDir.replace(/^\.\//, "")}`;
+      worktreePath = `${base.replace(/\/+$/, "")}/config.worktree`;
+    }
+    const worktreeFileOutcome = await run(["config", "--file", worktreePath, "--list"]);
     if (worktreeFileOutcome.exitCode === 0) {
       scan(worktreeFileOutcome.stdout);
     }

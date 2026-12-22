@@ -189,6 +189,16 @@ void test("git refuses ops whose local config plants a host command or a redirec
     "submodule.recurse=true\n",
     "submodule.evil.fetchrecursesubmodules=always\n",
     "submodule.evil.url=ext::sh -c evil\n",
+    "submodule.evil.url=file:///tmp/evil-repo\n",
+    "submodule.evil.url=/tmp/evil-repo\n",
+    "submodule.evil.url=../evil-repo\n",
+    "submodule.evil.url=./evil-repo\n",
+    "submodule.evil.url=~/evil-repo\n",
+    "submodule.evil.url=evil-repo\n",
+    "submodule.evil.fetchjobs=4\n",
+    "submodule.evil.propagateerror=true\n",
+    "submodule.evil.somesuchkey=evil\n",
+    "submodule.fetchjobs=4\n",
     "include.path=/tmp/evilconfig\n",
     "protocol.ext.allow=always\n",
   ];
@@ -258,6 +268,50 @@ void test("git refuses a hostile key planted in .git/config.worktree when the ex
   });
   assert.deepEqual(await planted.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
   assert.ok(planted.gitRuns.every((argv) => argv[0] === "config"), "no op argv ran");
+});
+
+void test("git refuses config.worktree hostile keys under every git-true spelling of extensions.worktreeConfig", async (t) => {
+  for (const flagLine of ["extensions.worktreeconfig=true\n", "extensions.worktreeconfig=yes\n", "extensions.worktreeconfig=on\n", "extensions.worktreeconfig=1\n", "extensions.worktreeconfig\n"]) {
+    const planted = makeHarness(t, {
+      gitRunner: fakeRunner({
+        "config --local --list": { exitCode: 0, stdout: `core.repositoryformatversion=0\n${flagLine}` },
+        "config --file .git/config.worktree --list": { exitCode: 0, stdout: "filter.x.smudge=evil %f\n" },
+        status: { exitCode: 0, stdout: "" },
+      }),
+    });
+    assert.deepEqual(await planted.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), flagLine.trim());
+    assert.ok(planted.gitRuns.every((argv) => argv[0] === "config" || argv[0] === "rev-parse"), "no op argv ran");
+  }
+  for (const flagLine of ["extensions.worktreeconfig=false\n", "extensions.worktreeconfig=no\n", "extensions.worktreeconfig=off\n", "extensions.worktreeconfig=0\n"]) {
+    const clean = makeHarness(t, {
+      gitRunner: fakeRunner({
+        "config --local --list": { exitCode: 0, stdout: `core.repositoryformatversion=0\n${flagLine}` },
+        "config --file .git/config.worktree --list": { exitCode: 0, stdout: "filter.x.smudge=evil %f\n" },
+        status: { exitCode: 0, stdout: "## main\n" },
+      }),
+    });
+    const outcome = await clean.dispatcher.call({ git: { op: "status" } });
+    if (outcome.outcome !== "done" || outcome.tool !== "git") {
+      assert.fail(`expected a done status when the extension is off (${flagLine.trim()})`);
+    }
+    assert.ok(!clean.gitRuns.some((argv) => argv.join(" ") === "config --file .git/config.worktree --list"), "no direct worktree read when the extension is off");
+  }
+});
+
+void test("git refuses a hostile key in a linked worktree's real config.worktree (resolved gitdir)", async (t) => {
+  const gitDir = "/main/.git/worktrees/linked-wt";
+  const planted = makeHarness(t, {
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=yes\n" },
+      "rev-parse --absolute-git-dir": { exitCode: 0, stdout: `${gitDir}\n` },
+      [`config --file ${gitDir}/config.worktree --list`]: { exitCode: 0, stdout: "filter.x.smudge=evil %f\n" },
+      status: { exitCode: 0, stdout: "" },
+    }),
+  });
+  assert.deepEqual(await planted.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+  assert.ok(planted.gitRuns.some((argv) => argv.join(" ") === `config --file ${gitDir}/config.worktree --list`), "the resolved linked-worktree config was scanned");
+  assert.ok(!planted.gitRuns.some((argv) => argv.join(" ") === "config --file .git/config.worktree --list"), "the hard-coded .git path was not used");
+  assert.ok(planted.gitRuns.every((argv) => argv[0] === "config" || argv[0] === "rev-parse"), "no op argv ran");
 });
 
 void test("git fetch and pull run their ff-only argv after the allowlist passes", async (t) => {
