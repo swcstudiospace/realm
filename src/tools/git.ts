@@ -101,43 +101,54 @@ function isValidUrlPort(port: string): boolean {
   return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
 }
 
-function isValidIpv6(inner: string): boolean {
+function ipv6Groups(inner: string): number[] | undefined {
   // Own parser, not new URL(): the URL parser accepts forms ssh/git judge
   // differently (and the "[dead:beef]" case must be refused deterministically).
-  // Embedded IPv4 (::ffff:127.0.0.1), zone ids, the unspecified/loopback
-  // addresses, link-local fe80::/10, and IPv4-mapped ::ffff:0:0/96 are refused
-  // even if an operator allowlists them: handing broker credentials to a
-  // loopback/link-local/mapped host is never a legitimate remote.
+  // Embedded IPv4 (::ffff:127.0.0.1) and zone ids are not syntactically
+  // admitted here; the unspecified/loopback/link-local/mapped refusals are
+  // layered on in isValidIpv6.
   if (inner === "" || inner.includes("%") || inner.includes(".")) {
-    return false;
+    return undefined;
   }
   const halves = inner.split("::");
   if (halves.length > 2) {
-    return false;
+    return undefined;
   }
   const group = /^[0-9a-f]{1,4}$/i;
   const head = (halves[0] ?? "").split(":").filter((part) => part !== "");
   const tail = halves.length === 2 ? (halves[1] ?? "").split(":").filter((part) => part !== "") : [];
   if ((halves.length === 1 && inner.startsWith(":")) || (halves.length === 1 && inner.endsWith(":"))) {
-    return false;
+    return undefined;
   }
   // A single leading/trailing colon or a ":::" run is not a "::" compression:
   // filtering empty groups above must not mask "1::2:" or "1:::2" as valid.
   if (inner.includes(":::") || (inner.startsWith(":") && !inner.startsWith("::")) || (inner.endsWith(":") && !inner.endsWith("::"))) {
-    return false;
+    return undefined;
   }
   if (halves.length === 2 && ((halves[0] ?? "").endsWith(":") || (halves[1] ?? "").startsWith(":"))) {
-    return false;
+    return undefined;
   }
   if (!head.every((part) => group.test(part)) || !tail.every((part) => group.test(part))) {
-    return false;
+    return undefined;
   }
   if (halves.length === 1 ? head.length !== 8 : head.length + tail.length > 7) {
-    return false;
+    return undefined;
   }
   const missing = 8 - head.length - tail.length;
   const groups = [...head, ...Array.from({ length: halves.length === 2 ? missing : 0 }, () => "0"), ...tail].map((part) => Number.parseInt(part, 16));
   if (groups.length !== 8 || groups.some((value) => Number.isNaN(value))) {
+    return undefined;
+  }
+  return groups;
+}
+
+function isValidIpv6(inner: string): boolean {
+  // The unspecified/loopback addresses, link-local fe80::/10, and
+  // IPv4-mapped ::ffff:0:0/96 are refused even if an operator allowlists
+  // them: handing broker credentials to a loopback/link-local/mapped host
+  // is never a legitimate remote.
+  const groups = ipv6Groups(inner);
+  if (groups === undefined) {
     return false;
   }
   if (groups.every((value) => value === 0)) {
@@ -153,6 +164,44 @@ function isValidIpv6(inner: string): boolean {
     return false; // ::ffff:0:0/96 IPv4-mapped
   }
   return true;
+}
+
+// Canonical compressed spelling (longest zero run >= 2, leftmost on ties,
+// no leading zeros) so allowlist matching is not spelling-sensitive:
+// "2001:0db8::1", "2001:db8:0:0:0:0:0:1" and "[2001:DB8::1]" all agree.
+function canonicalIpv6(inner: string): string | undefined {
+  const groups = ipv6Groups(inner.toLowerCase());
+  if (groups === undefined) {
+    return undefined;
+  }
+  let bestStart = -1;
+  let bestLen = 0;
+  let curStart = -1;
+  let curLen = 0;
+  for (let i = 0; i < groups.length; i++) {
+    if (groups[i] === 0) {
+      if (curStart === -1) {
+        curStart = i;
+        curLen = 1;
+      } else {
+        curLen++;
+      }
+      if (curLen > bestLen) {
+        bestStart = curStart;
+        bestLen = curLen;
+      }
+    } else {
+      curStart = -1;
+      curLen = 0;
+    }
+  }
+  const hex = (part: number): string => part.toString(16);
+  if (bestLen < 2) {
+    return groups.map(hex).join(":");
+  }
+  const left = groups.slice(0, bestStart).map(hex).join(":");
+  const right = groups.slice(bestStart + bestLen).map(hex).join(":");
+  return `${left}::${right}`;
 }
 
 function isValidUrlHostPort(hostPort: string): boolean {
@@ -221,7 +270,7 @@ function isSafeSubmoduleUrl(value: string): boolean {
     return false;
   }
   const scpPath = scp[3] ?? "";
-  return URL_USER_PATTERN.test(scp[1] ?? "") && isValidUrlHostPort(scp[2] ?? "") && scpPath !== "" && !scpPath.startsWith("-");
+  return URL_USER_PATTERN.test(scp[1] ?? "") && !(scp[2] ?? "").includes("%") && isValidUrlHostPort(scp[2] ?? "") && scpPath !== "" && !scpPath.startsWith("-");
 }
 
 function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, boundRoot: string, credentials?: GitCredentialsPolicy): boolean {
@@ -411,9 +460,13 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
       subsection = sectionMatch[2]?.replace(/\\(.)/g, "$1");
       continue;
     }
-    const assignment = /^([A-Za-z0-9][A-Za-z0-9.-]*)\s*(?:=\s*(.*))?$/.exec(line);
+    // Fail closed on any line that is neither a section header nor a
+    // key assignment (e.g. a malformed section, a valueless "key value"
+    // line, or a stray continuation): git would treat it as a config
+    // error or a different key, never as benign data to skip.
+    const assignment = /^([A-Za-z0-9][A-Za-z0-9.-]*)\s*(?:=\s*(.*))?\s*(?:[#;].*)?$/.exec(line);
     if (assignment === null) {
-      continue;
+      throw makeRealmError("POLICY_DENIED");
     }
     const rawKey = assignment[1] ?? "";
     const value = assignment[2] === undefined ? "true" : parseWorktreeConfigValue(assignment[2]);
@@ -483,8 +536,18 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
     return undefined;
   }
   const mainInsideRoot = main === root || main.startsWith(`${root}${sep}`);
+  // Type-checked, non-symlink layout: existsSync alone follows symlinks and
+  // would admit a crafted out-of-root gitdir with planted HEAD/config files.
+  const nonSymlink = (path: string, kind: "file" | "dir"): boolean => {
+    try {
+      const stat = lstatSync(path);
+      return !stat.isSymbolicLink() && (kind === "file" ? stat.isFile() : stat.isDirectory());
+    } catch {
+      return false;
+    }
+  };
   const mainIsValidGitDir =
-    existsSync(join(main, "HEAD")) && existsSync(join(main, "config")) && existsSync(join(main, "objects")) && existsSync(join(main, "refs"));
+    nonSymlink(join(main, "HEAD"), "file") && nonSymlink(join(main, "config"), "file") && nonSymlink(join(main, "objects"), "dir") && nonSymlink(join(main, "refs"), "dir");
   return mainInsideRoot || mainIsValidGitDir ? main : undefined;
 }
 
@@ -530,7 +593,7 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
     }
     try {
       const opened = fstatSync(fd);
-      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino) {
+      if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > 1_048_576) {
         throw makeRealmError("POLICY_DENIED");
       }
       const buffer = Buffer.alloc(Math.max(opened.size, 1));
@@ -563,10 +626,12 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   // miss a linked worktree's real file. extensions.worktreeConfig stays
   // admissible only because this scan and the file scan below fail closed.
   const gitDirOutcome = await run(["rev-parse", "--absolute-git-dir"]);
-  // Strip exactly one trailing newline (rev-parse terminates its one-line
-  // output); internal newlines/control characters fail closed below.
-  const gitDir = gitDirOutcome.stdout.replace(/\r?\n$/, "").replace(/\n$/, "");
-  if (gitDirOutcome.exitCode !== 0 || gitDir.trim() === "" || /[\u0000-\u001f\u007f]/.test(gitDir) || gitDir.includes("\n") || gitDir.includes("\r")) {
+  // Strip exactly one trailing line terminator (rev-parse terminates its
+  // one-line output); a second terminator or any internal newline/control
+  // character fails closed below. Spaces are path characters, not trimmed.
+  const rawGitDir = gitDirOutcome.stdout;
+  const gitDir = rawGitDir.endsWith("\r\n") ? rawGitDir.slice(0, -2) : rawGitDir.endsWith("\n") || rawGitDir.endsWith("\r") ? rawGitDir.slice(0, -1) : rawGitDir;
+  if (gitDirOutcome.exitCode !== 0 || gitDir === "" || /[\u0000-\u001f\u007f]/.test(gitDir) || gitDir.includes("\n") || gitDir.includes("\r")) {
     // A successful but empty local listing with a failing rev-parse is a
     // non-repository-shaped result (both-fail already returned above): let
     // the op report git's own failure instead of POLICY_DENIED. A non-empty
@@ -721,7 +786,7 @@ function normalizeRemoteHost(hostPort: string): string | undefined {
     if (rest !== "" && !(rest.startsWith(":") && isValidUrlPort(rest.slice(1)))) {
       return undefined;
     }
-    return hostPort.slice(1, close).toLowerCase();
+    return canonicalIpv6(hostPort.slice(1, close));
   }
   const parts = hostPort.split(":");
   if (parts.length > 2) {
@@ -757,7 +822,7 @@ function normalizeAllowlistedHost(entry: string): string {
   if (host.includes("%")) {
     return host.replace(/\.$/, "");
   }
-  return host.includes(":") ? host : host.replace(/\.$/, "");
+  return host.includes(":") ? (canonicalIpv6(host) ?? host) : host.replace(/\.$/, "");
 }
 
 function normalizeAllowlistedRepo(entry: string): string {
@@ -766,13 +831,16 @@ function normalizeAllowlistedRepo(entry: string): string {
   // decoding to '/', '\', ':', '@', ';', whitespace or controls keeps its
   // encoded spelling, so 'a%2fb' cannot become 'a/b' and match a remote the
   // operator did not list.
-  return lowered
+  const joined = lowered
     .split("/")
     .map((part) => {
       const decoded = decodeSegment(part);
       return decoded === undefined || /[/\\\s:@;\u0000-\u001f\u007f?#]/.test(decoded) ? part : decoded;
     })
     .join("/");
+  // Strip .git again after decoding so 'owner/repo%2Egit' matches the
+  // remote's .git-stripped repo spelling.
+  return joined.replace(/\.git$/, "");
 }
 
 // The lowercase host and owner/name of an origin URL, or undefined when the URL is not an
@@ -837,7 +905,7 @@ function parseGitRemote(url: string): { readonly host: string; readonly repo: st
     const decoded = decodeSegment(segment);
     // F-5: '/' only separates owner/name before decoding; a decoded %2F
     // inside a segment is a smuggled separator, not a path split.
-    if (decoded === undefined || decoded.includes("/")) {
+    if (decoded === undefined || decoded.includes("/") || decoded === "." || decoded === "..") {
       return undefined;
     }
     decodedSegments.push(decoded);

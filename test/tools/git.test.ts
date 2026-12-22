@@ -862,6 +862,47 @@ void test("git commondir proof is bounded, O_NOFOLLOW, and first-line only (F-3)
   assert.equal((await firstLine.dispatcher.call({ git: { op: "status" } })).outcome, "done", "only first line of commondir is used");
 });
 
+void test("git round-2 findings: malformed worktree config, symlink gitdir layout, IPv6 spelling, encoded .git (F-3..F-10)", async (t) => {
+  const withWorktree = (text: string) => {
+    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=true\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    mkdirSync(join(h.ws, ".git"), { recursive: true });
+    writeFileSync(join(h.ws, ".git", "config.worktree"), text);
+    return h;
+  };
+  // F-3: malformed lines fail closed in-process even when the --file fake is benign.
+  for (const text of ["[filter \"x\"]\n\tsmudge evil %f\n", "garbage line here\n", "[filter \"x\"\n\tsmudge = evil\n", "[core]\n\tbare = false\n\tstray continuation\n"]) {
+    assert.deepEqual(await withWorktree(text).dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), text.trim());
+  }
+  assert.equal((await withWorktree("[user]\n\tname # a comment\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "valueless key with trailing comment stays admissible");
+  // F-5/F-7/F-6/F-10 via submodule status scan.
+  const statusWith = (policy: Policy, listing: string) => makeHarness(t, { policy, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: listing }, status: { exitCode: 0, stdout: "## main\n" } }) });
+  const v6 = (hosts: string[]): Policy => ({ ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts } });
+  assert.equal((await statusWith(v6(["2001:0db8::1"]), "submodule.ok.url=ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "zero-padded IPv6 allowlist entry matches compressed remote");
+  assert.equal((await statusWith(v6(["[2001:0DB8:0:0:0:0:0:1]"]), "submodule.ok.url=ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "expanded IPv6 allowlist entry matches compressed remote");
+  const encGit = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, repos: ["swcstudiospace/agent-realm%2Egit"] } };
+  assert.equal((await statusWith(encGit, "submodule.ok.url=https://github.com/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "encoded .git suffix allowlist entry matches");
+  for (const listing of ["submodule.evil.url=https://github.com/%2e%2e/agent-realm.git\n", "submodule.evil.url=git@git%2Ehub.com:swcstudiospace/agent-realm.git\n", "submodule.evil.url=https://github.com/swcstudiospace/agent%0Areamevil.git\n"]) {
+    assert.deepEqual(await statusWith(NETWORK_POLICY, listing).dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), listing.trim());
+  }
+  // F-4: out-of-root main gitdir whose HEAD is a symlink (not a regular file) is not admitted.
+  const fake = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+  const main = join(dirname(fake.ws), "symlink-main");
+  const cand = join(main, "worktrees", "wt");
+  mkdirSync(join(main, "objects"), { recursive: true });
+  mkdirSync(join(main, "refs"), { recursive: true });
+  mkdirSync(cand, { recursive: true });
+  writeFileSync(join(main, "real-head"), "ref: refs/heads/main\n");
+  symlinkSync(join(main, "real-head"), join(main, "HEAD"));
+  writeFileSync(join(main, "config"), "[core]\n");
+  writeFileSync(join(cand, "commondir"), "../..\n");
+  const symlinked = makeHarness(t, { gitRunner: (a) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${cand}\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+  assert.deepEqual(await symlinked.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "symlinked HEAD must not admit an out-of-root gitdir");
+  assert.ok(!symlinked.gitRuns.some((a) => a[1] === "--file"));
+  // F-8: a second trailing newline in rev-parse output fails closed.
+  const dbl = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, "rev-parse --absolute-git-dir": { exitCode: 0, stdout: "/tmp/x/.git\n\n", stderr: "" }, status: { exitCode: 0, stdout: "" } }) });
+  assert.deepEqual(await dbl.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "double newline gitdir refused");
+});
+
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {
   const h = makeHarness(t, {
     gitRunner: fakeRunner({ status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" } }),
