@@ -343,6 +343,33 @@ void test("git refuses a hostile key in a linked worktree's real config.worktree
   assert.ok(planted.gitRuns.every((argv) => argv[0] === "config" || argv[0] === "rev-parse"), "no op argv ran");
 });
 
+void test("git admits a gitdir under a directory name containing a space", async (t) => {
+  const spaced = makeHarness(t, {
+    gitRunner: (argv, cwd) => {
+      const key = argv.join(" ");
+      if (key === "config --local --list") {
+        return Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" });
+      }
+      if (key === "rev-parse --absolute-git-dir") {
+        return Promise.resolve({ exitCode: 0, stdout: `${cwd}/my repo/.git\n`, stderr: "" });
+      }
+      if (argv[0] === "config" && argv[1] === "--file") {
+        return Promise.resolve({ exitCode: 128, stdout: "", stderr: "fatal: no such file or directory\n" });
+      }
+      if (key === "status --porcelain=v2 --branch") {
+        return Promise.resolve({ exitCode: 0, stdout: "## main\n", stderr: "" });
+      }
+      return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+    },
+  });
+  const outcome = await spaced.dispatcher.call({ git: { op: "status" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "git") {
+    assert.fail("expected a done status for a gitdir containing a space");
+  }
+  assert.equal(outcome.value.output, "## main\n");
+  assert.ok(spaced.gitRuns.some((argv) => argv.join(" ") === `config --file ${spaced.ws}/my repo/.git/config.worktree --list`), "the spaced gitdir's config.worktree was scanned");
+});
+
 void test("git refuses an absolute gitdir outside the bound root, an unresolvable gitdir, and a failing worktree-file scan", async (t) => {
   const outside = makeHarness(t, {
     gitRunner: fakeRunner({
@@ -387,6 +414,8 @@ void test("git refuses submodule URLs outside the credential allowlist or with o
     "https://user:-oProxyCommand@github.com/swcstudiospace/agent-realm.git",
     "https://user:pass@github.com/swcstudiospace/agent-realm.git",
     "ssh://git@github.com:-oProxyCommand/swcstudiospace/agent-realm.git",
+    "ssh://-Fevilconfig@github.com/swcstudiospace/agent-realm.git",
+    "-Fevilconfig@github.com:swcstudiospace/agent-realm.git",
     "https://github.com/swcstudiospace/agent-realm.git#frag",
     "https://github.com/swcstudiospace/agent-realm.git?x=1",
     "https://github.com\\swcstudiospace/agent-realm.git",

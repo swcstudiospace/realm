@@ -89,7 +89,7 @@ export function gitClassOf(op: string): GitClass {
 // names a transport command (ext::, fd::), a leading "-" would be parsed as an
 // option, and a local path or file: URL (absolute, ./, ../, ~/, or bare) can
 // reference paths outside the bound root if any later op dereferences it.
-const URL_USER_PATTERN = /^[A-Za-z0-9._-]+$/;
+const URL_USER_PATTERN = /^[A-Za-z0-9._][A-Za-z0-9._-]*$/;
 const URL_HOST_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
 
 function isValidUrlPort(port: string): boolean {
@@ -311,7 +311,7 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
     throw makeRealmError("POLICY_DENIED");
   }
   const gitDir = gitDirOutcome.stdout.trim();
-  if (gitDir === "" || /[\s\u0000-\u001f\u007f]/.test(gitDir)) {
+  if (gitDir === "" || /[\u0000-\u001f\u007f]/.test(gitDir)) {
     throw makeRealmError("POLICY_DENIED");
   }
   const root = canonicalizePath(boundRoot);
