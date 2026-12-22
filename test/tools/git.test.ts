@@ -188,6 +188,7 @@ void test("git refuses ops whose local config plants a host command or a redirec
     "submodule.evil.update=!evil\n",
     "submodule.recurse=true\n",
     "submodule.evil.fetchrecursesubmodules=always\n",
+    "submodule.evil.url=ext::sh -c evil\n",
     "include.path=/tmp/evilconfig\n",
     "protocol.ext.allow=always\n",
   ];
@@ -245,6 +246,18 @@ void test("git passes an ordinary submodule-using, worktree-configured repositor
     assert.fail("expected a done status over an ordinary submodule-using config");
   }
   assert.equal(outcome.value.output, "## main\n");
+});
+
+void test("git refuses a hostile key planted in .git/config.worktree when the extension flag is set", async (t) => {
+  const planted = makeHarness(t, {
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=true\n" },
+      "config --file .git/config.worktree --list": { exitCode: 0, stdout: "filter.x.smudge=evil %f\n" },
+      status: { exitCode: 0, stdout: "" },
+    }),
+  });
+  assert.deepEqual(await planted.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+  assert.ok(planted.gitRuns.every((argv) => argv[0] === "config"), "no op argv ran");
 });
 
 void test("git fetch and pull run their ff-only argv after the allowlist passes", async (t) => {

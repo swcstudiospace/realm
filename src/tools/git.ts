@@ -101,8 +101,9 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
   }
   // extensions.worktreeConfig is a layout flag, not a command: the runner pins it off for
   // its own invocations (-c extensions.worktreeConfig=false in git-broker-host.ts), so the
-  // key cannot pull config into a daemon git run, and the worktree scope is scanned with
-  // this same judgement below whenever a runner reports it. Ordinary worktree-using
+  // key cannot pull config into a daemon git run, and assertLocalConfigSafe reads
+  // .git/config.worktree directly whenever the flag is set, so the judgement does not
+  // depend on a runner reporting that scope. Ordinary worktree-using
   // repositories (git worktree writes this key itself) stay admissible.
   // Working-tree and repository redirection (F-4): a bare repository or a worktree pointing
   // anywhere but the bound root would move every later op's tree outside it. The judgement is
@@ -127,6 +128,13 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
     (lower === "submodule.recurse" || lower.endsWith(".update") || lower.endsWith(".fetchrecursesubmodules"))
   ) {
     return true;
+  }
+  // A submodule URL is registration data, but its transport is judged in this scan: the
+  // "::" form names a transport command (ext::, fd::) and a leading "-" would be parsed
+  // as an option by any future consumer. Ordinary https/ssh/scp-shaped URLs carry
+  // neither and stay admissible.
+  if (lower.startsWith("submodule.") && lower.endsWith(".url")) {
+    return value.startsWith("-") || value.includes("::");
   }
   // Includes pull further config files into every git invocation; the scan follows them, but
   // a bound workspace's repository has no need to define them locally.
@@ -164,7 +172,25 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       }
     }
   };
+  const worktreeConfig = outcome.stdout.split("\n").some((line) => {
+    const equals = line.indexOf("=");
+    return (
+      equals !== -1 &&
+      line.slice(0, equals).toLowerCase() === "extensions.worktreeconfig" &&
+      line.slice(equals + 1).toLowerCase() === "true"
+    );
+  });
   scan(outcome.stdout);
+  if (worktreeConfig) {
+    // Read the worktree scope directly: a runner that pins the extension off never
+    // reports it, so this judgement cannot rely on the --worktree listing below alone.
+    // The file's location is fixed by git (GIT_DIR/config.worktree); a missing file
+    // exits non-zero and is skipped like any absent config.
+    const worktreeFileOutcome = await run(["config", "--file", ".git/config.worktree", "--list"]);
+    if (worktreeFileOutcome.exitCode === 0) {
+      scan(worktreeFileOutcome.stdout);
+    }
+  }
   // With extensions.worktreeConfig=true the later git invocation also reads .git/config.worktree,
   // which `--local` alone never lists. Scan that scope too so exec keys planted there are caught.
   const worktreeOutcome = await run(["config", "--worktree", "--list"]);
