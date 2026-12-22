@@ -464,12 +464,16 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
     // key assignment (e.g. a malformed section, a valueless "key value"
     // line, or a stray continuation): git would treat it as a config
     // error or a different key, never as benign data to skip.
-    const assignment = /^([A-Za-z0-9][A-Za-z0-9.-]*)\s*(?:=\s*(.*))?\s*(?:[#;].*)?$/.exec(line);
-    if (assignment === null) {
+    const withValue = /^([A-Za-z0-9][A-Za-z0-9.-]*)\s*=\s*(.*)$/.exec(line);
+    // A valueless key must stand alone or be followed by whitespace before
+    // any comment: 'bare#x' (no '=') is a gitconfig error, not a bare key
+    // with value "true", so it fails closed below instead of being judged.
+    const valueless = withValue === null ? /^([A-Za-z0-9][A-Za-z0-9.-]*)(?:\s+(?:[#;].*)?)?$/.exec(line) : null;
+    if (withValue === null && valueless === null) {
       throw makeRealmError("POLICY_DENIED");
     }
-    const rawKey = assignment[1] ?? "";
-    const value = assignment[2] === undefined ? "true" : parseWorktreeConfigValue(assignment[2]);
+    const rawKey = (withValue ?? valueless)?.[1] ?? "";
+    const value = withValue === null ? "true" : parseWorktreeConfigValue(withValue[2] ?? "");
     const key = rawKey.includes(".")
       ? rawKey.toLowerCase()
       : subsection !== undefined
@@ -1022,7 +1026,9 @@ function isAllowlistedRemote(remote: { readonly host: string; readonly repo: str
   if (!hostAllowed) {
     return false;
   }
-  return repos.some((entry) => entry.trim().toLowerCase().replace(/\/$/, "").replace(/\.git$/, "") === remote.repo || normalizeAllowlistedRepo(entry) === remote.repo);
+  // Single normalization path: an encoded entry denotes its decoded repo
+  // only, never also its literal encoded spelling (the legacy equality).
+  return repos.some((entry) => normalizeAllowlistedRepo(entry) === remote.repo);
 }
 
 function cap(text: string, max: number): { readonly text: string; readonly truncated: boolean } {

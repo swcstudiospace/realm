@@ -884,10 +884,12 @@ void test("git round-2 findings: malformed worktree config, symlink gitdir layou
     return h;
   };
   // F-3: malformed lines fail closed in-process even when the --file fake is benign.
-  for (const text of ["[filter \"x\"]\n\tsmudge evil %f\n", "garbage line here\n", "[filter \"x\"\n\tsmudge = evil\n", "[core]\n\tbare = false\n\tstray continuation\n"]) {
+  for (const text of ["[filter \"x\"]\n\tsmudge evil %f\n", "garbage line here\n", "[filter \"x\"\n\tsmudge = evil\n", "[core]\n\tbare = false\n\tstray continuation\n", "[user]\n\tname#comment\n", "[user]\n\tname;comment\n", "[core]\n\tbare#comment\n", "include.path#x\n", "bare#x\n"]) {
     assert.deepEqual(await withWorktree(text).dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), text.trim());
   }
   assert.equal((await withWorktree("[user]\n\tname # a comment\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "valueless key with trailing comment stays admissible");
+  assert.equal((await withWorktree("[user]\n\tname\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "bare valueless key stays admissible");
+  assert.equal((await withWorktree("[user]\n\tname\t; comment\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "valueless key with tabbed comment stays admissible");
   // F-5/F-7/F-6/F-10 via submodule status scan.
   const statusWith = (policy: Policy, listing: string) => makeHarness(t, { policy, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: listing }, status: { exitCode: 0, stdout: "## main\n" } }) });
   const v6 = (hosts: string[]): Policy => ({ ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts } });
@@ -898,6 +900,9 @@ void test("git round-2 findings: malformed worktree config, symlink gitdir layou
   assert.equal((await statusWith(v6(["2001:db8::203.0.113.9"]), "submodule.ok.url=ssh://git@[2001:db8::cb00:7109]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "embedded-IPv4 allowlist entry matches hex remote by groups");
   const encGit = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, repos: ["swcstudiospace/agent-realm%2Egit"] } };
   assert.equal((await statusWith(encGit, "submodule.ok.url=https://github.com/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "encoded .git suffix allowlist entry matches");
+  const dashEntry = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, repos: ["swcstudiospace/agent%2Drealm"] } };
+  assert.equal((await statusWith(dashEntry, "submodule.ok.url=https://github.com/swcstudiospace/agent%2Drealm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "percent-encoded allowlist entry denotes the decoded repo only");
+  assert.deepEqual(await statusWith(dashEntry, "submodule.ok.url=https://github.com/swcstudiospace/agent%252Drealm.git\n").dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "legacy literal match on a double-encoded repo no longer admits");
   for (const listing of ["submodule.evil.url=https://github.com/%2e%2e/agent-realm.git\n", "submodule.evil.url=git@git%2Ehub.com:swcstudiospace/agent-realm.git\n", "submodule.evil.url=https://github.com/swcstudiospace/agent%0Areamevil.git\n"]) {
     assert.deepEqual(await statusWith(NETWORK_POLICY, listing).dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), listing.trim());
   }
