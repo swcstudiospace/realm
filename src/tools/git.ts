@@ -17,7 +17,7 @@
 // field carrying the summary built here (op, branch, and for network ops host/repo) — the
 // git.credential broker's precedent. Commit message text and diff content never reach a line.
 
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { GitCredentialsPolicy, GitParams, Policy } from "../contract/validate.js";
 import type { EventBus } from "../core/events.js";
@@ -344,6 +344,50 @@ function canonicalizePath(value: string): string {
   }
 }
 
+// Parse a gitconfig value as git does: unquoted ';'/'#' start a comment
+// that ends the value, double-quoted segments are literal (comment chars
+// included) and concatenate with unquoted segments, and backslash escapes
+// (\n, \t, \b, \\, \", \;, \#) yield the escaped character. Leading/trailing
+// whitespace is discarded. An unterminated quote or a bad escape is a
+// gitconfig error, so it fails closed (POLICY_DENIED) rather than guessing.
+function parseWorktreeConfigValue(raw: string): string {
+  let value = "";
+  let inQuote = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i] ?? "";
+    if (ch === "\\") {
+      const next = raw[i + 1];
+      if (next === undefined) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      i++;
+      if (next === "n") value += "\n";
+      else if (next === "t") value += "\t";
+      else if (next === "b") value += "\b";
+      else if (next === '"' || next === "\\" || next === ";" || next === "#") value += next;
+      else throw makeRealmError("POLICY_DENIED");
+      continue;
+    }
+    if (inQuote) {
+      if (ch === '"') inQuote = false;
+      else value += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inQuote = true;
+      continue;
+    }
+    if (ch === ";" || ch === "#") {
+      break;
+    }
+    value += ch;
+  }
+  if (inQuote) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  return value.trim();
+}
+
 // F-7: scan a config.worktree's raw gitconfig text in-process (section +
 // key lines flattened to --list keys, plus already-flattened key=value lines).
 // This judgement reads by fd (O_NOFOLLOW at the call site), so it does not
@@ -372,10 +416,7 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
       continue;
     }
     const rawKey = assignment[1] ?? "";
-    let value = (assignment[2] ?? "true").trim();
-    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
-      value = value.slice(1, -1);
-    }
+    const value = assignment[2] === undefined ? "true" : parseWorktreeConfigValue(assignment[2]);
     const key = rawKey.includes(".")
       ? rawKey.toLowerCase()
       : subsection !== undefined
@@ -392,14 +433,49 @@ function scanWorktreeConfigText(content: string, isNetwork: boolean, boundRoot: 
 // gitdir whose worktrees/<name> is exactly this candidate, and that main
 // gitdir to sit inside the bound root or carry a real gitdir layout.
 function linkedWorktreeMainGitDir(candidate: string, root: string): string | undefined {
-  let raw: string;
+  // Bounded fd read like config.worktree: lstat (no symlink, regular file,
+  // small size cap), O_NOFOLLOW open, dev/ino rechecked, and only the first
+  // line (what git rev-parse reads) is used. A hostile huge/symlinked
+  // commondir therefore cannot force an unbounded in-process read.
+  const commondirPath = join(candidate, "commondir");
+  const COMMONDIR_MAX_BYTES = 8192;
+  let before: ReturnType<typeof lstatSync>;
   try {
-    raw = readFileSync(join(candidate, "commondir"), "utf8");
+    before = lstatSync(commondirPath);
   } catch {
     return undefined;
   }
-  const content = raw.replace(/\r?\n$/, "");
-  if (content === "" || content.startsWith("-") || /[\u0000-\u001f\u007f]/.test(content) || content.includes("\n") || content.includes("\r")) {
+  if (before.isSymbolicLink() || !before.isFile() || before.size > COMMONDIR_MAX_BYTES) {
+    return undefined;
+  }
+  let fd: number;
+  try {
+    fd = openSync(commondirPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  } catch {
+    return undefined;
+  }
+  let raw: string;
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== before.dev || opened.ino !== before.ino || opened.size > COMMONDIR_MAX_BYTES) {
+      return undefined;
+    }
+    const buffer = Buffer.alloc(Math.max(opened.size, 1));
+    let offset = 0;
+    while (offset < opened.size) {
+      const read = readSync(fd, buffer, offset, opened.size - offset, offset);
+      if (read === 0) break;
+      offset += read;
+    }
+    raw = buffer.subarray(0, offset).toString("utf8");
+  } catch {
+    return undefined;
+  } finally {
+    closeSync(fd);
+  }
+  const newline = raw.indexOf("\n");
+  const content = (newline === -1 ? raw : raw.slice(0, newline)).replace(/\r$/, "");
+  if (content === "" || content.startsWith("-") || /[\u0000-\u001f\u007f]/.test(content)) {
     return undefined;
   }
   const main = canonicalizePath(isAbsolute(content) ? content : resolve(candidate, content));
@@ -616,8 +692,21 @@ function isLoopbackHostName(host: string): boolean {
   if (host === "localhost" || host.endsWith(".localhost") || host === "0.0.0.0") {
     return true;
   }
-  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
-  return ipv4 !== null && Number(ipv4[1]) === 127 && [ipv4[2], ipv4[3], ipv4[4]].every((part) => Number(part) <= 255);
+  // inet_aton numeric forms (127.1, 2130706433, 0x7f000001, 0177.0.0.1) are
+  // interpreted as IPv4 by getaddrinfo-based resolvers. Refuse every
+  // all-numeric host that is not a canonical dotted quad, and refuse
+  // loopback/unspecified canonical quads; only canonical public quads pass.
+  const parts = host.split(".");
+  const numericPart = /^(?:0x[0-9a-f]+|\d+)$/i;
+  if (parts.length >= 1 && parts.every((part) => numericPart.test(part))) {
+    const canonical =
+      parts.length === 4 && parts.every((part) => /^(?:0|[1-9]\d*)$/.test(part) && Number(part) <= 255);
+    if (!canonical) {
+      return true;
+    }
+    return Number(parts[0]) === 127 || parts.every((part) => Number(part) === 0);
+  }
+  return false;
 }
 
 function normalizeRemoteHost(hostPort: string): string | undefined {

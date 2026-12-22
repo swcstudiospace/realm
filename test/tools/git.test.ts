@@ -819,6 +819,49 @@ void test("git linked-worktree commondir proof, empty-local worktree scan, and i
   assert.deepEqual(await inProcess.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "the in-process fd scan catches section-format hostile keys even when the --file fake is benign");
 });
 
+void test("git refuses non-canonical numeric loopback hosts even when allowlisted (F-4)", async (t) => {
+  const hosts = ["127.1", "2130706433", "0x7f000001", "0177.0.0.1", "0x7f.0.0.1", "127.0.1", "0"];
+  const p: Policy = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts } };
+  for (const host of hosts) {
+    const h = makeHarness(t, { policy: p, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: `ssh://git@${host}/swcstudiospace/agent-realm.git\n` }, push: { exitCode: 0, stdout: "" } }) });
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), host);
+    assert.ok(!h.gitRuns.some((a) => a[0] === "push"), host);
+  }
+  const ok = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["93.184.216.34"] } }, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: "https://93.184.216.34/swcstudiospace/agent-realm.git\n" }, push: { exitCode: 0, stdout: "" } }) });
+  assert.equal((await ok.dispatcher.call({ git: { op: "push" } })).outcome, "done", "canonical public IPv4 admitted");
+});
+
+void test("git config.worktree inline comments, mixed quotes, and unterminated quotes (F-5)", async (t) => {
+  const withWorktree = (text: string) => {
+    const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=true\n" }, "config --file .git/config.worktree --list": { exitCode: 0, stdout: "" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    mkdirSync(join(h.ws, ".git"), { recursive: true });
+    writeFileSync(join(h.ws, ".git", "config.worktree"), text);
+    return h;
+  };
+  assert.equal((await withWorktree('[core]\n\tbare = false # comment\n[submodule "ok"]\n\turl = https://github.com/swcstudiospace/agent-realm.git # comment\n').dispatcher.call({ git: { op: "status" } })).outcome, "done", "trailing comments stripped");
+  assert.equal((await withWorktree('[submodule "ok"]\n\turl = "https://github.com/swcstudiospace/agent-realm.git" ; comment\n').dispatcher.call({ git: { op: "status" } })).outcome, "done", "quoted value with comment");
+  assert.equal((await withWorktree('[submodule "ok"]\n\turl = https://github.com/swcstudiospace/"agent-realm.git" # comment\n').dispatcher.call({ git: { op: "status" } })).outcome, "done", "mixed quoted segments");
+  assert.deepEqual(await withWorktree('[core]\n\tbare = "false # unterminated\n').dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "unterminated quote fails closed");
+});
+
+void test("git commondir proof is bounded, O_NOFOLLOW, and first-line only (F-3)", async (t) => {
+  const setup = (makeCommondir: (candidate: string, main: string) => void) => {
+    const h = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+    const main = join(dirname(h.ws), "real-main-f3");
+    const cand = join(main, "worktrees", "wt");
+    mkdirSync(join(main, "objects"), { recursive: true }); mkdirSync(join(main, "refs"), { recursive: true }); mkdirSync(cand, { recursive: true });
+    writeFileSync(join(main, "HEAD"), "ref: refs/heads/main\n"); writeFileSync(join(main, "config"), "[core]\n");
+    makeCommondir(cand, main);
+    return makeHarness(t, { gitRunner: (a) => a.join(" ") === "rev-parse --absolute-git-dir" ? Promise.resolve({ exitCode: 0, stdout: `${cand}\n`, stderr: "" }) : a.join(" ") === "config --local --list" ? Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" }) : a[0] === "status" ? Promise.resolve({ exitCode: 0, stdout: "## main\n", stderr: "" }) : Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) });
+  };
+  const huge = setup((cand) => writeFileSync(join(cand, "commondir"), `../..\n${"x".repeat(20000)}\n`));
+  assert.deepEqual(await huge.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "oversized commondir refused");
+  const sym = setup((cand, main) => { const target = join(main, "target-commondir"); writeFileSync(target, "../..\n"); symlinkSync(target, join(cand, "commondir")); });
+  assert.deepEqual(await sym.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "symlinked commondir refused");
+  const firstLine = setup((cand) => writeFileSync(join(cand, "commondir"), "../..\nextra\n"));
+  assert.equal((await firstLine.dispatcher.call({ git: { op: "status" } })).outcome, "done", "only first line of commondir is used");
+});
+
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {
   const h = makeHarness(t, {
     gitRunner: fakeRunner({ status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" } }),
