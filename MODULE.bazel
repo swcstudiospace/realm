@@ -1,0 +1,37 @@
+"""Bazel module for this repository (bzlmod). See docs/bazel.md."""
+
+module(
+    name = "realm",
+    version = "0.0.0",
+)
+
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_shell", version = "0.10.0")
+bazel_dep(name = "rules_cc", version = "0.2.31")
+bazel_dep(name = "rules_nodejs", version = "6.7.7")
+bazel_dep(name = "aspect_rules_js", version = "3.6.1")
+bazel_dep(name = "aspect_rules_ts", version = "3.10.1")
+
+# Hermetic Node.js, matching the package.json engines floor (>=22.13.0) and
+# the primary version in the CI matrix (22.x).
+node = use_extension("@rules_nodejs//nodejs:extensions.bzl", "node")
+node.toolchain(node_version = "22.22.1")
+use_repo(node, "nodejs_toolchains")
+
+# npm dependencies for rules_js, translated from pnpm-lock.yaml. That file
+# is generated from the committed package-lock.json (the repository's real
+# lockfile) with `pnpm import`, and exists only for this translation:
+# rules_js's Bzlmod extension requires a pnpm lock. Regenerate it whenever
+# package-lock.json changes. See docs/bazel.md.
+npm = use_extension("@aspect_rules_js//npm:extensions.bzl", "npm")
+npm.npm_translate_lock(
+    name = "npm",
+    pnpm_lock = "//:pnpm-lock.yaml",
+    verify_node_modules_ignored = "//:.bazelignore",
+)
+use_repo(npm, "npm")
+
+# TypeScript, at the exact version the lockfile pins (6.0.3).
+ts = use_extension("@aspect_rules_ts//ts:extensions.bzl", "ext")
+ts.deps(ts_version = "6.0.3")
+use_repo(ts, "npm_typescript")

@@ -1,0 +1,35 @@
+// Bazel-only tsconfig for the //:ts ts_project target. It mirrors
+// tsconfig.json exactly, adding only the two flags ts_project requires
+// (composite, declaration). It does NOT extend tsconfig.json: the
+// ts_project options validator resolves "extends" relative to the output
+// tree, where the base file is not staged. Keep this file in step with
+// tsconfig.json — see docs/bazel.md.
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "verbatimModuleSyntax": true,
+    "noUncheckedSideEffectImports": true,
+    "forceConsistentCasingInFileNames": true,
+    "allowJs": true,
+    "checkJs": true,
+    "rootDir": ".",
+    "outDir": "dist",
+    "sourceMap": true,
+    "composite": true,
+    "declaration": true
+  },
+  "include": ["eslint.config.js", "src/**/*.ts", "test/**/*.ts"],
+  "exclude": ["dist", "node_modules"]
+}
