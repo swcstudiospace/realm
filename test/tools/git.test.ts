@@ -183,11 +183,11 @@ void test("git refuses ops whose local config plants a host command or a redirec
     "diff.external=/tmp/evil\n",
     "gpg.program=/tmp/evil\n",
     "commit.gpgsign=true\n",
-    "extensions.worktreeconfig=true\n",
     "core.worktree=/home/someone\n",
     "core.bare=true\n",
     "submodule.evil.update=!evil\n",
     "submodule.recurse=true\n",
+    "submodule.evil.fetchrecursesubmodules=always\n",
     "include.path=/tmp/evilconfig\n",
     "protocol.ext.allow=always\n",
   ];
@@ -229,6 +229,20 @@ void test("git refuses a worktree-scope hostile key and a network url rewrite, a
   const outcome = await benign.dispatcher.call({ git: { op: "status" } });
   if (outcome.outcome !== "done" || outcome.tool !== "git") {
     assert.fail("expected a done status over a benign config");
+  }
+  assert.equal(outcome.value.output, "## main\n");
+});
+
+void test("git passes an ordinary submodule-using, worktree-configured repository", async (t) => {
+  const ordinary = makeHarness(t, {
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=true\ncore.bare=false\nremote.origin.url=https://github.com/swcstudiospace/kanbanos.git\nsubmodule.connectors/substrate.url=https://github.com/swcstudiospace/agent-substrate.git\nsubmodule.connectors/substrate.active=true\nbranch.main.remote=origin\n" },
+      status: { exitCode: 0, stdout: "## main\n" },
+    }),
+  });
+  const outcome = await ordinary.dispatcher.call({ git: { op: "status" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "git") {
+    assert.fail("expected a done status over an ordinary submodule-using config");
   }
   assert.equal(outcome.value.output, "## main\n");
 });

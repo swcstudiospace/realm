@@ -99,9 +99,11 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
   if (lower === "gpg.program" || lower === "gpg.ssh.program" || lower === "commit.gpgsign" || lower === "gpg.format" || (lower.startsWith("gpg.") && lower.endsWith(".program"))) {
     return true;
   }
-  if (lower === "extensions.worktreeconfig") {
-    return true;
-  }
+  // extensions.worktreeConfig is a layout flag, not a command: the runner pins it off for
+  // its own invocations (-c extensions.worktreeConfig=false in git-broker-host.ts), so the
+  // key cannot pull config into a daemon git run, and the worktree scope is scanned with
+  // this same judgement below whenever a runner reports it. Ordinary worktree-using
+  // repositories (git worktree writes this key itself) stay admissible.
   // Working-tree and repository redirection (F-4): a bare repository or a worktree pointing
   // anywhere but the bound root would move every later op's tree outside it. The judgement is
   // value-aware because every ordinary repository's local config carries core.bare=false.
@@ -113,10 +115,17 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
   if (lower === "core.worktree") {
     return value !== boundRoot;
   }
-  // The submodule family (F-1): a submodule update command, a recurse switch or an unjudged
-  // submodule URL must never come from the workspace's own config; the runner's -c overrides
-  // also force recurse off for every op.
-  if (lower.startsWith("submodule.")) {
+  // The submodule family (F-1): a submodule update command or a recurse switch must never
+  // come from the workspace's own config. The registration data git itself writes -
+  // submodule.<name>.url, .active and .branch - is judged differently: no op in this tool's
+  // set consumes a submodule URL (there is no submodule op, and the runner's -c overrides
+  // force recurse off for every op), so that data is inert here and ordinary
+  // submodule-using repositories stay admissible. The origin remote's URL is judged
+  // separately, at network time, against the gitCredentials allowlist.
+  if (
+    lower.startsWith("submodule.") &&
+    (lower === "submodule.recurse" || lower.endsWith(".update") || lower.endsWith(".fetchrecursesubmodules"))
+  ) {
     return true;
   }
   // Includes pull further config files into every git invocation; the scan follows them, but
