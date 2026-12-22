@@ -37,6 +37,31 @@ export function defaultProbeLandlockAbi(launcherPath: string): number {
 
 export type ProbeLandlockAbi = typeof defaultProbeLandlockAbi;
 
+// Probes whether the host kernel implements the unix-socket CONNECT right, through the
+// launcher's --probe-connect-unix mode: the probe is a ruleset creation carrying only
+// LANDLOCK_ACCESS_NET_CONNECT_UNIX, because the ABI number alone does not imply the right
+// (it is not in mainline Landlock, so an ABI >= 5 kernel can refuse that ruleset with
+// EINVAL). The launcher prints 1 when the right exists and 0 when it does not, exiting 0
+// either way. Any failure — the launcher cannot run, exits nonzero, or prints something
+// other than 0 or 1 — is a POLICY_DENIED, like the ABI probe: an unprobed host must never
+// be guessed at, because a wrong guess either refuses a working session or claims a
+// CONNECT grant the kernel cannot honour.
+export function defaultProbeLandlockConnectUnix(launcherPath: string): boolean {
+  let printed: string;
+  try {
+    printed = execFileSync(launcherPath, ["--probe-connect-unix"], { encoding: "utf8", timeout: 10_000 });
+  } catch {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const answer = printed.trim();
+  if (answer !== "0" && answer !== "1") {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  return answer === "1";
+}
+
+export type ProbeLandlockConnectUnix = typeof defaultProbeLandlockConnectUnix;
+
 export interface SpawnConfinedRequest {
   readonly launcherPath: string;
   readonly rules: unknown;

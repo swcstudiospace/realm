@@ -23,6 +23,8 @@ const BASE_INPUT: ConfinementInput = {
   home: HOME,
   museConfigDir: MUSE_CONFIG_DIR,
   landlockAbi: LANDLOCK_ABI_UNIX_CONNECT_MIN,
+  // The full-profile host: the CONNECT right probed present (see the probe cases below).
+  landlockConnectUnix: true,
 };
 
 function rulesOf(input: ConfinementInput): ConfinementRules {
@@ -150,6 +152,48 @@ void test("confinement rules: ABI below 5 adapts — identical rules minus the C
   const rendered = renderConfinementRulesFile(result.rules);
   assert.equal(rendered.includes("CONNECT"), false);
   assert.equal(rendered, renderConfinementRulesFile(full).replace(`CONNECT ${CONTROL_SOCKET}\n`, ""));
+});
+
+void test("confinement rules: ABI >= 5 with the CONNECT right probed present keeps the leg at any higher ABI", () => {
+  const above = availableOf({ ...BASE_INPUT, landlockAbi: 8, landlockConnectUnix: true });
+  assert.equal(above.landlockAbi, 8);
+  assert.equal(above.connect, true);
+  assert.deepEqual(above.rules, rulesOf(BASE_INPUT));
+});
+
+void test("confinement rules: ABI >= 5 without the CONNECT right adapts — identical rules minus the CONNECT leg, profile surfaced", () => {
+  // The Texas shape: kernel 7.0 reports ABI 8 but mainline Landlock implements no
+  // unix-socket CONNECT right, so the probe reports the right absent. Inferring the
+  // right from the ABI number would build rules whose ruleset creation the kernel
+  // refuses with EINVAL; the leg is dropped instead, exactly as on an ABI < 5 host.
+  const result = availableOf({ ...BASE_INPUT, landlockAbi: 8, landlockConnectUnix: false });
+  assert.equal(result.landlockAbi, 8);
+  assert.equal(result.connect, false);
+  assert.deepEqual(result.rules.connect, []);
+  const full = rulesOf(BASE_INPUT);
+  assert.deepEqual(result.rules.readWrite, full.readWrite);
+  assert.deepEqual(result.rules.readOnly, full.readOnly);
+  assert.deepEqual(result.rules.refer, full.refer);
+  const rendered = renderConfinementRulesFile(result.rules);
+  assert.equal(rendered.includes("CONNECT"), false);
+  assert.equal(rendered, renderConfinementRulesFile(full).replace(`CONNECT ${CONTROL_SOCKET}\n`, ""));
+  // The reduced grant set is byte-for-byte the ABI < 5 grant set.
+  const belowMin = availableOf({ ...BASE_INPUT, landlockAbi: 4 });
+  assert.deepEqual(result.rules, belowMin.rules);
+});
+
+void test("confinement rules: no probe result on an ABI >= 5 host drops the leg (the right is never inferred)", () => {
+  const result = availableOf({
+    root: ROOT,
+    stateDir: STATE_DIR,
+    controlSocket: CONTROL_SOCKET,
+    home: HOME,
+    museConfigDir: MUSE_CONFIG_DIR,
+    landlockAbi: LANDLOCK_ABI_UNIX_CONNECT_MIN,
+  });
+  assert.equal(result.landlockAbi, LANDLOCK_ABI_UNIX_CONNECT_MIN);
+  assert.equal(result.connect, false);
+  assert.deepEqual(result.rules.connect, []);
 });
 
 void test("confinement rules: a root overlapping stateDir is unavailable, both ways", () => {

@@ -21,6 +21,7 @@ refused at runtime when the running kernel predates Landlock ABI 5.
 
     landlock-launch RULES_FILE COMMAND [ARGS...]
     landlock-launch --probe-abi
+    landlock-launch --probe-connect-unix
 
 `--probe-abi` prints the host kernel's Landlock ABI (the
 `LANDLOCK_CREATE_RULESET_VERSION` result) as a decimal integer on stdout and exits 0,
@@ -28,6 +29,15 @@ applying no ruleset and exec'ing nothing. `realm ssh-session` probes the ABI thr
 mode — Node has no Landlock syscall — and builds its rules for the probed ABI: on ABI 5 or
 later the CONNECT grant below is included; below ABI 5 the rules are built without it and
 the session's admission audit line records the reduced profile.
+
+`--probe-connect-unix` prints `1` when the running kernel implements the unix-socket
+CONNECT right — a ruleset handling only `LANDLOCK_ACCESS_NET_CONNECT_UNIX` can be
+created — and `0` when it does not, exiting 0 either way (absence of the right is an
+answer, not a failure). The ABI number alone does not imply the right: it is not in
+mainline Landlock, so a kernel can report ABI 5 or later while refusing that ruleset
+with EINVAL. On an ABI 5-or-later host `realm ssh-session` probes the right through this
+mode as well, and builds its rules without the CONNECT leg when the answer is `0` — the
+same reduced profile as an ABI-below-5 host, recorded the same way in the admission line.
 
 RULES_FILE holds one rule per line: a kind token, one space, then an absolute path.
 

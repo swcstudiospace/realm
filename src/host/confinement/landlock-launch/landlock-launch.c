@@ -4,6 +4,9 @@
  *
  * Usage: landlock-launch RULES_FILE COMMAND [ARGS...]
  *        landlock-launch --probe-abi   (print the host Landlock ABI, exit 0)
+ *        landlock-launch --probe-connect-unix
+ *          (print 1 when the kernel implements the unix-socket CONNECT right,
+ *           0 when it does not, exit 0 either way)
  *
  * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, REFER,
  * LIST, FILE_RO or CONNECT), a space, then an absolute path. It creates a Landlock ruleset
@@ -334,6 +337,29 @@ static int probe_abi(void) {
 	return (int)abi_long;
 }
 
+/*
+ * The CONNECT-right probe: attempts to create a ruleset whose only handled
+ * access is LANDLOCK_ACCESS_NET_CONNECT_UNIX, and reports whether the kernel
+ * accepted it. The ABI number alone does not imply the right: it is not in
+ * mainline Landlock (net rights there are TCP bind/connect only), so a kernel
+ * can report ABI >= 5 while refusing this ruleset with EINVAL. Returns 1 when
+ * creation succeeds, 0 when it fails for any reason — an unimplementable
+ * right is simply absent, and the caller drops the CONNECT leg (visibly, on
+ * its own record) instead of building rules whose ruleset creation would
+ * fail closed at launch time.
+ */
+static int probe_connect_unix(void) {
+	struct landlock_ruleset_attr attr = {
+		.handled_access_net = LANDLOCK_ACCESS_NET_CONNECT_UNIX,
+	};
+	int ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0);
+	if (ruleset_fd == -1) {
+		return 0;
+	}
+	close(ruleset_fd);
+	return 1;
+}
+
 int main(int argc, char **argv) {
 	/*
 	 * Probe mode: `landlock-launch --probe-abi` prints the host Landlock ABI
@@ -344,6 +370,19 @@ int main(int argc, char **argv) {
 	 */
 	if (argc == 2 && strcmp(argv[1], "--probe-abi") == 0) {
 		printf("%d\n", probe_abi());
+		return 0;
+	}
+	/*
+	 * Probe mode: `landlock-launch --probe-connect-unix` prints 1 when the
+	 * running kernel implements the unix-socket CONNECT right (a ruleset
+	 * handling only that right can be created) and 0 when it does not,
+	 * exiting 0 either way: absence of the right is an answer, not a
+	 * failure. The TypeScript entry probes through this mode for the same
+	 * reason it probes the ABI here — Node has no Landlock syscall — and
+	 * builds its rules without the CONNECT leg when the answer is 0.
+	 */
+	if (argc == 2 && strcmp(argv[1], "--probe-connect-unix") == 0) {
+		printf("%d\n", probe_connect_unix());
 		return 0;
 	}
 	if (3 > argc) {
