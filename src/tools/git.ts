@@ -17,7 +17,7 @@
 // field carrying the summary built here (op, branch, and for network ops host/repo) — the
 // git.credential broker's precedent. Commit message text and diff content never reach a line.
 
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { GitCredentialsPolicy, GitParams, Policy } from "../contract/validate.js";
 import type { EventBus } from "../core/events.js";
@@ -100,17 +100,10 @@ function isValidUrlHostPort(hostPort: string): boolean {
   if (hostPort === "" || hostPort.startsWith("-")) {
     return false;
   }
+  // Bracketed (IPv6) hosts are refused fail-closed: a loose colon check admits
+  // "::", ":", "1::2::3" and hex-only strings ssh parses differently.
   if (hostPort.startsWith("[")) {
-    const close = hostPort.indexOf("]");
-    if (close === -1) {
-      return false;
-    }
-    const inside = hostPort.slice(1, close);
-    if (!/^[0-9A-Fa-f:.]+$/.test(inside) || !inside.includes(":")) {
-      return false;
-    }
-    const rest = hostPort.slice(close + 1);
-    return rest === "" || (rest.startsWith(":") && isValidUrlPort(rest.slice(1)));
+    return false;
   }
   const parts = hostPort.split(":");
   if (parts.length > 2 || !URL_HOST_PATTERN.test(parts[0] ?? "")) {
@@ -121,14 +114,17 @@ function isValidUrlHostPort(hostPort: string): boolean {
 
 function isSafeSubmoduleUrl(value: string): boolean {
   const trimmed = value.trim();
-  // Backslash, control characters, and '#'/'?' fragments can make git/ssh
-  // parse the URL differently from this judgement; refuse them outright.
-  if (trimmed === "" || trimmed.startsWith("-") || trimmed.includes("::") || /[\s\\#?\u0000-\u001f\u007f]/.test(trimmed)) {
+  // Backslash, control characters, '%' (a percent-encoded separator such as
+  // %40 can decode to '@' downstream, bypassing the userinfo check), and
+  // '#'/'?' fragments can make git/ssh parse the URL differently from this
+  // judgement; refuse them outright. Only a leading transport-command "::"
+  // (ext::, fd::) is refused here: "::" later in a scheme URL's path is data.
+  if (trimmed === "" || trimmed.startsWith("-") || /^[^/\s]+::/.test(trimmed) || /[\s\\#?%\u0000-\u001f\u007f]/.test(trimmed)) {
     return false;
   }
   const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
   if (scheme !== null) {
-    if (!["https", "http", "ssh", "git", "git+ssh", "ssh+git"].includes((scheme[1] ?? "").toLowerCase())) {
+    if (!["https", "http", "ssh", "git"].includes((scheme[1] ?? "").toLowerCase())) {
       return false;
     }
     // Judge the authority, not just the scheme: a user or host beginning with
@@ -231,7 +227,7 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
         return true;
       }
       const remote = parseGitRemote(value);
-      return remote === undefined || !credentials.hosts.includes(remote.host) || !credentials.repos.includes(remote.repo);
+      return remote === undefined || !isAllowlistedRemote(remote, credentials);
     }
     if (setting === "active" || setting === "branch") {
       return value.trim().startsWith("-");
@@ -294,6 +290,10 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
     }
   };
   scan(outcome.stdout);
+  // A successful but empty local listing indicates no repository: an
+  // unresolvable gitdir then stays out of the way (the op reports the
+  // failure), and only a listing that indicated a repo fails closed below.
+  const localIndicatesRepo = outcome.stdout.split("\n").some((line) => line !== "");
   // Read the worktree scope directly on every scan, unconditionally: a runner
   // that pins the extension off never reports it, git ignores the file when
   // the flag is off only under that pin, and duplicate flag spellings are
@@ -307,11 +307,11 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   // miss a linked worktree's real file. extensions.worktreeConfig stays
   // admissible only because this scan and the file scan below fail closed.
   const gitDirOutcome = await run(["rev-parse", "--absolute-git-dir"]);
-  if (gitDirOutcome.exitCode !== 0) {
-    throw makeRealmError("POLICY_DENIED");
-  }
   const gitDir = gitDirOutcome.stdout.trim();
-  if (gitDir === "" || /[\u0000-\u001f\u007f]/.test(gitDir)) {
+  if (gitDirOutcome.exitCode !== 0 || gitDir === "" || /[\u0000-\u001f\u007f]/.test(gitDir)) {
+    if (!localIndicatesRepo) {
+      return;
+    }
     throw makeRealmError("POLICY_DENIED");
   }
   const root = canonicalizePath(boundRoot);
@@ -320,12 +320,22 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     throw makeRealmError("POLICY_DENIED");
   }
-  const worktreePath = candidate === join(root, ".git") ? ".git/config.worktree" : `${candidate}/config.worktree`;
+  const worktreeFilePath = join(candidate, "config.worktree");
+  // The file itself may be a symlink: canonicalize it and refuse before any
+  // read when its target leaves the bound root (git --file would follow it).
+  const canonicalWorktree = canonicalizePath(worktreeFilePath);
+  const worktreeRel = relative(root, canonicalWorktree);
+  if (worktreeRel === ".." || worktreeRel.startsWith(`..${sep}`) || isAbsolute(worktreeRel)) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const worktreePath = candidate === canonicalizePath(join(root, ".git")) ? ".git/config.worktree" : worktreeFilePath;
   const worktreeFileOutcome = await run(["config", "--file", worktreePath, "--list"]);
   if (worktreeFileOutcome.exitCode === 0) {
     scan(worktreeFileOutcome.stdout);
-  } else if (!/no such file or directory|does not exist/i.test(worktreeFileOutcome.stderr)) {
-    // A scan error (unreadable/corrupt file) must not silently skip the file.
+  } else if (existsSync(worktreeFilePath)) {
+    // The file exists but could not be scanned (unreadable/corrupt): fail
+    // closed. A missing file is benign on every platform, whatever wording
+    // this git build puts in stderr for it.
     throw makeRealmError("POLICY_DENIED");
   }
   // Belt-and-suspenders only: the direct --file read above is authoritative.
@@ -367,6 +377,9 @@ const REPO_PATTERN = /^([A-Za-z0-9._-]{1,100})\/([A-Za-z0-9._-]{1,100}?)(?:\.git
 // undefined by design: network ops reach only allowlisted hosts.
 function parseGitRemote(url: string): { readonly host: string; readonly repo: string } | undefined {
   const trimmed = url.trim();
+  if (trimmed.includes("%")) {
+    return undefined;
+  }
   let host: string | undefined;
   let path: string | undefined;
   const https = /^https:\/\/([^/]+)\/(.+)$/.exec(trimmed);
@@ -394,6 +407,24 @@ function parseGitRemote(url: string): { readonly host: string; readonly repo: st
     return undefined;
   }
   return { host: lowerHost, repo: `${repoMatch[1] ?? ""}/${repoMatch[2] ?? ""}`.toLowerCase() };
+}
+
+// Paired (host, repo) allowlist check: a singleton list pairs with every entry
+// of the other list; when both lists have several entries they pair by
+// position, so a cross combination (an allowlisted repo on another allowlisted
+// host) is refused instead of passing two independent membership checks.
+function isAllowlistedRemote(remote: { readonly host: string; readonly repo: string }, credentials: GitCredentialsPolicy): boolean {
+  const { hosts, repos } = credentials;
+  if (hosts.length === 0 || repos.length === 0) {
+    return false;
+  }
+  if (hosts.length === 1) {
+    return hosts[0] === remote.host && repos.includes(remote.repo);
+  }
+  if (repos.length === 1) {
+    return repos[0] === remote.repo && hosts.includes(remote.host);
+  }
+  return hosts.some((host, index) => host === remote.host && repos[index] === remote.repo);
 }
 
 function cap(text: string, max: number): { readonly text: string; readonly truncated: boolean } {
@@ -573,7 +604,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
   // judge the effective push URL for push, not the fetch URL.
   const urlOutcome = await run(params.op === "push" ? ["remote", "get-url", "--push", "origin"] : ["remote", "get-url", "origin"]);
   const remote = urlOutcome.exitCode === 0 ? parseGitRemote(urlOutcome.stdout) : undefined;
-  if (remote === undefined || !credentials.hosts.includes(remote.host) || !credentials.repos.includes(remote.repo)) {
+  if (remote === undefined || !isAllowlistedRemote(remote, credentials)) {
     throw makeRealmError("POLICY_DENIED");
   }
   const argv: readonly string[] =

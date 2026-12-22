@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { runHostGit } from "../../src/daemon/git-broker-host.js";
 import type { Policy } from "../../src/contract/validate.js";
 import type { GitRunner } from "../../src/tools/git.js";
@@ -404,7 +404,96 @@ void test("git refuses an absolute gitdir outside the bound root, an unresolvabl
       status: { exitCode: 0, stdout: "" },
     }),
   });
+  // The scan error fails closed only for a file that exists on disk; a missing
+  // config.worktree is benign whatever stderr wording this git build uses.
+  mkdirSync(join(scanFails.ws, ".git"), { recursive: true });
+  writeFileSync(join(scanFails.ws, ".git", "config.worktree"), "filter.x.smudge=evil %f\n");
   assert.deepEqual(await scanFails.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+
+  const missingFile = makeHarness(t, {
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" },
+      "config --file .git/config.worktree --list": { exitCode: 128, stdout: "", stderr: "fatal: unable to read config file\n" },
+      status: { exitCode: 0, stdout: "## main\n" },
+    }),
+  });
+  const missingOutcome = await missingFile.dispatcher.call({ git: { op: "status" } });
+  if (missingOutcome.outcome !== "done" || missingOutcome.tool !== "git") {
+    assert.fail("expected a done status when config.worktree is simply missing");
+  }
+  assert.equal(missingOutcome.value.output, "## main\n");
+});
+
+void test("git non-repo paths fail through the op, not POLICY_DENIED, when local config shows no repository", async (t) => {
+  const bothFail = makeHarness(t, {
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
+      "rev-parse --absolute-git-dir": { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
+      status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
+    }),
+  });
+  const bothOutcome = await bothFail.dispatcher.call({ git: { op: "status" } });
+  if (bothOutcome.outcome !== "done" || bothOutcome.tool !== "git") {
+    assert.fail("expected a done outcome carrying the status failure, not a policy refusal");
+  }
+  assert.equal(bothOutcome.value.exitCode, 128);
+  assert.deepEqual(bothFail.gitRuns, [["config", "--local", "--list"], ["status", "--porcelain=v2", "--branch"]]);
+
+  const emptyLocal = makeHarness(t, {
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "" },
+      "rev-parse --absolute-git-dir": { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
+      status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
+    }),
+  });
+  const emptyOutcome = await emptyLocal.dispatcher.call({ git: { op: "status" } });
+  if (emptyOutcome.outcome !== "done" || emptyOutcome.tool !== "git") {
+    assert.fail("expected a done outcome when an empty local listing precedes a rev-parse failure");
+  }
+  assert.equal(emptyOutcome.value.exitCode, 128);
+  assert.deepEqual(emptyLocal.gitRuns, [["config", "--local", "--list"], ["rev-parse", "--absolute-git-dir"], ["status", "--porcelain=v2", "--branch"]]);
+});
+
+void test("git refuses a config.worktree symlinked outside the bound root without reading it", async (t) => {
+  const h = makeHarness(t, {
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" },
+      status: { exitCode: 0, stdout: "" },
+    }),
+  });
+  mkdirSync(join(h.ws, ".git"), { recursive: true });
+  const outsidePath = join(dirname(h.ws), "outside-config.worktree");
+  writeFileSync(outsidePath, "filter.x.smudge=evil %f\n");
+  symlinkSync(outsidePath, join(h.ws, ".git", "config.worktree"));
+  assert.deepEqual(await h.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+  assert.ok(!h.gitRuns.some((argv) => argv[1] === "--file"), "the symlinked file outside the root was never read");
+});
+
+void test("git submodule URLs must match a paired allowlisted host and repo", async (t) => {
+  const pairedPolicy: Policy = {
+    ...NETWORK_POLICY,
+    gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["github.com", "git.example.org"], repos: ["swcstudiospace/agent-realm", "swcstudiospace/agent-substrate"] },
+  };
+  const cross = makeHarness(t, {
+    policy: pairedPolicy,
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "submodule.evil.url=https://git.example.org/swcstudiospace/agent-realm.git\n" },
+      status: { exitCode: 0, stdout: "" },
+    }),
+  });
+  assert.deepEqual(await cross.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+
+  const paired = makeHarness(t, {
+    policy: pairedPolicy,
+    gitRunner: fakeRunner({
+      "config --local --list": { exitCode: 0, stdout: "submodule.ok.url=https://git.example.org/swcstudiospace/agent-substrate.git\n" },
+      status: { exitCode: 0, stdout: "## main\n" },
+    }),
+  });
+  const outcome = await paired.dispatcher.call({ git: { op: "status" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "git") {
+    assert.fail("expected a done status for a paired allowlisted submodule URL");
+  }
 });
 
 void test("git refuses submodule URLs outside the credential allowlist or with option-shaped authorities", async (t) => {
@@ -419,6 +508,13 @@ void test("git refuses submodule URLs outside the credential allowlist or with o
     "https://github.com/swcstudiospace/agent-realm.git#frag",
     "https://github.com/swcstudiospace/agent-realm.git?x=1",
     "https://github.com\\swcstudiospace/agent-realm.git",
+    "git+ssh://git@github.com/swcstudiospace/agent-realm.git",
+    "ssh+git://git@github.com/swcstudiospace/agent-realm.git",
+    "ssh://git%40evil@github.com/swcstudiospace/agent-realm.git",
+    "ssh://git@[::1]/swcstudiospace/agent-realm.git",
+    "ssh://git@[dead:beef]/swcstudiospace/agent-realm.git",
+    "ssh://git@:/swcstudiospace/agent-realm.git",
+    "ext::sh -c evil",
   ];
   for (const url of hostileUrls) {
     const h = makeHarness(t, {
