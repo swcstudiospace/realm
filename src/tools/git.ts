@@ -184,6 +184,7 @@ function isRefusedIpv4Octets(a: number, b: number, c: number): boolean {
     (a === 169 && b === 254) ||
     (a === 100 && b >= 64 && b <= 127) ||
     (a === 192 && b === 0 && c === 0) ||
+    (a === 192 && b === 0 && c === 2) ||
     (a === 198 && (b === 18 || b === 19)) ||
     (a === 198 && b === 51 && c === 100) ||
     (a === 203 && b === 0 && c === 113) ||
@@ -206,6 +207,9 @@ function isRefusedIpv6Groups(groups: readonly number[]): boolean {
   }
   if (((groups[0] ?? 0) & 0xffc0) === 0xfe80) {
     return true; // fe80::/10 link-local
+  }
+  if (((groups[0] ?? 0) & 0xfe00) === 0xfc00) {
+    return true; // fc00::/7 unique-local (incl. fd00::/8 IMDSv6)
   }
   if (groups.slice(0, 5).every((value) => value === 0) && groups[5] === 0xffff) {
     return true; // ::ffff:0:0/96 IPv4-mapped
@@ -1173,7 +1177,7 @@ function assertRefName(value: string | undefined): string {
 // The host and repo patterns of the credential broker (src/daemon/git-broker.ts), restated so a
 // remote URL is judged by the same shapes the allowlist was written against.
 const HOST_PATTERN = /^[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9_-]*[a-z0-9])?)*$/;
-const REPO_PATTERN = /^([^/]{1,100})\/([^/]{1,100}?)(?:\.git)?$/;
+const REPO_PATTERN = /^([^/]{1,100})\/([^/]{1,100}?)(?:\.git)?$/i;
 
 function decodeSegment(segment: string): string | undefined {
   try {
@@ -1312,7 +1316,7 @@ function allowlistedHostMatches(entry: string, remoteHost: string): boolean {
 }
 
 function normalizeAllowlistedRepo(entry: string): string {
-  const lowered = entry.trim().toLowerCase().replace(/\/$/, "").replace(/\.git$/, "");
+  const lowered = entry.trim().toLowerCase().replace(/\/$/, "");
   // F-5: decode benign escapes (%2D) but never a separator: an entry segment
   // decoding to '/', '\', ':', '@', ';', whitespace or controls keeps its
   // encoded spelling, so 'a%2fb' cannot become 'a/b' and match a remote the
@@ -1415,7 +1419,9 @@ function parseGitRemote(url: string): { readonly host: string; readonly repo: st
     return undefined;
   }
   const owner = repoMatch[1] ?? "";
-  const name = (repoMatch[2] ?? "").replace(/\.git$/i, "");
+  // REPO_PATTERN already consumed at most one trailing .git; do not strip again
+  // (repo.git.git is the distinct repo.git repository, not repo).
+  const name = repoMatch[2] ?? "";
   if (owner === "" || owner === "." || owner === ".." || name === "" || name === "." || name === "..") {
     return undefined;
   }

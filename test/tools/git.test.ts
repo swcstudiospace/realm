@@ -1049,7 +1049,7 @@ void test("git round-4 findings: continuation/CR lines, exact segment and host c
   };
   assert.equal((await withWorktree("[core]\r\tbare = fal\\\rse\r").dispatcher.call({ git: { op: "status" } })).outcome, "done", "bare CR endings plus continuation join to a benign value");
   assert.deepEqual(await withWorktree('[filter "x"]\n\tsmudge = evil\\\n %f\n').dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "continued hostile value judged whole");
-  assert.equal((await withWorktree('[submodule "\\-evil"]\n\turl = https://github.com/swcstudiospace/agent-realm.git\n').dispatcher.call({ git: { op: "status" } })).outcome, "done", "only quote/backslash unescape in subsections, as git");
+  assert.deepEqual(await withWorktree('[submodule "\\-evil"]\n\turl = https://github.com/swcstudiospace/agent-realm.git\n').dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "only quote/backslash unescape in subsections, as git: \\-evil keeps a leading backslash and is refused as a traversal-shaped name");
   for (const listing of ["submodule.evil.url=https://github.com/a/b/c\n", `submodule.evil.url=https://${"a".repeat(250)}.com/swcstudiospace/agent-realm.git\n`]) {
     const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: listing }, status: { exitCode: 0, stdout: "" } }) });
     assert.deepEqual(await h.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), listing.trim());
