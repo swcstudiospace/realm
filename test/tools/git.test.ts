@@ -985,7 +985,11 @@ void test("git round-2 findings: malformed worktree config, symlink gitdir layou
   assert.equal((await statusWith(v6(["2001:db8::1:0:0:1"]), "submodule.ok.url=ssh://git@[2001:db8:0:0:1::1]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "equal zero runs compressed differently match by groups");
   assert.equal((await statusWith(v6(["2001:db8::203.0.113.9"]), "submodule.ok.url=ssh://git@[2001:db8::cb00:7109]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "embedded-IPv4 allowlist entry matches hex remote by groups");
   const encGit = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, repos: ["swcstudiospace/agent-realm%2Egit"] } };
-  assert.deepEqual(await statusWith(encGit, "submodule.ok.url=https://github.com/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "encoded .git suffix allowlist entry no longer widens to decoded repo (F-9)");
+  assert.equal((await statusWith(encGit, "submodule.ok.url=https://github.com/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "encoded .git suffix allowlist entry denotes the decoded repo (F-10)");
+  assert.equal((await statusWith(NETWORK_POLICY, "submodule.ok.url=https://github.com/swcstudiospace/agent-realm%2Egit\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "encoded-dot remote repo decodes consistently (F-10)");
+  assert.deepEqual(await statusWith(NETWORK_POLICY, "core.bare\n").dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "valueless core.bare via --list judged implicit true (F-7)");
+  assert.deepEqual(await statusWith(NETWORK_POLICY, "submodule.ok.branch=a/--upload-pack=evil\n").dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "option-shaped branch segment after slash refused (F-9)");
+  assert.deepEqual(await statusWith({ ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["::ffff:203.0.113.9"] } }, "submodule.ok.url=ssh://git@[::ffff:cb00:7109]/swcstudiospace/agent-realm.git\n").dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "mapped doc-range refused in dotted and hex spellings alike (F-5)");
   const dashEntry = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, repos: ["swcstudiospace/agent%2Drealm"] } };
   assert.equal((await statusWith(dashEntry, "submodule.ok.url=https://github.com/swcstudiospace/agent%2Drealm.git\n").dispatcher.call({ git: { op: "status" } })).outcome, "done", "percent-encoded allowlist entry denotes the decoded repo only");
   assert.deepEqual(await statusWith(dashEntry, "submodule.ok.url=https://github.com/swcstudiospace/agent%252Drealm.git\n").dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "legacy literal match on a double-encoded repo no longer admits");
@@ -1236,7 +1240,7 @@ void test("git round-6 findings: linked fail/empty worktree scan, traversal subm
   assert.ok(!outsideCand.gitRuns.some((a) => a[0] === "status"), "no op argv ran for outside candidate");
   const oversizedGitFile = makeHarness(t, { gitRunner: fakeRunner({ "config --local --list": { exitCode: 128, stdout: "", stderr: "fatal\n" }, status: { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" } }) });
   writeFileSync(join(oversizedGitFile.ws, ".git"), `gitdir: ${"x".repeat(9000)}\n`);
-  assert.equal((await oversizedGitFile.dispatcher.call({ git: { op: "status" } })).outcome, "done", "oversized .git file keeps non-repo pass-through");
+  assert.deepEqual(await oversizedGitFile.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "oversized .git file fails closed, never skips the scans (F-6)");
 });
 
 void test("git round-7 findings: planted in-root commondir and percent-encoded hosts refused (F-3/F-4)", async (t) => {

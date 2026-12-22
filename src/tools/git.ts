@@ -108,7 +108,12 @@ function isValidUrlPort(port: string): boolean {
   return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
 }
 
-function ipv6Groups(inner: string): number[] | undefined {
+function ipv6Groups(inner: string, depth = 0): number[] | undefined {
+  // F-5: bound the embedded-IPv4 folding recursion (one fold is the only
+  // legitimate nesting; deeper dotted forms are not an IPv6 spelling).
+  if (depth > 1) {
+    return undefined;
+  }
   // Own parser, not new URL(): the URL parser accepts forms ssh/git judge
   // differently (and the "[dead:beef]" case must be refused deterministically).
   // A trailing embedded IPv4 (::ffff:127.0.0.1) folds into its two hex
@@ -135,7 +140,7 @@ function ipv6Groups(inner: string): number[] | undefined {
     }
     const hi = (((octets[0] ?? 0) << 8) | (octets[1] ?? 0)).toString(16);
     const lo = (((octets[2] ?? 0) << 8) | (octets[3] ?? 0)).toString(16);
-    return ipv6Groups(`${embedded[1] ?? ""}${hi}:${lo}`);
+    return ipv6Groups(`${embedded[1] ?? ""}${hi}:${lo}`, depth + 1);
   }
   const halves = inner.split("::");
   if (halves.length > 2) {
@@ -225,7 +230,12 @@ function isRefusedIpv6Groups(groups: readonly number[]): boolean {
   if (isRefusedIpv4Octets(embeddedA, embeddedB, embeddedC)) {
     const nat64 = groups[0] === 0x64 && groups[1] === 0xff9b && groups.slice(2, 6).every((value) => value === 0);
     const ipv4Compatible = groups.slice(0, 6).every((value) => value === 0);
-    if (nat64 || ipv4Compatible) {
+    // F-5: the IPv4-mapped prefix gets the same embedded-non-public refusal
+    // as NAT64/compatible explicitly (it is also refused wholesale above),
+    // so dotted and hex spellings of a mapped doc/private address are
+    // judged alike on both sides.
+    const ipv4Mapped = groups.slice(0, 5).every((value) => value === 0) && groups[5] === 0xffff;
+    if (nat64 || ipv4Compatible || ipv4Mapped) {
       return true;
     }
   }
@@ -299,7 +309,14 @@ function isValidUrlHostPort(hostPort: string): boolean {
   if (hostName.includes("%") || decodedHost === undefined || decodedHost.includes("%") || !URL_HOST_PATTERN.test(decodedHost) || stripOneTrailingDot(decodedHost).length > MAX_REMOTE_HOST_LENGTH || stripOneTrailingDot(hostName).length > MAX_REMOTE_HOST_LENGTH) {
     return false;
   }
-  return parts.length === 1 || isValidUrlPort(parts[1] ?? "");
+  if (!(parts.length === 1 || isValidUrlPort(parts[1] ?? ""))) {
+    return false;
+  }
+  // F-4: this layer must not admit a host normalizeRemoteHost (the broker
+  // shape: lower-cased, one trailing dot stripped, HOST_PATTERN, loopback/
+  // non-public refusals) would refuse — uppercase, trailing-dot, underscore
+  // and IPv4-like spellings are judged by that one normalization here too.
+  return normalizeRemoteHost(hostPort) !== undefined;
 }
 
 // F-3/F-4: exactly owner/name raw segments (no empty segment from "//"),
@@ -311,11 +328,9 @@ function hasExactOwnerRepoSegments(rawPath: string): boolean {
   if (segments.length !== 2 || segments.some((part) => part === "")) {
     return false;
   }
-  // F-9: an encoded dot (%2e) is refused raw, so 'a%2eb' cannot decode
-  // to a dotted segment a downstream parser may re-judge.
-  if (segments.some((part) => /%2e/i.test(part))) {
-    return false;
-  }
+  // F-10: an encoded dot (%2e) decodes to '.' as data (owner/repo%2Egit);
+  // only a decoded "." / ".." segment is refused below, consistently on
+  // the remote, submodule and allowlist sides.
   const decoded = segments.map((part) => decodeSegment(part));
   if (decoded.some((part) => part === undefined || part === "." || part === ".." || /[/\\\s:@;\u0000-\u001f\u007f?#]/.test(part ?? "") || /%(?:2e|2f|5c|3a|40)/i.test(part ?? ""))) {
     return false;
@@ -420,7 +435,11 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
   // The runner also pins GIT_WORK_TREE/GIT_CEILING_DIRECTORIES to the bound root, so a value
   // that slips judgement still cannot move the tree; the refusal keeps the two in agreement.
   if (lower === "core.bare") {
-    return value.toLowerCase() === "true";
+    // F-7: judge git booleans identically on both scan paths — dangerous
+    // unless clearly false. A valueless key (implicit true, "" via --list)
+    // and true/yes/on/nonzero spellings all refuse.
+    const bareValue = value.trim().toLowerCase();
+    return !(bareValue === "false" || bareValue === "no" || bareValue === "off" || (/^[+-]?\d+$/.test(bareValue) && Number.parseInt(bareValue, 10) === 0));
   }
   if (lower === "core.worktree") {
     return value !== boundRoot;
@@ -447,7 +466,7 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
         return true;
       }
       const pathspec = value.trim();
-      return pathspec.startsWith("-") || pathspec.startsWith("/") || pathspec.startsWith(":") || pathspec.split("/").includes("..");
+      return pathspec.startsWith("-") || pathspec.startsWith("/") || pathspec.startsWith(":") || pathspec.split("/").some((part) => part === ".." || part.startsWith("-") || part === "");
     }
     // The name becomes a path under .git/modules in later submodule
     // handling, so traversal-shaped names (a ".." or "." segment, an empty
@@ -480,9 +499,11 @@ function isDangerousLocalKey(key: string, value: string, isNetwork: boolean, bou
     }
     if (setting === "active" || setting === "branch") {
       const settingValue = value.trim();
-      // F-7 (round 7): ':'-leading pathspec magic, backslash traversal and
-      // ':',';','#' separators are refused like the nameless pathspec form.
-      return settingValue.startsWith("-") || settingValue.startsWith("/") || settingValue.startsWith(":") || settingValue.startsWith("\\") || settingValue.includes("..") || /[\s\\:;#]/.test(settingValue);
+      // F-7/F-9: separators, ref-hostile and option-shaped segments are
+      // refused anywhere in the value, not only leading: a segment such as
+      // "--upload-pack=evil" after a slash, or "x:y", must not be admitted
+      // as a branch/pathspec a later op could consume as an option/refspec.
+      return settingValue.startsWith("-") || settingValue.startsWith("/") || settingValue.startsWith(":") || settingValue.startsWith("\\") || settingValue.includes("..") || /[\s\\:;#~\^?*[\]"=]/.test(settingValue) || settingValue.split("/").some((part) => part === "" || part === "." || part === ".." || part.startsWith("-") || part.startsWith(".") || part.endsWith(".lock")) || settingValue.endsWith("/") || settingValue.endsWith(".");
     }
     return true;
   }
@@ -804,7 +825,7 @@ function linkedWorktreeMainGitDir(candidate: string, root: string): string | und
   // A main worktree's .git is a directory; candidate/gitdir naming that
   // directory is not a gitdir: file binding, judged by type here rather
   // than inferred from the bounded read failing on a directory below.
-  if (!follows(boundDotGitLexical, "file")) {
+  if (!isRegularFile(boundDotGitLexical)) {
     return undefined;
   }
   const gitdirTarget = canonicalizePath(isAbsolute(gitdirContent) ? gitdirContent : resolve(candidate, gitdirContent));
@@ -835,7 +856,9 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       }
       const equals = line.indexOf("=");
       const key = equals === -1 ? line : line.slice(0, equals);
-      const value = equals === -1 ? "" : line.slice(equals + 1);
+      // F-7: a valueless --list entry is git's implicit true; judge it as
+      // "true" exactly as the in-process scan does, never as "".
+      const value = equals === -1 ? "true" : line.slice(equals + 1);
       if (isDangerousLocalKey(key, value, isNetwork, boundRoot, credentials)) {
         throw makeRealmError("POLICY_DENIED");
       }
@@ -936,29 +959,11 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       return;
     }
     if (entry.isSymbolicLink()) {
-      // A symlinked main config is a genuine layout in some repos: scan its
-      // canonical target in-process rather than refusing outright. A dangling
-      // or non-regular target still fails closed (it cannot be scanned).
-      const canonicalConfig = canonicalizePath(lexicalConfig);
-      // F-3 (round 7): the scanned target must stay inside the main gitdir
-      // or the bound root; a symlinked config pointing at a benign planted
-      // file elsewhere would otherwise hide the real main config.
-      const commonCanon = canonicalizePath(commonDir);
-      const rootCanon = canonicalizePath(boundRoot);
-      if (!canonicalConfig.startsWith(`${commonCanon}${sep}`) && !canonicalConfig.startsWith(`${rootCanon}${sep}`)) {
-        throw makeRealmError("POLICY_DENIED");
-      }
-      let targetStat: ReturnType<typeof statSync>;
-      try {
-        targetStat = statSync(canonicalConfig);
-      } catch {
-        throw makeRealmError("POLICY_DENIED");
-      }
-      if (!targetStat.isFile()) {
-        throw makeRealmError("POLICY_DENIED");
-      }
-      scanWorktreeFileInProcess(canonicalConfig);
-      return;
+      // F-3: a symlinked main config fails closed, never scanned via its
+      // target: a planted link inside the gitdir/root to a benign file
+      // would hide the real config git judges, and stat-following here
+      // disagreed with the lstat layout proof in linkedWorktreeMainGitDir.
+      throw makeRealmError("POLICY_DENIED");
     }
     scanWorktreeFileInProcess(canonicalizePath(lexicalConfig));
   };
@@ -987,11 +992,14 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       candidate = canonicalDotGit;
     } else if (target.isFile()) {
       const content = readFirstLineBounded(canonicalDotGit);
-      // F-11: an unreadable/oversized/non-gitdir .git file is an unresolved
-      // pass-through here (failing/empty --local): let the op report git's
-      // own failure instead of converting a non-repo outcome to denied.
-      if (content === undefined || !content.startsWith("gitdir:")) {
-        return undefined;
+      // F-6/F-11: a present .git file that is unreadable/oversized/symlinked
+      // or not a gitdir: file fails closed — never a pass-through that skips
+      // the main/worktree scans and lets the op run. Only a missing .git
+      // (handled above) keeps the non-repository pass-through.
+      let lexicalDotGit: ReturnType<typeof lstatSync> | undefined;
+      try { lexicalDotGit = lstatSync(dotGitLexical); } catch { lexicalDotGit = undefined; }
+      if (lexicalDotGit?.isSymbolicLink() || content === undefined || !content.startsWith("gitdir:")) {
+        throw makeRealmError("POLICY_DENIED");
       }
       const dotGitTarget = content.slice("gitdir:".length).trim();
       if (dotGitTarget === "" || dotGitTarget.startsWith("-") || /[\u0000-\u001f\u007f]/.test(dotGitTarget)) {
@@ -1140,12 +1148,27 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   }
   scanWorktreeFileInProcess(canonicalWorktree);
   const worktreeExistsBefore = existsSync(canonicalWorktree);
+  // F-8: pin the file identity (dev/ino) the in-process scan judged; a
+  // parent swap during the --file read that changes identity fails closed
+  // on the recheck below instead of passing the path string alone to git.
+  let worktreeBeforeStat: ReturnType<typeof lstatSync> | undefined;
+  try { worktreeBeforeStat = lstatSync(canonicalWorktree); } catch { worktreeBeforeStat = undefined; }
+  if (canonicalizePath(canonicalWorktree) !== canonicalWorktree) {
+    throw makeRealmError("POLICY_DENIED");
+  }
   const worktreeFileOutcome = await run(["config", "--file", canonicalWorktree, "--list"]);
   // F-10: re-canonicalize and re-scan in-process after the --file read, so
   // a parent/symlink swap between canonicalization and that read is caught
   // against the scanned file rather than the path string alone.
   if (existsSync(canonicalWorktree) && canonicalizePath(canonicalWorktree) !== canonicalWorktree) {
     throw makeRealmError("POLICY_DENIED");
+  }
+  if (worktreeBeforeStat !== undefined) {
+    let worktreeAfterStat: ReturnType<typeof lstatSync> | undefined;
+    try { worktreeAfterStat = lstatSync(canonicalWorktree); } catch { worktreeAfterStat = undefined; }
+    if (worktreeAfterStat === undefined || worktreeAfterStat.dev !== worktreeBeforeStat.dev || worktreeAfterStat.ino !== worktreeBeforeStat.ino) {
+      throw makeRealmError("POLICY_DENIED");
+    }
   }
   if (existsSync(canonicalWorktree)) {
     scanWorktreeFileInProcess(canonicalWorktree);
@@ -1345,10 +1368,9 @@ function normalizeAllowlistedRepo(entry: string): string {
   const joined = lowered
     .split("/")
     .map((part) => {
-      // F-9: keep %2e encoded so 'repo%2Egit' cannot decode+strip to 'repo'.
-      if (/%2e/i.test(part)) {
-        return part;
-      }
+      // F-10: %2e decodes to '.' as data (repo%2Egit, stripped below);
+      // a decoded "." / ".." segment never matches a remote repo this
+      // normalization is compared against.
       const decoded = decodeSegment(part);
       return decoded === undefined || /[/\\\s:@;\u0000-\u001f\u007f?#]/.test(decoded) ? part : decoded;
     })
@@ -1418,9 +1440,7 @@ function parseGitRemote(url: string): { readonly host: string; readonly repo: st
   const decodedSegments: string[] = [];
   for (const segment of path.replace(/\/$/, "").split("/")) {
     const decoded = decodeSegment(segment);
-    if (/%2e/i.test(segment)) {
-      return undefined;
-    }
+    // F-10: %2e decodes to '.' as data; decoded "." / ".." refused below.
     // F-5: '/' only separates owner/name before decoding; a decoded %2F
     // inside a segment is a smuggled separator, not a path split.
     if (decoded === undefined || decoded.includes("/") || decoded === "." || decoded === ".." || /%(?:2e|2f|5c|3a|40)/i.test(decoded)) {
