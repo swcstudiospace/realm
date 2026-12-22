@@ -658,6 +658,19 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
       closeSync(fd);
     }
   };
+  // F-3: also parse the main config in-process. The --list scan splits each
+  // line at the first '=', so a subsection containing '=' (e.g. submodule
+  // "x.active=y") shifts the judged key/value boundary and can smuggle an
+  // evil submodule URL past the allowlist check as a benign setting. The
+  // in-process section/subsection parse cannot shift that boundary.
+  const scanMainConfigFileInProcess = (candidateGitDir: string): void => {
+    let commonDir = candidateGitDir;
+    const commondir = readFirstLineBounded(join(candidateGitDir, "commondir"));
+    if (commondir !== undefined && commondir !== "") {
+      commonDir = canonicalizePath(resolve(candidateGitDir, commondir));
+    }
+    scanWorktreeFileInProcess(canonicalizePath(join(commonDir, "config")));
+  };
   // Read the worktree scope directly on every scan, unconditionally: a runner
   // that pins the extension off never reports it, git ignores the file when
   // the flag is off only under that pin, and duplicate flag spellings are
@@ -697,6 +710,7 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
           throw makeRealmError("POLICY_DENIED");
         }
         scanWorktreeFileInProcess(canonicalDefault);
+        scanWorktreeFileInProcess(canonicalizePath(join(boundRoot, ".git", "config")));
         const defaultFileOutcome = await run(["config", "--file", canonicalDefault, "--list"]);
         if (defaultFileOutcome.exitCode === 0) {
           scan(defaultFileOutcome.stdout);
@@ -737,6 +751,7 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   // exploitable by a hostile (workspace-writable) .git tree; closing it
   // needs the runner pin (extensions.worktreeConfig=false) to hold, which
   // production applies and tests fake.
+  scanMainConfigFileInProcess(candidate);
   scanWorktreeFileInProcess(canonicalWorktree);
   const worktreeExistsBefore = existsSync(canonicalWorktree);
   const worktreeFileOutcome = await run(["config", "--file", canonicalWorktree, "--list"]);

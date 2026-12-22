@@ -762,6 +762,13 @@ void test("git admits normalized, IPv6, and percent-encoded allowlisted submodul
   );
 });
 
+void test("git local-config scan refuses a submodule URL hidden behind '=' in the subsection name (F-3)", async (t) => {
+  const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "submodule.x.active=y.url=https://evil.example/owner/repo.git\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
+  mkdirSync(join(h.ws, ".git"), { recursive: true });
+  writeFileSync(join(h.ws, ".git", "config"), '[submodule "x.active=y"]\n\turl = https://evil.example/owner/repo.git\n');
+  assert.deepEqual(await h.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), "'=' in a subsection must not shift the key/value boundary");
+});
+
 void test("git network ops refuse loopback/link-local/mapped IPv6 and loopback names even when allowlisted (F-3/F-8)", async (t) => {
   const loopPolicy: Policy = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["[::1]", "[fe80::1]", "[::ffff:0:0]", "[0:0:0:0:0:0:0:1]", "[1::2:]", "localhost", "127.0.0.1"] } };
   for (const url of ["ssh://git@[::1]/swcstudiospace/agent-realm.git", "git@[::1]:swcstudiospace/agent-realm.git", "ssh://git@[fe80::1]/swcstudiospace/agent-realm.git", "ssh://git@[febf::1]/swcstudiospace/agent-realm.git", "ssh://git@[fe80:0:0:0:0:0:0:1]/swcstudiospace/agent-realm.git", "ssh://git@[::ffff:0:0]/swcstudiospace/agent-realm.git", "ssh://git@[::ffff:7f00:1]/swcstudiospace/agent-realm.git", "ssh://git@[0:0:0:0:0:0:0:1]/swcstudiospace/agent-realm.git", "ssh://git@[1::2:]/swcstudiospace/agent-realm.git", "ssh://git@[1:::2]/swcstudiospace/agent-realm.git", "ssh://git@localhost/swcstudiospace/agent-realm.git", "ssh://git@127.0.0.1/swcstudiospace/agent-realm.git"]) {
@@ -769,8 +776,8 @@ void test("git network ops refuse loopback/link-local/mapped IPv6 and loopback n
     assert.deepEqual(await h.dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), url);
     assert.ok(!h.gitRuns.some((argv) => argv[0] === "push"), url);
   }
-  // Just outside fe80::/10 (fe9f below, fec0 above) is not link-local.
-  for (const host of ["fe9f::1", "fec0::1"]) {
+  // Just outside fe80::/10 (fe7f below, fec0 above) is not link-local.
+  for (const host of ["fe7f::1", "fec0::1"]) {
     const p: Policy = { ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: [`[${host}]`] } };
     const h = makeHarness(t, { policy: p, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push origin": { exitCode: 0, stdout: `ssh://git@[${host}]/swcstudiospace/agent-realm.git\n` }, push: { exitCode: 0, stdout: "" } }) });
     assert.equal((await h.dispatcher.call({ git: { op: "push" } })).outcome, "done", host);
