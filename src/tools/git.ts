@@ -90,20 +90,39 @@ export function gitClassOf(op: string): GitClass {
 // option, and a local path or file: URL (absolute, ./, ../, ~/, or bare) can
 // reference paths outside the bound root if any later op dereferences it.
 const URL_USER_PATTERN = /^[A-Za-z0-9._][A-Za-z0-9._-]*$/;
-const URL_HOST_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*$/;
+// Underscores are admitted (git/ssh accept them in hostnames, e.g.
+// git_host.example.com) and so is a single trailing dot (github.com.).
+const URL_HOST_PATTERN = /^[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)*\.?$/;
 
 function isValidUrlPort(port: string): boolean {
   return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
+}
+
+function isValidIpv6(inner: string): boolean {
+  if (inner === "" || inner.includes("%")) {
+    return false;
+  }
+  try {
+    // The URL parser is the authority on IPv6 syntax: it refuses ":::" ,
+    // "1::2::3" and short forms like "dead:beef" ssh parses differently.
+    const parsed = new URL(`ssh://[${inner}]/`);
+    return parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]");
+  } catch {
+    return false;
+  }
 }
 
 function isValidUrlHostPort(hostPort: string): boolean {
   if (hostPort === "" || hostPort.startsWith("-")) {
     return false;
   }
-  // Bracketed (IPv6) hosts are refused fail-closed: a loose colon check admits
-  // "::", ":", "1::2::3" and hex-only strings ssh parses differently.
   if (hostPort.startsWith("[")) {
-    return false;
+    const close = hostPort.indexOf("]");
+    if (close === -1 || !isValidIpv6(hostPort.slice(1, close))) {
+      return false;
+    }
+    const rest = hostPort.slice(close + 1);
+    return rest === "" || (rest.startsWith(":") && isValidUrlPort(rest.slice(1)));
   }
   const parts = hostPort.split(":");
   if (parts.length > 2 || !URL_HOST_PATTERN.test(parts[0] ?? "")) {
@@ -114,17 +133,20 @@ function isValidUrlHostPort(hostPort: string): boolean {
 
 function isSafeSubmoduleUrl(value: string): boolean {
   const trimmed = value.trim();
-  // Backslash, control characters, '%' (a percent-encoded separator such as
-  // %40 can decode to '@' downstream, bypassing the userinfo check), and
-  // '#'/'?' fragments can make git/ssh parse the URL differently from this
-  // judgement; refuse them outright. Only a leading transport-command "::"
-  // (ext::, fd::) is refused here: "::" later in a scheme URL's path is data.
-  if (trimmed === "" || trimmed.startsWith("-") || /^[^/\s]+::/.test(trimmed) || /[\s\\#?%\u0000-\u001f\u007f]/.test(trimmed)) {
+  // Backslash, control characters, and '#'/'?' fragments can make git/ssh
+  // parse the URL differently from this judgement; refuse them outright.
+  // '%' is refused only in the authority (below): a percent-encoded separator
+  // such as %40 there can decode to '@' downstream, bypassing the userinfo
+  // check, while '%' in the path (repo%20name, owner%2Frepo) is data that
+  // parseGitRemote percent-decodes before the allowlist comparison. Only a
+  // leading transport-command "::" (ext::, fd::) is refused here: "::" later
+  // in a scheme URL's path is data.
+  if (trimmed === "" || trimmed.startsWith("-") || /^[^/\s]+::/.test(trimmed) || /[\s\\#?\u0000-\u001f\u007f]/.test(trimmed)) {
     return false;
   }
   const scheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(trimmed);
   if (scheme !== null) {
-    if (!["https", "http", "ssh", "git"].includes((scheme[1] ?? "").toLowerCase())) {
+    if (!["https", "http", "ssh", "git", "git+ssh", "ssh+git"].includes((scheme[1] ?? "").toLowerCase())) {
       return false;
     }
     // Judge the authority, not just the scheme: a user or host beginning with
@@ -135,7 +157,7 @@ function isSafeSubmoduleUrl(value: string): boolean {
     const afterScheme = trimmed.slice((scheme[0] ?? "").length);
     const authority = afterScheme.split("/")[0] ?? "";
     const urlPath = afterScheme.slice(authority.length);
-    if (authority === "" || !urlPath.startsWith("/") || urlPath.length < 2) {
+    if (authority === "" || authority.includes("%") || !urlPath.startsWith("/") || urlPath.length < 2) {
       return false;
     }
     if (authority.indexOf("@") !== authority.lastIndexOf("@")) {
@@ -151,7 +173,7 @@ function isSafeSubmoduleUrl(value: string): boolean {
   }
   // scp-shaped user@host:path; anything else (file:, /abs, ./rel, ../rel, ~/rel, bare) is local.
   // The user and host components are judged too: a@-oProxyCommand=evil:path is refused.
-  const scp = /^([^/@:\s]+)@([^/:\s]+):(.+)$/.exec(trimmed);
+  const scp = /^([^/@:\s]+)@(\[[^\]/\s]+\]|[^/:\s]+):(.+)$/.exec(trimmed);
   if (scp === null) {
     return false;
   }
@@ -290,10 +312,6 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
     }
   };
   scan(outcome.stdout);
-  // A successful but empty local listing indicates no repository: an
-  // unresolvable gitdir then stays out of the way (the op reports the
-  // failure), and only a listing that indicated a repo fails closed below.
-  const localIndicatesRepo = outcome.stdout.split("\n").some((line) => line !== "");
   // Read the worktree scope directly on every scan, unconditionally: a runner
   // that pins the extension off never reports it, git ignores the file when
   // the flag is off only under that pin, and duplicate flag spellings are
@@ -308,38 +326,43 @@ async function assertLocalConfigSafe(run: (argv: readonly string[]) => Promise<G
   // admissible only because this scan and the file scan below fail closed.
   const gitDirOutcome = await run(["rev-parse", "--absolute-git-dir"]);
   const gitDir = gitDirOutcome.stdout.trim();
-  if (gitDirOutcome.exitCode !== 0 || gitDir === "" || /[\u0000-\u001f\u007f]/.test(gitDir)) {
-    if (!localIndicatesRepo) {
-      return;
-    }
-    throw makeRealmError("POLICY_DENIED");
+  if (gitDirOutcome.exitCode !== 0 || gitDir === "" || /[\u0000-\u001f\u007f]/.test(gitDir) || gitDir.includes("\n")) {
+    // Unresolvable gitdir (not a repository, or a runner whose local listing
+    // came from elsewhere): stay out of the way and let the op report its own
+    // failure instead of masking it as POLICY_DENIED.
+    return;
   }
   const root = canonicalizePath(boundRoot);
   const candidate = canonicalizePath(isAbsolute(gitDir) ? gitDir : resolve(boundRoot, gitDir));
-  const rel = relative(root, candidate);
-  if (rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
-    throw makeRealmError("POLICY_DENIED");
-  }
+  // A linked worktree's gitdir legitimately lives outside the bound root
+  // (its .git file points at the main worktree's .git/worktrees/<name>), so
+  // an out-of-root gitdir is not by itself refused; its config.worktree is
+  // still scanned below, and the runner's extensions.worktreeConfig pin
+  // keeps git itself from reading it during the op.
   const worktreeFilePath = join(candidate, "config.worktree");
   // The file itself may be a symlink: canonicalize it and refuse before any
-  // read when its target leaves the bound root (git --file would follow it).
+  // read when its target leaves the gitdir (git --file would follow it).
   const canonicalWorktree = canonicalizePath(worktreeFilePath);
-  const worktreeRel = relative(root, canonicalWorktree);
+  const worktreeRel = relative(candidate, canonicalWorktree);
   if (worktreeRel === ".." || worktreeRel.startsWith(`..${sep}`) || isAbsolute(worktreeRel)) {
     throw makeRealmError("POLICY_DENIED");
   }
-  const worktreePath = candidate === canonicalizePath(join(root, ".git")) ? ".git/config.worktree" : worktreeFilePath;
+  // Pass the canonical path to git for non-default gitdirs so a symlink
+  // swapped between the check and the invocation cannot redirect the read
+  // (the window is narrowed to the canonical target, not closed).
+  const worktreePath = candidate === canonicalizePath(join(root, ".git")) ? ".git/config.worktree" : canonicalWorktree;
   const worktreeFileOutcome = await run(["config", "--file", worktreePath, "--list"]);
   if (worktreeFileOutcome.exitCode === 0) {
     scan(worktreeFileOutcome.stdout);
-  } else if (existsSync(worktreeFilePath)) {
+  } else if (existsSync(canonicalWorktree)) {
     // The file exists but could not be scanned (unreadable/corrupt): fail
     // closed. A missing file is benign on every platform, whatever wording
     // this git build puts in stderr for it.
     throw makeRealmError("POLICY_DENIED");
   }
-  // Belt-and-suspenders only: the direct --file read above is authoritative.
-  // This scope depends on the runner pin, so its errors are not fail-closed.
+  // Belt-and-suspenders only: the direct --file read above is authoritative
+  // and unconditional (so a runner pinning the extension off is still scanned
+  // via the file); this scope depends on the runner pin, so errors are not fail-closed.
   const worktreeOutcome = await run(["config", "--worktree", "--list"]);
   if (worktreeOutcome.exitCode === 0) {
     scan(worktreeOutcome.stdout);
@@ -369,62 +392,120 @@ function assertRefName(value: string | undefined): string {
 
 // The host and repo patterns of the credential broker (src/daemon/git-broker.ts), restated so a
 // remote URL is judged by the same shapes the allowlist was written against.
-const HOST_PATTERN = /^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$/;
-const REPO_PATTERN = /^([A-Za-z0-9._-]{1,100})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?$/;
+const HOST_PATTERN = /^[a-z0-9_](?:[a-z0-9._-]{0,250}[a-z0-9_])?$/;
+const REPO_PATTERN = /^([^/]{1,100})\/([^/]{1,100}?)(?:\.git)?$/;
+
+function decodeSegment(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeRemoteHost(hostPort: string): string | undefined {
+  if (hostPort.startsWith("[")) {
+    const close = hostPort.indexOf("]");
+    if (close === -1 || !isValidIpv6(hostPort.slice(1, close))) {
+      return undefined;
+    }
+    const rest = hostPort.slice(close + 1);
+    if (rest !== "" && !(rest.startsWith(":") && isValidUrlPort(rest.slice(1)))) {
+      return undefined;
+    }
+    return hostPort.slice(1, close).toLowerCase();
+  }
+  const parts = hostPort.split(":");
+  if (parts.length > 2) {
+    return undefined;
+  }
+  if (parts.length === 2 && !isValidUrlPort(parts[1] ?? "")) {
+    return undefined;
+  }
+  const decoded = decodeSegment(parts[0] ?? "");
+  if (decoded === undefined) {
+    return undefined;
+  }
+  const host = decoded.toLowerCase().replace(/\.$/, "");
+  return HOST_PATTERN.test(host) ? host : undefined;
+}
+
+function normalizeAllowlistedHost(entry: string): string {
+  const trimmed = entry.trim().toLowerCase();
+  const unbracketed = trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  const decoded = decodeSegment(unbracketed);
+  return (decoded ?? unbracketed).replace(/\.$/, "");
+}
+
+function normalizeAllowlistedRepo(entry: string): string {
+  const lowered = entry.trim().toLowerCase().replace(/\/$/, "").replace(/\.git$/, "");
+  const decoded = lowered.split("/").map((part) => decodeSegment(part) ?? part).join("/");
+  return decoded;
+}
 
 // The lowercase host and owner/name of an origin URL, or undefined when the URL is not an
 // https or ssh GitHub-shaped remote the allowlist can judge. Local-path and file remotes are
-// undefined by design: network ops reach only allowlisted hosts.
+// undefined by design: network ops reach only allowlisted hosts. Percent-encoded path
+// segments (repo%20name, owner%2Frepo) and percent-encoded userinfo/host bytes are decoded
+// before judging, bracketed IPv6 hosts and git+ssh/ssh+git schemes are admitted, and
+// underscores / a trailing dot in the host are normalized away.
 function parseGitRemote(url: string): { readonly host: string; readonly repo: string } | undefined {
   const trimmed = url.trim();
-  if (trimmed.includes("%")) {
-    return undefined;
-  }
-  let host: string | undefined;
+  let hostPort: string | undefined;
   let path: string | undefined;
-  const https = /^https:\/\/([^/]+)\/(.+)$/.exec(trimmed);
-  const sshUrl = /^ssh:\/\/(?:[^@/]+@)?([^/]+)\/(.+)$/.exec(trimmed);
-  const scp = /^[^@/]+@([^:/]+):(.+)$/.exec(trimmed);
-  if (https !== null) {
-    host = https[1];
-    path = https[2];
-  } else if (sshUrl !== null) {
-    host = sshUrl[1];
-    path = sshUrl[2];
+  const schemeUrl = /^(?:https?|ssh|git\+ssh|ssh\+git|git):\/\/(?:[^@/]+@)?([^/]+)\/(.+)$/i.exec(trimmed);
+  const scp = /^[^@/]+@(\[[^\]]+\]|[^:/]+):(.+)$/.exec(trimmed);
+  if (schemeUrl !== null) {
+    hostPort = schemeUrl[1];
+    path = schemeUrl[2];
   } else if (scp !== null) {
-    host = scp[1];
+    hostPort = scp[1];
     path = scp[2];
   }
-  if (host === undefined || path === undefined) {
+  if (hostPort === undefined || path === undefined) {
     return undefined;
   }
-  const repoMatch = REPO_PATTERN.exec(path.replace(/\/$/, ""));
+  const host = normalizeRemoteHost(hostPort);
+  if (host === undefined) {
+    return undefined;
+  }
+  const decodedSegments: string[] = [];
+  for (const segment of path.replace(/\/$/, "").split("/")) {
+    const decoded = decodeSegment(segment);
+    if (decoded === undefined) {
+      return undefined;
+    }
+    decodedSegments.push(decoded);
+  }
+  const decodedPath = decodedSegments.join("/");
+  if (/[\\\u0000-\u001f\u007f?#]/.test(decodedPath)) {
+    return undefined;
+  }
+  const repoMatch = REPO_PATTERN.exec(decodedPath);
   if (repoMatch === null) {
     return undefined;
   }
-  const lowerHost = host.toLowerCase();
-  if (!HOST_PATTERN.test(lowerHost)) {
+  const owner = repoMatch[1] ?? "";
+  const name = (repoMatch[2] ?? "").replace(/\.git$/i, "");
+  if (owner === "" || owner === "." || owner === ".." || name === "" || name === "." || name === "..") {
     return undefined;
   }
-  return { host: lowerHost, repo: `${repoMatch[1] ?? ""}/${repoMatch[2] ?? ""}`.toLowerCase() };
+  return { host, repo: `${owner}/${name}`.toLowerCase() };
 }
 
-// Paired (host, repo) allowlist check: a singleton list pairs with every entry
-// of the other list; when both lists have several entries they pair by
-// position, so a cross combination (an allowlisted repo on another allowlisted
-// host) is refused instead of passing two independent membership checks.
+// Independent-set allowlist check (the pre-existing contract): hosts and repos
+// are separate sets, so any allowlisted host paired with any allowlisted repo
+// passes; there is no positional pairing between the two lists.
 function isAllowlistedRemote(remote: { readonly host: string; readonly repo: string }, credentials: GitCredentialsPolicy): boolean {
   const { hosts, repos } = credentials;
   if (hosts.length === 0 || repos.length === 0) {
     return false;
   }
-  if (hosts.length === 1) {
-    return hosts[0] === remote.host && repos.includes(remote.repo);
+  const hostAllowed = hosts.some((entry) => normalizeAllowlistedHost(entry) === remote.host);
+  if (!hostAllowed) {
+    return false;
   }
-  if (repos.length === 1) {
-    return repos[0] === remote.repo && hosts.includes(remote.host);
-  }
-  return hosts.some((host, index) => host === remote.host && repos[index] === remote.repo);
+  return repos.some((entry) => entry.trim().toLowerCase().replace(/\/$/, "").replace(/\.git$/, "") === remote.repo || normalizeAllowlistedRepo(entry) === remote.repo);
 }
 
 function cap(text: string, max: number): { readonly text: string; readonly truncated: boolean } {

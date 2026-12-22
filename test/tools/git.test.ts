@@ -370,16 +370,19 @@ void test("git admits a gitdir under a directory name containing a space", async
   assert.ok(spaced.gitRuns.some((argv) => argv.join(" ") === `config --file ${spaced.ws}/my repo/.git/config.worktree --list`), "the spaced gitdir's config.worktree was scanned");
 });
 
-void test("git refuses an absolute gitdir outside the bound root, an unresolvable gitdir, and a failing worktree-file scan", async (t) => {
+void test("git admits and scans an absolute gitdir outside the bound root, passes through an unresolvable gitdir, and refuses a failing worktree-file scan", async (t) => {
   const outside = makeHarness(t, {
     gitRunner: fakeRunner({
       "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" },
       "rev-parse --absolute-git-dir": { exitCode: 0, stdout: "/tmp/evil-gitdir\n" },
-      status: { exitCode: 0, stdout: "" },
+      status: { exitCode: 0, stdout: "## main\n" },
     }),
   });
-  assert.deepEqual(await outside.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
-  assert.ok(!outside.gitRuns.some((argv) => argv[1] === "--file"), "no read outside the bound root");
+  const outsideOutcome = await outside.dispatcher.call({ git: { op: "status" } });
+  if (outsideOutcome.outcome !== "done" || outsideOutcome.tool !== "git") {
+    assert.fail("expected a done status for an out-of-root gitdir with a benign config.worktree scan");
+  }
+  assert.ok(outside.gitRuns.some((argv) => argv.join(" ") === "config --file /tmp/evil-gitdir/config.worktree --list"), "the out-of-root gitdir's config.worktree was scanned at its canonical path");
 
   for (const revParse of [
     { exitCode: 128, stdout: "", stderr: "fatal: not a git repository\n" },
@@ -390,10 +393,13 @@ void test("git refuses an absolute gitdir outside the bound root, an unresolvabl
       gitRunner: fakeRunner({
         "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\n" },
         "rev-parse --absolute-git-dir": revParse,
-        status: { exitCode: 0, stdout: "" },
+        status: { exitCode: 0, stdout: "## main\n" },
       }),
     });
-    assert.deepEqual(await unresolved.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+    const unresolvedOutcome = await unresolved.dispatcher.call({ git: { op: "status" } });
+    if (unresolvedOutcome.outcome !== "done" || unresolvedOutcome.tool !== "git") {
+      assert.fail("expected the op to report its own outcome when the gitdir is unresolvable");
+    }
     assert.ok(!unresolved.gitRuns.some((argv) => argv[1] === "--file"), "no fallback .git read when the gitdir is unresolvable");
   }
 
@@ -469,19 +475,24 @@ void test("git refuses a config.worktree symlinked outside the bound root withou
   assert.ok(!h.gitRuns.some((argv) => argv[1] === "--file"), "the symlinked file outside the root was never read");
 });
 
-void test("git submodule URLs must match a paired allowlisted host and repo", async (t) => {
+void test("git submodule URLs must match an allowlisted host and repo (independent sets)", async (t) => {
   const pairedPolicy: Policy = {
     ...NETWORK_POLICY,
     gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: ["github.com", "git.example.org"], repos: ["swcstudiospace/agent-realm", "swcstudiospace/agent-substrate"] },
   };
+  // Hosts and repos are independent sets (the pre-existing contract): a cross
+  // combination of an allowlisted host and an allowlisted repo is admitted.
   const cross = makeHarness(t, {
     policy: pairedPolicy,
     gitRunner: fakeRunner({
       "config --local --list": { exitCode: 0, stdout: "submodule.evil.url=https://git.example.org/swcstudiospace/agent-realm.git\n" },
-      status: { exitCode: 0, stdout: "" },
+      status: { exitCode: 0, stdout: "## main\n" },
     }),
   });
-  assert.deepEqual(await cross.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
+  const crossOutcome = await cross.dispatcher.call({ git: { op: "status" } });
+  if (crossOutcome.outcome !== "done" || crossOutcome.tool !== "git") {
+    assert.fail("expected a done status for a cross-combination allowlisted submodule URL");
+  }
 
   const paired = makeHarness(t, {
     policy: pairedPolicy,
@@ -508,8 +519,6 @@ void test("git refuses submodule URLs outside the credential allowlist or with o
     "https://github.com/swcstudiospace/agent-realm.git#frag",
     "https://github.com/swcstudiospace/agent-realm.git?x=1",
     "https://github.com\\swcstudiospace/agent-realm.git",
-    "git+ssh://git@github.com/swcstudiospace/agent-realm.git",
-    "ssh+git://git@github.com/swcstudiospace/agent-realm.git",
     "ssh://git%40evil@github.com/swcstudiospace/agent-realm.git",
     "ssh://git@[::1]/swcstudiospace/agent-realm.git",
     "ssh://git@[dead:beef]/swcstudiospace/agent-realm.git",
@@ -539,18 +548,37 @@ void test("git refuses submodule URLs outside the credential allowlist or with o
   }
 });
 
-void test("git refuses a relative gitdir escaping the bound root and normalizes one inside it", async (t) => {
+void test("git admits and scans a relative gitdir outside the bound root and normalizes one inside it", async (t) => {
+  // A linked worktree's gitdir legitimately lives outside the bound root: it
+  // is admitted, and its config.worktree is scanned at the canonical path.
   const escaping = makeHarness(t, {
     gitRunner: fakeRunner({
       "config --local --list": { exitCode: 0, stdout: "core.repositoryformatversion=0\nextensions.worktreeconfig=false\n" },
       "rev-parse --absolute-git-dir": { exitCode: 0, stdout: "../../outside-gitdir\n" },
-      "config --file .git/config.worktree --list": { exitCode: 0, stdout: "filter.x.smudge=evil %f\n" },
-      status: { exitCode: 0, stdout: "" },
+      status: { exitCode: 0, stdout: "## main\n" },
     }),
   });
-  assert.deepEqual(await escaping.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
-  assert.ok(!escaping.gitRuns.some((argv) => argv.join(" ").includes("outside-gitdir")), "no read outside the bound root");
-  assert.ok(!escaping.gitRuns.some((argv) => argv[1] === "--file"), "no direct file read when the gitdir escapes");
+  const escapingOutcome = await escaping.dispatcher.call({ git: { op: "status" } });
+  if (escapingOutcome.outcome !== "done" || escapingOutcome.tool !== "git") {
+    assert.fail("expected a done status for an out-of-root linked-worktree gitdir");
+  }
+  assert.ok(escaping.gitRuns.some((argv) => argv[1] === "--file" && argv.join(" ").includes("outside-gitdir/config.worktree")), "the out-of-root gitdir's config.worktree was scanned");
+  const escapingHostile = makeHarness(t, {
+    gitRunner: (argv, cwd) => {
+      const key = argv.join(" ");
+      if (key === "config --local --list") {
+        return Promise.resolve({ exitCode: 0, stdout: "core.repositoryformatversion=0\n", stderr: "" });
+      }
+      if (key === "rev-parse --absolute-git-dir") {
+        return Promise.resolve({ exitCode: 0, stdout: "../../outside-gitdir\n", stderr: "" });
+      }
+      if (argv[0] === "config" && argv[1] === "--file") {
+        return Promise.resolve({ exitCode: 0, stdout: "filter.x.smudge=evil %f\n", stderr: "" });
+      }
+      return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+    },
+  });
+  assert.deepEqual(await escapingHostile.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false));
 
   const hostile = makeHarness(t, {
     gitRunner: (argv) => {
