@@ -762,6 +762,23 @@ void test("git admits normalized, IPv6, and percent-encoded allowlisted submodul
   );
 });
 
+void test("git host length cap is judged after one trailing dot in both layers (F-3)", async (t) => {
+  const host253 = `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(61)}`;
+  assert.equal(host253.length, 253);
+  const host254 = `${host253}e`;
+  const policyFor = (host: string): Policy => ({ ...NETWORK_POLICY, gitCredentials: { ...NETWORK_POLICY.gitCredentials!, hosts: [host] } });
+  const statusWithHost = (host: string, urlHost: string): Harness =>
+    makeHarness(t, { policy: policyFor(host), gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: `submodule.ok.url=https://${urlHost}/swcstudiospace/agent-realm.git\n` }, status: { exitCode: 0, stdout: "## main\n" } }) });
+  for (const urlHost of [host253, `${host253}.`]) {
+    assert.equal((await statusWithHost(host253, urlHost).dispatcher.call({ git: { op: "status" } })).outcome, "done", urlHost);
+  }
+  for (const [allowHost, urlHost] of [[host253, host254], [host254, `${host254}.`], ["github.com", "github.com.."]] as const) {
+    const h = statusWithHost(allowHost, urlHost);
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "status" } }), refusal("git", "POLICY_DENIED", false), urlHost);
+    assert.ok(h.gitRuns.every((argv) => argv[0] === "config"), urlHost);
+  }
+});
+
 void test("git local-config scan refuses a submodule URL hidden behind '=' in the subsection name (F-3)", async (t) => {
   const h = makeHarness(t, { policy: NETWORK_POLICY, gitRunner: fakeRunner({ "config --local --list": { exitCode: 0, stdout: "submodule.x.active=y.url=https://evil.example/owner/repo.git\n" }, status: { exitCode: 0, stdout: "## main\n" } }) });
   mkdirSync(join(h.ws, ".git"), { recursive: true });

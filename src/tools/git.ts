@@ -96,6 +96,13 @@ const URL_USER_PATTERN = /^[A-Za-z0-9._][A-Za-z0-9._-]*$/;
 // Underscores are admitted (git/ssh accept them in hostnames, e.g.
 // git_host.example.com) and so is a single trailing dot (github.com.).
 const URL_HOST_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9_-]*[A-Za-z0-9])?)*\.?$/;
+// F-3: one shared cap for both host layers, judged after stripping at most
+// one trailing dot (github.com.. keeps a dot and fails both patterns), so
+// isValidUrlHostPort and normalizeRemoteHost cannot drift apart on length.
+const MAX_REMOTE_HOST_LENGTH = 253;
+function stripOneTrailingDot(host: string): string {
+  return host.endsWith(".") ? host.slice(0, -1) : host;
+}
 
 function isValidUrlPort(port: string): boolean {
   return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535;
@@ -260,7 +267,8 @@ function isValidUrlHostPort(hostPort: string): boolean {
   // normalizeRemoteHost does), so isValidUrlHostPort alone never admits an
   // overlong hostname parseGitRemote would refuse.
   const hostName = parts[0] ?? "";
-  if ((hostName.endsWith(".") ? hostName.slice(0, -1) : hostName).length > 253) {
+  const decodedHost = decodeSegment(hostName);
+  if (decodedHost === undefined || stripOneTrailingDot(decodedHost).length > MAX_REMOTE_HOST_LENGTH || stripOneTrailingDot(hostName).length > MAX_REMOTE_HOST_LENGTH) {
     return false;
   }
   return parts.length === 1 || isValidUrlPort(parts[1] ?? "");
@@ -1050,8 +1058,8 @@ function normalizeRemoteHost(hostPort: string): string | undefined {
   if (decoded === undefined) {
     return undefined;
   }
-  const host = decoded.toLowerCase().replace(/\.$/, "");
-  return host.length <= 253 && HOST_PATTERN.test(host) && !isLoopbackHostName(host) ? host : undefined;
+  const host = stripOneTrailingDot(decoded.toLowerCase());
+  return host.length <= MAX_REMOTE_HOST_LENGTH && HOST_PATTERN.test(host) && !isLoopbackHostName(host) ? host : undefined;
 }
 
 function allowlistBareHost(entry: string): string {
