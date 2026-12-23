@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 // Fails loudly (rather than skipping) when dist/ is missing: a skip would report missing coverage as a pass.
 const { appendEvent } = await import(new URL("../../dist/src/session/graph-events.js", import.meta.url));
 const test = nodeTest;
-import { send } from "./send.mjs";
+import { schemaCreateStatements, send } from "./send.mjs";
 
 const SENDER = join(dirname(fileURLToPath(import.meta.url)), "send.mjs");
 
@@ -50,6 +50,30 @@ function memoryLedger() {
   };
   return { ledger, transitions, published };
 }
+
+test("schemaCreateStatements: comments before or inside a CREATE TABLE cannot hide or fragment it", () => {
+  const statements = schemaCreateStatements(
+    [
+      "-- ledger; draft",
+      "-- more; draft",
+      "CREATE TABLE IF NOT EXISTS a (id VARCHAR); /* ledger; draft */",
+      "create table b (id VARCHAR /* inline; draft */, note VARCHAR DEFAULT '; -- not a comment');",
+      "-- trailing; draft",
+      "CREATE TABLE IF NOT EXISTS c (id VARCHAR)",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    statements.map((s) => s.match(/TABLE\s+(?:IF NOT EXISTS\s+)?(\w+)/i)[1]),
+    ["a", "b", "c"],
+  );
+  assert.ok(statements.every((s) => !s.includes("draft")), JSON.stringify(statements));
+  assert.ok(statements[1].includes("'; -- not a comment'"), statements[1]);
+  const schema = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "schema.sql"), "utf8");
+  assert.deepEqual(
+    schemaCreateStatements(schema).map((s) => s.match(/TABLE\s+(?:IF NOT EXISTS\s+)?(\w+)/i)[1]),
+    ["continuum_graphs", "continuum_transitions", "continuum_snapshots", "continuum_receipts"],
+  );
+});
 
 test("a worktree's lifecycle is sent once, in order", (t) => {
   const stateDir = scratch(t);

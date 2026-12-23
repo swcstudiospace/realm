@@ -108,6 +108,48 @@ function firstCsvField(text) {
   return field || undefined;
 }
 
+/**
+ * The CREATE TABLE statements in schema.sql text, in order.
+ * Split on semicolons outside strings and -- / *\/ comments, so inline comments or quoted
+ * semicolons cannot fragment a statement. Comment text is dropped during the scan (a
+ * space/newline takes its place), so a statement preceded by a comment — however many
+ * lines it spans — still trims to a leading CREATE TABLE.
+ */
+export function schemaCreateStatements(text) {
+  const statements = [];
+  let current = "";
+  let inString = false;
+  let inComment = false;
+  let inBlockComment = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (inBlockComment) {
+      if (ch === "*" && next === "/") { inBlockComment = false; i += 1; }
+      continue;
+    }
+    if (inComment) {
+      if (ch === "\n") { inComment = false; current += ch; }
+      continue;
+    }
+    if (inString) {
+      current += ch;
+      if (ch === "\\" && next !== undefined) { current += next; i += 1; }
+      else if (ch === "'") {
+        if (next === "'") { current += next; i += 1; } else inString = false;
+      }
+      continue;
+    }
+    if (ch === "-" && next === "-") { inComment = true; continue; }
+    if (ch === "/" && next === "*") { inBlockComment = true; current += " "; continue; }
+    if (ch === "'") { inString = true; current += ch; continue; }
+    if (ch === ";") { statements.push(current); current = ""; continue; }
+    current += ch;
+  }
+  if (current.trim()) statements.push(current);
+  return statements.map((s) => s.trim()).filter((s) => /^CREATE\s+TABLE\b/i.test(s));
+}
+
 /** The Databend ledger and JetStream publisher, reached through bendsql and publish.py. */
 function planeLedger(env) {
   const passwordFile = env.CONTINUUM_PASS_FILE ?? join(homedir(), ".continuum", "databend-omega.pass");
@@ -132,35 +174,7 @@ function planeLedger(env) {
   const firstRow = (query) => firstCsvField(sql(query));
   return {
     ensureSchema() {
-      // Split on semicolons outside strings and -- comments, so inline comments or quoted
-      // semicolons in schema.sql cannot fragment a CREATE TABLE statement.
-      const text = readFileSync(join(HERE, "schema.sql"), "utf8");
-      const statements = [];
-      let current = "";
-      let inString = false;
-      let inComment = false;
-      for (let i = 0; i < text.length; i += 1) {
-        const ch = text[i];
-        const next = text[i + 1];
-        if (inComment) {
-          if (ch === "\n") { inComment = false; current += ch; }
-          continue;
-        }
-        if (inString) {
-          current += ch;
-          if (ch === "\\" && next !== undefined) { current += next; i += 1; }
-          else if (ch === "'") {
-            if (next === "'") { current += next; i += 1; } else inString = false;
-          }
-          continue;
-        }
-        if (ch === "-" && next === "-") { inComment = true; continue; }
-        if (ch === "'") { inString = true; current += ch; continue; }
-        if (ch === ";") { statements.push(current); current = ""; continue; }
-        current += ch;
-      }
-      if (current.trim()) statements.push(current);
-      for (const statement of statements.map((s) => s.trim()).filter((s) => s.startsWith("CREATE TABLE"))) sql(`${statement};`);
+      for (const statement of schemaCreateStatements(readFileSync(join(HERE, "schema.sql"), "utf8"))) sql(`${statement};`);
     },
     ensureGraph(graphId, at) {
       if (firstRow(`SELECT graph_id FROM continuum_graphs WHERE graph_id = ${lit(graphId)}`) !== undefined) return;
