@@ -93,7 +93,7 @@ test("a worktree's lifecycle is sent once, in order", (t) => {
       [1, "ACTIVATE", "active", ""],
       [2, "HOLD", "held", ""],
       [3, "RESUME", "active", ""],
-      [4, "LAND", "landed", "ledger://receipts/rcpt-realm-g-w1-6"],
+      [4, "LAND", "landed", "ledger://receipts/rcpt-realm-g/w1-6"],
     ],
   );
   assert.deepEqual(send(stateDir, ledger), { sent: 0, noop: 0, refused: [], failed: [] });
@@ -474,4 +474,76 @@ test("queued->paused->failed from proposed is a no-op, never an invented ACTIVAT
   assert.deepEqual(send(stateDir, ledger), { sent: 0, noop: 2, refused: [], failed: [] });
   assert.equal(transitions.size, 0);
   assert.equal(published.length, 0);
+});
+
+test("multi-event replay after cursor loss replans held events from their original kernel state", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [
+    ["w1", "queued", "running"],
+    ["w1", "running", "waiting"],
+    ["w1", "waiting", "running"],
+    ["w1", "running", "completed"],
+  ]);
+  const { ledger, transitions } = memoryLedger();
+  assert.equal(send(stateDir, ledger).sent, 4);
+  const before = [...transitions.values()].map((row) => [row.seq, row.event, row.to]);
+  rmSync(join(stateDir, "continuum", "cursor.json"));
+  const replay = send(stateDir, ledger);
+  assert.deepEqual(replay, { sent: 0, noop: 4, refused: [], failed: [] });
+  assert.deepEqual([...transitions.values()].map((row) => [row.seq, row.event, row.to]), before);
+});
+
+test("replay after a later REPROPOSE does not replan an applied RESUME as ACTIVATE", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [
+    ["w1", "queued", "running"],
+    ["w1", "running", "waiting"],
+    ["w1", "waiting", "running"],
+    ["w1", "running", "paused"],
+    ["w1", "paused", "queued"],
+  ]);
+  const { ledger, transitions } = memoryLedger();
+  assert.equal(send(stateDir, ledger).sent, 5);
+  rmSync(join(stateDir, "continuum", "cursor.json"));
+  const replay = send(stateDir, ledger);
+  assert.deepEqual(replay, { sent: 0, noop: 5, refused: [], failed: [] });
+  assert.deepEqual([...transitions.values()].map((row) => row.event), ["ACTIVATE", "HOLD", "RESUME", "HOLD", "REPROPOSE"]);
+});
+
+test("replay of a proposed no-op after later activation stays a no-op", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [
+    ["w1", "queued", "paused"],
+    ["w1", "paused", "failed"],
+    ["w1", "failed", "queued"],
+    ["w1", "queued", "running"],
+  ]);
+  const { ledger, transitions } = memoryLedger();
+  assert.deepEqual(send(stateDir, ledger), { sent: 1, noop: 3, refused: [], failed: [] });
+  rmSync(join(stateDir, "continuum", "cursor.json"));
+  assert.deepEqual(send(stateDir, ledger), { sent: 0, noop: 4, refused: [], failed: [] });
+  assert.deepEqual([...transitions.values()].map((row) => row.event), ["ACTIVATE"]);
+});
+
+test("receipt ids are unambiguous across hyphenated graph/worktree splits", (t) => {
+  const stateDir = scratch(t);
+  appendEvent(stateDir, "a-b", { worktreeId: "c", from: "queued", to: "running" });
+  appendEvent(stateDir, "a-b", { worktreeId: "c", from: "running", to: "completed" });
+  appendEvent(stateDir, "a", { worktreeId: "b-c", from: "queued", to: "running" });
+  appendEvent(stateDir, "a", { worktreeId: "b-c", from: "running", to: "completed" });
+  const { ledger, transitions } = memoryLedger();
+  assert.deepEqual(send(stateDir, ledger), { sent: 4, noop: 0, refused: [], failed: [] });
+  const refs = [...transitions.values()].filter((row) => row.event === "LAND").map((row) => row.evidenceRef).toSorted();
+  assert.deepEqual(refs, ["ledger://receipts/rcpt-realm-a-2db/c-2", "ledger://receipts/rcpt-realm-a/b-2dc-2"]);
+  assert.ok(refs.every((ref) => ledger.hasReceipt(ref.slice("ledger://receipts/".length))));
+});
+
+test("non-object cursor JSON is the documented corrupt-cursor error", (t) => {
+  for (const content of ["[]", "null", "123", "\"x\""]) {
+    const stateDir = scratch(t);
+    record(stateDir, [["w1", "queued", "running"]]);
+    mkdirSync(join(stateDir, "continuum"), { recursive: true });
+    writeFileSync(join(stateDir, "continuum", "cursor.json"), content);
+    assert.throws(() => send(stateDir, memoryLedger().ledger), /corrupt cursor file/, content);
+  }
 });

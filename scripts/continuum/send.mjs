@@ -463,6 +463,33 @@ function kernelStateOf(ledger, nodeId) {
   throw new Error(`unrecognised snapshot shape for ${nodeId}: expected top-level .value (XState persisted snapshot)`);
 }
 
+/** Kernel state just before graph event `seq` for `key`, reconstructed from a saved snapshot's history
+ * when that snapshot already contains this event (multi-event replay after cursor loss/rewind): the
+ * first history entry for the event carries the state it was originally planned from, and a later
+ * entry proves an intervening no-op event was planned from its predecessor's `to` (or proposed).
+ * Returns undefined when the snapshot holds nothing at or past `seq`, so fresh events keep the
+ * latest-state planning in kernelStateOf/proposedKnown. */
+function kernelStateBeforeSeq(ledger, nodeId, key, seq) {
+  const saved = ledger.loadSnapshot?.(nodeId);
+  const history = Array.isArray(saved?.context?.history) ? saved.context.history : undefined;
+  if (history === undefined) return undefined;
+  const prefix = `${key}#`;
+  let appliedFrom;
+  let beforeTo;
+  let hasLater = false;
+  for (const entry of history) {
+    if (typeof entry?.ref !== "string" || !entry.ref.startsWith(prefix)) continue;
+    const match = /^(\d+):/.exec(entry.ref.slice(prefix.length));
+    if (!match) continue;
+    const entrySeq = Number(match[1]);
+    if (entrySeq === seq && appliedFrom === undefined && typeof entry.from === "string" && entry.from) appliedFrom = entry.from;
+    else if (entrySeq < seq) beforeTo = typeof entry.to === "string" && entry.to ? entry.to : beforeTo;
+    else if (entrySeq > seq) hasLater = true;
+  }
+  if (appliedFrom !== undefined) return appliedFrom;
+  return hasLater ? (beforeTo ?? "proposed") : undefined;
+}
+
 /** Durably replace the cursor: fsync the tmp file before rename, then fsync the directory. */
 function writeCursor(cursorFile, cursor) {
   const tmp = `${cursorFile}.tmp`;
@@ -497,6 +524,10 @@ export function send(stateDir, ledger) {
       if (error instanceof SyntaxError) throw new Error(`corrupt cursor file ${cursorFile}: ${error.message}; repair or move it aside`, { cause: error });
       throw error;
     }
+    // Valid JSON that is not a plain object ([]/null/123/'x') would silently lose named cursor
+    // properties on stringify, crash Object.keys, or throw on assignment in strict-mode ESM.
+    if (cursor === null || typeof cursor !== "object" || Array.isArray(cursor))
+      throw new Error(`corrupt cursor file ${cursorFile}: expected a JSON object; repair or move it aside`);
     const report = { sent: 0, noop: 0, refused: [], failed: [] };
     const stopped = new Set();
     // Worktrees proven still-proposed by an observed queued->paused/failed no-op (persisted in the
@@ -548,8 +579,12 @@ export function send(stateDir, ledger) {
           // and held->failed must ACTIVATE+HOLD, not RESUME+HOLD. Consult the saved kernel state for
           // every move out of a held state instead of defaulting to RESUME and burning the cursor.
           const ambiguous = event.from === "waiting" || event.from === "paused" || event.from === "conflicted" || event.from === "failed";
+          const nodeId = deriveNodeId(graphId, event.worktreeId);
+          // Replay after cursor loss/rewind: the latest snapshot may be many events ahead of this
+          // one (landed, or proposed after a later REPROPOSE), so plan from the state this event
+          // was originally planned from — otherwise drive() never sees its history ref.
           const kernelState = ambiguous
-            ? (kernelStateOf(ledger, deriveNodeId(graphId, event.worktreeId)) ?? (proposedKnown.has(key) ? "proposed" : undefined))
+            ? (kernelStateBeforeSeq(ledger, nodeId, key, event.seq) ?? kernelStateOf(ledger, nodeId) ?? (proposedKnown.has(key) ? "proposed" : undefined))
             : undefined;
           const plan = planKernelEvents({ ...event, kernelState }, event.at);
           if (plan.kind === "noop") report.noop += 1;
@@ -568,7 +603,9 @@ export function send(stateDir, ledger) {
               let kernelEvent = plan.events[index];
               let seed;
               if (kernelEvent.type === "LAND") {
-                const id = `rcpt-realm-${graphId}-${event.worktreeId}-${event.seq}`;
+                // deriveNodeId escapes hyphens in each part and joins with '/', so distinct
+                // (graphId, worktreeId) pairs can never collide after joining with hyphens.
+                const id = `rcpt-realm-${nodeId}-${event.seq}`;
                 const detail = `realm graph completion graphId ${graphId} worktreeId ${event.worktreeId} seq ${event.seq} cause ${event.cause ?? ""}`;
                 kernelEvent = { ...kernelEvent, evidenceRef: `${RECEIPT_PREFIX}${id}` };
                 seed = () => ledger.seedReceipt({ id, at: event.at, graphId, detail });
@@ -577,7 +614,7 @@ export function send(stateDir, ledger) {
               // never mistaken for the already-applied sub-event it replaced.
               const fingerprint = createHash("sha256").update(JSON.stringify([event.from, event.to, event.at, event.cause ?? "", kernelEvent.type, index])).digest("hex").slice(0, 12);
               const ref = `${key}#${event.seq}:${index}:${kernelEvent.type}:${fingerprint}`;
-              const refusal = drive(ledger, deriveNodeId(graphId, event.worktreeId), graphId, { ...kernelEvent, ref }, seed);
+              const refusal = drive(ledger, nodeId, graphId, { ...kernelEvent, ref }, seed);
               if (refusal === ALREADY_APPLIED) report.noop += 1;
               else if (refusal) {
                 blocked = true;
