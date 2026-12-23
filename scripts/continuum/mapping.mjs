@@ -19,12 +19,20 @@ const HELD = new Set(["waiting", "paused", "conflicted", "failed"]);
 // Continuum node ids carry no dots or whitespace.
 export const deriveNodeId = (graphId, worktreeId) => [graphId, worktreeId].map((part) => part.replace(/[.\s]+/g, "-")).join("/");
 
-/** The kernel events for one graph transition. LAND carries an empty ref: the sender seeds the receipt first. */
-export function planKernelEvents({ from, to, cause }, at) {
+/**
+ * The kernel events for one graph transition. LAND carries an empty ref: the sender seeds the receipt first.
+ * `kernelState` (the node's current kernel state, when known) disambiguates moves whose graph pair alone does
+ * not: queued->paused is a no-op that leaves the kernel in proposed, so a following paused->running must
+ * ACTIVATE, not RESUME (which is only valid from held).
+ */
+export function planKernelEvents({ from, to, cause, kernelState: stateArg }, at, kernelStateArg) {
+  const kernelState = kernelStateArg ?? stateArg;
   const reason = cause ?? `graph ${from}->${to}`;
   const send = (event) => ({ kind: "events", events: [event] });
   const noop = (why) => ({ kind: "noop", why });
   if (from === "queued" && to === "running") return send({ type: "ACTIVATE", at });
+  if (kernelState === "proposed" && to === "running") return send({ type: "ACTIVATE", at });
+  if (kernelState === "proposed" && to === "queued") return noop(`${from} -> ${to} while proposed: already proposed`);
   if (to === "completed" && ACTIVE.has(from)) return send({ type: "LAND", at, evidenceRef: "" });
   if (HELD.has(from)) {
     if (((from === "waiting" || from === "paused") && to === "running") || (from === "conflicted" && to === "reconciling")) {

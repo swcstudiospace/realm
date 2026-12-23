@@ -1,7 +1,7 @@
 // The sender against graph logs written by the real appendEvent (needs `npm run build`).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -104,12 +104,14 @@ test("the command line keeps the password off argv and hostile causes inside the
 const fs = require("node:fs");
 const query = process.argv.slice(2).join(" ");
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(query) + "\\n");
+fs.appendFileSync(${JSON.stringify(join(dir, "dsn.log"))}, (process.env.BENDSQL_DSN || "") + "\\n");
 if (query.includes("SELECT snapshot FROM continuum_snapshots")) {
   const saved = fs.readFileSync(${JSON.stringify(log)}, "utf8").split("\\n").filter(Boolean).map((line) => JSON.parse(line))
     .filter((q) => q.includes("INSERT INTO continuum_snapshots")).at(-1);
   if (saved) {
     const literals = [...saved.matchAll(/'((?:\\\\.|''|[^'\\\\])*)'/g)].map((m) => m[1].replace(/\\\\(.)|''/g, (_, c) => c ?? "'"));
-    process.stdout.write(literals[6] ?? "");
+    const v = literals[6] ?? "";
+    process.stdout.write(v.includes('"') ? '"' + v.replaceAll('"', '""') + '"' : v);
   }
 }
 `;
@@ -117,7 +119,8 @@ if (query.includes("SELECT snapshot FROM continuum_snapshots")) {
   writeFileSync(join(dir, "python"), "#!/bin/sh\nexit 0\n");
   chmodSync(join(dir, "bendsql"), 0o755);
   chmodSync(join(dir, "python"), 0o755);
-  writeFileSync(join(dir, "pass"), "pw-only-in-env\n");
+  const password = "p/w?d#%rd x";
+  writeFileSync(join(dir, "pass"), `${password}\n`);
   const out = execFileSync(process.execPath, [SENDER, stateDir], {
     encoding: "utf8",
     env: {
@@ -129,8 +132,61 @@ if (query.includes("SELECT snapshot FROM continuum_snapshots")) {
   });
   assert.deepEqual(JSON.parse(out), { sent: 2, noop: 0, refused: [], failed: [] });
   const queries = readFileSync(log, "utf8");
-  assert.ok(!queries.includes("pw-only-in-env"));
+  assert.ok(!queries.includes(password));
+  const dsn = readFileSync(join(dir, "dsn.log"), "utf8").trim().split("\n")[0];
+  assert.ok(!dsn.includes(password), dsn);
+  assert.equal(decodeURIComponent(new URL(dsn).password), password);
   const hold = queries.split("\n").filter(Boolean).map((line) => JSON.parse(line))
     .find((query) => query.includes("INSERT INTO continuum_transitions") && query.includes("'HOLD'"));
   assert.ok(hold.includes("'o''brien\\\\'"), hold);
+});
+
+test("queued->paused->running still enters the continuum", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [
+    ["w1", "queued", "paused"],
+    ["w1", "paused", "running"],
+    ["w1", "running", "completed"],
+  ]);
+  const { ledger, transitions } = memoryLedger();
+  assert.deepEqual(send(stateDir, ledger), { sent: 2, noop: 1, refused: [], failed: [] });
+  assert.deepEqual(
+    [...transitions.values()].map((row) => [row.seq, row.event, row.to]),
+    [
+      [1, "ACTIVATE", "active"],
+      [2, "LAND", "landed"],
+    ],
+  );
+});
+
+test("lock takeover: dead holder is replaced, live holder blocks, release keeps a successor's lock", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [["w1", "queued", "running"]]);
+  const workDir = join(stateDir, "continuum");
+  const lock = join(workDir, "sender.lock");
+  // Dead holder: taken over, and removed on release.
+  mkdirSync(workDir, { recursive: true });
+  writeFileSync(lock, "2147483647");
+  const { ledger } = memoryLedger();
+  assert.deepEqual(send(stateDir, ledger), { sent: 1, noop: 0, refused: [], failed: [] });
+  assert.equal(existsSync(lock), false);
+  // Live holder (this process): refused, lock untouched.
+  const stateDir2 = scratch(t);
+  record(stateDir2, [["w1", "queued", "running"]]);
+  mkdirSync(join(stateDir2, "continuum"), { recursive: true });
+  const lock2 = join(stateDir2, "continuum", "sender.lock");
+  writeFileSync(lock2, String(process.pid));
+  assert.throws(() => send(stateDir2, memoryLedger().ledger), /another sender holds/);
+  assert.equal(readFileSync(lock2, "utf8"), String(process.pid));
+  // A successor that replaces the lock mid-run must not be deleted by our release.
+  const stateDir3 = scratch(t);
+  record(stateDir3, [["w1", "queued", "running"]]);
+  const mem3 = memoryLedger();
+  const origPublish = mem3.ledger.publish.bind(mem3.ledger);
+  mem3.ledger.publish = (...args) => {
+    writeFileSync(join(stateDir3, "continuum", "sender.lock"), "2147483647");
+    return origPublish(...args);
+  };
+  assert.deepEqual(send(stateDir3, mem3.ledger), { sent: 1, noop: 0, refused: [], failed: [] });
+  assert.equal(readFileSync(join(stateDir3, "continuum", "sender.lock"), "utf8"), "2147483647");
 });

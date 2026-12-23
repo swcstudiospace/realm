@@ -45,6 +45,14 @@ test("every legal pair maps as the adapter spec says", () => {
   assert.equal(planKernelEvents({ from: "completed", to: "running" }, AT).kind, "refused");
 });
 
+test("paused->running accounts for the kernel state", () => {
+  assert.deepEqual(planKernelEvents({ from: "paused", to: "running", kernelState: "proposed" }, AT).events.map((e) => e.type), ["ACTIVATE"]);
+  assert.deepEqual(planKernelEvents({ from: "paused", to: "running", kernelState: "held" }, AT).events.map((e) => e.type), ["RESUME"]);
+  assert.deepEqual(planKernelEvents({ from: "paused", to: "running" }, AT).events.map((e) => e.type), ["RESUME"]);
+  assert.deepEqual(planKernelEvents({ from: "paused", to: "running" }, AT, "proposed").events.map((e) => e.type), ["ACTIVATE"]);
+  assert.equal(planKernelEvents({ from: "paused", to: "queued", kernelState: "proposed" }, AT).kind, "noop");
+});
+
 test("holds carry the cause and failures are marked", () => {
   const reasonOf = (from, to, cause) => planKernelEvents({ from, to, cause }, AT).events[0].reason;
   assert.equal(reasonOf("running", "waiting", "waiting on review"), "waiting on review");

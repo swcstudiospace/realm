@@ -61,12 +61,12 @@ function planeLedger(env) {
   const password = readFileSync(env.CONTINUUM_PASS_FILE ?? join(homedir(), ".continuum", "databend-omega.pass"), "utf8").trim();
   const bendsql = env.CONTINUUM_BENDSQL ?? "bendsql";
   // The DSN carries the password, so it goes in the environment: an argv is readable by every local user.
-  const childEnv = { ...env, BENDSQL_DSN: `databend://omega_prime:${password}@127.0.0.1:18000/default?sslmode=disable` };
+  const childEnv = { ...env, BENDSQL_DSN: `databend://omega_prime:${encodeURIComponent(password)}@127.0.0.1:18000/default?sslmode=disable` };
   const run = (command, args, options) => {
     try {
       return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options }).trim();
     } catch (error) {
-      const detail = String(error.stderr || error.message).replaceAll(password, "***").slice(0, 500);
+      const detail = String(error.stderr || error.message).replaceAll(encodeURIComponent(password), "***").replaceAll(password, "***").slice(0, 500);
       throw new Error(`${basename(command)} failed: ${detail}`, { cause: error });
     }
   };
@@ -160,18 +160,57 @@ function isAlive(pid) {
 
 // One sender per state directory; a lock left by a dead process is taken over.
 function withLock(lock, run) {
-  try {
-    writeFileSync(lock, String(process.pid), { flag: "wx" });
-  } catch (error) {
-    if (error.code !== "EEXIST" || isAlive(Number(readFileSync(lock, "utf8")))) {
-      throw new Error(`another sender holds ${lock}`, { cause: error });
+  const mine = String(process.pid);
+  let acquired = false;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    try {
+      writeFileSync(lock, mine, { flag: "wx" });
+      acquired = true;
+      break;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw new Error(`another sender holds ${lock}`, { cause: error });
+      let holder;
+      try {
+        holder = readFileSync(lock, "utf8").trim();
+      } catch (readError) {
+        if (readError.code === "ENOENT") continue; // holder released between the failed create and the read
+        throw new Error(`another sender holds ${lock}`, { cause: readError });
+      }
+      if (isAlive(Number(holder)) || !Number.isInteger(Number(holder))) {
+        throw new Error(`another sender holds ${lock}`, { cause: error });
+      }
+      // Dead holder: claim the lock by renaming the stale file aside (only one racer can rename it away),
+      // verify it is still the file that was read, and retry the exclusive create. Never overwrite in place.
+      const stale = `${lock}.stale-${mine}`;
+      try {
+        renameSync(lock, stale);
+      } catch (renameError) {
+        if (renameError.code === "ENOENT") continue;
+        throw new Error(`another sender holds ${lock}`, { cause: renameError });
+      }
+      let moved;
+      try {
+        moved = readFileSync(stale, "utf8").trim();
+      } catch {
+        continue;
+      }
+      if (moved !== holder) {
+        // We moved a lock that is not the dead one we read: put it back if the path is free, then re-compete.
+        try {
+          renameSync(stale, lock);
+        } catch {}
+        continue;
+      }
+      rmSync(stale, { force: true });
     }
-    writeFileSync(lock, String(process.pid));
   }
+  if (!acquired) throw new Error(`another sender holds ${lock}`);
   try {
     return run();
   } finally {
-    rmSync(lock, { force: true });
+    try {
+      if (readFileSync(lock, "utf8").trim() === mine) rmSync(lock, { force: true });
+    } catch {}
   }
 }
 
@@ -182,6 +221,15 @@ function readIfPresent(read, fallback) {
     if (error.code === "ENOENT") return fallback;
     throw error;
   }
+}
+
+/** The kernel state a saved snapshot restores, or "proposed" when no snapshot was ever saved. */
+function kernelStateOf(ledger, nodeId) {
+  const saved = ledger.loadSnapshot?.(nodeId);
+  const value = saved?.value;
+  if (typeof value === "string" && value) return value;
+  if (value && typeof value === "object") return Object.keys(value)[0];
+  return "proposed";
 }
 
 /** Send every unsent event under stateDir: counts, permanent refusals, and the failures a later run retries. */
@@ -204,7 +252,13 @@ export function send(stateDir, ledger) {
         const key = `${graphId}/${event.worktreeId}`;
         if (stopped.has(key) || event.seq <= (cursor[key] ?? 0)) continue;
         try {
-          const plan = planKernelEvents(event, event.at);
+          // A paused worktree may never have been activated (queued->paused is a no-op in proposed), so the
+          // graph pair alone cannot choose between ACTIVATE and RESUME: consult the saved kernel state.
+          const ambiguous =
+            (event.from === "paused" && (event.to === "running" || event.to === "queued")) ||
+            (event.from === "failed" && event.to === "queued");
+          const kernelState = ambiguous ? kernelStateOf(ledger, deriveNodeId(graphId, event.worktreeId)) : undefined;
+          const plan = planKernelEvents({ ...event, kernelState }, event.at);
           if (plan.kind === "noop") report.noop += 1;
           else if (plan.kind === "refused") report.refused.push({ key, seq: event.seq, why: plan.why });
           else {
