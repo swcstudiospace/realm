@@ -3,9 +3,8 @@
 
 import type { DirectoryGrant } from "../../contract/validate.js";
 import { makeRealmError } from "../../core/errors.js";
-import { resolveEffectiveGrants } from "../../core/directory-grants.js";
 import { bindRoot, isInsideRoot } from "../../fs/root.js";
-import { DirectoryGrantStore } from "../../session/directory-grant-store.js";
+import { DirectoryGrantStore, neverGrantablePaths, pinnedEffectiveGrants } from "../../session/directory-grant-store.js";
 import { isSessionId } from "../../session/paths.js";
 import { readWorkspaceEntry, verifyWorkspaceEntry } from "../../session/workspace-registry.js";
 import { DESKTOP_PROOF_IMAGE, refuseAttach } from "../desktop-attach.js";
@@ -202,7 +201,14 @@ export function planCreate(
       grantRecords = [];
     }
   }
-  const effectiveGrants = resolveEffectiveGrants(grantRecords, workspaceDir, Date.now()).grants;
+  // Re-pinned at this use (F-1) and lattice-checked (F-2): a swapped or protected
+  // directory is never bind-mounted; it folds out ungranted like an unreadable store.
+  const effectiveGrants = pinnedEffectiveGrants(
+    grantRecords,
+    workspaceDir,
+    Date.now(),
+    neverGrantablePaths(config.stateDir, [config.sandboxStateRoot, config.secretRoot]),
+  ).grants;
   const binding = atStage(scope, "create.identity", () =>
     sandboxBindingOf(
       { workspaceRoot: workspaceDir, stateRoot: config.sandboxStateRoot, secretRoot: config.secretRoot },

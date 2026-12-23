@@ -136,6 +136,16 @@ void test("overlapping grants resolve to the intersection scope, and a grant ins
   assert.equal(resolved.grants.find((entry) => entry.path === "/work/other")?.scope, "read-only");
 });
 
+void test("same-path grants fold to the intersection and the folded id is deduped, not lost; a protected stored grant folds out too", () => {
+  const first = grant({ path: "/work/other", scope: "read-write" });
+  const second = grant({ path: "/work/other", scope: "read-only" });
+  const protectedGrant = grant({ path: "/home/u/.config" });
+  const resolved = resolveEffectiveGrants([first, second, protectedGrant], ROOT, NOW, PROTECTED);
+  assert.equal(resolved.grants.length, 1);
+  assert.equal(resolved.grants[0]?.scope, "read-only");
+  assert.deepEqual([...resolved.deduped].sort(), [protectedGrant.id, second.id].sort());
+});
+
 void test("a malformed path is SCHEMA_INVALID, not a policy refusal", () => {
   assert.equal(codeOf(() => grantable("relative/path")), "SCHEMA_INVALID");
   assert.equal(codeOf(() => grantable("/")), "SCHEMA_INVALID");

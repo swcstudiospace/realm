@@ -7,14 +7,65 @@
 // of guessing: an unreadable store widens nothing.
 
 import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import type { DirectoryGrant, DirectoryGrantLifetime, DirectoryGrantScope } from "../contract/validate.js";
-import { isDirectoryGrantId, parseDirectoryGrantScope, parseGrantReason } from "../core/directory-grants.js";
+import { isDirectoryGrantId, parseDirectoryGrantScope, parseGrantReason, resolveEffectiveGrants } from "../core/directory-grants.js";
 import { makeRealmError } from "../core/errors.js";
 import { atomicWriteFile, observeSha256 } from "../fs/atomic-write.js";
 import { openCanonical } from "../fs/canonicalize.js";
-import { bindRoot } from "../fs/root.js";
+import { bindRoot, PinnedRoot, verifyPinnedAt } from "../fs/root.js";
 import { grantsDirOf, grantsFileOf, isSessionId } from "./paths.js";
+
+// The never-grantable lattice every enforcement checks (core/directory-grants.ts (d)):
+// the daemon state directory (which already contains the muse-ssh-active marker dir,
+// named explicitly because Landlock treats it as the one writable stateDir subtree),
+// the caller-named extras (policy file, control socket, sandbox state/secret roots),
+// and the home-derived Muse config, agent state and agent bin directories — the same
+// derivations the Landlock builder protects for a confined session. A grant overlapping
+// any member, in either direction, widens nothing, even for the owner.
+export function neverGrantablePaths(
+  stateDir: string,
+  extra: readonly string[] = [],
+  home: string = homedir(),
+  xdgConfigHome?: string,
+): readonly string[] {
+  const paths = [stateDir, join(stateDir, "hosts", "muse-ssh-active"), ...extra];
+  if (home.startsWith("/")) {
+    paths.push(
+      xdgConfigHome !== undefined && xdgConfigHome.startsWith("/") ? join(xdgConfigHome, "muse") : join(home, ".config", "muse"),
+      join(home, ".local", "share", "muse"),
+      join(home, ".local", "bin"),
+    );
+  }
+  return [...new Set(paths)];
+}
+
+// The effective grants of a session with the pin re-verified at this use: a grant whose
+// directory no longer pins to the device/inode recorded at grant time (a directory
+// swapped into its path after the grant) is excluded — folded into `deduped`, never
+// substituted — and a grant in the never-grantable lattice is excluded the same way by
+// resolveEffectiveGrants' protected check. This is the one derivation the sandbox mount
+// path (create, execution binding, lifecycle verifier) consumes, so all three agree.
+export function pinnedEffectiveGrants(
+  records: readonly DirectoryGrant[],
+  workspaceRoot: string,
+  nowMs: number,
+  protectedPaths: readonly string[] = [],
+): { readonly grants: readonly DirectoryGrant[]; readonly deduped: readonly string[] } {
+  const resolved = resolveEffectiveGrants(records, workspaceRoot, nowMs, protectedPaths);
+  const deduped = [...resolved.deduped];
+  const grants = resolved.grants.filter((grant) => {
+    try {
+      verifyPinnedAt(new PinnedRoot(grant.path, grant.dev, grant.ino), grant.path);
+      return true;
+    } catch {
+      deduped.push(grant.id);
+      return false;
+    }
+  });
+  return { grants, deduped };
+}
 
 const DIRECTORY_MODE = 0o700;
 const FILE_SUFFIX = ".json";

@@ -108,6 +108,13 @@ function pathsOverlap(a: string, b: string): boolean {
   return isPathInside(a, b) || isPathInside(b, a);
 }
 
+// True when a path overlaps any protected path in either direction. The enforcement-side
+// form of the grant-time lattice check (F-2): a stored record that overlaps the
+// never-grantable set — however it was written — widens nothing at any enforcement.
+export function overlapsProtectedPath(path: string, protectedPaths: readonly string[]): boolean {
+  return protectedPaths.some((protectedPath) => pathsOverlap(path, protectedPath));
+}
+
 // The status that holds at nowMs. A stored "active" grant whose TTL instant has passed is
 // expired; revoked is terminal. Session-lifetime grants carry no instant: they are read only
 // for their own session, so the session's own end retires them.
@@ -207,6 +214,7 @@ export function resolveEffectiveGrants(
   records: readonly DirectoryGrant[],
   workspaceRoot: string,
   nowMs: number,
+  protectedPaths: readonly string[] = [],
 ): { readonly grants: readonly DirectoryGrant[]; readonly deduped: readonly string[] } {
   const deduped: string[] = [];
   const byPath = new Map<string, DirectoryGrant>();
@@ -215,11 +223,24 @@ export function resolveEffectiveGrants(
       deduped.push(record.id);
       continue;
     }
+    // A stored record inside the never-grantable lattice, or containing the workspace
+    // root, widens nothing at this enforcement either (grant-time refusal is the first
+    // line, this is the stored-record line): it folds into `deduped` like a grant
+    // inside the root, so its id stays on the audit record of what was not applied.
+    const pathClass = classifyGrantPath(record.path, workspaceRoot, protectedPaths);
+    if (pathClass === "protected" || pathClass === "contains-root") {
+      deduped.push(record.id);
+      continue;
+    }
     const prior = byPath.get(record.path);
     if (prior === undefined) {
       byPath.set(record.path, record);
       continue;
     }
+    // Same-path collapse (two standing records re-attaching to a later session): the
+    // folded record's id is reported in `deduped`, so no grant id vanishes from the
+    // consumers' audit record of what was folded in.
+    deduped.push(record.id);
     byPath.set(record.path, { ...prior, scope: intersectionScope(prior.scope, record.scope) });
   }
   // Grants at different paths can still overlap (one inside another): the narrower scope

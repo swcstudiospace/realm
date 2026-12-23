@@ -24,8 +24,7 @@ import { sleep, withTimeout } from "../core/timeout.js";
 import { bindRoot } from "../fs/root.js";
 import type { CreateRequest, ExecutionService, ProbeResult } from "../core/ports.js";
 import type { DirectoryGrant, EgressRule } from "../contract/validate.js";
-import { resolveEffectiveGrants } from "../core/directory-grants.js";
-import { DirectoryGrantStore } from "../session/directory-grant-store.js";
+import { DirectoryGrantStore, neverGrantablePaths, pinnedEffectiveGrants } from "../session/directory-grant-store.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import type { AgentOsSupervisor } from "./agentos.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "./config.js";
@@ -273,7 +272,13 @@ export class SessionExecution implements ExecutionService {
       } catch {
         grantRecords = [];
       }
-      const effectiveGrants = resolveEffectiveGrants(grantRecords, workspaceRoot, Date.now()).grants;
+      // Re-pinned at this use (F-1) and lattice-checked (F-2), as planCreate derives it.
+      const effectiveGrants = pinnedEffectiveGrants(
+        grantRecords,
+        workspaceRoot,
+        Date.now(),
+        neverGrantablePaths(runtime.stateDir, [sandboxStateRoot, secretRoot]),
+      ).grants;
       // The sandbox binding is the one derivation the driver builds this sandbox's mounts from (C2).
       const binding: HardeningBinding = {
         image: runtime.image,

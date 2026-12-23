@@ -953,24 +953,35 @@ export class ToolDispatcher {
       ...(params.path === undefined ? [] : [params.path]),
       ...(params.paths ?? []),
     ];
-    const route = pathspecs.map((pathspec) => this.#grantRoute(pathspec)).find((candidate) => candidate !== undefined);
+    const routes = pathspecs.map((pathspec) => this.#grantRoute(pathspec));
+    const routedGrants = routes.filter(
+      (candidate): candidate is NonNullable<typeof candidate> => candidate !== undefined,
+    );
+    // Mixed roots refuse (F-3): a call naming both a grant and any other root (a
+    // workspace pathspec, another grant, or an unknown grants/ prefix) must not be
+    // silently retargeted onto the grant root.
+    if (
+      routedGrants.length > 0 &&
+      (routedGrants.length !== pathspecs.length || new Set(routedGrants.map((entry) => entry.grant.id)).size !== 1)
+    ) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    const route = routedGrants[0];
     if (route !== undefined && route.grant.scope === "read-only" && gitClassOf(params.op) !== "read") {
       throw makeRealmError("POLICY_DENIED");
     }
-    const strip = (pathspec: string): string => {
-      if (route === undefined) {
-        return pathspec;
-      }
-      const prefix = `grants/${grantIdPrefix(route.grant.id)}/`;
-      return pathspec.startsWith(prefix) ? pathspec.slice(prefix.length) || "." : pathspec;
-    };
+    // Each pathspec strips through its own route's remainder (F-4): the grant root
+    // itself ('grants/<id8>', remainder '.') reaches git as '.', never unstripped.
+    const strip = (pathspec: string, index: number): string => routes[index]?.remainder ?? pathspec;
     const routedParams: GitParams =
       route === undefined
         ? params
         : {
             ...params,
-            ...(params.path === undefined ? {} : { path: strip(params.path) }),
-            ...(params.paths === undefined ? {} : { paths: params.paths.map(strip) }),
+            ...(params.path === undefined ? {} : { path: strip(params.path, 0) }),
+            ...(params.paths === undefined
+              ? {}
+              : { paths: params.paths.map((spec, i) => strip(spec, (params.path === undefined ? 0 : 1) + i)) }),
           };
     const value = await executeGitCall(
       {

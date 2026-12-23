@@ -13,10 +13,10 @@
 import { lstatSync, rmSync, type Stats } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../../core/errors.js";
+import type { DirectoryGrant } from "../../contract/validate.js";
 import { withTimeout } from "../../core/timeout.js";
 import { bindRoot, isInsideRoot } from "../../fs/root.js";
-import { resolveEffectiveGrants } from "../../core/directory-grants.js";
-import { DirectoryGrantStore } from "../../session/directory-grant-store.js";
+import { DirectoryGrantStore, neverGrantablePaths, pinnedEffectiveGrants } from "../../session/directory-grant-store.js";
 import { readWorkspaceEntry, verifyWorkspaceEntry } from "../../session/workspace-registry.js";
 import { attachRuntimeEvidence } from "../create-evidence.js";
 import { LIVE_PROPERTIES, liveCapabilityFailures, readHostProcStatus, type LiveProperty } from "../kernel-caps.js";
@@ -653,8 +653,21 @@ export class DriverLifecycle {
       // directory (workspaceStateDir): a still-active grant's mount is expected, and a
       // revoked grant's mount is no longer in the binding, so it reads as drift and the
       // sandbox is removed — revocation takes full effect at this verify.
-      const grantRecords = new DirectoryGrantStore(roots.workspaceStateDir).load(sessionId);
-      const effectiveGrants = resolveEffectiveGrants(grantRecords, workspaceRoot, Date.now()).grants;
+      // An unreadable store proceeds ungranted here exactly as the create paths do
+      // (F-5), so create and verify agree on the same store state; pins are
+      // re-verified (F-1) and the lattice re-checked (F-2) as at create.
+      let grantRecords: readonly DirectoryGrant[] = [];
+      try {
+        grantRecords = new DirectoryGrantStore(roots.workspaceStateDir).load(sessionId);
+      } catch {
+        grantRecords = [];
+      }
+      const effectiveGrants = pinnedEffectiveGrants(
+        grantRecords,
+        workspaceRoot,
+        Date.now(),
+        neverGrantablePaths(roots.workspaceStateDir, [this.sandboxStateRoot, this.secretRoot]),
+      ).grants;
       const binding = sandboxBindingOf({ workspaceRoot, stateRoot: this.sandboxStateRoot, secretRoot: this.secretRoot }, sandboxName, effectiveGrants);
       return {
         image: roots.image,

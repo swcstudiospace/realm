@@ -252,6 +252,46 @@ void test("an unreadable store widens nothing and is logged; a mutating call on 
   assert.equal(codeOf(() => fresh.add(SESSION, h.workspace, { path: h.third, reason: "r" })), "SCHEMA_INVALID");
 });
 
+void test("a failed undo write is contained and logged, and never masks the audit failure", (t) => {
+  const h = harness(t);
+  add(h, h.other);
+  let calls = 0;
+  const service = h.make({
+    audit: () => {
+      calls += 1;
+      if (calls === 2) {
+        throw new Error("audit down");
+      }
+    },
+  });
+  const originalSave = h.store.save.bind(h.store);
+  let saveCalls = 0;
+  h.store.save = (sessionId: string, records: readonly DirectoryGrant[]): void => {
+    saveCalls += 1;
+    if (saveCalls === 2) {
+      throw new Error("disk down");
+    }
+    originalSave(sessionId, records);
+  };
+  assert.throws(
+    () => service.add(SESSION, h.workspace, { path: h.third, reason: "r" }),
+    (error: unknown) => error instanceof Error && error.message === "audit down",
+  );
+  t.after(() => {
+    h.store.save = originalSave;
+  });
+  assert.ok(h.warnings.includes("directory-grants.undo_failed"), "the undo failure is logged");
+  assert.equal(service.activeFor(SESSION).length, 2, "the cache follows disk (both records) after the failed undo, so memory and disk do not diverge");
+});
+
+void test("activeFor excludes a stored grant inside the protected lattice, though list still reports it", (t) => {
+  const h = harness(t);
+  add(h, h.other);
+  const filtered = h.make({ protectedPaths: [h.other] });
+  assert.deepEqual(filtered.activeFor(SESSION), []);
+  assert.equal(filtered.list(SESSION).length, 1);
+});
+
 void test("list and status report the ceiling and the counts that hold now", (t) => {
   const h = harness(t);
   add(h, h.other);

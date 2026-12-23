@@ -351,7 +351,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const breakGlass = startBreakGlass({ stateDir, policy, policyPath: options.policyPath, clock, logger: options.logger ?? nullLogger, seams: options.breakGlassSeams });
   // The directory-grant service (Realm for AI Surfaces): the one writer of the grant store, whose live records the tool
   // router of every session reads on every call and the sandbox create reads at build time.
-  const directoryGrants = startDirectoryGrants({ stateDir, policy, policyPath: options.policyPath, clock, logger: options.logger ?? nullLogger, seams: options.directoryGrantsSeams });
+  const directoryGrants = startDirectoryGrants({ stateDir, policy, policyPath: options.policyPath, clock, logger: options.logger ?? nullLogger, env: options.env, seams: options.directoryGrantsSeams });
   // The options every session's handle is built from. The runtime input and the session id are per session.
   const handleBase = {
     ...options,

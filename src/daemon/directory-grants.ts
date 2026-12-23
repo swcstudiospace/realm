@@ -36,6 +36,7 @@ import {
   directoryGrantCeilingOf,
   directoryGrantDigest,
   grantStatusAt,
+  overlapsProtectedPath,
   parseDirectoryGrantScope,
   parseGrantReason,
   parseGrantTtlSeconds,
@@ -44,8 +45,8 @@ import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import { bindRoot } from "../fs/root.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { Logger } from "../observe/logger.js";
-import { DirectoryGrantStore } from "../session/directory-grant-store.js";
-import { controlSocketPath } from "../session/paths.js";
+import { DirectoryGrantStore, neverGrantablePaths } from "../session/directory-grant-store.js";
+import { controlSocketPath, type EnvironmentLike } from "../session/paths.js";
 import { codeOf } from "./sessions.js";
 
 // The longest reason a record carries (the bound parseReason enforces on input).
@@ -150,7 +151,12 @@ export class DirectoryGrants {
   // A store that cannot be read widens nothing (and is logged).
   activeFor(sessionId: string): readonly DirectoryGrant[] {
     try {
-      return activeDirectoryGrants(this.#records(sessionId), this.#nowMs());
+      // The enforcement-side lattice check: a stored record overlapping the
+      // never-grantable set widens nothing at the tool router either, however it was
+      // written. list() still reports the record itself.
+      return activeDirectoryGrants(this.#records(sessionId), this.#nowMs()).filter(
+        (record) => !overlapsProtectedPath(record.path, this.#options.protectedPaths),
+      );
     } catch (error: unknown) {
       this.#warn("directory-grants.store_unreadable", sessionId, error);
       return [];
@@ -374,7 +380,14 @@ export class DirectoryGrants {
       },
       () => {
         this.#cache.set(sessionId, previous);
-        this.#store.save(sessionId, previous);
+        try {
+          this.#store.save(sessionId, previous);
+        } catch (error: unknown) {
+          // Disk still holds the new list, so the cache follows disk instead of
+          // diverging from it until restart; #pair logs the undo failure.
+          this.#cache.set(sessionId, next);
+          throw error;
+        }
       },
     );
   }
@@ -406,7 +419,13 @@ export class DirectoryGrants {
     try {
       line("end", "ok");
     } catch (error: unknown) {
-      undo?.();
+      try {
+        undo?.();
+      } catch (undoError: unknown) {
+        // Contained like sweep's per-record failures: the undo write failure is
+        // logged, never masks the audit failure that triggered the undo.
+        this.#warn("directory-grants.undo_failed", subject.sessionId, undoError);
+      }
       throw error;
     }
   }
@@ -427,13 +446,24 @@ export function startDirectoryGrants(input: {
   readonly policyPath: string;
   readonly clock: () => Date;
   readonly logger: Pick<Logger, "warn">;
+  readonly env?: EnvironmentLike;
   readonly seams?: Partial<Pick<DirectoryGrantsOptions, "uid" | "timer" | "newId">> | undefined;
 }): DirectoryGrants {
   const { stateDir, policy } = input;
+  const home = input.env?.["HOME"];
+  const xdg = input.env?.["XDG_CONFIG_HOME"];
   const service = new DirectoryGrants({
     stateDir,
     ceiling: directoryGrantCeilingOf(policy),
-    protectedPaths: [stateDir, input.policyPath, controlSocketPath(stateDir)],
+    // The full never-grantable lattice at grant time (F-2): state dir (incl. the
+    // muse-ssh-active dir), policy file, control socket, and the home-derived Muse
+    // config / agent state / agent bin dirs the Landlock builder protects.
+    protectedPaths: neverGrantablePaths(
+      stateDir,
+      [input.policyPath, controlSocketPath(stateDir)],
+      home !== undefined && home.startsWith("/") ? home : undefined,
+      xdg !== undefined && xdg.startsWith("/") ? xdg : undefined,
+    ),
     uid: process.getuid?.() ?? 0,
     clock: input.clock,
     audit: (line) => {
