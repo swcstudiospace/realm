@@ -4,9 +4,15 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { test as nodeTest } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appendEvent } from "../../dist/src/session/graph-events.js";
+let appendEvent;
+try {
+  ({ appendEvent } = await import(new URL("../../dist/src/session/graph-events.js", import.meta.url)));
+} catch {
+  appendEvent = undefined;
+}
+const test = (name, fn) => nodeTest(name, { skip: appendEvent ? false : "needs prior build (`npm run test:scripts` builds first)" }, fn);
 import { send } from "./send.mjs";
 
 const SENDER = join(dirname(fileURLToPath(import.meta.url)), "send.mjs");
@@ -96,7 +102,7 @@ test("the command line keeps the password off argv and hostile causes inside the
   const stateDir = join(dir, "state");
   record(stateDir, [
     ["w1", "queued", "running"],
-    ["w1", "running", "waiting", "o'brien\\"],
+    ["w1", "running", "waiting", "o'brien\\" + "\n'; DROP TABLE t; --"],
   ]);
   const log = join(dir, "queries.log");
   // Stand-in bendsql: logs each query and replays the last saved snapshot, so the HOLD drives a restored actor.
@@ -138,7 +144,9 @@ if (query.includes("SELECT snapshot FROM continuum_snapshots")) {
   assert.equal(decodeURIComponent(new URL(dsn).password), password);
   const hold = queries.split("\n").filter(Boolean).map((line) => JSON.parse(line))
     .find((query) => query.includes("INSERT INTO continuum_transitions") && query.includes("'HOLD'"));
-  assert.ok(hold.includes("'o''brien\\\\'"), hold);
+  assert.ok(hold.includes("'o''brien\\\\"), hold);
+  assert.ok(hold.includes("\\n'; DROP"), hold);
+  assert.ok(!hold.includes("\n'; DROP"), hold);
   // Real plane path (SQL literal round-trip via fake bendsql): XState 5.33 persisted snapshot carries top-level .value.
   const savedSnapshots = queries.split("\n").filter(Boolean).map((line) => JSON.parse(line))
     .filter((q) => q.includes("INSERT INTO continuum_snapshots"));
@@ -177,6 +185,10 @@ test("lock takeover: dead holder is replaced, live holder blocks, release keeps 
   writeFileSync(lock, "2147483647");
   const { ledger } = memoryLedger();
   assert.deepEqual(send(stateDir, ledger), { sent: 1, noop: 0, refused: [], failed: [] });
+  assert.equal(existsSync(lock), false);
+  // Empty lock (crashed creator): taken over after a brief grace, not spun on forever.
+  writeFileSync(lock, "");
+  assert.deepEqual(send(stateDir, ledger), { sent: 0, noop: 0, refused: [], failed: [] });
   assert.equal(existsSync(lock), false);
   // Live holder (this process): refused, lock untouched.
   const stateDir2 = scratch(t);
@@ -233,4 +245,22 @@ test("crash-window replay of an already-applied transition is sent, not refused,
   rmSync(join(stateDir, "continuum", "cursor.json"));
   const bad = send(stateDir, ledger);
   assert.ok(bad.failed.some((f) => /malformed graph event line 2/.test(f.why)), JSON.stringify(bad));
+  // The corrupt line is remembered in the cursor: the next run progresses instead of failing forever.
+  const again = send(stateDir, ledger);
+  assert.ok(!again.failed.some((f) => /malformed/.test(f.why)), JSON.stringify(again));
+});
+
+test("a refused event does not advance the cursor and is retried next run", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  const ev = (seq, from, to) => JSON.stringify({ graphId: "g", seq, worktreeId: "w1", from, to, at: "2026-12-23T00:00:00.000Z" });
+  writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(1, "queued", "running"), ev(2, "running", "waiting"), ev(3, "completed", "running")].join("\n") + "\n");
+  const { ledger } = memoryLedger();
+  const first = send(stateDir, ledger);
+  assert.equal(first.sent, 2);
+  assert.equal(first.refused.length, 1);
+  assert.equal(first.refused[0].seq, 3);
+  const second = send(stateDir, ledger);
+  assert.equal(second.sent, 0);
+  assert.deepEqual(second.refused, first.refused);
 });

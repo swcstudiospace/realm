@@ -18,7 +18,28 @@ CONF = Path(os.environ.get("CONTINUUM_NATS_CONF", "/etc/omega-plane-nats/nats-se
 
 
 def _strip_comment_lines(text: str) -> str:
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(("#", "//")))
+    # Remove whole-line and trailing '#'/ '//' comments, respecting double-quoted strings (with backslash
+    # escapes) so a '#' inside a quoted token is kept and a commented-out token after code cannot match.
+    out = []
+    for line in text.splitlines():
+        cut = len(line)
+        in_string = False
+        i = 0
+        while i < len(line):
+            ch = line[i]
+            if in_string:
+                if ch == "\\":
+                    i += 1
+                elif ch == '"':
+                    in_string = False
+            elif ch == '"':
+                in_string = True
+            elif ch == "#" or (ch == "/" and line[i + 1 : i + 2] == "/"):
+                cut = i
+                break
+            i += 1
+        out.append(line[:cut])
+    return "\n".join(out)
 
 
 def _authorization_scope(text: str) -> str:
@@ -27,12 +48,13 @@ def _authorization_scope(text: str) -> str:
         raise RuntimeError("no authorization block found in NATS config")
     start = match.end()
     depth, in_string = 1, False
-    for i in range(start, len(text)):
+    i = start
+    while i < len(text):
         ch = text[i]
         if in_string:
             if ch == "\\":
-                continue
-            if ch == '"':
+                i += 1  # skip the escaped character too, so \" cannot terminate the string early
+            elif ch == '"':
                 in_string = False
         elif ch == '"':
             in_string = True
@@ -42,6 +64,7 @@ def _authorization_scope(text: str) -> str:
             depth -= 1
             if depth == 0:
                 return text[start:i]
+        i += 1
     raise RuntimeError("unterminated authorization block in NATS config")
 
 

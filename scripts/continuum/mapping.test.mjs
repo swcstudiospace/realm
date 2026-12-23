@@ -1,8 +1,14 @@
 // The mapping over every legal (from, to) pair of graph-states.ts, so a new transition cannot ship unmapped.
 // Imports the built state table: run `npm run build` first (CI runs script tests after the build).
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { isLegalTransition } from "../../dist/src/session/graph-states.js";
+import { test as nodeTest } from "node:test";
+let isLegalTransition;
+try {
+  ({ isLegalTransition } = await import(new URL("../../dist/src/session/graph-states.js", import.meta.url)));
+} catch {
+  isLegalTransition = undefined;
+}
+const test = (name, fn) => nodeTest(name, { skip: isLegalTransition ? false : "needs prior build (`npm run test:scripts` builds first)" }, fn);
 import { STATE_MAP, deriveNodeId, planKernelEvents } from "./mapping.mjs";
 
 const AT = "2026-12-23T00:00:00.000Z";
@@ -19,17 +25,17 @@ const EXPECTED = {
   "running->completed": ["LAND"],
   "waiting->running": ["RESUME"],
   "waiting->paused": "noop",
-  "waiting->failed": "noop",
+  "waiting->failed": ["RESUME", "HOLD"],
   "reconciling->running": "noop",
   "reconciling->conflicted": ["BLOCK"],
   "reconciling->failed": ["HOLD"],
   "reconciling->completed": ["LAND"],
   "conflicted->reconciling": ["RESUME"],
   "conflicted->paused": "noop",
-  "conflicted->failed": "noop",
+  "conflicted->failed": ["RESUME", "HOLD"],
   "paused->queued": ["REPROPOSE"],
   "paused->running": ["RESUME"],
-  "paused->failed": "noop",
+  "paused->failed": ["RESUME", "HOLD"],
   "failed->queued": ["REPROPOSE"],
 };
 
@@ -58,9 +64,21 @@ test("holds carry the cause and failures are marked", () => {
   assert.equal(reasonOf("running", "waiting", "waiting on review"), "waiting on review");
   assert.equal(reasonOf("running", "paused"), "graph running->paused");
   assert.equal(reasonOf("reconciling", "failed", "worker exited 1"), "worker exited 1; kind=failure");
+  // held -> failed re-holds through active so the failure replaces the earlier hold reason.
+  assert.deepEqual(planKernelEvents({ from: "waiting", to: "failed", cause: "boom" }, AT).events.map((e) => e.type), ["RESUME", "HOLD"]);
+  assert.equal(planKernelEvents({ from: "waiting", to: "failed", cause: "boom" }, AT).events[1].reason, "boom; kind=failure");
+  assert.deepEqual(planKernelEvents({ from: "paused", to: "failed", kernelState: "proposed" }, AT).events.map((e) => e.type), ["ACTIVATE", "HOLD"]);
+});
+
+test("node ids are collision-free", () => {
+  assert.notEqual(deriveNodeId("g.1", "w"), deriveNodeId("g-1", "w"));
+  assert.notEqual(deriveNodeId("g 1", "w"), deriveNodeId("g-1", "w"));
+  assert.notEqual(deriveNodeId("g 1", "w"), deriveNodeId("g.1", "w"));
+  assert.throws(() => deriveNodeId("", "w"), TypeError);
 });
 
 test("node ids carry no dots or whitespace", () => {
-  assert.equal(deriveNodeId("g.1 x", "wt.2"), "g-1-x/wt-2");
-  assert.equal(deriveNodeId("realm-w5-conf-1", "wt-alpha"), "realm-w5-conf-1/wt-alpha");
+  assert.equal(deriveNodeId("g.1 x", "wt.2"), "g-2e1-20x/wt-2e2");
+  assert.equal(deriveNodeId("g/w1", "w"), "g-2fw1/w"); // '/' inside a part is escaped, not a separator
+  assert.ok(!/[.\s]/.test(deriveNodeId("g.1 x", "wt.2")));
 });

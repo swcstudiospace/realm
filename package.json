@@ -58,7 +58,7 @@
     "test:coverage": "tsc -p tsconfig.json && node scripts/check/coverage.mjs",
     "build": "tsc -p tsconfig.json && node scripts/build/build-launcher.mjs",
     "build:launcher": "node scripts/build/build-launcher.mjs",
-    "test:scripts": "node --test \"scripts/**/*.test.mjs\"",
+    "test:scripts": "tsc -p tsconfig.json && node --test \"scripts/**/*.test.mjs\"",
     "check:docs": "node scripts/check/host-paths.mjs && node scripts/check/agents-sync.mjs && node scripts/check/default-mode.mjs",
     "check:mcp": "node scripts/check/mcp-smoke.mjs",
     "check:pack": "node scripts/check/pack-smoke.mjs",
@@ -77,13 +77,13 @@
     "eslint": "10.16.0",
     "fast-check": "4.11.0",
     "typescript": "6.0.3",
-    "typescript-eslint": "8.74.0",
-    "xstate": "5.33.5"
+    "typescript-eslint": "8.74.0"
   },
   "dependencies": {
     "@grpc/grpc-js": "1.14.6",
     "@grpc/proto-loader": "0.8.1",
     "@rivet-dev/agentos-core": "0.4.9",
-    "ajv": "8.20.0"
+    "ajv": "8.20.0",
+    "xstate": "5.33.5"
   }
 }

@@ -28,7 +28,16 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const RECEIPT_PREFIX = "ledger://receipts/";
 
 // A SQL string literal. Databend reads backslash escapes inside literals, so backslashes are escaped before quotes.
-const lit = (value) => `'${String(value ?? "").replaceAll("\\", "\\\\").replaceAll("'", "''")}'`;
+// Control characters are escaped too, so a free-text cause from the graph log can never put a raw newline (or
+// other control character) into the --query argument where client-side statement splitting could act on it.
+const lit = (value) =>
+  `'${String(value ?? "")
+    .replaceAll("\\", "\\\\")
+    .replaceAll("'", "''")
+    .replace(/\n/g, "\\n")
+    .replace(/\r/g, "\\r")
+    .replace(/\t/g, "\\t")
+    .replace(/[\u0000-\u001f\u007f]/g, (ch) => `\\u${ch.charCodeAt(0).toString(16).padStart(4, "0")}`)}'`;
 // bendsql CSV-quotes a field that holds quotes.
 const unquote = (field) => (field.startsWith('"') ? field.slice(1, -1).replaceAll('""', '"') : field);
 
@@ -123,8 +132,10 @@ function planeLedger(env) {
           `INSERT INTO continuum_graphs (graph_id, title, owner, kernel_version, machine_version, created_at) VALUES (${lit(graphId)}, ${lit(`realm graph ${graphId}`)}, 'realm', ${lit(KERNEL_VERSION)}, ${lit(PHASE_MACHINE_VERSION)}, ${lit(at)})`,
         );
       } catch (error) {
-        // UNIQUE(graph_id) race: a concurrent sender may have inserted first.
-        if (firstRow(`SELECT graph_id FROM continuum_graphs WHERE graph_id = ${lit(graphId)}`) !== undefined) return;
+        // UNIQUE(graph_id) race: a concurrent sender may have inserted first. Only swallow failures that
+        // actually look like that race; anything else is the real cause and must not be masked by the row.
+        if (/duplicate|unique|already exists|constraint/i.test(String(error?.message ?? error)) &&
+            firstRow(`SELECT graph_id FROM continuum_graphs WHERE graph_id = ${lit(graphId)}`) !== undefined) return;
         throw error;
       }
     },
@@ -135,7 +146,8 @@ function planeLedger(env) {
           `INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) VALUES (${lit(id)}, ${lit(at)}, ${lit(graphId)}, 'realm-continuum-sender', 'realm-graph-events', 'completed', ${lit(detail)})`,
         );
       } catch (error) {
-        if (firstRow(`SELECT receipt_id FROM continuum_receipts WHERE receipt_id = ${lit(id)}`) !== undefined) return;
+        if (/duplicate|unique|already exists|constraint/i.test(String(error?.message ?? error)) &&
+            firstRow(`SELECT receipt_id FROM continuum_receipts WHERE receipt_id = ${lit(id)}`) !== undefined) return;
         throw error;
       }
     },
@@ -173,8 +185,13 @@ function planeLedger(env) {
 // One kernel event under the driver discipline (SPEC 6): a refusal records nothing; a LAND ref must resolve first.
 // Returns the refusal reason, or undefined once the transition is recorded, published and saved.
 function drive(ledger, nodeId, graphId, event, onAccepted) {
-  if (event.type === "LAND" && !onAccepted && !ledger.hasReceipt(event.evidenceRef.slice(RECEIPT_PREFIX.length))) {
-    return `evidence ref does not resolve: ${event.evidenceRef}`;
+  if (event.type === "LAND") {
+    // A LAND reaching drive() without a seeded ref (e.g. planKernelEvents emits evidenceRef:"") has no
+    // receipt to resolve: refuse it as-is instead of slicing a truncated lookup out of an empty ref.
+    // Callers must not advance the cursor past a refusal, so the completed transition is retried, not lost.
+    if (!event.evidenceRef) return `evidence ref does not resolve: ${event.evidenceRef ?? ""}`;
+    const receiptId = event.evidenceRef.startsWith(RECEIPT_PREFIX) ? event.evidenceRef.slice(RECEIPT_PREFIX.length) : event.evidenceRef;
+    if (!onAccepted && !ledger.hasReceipt(receiptId)) return `evidence ref does not resolve: ${event.evidenceRef}`;
   }
   const saved = ledger.loadSnapshot(nodeId);
   const options = saved ? { snapshot: saved } : { input: { nodeId, title: nodeId, owner: "realm" } };
@@ -196,6 +213,11 @@ function drive(ledger, nodeId, graphId, event, onAccepted) {
   const record = context.history.at(-1);
   const seq = context.history.length;
   const evidenceRef = event.type === "LAND" ? event.evidenceRef : "";
+  // Crash windows are deliberately ordered record -> publish -> snapshot: a crash after publish but before
+  // saveSnapshot replays by re-driving (the snapshot-ahead-of-cursor check above only matches a saved
+  // snapshot), recordTransition rewrites the same (node, seq) row, and the publish reuses the same
+  // Nats-Msg-Id `${nodeId}:${seq}`. JetStream dedups that id only within its duplicate window, so a retry
+  // after the window can duplicate the JetStream message: consumers must dedup on (node_id, seq).
   ledger.recordTransition({ nodeId, graphId, seq, ...record, evidenceRef });
   ledger.publish(nodeId, seq, { node_id: nodeId, seq, ...record });
   ledger.saveSnapshot({ nodeId, graphId, state: String(value), context, snapshot: actor.getPersistedSnapshot(), at: event.at });
@@ -218,6 +240,7 @@ function withLock(lock, run) {
   const tmpLock = `${lock}.tmp-${mine}`;
   const sleepBriefly = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
   let acquired = false;
+  let emptyAttempts = 0;
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try {
       writeFileSync(tmpLock, mine, { flag: "wx" });
@@ -239,8 +262,13 @@ function withLock(lock, run) {
         throw new Error(`another sender holds ${lock}`, { cause: readError });
       }
       if (holder === "") {
-        sleepBriefly();
-        continue;
+        // Brief grace for a creator mid-write; after that an empty lock is a crashed creator (it wrote
+        // its tmp file but died before linking content) and is taken over like any dead holder below.
+        emptyAttempts += 1;
+        if (emptyAttempts < 3) {
+          sleepBriefly();
+          continue;
+        }
       }
       if (isAlive(Number(holder)) || !Number.isInteger(Number(holder))) {
         throw new Error(`another sender holds ${lock}`, { cause: error });
@@ -319,22 +347,34 @@ export function send(stateDir, ledger) {
       const { events, malformed } = readEvents(join(eventsDir, name), graphId);
       for (const bad of malformed) {
         const badKey = bad.worktreeId ? `${graphId}/${bad.worktreeId}` : `${graphId}/?`;
+        // A permanently malformed line can never succeed on retry, so report it once and remember the
+        // line in the cursor (append-only log: line numbers are stable). Later runs skip it instead of
+        // failing forever with no way past the corrupt line; the worktree still stops for this run.
+        const malformedKey = `${badKey}#malformed`;
+        if (bad.line <= (cursor[malformedKey] ?? 0)) continue;
         if (bad.worktreeId) stopped.add(badKey);
         report.failed.push({ key: badKey, seq: bad.seq ?? bad.line, why: `malformed graph event line ${bad.line} in ${name}` });
+        cursor[malformedKey] = bad.line;
+        writeFileSync(`${cursorFile}.tmp`, JSON.stringify(cursor), { mode: 0o600 });
+        renameSync(`${cursorFile}.tmp`, cursorFile);
       }
       for (const event of events) {
         const key = `${graphId}/${event.worktreeId}`;
         if (stopped.has(key) || event.seq <= (cursor[key] ?? 0)) continue;
+        let blocked = false;
         try {
-          // A paused worktree may never have been activated (queued->paused is a no-op in proposed), so the
-          // graph pair alone cannot choose between ACTIVATE and RESUME: consult the saved kernel state.
-          const ambiguous =
-            (event.from === "paused" && (event.to === "running" || event.to === "queued")) ||
-            (event.from === "failed" && event.to === "queued");
+          // A held graph state does not tell us the kernel state: a hold from proposed is a no-op there
+          // (queued->paused leaves the kernel proposed), so paused->running must ACTIVATE, not RESUME,
+          // and held->failed must ACTIVATE+HOLD, not RESUME+HOLD. Consult the saved kernel state for
+          // every move out of a held state instead of defaulting to RESUME and burning the cursor.
+          const ambiguous = event.from === "waiting" || event.from === "paused" || event.from === "conflicted" || event.from === "failed";
           const kernelState = ambiguous ? kernelStateOf(ledger, deriveNodeId(graphId, event.worktreeId)) : undefined;
           const plan = planKernelEvents({ ...event, kernelState }, event.at);
           if (plan.kind === "noop") report.noop += 1;
-          else if (plan.kind === "refused") report.refused.push({ key, seq: event.seq, why: plan.why });
+          else if (plan.kind === "refused") {
+            blocked = true;
+            report.refused.push({ key, seq: event.seq, why: plan.why });
+          }
           else {
             if (!graphs.has(graphId)) {
               if (graphs.size === 0) ledger.ensureSchema();
@@ -350,8 +390,11 @@ export function send(stateDir, ledger) {
                 seed = () => ledger.seedReceipt({ id, at: event.at, graphId, detail });
               }
               const refusal = drive(ledger, deriveNodeId(graphId, event.worktreeId), graphId, kernelEvent, seed);
-              if (refusal) report.refused.push({ key, seq: event.seq, why: refusal });
-              else report.sent += 1;
+              if (refusal) {
+                blocked = true;
+                report.refused.push({ key, seq: event.seq, why: refusal });
+                break;
+              } else report.sent += 1;
             }
           }
         } catch (error) {
@@ -359,6 +402,9 @@ export function send(stateDir, ledger) {
           report.failed.push({ key, seq: event.seq, why: error instanceof Error ? error.message : String(error) });
           continue;
         }
+        // Refusals are retried next run: never advance the cursor past one (a stale-snapshot refusal
+        // would otherwise become irreversible data loss, e.g. a completed transition silently dropped).
+        if (blocked) continue;
         cursor[key] = event.seq;
         writeFileSync(`${cursorFile}.tmp`, JSON.stringify(cursor), { mode: 0o600 });
         renameSync(`${cursorFile}.tmp`, cursorFile);
