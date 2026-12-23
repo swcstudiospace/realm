@@ -34,9 +34,12 @@ def _strip_comment_lines(text: str) -> str:
                     in_string = False
             elif ch == '"':
                 in_string = True
-            elif ch == "#" or (ch == "/" and line[i + 1 : i + 2] == "/"):
-                cut = i
-                break
+            elif ch in "#/" and (i == 0 or line[i - 1] in " \t{};"):
+                # Only a comment at a token boundary: '//' or '#' glued to a preceding
+                # non-space character is part of an unquoted token value, not a comment.
+                if ch == "#" or line[i + 1 : i + 2] == "/":
+                    cut = i
+                    break
             i += 1
         out.append(line[:cut])
     return "\n".join(out)
@@ -94,7 +97,7 @@ def _top_level_token(scope: str):
                 quoted = re.match(r'"((?:\\.|[^"\\])*)"', rest)
                 if quoted:
                     return re.sub(r"\\(.)", r"\1", quoted.group(1))
-                unquoted = re.match(r"([^\s#},;]+)", rest)
+                unquoted = re.match(r"([^\s}]+)", rest)
                 if unquoted:
                     return unquoted.group(1)
         i += 1

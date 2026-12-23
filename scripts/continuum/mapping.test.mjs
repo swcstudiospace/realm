@@ -41,7 +41,7 @@ test("every legal pair maps as the adapter spec says", () => {
   assert.deepEqual(legal.toSorted(), Object.keys(EXPECTED).toSorted());
   for (const [key, expected] of Object.entries(EXPECTED)) {
     const [from, to] = key.split("->");
-    const plan = planKernelEvents({ from, to }, AT);
+    const plan = planKernelEvents({ from, to, kernelState: ["waiting", "paused", "conflicted", "failed"].includes(from) ? "held" : undefined }, AT);
     assert.deepEqual(plan.kind === "events" ? plan.events.map((event) => event.type) : plan.kind, expected, key);
   }
   assert.equal(planKernelEvents({ from: "completed", to: "running" }, AT).kind, "refused");
@@ -60,8 +60,11 @@ test("holds carry the cause and failures are marked", () => {
   assert.equal(reasonOf("running", "paused"), "graph running->paused");
   assert.equal(reasonOf("reconciling", "failed", "worker exited 1"), "worker exited 1; kind=failure");
   // held -> failed re-holds through active so the failure replaces the earlier hold reason.
-  assert.deepEqual(planKernelEvents({ from: "waiting", to: "failed", cause: "boom" }, AT).events.map((e) => e.type), ["RESUME", "HOLD"]);
-  assert.equal(planKernelEvents({ from: "waiting", to: "failed", cause: "boom" }, AT).events[1].reason, "boom; kind=failure");
+  assert.deepEqual(planKernelEvents({ from: "waiting", to: "failed", cause: "boom", kernelState: "held" }, AT).events.map((e) => e.type), ["RESUME", "HOLD"]);
+  assert.equal(planKernelEvents({ from: "waiting", to: "failed", cause: "boom", kernelState: "held" }, AT).events[1].reason, "boom; kind=failure");
+  // Unknown kernel state: RESUME would wedge forever if the hold came from proposed, so refuse retryably.
+  assert.equal(planKernelEvents({ from: "waiting", to: "failed", cause: "boom" }, AT).kind, "refused");
+  assert.equal(planKernelEvents({ from: "paused", to: "failed", cause: "boom" }, AT).kind, "refused");
   assert.deepEqual(planKernelEvents({ from: "paused", to: "failed", kernelState: "proposed" }, AT).events.map((e) => e.type), ["ACTIVATE", "HOLD"]);
 });
 

@@ -338,3 +338,21 @@ test("the CLI exits 1 when events are refused", (t) => {
   assert.equal(status, 1);
   assert.equal(JSON.parse(out).refused.length, 1);
 });
+
+test("cause null/empty/overlong is normalised, not malformed, and repeated same-type events at one timestamp are distinct", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  const at = "2026-12-23T00:00:00.000Z";
+  const ev = (seq, from, to, cause) => JSON.stringify({ graphId: "g", seq, worktreeId: "w1", from, to, at, cause });
+  writeFileSync(
+    join(stateDir, "graph-events", "g.jsonl"),
+    [ev(1, "queued", "running", null), ev(2, "running", "waiting", ""), ev(3, "waiting", "running", "x".repeat(2000)), ev(4, "running", "waiting", "again")].join("\n") + "\n",
+  );
+  const { ledger, transitions } = memoryLedger();
+  const report = send(stateDir, ledger);
+  assert.deepEqual(report.failed, []);
+  assert.deepEqual(report.refused, []);
+  // The second HOLD shares type+at with the first but is a distinct graph event and must be sent.
+  assert.deepEqual([...transitions.values()].map((r) => r.event), ["ACTIVATE", "HOLD", "RESUME", "HOLD"]);
+  assert.ok([...transitions.values()].at(-1).note.length <= 1024);
+});

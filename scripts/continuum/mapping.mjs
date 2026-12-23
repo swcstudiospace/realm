@@ -59,7 +59,11 @@ export function planKernelEvents({ from, to, cause, kernelState }, at) {
     // held -> failed must not lose the failure: the kernel has no held->held edge, so pass back through
     // active (RESUME, or ACTIVATE when the hold never activated the kernel) and HOLD with kind=failure,
     // which rewrites holdReason/holdOrigin instead of keeping the earlier hold's.
-    if (to === "failed")
+    if (to === "failed") {
+      // Unknown kernel state: guessing RESUME wedges forever when the hold came from proposed
+      // (queued->paused is a no-op in the kernel, so RESUME is refused there). Refuse retryably
+      // and let the caller supply kernelState (send.mjs does, from the saved snapshot).
+      if (kernelState === undefined) return { kind: "refused", why: `held -> failed requires kernelState (from ${from})` };
       return {
         kind: "events",
         events: [
@@ -67,6 +71,7 @@ export function planKernelEvents({ from, to, cause, kernelState }, at) {
           { type: "HOLD", at, reason: `${reason}; kind=failure` },
         ],
       };
+    }
     if (HELD.has(to)) return noop(`held->held move ${from} -> ${to}: the kernel has no held->held edge`);
   }
   if (ACTIVE.has(from)) {

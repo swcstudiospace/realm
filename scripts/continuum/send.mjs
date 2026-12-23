@@ -15,7 +15,7 @@
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,14 +35,17 @@ const RECEIPT_PREFIX = "ledger://receipts/";
 // A SQL string literal. Databend reads backslash escapes inside literals, so backslashes are escaped before quotes.
 // Control characters are escaped too, so a free-text cause from the graph log can never put a raw newline (or
 // other control character) into the --query argument where client-side statement splitting could act on it.
+const CONTROL_ESCAPES = { "\0": "\\0", "\b": "\\b", "\f": "\\f", "\v": "\\v", "\n": "\\n", "\r": "\\r", "\t": "\\t" };
 const lit = (value) =>
   `'${String(value ?? "")
     .replaceAll("\\", "\\\\")
     .replaceAll("'", "''")
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t")
-    .replace(/[\u0000-\u001f\u007f]/g, (ch) => ({ "\0": "\\0", "\b": "\\b", "\f": "\\f", "\v": "\\v" })[ch] ?? "")}'`;
+    .replace(/[\u0000-\u001f\u007f]/g, (ch) => {
+      // Fail closed on controls with no safe Databend escape instead of silently dropping them.
+      const escaped = CONTROL_ESCAPES[ch];
+      if (escaped === undefined) throw new Error(`unsupported control character U+${ch.codePointAt(0).toString(16).padStart(4, "0")} in SQL literal`);
+      return escaped;
+    })}'`;
 // bendsql CSV-quotes a field that holds quotes.
 const unquote = (field) => (field.startsWith('"') ? field.slice(1, -1).replaceAll('""', '"') : field);
 
@@ -65,6 +68,11 @@ function readEvents(file, graphId) {
       malformed.push({ line: index + 1, hash });
       return;
     }
+    // cause is cosmetic (it only feeds hold reasons / receipt detail): appendEvent never writes
+    // null/empty/overlong causes, but a legacy or foreign writer may. Normalise instead of
+    // classifying the whole transition malformed, which would drop it and stop its worktree.
+    const cause =
+      typeof record?.cause === "string" && record.cause.length > 0 ? record.cause.slice(0, CAUSE_MAX_CHARS) : undefined;
     const wellFormed =
       record?.graphId === graphId &&
       Number.isInteger(record.seq) &&
@@ -73,9 +81,8 @@ function readEvents(file, graphId) {
       SAFE_ID.test(record.worktreeId) &&
       GRAPH_STATES.has(record.from) &&
       GRAPH_STATES.has(record.to) &&
-      validAt(record.at) &&
-      (record.cause === undefined || (typeof record.cause === "string" && record.cause.length >= 1 && record.cause.length <= CAUSE_MAX_CHARS));
-    if (wellFormed) events.push(record);
+      validAt(record.at);
+    if (wellFormed) events.push(cause === undefined ? { ...record, cause: undefined } : { ...record, cause });
     else
       malformed.push({
         line: index + 1,
@@ -188,11 +195,22 @@ function planeLedger(env) {
     },
     recordTransition(row) {
       if (!Number.isInteger(row.seq) || row.seq < 1) throw new Error(`invalid transition seq for ${row.nodeId}: ${String(row.seq)}`);
-      // DELETE then INSERT: a retry after a failed publish rewrites the same (node, seq) row instead of doubling it.
-      sql(`DELETE FROM continuum_transitions WHERE node_id = ${lit(row.nodeId)} AND seq = ${row.seq}`);
-      sql(
-        `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES (${lit(row.nodeId)}, ${lit(row.graphId)}, ${row.seq}, ${lit(row.from)}, ${lit(row.to)}, ${lit(row.event)}, ${row.origin ? lit(row.origin) : "NULL"}, ${row.evidenceRef ? lit(row.evidenceRef) : "NULL"}, ${lit(row.at)}, ${row.note ? lit(row.note) : "NULL"})`,
-      );
+      // Append-only: a single INSERT, never DELETE+INSERT (separate bendsql calls are not atomic, and a
+      // crash or a concurrent sender from another state dir between them would rewrite/lose history).
+      // A retry replays the identical row, so UNIQUE(node_id,seq) rejects it; verify that existing row
+      // matches field-for-field and treat it as the idempotent rewrite, otherwise surface the conflict.
+      const insert = `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES (${lit(row.nodeId)}, ${lit(row.graphId)}, ${row.seq}, ${lit(row.from)}, ${lit(row.to)}, ${lit(row.event)}, ${row.origin ? lit(row.origin) : "NULL"}, ${row.evidenceRef ? lit(row.evidenceRef) : "NULL"}, ${lit(row.at)}, ${row.note ? lit(row.note) : "NULL"})`;
+      try {
+        sql(insert);
+      } catch (error) {
+        if (!/duplicate|unique|already exists|constraint/i.test(String(error?.message ?? error))) throw error;
+        const nullable = (column, value) => (value ? `${column} = ${lit(value)}` : `${column} IS NULL`);
+        const identical =
+          firstRow(
+            `SELECT COUNT(*) FROM continuum_transitions WHERE node_id = ${lit(row.nodeId)} AND seq = ${row.seq} AND graph_id = ${lit(row.graphId)} AND from_state = ${lit(row.from)} AND to_state = ${lit(row.to)} AND event = ${lit(row.event)} AND at = ${lit(row.at)} AND ${nullable("origin_state", row.origin)} AND ${nullable("evidence_ref", row.evidenceRef)} AND ${nullable("note", row.note)}`,
+          ) === "1";
+        if (!identical) throw error;
+      }
     },
     publish(nodeId, seq, payload) {
       const dir = mkdtempSync(join(tmpdir(), "continuum-realm-"));
@@ -235,14 +253,9 @@ function drive(ledger, nodeId, graphId, event, onAccepted) {
   // history, so a distinct later event with the same type+at is never mistaken for an applied one,
   // and a partially applied multi-event plan skips only the sub-events already recorded.
   if (event.ref && actor.getSnapshot().context.history.some((entry) => entry.ref === event.ref)) return undefined;
-  if (
-    !event.ref &&
-    last &&
-    last.event === event.type &&
-    last.at === event.at &&
-    (event.type !== "LAND" || !event.evidenceRef || last.note === event.evidenceRef)
-  )
-    return undefined;
+  // No ref: only the last entry matching type+at proves nothing (distinct events routinely share both,
+  // and LAND history carries the evidence in note, not ref), so never skip on it — let the machine
+  // refuse a true replay retryably instead of silently dropping a distinct second event.
   actor.send(event);
   const { context, value } = actor.getSnapshot();
   if (context.history.length === before) return `machine refused ${event.type} in state ${String(value)}`;
@@ -305,6 +318,8 @@ function withLock(lock, run) {
         if (readError.code === "ENOENT") continue; // holder released between the failed create and the read
         throw new Error(`another sender holds ${lock}`, { cause: readError });
       }
+      let holderIno;
+      try { holderIno = statSync(lock).ino; } catch (e) { if (e.code === "ENOENT") continue; throw new Error(`another sender holds ${lock}`, { cause: e }); }
       const holderPid = /^\d+$/.test(holder) ? Number(holder) : NaN;
       if (!Number.isInteger(holderPid) || holderPid < 1) {
         // Empty or unparseable holder (creator mid-write, or a corrupt/truncated lock file): brief
@@ -321,24 +336,28 @@ function withLock(lock, run) {
       // Dead holder: claim the lock by renaming the stale file aside (only one racer can rename it away),
       // verify it is still the file that was read, and retry the exclusive create. Never overwrite in place.
       const stale = `${lock}.stale-${mine}`;
+      // Re-verify identity (inode) immediately before renaming: a successor that acquired the
+      // path after our read must not be renamed away. After the rename, only delete the stale
+      // file if it is still the inode we read; otherwise restore it (hardlink, same inode) and
+      // delete the stale name only once the lock path points at it again.
+      try {
+        if (statSync(lock).ino !== holderIno) continue;
+      } catch (e) { if (e.code === "ENOENT") continue; throw new Error(`another sender holds ${lock}`, { cause: e }); }
       try {
         renameSync(lock, stale);
       } catch (renameError) {
         if (renameError.code === "ENOENT") continue;
         throw new Error(`another sender holds ${lock}`, { cause: renameError });
       }
-      let moved;
+      let moved, movedIno;
       try {
         moved = readFileSync(stale, "utf8").trim();
+        movedIno = statSync(stale).ino;
       } catch {
         continue;
       }
-      if (moved !== holder) {
-        // Put it back only if the path is free: linkSync fails rather than overwriting a successor's lock.
-        try {
-          linkSync(stale, lock);
-        } catch {}
-        rmSync(stale, { force: true });
+      if (moved !== holder || movedIno !== holderIno) {
+        try { linkSync(stale, lock); rmSync(stale, { force: true }); } catch {}
         continue;
       }
       rmSync(stale, { force: true });
