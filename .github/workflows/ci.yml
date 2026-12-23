@@ -23,7 +23,7 @@ jobs:
     name: Verify (Node ${{ matrix.node-version }})
     # Fork pull requests are skipped instead of queuing: this repository's own code is the only code that runs.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -110,7 +110,7 @@ jobs:
   site:
     name: Build docs site
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -139,7 +139,7 @@ jobs:
   audit:
     name: Dependency audit
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -167,7 +167,7 @@ jobs:
   breaking-guard:
     name: Breaking change marker
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -198,7 +198,7 @@ jobs:
     # always() plus the explicit results keep the verify/site/audit success gate intact
     # while accepting a skipped (never a failed or cancelled) breaking-guard on push.
     if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.verify.result == 'success' && needs.site.result == 'success' && needs.audit.result == 'success' && needs.breaking-guard.result != 'failure' && needs.breaking-guard.result != 'cancelled'
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     # Unprivileged: this job runs dependency and build code, so it holds no write grant. The
     # publish job receives the files it produced as an artifact and holds every write grant.
@@ -532,7 +532,7 @@ jobs:
     name: Publish release
     needs: build
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.build.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     # Privileged: holds the write grants and the attestation identity. It downloads only the tarball, checksums,
     # SBOM, milestone files and plan from the build job. The release commit, CHANGELOG.md and release notes are
