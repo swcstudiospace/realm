@@ -17,14 +17,40 @@ NATS_URL = os.environ.get("CONTINUUM_NATS_URL", "nats://127.0.0.1:4422")
 CONF = Path(os.environ.get("CONTINUUM_NATS_CONF", "/etc/omega-plane-nats/nats-server.conf"))
 
 
+def _strip_comment_lines(text: str) -> str:
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith(("#", "//")))
+
+
+def _authorization_scope(text: str) -> str:
+    match = re.search(r"(?m)^\s*authorization\s*\{", text)
+    if not match:
+        raise RuntimeError("no authorization block found in NATS config")
+    start = match.end()
+    depth, in_string = 1, False
+    for i in range(start, len(text)):
+        ch = text[i]
+        if in_string:
+            if ch == "\\":
+                continue
+            if ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return text[start:i]
+    raise RuntimeError("unterminated authorization block in NATS config")
+
+
 def extract_token() -> str:
     token_file = os.environ.get("CONTINUUM_NATS_TOKEN_FILE")
     if token_file:
         return Path(token_file).read_text().strip()
-    text = CONF.read_text()
-    block = re.search(r"authorization\s*\{(.*?)\n\}", text, re.S)
-    scope = block.group(1) if block else text
-    match = re.search(r'token\s*:\s*"([^"]+)"', scope) or re.search(r"token\s*:\s*(\S+)", scope)
+    scope = _strip_comment_lines(_authorization_scope(_strip_comment_lines(CONF.read_text())))
+    match = re.search(r'(?m)^\s*token\s*:\s*"([^"]+)"', scope) or re.search(r"(?m)^\s*token\s*:\s*([^\s#]+)", scope)
     if not match:
         raise RuntimeError("no token found in the NATS authorization block")
     return match.group(1)

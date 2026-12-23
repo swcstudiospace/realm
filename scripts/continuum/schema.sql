@@ -1,7 +1,7 @@
 -- Graph Phase Continuum ledger (kernel 1.0.0, phase machine 1.1.0), applied by send.mjs with SET ROLE omega_plane;
 -- USE kanbanos_bridge. Every statement is IF NOT EXISTS; changes within spec 1.x add tables, never alter columns.
 CREATE TABLE IF NOT EXISTS continuum_graphs (
-    graph_id        VARCHAR NOT NULL,   -- e.g. 'delta-forge', 'kernel-proof'
+    graph_id        VARCHAR NOT NULL UNIQUE,   -- e.g. 'delta-forge', 'kernel-proof'
     title           VARCHAR,
     owner           VARCHAR,            -- owning programme/lane label
     kernel_version  VARCHAR,            -- @continuum/kernel package version
@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS continuum_transitions (
     origin_state  VARCHAR,              -- state held FROM, on HOLD/BLOCK/GATE_REJECT
     evidence_ref  VARCHAR,              -- ledger://receipts/<id>, on LAND
     at            VARCHAR NOT NULL,     -- ISO-8601, host-supplied (the machine's clock)
-    note          VARCHAR               -- gate question / hold reason / land ref detail
+    note          VARCHAR,              -- gate question / hold reason / land ref detail
+    UNIQUE (node_id, seq)
 );
 
 -- One row per node: the node's current machine snapshot. A CACHE, never
@@ -31,7 +32,7 @@ CREATE TABLE IF NOT EXISTS continuum_transitions (
 -- be reproducible by replaying it (conformance K8/K10). Replaced in place
 -- by the driver after each transition (DELETE + INSERT, as Delta W7).
 CREATE TABLE IF NOT EXISTS continuum_snapshots (
-    node_id       VARCHAR NOT NULL,
+    node_id       VARCHAR NOT NULL UNIQUE,
     graph_id      VARCHAR,
     state         VARCHAR NOT NULL,
     gate_question VARCHAR,
@@ -47,7 +48,7 @@ CREATE TABLE IF NOT EXISTS continuum_snapshots (
 -- Delta's feature_proofs: one row per piece of evidence, written by the
 -- tool/host that produced it, citing the artefact in detail.
 CREATE TABLE IF NOT EXISTS continuum_receipts (
-    receipt_id     VARCHAR NOT NULL,    -- e.g. 'rcpt-<graph>-<node>-<kind>'
+    receipt_id     VARCHAR NOT NULL UNIQUE,    -- e.g. 'rcpt-<graph>-<node>-<kind>'
     ts             VARCHAR NOT NULL,    -- ISO-8601
     correlation_id VARCHAR,             -- run/dispatch/graph correlation
     caller         VARCHAR,             -- host/seat/programme that produced it

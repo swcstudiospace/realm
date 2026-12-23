@@ -139,6 +139,14 @@ if (query.includes("SELECT snapshot FROM continuum_snapshots")) {
   const hold = queries.split("\n").filter(Boolean).map((line) => JSON.parse(line))
     .find((query) => query.includes("INSERT INTO continuum_transitions") && query.includes("'HOLD'"));
   assert.ok(hold.includes("'o''brien\\\\'"), hold);
+  // Real plane path (SQL literal round-trip via fake bendsql): XState 5.33 persisted snapshot carries top-level .value.
+  const savedSnapshots = queries.split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    .filter((q) => q.includes("INSERT INTO continuum_snapshots"));
+  const snapLiterals = [...savedSnapshots.at(-1).matchAll(/'((?:\\.|''|[^'\\])*)'/g)].map((m) => m[1].replace(/\\(.)|''/g, (_, c) => c ?? "'"));
+  const persisted = JSON.parse(snapLiterals[6]);
+  assert.equal(typeof persisted.value, "string");
+  assert.equal(persisted.value, "held");
+  assert.equal(persisted.context.history.length, 2);
 });
 
 test("queued->paused->running still enters the continuum", (t) => {
@@ -189,4 +197,40 @@ test("lock takeover: dead holder is replaced, live holder blocks, release keeps 
   };
   assert.deepEqual(send(stateDir3, mem3.ledger), { sent: 1, noop: 0, refused: [], failed: [] });
   assert.equal(readFileSync(join(stateDir3, "continuum", "sender.lock"), "utf8"), "2147483647");
+});
+
+test("unrecognised snapshot shape fails retryably for ambiguous paused->running instead of assuming proposed", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [
+    ["w1", "queued", "paused"],
+    ["w1", "paused", "running"],
+  ]);
+  const { ledger, transitions } = memoryLedger();
+  ledger.loadSnapshot = () => ({ context: { history: [] } });
+  const report = send(stateDir, ledger);
+  assert.equal(report.sent, 0);
+  assert.deepEqual(report.refused, []);
+  assert.equal(report.failed.length, 1);
+  assert.match(report.failed[0].why, /unrecognised snapshot shape/);
+  assert.equal(transitions.size, 0);
+});
+
+test("crash-window replay of an already-applied transition is sent, not refused, and malformed lines fail", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [["w1", "queued", "running"]]);
+  const { ledger, transitions } = memoryLedger();
+  assert.equal(send(stateDir, ledger).sent, 1);
+  // Simulate crash after saveSnapshot but before cursor rename: drop cursor, replay must not refuse/duplicate.
+  rmSync(join(stateDir, "continuum", "cursor.json"));
+  const replay = send(stateDir, ledger);
+  assert.deepEqual(replay.refused, []);
+  assert.equal(transitions.size, 1);
+  // Malformed middle line is reported as failed, not silently skipped.
+  const logFile = join(stateDir, "graph-events", "g.jsonl");
+  const lines = readFileSync(logFile, "utf8").split("\n");
+  lines.splice(1, 0, "{not json");
+  writeFileSync(logFile, lines.join("\n"));
+  rmSync(join(stateDir, "continuum", "cursor.json"));
+  const bad = send(stateDir, ledger);
+  assert.ok(bad.failed.some((f) => /malformed graph event line 2/.test(f.why)), JSON.stringify(bad));
 });
