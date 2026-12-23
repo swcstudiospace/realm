@@ -2,13 +2,9 @@
 // Imports the built state table: run `npm run build` first (CI runs script tests after the build).
 import assert from "node:assert/strict";
 import { test as nodeTest } from "node:test";
-let isLegalTransition;
-try {
-  ({ isLegalTransition } = await import(new URL("../../dist/src/session/graph-states.js", import.meta.url)));
-} catch {
-  isLegalTransition = undefined;
-}
-const test = (name, fn) => nodeTest(name, { skip: isLegalTransition ? false : "needs prior build (`npm run test:scripts` builds first)" }, fn);
+// Fails loudly (rather than skipping) when dist/ is missing: a skip would report missing coverage as a pass.
+const { isLegalTransition } = await import(new URL("../../dist/src/session/graph-states.js", import.meta.url));
+const test = nodeTest;
 import { STATE_MAP, deriveNodeId, planKernelEvents } from "./mapping.mjs";
 
 const AT = "2026-12-23T00:00:00.000Z";
@@ -55,7 +51,6 @@ test("paused->running accounts for the kernel state", () => {
   assert.deepEqual(planKernelEvents({ from: "paused", to: "running", kernelState: "proposed" }, AT).events.map((e) => e.type), ["ACTIVATE"]);
   assert.deepEqual(planKernelEvents({ from: "paused", to: "running", kernelState: "held" }, AT).events.map((e) => e.type), ["RESUME"]);
   assert.deepEqual(planKernelEvents({ from: "paused", to: "running" }, AT).events.map((e) => e.type), ["RESUME"]);
-  assert.deepEqual(planKernelEvents({ from: "paused", to: "running" }, AT, "proposed").events.map((e) => e.type), ["ACTIVATE"]);
   assert.equal(planKernelEvents({ from: "paused", to: "queued", kernelState: "proposed" }, AT).kind, "noop");
 });
 

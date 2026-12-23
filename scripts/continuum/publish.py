@@ -68,15 +68,58 @@ def _authorization_scope(text: str) -> str:
     raise RuntimeError("unterminated authorization block in NATS config")
 
 
+def _top_level_token(scope: str):
+    # Only a `token:` at the authorization block's own depth counts; tokens inside nested
+    # users/permissions blocks (or inside quoted strings) must not win over it.
+    depth, in_string, i = 0, False, 0
+    while i < len(scope):
+        ch = scope[i]
+        if in_string:
+            if ch == "\\":
+                i += 1
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif depth == 0:
+            match = re.match(r"token\s*:\s*", scope[i:])
+            if match:
+                rest = scope[i + match.end():]
+                quoted = re.match(r'"((?:\\.|[^"\\])*)"', rest)
+                if quoted:
+                    return re.sub(r"\\(.)", r"\1", quoted.group(1))
+                unquoted = re.match(r"([^\s#},;]+)", rest)
+                if unquoted:
+                    return unquoted.group(1)
+        i += 1
+    return None
+
+
 def extract_token() -> str:
     token_file = os.environ.get("CONTINUUM_NATS_TOKEN_FILE")
     if token_file:
-        return Path(token_file).read_text().strip()
-    scope = _strip_comment_lines(_authorization_scope(_strip_comment_lines(CONF.read_text())))
-    match = re.search(r'(?m)^\s*token\s*:\s*"([^"]+)"', scope) or re.search(r"(?m)^\s*token\s*:\s*([^\s#]+)", scope)
-    if not match:
-        raise RuntimeError("no token found in the NATS authorization block")
-    return match.group(1)
+        try:
+            token = Path(token_file).read_text().strip()
+        except OSError as error:
+            raise RuntimeError(f"cannot read CONTINUUM_NATS_TOKEN_FILE {token_file}: {error.strerror or error}") from None
+        if not token:
+            raise RuntimeError(f"empty CONTINUUM_NATS_TOKEN_FILE {token_file}")
+        return token
+    try:
+        text = CONF.read_text()
+    except OSError as error:
+        raise RuntimeError(f"cannot read NATS config {CONF}: {error.strerror or error}") from None
+    scope = _authorization_scope(_strip_comment_lines(text))
+    token = _top_level_token(scope)
+    if not token:
+        raise RuntimeError("no top-level token found in the NATS authorization block")
+    return token
 
 
 async def main() -> None:

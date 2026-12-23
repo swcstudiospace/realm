@@ -12,7 +12,8 @@ Each run sends the events after the cursor in `<state-dir>/continuum/cursor.json
 failed event and the next run retries it, so order is kept; transitions are rewritten, not duplicated, on retry.
 Refusals by the kernel machine are reported and retried next run (the cursor is not advanced past them, so a
 refusal caused by a stale snapshot cannot silently drop the event). A malformed log line is reported once and
-remembered in the cursor, so a corrupt line cannot fail every run forever. The exit code is 1 when anything failed.
+remembered in the cursor, so a corrupt line cannot fail every run forever. The exit code is 1 when anything failed
+or was refused (a refused event is left unprocessed with the cursor not advanced, so 0 means the log is drained).
 
 Crash windows are ordered record -> publish -> snapshot; a crash after publish but before the snapshot replays
 by re-driving with the same `Nats-Msg-Id` (`<nodeId>:<seq>`). JetStream dedups that id only within its duplicate

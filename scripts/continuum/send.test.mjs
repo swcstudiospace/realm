@@ -6,13 +6,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test as nodeTest } from "node:test";
 import { fileURLToPath } from "node:url";
-let appendEvent;
-try {
-  ({ appendEvent } = await import(new URL("../../dist/src/session/graph-events.js", import.meta.url)));
-} catch {
-  appendEvent = undefined;
-}
-const test = (name, fn) => nodeTest(name, { skip: appendEvent ? false : "needs prior build (`npm run test:scripts` builds first)" }, fn);
+// Fails loudly (rather than skipping) when dist/ is missing: a skip would report missing coverage as a pass.
+const { appendEvent } = await import(new URL("../../dist/src/session/graph-events.js", import.meta.url));
+const test = nodeTest;
 import { send } from "./send.mjs";
 
 const SENDER = join(dirname(fileURLToPath(import.meta.url)), "send.mjs");
@@ -263,4 +259,82 @@ test("a refused event does not advance the cursor and is retried next run", (t) 
   const second = send(stateDir, ledger);
   assert.equal(second.sent, 0);
   assert.deepEqual(second.refused, first.refused);
+});
+
+test("held->failed partially applied (crash after RESUME) retries only the HOLD", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [
+    ["w1", "queued", "running"],
+    ["w1", "running", "waiting"],
+    ["w1", "waiting", "failed"],
+  ]);
+  const { ledger, transitions } = memoryLedger();
+  let publishes = 0;
+  const origPublish = ledger.publish.bind(ledger);
+  ledger.publish = (...args) => {
+    publishes += 1;
+    if (publishes === 4) throw new Error("jetstream unavailable");
+    return origPublish(...args);
+  };
+  const first = send(stateDir, ledger);
+  assert.equal(first.sent, 3);
+  assert.equal(first.failed.length, 1);
+  const second = send(stateDir, ledger);
+  assert.deepEqual(second.refused, []);
+  assert.deepEqual([...transitions.values()].map((row) => row.event), ["ACTIVATE", "HOLD", "RESUME", "HOLD"]);
+});
+
+test("garbage lock holder is taken over after grace instead of wedging", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [["w1", "queued", "running"]]);
+  mkdirSync(join(stateDir, "continuum"), { recursive: true });
+  writeFileSync(join(stateDir, "continuum", "sender.lock"), "not-a-pid");
+  assert.equal(send(stateDir, memoryLedger().ledger).sent, 1);
+});
+
+test("a new malformed line at a lower line number is reported, not skipped", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  const ev = JSON.stringify({ graphId: "g", seq: 1, worktreeId: "w1", from: "queued", to: "running", at: "2026-12-23T00:00:00.000Z" });
+  const logFile = join(stateDir, "graph-events", "g.jsonl");
+  writeFileSync(logFile, [ev, "{bad-a", "{bad-b"].join("\n") + "\n");
+  const { ledger } = memoryLedger();
+  assert.equal(send(stateDir, ledger).failed.filter((f) => /malformed/.test(f.why)).length, 2);
+  assert.equal(send(stateDir, ledger).failed.filter((f) => /malformed/.test(f.why)).length, 0);
+  const lines = readFileSync(logFile, "utf8").split("\n");
+  lines.unshift("{bad-c");
+  writeFileSync(logFile, lines.join("\n"));
+  assert.ok(send(stateDir, ledger).failed.some((f) => /malformed graph event line 1/.test(f.why)));
+});
+
+test("events with invalid at timestamps are malformed, not sent", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  const ev = (seq, at) => JSON.stringify({ graphId: "g", seq, worktreeId: "w1", from: "queued", to: "running", at });
+  writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(1, ""), ev(2, "not-a-date")].join("\n") + "\n");
+  const report = send(stateDir, memoryLedger().ledger);
+  assert.equal(report.sent, 0);
+  assert.equal(report.failed.filter((f) => /malformed/.test(f.why)).length, 2);
+});
+
+test("the CLI exits 1 when events are refused", (t) => {
+  const dir = scratch(t);
+  const stateDir = join(dir, "state");
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  const ev = (seq, from, to) => JSON.stringify({ graphId: "g", seq, worktreeId: "w1", from, to, at: "2026-12-23T00:00:00.000Z" });
+  writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(1, "queued", "running"), ev(2, "completed", "running")].join("\n") + "\n");
+  writeFileSync(join(dir, "pass"), "x\n");
+  let status = 0;
+  let out = "";
+  try {
+    out = execFileSync(process.execPath, [SENDER, stateDir], {
+      encoding: "utf8",
+      env: { ...process.env, CONTINUUM_BENDSQL: "/bin/true", CONTINUUM_PYTHON: "/bin/true", CONTINUUM_PASS_FILE: join(dir, "pass") },
+    });
+  } catch (error) {
+    status = error.status;
+    out = error.stdout;
+  }
+  assert.equal(status, 1);
+  assert.equal(JSON.parse(out).refused.length, 1);
 });

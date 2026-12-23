@@ -35,16 +35,23 @@ export const deriveNodeId = (graphId, worktreeId) =>
  * not: queued->paused is a no-op that leaves the kernel in proposed, so a following paused->running must
  * ACTIVATE, not RESUME (which is only valid from held).
  */
-export function planKernelEvents({ from, to, cause, kernelState: stateArg }, at, kernelStateArg) {
-  const kernelState = kernelStateArg ?? stateArg;
+export function planKernelEvents({ from, to, cause, kernelState }, at) {
   const reason = cause ?? `graph ${from}->${to}`;
   const send = (event) => ({ kind: "events", events: [event] });
   const noop = (why) => ({ kind: "noop", why });
+  if (kernelState === "landed") return { kind: "refused", why: `no kernel mapping for ${from} -> ${to} from landed` };
   if (from === "queued" && to === "running") return send({ type: "ACTIVATE", at });
-  if (kernelState === "proposed" && to === "running") return send({ type: "ACTIVATE", at });
+  if (kernelState === "proposed" && to === "running" && from !== "completed") return send({ type: "ACTIVATE", at });
   if (kernelState === "proposed" && to === "queued") return noop(`${from} -> ${to} while proposed: already proposed`);
   if (to === "completed" && ACTIVE.has(from)) return send({ type: "LAND", at, evidenceRef: "" });
   if (HELD.has(from)) {
+    // Partially applied multi-event plan (crash after the RESUME/ACTIVATE of held->failed): the kernel is
+    // already active, so re-planning RESUME would be refused forever. Plan only the remaining HOLD, and
+    // treat the resume as already done when the target is an active state.
+    if (kernelState === "active") {
+      if (to === "failed") return send({ type: "HOLD", at, reason: `${reason}; kind=failure` });
+      if (to === "running" || to === "reconciling") return noop(`${from} -> ${to} while active: resume already applied`);
+    }
     if (((from === "waiting" || from === "paused") && to === "running") || (from === "conflicted" && to === "reconciling")) {
       return send({ type: "RESUME", at });
     }
