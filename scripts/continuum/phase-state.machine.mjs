@@ -1,8 +1,5 @@
 // Vendored from the estate Graph Phase Continuum kernel (@continuum/kernel 1.0.0): the phase machine, transpiled.
-// Loaded only by send.mjs. Vendored snapshot: no upstream integrity/version check exists, so before
-// upgrading, diff this file against the upstream 1.1.0 machine (guards/transitions) and bump
-// PHASE_MACHINE_VERSION in lockstep. Behaviour is pinned by the conformance vectors in mapping.test.mjs. The gated branch is unreachable via mapping.mjs (which never
-// plans GATE events) but retained for upstream fidelity and snapshot replay.
+// Loaded only by send.mjs.
 import { assign, setup } from "xstate";
 export const PHASE_MACHINE_VERSION = "1.1.0";
 export const phaseStateMachine = setup({
@@ -13,14 +10,13 @@ export const phaseStateMachine = setup({
   },
   guards: {
     hasEvidence: ({ event }) => event.type === "LAND" && typeof event.evidenceRef === "string" && event.evidenceRef.length > 0,
-    holdOriginIsGated: ({ context }) => context.holdOrigin === "gated",
-    hasAt: ({ event }) => typeof event.at === "string" && event.at !== ""
+    holdOriginIsGated: ({ context }) => context.holdOrigin === "gated"
   },
   actions: {
     recordActivate: assign(({ context, event }) => ({
       history: [
         ...context.history,
-        { from: "proposed", to: "active", event: event.type, at: event.type === "ACTIVATE" ? event.at : "", ref: event.ref ?? "" }
+        { from: "proposed", to: "active", event: event.type, at: event.type === "ACTIVATE" ? event.at : "" }
       ]
     })),
     recordGate: assign(({ context, event }) => ({
@@ -32,8 +28,7 @@ export const phaseStateMachine = setup({
           to: "gated",
           event: event.type,
           at: event.type === "GATE" ? event.at : "",
-          ref: event.ref ?? "",
-          ...(event.type === "GATE" ? { note: event.question } : {})
+          ...event.type === "GATE" ? { note: event.question } : {}
         }
       ]
     })),
@@ -46,8 +41,7 @@ export const phaseStateMachine = setup({
           to: "active",
           event: event.type,
           at: event.type === "GATE_APPROVE" ? event.at : "",
-          ref: event.ref ?? "",
-          ...(event.type === "GATE_APPROVE" && event.note ? { note: event.note } : {})
+          ...event.type === "GATE_APPROVE" && event.note ? { note: event.note } : {}
         }
       ]
     })),
@@ -63,8 +57,7 @@ export const phaseStateMachine = setup({
           event: event.type,
           at: event.type === "GATE_REJECT" ? event.at : "",
           origin: "gated",
-          ref: event.ref ?? "",
-          ...(event.type === "GATE_REJECT" ? { note: event.reason } : {})
+          ...event.type === "GATE_REJECT" ? { note: event.reason } : {}
         }
       ]
     })),
@@ -77,8 +70,7 @@ export const phaseStateMachine = setup({
           to: "landed",
           event: event.type,
           at: event.type === "LAND" ? event.at : "",
-          ref: event.ref ?? "",
-          ...(event.type === "LAND" ? { note: event.evidenceRef } : {})
+          ...event.type === "LAND" ? { note: event.evidenceRef } : {}
         }
       ]
     })),
@@ -93,8 +85,7 @@ export const phaseStateMachine = setup({
           event: event.type,
           at: event.type === "HOLD" || event.type === "BLOCK" ? event.at : "",
           origin: "active",
-          ref: event.ref ?? "",
-          ...((event.type === "HOLD" || event.type === "BLOCK") ? { note: event.reason } : {})
+          ...event.type === "HOLD" || event.type === "BLOCK" ? { note: event.reason } : {}
         }
       ]
     })),
@@ -109,8 +100,7 @@ export const phaseStateMachine = setup({
           event: event.type,
           at: event.type === "HOLD" || event.type === "BLOCK" ? event.at : "",
           origin: "gated",
-          ref: event.ref ?? "",
-          ...((event.type === "HOLD" || event.type === "BLOCK") ? { note: event.reason } : {})
+          ...event.type === "HOLD" || event.type === "BLOCK" ? { note: event.reason } : {}
         }
       ]
     })),
@@ -119,15 +109,7 @@ export const phaseStateMachine = setup({
       holdOrigin: undefined,
       history: [
         ...context.history,
-        {
-          from: "held",
-          to: "active",
-          event: event.type,
-          at: event.at,
-          origin: context.holdOrigin ?? "active",
-          ref: event.ref ?? "",
-          ...(event.note ? { note: event.note } : {})
-        }
+        { from: "held", to: "active", event: event.type, at: event.type === "RESUME" ? event.at : "" }
       ]
     })),
     recordResumeToGated: assign(({ context, event }) => ({
@@ -135,15 +117,7 @@ export const phaseStateMachine = setup({
       holdOrigin: undefined,
       history: [
         ...context.history,
-        {
-          from: "held",
-          to: "gated",
-          event: event.type,
-          at: event.at,
-          origin: context.holdOrigin ?? "gated",
-          ref: event.ref ?? "",
-          ...(event.note ? { note: event.note } : {})
-        }
+        { from: "held", to: "gated", event: event.type, at: event.type === "RESUME" ? event.at : "" }
       ]
     })),
     recordRepropose: assign(({ context, event }) => ({
@@ -157,8 +131,7 @@ export const phaseStateMachine = setup({
           to: "proposed",
           event: event.type,
           at: event.type === "REPROPOSE" ? event.at : "",
-          ref: event.ref ?? "",
-          ...(event.type === "REPROPOSE" && event.note ? { note: event.note } : {})
+          ...event.type === "REPROPOSE" && event.note ? { note: event.note } : {}
         }
       ]
     }))
@@ -175,34 +148,32 @@ export const phaseStateMachine = setup({
   states: {
     proposed: {
       on: {
-        ACTIVATE: { target: "active", guard: "hasAt", actions: "recordActivate" }
+        ACTIVATE: { target: "active", actions: "recordActivate" }
       }
     },
     active: {
       on: {
-        GATE: { target: "gated", guard: "hasAt", actions: "recordGate" },
-        LAND: { target: "landed", guard: ["hasEvidence", "hasAt"], actions: "recordLand" },
-        HOLD: { target: "held", guard: "hasAt", actions: "recordHoldFromActive" },
-        BLOCK: { target: "held", guard: "hasAt", actions: "recordHoldFromActive" }
+        GATE: { target: "gated", actions: "recordGate" },
+        LAND: { target: "landed", guard: "hasEvidence", actions: "recordLand" },
+        HOLD: { target: "held", actions: "recordHoldFromActive" },
+        BLOCK: { target: "held", actions: "recordHoldFromActive" }
       }
     },
     gated: {
       on: {
-        GATE_APPROVE: { target: "active", guard: "hasAt", actions: "recordGateApprove" },
-        GATE_REJECT: { target: "held", guard: "hasAt", actions: "recordGateReject" },
-        HOLD: { target: "held", guard: "hasAt", actions: "recordHoldFromGated" },
-        BLOCK: { target: "held", guard: "hasAt", actions: "recordHoldFromGated" }
+        GATE_APPROVE: { target: "active", actions: "recordGateApprove" },
+        GATE_REJECT: { target: "held", actions: "recordGateReject" },
+        HOLD: { target: "held", actions: "recordHoldFromGated" },
+        BLOCK: { target: "held", actions: "recordHoldFromGated" }
       }
     },
     held: {
       on: {
         RESUME: [
-          // hasAt: a RESUME without a timestamp records nothing (refused) instead of a
-          // history row with at='' that replay/consumers cannot order or verify.
-          { target: "gated", guard: ["holdOriginIsGated", "hasAt"], actions: "recordResumeToGated" },
-          { target: "active", guard: "hasAt", actions: "recordResumeToActive" }
+          { target: "gated", guard: "holdOriginIsGated", actions: "recordResumeToGated" },
+          { target: "active", actions: "recordResumeToActive" }
         ],
-        REPROPOSE: { target: "proposed", guard: "hasAt", actions: "recordRepropose" }
+        REPROPOSE: { target: "proposed", actions: "recordRepropose" }
       }
     },
     landed: {
