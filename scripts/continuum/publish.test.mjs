@@ -25,6 +25,8 @@ test("unquoted token stops at ; , and } terminators", () => {
     ["authorization { token: abc, }", "abc"],
     ["authorization { token: abc }", "abc"],
     ["authorization { token: abc#xyz }", "abc#xyz"],
+    ["authorization { token: abc,# comment\n token: fake }", "abc"],
+    ["authorization { token: abc,// comment\n token: fake }", "abc"],
   ]) {
     const scope = py(`${LOAD}print(mod._top_level_token(mod._authorization_scope(${JSON.stringify(conf)})))`);
     assert.equal(scope, expected, conf);
@@ -55,6 +57,8 @@ test("token file trailing whitespace from editors is stripped, not wedging", (t)
   const token = py(`${LOAD}print(mod.extract_token())`, { CONTINUUM_NATS_TOKEN_FILE: file });
   assert.equal(token, "secret-token");
   // Leading spaces are part of the token and must survive (only trailing editor whitespace is stripped).
+  writeFileSync(file, "secret-token\t\n");
+  assert.equal(py(`${LOAD}print(mod.extract_token())`, { CONTINUUM_NATS_TOKEN_FILE: file }), "secret-token");
   writeFileSync(file, "  lead-token\n");
   assert.equal(py(`${LOAD}print(repr(mod.extract_token()))`, { CONTINUUM_NATS_TOKEN_FILE: file }), "'  lead-token'");
 });

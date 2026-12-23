@@ -1,7 +1,7 @@
 // The sender against graph logs written by the real appendEvent (needs `npm run build`).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test as nodeTest } from "node:test";
@@ -457,7 +457,7 @@ test("lit uses consistent backslash escaping; COUNT parsing tolerates quoted/dec
   assert.equal(firstCsvField('"a,b\nc",2'), "a,b\nc");
 });
 
-test("duplicate/out-of-order seq per worktree is malformed, not skipped by the cursor", (t) => {
+test("out-of-order seq is malformed; a duplicate seq is a distinct transition, not discarded", (t) => {
   const stateDir = scratch(t);
   mkdirSync(join(stateDir, "graph-events"), { recursive: true });
   const at = "2026-12-23T00:00:00.000Z";
@@ -465,8 +465,38 @@ test("duplicate/out-of-order seq per worktree is malformed, not skipped by the c
   writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(2, "queued", "running"), ev(1, "running", "waiting"), ev(2, "running", "waiting")].join("\n") + "\n");
   const { ledger, transitions } = memoryLedger();
   const report = send(stateDir, ledger);
-  assert.ok(report.failed.filter((f) => /malformed/.test(f.why)).length >= 2, JSON.stringify(report));
-  assert.equal(transitions.size, 1);
+  assert.equal(report.failed.filter((f) => /malformed/.test(f.why)).length, 1, JSON.stringify(report));
+  assert.deepEqual([...transitions.values()].map((r) => r.event), ["ACTIVATE", "HOLD"]);
+});
+
+test("replay pre-state is not guessed from a non-immediate history entry across a seq gap", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  mkdirSync(join(stateDir, "continuum"), { recursive: true });
+  const at = "2026-12-23T00:00:00.000Z";
+  const ev = (seq, from, to) => JSON.stringify({ graphId: "g", seq, worktreeId: "w1", from, to, at });
+  writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(1, "queued", "running"), ev(2, "running", "failed"), ev(3, "failed", "queued"), ev(5, "queued", "running")].join("\n") + "\n");
+  writeFileSync(join(stateDir, "continuum", "cursor.json"), JSON.stringify({ "g/w1": 2 }));
+  const { ledger, transitions } = memoryLedger();
+  ledger.loadSnapshot = () => ({ value: "active", context: { history: [
+    { ref: "g/w1#1:0:ACTIVATE:aaaaaaaaaaaa", from: "proposed", to: "active", event: "ACTIVATE", at },
+    { ref: "g/w1#5:0:ACTIVATE:bbbbbbbbbbbb", from: "proposed", to: "active", event: "ACTIVATE", at },
+  ] } });
+  const replay = send(stateDir, ledger);
+  assert.equal(transitions.size, 0);
+  assert.ok(replay.refused.some((f) => f.seq === 3 && /requires kernelState/.test(f.why)), JSON.stringify(replay));
+});
+
+test("orphan cleanup keeps a .stale- file with non-numeric content (no ownership proof)", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [["w1", "queued", "running"]]);
+  mkdirSync(join(stateDir, "continuum"), { recursive: true });
+  const staleFile = join(stateDir, "continuum", "sender.lock.stale-2147483647");
+  writeFileSync(staleFile, "garbage");
+  const past = new Date(Date.now() - 120_000);
+  utimesSync(staleFile, past, past);
+  assert.equal(send(stateDir, memoryLedger().ledger).sent, 1);
+  assert.equal(existsSync(staleFile), true);
 });
 
 test("queued->paused->failed from proposed is a no-op, never an invented ACTIVATE+HOLD", (t) => {

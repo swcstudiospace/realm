@@ -105,9 +105,11 @@ function readEvents(file, graphId) {
     // classifying the whole transition malformed, which would drop it and stop its worktree.
     const cause =
       typeof record?.cause === "string" && record.cause.length > 0 ? sanitizeCause(record.cause) : undefined;
-    // Per-worktree seq must be strictly increasing in file order (appendEvent assigns it so):
-    // a duplicate or out-of-order seq from a foreign writer would otherwise let the cursor jump
-    // past a distinct lower-seq event, silently skipping it via seq <= cursor.
+    // Per-worktree seq must not decrease in file order (appendEvent assigns it increasing):
+    // an out-of-order seq from a foreign writer would otherwise let the cursor jump past a
+    // distinct lower-seq event, silently skipping it via seq <= cursor. An EQUAL seq is a
+    // distinct transition reusing the seq after a log rewrite: keep it as an event so the
+    // fingerprint ref in send() can drive it, instead of discarding it as malformed.
     const wellFormedSeq =
       record?.graphId === graphId &&
       Number.isInteger(record.seq) &&
@@ -117,7 +119,7 @@ function readEvents(file, graphId) {
       GRAPH_STATES.has(record.from) &&
       GRAPH_STATES.has(record.to) &&
       validAt(record.at);
-    const wellFormed = wellFormedSeq && record.seq > (lastSeqByWorktree.get(record.worktreeId) ?? 0);
+    const wellFormed = wellFormedSeq && record.seq >= (lastSeqByWorktree.get(record.worktreeId) ?? 0);
     if (wellFormed) {
       lastSeqByWorktree.set(record.worktreeId, record.seq);
       events.push({ ...record, cause, _line: index + 1 });
@@ -427,6 +429,8 @@ function withLock(lock, run) {
   // file is named for (and contains) its creator pid, so both must be that dead pid. A .stale-<pid>
   // file is named for the renamer pid but contains the previous holder's pid, so only the contents
   // pid must be dead (pid reuse by an unrelated process is alive, hence kept); the renamer may be alive.
+  // Non-numeric stale content has no ownership proof at all (it may be a live lock mid-restore,
+  // between renameSync(lock, stale) and linkSync(stale, lock)): keep it, never delete it.
   try {
     for (const name of readdirSync(dirname(lock))) {
       const match = name.match(new RegExp(`^${basename(lock).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.(tmp|stale)-(\\d+)$`));
@@ -439,7 +443,7 @@ function withLock(lock, run) {
         if (Date.now() - before.mtimeMs < 30_000) continue;
         const content = readFileSync(candidate, "utf8").trim();
         if (kind === "tmp" && content !== namePid) continue;
-        if (kind === "stale" && /^\d+$/.test(content) && isAlive(Number(content))) continue;
+        if (kind === "stale" && (!/^\d+$/.test(content) || isAlive(Number(content)))) continue;
         const again = statSync(candidate);
         if (again.ino !== before.ino || again.mtimeMs !== before.mtimeMs) continue;
         // Re-check immediately before deletion: a pid-reusing creator may have replaced the file since `again`.
@@ -567,7 +571,10 @@ function kernelStateBeforeSeq(ledger, nodeId, key, seq) {
     if (!match) continue;
     const entrySeq = Number(match[1]);
     if (entrySeq === seq && appliedFrom === undefined && typeof entry.from === "string" && entry.from) appliedFrom = entry.from;
-    else if (entrySeq < seq) beforeTo = typeof entry.to === "string" && entry.to ? entry.to : beforeTo;
+    // Only the immediately preceding entry proves the pre-state: with a gap (a no-op seq, or a
+    // missing/restored entry) the last earlier `to` is stale and planning from it can corrupt
+    // the replay (e.g. HOLD+REPROPOSE from "active" for a seq that was planned from proposed).
+    else if (entrySeq === seq - 1) beforeTo = typeof entry.to === "string" && entry.to ? entry.to : beforeTo;
     else if (entrySeq > seq) hasLater = true;
   }
   if (appliedFrom !== undefined) return appliedFrom;
@@ -618,6 +625,7 @@ export function send(stateDir, ledger) {
       throw new Error(`corrupt cursor file ${cursorFile}: expected a JSON object; repair or move it aside`);
     const report = { sent: 0, noop: 0, refused: [], failed: [] };
     const stopped = new Set();
+    const seqOccurrences = new Map();
     // Worktrees proven still-proposed by an observed queued->paused/failed no-op (persisted in the
     // cursor as `<key>#proposed`), since a no-op saves no snapshot for kernelStateOf to consult.
     const proposedKnown = new Set(Object.keys(cursor).filter((k) => cursor[k] === true && k.endsWith("#proposed")).map((k) => k.slice(0, -"#proposed".length)));
@@ -660,7 +668,13 @@ export function send(stateDir, ledger) {
         // Intentionally before the stopped/cursor skip checks: an already-sent (cursor-skipped) queued->paused
         // replay must still prove "proposed" for later events this run; a stopped worktree processes none, so marking it is harmless.
         if (event.from === "queued" && (event.to === "paused" || event.to === "failed")) proposedKnown.add(key);
-        if (stopped.has(key) || event.seq <= (cursor[key] ?? 0)) continue;
+        // A duplicate seq (distinct transition reusing it) must not be cursor-skipped: only the
+        // first occurrence is covered by seq <= cursor; later ones are driven under their
+        // fingerprint ref, which dedups an identical replay as already-applied.
+        const occKey = `${key}#${event.seq}`;
+        const occurrence = (seqOccurrences.get(occKey) ?? 0) + 1;
+        seqOccurrences.set(occKey, occurrence);
+        if (stopped.has(key) || (occurrence === 1 && event.seq <= (cursor[key] ?? 0))) continue;
         if ((event._line ?? Infinity) > blockedAfterLine) continue;
         let blocked = false;
         try {

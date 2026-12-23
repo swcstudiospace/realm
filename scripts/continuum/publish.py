@@ -34,7 +34,7 @@ def _strip_comment_lines(text: str) -> str:
                     in_string = False
             elif ch == '"':
                 in_string = True
-            elif ch in "#/" and (i == 0 or line[i - 1] in " \t{};"):
+            elif ch in "#/" and (i == 0 or line[i - 1] in " \t{};,"):
                 # Only a comment at a token boundary: '//' or '#' glued to a preceding
                 # non-space character is part of an unquoted token value, not a comment.
                 if ch == "#" or line[i + 1 : i + 2] == "/":
@@ -148,7 +148,7 @@ def extract_token() -> str:
         try:
             path = Path(token_file)
             # Strip only trailing editor whitespace/newlines, never leading spaces (may be part of the token).
-            token = re.sub(r"(?:\r\n|\r|\n)+$", "", path.read_text()).rstrip(" ")
+            token = re.sub(r"(?:\r\n|\r|\n)+$", "", path.read_text()).rstrip(" \t")
             if path.stat().st_mode & 0o077:
                 print(f"warning: CONTINUUM_NATS_TOKEN_FILE {token_file} is group/world-readable; chmod 600", file=sys.stderr)
         except OSError as error:
