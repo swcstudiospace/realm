@@ -489,13 +489,17 @@ test("multi-event replay after cursor loss replans held events from their origin
     ["w1", "waiting", "running"],
     ["w1", "running", "completed"],
   ]);
-  const { ledger, transitions } = memoryLedger();
+  const { ledger, transitions, published } = memoryLedger();
   assert.equal(send(stateDir, ledger).sent, 4);
   const before = [...transitions.values()].map((row) => [row.seq, row.event, row.to]);
+  published.length = 0;
   rmSync(join(stateDir, "continuum", "cursor.json"));
   const replay = send(stateDir, ledger);
   assert.deepEqual(replay, { sent: 0, noop: 4, refused: [], failed: [] });
   assert.deepEqual([...transitions.values()].map((row) => [row.seq, row.event, row.to]), before);
+  // Only the last matched history entry is republished on replay; earlier ones are proven
+  // published by the later entries' snapshots.
+  assert.deepEqual(published, ["g/w1:4"]);
 });
 
 test("replay after a later REPROPOSE does not replan an applied RESUME as ACTIVATE", (t) => {

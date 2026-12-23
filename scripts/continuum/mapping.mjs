@@ -55,6 +55,16 @@ export function planKernelEvents({ from, to, cause, kernelState }, at) {
     if (kernelState === "active") {
       if (to === "failed") return send({ type: "HOLD", at, reason: `${reason}; kind=failure` });
       if (to === "running" || to === "reconciling") return noop(`${from} -> ${to} while active: resume already applied`);
+      // Crash-partial held->failed (RESUME applied, HOLD not yet) followed by failed->queued, or a
+      // replay whose snapshot is active: REPROPOSE alone is only valid from held, so HOLD back first.
+      if ((from === "failed" || from === "paused") && to === "queued")
+        return {
+          kind: "events",
+          events: [
+            { type: "HOLD", at, reason: from === "failed" ? `${reason}; kind=failure` : reason },
+            { type: "REPROPOSE", at, note: `graph ${from}->${to}` },
+          ],
+        };
     }
     if (((from === "waiting" || from === "paused") && to === "running") || (from === "conflicted" && to === "reconciling")) {
       // paused->running with unknown kernel state is ambiguous (queued->paused left it proposed,
@@ -62,9 +72,15 @@ export function planKernelEvents({ from, to, cause, kernelState }, at) {
       // retryably, like held->failed does, until the caller supplies kernelState.
       if (from === "paused" && to === "running" && kernelState === undefined)
         return { kind: "refused", why: `paused -> running requires kernelState (from ${from})` };
+      // A gated snapshot has no RESUME transition (and RESUME from held/gated returns to gated,
+      // not active): refuse like landed instead of wedging in drive().
+      if (kernelState === "gated") return { kind: "refused", why: `no kernel mapping for ${from} -> ${to} from gated` };
       return send({ type: "RESUME", at });
     }
-    if ((from === "failed" || from === "paused") && to === "queued") return send({ type: "REPROPOSE", at, note: `graph ${from}->${to}` });
+    if ((from === "failed" || from === "paused") && to === "queued") {
+      if (kernelState === "gated") return { kind: "refused", why: `no kernel mapping for ${from} -> ${to} from gated` };
+      return send({ type: "REPROPOSE", at, note: `graph ${from}->${to}` });
+    }
     // held -> failed must not lose the failure: the kernel has no held->held edge, so pass back through
     // active (RESUME, or ACTIVATE when the hold never activated the kernel) and HOLD with kind=failure,
     // which rewrites holdReason/holdOrigin instead of keeping the earlier hold's.
@@ -77,6 +93,9 @@ export function planKernelEvents({ from, to, cause, kernelState }, at) {
       // as queued->failed while proposed — a no-op — not an invented ACTIVATE+HOLD through active,
       // which would record a hold-from-active for a node that never ran.
       if (kernelState === "proposed") return noop(`${from} -> ${to} while proposed: never activated, failure lost to a no-op is the queued->failed case`);
+      // Gated: RESUME is invalid from gated, and RESUME from held with holdOrigin gated goes
+      // back to gated, so the following HOLD would mis-record as the gated variant. Refuse.
+      if (kernelState === "gated") return { kind: "refused", why: `no kernel mapping for ${from} -> ${to} from gated` };
       return {
         kind: "events",
         events: [

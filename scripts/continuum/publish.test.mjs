@@ -31,6 +31,17 @@ test("unquoted token stops at ; , and } terminators", () => {
   }
 });
 
+test("token key matches only at a boundary, not inside a longer key/value word", () => {
+  for (const [conf, expected] of [
+    ["authorization { mytoken: wrong; token: right }", "right"],
+    ["authorization { name: xtoken:zz; token: right }", "right"],
+    ["authorization { token: right; mytoken: wrong }", "right"],
+  ]) {
+    const scope = py(`${LOAD}print(mod._top_level_token(mod._authorization_scope(${JSON.stringify(conf)})))`);
+    assert.equal(scope, expected, conf);
+  }
+});
+
 test("quoted token Go-like escapes are decoded", () => {
   const scope = py(`${LOAD}print(repr(mod._top_level_token(mod._authorization_scope('authorization { token: "a\\\\nb\\\\t\\\\"c\\\\\\\\d\\\\x41" }'))))`);
   assert.equal(scope, String.raw`'a\nb\t"c\\dA'`);

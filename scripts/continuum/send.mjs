@@ -216,7 +216,9 @@ function planeLedger(env) {
       for (const variant of [...new Set([strictPassword, encodedPassword, password])].filter(Boolean).sort((a, b) => b.length - a.length))
         detail = detail.replaceAll(variant, "***");
       detail = detail.slice(0, 500);
-      throw new Error(`${basename(command)} failed: ${detail}`, { cause: error });
+      // No {cause: error}: Node prints the cause chain (incl. the child's stderr/message, which
+      // may echo the DSN) on uncaught errors, re-exposing the password the redaction hid.
+      throw new Error(`${basename(command)} failed: ${detail}`);
     }
   };
   const sql = (query) => run(bendsql, [`--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], { env: childEnv });
@@ -330,9 +332,14 @@ function drive(ledger, nodeId, graphId, event, onAccepted) {
   if (appliedIndex >= 0) {
     // A saved snapshot ahead of the cursor does not prove the JetStream publish happened (concurrent
     // sender, manual snapshot restore): republish the recorded row under its original Nats-Msg-Id
-    // before skipping, preserving at-least-once (consumers dedup on (node_id, seq)).
-    const applied = actor.getSnapshot().context.history[appliedIndex];
-    ledger.publish(nodeId, appliedIndex + 1, { node_id: nodeId, seq: appliedIndex + 1, ...applied });
+    // before skipping, preserving at-least-once (consumers dedup on (node_id, seq)). Only the last
+    // history entry is republished: an earlier matched entry is already proven published by the
+    // later entries' snapshots (sequential record->publish->snapshot), and republishing it under
+    // its index-derived seq could misalign after earlier insertions shifted recorded seqs.
+    if (appliedIndex === actor.getSnapshot().context.history.length - 1) {
+      const applied = actor.getSnapshot().context.history[appliedIndex];
+      ledger.publish(nodeId, appliedIndex + 1, { node_id: nodeId, seq: appliedIndex + 1, ...applied });
+    }
     return ALREADY_APPLIED;
   }
   // No ref: only the last entry matching type+at proves nothing (distinct events routinely share both,

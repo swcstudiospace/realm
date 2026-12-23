@@ -57,6 +57,15 @@ test("paused->running accounts for the kernel state", () => {
   assert.equal(planKernelEvents({ from: "conflicted", to: "running", kernelState: "proposed" }, AT).kind, "refused");
   assert.deepEqual(planKernelEvents({ from: "waiting", to: "running", kernelState: "proposed" }, AT).events.map((e) => e.type), ["ACTIVATE"]);
   assert.equal(planKernelEvents({ from: "paused", to: "queued", kernelState: "proposed" }, AT).kind, "noop");
+  // Crash-partial held->failed (RESUME applied, HOLD not yet): failed/paused->queued from active
+  // must HOLD back to held before REPROPOSE (REPROPOSE alone is only valid from held).
+  assert.deepEqual(planKernelEvents({ from: "failed", to: "queued", kernelState: "active" }, AT).events.map((e) => e.type), ["HOLD", "REPROPOSE"]);
+  assert.deepEqual(planKernelEvents({ from: "paused", to: "queued", kernelState: "active" }, AT).events.map((e) => e.type), ["HOLD", "REPROPOSE"]);
+  assert.equal(planKernelEvents({ from: "failed", to: "queued", kernelState: "active" }, AT).events[0].reason.includes("kind=failure"), true);
+  // Gated snapshots: RESUME/REPROPOSE/hold-through-active are invalid from gated, so refuse.
+  assert.equal(planKernelEvents({ from: "waiting", to: "failed", kernelState: "gated" }, AT).kind, "refused");
+  assert.equal(planKernelEvents({ from: "waiting", to: "running", kernelState: "gated" }, AT).kind, "refused");
+  assert.equal(planKernelEvents({ from: "failed", to: "queued", kernelState: "gated" }, AT).kind, "refused");
 });
 
 test("holds carry the cause and failures are marked", () => {

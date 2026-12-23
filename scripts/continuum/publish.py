@@ -110,7 +110,9 @@ def _top_level_token(scope: str):
             depth += 1
         elif ch == "}":
             depth -= 1
-        elif depth == 0:
+        elif depth == 0 and (i == 0 or scope[i - 1] in " \t\r\n{;,"):
+            # Boundary anchor: 'token' glued to a preceding word char (e.g. 'mytoken:') is a
+            # longer key/value word, not the authorization token.
             match = re.match(r"token\s*:\s*", scope[i:])
             if match:
                 rest = scope[i + match.end():]

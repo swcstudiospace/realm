@@ -175,23 +175,23 @@ export const phaseStateMachine = setup({
   states: {
     proposed: {
       on: {
-        ACTIVATE: { target: "active", actions: "recordActivate" }
+        ACTIVATE: { target: "active", guard: "hasAt", actions: "recordActivate" }
       }
     },
     active: {
       on: {
-        GATE: { target: "gated", actions: "recordGate" },
-        LAND: { target: "landed", guard: "hasEvidence", actions: "recordLand" },
-        HOLD: { target: "held", actions: "recordHoldFromActive" },
-        BLOCK: { target: "held", actions: "recordHoldFromActive" }
+        GATE: { target: "gated", guard: "hasAt", actions: "recordGate" },
+        LAND: { target: "landed", guard: ["hasEvidence", "hasAt"], actions: "recordLand" },
+        HOLD: { target: "held", guard: "hasAt", actions: "recordHoldFromActive" },
+        BLOCK: { target: "held", guard: "hasAt", actions: "recordHoldFromActive" }
       }
     },
     gated: {
       on: {
-        GATE_APPROVE: { target: "active", actions: "recordGateApprove" },
-        GATE_REJECT: { target: "held", actions: "recordGateReject" },
-        HOLD: { target: "held", actions: "recordHoldFromGated" },
-        BLOCK: { target: "held", actions: "recordHoldFromGated" }
+        GATE_APPROVE: { target: "active", guard: "hasAt", actions: "recordGateApprove" },
+        GATE_REJECT: { target: "held", guard: "hasAt", actions: "recordGateReject" },
+        HOLD: { target: "held", guard: "hasAt", actions: "recordHoldFromGated" },
+        BLOCK: { target: "held", guard: "hasAt", actions: "recordHoldFromGated" }
       }
     },
     held: {
@@ -202,7 +202,7 @@ export const phaseStateMachine = setup({
           { target: "gated", guard: ["holdOriginIsGated", "hasAt"], actions: "recordResumeToGated" },
           { target: "active", guard: "hasAt", actions: "recordResumeToActive" }
         ],
-        REPROPOSE: { target: "proposed", actions: "recordRepropose" }
+        REPROPOSE: { target: "proposed", guard: "hasAt", actions: "recordRepropose" }
       }
     },
     landed: {
