@@ -191,7 +191,11 @@ function acquire(lock) {
       if (isAlive(Number(stale))) break;
       // One taker at a time removes a dead holder's lock, so a second cannot remove the first taker's new one.
       const guard = `${lock}.takeover`;
-      writeFileSync(guard, "", { flag: "wx" });
+      try {
+        writeFileSync(guard, "", { flag: "wx" });
+      } catch (error) {
+        throw new Error(`another sender is taking over ${lock}; remove ${guard} if none is running`, { cause: error });
+      }
       try {
         if (holder() === stale) rmSync(lock, { force: true });
       } finally {
