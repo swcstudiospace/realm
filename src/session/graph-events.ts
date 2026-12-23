@@ -64,6 +64,7 @@ import {
 import { dirname, join } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { isLegalTransition, type GraphState, type RootState } from "./graph-states.js";
+import { mirrorGraphTransition } from "./graph-continuum-adapter.js";
 
 export type { GraphState, RootState } from "./graph-states.js";
 
@@ -161,6 +162,15 @@ export function appendEvent(stateDir: string, graphId: string, input: GraphEvent
     throw makeRealmError("SCHEMA_INVALID");
   }
   appendLine(file, text, prior);
+  // Continuum mirror (Graph Phase Continuum Wave 5, strangler seam). Note:
+  // the env flag is read inside the adapter module (REALM_CONTINUUM_ADAPTER),
+  // which preserves this module's own no-env property as far as the hook
+  // allows. Mirror failures never throw into the log.
+  try {
+    mirrorGraphTransition(event);
+  } catch {
+    // Advisory dual-write under the strangler rule; the JSONL log stands.
+  }
   return event;
 }
 
