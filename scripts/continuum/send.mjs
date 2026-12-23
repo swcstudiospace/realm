@@ -14,7 +14,7 @@
 //   CONTINUUM_NATS_URL, CONTINUUM_NATS_TOKEN_FILE, CONTINUUM_NATS_CONF  read by publish.py
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,14 +33,19 @@ const lit = (value) => `'${String(value ?? "").replaceAll("\\", "\\\\").replaceA
 // bendsql CSV-quotes a field that holds quotes.
 const unquote = (field) => (field.startsWith('"') ? field.slice(1, -1).replaceAll('""', '"') : field);
 
-/** Events in one graph log: complete lines only (the text after the last newline is empty or a torn tail). */
+/**
+ * Events in one graph log: complete lines only (the text after the last newline is empty or a torn tail). Complete
+ * lines that are not a well-formed event of this graph are listed by line number so the report can show them.
+ */
 function readEvents(file, graphId) {
   const events = [];
-  for (const line of readFileSync(file, "utf8").split("\n").slice(0, -1)) {
+  const skipped = [];
+  for (const [index, line] of readFileSync(file, "utf8").split("\n").slice(0, -1).entries()) {
     let record;
     try {
       record = JSON.parse(line);
     } catch {
+      skipped.push(`${graphId}.jsonl:${index + 1}`);
       continue;
     }
     const wellFormed =
@@ -53,16 +58,20 @@ function readEvents(file, graphId) {
       typeof record.to === "string" &&
       typeof record.at === "string";
     if (wellFormed) events.push(record);
+    else skipped.push(`${graphId}.jsonl:${index + 1}`);
   }
-  return events;
+  return { events, skipped };
 }
 
 /** The Databend ledger and JetStream publisher, reached through bendsql and publish.py. */
 function planeLedger(env) {
   const password = readFileSync(env.CONTINUUM_PASS_FILE ?? join(homedir(), ".continuum", "databend-omega.pass"), "utf8").trim();
   const bendsql = env.CONTINUUM_BENDSQL ?? "bendsql";
-  // The DSN carries the password, so it goes in the environment: an argv is readable by every local user.
-  const childEnv = { ...env, BENDSQL_DSN: `databend://omega_prime:${password}@127.0.0.1:18000/default?sslmode=disable` };
+  // The password goes in the environment (an argv is readable by every local user), and in its own variable so no
+  // character of it has to survive URL parsing. A DSN inherited from the caller would override the flags below.
+  const childEnv = { ...env, BENDSQL_PASSWORD: password };
+  delete childEnv.BENDSQL_DSN;
+  const connection = ["--host", "127.0.0.1", "--port", "18000", "--user", "omega_prime", "--database", "default", "--tls", "false"];
   const run = (command, args, options) => {
     try {
       return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options }).trim();
@@ -71,7 +80,7 @@ function planeLedger(env) {
       throw new Error(`${basename(command)} failed: ${detail}`, { cause: error });
     }
   };
-  const sql = (query) => run(bendsql, [`--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], { env: childEnv });
+  const sql = (query) => run(bendsql, [...connection, `--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], { env: childEnv });
   const firstRow = (query) => sql(query).split("\n")[0] || undefined;
   return {
     ensureSchema() {
@@ -119,16 +128,16 @@ function planeLedger(env) {
       }
     },
     saveSnapshot({ nodeId, graphId, state, context, snapshot, at }) {
-      sql(`DELETE FROM continuum_snapshots WHERE node_id = ${lit(nodeId)}`);
       sql(
-        `INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES (${lit(nodeId)}, ${lit(graphId)}, ${lit(state)}, ${lit(context.gateQuestion)}, ${lit(context.holdReason)}, ${lit(context.holdOrigin)}, ${lit(JSON.stringify(snapshot))}, ${lit(`${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`)}, ${lit(at)})`,
+        `REPLACE INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) ON (node_id) VALUES (${lit(nodeId)}, ${lit(graphId)}, ${lit(state)}, ${lit(context.gateQuestion)}, ${lit(context.holdReason)}, ${lit(context.holdOrigin)}, ${lit(JSON.stringify(snapshot))}, ${lit(`${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`)}, ${lit(at)})`,
       );
     },
   };
 }
 
 // One kernel event under the driver discipline (SPEC 6): a refusal records nothing; a LAND ref must resolve first.
-// Returns the refusal reason, or undefined once the transition is recorded, published and saved.
+// Returns the refusal reason, null when the node needs no kernel event, or undefined once the transition is recorded,
+// published and saved.
 function drive(ledger, nodeId, graphId, event) {
   if (event.type === "LAND" && !ledger.hasReceipt(event.evidenceRef.slice(RECEIPT_PREFIX.length))) {
     return `evidence ref does not resolve: ${event.evidenceRef}`;
@@ -137,6 +146,12 @@ function drive(ledger, nodeId, graphId, event) {
   const options = saved ? { snapshot: saved } : { input: { nodeId, title: nodeId, owner: "realm" } };
   const actor = createActor(phaseStateMachine, options).start();
   const before = actor.getSnapshot().context.history.length;
+  // A node that paused or failed before it was ever active is still proposed in the kernel (there is no hold from
+  // proposed): its restart is the activation, and requeuing it changes nothing.
+  if (actor.getSnapshot().value === "proposed") {
+    if (event.type === "REPROPOSE") return null;
+    if (event.type === "RESUME") event = { type: "ACTIVATE", at: event.at };
+  }
   actor.send(event);
   const { context, value } = actor.getSnapshot();
   if (context.history.length === before) return `machine refused ${event.type} in state ${String(value)}`;
@@ -159,16 +174,39 @@ function isAlive(pid) {
   }
 }
 
+// Linking a file that already holds the pid creates the lock with its content, so no one reads it half-written.
+function acquire(lock) {
+  const mine = `${lock}.${process.pid}`;
+  writeFileSync(mine, String(process.pid), { mode: 0o600 });
+  const holder = () => readIfPresent(() => readFileSync(lock, "utf8"), "");
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        linkSync(mine, lock);
+        return;
+      } catch (error) {
+        if (error.code !== "EEXIST") throw error;
+      }
+      const stale = holder();
+      if (isAlive(Number(stale))) break;
+      // One taker at a time removes a dead holder's lock, so a second cannot remove the first taker's new one.
+      const guard = `${lock}.takeover`;
+      writeFileSync(guard, "", { flag: "wx" });
+      try {
+        if (holder() === stale) rmSync(lock, { force: true });
+      } finally {
+        rmSync(guard, { force: true });
+      }
+    }
+    throw new Error(`another sender holds ${lock}`);
+  } finally {
+    rmSync(mine, { force: true });
+  }
+}
+
 // One sender per state directory; a lock left by a dead process is taken over.
 function withLock(lock, run) {
-  try {
-    writeFileSync(lock, String(process.pid), { flag: "wx" });
-  } catch (error) {
-    if (error.code !== "EEXIST" || isAlive(Number(readFileSync(lock, "utf8")))) {
-      throw new Error(`another sender holds ${lock}`, { cause: error });
-    }
-    writeFileSync(lock, String(process.pid));
-  }
+  acquire(lock);
   try {
     return run();
   } finally {
@@ -193,7 +231,7 @@ export function send(stateDir, ledger) {
   return withLock(join(workDir, "sender.lock"), () => {
     const cursorFile = join(workDir, "cursor.json");
     const cursor = readIfPresent(() => JSON.parse(readFileSync(cursorFile, "utf8")), {});
-    const report = { sent: 0, noop: 0, refused: [], failed: [] };
+    const report = { sent: 0, noop: 0, refused: [], failed: [], skipped: [] };
     const stopped = new Set();
     const graphs = new Set();
     const logs = readIfPresent(() => readdirSync(eventsDir), [])
@@ -201,7 +239,9 @@ export function send(stateDir, ledger) {
       .sort();
     for (const name of logs) {
       const graphId = basename(name, ".jsonl");
-      for (const event of readEvents(join(eventsDir, name), graphId)) {
+      const { events, skipped } = readEvents(join(eventsDir, name), graphId);
+      report.skipped.push(...skipped);
+      for (const event of events) {
         const key = `${graphId}/${event.worktreeId}`;
         if (stopped.has(key) || event.seq <= (cursor[key] ?? 0)) continue;
         try {
@@ -216,13 +256,15 @@ export function send(stateDir, ledger) {
             }
             for (let kernelEvent of plan.events) {
               if (kernelEvent.type === "LAND") {
-                const id = `rcpt-realm-${graphId}-${event.worktreeId}-${event.seq}`;
+                // Ids cannot contain "." (SAFE_ID), so it separates them unambiguously.
+                const id = `rcpt-realm-${graphId}.${event.worktreeId}.${event.seq}`;
                 const detail = `realm graph completion graphId ${graphId} worktreeId ${event.worktreeId} seq ${event.seq} cause ${event.cause ?? ""}`;
                 ledger.seedReceipt({ id, at: event.at, graphId, detail });
                 kernelEvent = { ...kernelEvent, evidenceRef: `${RECEIPT_PREFIX}${id}` };
               }
               const refusal = drive(ledger, deriveNodeId(graphId, event.worktreeId), graphId, kernelEvent);
-              if (refusal) report.refused.push({ key, seq: event.seq, why: refusal });
+              if (refusal === null) report.noop += 1;
+              else if (refusal) report.refused.push({ key, seq: event.seq, why: refusal });
               else report.sent += 1;
             }
           }
