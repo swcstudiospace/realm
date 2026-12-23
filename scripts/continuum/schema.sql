@@ -12,7 +12,10 @@ CREATE TABLE IF NOT EXISTS continuum_graphs (
 -- THE LEDGER. One row per transition, append-only, never updated, never
 -- deleted. seq is per-node, 1-based, contiguous — it is the node's history
 -- length after the transition. origin_state is set on transitions INTO
--- held (guard contract §4.2); evidence_ref is set on LAND (§4.1).
+-- held and on RESUME out of held (the origin resumed from), so replaying
+-- the ledger alone reconstructs holdOrigin for the gated-resume guard
+-- (guard contract §4.2; K8/K10) even after snapshot loss; evidence_ref
+-- is set on LAND (§4.1).
 CREATE TABLE IF NOT EXISTS continuum_transitions (
     node_id       VARCHAR NOT NULL,     -- '<graph>/<node>' — the flow subject tail
     graph_id      VARCHAR,

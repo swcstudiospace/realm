@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 // Fails loudly (rather than skipping) when dist/ is missing: a skip would report missing coverage as a pass.
 const { appendEvent } = await import(new URL("../../dist/src/session/graph-events.js", import.meta.url));
 const test = nodeTest;
-import { schemaCreateStatements, send } from "./send.mjs";
+import { firstCsvField, isCountOne, lit, schemaCreateStatements, send } from "./send.mjs";
 
 const SENDER = join(dirname(fileURLToPath(import.meta.url)), "send.mjs");
 
@@ -164,8 +164,8 @@ if (query.includes("SELECT snapshot FROM continuum_snapshots")) {
   assert.equal(decodeURIComponent(new URL(dsn).password), password);
   const hold = queries.split("\n").filter(Boolean).map((line) => JSON.parse(line))
     .find((query) => query.includes("INSERT INTO continuum_transitions") && query.includes("'HOLD'"));
-  assert.ok(hold.includes("'o''brien\\\\"), hold);
-  assert.ok(hold.includes("\\n'; DROP"), hold);
+  assert.ok(hold.includes("'o\\'brien\\\\"), hold);
+  assert.ok(hold.includes("\\n\\'; DROP"), hold);
   assert.ok(!hold.includes("\n'; DROP"), hold);
   // Real plane path (SQL literal round-trip via fake bendsql): XState 5.33 persisted snapshot carries top-level .value.
   const savedSnapshots = queries.split("\n").filter(Boolean).map((line) => JSON.parse(line))
@@ -431,10 +431,47 @@ test("astral cause at the truncation boundary and lone surrogates are normalised
 test("already-applied replay after saveSnapshot is not counted as sent", (t) => {
   const stateDir = scratch(t);
   record(stateDir, [["w1", "queued", "running"]]);
-  const { ledger, transitions } = memoryLedger();
+  const { ledger, transitions, published } = memoryLedger();
   assert.equal(send(stateDir, ledger).sent, 1);
   rmSync(join(stateDir, "continuum", "cursor.json"));
   const replay = send(stateDir, ledger);
   assert.equal(replay.sent, 0);
   assert.equal(transitions.size, 1);
+  // Snapshot-ahead does not prove publish: replay republishes under the same Nats-Msg-Id.
+  assert.deepEqual(published, ["g/w1:1", "g/w1:1"]);
+});
+
+test("lit uses consistent backslash escaping; COUNT parsing tolerates quoted/decimal forms", () => {
+  assert.equal(lit("o'brien\\"), "'o\\'brien\\\\'");
+  assert.equal(lit("trail\\"), "'trail\\\\'");
+  assert.ok(isCountOne(firstCsvField("1")));
+  assert.ok(isCountOne(firstCsvField('"1"')));
+  assert.ok(isCountOne(firstCsvField("1.0")));
+  assert.ok(isCountOne(firstCsvField(" 1 ")));
+  assert.ok(!isCountOne(firstCsvField("0")));
+  assert.equal(firstCsvField('"a,b\nc",2'), "a,b\nc");
+});
+
+test("duplicate/out-of-order seq per worktree is malformed, not skipped by the cursor", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  const at = "2026-12-23T00:00:00.000Z";
+  const ev = (seq, from, to) => JSON.stringify({ graphId: "g", seq, worktreeId: "w1", from, to, at });
+  writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(2, "queued", "running"), ev(1, "running", "waiting"), ev(2, "running", "waiting")].join("\n") + "\n");
+  const { ledger, transitions } = memoryLedger();
+  const report = send(stateDir, ledger);
+  assert.ok(report.failed.filter((f) => /malformed/.test(f.why)).length >= 2, JSON.stringify(report));
+  assert.equal(transitions.size, 1);
+});
+
+test("queued->paused->failed from proposed is a no-op, never an invented ACTIVATE+HOLD", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [
+    ["w1", "queued", "paused"],
+    ["w1", "paused", "failed"],
+  ]);
+  const { ledger, transitions, published } = memoryLedger();
+  assert.deepEqual(send(stateDir, ledger), { sent: 0, noop: 2, refused: [], failed: [] });
+  assert.equal(transitions.size, 0);
+  assert.equal(published.length, 0);
 });

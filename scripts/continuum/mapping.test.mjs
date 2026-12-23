@@ -65,7 +65,9 @@ test("holds carry the cause and failures are marked", () => {
   // Unknown kernel state: RESUME would wedge forever if the hold came from proposed, so refuse retryably.
   assert.equal(planKernelEvents({ from: "waiting", to: "failed", cause: "boom" }, AT).kind, "refused");
   assert.equal(planKernelEvents({ from: "paused", to: "failed", cause: "boom" }, AT).kind, "refused");
-  assert.deepEqual(planKernelEvents({ from: "paused", to: "failed", kernelState: "proposed" }, AT).events.map((e) => e.type), ["ACTIVATE", "HOLD"]);
+  // Never activated: paused->failed from proven-proposed is a no-op, not an invented ACTIVATE+HOLD.
+  assert.equal(planKernelEvents({ from: "paused", to: "failed", kernelState: "proposed" }, AT).kind, "noop");
+  assert.equal(planKernelEvents({ from: "waiting", to: "failed", kernelState: "proposed" }, AT).kind, "noop");
 });
 
 test("node ids are collision-free", () => {

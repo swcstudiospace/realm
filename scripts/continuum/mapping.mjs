@@ -64,10 +64,14 @@ export function planKernelEvents({ from, to, cause, kernelState }, at) {
       // (queued->paused is a no-op in the kernel, so RESUME is refused there). Refuse retryably
       // and let the caller supply kernelState (send.mjs does, from the saved snapshot).
       if (kernelState === undefined) return { kind: "refused", why: `held -> failed requires kernelState (from ${from})` };
+      // Never activated (e.g. queued->paused was a no-op in proposed): failing now is the same
+      // as queued->failed while proposed — a no-op — not an invented ACTIVATE+HOLD through active,
+      // which would record a hold-from-active for a node that never ran.
+      if (kernelState === "proposed") return noop(`${from} -> ${to} while proposed: never activated, failure lost to a no-op is the queued->failed case`);
       return {
         kind: "events",
         events: [
-          { type: kernelState === "proposed" ? "ACTIVATE" : "RESUME", at },
+          { type: "RESUME", at },
           { type: "HOLD", at, reason: `${reason}; kind=failure` },
         ],
       };

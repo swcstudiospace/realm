@@ -1,0 +1,41 @@
+// publish.py token extraction: terminators and token-file whitespace (needs python3, stdlib only here).
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test as nodeTest } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const test = nodeTest;
+
+function py(code, env = {}) {
+  return execFileSync("python3", ["-c", code], { encoding: "utf8", env: { ...process.env, ...env } }).trim();
+}
+const LOAD = `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("publish_mod", ${JSON.stringify(join(HERE, "publish.py"))})
+mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+`;
+
+test("unquoted token stops at ; , and } terminators", () => {
+  for (const [conf, expected] of [
+    ["authorization { token: abc; }", "abc"],
+    ["authorization { token: abc, }", "abc"],
+    ["authorization { token: abc }", "abc"],
+    ["authorization { token: abc#xyz }", "abc#xyz"],
+  ]) {
+    const scope = py(`${LOAD}print(mod._top_level_token(mod._authorization_scope(${JSON.stringify(conf)})))`);
+    assert.equal(scope, expected, conf);
+  }
+});
+
+test("token file trailing whitespace from editors is stripped, not wedging", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "continuum-publish-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "token");
+  writeFileSync(file, "secret-token \n");
+  const token = py(`${LOAD}print(mod.extract_token())`, { CONTINUUM_NATS_TOKEN_FILE: file });
+  assert.equal(token, "secret-token");
+});

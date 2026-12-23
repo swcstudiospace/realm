@@ -97,7 +97,7 @@ def _top_level_token(scope: str):
                 quoted = re.match(r'"((?:\\.|[^"\\])*)"', rest)
                 if quoted:
                     return re.sub(r"\\(.)", r"\1", quoted.group(1))
-                unquoted = re.match(r"([^\s}]+)", rest)
+                unquoted = re.match(r"([^\s};,]+)", rest)
                 if unquoted:
                     return unquoted.group(1)
         i += 1
@@ -108,9 +108,10 @@ def extract_token() -> str:
     token_file = os.environ.get("CONTINUUM_NATS_TOKEN_FILE")
     if token_file:
         try:
-            token = Path(token_file).read_text().rstrip("\r\n")
-            if token != token.strip():
-                raise RuntimeError(f"CONTINUUM_NATS_TOKEN_FILE {token_file} contains leading/trailing whitespace")
+            path = Path(token_file)
+            token = path.read_text().strip()
+            if path.stat().st_mode & 0o077:
+                print(f"warning: CONTINUUM_NATS_TOKEN_FILE {token_file} is group/world-readable; chmod 600", file=sys.stderr)
         except OSError as error:
             raise RuntimeError(f"cannot read CONTINUUM_NATS_TOKEN_FILE {token_file}: {error.strerror or error}") from None
         if not token:

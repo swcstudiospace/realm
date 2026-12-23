@@ -115,7 +115,15 @@ export const phaseStateMachine = setup({
       holdOrigin: undefined,
       history: [
         ...context.history,
-        { from: "held", to: "active", event: event.type, at: event.type === "RESUME" ? event.at : "", ref: event.ref ?? "" }
+        {
+          from: "held",
+          to: "active",
+          event: event.type,
+          at: event.at ?? "",
+          origin: context.holdOrigin ?? "active",
+          ref: event.ref ?? "",
+          ...(event.note ? { note: event.note } : {})
+        }
       ]
     })),
     recordResumeToGated: assign(({ context, event }) => ({
@@ -123,7 +131,15 @@ export const phaseStateMachine = setup({
       holdOrigin: undefined,
       history: [
         ...context.history,
-        { from: "held", to: "gated", event: event.type, at: event.type === "RESUME" ? event.at : "", ref: event.ref ?? "" }
+        {
+          from: "held",
+          to: "gated",
+          event: event.type,
+          at: event.at ?? "",
+          origin: context.holdOrigin ?? "gated",
+          ref: event.ref ?? "",
+          ...(event.note ? { note: event.note } : {})
+        }
       ]
     })),
     recordRepropose: assign(({ context, event }) => ({

@@ -32,9 +32,12 @@ const ISO_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})
 const validAt = (at) => typeof at === "string" && ISO_AT.test(at) && !Number.isNaN(Date.parse(at));
 const RECEIPT_PREFIX = "ledger://receipts/";
 
-// A SQL string literal. Databend reads backslash escapes inside literals, so backslashes are escaped before quotes.
-// Control characters are escaped too, so a free-text cause from the graph log can never put a raw newline (or
-// other control character) into the --query argument where client-side statement splitting could act on it.
+// A SQL string literal. Databend/MySQL backslash escapes are used consistently for BOTH backslash and
+// quote (\\) and (\'): mixing '' doubling with backslash mode lets a \' sequence terminate the literal
+// (the backslash escapes the first of the doubled quotes), so a trailing backslash or \' in an
+// attacker-controlled cause could break out. Control characters are escaped too, so a free-text cause
+// from the graph log can never put a raw newline (or other control character) into the --query argument
+// where client-side statement splitting could act on it.
 const CONTROL_ESCAPES = { "\0": "\\0", "\b": "\\b", "\f": "\\f", "\v": "\\v", "\n": "\\n", "\r": "\\r", "\t": "\\t" };
 // Lone surrogates (e.g. from a "\ud800" escape in the log) mangle when encoded for SQL/argv; replace with U+FFFD.
 const replaceLoneSurrogates = (s) => s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
@@ -42,10 +45,10 @@ const replaceLoneSurrogates = (s) => s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF
 // cause can never wedge its worktree with a retryable lit() throw on every run.
 const sanitizeCause = (s) =>
   replaceLoneSurrogates([...s].slice(0, CAUSE_MAX_CHARS).join("")).replace(/[\u0001-\u0008\u000e-\u001f\u007f]/g, "\uFFFD");
-const lit = (value) =>
+export const lit = (value) =>
   `'${replaceLoneSurrogates(String(value ?? ""))
     .replaceAll("\\", "\\\\")
-    .replaceAll("'", "''")
+    .replaceAll("'", "\\'")
     .replace(/[\u0000-\u001f\u007f]/g, (ch) => {
       // Fail closed on controls with no safe Databend escape instead of silently dropping them.
       const escaped = CONTROL_ESCAPES[ch];
@@ -54,12 +57,15 @@ const lit = (value) =>
     })}'`;
 // bendsql CSV-quotes a field that holds quotes.
 const unquote = (field) => (field.startsWith('"') ? field.slice(1, -1).replaceAll('""', '"') : field);
+/** True when a bendsql COUNT(*) field (quoted, decimal "1.0", or whitespace-padded) denotes exactly 1. */
+export const isCountOne = (field) => field !== undefined && Number(field.trim()) === 1;
 
 /** Events in one graph log plus malformed lines (never silently dropped: callers report them as failures). */
 function readEvents(file, graphId) {
   const events = [];
   const malformed = [];
   const lines = readFileSync(file, "utf8").split("\n");
+  const lastSeqByWorktree = new Map();
   lines.forEach((line, index) => {
     const rawLine = line.endsWith("\r") ? line.slice(0, -1) : line;
     const hash = createHash("sha256").update(rawLine).digest("hex");
@@ -79,7 +85,10 @@ function readEvents(file, graphId) {
     // classifying the whole transition malformed, which would drop it and stop its worktree.
     const cause =
       typeof record?.cause === "string" && record.cause.length > 0 ? sanitizeCause(record.cause) : undefined;
-    const wellFormed =
+    // Per-worktree seq must be strictly increasing in file order (appendEvent assigns it so):
+    // a duplicate or out-of-order seq from a foreign writer would otherwise let the cursor jump
+    // past a distinct lower-seq event, silently skipping it via seq <= cursor.
+    const wellFormedSeq =
       record?.graphId === graphId &&
       Number.isInteger(record.seq) &&
       record.seq >= 1 &&
@@ -88,7 +97,11 @@ function readEvents(file, graphId) {
       GRAPH_STATES.has(record.from) &&
       GRAPH_STATES.has(record.to) &&
       validAt(record.at);
-    if (wellFormed) events.push({ ...record, cause, _line: index + 1 });
+    const wellFormed = wellFormedSeq && record.seq > (lastSeqByWorktree.get(record.worktreeId) ?? 0);
+    if (wellFormed) {
+      lastSeqByWorktree.set(record.worktreeId, record.seq);
+      events.push({ ...record, cause, _line: index + 1 });
+    }
     else
       malformed.push({
         line: index + 1,
@@ -101,7 +114,7 @@ function readEvents(file, graphId) {
 }
 
 /** First field of the first CSV record in bendsql output (a quoted field may embed newlines/commas). */
-function firstCsvField(text) {
+export function firstCsvField(text) {
   if (!text.startsWith('"')) return text.split(/[\r\n,]/)[0] || undefined;
   let field = "";
   for (let i = 1; i < text.length; i += 1) {
@@ -161,6 +174,9 @@ function planeLedger(env) {
   const passwordFile = env.CONTINUUM_PASS_FILE ?? join(homedir(), ".continuum", "databend-omega.pass");
   const password = readFileSync(passwordFile, "utf8").trim();
   if (!password) throw new Error(`empty password file: ${passwordFile}`);
+  try {
+    if (statSync(passwordFile).mode & 0o077) console.error(`warning: password file ${passwordFile} is group/world-readable; chmod 600`);
+  } catch {}
   const encodedPassword = encodeURIComponent(password);
   const bendsql = env.CONTINUUM_BENDSQL ?? "bendsql";
   // The DSN carries the password, so it goes in the environment: an argv is readable by every local user.
@@ -210,7 +226,11 @@ function planeLedger(env) {
     },
     hasReceipt: (id) => firstRow(`SELECT receipt_id FROM continuum_receipts WHERE receipt_id = ${lit(id)}`) !== undefined,
     loadSnapshot(nodeId) {
-      const row = firstRow(`SELECT snapshot FROM continuum_snapshots WHERE node_id = ${lit(nodeId)}`);
+      // Single-column single-row result: take the whole output when bendsql did not CSV-quote it
+      // (unquoted JSON may contain commas/newlines that firstCsvField would truncate), else the
+      // quoted field (which may embed commas/newlines).
+      const text = sql(`SELECT snapshot FROM continuum_snapshots WHERE node_id = ${lit(nodeId)}`);
+      const row = text === "" ? undefined : text.startsWith('"') ? firstCsvField(text) : text.trim();
       return row === undefined ? undefined : JSON.parse(row);
     },
     recordTransition(row) {
@@ -225,10 +245,11 @@ function planeLedger(env) {
       } catch (error) {
         if (!/duplicate|unique|already exists|constraint/i.test(String(error?.message ?? error))) throw error;
         const nullable = (column, value) => (value ? `${column} = ${lit(value)}` : `${column} IS NULL`);
-        const identical =
+        const identical = isCountOne(
           firstRow(
             `SELECT COUNT(*) FROM continuum_transitions WHERE node_id = ${lit(row.nodeId)} AND seq = ${row.seq} AND graph_id = ${lit(row.graphId)} AND from_state = ${lit(row.from)} AND to_state = ${lit(row.to)} AND event = ${lit(row.event)} AND at = ${lit(row.at)} AND ${nullable("origin_state", row.origin)} AND ${nullable("evidence_ref", row.evidenceRef)} AND ${nullable("note", row.note)}`,
-          ) === "1";
+          ),
+        );
         if (!identical) throw error;
       }
     },
@@ -278,7 +299,15 @@ function drive(ledger, nodeId, graphId, event, onAccepted) {
   // A per-graph-event ref (graph seq + sub-event index) identifies this exact sub-event anywhere in
   // history, so a distinct later event with the same type+at is never mistaken for an applied one,
   // and a partially applied multi-event plan skips only the sub-events already recorded.
-  if (event.ref && actor.getSnapshot().context.history.some((entry) => entry.ref === event.ref)) return ALREADY_APPLIED;
+  const appliedIndex = event.ref ? actor.getSnapshot().context.history.findIndex((entry) => entry.ref === event.ref) : -1;
+  if (appliedIndex >= 0) {
+    // A saved snapshot ahead of the cursor does not prove the JetStream publish happened (concurrent
+    // sender, manual snapshot restore): republish the recorded row under its original Nats-Msg-Id
+    // before skipping, preserving at-least-once (consumers dedup on (node_id, seq)).
+    const applied = actor.getSnapshot().context.history[appliedIndex];
+    ledger.publish?.(nodeId, appliedIndex + 1, { node_id: nodeId, seq: appliedIndex + 1, ...applied });
+    return ALREADY_APPLIED;
+  }
   // No ref: only the last entry matching type+at proves nothing (distinct events routinely share both,
   // and LAND history carries the evidence in note, not ref), so never skip on it — let the machine
   // refuse a true replay retryably instead of silently dropping a distinct second event.
@@ -318,11 +347,22 @@ function withLock(lock, run) {
   let acquired = false;
   let myIno;
   let staleAttempts = 0;
-  // Clear tmp lock files left by crashed creators (their pid is dead), so they do not accumulate.
+  // Clear orphan .tmp-/.stale- lock files left by crashed processes, but only when old (>30s, so a
+  // creator mid-link is never raced), content still names the dead pid in the filename (pid reuse by
+  // an unrelated process is alive, hence kept), and the inode/mtime are unchanged at deletion time.
   try {
     for (const name of readdirSync(dirname(lock))) {
-      const match = name.match(new RegExp(`^${basename(lock)}\\.tmp-(\\d+)$`));
-      if (match && !isAlive(Number(match[1]))) rmSync(join(dirname(lock), name), { force: true });
+      const match = name.match(new RegExp(`^${basename(lock)}\\.(?:tmp|stale)-(\\d+)$`));
+      if (!match || isAlive(Number(match[1]))) continue;
+      const candidate = join(dirname(lock), name);
+      try {
+        const before = statSync(candidate);
+        if (Date.now() - before.mtimeMs < 30_000) continue;
+        if (readFileSync(candidate, "utf8").trim() !== match[1]) continue;
+        const again = statSync(candidate);
+        if (again.ino !== before.ino || again.mtimeMs !== before.mtimeMs) continue;
+        rmSync(candidate, { force: true });
+      } catch {}
     }
   } catch {}
   for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -411,10 +451,12 @@ function readIfPresent(read, fallback) {
   }
 }
 
-/** Kernel state from a saved snapshot; no snapshot means proposed, an unrecognised shape fails retryably. */
+/** Kernel state from a saved snapshot; no snapshot means UNKNOWN (undefined — e.g. a truncated log whose
+ * first held event was never queued->paused in this log), an unrecognised shape fails retryably.
+ * Callers that observed a queued->paused/failed no-op in the log supply proven "proposed" themselves. */
 function kernelStateOf(ledger, nodeId) {
   const saved = ledger.loadSnapshot?.(nodeId);
-  if (saved === undefined || saved === null) return "proposed";
+  if (saved === undefined || saved === null) return undefined;
   const value = saved.value;
   if (typeof value === "string" && value) return value;
   if (value && typeof value === "object" && Object.keys(value).length === 1) return Object.keys(value)[0];
@@ -457,6 +499,9 @@ export function send(stateDir, ledger) {
     }
     const report = { sent: 0, noop: 0, refused: [], failed: [] };
     const stopped = new Set();
+    // Worktrees proven still-proposed by an observed queued->paused/failed no-op (persisted in the
+    // cursor as `<key>#proposed`), since a no-op saves no snapshot for kernelStateOf to consult.
+    const proposedKnown = new Set(Object.keys(cursor).filter((k) => cursor[k] === true && k.endsWith("#proposed")).map((k) => k.slice(0, -"#proposed".length)));
     const graphs = new Set();
     const pendingMalformed = new Map();
     let schemaEnsured = false;
@@ -493,6 +538,7 @@ export function send(stateDir, ledger) {
       }
       for (const event of events) {
         const key = `${graphId}/${event.worktreeId}`;
+        if (event.from === "queued" && (event.to === "paused" || event.to === "failed")) proposedKnown.add(key);
         if (stopped.has(key) || event.seq <= (cursor[key] ?? 0)) continue;
         if ((event._line ?? Infinity) > blockedAfterLine) continue;
         let blocked = false;
@@ -502,7 +548,9 @@ export function send(stateDir, ledger) {
           // and held->failed must ACTIVATE+HOLD, not RESUME+HOLD. Consult the saved kernel state for
           // every move out of a held state instead of defaulting to RESUME and burning the cursor.
           const ambiguous = event.from === "waiting" || event.from === "paused" || event.from === "conflicted" || event.from === "failed";
-          const kernelState = ambiguous ? kernelStateOf(ledger, deriveNodeId(graphId, event.worktreeId)) : undefined;
+          const kernelState = ambiguous
+            ? (kernelStateOf(ledger, deriveNodeId(graphId, event.worktreeId)) ?? (proposedKnown.has(key) ? "proposed" : undefined))
+            : undefined;
           const plan = planKernelEvents({ ...event, kernelState }, event.at);
           if (plan.kind === "noop") report.noop += 1;
           else if (plan.kind === "refused") {
@@ -525,7 +573,10 @@ export function send(stateDir, ledger) {
                 kernelEvent = { ...kernelEvent, evidenceRef: `${RECEIPT_PREFIX}${id}` };
                 seed = () => ledger.seedReceipt({ id, at: event.at, graphId, detail });
               }
-              const ref = `${key}#${event.seq}:${index}:${kernelEvent.type}`;
+              // Fingerprint the transition so a seq reused after a log rewrite is a distinct ref,
+              // never mistaken for the already-applied sub-event it replaced.
+              const fingerprint = createHash("sha256").update(JSON.stringify([event.from, event.to, event.at, event.cause ?? "", kernelEvent.type, index])).digest("hex").slice(0, 12);
+              const ref = `${key}#${event.seq}:${index}:${kernelEvent.type}:${fingerprint}`;
               const refusal = drive(ledger, deriveNodeId(graphId, event.worktreeId), graphId, { ...kernelEvent, ref }, seed);
               if (refusal === ALREADY_APPLIED) report.noop += 1;
               else if (refusal) {
@@ -544,7 +595,9 @@ export function send(stateDir, ledger) {
         // Refusals are retried next run: never advance the cursor past one (a stale-snapshot refusal
         // would otherwise become irreversible data loss, e.g. a completed transition silently dropped).
         if (blocked) continue;
-        cursor[key] = event.seq;
+        cursor[key] = Math.max(cursor[key] ?? 0, event.seq);
+        if (event.from === "queued" && (event.to === "paused" || event.to === "failed")) cursor[`${key}#proposed`] = true;
+        if (event.to === "running" || event.to === "completed") delete cursor[`${key}#proposed`];
         writeCursor(cursorFile, cursor);
       }
     }
