@@ -33,6 +33,8 @@ export const CONTROL_METHODS = [
   "verify-clean",
   "break-glass",
   "break-glass-approve",
+  "directory-grants",
+  "directory-grants-admin",
   "confinement-proof",
   "crew",
   "session-budgets",
@@ -109,6 +111,9 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // confinement proof (E16) adds one bounded libpod inspect and info call and a policy read, so it gets 30 s.
   "break-glass": 5_000,
   "break-glass-approve": 5_000,
+  // Directory grants (Realm for AI Surfaces) read and write one small store file and at most two audit lines: the 5 s of status.
+  "directory-grants": 5_000,
+  "directory-grants-admin": 5_000,
   "confinement-proof": 30_000,
   // Loop crews (Realm 20, E13): create, status and dissolve are a few record reads and writes; a handoff runs two boundary
   // snapshots (1_020_000 each), an import (two 300 s steps), a restore (4 steps), a verification scan (300 s) and, on a failure
@@ -548,6 +553,11 @@ export function parseControlSelection(
   }
   // break-glass and break-glass-approve carry the selection and their own members, which src/daemon/break-glass-control.ts checks.
   if (method === "break-glass" || method === "break-glass-approve") {
+    return { selection };
+  }
+  // directory-grants and directory-grants-admin carry the selection and their own members, which
+  // src/daemon/directory-grants-control.ts checks.
+  if (method === "directory-grants" || method === "directory-grants-admin") {
     return { selection };
   }
   // session-budgets (Realm 20, E15) carries the selection and optionally the budgets to tighten, which src/daemon/session-budgets.ts checks.

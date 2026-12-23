@@ -30,6 +30,7 @@ import { isCorrelationId, newCorrelationId } from "../observe/ids.js";
 import {
   validate,
   type CheckpointIdParams,
+  type DirectoryGrant,
   type EditParams,
   type ExecParams,
   type GitParams,
@@ -87,7 +88,9 @@ import {
   type WorkspaceDeps,
   type WriteOutcome,
 } from "./workspace.js";
-import { executeGitCall, type GitRunner, type GitValue } from "./git.js";
+import { executeGitCall, gitClassOf, type GitRunner, type GitValue } from "./git.js";
+import { grantIdPrefix } from "../core/directory-grants.js";
+import { bindRoot } from "../fs/root.js";
 import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
 
 // The controller members the dispatcher reads. Pick keeps the dispatcher off the controller's private
@@ -154,7 +157,13 @@ export interface ToolDispatcherDeps {
   // workspace, run host-side. Absent, the git tool refuses POLICY_DENIED (not configured).
   readonly runGit?: GitRunner;
   // The confinement phase's path scope (FF-C-5): asked with a file tool's workspace-relative path; throws POLICY_DENIED outside it.
-  readonly admitPath?: (relPath: string) => void;
+  // For a call routed to a directory grant, the path is grant-relative and the grant's id rides along.
+  readonly admitPath?: (relPath: string, grantId?: string) => void;
+  // The session's live directory grants (Realm for AI Surfaces), read on every call so a
+  // revoked or expired grant stops resolving at once: the router checks grant state per
+  // call, never a bind-time snapshot. Absent: no directory is granted, and a grants/...
+  // path is an ordinary workspace-relative path that dies in canonicalize as today.
+  readonly grantsForSession?: (sessionId: string) => readonly DirectoryGrant[];
 }
 
 export interface StatusValue {
@@ -284,6 +293,11 @@ interface CallScope {
   readonly kid?: string;
   // The final rcap2 token's audience did, when the gate verified one.
   readonly did?: string;
+  // The directory grant a call was routed to (Realm for AI Surfaces): its id, on both audit
+  // lines of the call. Present only for a grant-routed call (the git tool's pair; the file
+  // tools carry the same fact through WorkspaceDeps.rootFact), so an ordinary call's lines
+  // keep their pre-grant shape.
+  readonly root?: string;
 }
 
 // The graph id shape (src/audit/log.ts holds the same pattern for the persisted line): a refused context id is
@@ -500,9 +514,86 @@ export class ToolDispatcher {
     };
   }
 
+  // The grant a path names, and its pinned root, or undefined when the path names no live
+  // grant of this session (Realm for AI Surfaces). The grant set is read live on every
+  // call — never a bind-time snapshot — so a revoked or expired grant stops resolving the
+  // moment the revoke lands. A grant whose directory no longer pins to the identity
+  // recorded at grant time (a different directory swapped into its place) is excluded and
+  // logged, never substituted: the caller falls back to the workspace root, where the
+  // path dies in canonicalize like any other ungranted path.
+  #grantRoute(rawPath: string): { readonly grant: DirectoryGrant; readonly root: PinnedRoot; readonly remainder: string } | undefined {
+    const grantsForSession = this.deps.grantsForSession;
+    if (grantsForSession === undefined || !rawPath.startsWith("grants/")) {
+      return undefined;
+    }
+    const rest = rawPath.slice("grants/".length);
+    const slash = rest.indexOf("/");
+    const token = slash === -1 ? rest : rest.slice(0, slash);
+    const matches = grantsForSession(this.deps.sessionId).filter((grant) => grantIdPrefix(grant.id) === token);
+    const grant = matches[0];
+    if (matches.length !== 1 || grant === undefined) {
+      return undefined;
+    }
+    let root: PinnedRoot;
+    try {
+      root = bindRoot(grant.path);
+    } catch {
+      this.deps.logger?.warn("tool.grant_unpinned", { sessionId: this.deps.sessionId, grantId: grant.id });
+      return undefined;
+    }
+    if (root.dev !== grant.dev || root.ino !== grant.ino) {
+      this.deps.logger?.warn("tool.grant_unpinned", { sessionId: this.deps.sessionId, grantId: grant.id });
+      return undefined;
+    }
+    return { grant, root, remainder: slash === -1 ? "." : rest.slice(slash + 1) || "." };
+  }
+
+  // The workspace deps one file call runs with: the bound root's, or — when the call's
+  // path carries a live grant's grants/<id8>/ prefix — the grant's, with the grant's
+  // pinned root, its scope (the write refusal for a read-only grant lives in workspace.ts),
+  // its id as the audit root fact, the grant-relative path, and the phase admission asked
+  // with the grant-relative path and the grant's id. The pre-image capture keeps the
+  // caller's original path, so a grant write's pre-image is recorded under the path the
+  // caller named, not the routed remainder.
+  #routedWorkspace(
+    scope: CallScope,
+    markAudited: () => void,
+    rawPath: string,
+  ): { readonly workspace: WorkspaceDeps; readonly path: string } {
+    const workspace = this.#workspace(scope, markAudited);
+    const route = this.#grantRoute(rawPath);
+    if (route === undefined) {
+      return { workspace, path: rawPath };
+    }
+    const admitPath = this.deps.admitPath;
+    const basePreWrite = workspace.preWrite;
+    return {
+      workspace: {
+        ...workspace,
+        boundRoot: route.root,
+        grantScope: route.grant.scope,
+        rootFact: route.grant.id,
+        ...(admitPath === undefined
+          ? {}
+          : {
+              admitPath: (relPath: string) => {
+                admitPath(relPath, route.grant.id);
+              },
+            }),
+        ...(basePreWrite === undefined
+          ? {}
+          : {
+              preWrite: (observation: { readonly path: string; readonly preImage: Buffer | null; readonly existed: boolean; readonly tooLarge: boolean }) => {
+                basePreWrite({ ...observation, path: rawPath });
+              },
+            }),
+      },
+      path: route.remainder,
+    };
+  }
+
   // Dispatches by tool key. Every ToolCall member has a branch; a value that matches none is refused (TOOL-03).
   async #run(call: ToolCall, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
-    const workspace = this.#workspace(scope, markAudited);
     if ("exec" in call) {
       return { outcome: "done", tool: "exec", value: await this.#exec("exec", call.exec, summarizeExec(call.exec), scope, markAudited, lease) };
     }
@@ -512,16 +603,20 @@ export class ToolDispatcher {
       return { outcome: "done", tool: "run_code", value };
     }
     if ("read" in call) {
-      return { outcome: "done", tool: "read", value: readWorkspaceFile(workspace, call.read) };
+      const routed = this.#routedWorkspace(scope, markAudited, call.read.path);
+      return { outcome: "done", tool: "read", value: readWorkspaceFile(routed.workspace, { ...call.read, path: routed.path }) };
     }
     if ("write" in call) {
-      return this.#write(call.write, workspace);
+      const routed = this.#routedWorkspace(scope, markAudited, call.write.path);
+      return this.#write({ ...call.write, path: routed.path }, routed.workspace);
     }
     if ("edit" in call) {
-      return this.#edit(call.edit, workspace, scope, markAudited);
+      const routed = this.#routedWorkspace(scope, markAudited, call.edit.path);
+      return this.#edit({ ...call.edit, path: routed.path }, routed.workspace, scope, markAudited);
     }
     if ("list" in call) {
-      return { outcome: "done", tool: "list", value: listWorkspaceDir(workspace, call.list) };
+      const routed = this.#routedWorkspace(scope, markAudited, call.list.path);
+      return { outcome: "done", tool: "list", value: listWorkspaceDir(routed.workspace, { ...call.list, path: routed.path }) };
     }
     if ("status" in call) {
       return this.#status(scope, markAudited);
@@ -847,17 +942,46 @@ export class ToolDispatcher {
   }
 
   // The git tool (P-SPE-26, ruling B): its state and gate stages run inside its handler
-  // (src/tools/git.ts) with the dispatcher's audit pair supplied here.
+  // (src/tools/git.ts) with the dispatcher's audit pair supplied here. A pathspec carrying
+  // a live grant's grants/<id8>/ prefix routes the whole call to that grant's root, with
+  // the prefix stripped from every pathspec (Realm for AI Surfaces): the grant roots are
+  // additional allowed roots under the same routing prefix as the file tools. A mutating
+  // op against a read-only grant is refused POLICY_DENIED here, before the handler runs,
+  // so it writes no admission line — the file tools' scope posture.
   async #git(params: GitParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const pathspecs: readonly string[] = [
+      ...(params.path === undefined ? [] : [params.path]),
+      ...(params.paths ?? []),
+    ];
+    const route = pathspecs.map((pathspec) => this.#grantRoute(pathspec)).find((candidate) => candidate !== undefined);
+    if (route !== undefined && route.grant.scope === "read-only" && gitClassOf(params.op) !== "read") {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    const strip = (pathspec: string): string => {
+      if (route === undefined) {
+        return pathspec;
+      }
+      const prefix = `grants/${grantIdPrefix(route.grant.id)}/`;
+      return pathspec.startsWith(prefix) ? pathspec.slice(prefix.length) || "." : pathspec;
+    };
+    const routedParams: GitParams =
+      route === undefined
+        ? params
+        : {
+            ...params,
+            ...(params.path === undefined ? {} : { path: strip(params.path) }),
+            ...(params.paths === undefined ? {} : { paths: params.paths.map(strip) }),
+          };
     const value = await executeGitCall(
       {
-        boundRoot: this.deps.boundRoot,
+        boundRoot: route?.root ?? this.deps.boundRoot,
         policy: this.deps.policy,
         controller: this.deps.controller,
         ...(this.deps.runGit === undefined ? {} : { runGit: this.deps.runGit }),
-        audited: (path, execute) => this.#audited("git", null, scope, execute, markAudited, path),
+        audited: (path, execute) =>
+          this.#audited("git", null, route === undefined ? scope : { ...scope, root: route.grant.id }, execute, markAudited, path),
       },
-      params,
+      routedParams,
     );
     return { outcome: "done", tool: "git", value };
   }

@@ -25,6 +25,7 @@ import { isSessionId, recordFileName } from "../session/paths.js";
 import type { LibpodClient, LibpodContainerSummary } from "./libpod-client.js";
 import { renderNetworkPolicies, type NetworkPolicies } from "./egress.js";
 import { HARDENING_PROFILE } from "./hardening.js";
+import type { SandboxGrantMount } from "./driver/sandbox-binding.js";
 
 export const OPENSHELL_BINARY = "openshell";
 // OpenShell labels every sandbox container it creates with the sandbox name and its own managed marker.
@@ -371,20 +372,33 @@ export interface PolicyDocument {
   readonly network_policies: NetworkPolicies;
 }
 
-// Takes the session's egress allowlist and its absolute workload binary, and no other input, so no
-// configuration field can reach the file. renderNetworkPolicies validates both.
+// Takes the session's egress allowlist, its absolute workload binary, and the session's
+// directory grants, and no other input. The grants are owner-granted records from the
+// daemon's grant store (src/daemon/directory-grants.ts), never configuration: no
+// configuration field can reach the file, and a grant reaches it only as the destination
+// grantDestinationOf derives from its record, in the list of its scope. renderNetworkPolicies
+// validates the egress and the binary.
 // Baked dev-tool binaries that may use an allowed egress endpoint (Phase 99 image):
 // git (fetch over https/ssh), curl and ssh carry their own connections, unlike pnpm
 // which execs through the node workload binary. Paths absent from an older image
 // simply never match a process.
 const EGRESS_TOOL_BINARIES: readonly string[] = ["/usr/bin/git", "/usr/bin/curl", "/usr/bin/ssh"];
 
-export function buildPolicyDocument(egress: readonly EgressRule[], workloadBinary: string): PolicyDocument {
+export function buildPolicyDocument(
+  egress: readonly EgressRule[],
+  workloadBinary: string,
+  grants: readonly SandboxGrantMount[] = [],
+): PolicyDocument {
   return {
     version: 1,
     filesystem_policy: {
-      read_only: [...SANDBOX_SYSTEM_READ_ONLY_PATHS],
-      read_write: [SANDBOX_WORKSPACE_PATH, ...SANDBOX_SCRATCH_PATHS, ...SANDBOX_WRITABLE_DEVICE_PATHS],
+      read_only: [...SANDBOX_SYSTEM_READ_ONLY_PATHS, ...grants.filter((grant) => grant.scope === "read-only").map((grant) => grant.destination)],
+      read_write: [
+        SANDBOX_WORKSPACE_PATH,
+        ...SANDBOX_SCRATCH_PATHS,
+        ...SANDBOX_WRITABLE_DEVICE_PATHS,
+        ...grants.filter((grant) => grant.scope === "read-write").map((grant) => grant.destination),
+      ],
     },
     landlock: { compatibility: "hard_requirement" },
     process: { run_as_user: "sandbox", run_as_group: "sandbox" },
@@ -401,12 +415,13 @@ export function writePolicyDocument(
   sessionId: string,
   egress: readonly EgressRule[],
   workloadBinary: string,
+  grants: readonly SandboxGrantMount[] = [],
 ): string {
   recordFileName(sessionId);
   if (!isAbsolute(stateDir)) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  const text = `${JSON.stringify(buildPolicyDocument(egress, workloadBinary), null, 2)}\n`;
+  const text = `${JSON.stringify(buildPolicyDocument(egress, workloadBinary, grants), null, 2)}\n`;
   const dir = join(stateDir, RUNTIME_DIR_NAME);
   mkdirSync(dir, { recursive: true, mode: RUNTIME_DIR_MODE });
   const root = bindRoot(dir);

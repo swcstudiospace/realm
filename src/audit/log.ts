@@ -126,6 +126,30 @@ export interface AuditEntryInput {
   readonly broker?: boolean;
   // Optional tenancy (R3): written only when present, so a line without one is the pre-tenancy shape.
   readonly tenancy?: AuditTenancy;
+  // Optional root of a tool call (Realm for AI Surfaces): "workspace" for a call against
+  // the bound root, or the id of the directory grant the call was routed to. Written only
+  // on the lines of a call the dispatcher routed to a grant, so a line of an ordinary
+  // workspace call keeps its pre-grant shape.
+  readonly root?: string;
+  // Optional directory grants of a designated ssh-session admission (Realm for AI
+  // Surfaces): every grant folded into the session's confinement rules, with its id, full
+  // path, scope and lifetime kind, plus the ids deduped away as already inside the root.
+  // Written only on that admission line. Full paths are in the clear by design — they are
+  // owner-granted host paths, and the line is where a reader learns what the confinement
+  // covers; the redactor still applies to credential-shaped segments.
+  readonly grants?: readonly AuditGrantFact[];
+  readonly grantsDeduped?: readonly string[];
+  // Optional: the grant store could not be read for a designated ssh-session admission, so
+  // the session was built with no grants. Written only on that admission line.
+  readonly grantsUnreadable?: boolean;
+}
+
+// One directory grant as an ssh-session admission line records it (Realm for AI Surfaces).
+export interface AuditGrantFact {
+  readonly id: string;
+  readonly path: string;
+  readonly scope: "read-only" | "read-write";
+  readonly lifetime: "session" | "standing" | "ttl";
 }
 
 export function summarizeExec(exec: ExecShape): ExecSummary {
@@ -164,6 +188,13 @@ const AUDIT_HOST = /^[a-z][a-z0-9-]{0,31}$/;
 const AUDIT_KID = /^[a-z0-9]{1,16}$/;
 // A did:key (multibase base58btc of the multicodec-prefixed Ed25519 key), as src/capability/did-key.ts forms it.
 const AUDIT_DID = /^did:key:z[1-9A-HJ-NP-Za-km-z]{32,64}$/;
+// A directory grant id (src/core/directory-grants.ts isDirectoryGrantId forms the same shape).
+const AUDIT_GRANT_ID = /^dg-[0-9a-f]{12}$/;
+// The grant scope and lifetime sets an admission line may record, as runtime sets: the
+// line is a value a caller assembled, so the checks are real ones even though the fields
+// are typed.
+const AUDIT_GRANT_SCOPES: ReadonlySet<string> = new Set(["read-only", "read-write"]);
+const AUDIT_GRANT_LIFETIMES: ReadonlySet<string> = new Set(["session", "standing", "ttl"]);
 // The tenancy kind set (R3).
 const AUDIT_TENANCY_KINDS: readonly string[] = ["swarm-lane", "gsd-phase", "autonogrammer-machine", "human", "other"];
 
@@ -242,7 +273,20 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     (input.landlockConnect !== undefined && typeof input.landlockConnect !== "boolean") ||
     (input.broker !== undefined && typeof input.broker !== "boolean") ||
     (input.broker !== undefined && !(input.host === "muse-ssh" && input.phase === "admission")) ||
-    (input.tenancy !== undefined && auditTenancyOf(input.tenancy) === undefined)
+    (input.tenancy !== undefined && auditTenancyOf(input.tenancy) === undefined) ||
+    (input.root !== undefined && input.root !== "workspace" && !AUDIT_GRANT_ID.test(input.root)) ||
+    (input.grants !== undefined &&
+      input.grants.some(
+        (grant) =>
+          !AUDIT_GRANT_ID.test(grant.id) ||
+          typeof grant.path !== "string" ||
+          !AUDIT_GRANT_SCOPES.has(grant.scope) ||
+          !AUDIT_GRANT_LIFETIMES.has(grant.lifetime),
+      )) ||
+    (input.grantsDeduped !== undefined && input.grantsDeduped.some((id) => !AUDIT_GRANT_ID.test(id))) ||
+    (input.grantsUnreadable !== undefined && typeof input.grantsUnreadable !== "boolean") ||
+    ((input.grants !== undefined || input.grantsDeduped !== undefined || input.grantsUnreadable !== undefined) &&
+      !(input.host === "muse-ssh" && input.phase === "admission"))
   ) {
     throw makeRealmError("SCHEMA_INVALID");
   }
@@ -259,6 +303,10 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     ...(input.landlockConnect === undefined ? {} : { landlockConnect: input.landlockConnect }),
     ...(input.tenancy === undefined ? {} : { tenancy: input.tenancy }),
     ...(input.broker === undefined ? {} : { broker: input.broker }),
+    ...(input.root === undefined ? {} : { root: input.root }),
+    ...(input.grants === undefined ? {} : { grants: input.grants }),
+    ...(input.grantsDeduped === undefined ? {} : { grantsDeduped: input.grantsDeduped }),
+    ...(input.grantsUnreadable === undefined ? {} : { grantsUnreadable: input.grantsUnreadable }),
     tool: input.tool,
     outcome: input.outcome,
     phase: input.phase,

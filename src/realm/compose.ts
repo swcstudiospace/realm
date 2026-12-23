@@ -30,6 +30,7 @@ import { createBroker, type Broker, type BrokerResolver } from "../daemon/broker
 import { createTicketBroker } from "../daemon/broker-tickets.js";
 import { createFileTokenResolver } from "../daemon/file-token-source.js";
 import type { GitCredentialResolver } from "../daemon/git-broker.js";
+import type { DirectoryGrants } from "../daemon/directory-grants.js";
 import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
 import { runHostGit, spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
 import { createGitBrokerRelay, type RelaySpawner } from "../daemon/git-broker-relay.js";
@@ -101,6 +102,11 @@ export interface CreateRealmHandleOptions {
   // The substrate endpoint of lessons_search source "substrate" (Phase 97), resolved by an
   // entry edge. Absent, that source refuses POLICY_DENIED (substrate not configured).
   readonly substrate?: SubstrateConfig;
+  // The daemon's directory-grant service (Realm for AI Surfaces), built by startDaemon and
+  // passed through buildDaemonHandle. The dispatcher reads its live grants for this session
+  // on every call, so a revoked grant's routing prefix stops resolving at once. Absent: no
+  // directory is granted.
+  readonly directoryGrants?: Pick<DirectoryGrants, "activeFor">;
   // The host-side broker's adapters. Used only when the policy declares a capability (gitCredentials.enabled is true, or a
   // brokers entry); absent, the production git resolver (the host's own git or gh, over options.env) and the production
   // relay spawner (an `openshell sandbox exec` child) are used. File-token capabilities always read their host file.
@@ -191,6 +197,9 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
           measureDiskBytes: () => sessionFootprintBytes({ stateDir: config.stateDir, sessionId: options.sessionId, workspaceRoot: boundRoot.realPath }),
         });
   const detachEvents = options.events?.attachBus(controller.events);
+  // The session's directory grants (Realm for AI Surfaces), read live by the dispatcher
+  // on every routed call; captured once here so the closure narrows with the value.
+  const directoryGrantsService = options.directoryGrants;
   const dispatcher = new ToolDispatcher({
     sessionId: options.sessionId,
     boundRoot,
@@ -218,6 +227,9 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     // spawn-allowlisted host module. The environment is the entry edge's, never process.env read here.
     runGit: (argv, cwd) => runHostGit(argv, cwd, options.env ?? {}),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
+    ...(directoryGrantsService === undefined
+      ? {}
+      : { grantsForSession: (sessionId: string) => directoryGrantsService.activeFor(sessionId) }),
     onAuditLine: () => {
       ledger.observe();
     },

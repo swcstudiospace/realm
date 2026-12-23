@@ -28,9 +28,12 @@ import { lstatSync, readFileSync, realpathSync, statSync, type Stats } from "nod
 import { dirname, isAbsolute, join } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
-import type { Policy } from "../contract/validate.js";
+import type { DirectoryGrant, Policy } from "../contract/validate.js";
+import { grantStatusAt, resolveEffectiveGrants } from "../core/directory-grants.js";
 import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { loadPolicyFile } from "../core/policy.js";
+import { PinnedRoot, verifyPinnedAt } from "../fs/root.js";
+import { DirectoryGrantStore } from "../session/directory-grant-store.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { connectDaemon, selectionOf } from "../daemon/client.js";
 import { launchFilteredDaemon } from "../daemon/launch.js";
@@ -104,6 +107,10 @@ export interface SshSessionOptions {
   // The agent resolution seam (tests only): replaces the PATH/wrapper-hop lookup
   // (default: resolveAgentPath over this verb's PATH).
   readonly resolveAgent?: (agent: string, pathDirs: readonly string[]) => string;
+  // The directory-grant read seam: the session's grant records from the daemon's store
+  // under the state directory. Absent: DirectoryGrantStore over input.stateDir. A test
+  // injects records (or a throw, for the unreadable-store case) here.
+  readonly directoryGrants?: (stateDir: string, sessionId: string) => readonly DirectoryGrant[];
 }
 
 // Probes the host Landlock ABI through the launcher at launcherPath (its --probe-abi mode is
@@ -440,6 +447,32 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       const resolveAgent = options.resolveAgent ?? resolveAgentPath;
       const resolvedAgent = resolveAgent(agentCommand, (input.env["PATH"] ?? "").split(":"));
       const agentBinDir = dirname(resolvedAgent);
+      // The session's directory grants (Realm for AI Surfaces): read from the daemon's
+      // grant store under the state directory — this verb runs host-side in the daemon's
+      // trust domain, and the store is the daemon-owned record (the read-only
+      // directory-grants control query serves other callers). Each active grant's
+      // directory is re-pinned against the identity recorded at grant time: a directory
+      // swapped after the grant (a different device or inode at the path) refuses the
+      // session with POLICY_DENIED, so the confinement never covers a directory the
+      // owner did not grant. A store that cannot be read grants nothing, and the failure
+      // is recorded on the admission line (grantsUnreadable) rather than widening on a guess.
+      const loadGrants =
+        options.directoryGrants ?? ((dir: string, sid: string): readonly DirectoryGrant[] => new DirectoryGrantStore(dir).load(sid));
+      let grantRecords: readonly DirectoryGrant[] = [];
+      let grantsUnreadable = false;
+      try {
+        grantRecords = loadGrants(input.stateDir, selection.sessionId);
+      } catch {
+        grantsUnreadable = true;
+      }
+      const grantsNow = Date.now();
+      for (const grant of grantRecords) {
+        if (grantStatusAt(grant, grantsNow) !== "active") {
+          continue;
+        }
+        verifyPinnedAt(new PinnedRoot(grant.path, grant.dev, grant.ino), grant.path);
+      }
+      const resolvedGrants = resolveEffectiveGrants(grantRecords, selection.workspaceRoot, grantsNow);
       const built = buildRules({
         root: selection.workspaceRoot,
         stateDir: input.stateDir,
@@ -451,6 +484,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         museSshActiveDir: join(input.stateDir, "hosts", "muse-ssh-active"),
         landlockAbi,
         landlockConnectUnix,
+        additionalDirs: resolvedGrants.grants.map((grant) => ({ path: grant.path, scope: grant.scope })),
       });
       if (!built.available) {
         throw makeRealmError("POLICY_DENIED");
@@ -473,6 +507,23 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         landlockAbi: built.landlockAbi,
         landlockConnect: built.connect,
         broker: true,
+        // The grants folded into this session's rules, each with its id, full path, scope
+        // and lifetime kind, and the ids deduped away (inside the root, so already
+        // covered): the admission line is where a reader learns what the confinement
+        // actually covers beyond the root. Absent when no grant applies, so a session
+        // without grants keeps the pre-grant line shape.
+        ...(resolvedGrants.grants.length === 0
+          ? {}
+          : {
+              grants: resolvedGrants.grants.map((grant) => ({
+                id: grant.id,
+                path: grant.path,
+                scope: grant.scope,
+                lifetime: grant.lifetime.kind,
+              })),
+            }),
+        ...(resolvedGrants.deduped.length === 0 ? {} : { grantsDeduped: resolvedGrants.deduped }),
+        ...(grantsUnreadable ? { grantsUnreadable: true } : {}),
       });
       const spawnConfined = options.spawnConfined ?? defaultSpawnConfined;
       const code = await spawnConfined({

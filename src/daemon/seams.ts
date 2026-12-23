@@ -36,6 +36,7 @@ import type { HealthSummary } from "../health/slo.js";
 import { isControlErrorDetail, type ControlId, type ControlReply, type ControlSelection } from "./channel.js";
 import { codeOf, type SessionEntry } from "./sessions.js";
 import type { BreakGlass } from "./break-glass.js";
+import type { DirectoryGrants } from "./directory-grants.js";
 import { AUDIT_LINE_MAX_BYTES, readAuditHead } from "../audit/chain.js";
 import { AnchorError, merkleRoot } from "../audit/anchor.js";
 import {
@@ -118,6 +119,10 @@ export interface BuildDaemonHandleOptions {
   // The break-glass service (Realm 20, E20), built by startDaemon. Its live egress grants are added to the rules every
   // sandbox create renders and every egress decision reads. Absent, egress is the policy's own (and the phase contract's).
   readonly breakGlass?: Pick<BreakGlass, "widenEgress" | "widenPolicy">;
+  // The directory-grant service (Realm for AI Surfaces), built by startDaemon. Its live grants are what the session's
+  // tool dispatcher routes grants/<id8>/ paths to, read on every call so a revoked grant stops resolving at once.
+  // Absent, no directory is granted and the prefix is an ordinary workspace-relative path.
+  readonly directoryGrants?: Pick<DirectoryGrants, "activeFor">;
   // Told, for each brokered request policy admitted, whether the credential source answered (the health monitor's broker SLI). Set
   // per session by startDaemon.
   readonly onBrokerOutcome?: (ok: boolean) => void;

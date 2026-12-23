@@ -48,6 +48,13 @@
 // It is the only stateDir path ever granted write access, and only in that exact
 // canonical shape — its ancestors (stateDir included) get REFER (traverse) only.
 //
+// Owner-granted additional directories (additionalDirs, Realm for AI Surfaces) extend the
+// shape in the same spirit: each is one directory the owner granted this session, at the
+// scope on the grant record — read-write joins the writable set, read-only the read-only
+// set, ancestors of both join REFER. They are the only caller-supplied paths in the rules,
+// and they are held to the same standard as every built-in grant: any overlap with a
+// protected path makes the whole ruleset unavailable rather than weaker.
+//
 // On a host whose kernel reports Landlock ABI < 5 the CONNECT grant cannot exist (the right
 // itself arrived with ABI 5), so the rules are built identically minus the CONNECT leg — the
 // owner-ruled adaptation for ABI 4 hosts (P-SPE-26, 2026-12-15). The same reduction applies
@@ -61,7 +68,7 @@
 // caller records both in the session's admission audit line.
 
 import { isAbsolute, posix } from "node:path";
-import { SchemaInvalidError } from "../../contract/validate.js";
+import { SchemaInvalidError, type DirectoryGrantScope } from "../../contract/validate.js";
 
 // The filesystem/network rules for one confined session, as absolute paths. Each array is frozen.
 export interface ConfinementRules {
@@ -105,6 +112,17 @@ export interface ConfinementInput {
   // because a kernel can report ABI >= 5 without implementing it, and rules built on the
   // inference fail ruleset creation with EINVAL at launch.
   readonly landlockConnectUnix?: boolean;
+  // Owner-granted additional directories (Realm for AI Surfaces): each was granted to this
+  // session by the owner (realm grant-dir add), resolved to the session's effective grants
+  // by the caller (src/core/directory-grants.ts) and re-pinned there, so a path here is the
+  // directory that was granted, not a directory that later took its place. A read-write
+  // grant joins readWrite, a read-only grant joins readOnly, and every grant's ancestors
+  // join refer. A grant inside the root adds no line (the root's own grant covers it). A
+  // grant that contains the root, or that overlaps a protected path — the state directory,
+  // the Muse config directory, the control socket, the agent bin/state directories or the
+  // muse-ssh active marker directory — makes the rules unavailable, so the session does
+  // not launch: a grant can widen a session, never unprotect what confines it.
+  readonly additionalDirs?: readonly { readonly path: string; readonly scope: DirectoryGrantScope }[];
 }
 
 // Whether confinement can be applied on this host, and with which rules. Unavailable is a
@@ -206,6 +224,15 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   if (input.landlockConnectUnix !== undefined && typeof input.landlockConnectUnix !== "boolean") {
     throw new SchemaInvalidError("landlockConnectUnix must be a boolean when supplied");
   }
+  const additionalDirs = (input.additionalDirs ?? []).map((grant, index) => {
+    // The scope arrives typed, but the rules are built from values a caller assembled;
+    // the widened local keeps the runtime check a real one.
+    const scope: string = grant.scope;
+    if (scope !== "read-only" && scope !== "read-write") {
+      throw new SchemaInvalidError(`additionalDirs[${String(index)}].scope must be read-only or read-write`);
+    }
+    return { path: normalizeAbsolutePath(grant.path, `additionalDirs[${String(index)}].path`), scope: grant.scope };
+  });
   // The CONNECT leg needs both the ABI and the right itself: below
   // LANDLOCK_ABI_UNIX_CONNECT_MIN the leg is dropped on the ABI alone, and at or above it
   // the leg is dropped unless the caller's probe reports the right (landlockConnectUnix) —
@@ -311,6 +338,51 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       };
     }
   }
+  // The granted directories, judged against everything the ruleset must keep protected.
+  // A grant that contains the root would swallow the root's own profile; a grant that
+  // overlaps a protected path would unprotect it. Both are unavailable, never a weaker
+  // ruleset. A grant inside the root is covered by the root's grant and adds no line.
+  const grantProtected: readonly (readonly [string, string])[] = [
+    [stateDir, "the state directory"],
+    [museConfigDir, "the Muse config directory"],
+    ...(agentBinDir === undefined ? [] : [[agentBinDir, "the agent binary directory"] as const]),
+    ...(agentStateDir === undefined ? [] : [[agentStateDir, "the agent state directory"] as const]),
+    ...(museSshActiveDir === undefined ? [] : [[museSshActiveDir, "the muse-ssh active marker directory"] as const]),
+  ];
+  for (const grant of additionalDirs) {
+    if (isWithinOrEqual(grant.path, root) && grant.path !== root) {
+      return {
+        available: false,
+        reason: `a granted directory contains the writable root (${grant.path}); refusing to widen the root's profile`,
+      };
+    }
+    if (isWithinOrEqual(grant.path, controlSocket)) {
+      return {
+        available: false,
+        reason: `a granted directory contains the control socket (${grant.path}); refusing filesystem access to it`,
+      };
+    }
+    for (const [protectedPath, label] of grantProtected) {
+      if (isWithinOrEqual(grant.path, protectedPath) || isWithinOrEqual(protectedPath, grant.path)) {
+        return {
+          available: false,
+          reason: `a granted directory overlaps ${label} (${grant.path}); the session does not launch`,
+        };
+      }
+    }
+  }
+  const grantsOutsideRoot = additionalDirs.filter((grant) => !isWithinOrEqual(root, grant.path));
+  // Overlapping grants compose to the narrower scope: a grant contained in another takes
+  // the intersection of both scopes, so no arrangement of grants widens past the narrowest
+  // grant that covers a path.
+  const effectiveGrantScope = (grant: { readonly path: string; readonly scope: DirectoryGrantScope }): DirectoryGrantScope =>
+    additionalDirs.some(
+      (other) => other.path !== grant.path && isWithinOrEqual(other.path, grant.path) && other.scope === "read-only",
+    )
+      ? "read-only"
+      : grant.scope;
+  const grantedReadWrite = grantsOutsideRoot.filter((grant) => effectiveGrantScope(grant) === "read-write").map((grant) => grant.path);
+  const grantedReadOnly = grantsOutsideRoot.filter((grant) => effectiveGrantScope(grant) === "read-only").map((grant) => grant.path);
   const rules: ConfinementRules = {
     readWrite: freezeDeduped([
       root,
@@ -318,11 +390,13 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       ...WRITABLE_DEVICE_PATHS,
       ...(agentStateDir === undefined ? [] : [agentStateDir]),
       ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
+      ...grantedReadWrite,
     ]),
     readOnly: freezeDeduped([
       ...SYSTEM_READ_ONLY_PATHS,
       museConfigDir,
       ...(agentBinDir === undefined ? [] : [agentBinDir]),
+      ...grantedReadOnly,
     ]),
     connect: connect ? Object.freeze([controlSocket]) : Object.freeze([]),
     refer: freezeDeduped([
@@ -333,6 +407,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       ...(agentBinDir === undefined ? [] : ancestorDirs(agentBinDir)),
       ...(agentStateDir === undefined ? [] : ancestorDirs(agentStateDir)),
       ...(museSshActiveDir === undefined ? [] : ancestorDirs(museSshActiveDir)),
+      ...additionalDirs.flatMap((grant) => ancestorDirs(grant.path)),
     ]),
     // LIST is neither a read nor a write grant — it exposes directory names, never file
     // contents — so the anchor deliberately takes no part in the overlap refusals above:

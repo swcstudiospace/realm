@@ -228,6 +228,52 @@ export interface BreakGlassPolicy {
   readonly ceiling: readonly string[];
 }
 
+// The directoryGrantCeiling policy key (Realm for AI Surfaces): the bound every owner-granted
+// additional directory must fit inside. Absent, the design defaults apply (at most four grants
+// per session, standing grants off, a TTL of at most one day), read through
+// directoryGrantCeilingOf (src/core/directory-grants.ts). The never-grantable set is not here
+// and no policy value widens it: it is the protected lattice the confinement rules refuse.
+export interface DirectoryGrantCeilingPolicy {
+  readonly maxGrantsPerSession: number;
+  readonly standingAllowed: boolean;
+  readonly maxTtlSeconds: number;
+}
+
+// The scope of one directory grant: the one field all three enforcements read (the Landlock
+// ruleset of a confined session, the sandbox mount options and policy document, and the
+// daemon tool router).
+export type DirectoryGrantScope = "read-only" | "read-write";
+
+// How long a grant lives: with its session, until revoked (standing), or until its TTL
+// instant (epoch milliseconds, the store's clock shape).
+export type DirectoryGrantLifetime =
+  | { readonly kind: "session" }
+  | { readonly kind: "standing" }
+  | { readonly kind: "ttl"; readonly expiresAt: number };
+
+// One owner-granted additional directory for one session. The session id is the hash of the
+// canonical workspace root, so keying by sessionId is keying by workspace, and a standing
+// grant re-attaches to any later session of the same workspace. The directory's identity is
+// pinned (dev, ino) at grant time and re-verified at every use. A grant is a subtree grant:
+// everything under path, at scope, nothing finer. The stored state is what the last recorded
+// transition said; grantStatusAt (src/core/directory-grants.ts) derives the state that holds
+// now, so an expired grant never applies.
+export interface DirectoryGrant {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly path: string;
+  readonly dev: number;
+  readonly ino: number;
+  readonly scope: DirectoryGrantScope;
+  readonly lifetime: DirectoryGrantLifetime;
+  readonly grantorUid: number;
+  readonly reason: string;
+  readonly createdAt: number;
+  readonly state: "active" | "revoked" | "expired";
+  readonly revokedAt?: number;
+  readonly revokedByUid?: number;
+}
+
 // The crews policy key (Realm 20, E13): whether loop crews may be created and handed off, and the most members one crew may
 // have. A crew's member sandboxes count against the daemon's one session cap (MAX_CONCURRENT_SESSIONS), so maxMembers can lower
 // a crew, never raise the cap.
@@ -274,6 +320,9 @@ export interface Policy {
   readonly warmPool?: WarmPoolPolicy;
   // Optional: absent means break-glass is off and every request is refused.
   readonly breakGlass?: BreakGlassPolicy;
+  // Optional: absent means the design defaults bound directory grants (read through
+  // directoryGrantCeilingOf in src/core/directory-grants.ts).
+  readonly directoryGrantCeiling?: DirectoryGrantCeilingPolicy;
   // Present only when the policy names it (no schema default), and then with its members filled in. Absent means crews are off.
   readonly crews?: CrewsPolicy;
 }
