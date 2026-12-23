@@ -50,7 +50,12 @@ test("every legal pair maps as the adapter spec says", () => {
 test("paused->running accounts for the kernel state", () => {
   assert.deepEqual(planKernelEvents({ from: "paused", to: "running", kernelState: "proposed" }, AT).events.map((e) => e.type), ["ACTIVATE"]);
   assert.deepEqual(planKernelEvents({ from: "paused", to: "running", kernelState: "held" }, AT).events.map((e) => e.type), ["RESUME"]);
-  assert.deepEqual(planKernelEvents({ from: "paused", to: "running" }, AT).events.map((e) => e.type), ["RESUME"]);
+  // Unknown kernel state for paused->running: refuse retryably, never guess RESUME.
+  assert.equal(planKernelEvents({ from: "paused", to: "running" }, AT).kind, "refused");
+  // Proposed only activates the documented held-from-proposed cases, not illegal moves.
+  assert.equal(planKernelEvents({ from: "failed", to: "running", kernelState: "proposed" }, AT).kind, "refused");
+  assert.equal(planKernelEvents({ from: "conflicted", to: "running", kernelState: "proposed" }, AT).kind, "refused");
+  assert.deepEqual(planKernelEvents({ from: "waiting", to: "running", kernelState: "proposed" }, AT).events.map((e) => e.type), ["ACTIVATE"]);
   assert.equal(planKernelEvents({ from: "paused", to: "queued", kernelState: "proposed" }, AT).kind, "noop");
 });
 

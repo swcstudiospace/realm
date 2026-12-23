@@ -41,7 +41,11 @@ export function planKernelEvents({ from, to, cause, kernelState }, at) {
   const noop = (why) => ({ kind: "noop", why });
   if (kernelState === "landed") return { kind: "refused", why: `no kernel mapping for ${from} -> ${to} from landed` };
   if (from === "queued" && to === "running") return send({ type: "ACTIVATE", at });
-  if (kernelState === "proposed" && to === "running" && from !== "completed") return send({ type: "ACTIVATE", at });
+  // Only the documented held-from-proposed cases: a hold that never activated the kernel
+  // (queued->paused, possibly then held->held) resumed by paused/waiting->running. A blanket
+  // proposed->ACTIVATE for any from (failed/conflicted->running) would silently activate on
+  // illegal graph transitions instead of refusing below.
+  if (kernelState === "proposed" && to === "running" && (from === "paused" || from === "waiting")) return send({ type: "ACTIVATE", at });
   if (kernelState === "proposed" && to === "queued") return noop(`${from} -> ${to} while proposed: already proposed`);
   if (to === "completed" && ACTIVE.has(from)) return send({ type: "LAND", at, evidenceRef: "" });
   if (HELD.has(from)) {
@@ -53,6 +57,11 @@ export function planKernelEvents({ from, to, cause, kernelState }, at) {
       if (to === "running" || to === "reconciling") return noop(`${from} -> ${to} while active: resume already applied`);
     }
     if (((from === "waiting" || from === "paused") && to === "running") || (from === "conflicted" && to === "reconciling")) {
+      // paused->running with unknown kernel state is ambiguous (queued->paused left it proposed,
+      // running->paused left it held): guessing RESUME wedges in proposed forever. Refuse
+      // retryably, like held->failed does, until the caller supplies kernelState.
+      if (from === "paused" && to === "running" && kernelState === undefined)
+        return { kind: "refused", why: `paused -> running requires kernelState (from ${from})` };
       return send({ type: "RESUME", at });
     }
     if ((from === "failed" || from === "paused") && to === "queued") return send({ type: "REPROPOSE", at, note: `graph ${from}->${to}` });

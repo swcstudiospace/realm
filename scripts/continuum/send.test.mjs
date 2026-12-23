@@ -448,7 +448,12 @@ test("lit uses consistent backslash escaping; COUNT parsing tolerates quoted/dec
   assert.ok(isCountOne(firstCsvField('"1"')));
   assert.ok(isCountOne(firstCsvField("1.0")));
   assert.ok(isCountOne(firstCsvField(" 1 ")));
+  assert.ok(isCountOne("1.00"));
+  assert.ok(!isCountOne("01") && !isCountOne("1e0") && !isCountOne("+1") && !isCountOne("0x1") && !isCountOne("1."));
   assert.ok(!isCountOne(firstCsvField("0")));
+  // Unsupported controls become U+FFFD instead of throwing (never wedge a worktree).
+  assert.equal(lit("a\u0001b"), "'a\uFFFDb'");
+  assert.equal(lit("a\nb"), "'a\\nb'");
   assert.equal(firstCsvField('"a,b\nc",2'), "a,b\nc");
 });
 
@@ -536,6 +541,54 @@ test("receipt ids are unambiguous across hyphenated graph/worktree splits", (t) 
   const refs = [...transitions.values()].filter((row) => row.event === "LAND").map((row) => row.evidenceRef).toSorted();
   assert.deepEqual(refs, ["ledger://receipts/rcpt-realm-a-2db/c-2", "ledger://receipts/rcpt-realm-a/b-2dc-2"]);
   assert.ok(refs.every((ref) => ledger.hasReceipt(ref.slice("ledger://receipts/".length))));
+});
+
+test("cause-only log rewrite replays as already-applied, not a wedge", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [["w1", "queued", "running"], ["w1", "running", "waiting", "original cause"]]);
+  const { ledger, transitions } = memoryLedger();
+  assert.equal(send(stateDir, ledger).sent, 2);
+  const logFile = join(stateDir, "graph-events", "g.jsonl");
+  const lines = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  lines[1].cause = "edited cause";
+  writeFileSync(logFile, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+  rmSync(join(stateDir, "continuum", "cursor.json"));
+  const replay = send(stateDir, ledger);
+  assert.deepEqual(replay.refused, []);
+  assert.equal(transitions.size, 2);
+});
+
+test("malformed line from another graph does not stop this graph's worktree", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  const at = "2026-12-23T00:00:00.000Z";
+  const ev = (seq, from, to) => JSON.stringify({ graphId: "g", seq, worktreeId: "w1", from, to, at });
+  const foreign = JSON.stringify({ graphId: "other", seq: 1, worktreeId: "w1", from: "queued", to: "running", at });
+  writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(1, "queued", "running"), foreign, ev(2, "running", "waiting")].join("\n") + "\n");
+  const { ledger } = memoryLedger();
+  const first = send(stateDir, ledger);
+  assert.ok(first.failed.some((f) => f.key === "g/?"), JSON.stringify(first));
+  assert.ok(!first.failed.some((f) => f.key === "g/w1"));
+  assert.equal(send(stateDir, ledger).sent, 1);
+});
+
+test("truncated replay with later history but unknown pre-state refuses instead of guessing proposed", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [
+    ["w1", "queued", "paused"],
+    ["w1", "paused", "failed"],
+    ["w1", "failed", "queued"],
+    ["w1", "queued", "running"],
+  ]);
+  const { ledger } = memoryLedger();
+  assert.equal(send(stateDir, ledger).sent, 1);
+  const logFile = join(stateDir, "graph-events", "g.jsonl");
+  const lines = readFileSync(logFile, "utf8").trim().split("\n");
+  writeFileSync(logFile, lines.slice(2).join("\n") + "\n"); // drop the queued->paused/failed proof
+  rmSync(join(stateDir, "continuum", "cursor.json"));
+  const replay = send(stateDir, ledger);
+  assert.equal(replay.sent, 0);
+  assert.ok(replay.refused.some((f) => f.seq === 3), JSON.stringify(replay));
 });
 
 test("non-object cursor JSON is the documented corrupt-cursor error", (t) => {

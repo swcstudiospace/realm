@@ -1,5 +1,8 @@
 // Vendored from the estate Graph Phase Continuum kernel (@continuum/kernel 1.0.0): the phase machine, transpiled.
-// Loaded only by send.mjs.
+// Loaded only by send.mjs. Vendored snapshot: no upstream integrity/version check exists, so before
+// upgrading, diff this file against the upstream 1.1.0 machine (guards/transitions) and bump
+// PHASE_MACHINE_VERSION in lockstep. The gated branch is unreachable via mapping.mjs (which never
+// plans GATE events) but retained for upstream fidelity and snapshot replay.
 import { assign, setup } from "xstate";
 export const PHASE_MACHINE_VERSION = "1.1.0";
 export const phaseStateMachine = setup({
@@ -10,7 +13,8 @@ export const phaseStateMachine = setup({
   },
   guards: {
     hasEvidence: ({ event }) => event.type === "LAND" && typeof event.evidenceRef === "string" && event.evidenceRef.length > 0,
-    holdOriginIsGated: ({ context }) => context.holdOrigin === "gated"
+    holdOriginIsGated: ({ context }) => context.holdOrigin === "gated",
+    hasAt: ({ event }) => typeof event.at === "string" && event.at !== ""
   },
   actions: {
     recordActivate: assign(({ context, event }) => ({
@@ -119,7 +123,7 @@ export const phaseStateMachine = setup({
           from: "held",
           to: "active",
           event: event.type,
-          at: event.at ?? "",
+          at: event.at,
           origin: context.holdOrigin ?? "active",
           ref: event.ref ?? "",
           ...(event.note ? { note: event.note } : {})
@@ -135,7 +139,7 @@ export const phaseStateMachine = setup({
           from: "held",
           to: "gated",
           event: event.type,
-          at: event.at ?? "",
+          at: event.at,
           origin: context.holdOrigin ?? "gated",
           ref: event.ref ?? "",
           ...(event.note ? { note: event.note } : {})
@@ -193,8 +197,10 @@ export const phaseStateMachine = setup({
     held: {
       on: {
         RESUME: [
-          { target: "gated", guard: "holdOriginIsGated", actions: "recordResumeToGated" },
-          { target: "active", actions: "recordResumeToActive" }
+          // hasAt: a RESUME without a timestamp records nothing (refused) instead of a
+          // history row with at='' that replay/consumers cannot order or verify.
+          { target: "gated", guard: ["holdOriginIsGated", "hasAt"], actions: "recordResumeToGated" },
+          { target: "active", guard: "hasAt", actions: "recordResumeToActive" }
         ],
         REPROPOSE: { target: "proposed", actions: "recordRepropose" }
       }

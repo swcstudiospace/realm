@@ -31,6 +31,11 @@ test("unquoted token stops at ; , and } terminators", () => {
   }
 });
 
+test("quoted token Go-like escapes are decoded", () => {
+  const scope = py(`${LOAD}print(repr(mod._top_level_token(mod._authorization_scope('authorization { token: "a\\\\nb\\\\t\\\\"c\\\\\\\\d\\\\x41" }'))))`);
+  assert.equal(scope, String.raw`'a\nb\t"c\\dA'`);
+});
+
 test("token file trailing whitespace from editors is stripped, not wedging", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "continuum-publish-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

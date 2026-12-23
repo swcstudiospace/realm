@@ -71,6 +71,26 @@ def _authorization_scope(text: str) -> str:
     raise RuntimeError("unterminated authorization block in NATS config")
 
 
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "a": "\a", "\\": "\\", '"': '"', "'": "'", "/": "/"}
+
+
+def _unescape_quoted(value: str) -> str:
+    # NATS quoted strings use Go-like escapes: \n/\t/... are control characters, \xHH is a byte;
+    # any other escaped char stands for itself (so \\ and \" work, and \d is just 'd').
+    def repl(match):
+        esc = match.group(1)
+        if esc in _ESCAPES:
+            return _ESCAPES[esc]
+        if esc.startswith("x"):
+            try:
+                return chr(int(esc[1:], 16))
+            except ValueError:
+                return esc
+        return esc
+
+    return re.sub(r"\\(x[0-9a-fA-F]{2}|.)", repl, value, flags=re.S)
+
+
 def _top_level_token(scope: str):
     # Only a `token:` at the authorization block's own depth counts; tokens inside nested
     # users/permissions blocks (or inside quoted strings) must not win over it.
@@ -96,7 +116,7 @@ def _top_level_token(scope: str):
                 rest = scope[i + match.end():]
                 quoted = re.match(r'"((?:\\.|[^"\\])*)"', rest)
                 if quoted:
-                    return re.sub(r"\\(.)", r"\1", quoted.group(1))
+                    return _unescape_quoted(quoted.group(1))
                 unquoted = re.match(r"([^\s};,]+)", rest)
                 if unquoted:
                     return unquoted.group(1)

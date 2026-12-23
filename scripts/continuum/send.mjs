@@ -50,15 +50,21 @@ export const lit = (value) =>
     .replaceAll("\\", "\\\\")
     .replaceAll("'", "\\'")
     .replace(/[\u0000-\u001f\u007f]/g, (ch) => {
-      // Fail closed on controls with no safe Databend escape instead of silently dropping them.
-      const escaped = CONTROL_ESCAPES[ch];
-      if (escaped === undefined) throw new Error(`unsupported control character U+${ch.codePointAt(0).toString(16).padStart(4, "0")} in SQL literal`);
-      return escaped;
+      // Controls with no safe Databend escape (e.g. U+0001 loaded from an external snapshot's
+      // gateQuestion/holdReason) become U+FFFD instead of throwing: a cosmetic field must
+      // never wedge its worktree with a retryable lit() failure on every run.
+      return CONTROL_ESCAPES[ch] ?? "\uFFFD";
     })}'`;
 // bendsql CSV-quotes a field that holds quotes.
 const unquote = (field) => (field.startsWith('"') ? field.slice(1, -1).replaceAll('""', '"') : field);
 /** True when a bendsql COUNT(*) field (quoted, decimal "1.0", or whitespace-padded) denotes exactly 1. */
-export const isCountOne = (field) => field !== undefined && Number(field.trim()) === 1;
+export const isCountOne = (field) => {
+  if (field === undefined) return false;
+  // Strict shape only: Number() would also accept '01', '1e0', '+1', '0x1', letting a
+  // mocked/compromised or format-changed bendsql false-positive a conflicting row as identical.
+  const text = field.trim().replace(/^"(.*)"$/, "$1").replaceAll('""', '"');
+  return /^1(?:\.0+)?$/.test(text);
+};
 
 /** Events in one graph log plus malformed lines (never silently dropped: callers report them as failures). */
 function readEvents(file, graphId) {
@@ -67,17 +73,19 @@ function readEvents(file, graphId) {
   const lines = readFileSync(file, "utf8").split("\n");
   const lastSeqByWorktree = new Map();
   lines.forEach((line, index) => {
+    // Hash the CR-normalised line (computed lazily, only for malformed lines) so a CRLF<->LF
+    // rewrite of the same content keeps the same remembered hash.
     const rawLine = line.endsWith("\r") ? line.slice(0, -1) : line;
-    const hash = createHash("sha256").update(rawLine).digest("hex");
+    const hash = () => createHash("sha256").update(rawLine).digest("hex");
     if (rawLine === "") {
-      if (index < lines.length - 1) malformed.push({ line: index + 1, hash });
+      if (index < lines.length - 1) malformed.push({ line: index + 1, hash: hash() });
       return;
     }
     let record;
     try {
       record = JSON.parse(rawLine);
     } catch {
-      malformed.push({ line: index + 1, hash });
+      malformed.push({ line: index + 1, hash: hash() });
       return;
     }
     // cause is cosmetic (it only feeds hold reasons / receipt detail): appendEvent never writes
@@ -103,11 +111,17 @@ function readEvents(file, graphId) {
       events.push({ ...record, cause, _line: index + 1 });
     }
     else
+      // Only key the stop (and the reported seq) to a worktree of THIS graph: a line from
+      // another graph mis-filed here must not stop this file's same-named worktree.
       malformed.push({
         line: index + 1,
-        hash,
-        seq: Number.isInteger(record?.seq) && record.seq >= 1 ? record.seq : undefined,
-        worktreeId: typeof record?.worktreeId === "string" && SAFE_ID.test(record.worktreeId) ? record.worktreeId : undefined,
+        hash: hash(),
+        seq:
+          record?.graphId === graphId && Number.isInteger(record.seq) && record.seq >= 1 ? record.seq : undefined,
+        worktreeId:
+          record?.graphId === graphId && typeof record.worktreeId === "string" && SAFE_ID.test(record.worktreeId)
+            ? record.worktreeId
+            : undefined,
       });
   });
   return { events, malformed };
@@ -137,7 +151,7 @@ export function firstCsvField(text) {
 export function schemaCreateStatements(text) {
   const statements = [];
   let current = "";
-  let inString = false;
+  let quote = ""; // "'", '"' or '`' while inside a string/identifier; "" outside
   let inComment = false;
   let inBlockComment = false;
   for (let i = 0; i < text.length; i += 1) {
@@ -151,17 +165,22 @@ export function schemaCreateStatements(text) {
       if (ch === "\n") { inComment = false; current += ch; }
       continue;
     }
-    if (inString) {
+    if (quote) {
       current += ch;
-      if (ch === "\\" && next !== undefined) { current += next; i += 1; }
-      else if (ch === "'") {
-        if (next === "'") { current += next; i += 1; } else inString = false;
+      // Backslash escapes only in '...'/"..." (not backtick identifiers), and a doubled
+      // quote is an escaped quote -- handled before the closing test so '' at a string
+      // end ('''' = one quote) cannot terminate early and mis-split on a following ';'.
+      if (ch === "\\" && quote !== "`" && next !== undefined) { current += next; i += 1; }
+      else if (ch === quote) {
+        if (next === quote) { current += next; i += 1; } else quote = "";
       }
       continue;
     }
-    if (ch === "-" && next === "-") { inComment = true; continue; }
+    // MySQL '--' starts a comment only when followed by whitespace/control (else it is
+    // two minus signs, e.g. in a DEFAULT expression); '#' starts one anywhere outside a string.
+    if ((ch === "-" && next === "-" && (next === undefined || /[\s\x00-\x1f]/.test(text[i + 2] ?? ""))) || ch === "#") { inComment = true; continue; }
     if (ch === "/" && next === "*") { inBlockComment = true; current += " "; continue; }
-    if (ch === "'") { inString = true; current += ch; continue; }
+    if (ch === "'" || ch === '"' || ch === "`") { quote = ch; current += ch; continue; }
     if (ch === ";") { statements.push(current); current = ""; continue; }
     current += ch;
   }
@@ -172,22 +191,30 @@ export function schemaCreateStatements(text) {
 /** The Databend ledger and JetStream publisher, reached through bendsql and publish.py. */
 function planeLedger(env) {
   const passwordFile = env.CONTINUUM_PASS_FILE ?? join(homedir(), ".continuum", "databend-omega.pass");
-  const password = readFileSync(passwordFile, "utf8").trim();
+  // Strip only the editor's trailing newline(s), never spaces that may be part of the password.
+  const password = readFileSync(passwordFile, "utf8").replace(/(?:\r\n|\r|\n)+$/, "");
   if (!password) throw new Error(`empty password file: ${passwordFile}`);
   try {
     if (statSync(passwordFile).mode & 0o077) console.error(`warning: password file ${passwordFile} is group/world-readable; chmod 600`);
   } catch {}
   const encodedPassword = encodeURIComponent(password);
+  // encodeURIComponent leaves ! ' ( ) * raw; percent-encode them too for the DSN userinfo.
+  const strictPassword = encodedPassword.replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0")}`);
   const bendsql = env.CONTINUUM_BENDSQL ?? "bendsql";
   // The DSN carries the password, so it goes in the environment: an argv is readable by every local user.
-  const childEnv = { ...env, BENDSQL_DSN: `databend://omega_prime:${encodeURIComponent(password)}@127.0.0.1:18000/default?sslmode=disable` };
+  // Minimal env: do not spread the sender's whole environment (CONTINUUM_* secrets/config) to bendsql.
+  const childEnv = { BENDSQL_DSN: `databend://omega_prime:${strictPassword}@127.0.0.1:18000/default?sslmode=disable` };
+  for (const key of ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ"]) {
+    if (env[key] !== undefined) childEnv[key] = env[key];
+  }
   const run = (command, args, options) => {
     try {
       return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options }).trim();
     } catch (error) {
       let detail = String(error.stderr || error.message);
-      if (encodedPassword) detail = detail.replaceAll(encodedPassword, "***");
-      if (password) detail = detail.replaceAll(password, "***");
+      // Redact every plausible rendering (strict/standard-encoded and raw/decoded), longest first.
+      for (const variant of [...new Set([strictPassword, encodedPassword, password])].filter(Boolean).sort((a, b) => b.length - a.length))
+        detail = detail.replaceAll(variant, "***");
       detail = detail.slice(0, 500);
       throw new Error(`${basename(command)} failed: ${detail}`, { cause: error });
     }
@@ -305,7 +332,7 @@ function drive(ledger, nodeId, graphId, event, onAccepted) {
     // sender, manual snapshot restore): republish the recorded row under its original Nats-Msg-Id
     // before skipping, preserving at-least-once (consumers dedup on (node_id, seq)).
     const applied = actor.getSnapshot().context.history[appliedIndex];
-    ledger.publish?.(nodeId, appliedIndex + 1, { node_id: nodeId, seq: appliedIndex + 1, ...applied });
+    ledger.publish(nodeId, appliedIndex + 1, { node_id: nodeId, seq: appliedIndex + 1, ...applied });
     return ALREADY_APPLIED;
   }
   // No ref: only the last entry matching type+at proves nothing (distinct events routinely share both,
@@ -352,7 +379,7 @@ function withLock(lock, run) {
   // an unrelated process is alive, hence kept), and the inode/mtime are unchanged at deletion time.
   try {
     for (const name of readdirSync(dirname(lock))) {
-      const match = name.match(new RegExp(`^${basename(lock)}\\.(?:tmp|stale)-(\\d+)$`));
+      const match = name.match(new RegExp(`^${basename(lock).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.(?:tmp|stale)-(\\d+)$`));
       if (!match || isAlive(Number(match[1]))) continue;
       const candidate = join(dirname(lock), name);
       try {
@@ -487,7 +514,10 @@ function kernelStateBeforeSeq(ledger, nodeId, key, seq) {
     else if (entrySeq > seq) hasLater = true;
   }
   if (appliedFrom !== undefined) return appliedFrom;
-  return hasLater ? (beforeTo ?? "proposed") : undefined;
+  // hasLater with no earlier entry: the pre-state is NOT inventable as 'proposed' (a truncated
+  // log may start mid-held). Return null ("reconstruction exists but unknown") so the caller
+  // refuses retryably unless its in-loop proposed proof applies, instead of guessing.
+  return hasLater ? (beforeTo ?? null) : undefined;
 }
 
 /** Durably replace the cursor: fsync the tmp file before rename, then fsync the directory. */
@@ -583,9 +613,14 @@ export function send(stateDir, ledger) {
           // Replay after cursor loss/rewind: the latest snapshot may be many events ahead of this
           // one (landed, or proposed after a later REPROPOSE), so plan from the state this event
           // was originally planned from — otherwise drive() never sees its history ref.
-          const kernelState = ambiguous
-            ? (kernelStateBeforeSeq(ledger, nodeId, key, event.seq) ?? kernelStateOf(ledger, nodeId) ?? (proposedKnown.has(key) ? "proposed" : undefined))
-            : undefined;
+          const beforeSeq = ambiguous ? kernelStateBeforeSeq(ledger, nodeId, key, event.seq) : undefined;
+          // null = snapshot proves a later entry but not this event's pre-state: only an
+          // in-loop/cursor proposed proof may supply it; never fall back to the latest state.
+          const kernelState = !ambiguous
+            ? undefined
+            : beforeSeq === null
+              ? (proposedKnown.has(key) ? "proposed" : undefined)
+              : (beforeSeq ?? kernelStateOf(ledger, nodeId) ?? (proposedKnown.has(key) ? "proposed" : undefined));
           const plan = planKernelEvents({ ...event, kernelState }, event.at);
           if (plan.kind === "noop") report.noop += 1;
           else if (plan.kind === "refused") {
@@ -610,9 +645,11 @@ export function send(stateDir, ledger) {
                 kernelEvent = { ...kernelEvent, evidenceRef: `${RECEIPT_PREFIX}${id}` };
                 seed = () => ledger.seedReceipt({ id, at: event.at, graphId, detail });
               }
-              // Fingerprint the transition so a seq reused after a log rewrite is a distinct ref,
-              // never mistaken for the already-applied sub-event it replaced.
-              const fingerprint = createHash("sha256").update(JSON.stringify([event.from, event.to, event.at, event.cause ?? "", kernelEvent.type, index])).digest("hex").slice(0, 12);
+              // Fingerprint the transition so a seq reused after a log rewrite is a distinct ref.
+              // Cause is excluded: it is cosmetic (hold reason/note), so a benign log rewrite that
+              // only edits/sanitises cause must replay as the already-applied sub-event, not wedge
+              // forever trying to re-drive a machine already past that transition.
+              const fingerprint = createHash("sha256").update(JSON.stringify([event.from, event.to, event.at, kernelEvent.type, index])).digest("hex").slice(0, 12);
               const ref = `${key}#${event.seq}:${index}:${kernelEvent.type}:${fingerprint}`;
               const refusal = drive(ledger, nodeId, graphId, { ...kernelEvent, ref }, seed);
               if (refusal === ALREADY_APPLIED) report.noop += 1;
