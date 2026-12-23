@@ -66,6 +66,26 @@ test("paused->running accounts for the kernel state", () => {
   assert.equal(planKernelEvents({ from: "waiting", to: "failed", kernelState: "gated" }, AT).kind, "refused");
   assert.equal(planKernelEvents({ from: "waiting", to: "running", kernelState: "gated" }, AT).kind, "refused");
   assert.equal(planKernelEvents({ from: "failed", to: "queued", kernelState: "gated" }, AT).kind, "refused");
+  // Unknown kernel state for ->queued is ambiguous (queued->paused left kernel proposed): refuse, never guess REPROPOSE.
+  assert.equal(planKernelEvents({ from: "paused", to: "queued" }, AT).kind, "refused");
+  assert.equal(planKernelEvents({ from: "failed", to: "queued" }, AT).kind, "refused");
+  assert.deepEqual(planKernelEvents({ from: "paused", to: "queued", kernelState: "held" }, AT).events.map((e) => e.type), ["REPROPOSE"]);
+});
+
+test("vendored phase machine conformance vectors (kernel 1.0.0 / machine 1.1.0)", async () => {
+  const { createActor } = await import("xstate");
+  const { phaseStateMachine, PHASE_MACHINE_VERSION } = await import("./phase-state.machine.mjs");
+  assert.equal(PHASE_MACHINE_VERSION, "1.1.0");
+  const actor = createActor(phaseStateMachine, { input: { nodeId: "g/w", title: "g/w", owner: "realm" } }).start();
+  const sendAndState = (event) => { actor.send(event); return String(actor.getSnapshot().value); };
+  assert.equal(actor.getSnapshot().value, "proposed");
+  assert.equal(sendAndState({ type: "RESUME", at: AT }), "proposed"); // refused: no RESUME from proposed
+  assert.equal(sendAndState({ type: "ACTIVATE", at: AT }), "active");
+  assert.equal(sendAndState({ type: "HOLD", at: AT, reason: "r" }), "held");
+  assert.equal(sendAndState({ type: "REPROPOSE", at: AT }), "proposed");
+  assert.equal(sendAndState({ type: "ACTIVATE", at: AT }), "active");
+  assert.equal(sendAndState({ type: "LAND", at: AT, evidenceRef: "ledger://receipts/x" }), "landed");
+  assert.deepEqual(actor.getSnapshot().context.history.map((h) => h.event), ["ACTIVATE", "HOLD", "REPROPOSE", "ACTIVATE", "LAND"]);
 });
 
 test("holds carry the cause and failures are marked", () => {

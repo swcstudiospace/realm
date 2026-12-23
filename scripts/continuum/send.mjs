@@ -40,13 +40,24 @@ const RECEIPT_PREFIX = "ledger://receipts/";
 // where client-side statement splitting could act on it.
 const CONTROL_ESCAPES = { "\0": "\\0", "\b": "\\b", "\f": "\\f", "\v": "\\v", "\n": "\\n", "\r": "\\r", "\t": "\\t" };
 // Lone surrogates (e.g. from a "\ud800" escape in the log) mangle when encoded for SQL/argv; replace with U+FFFD.
+// Sanitised once at the boundaries that can carry them (cause in readEvents, snapshots in loadSnapshot), NOT in
+// lit(): mutating at SQL-escape time made the stored snapshot differ from the in-memory actor context.
 const replaceLoneSurrogates = (s) => s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+/** Deep-copy a loaded snapshot with every string lone-surrogate-sanitised, so restored actors match what saveSnapshot persists. */
+export const sanitizeSnapshotStrings = (value) =>
+  typeof value === "string"
+    ? replaceLoneSurrogates(value)
+    : Array.isArray(value)
+      ? value.map(sanitizeSnapshotStrings)
+      : value && typeof value === "object"
+        ? Object.fromEntries(Object.entries(value).map(([k, v]) => [replaceLoneSurrogates(k), sanitizeSnapshotStrings(v)]))
+        : value;
 // Truncate by code point (never split a surrogate pair) and replace controls lit() must reject, so a cosmetic
 // cause can never wedge its worktree with a retryable lit() throw on every run.
 const sanitizeCause = (s) =>
   replaceLoneSurrogates([...s].slice(0, CAUSE_MAX_CHARS).join("")).replace(/[\u0001-\u0008\u000e-\u001f\u007f]/g, "\uFFFD");
 export const lit = (value) =>
-  `'${replaceLoneSurrogates(String(value ?? ""))
+  `'${String(value ?? "")
     .replaceAll("\\", "\\\\")
     .replaceAll("'", "\\'")
     .replace(/[\u0000-\u001f\u007f]/g, (ch) => {
@@ -77,10 +88,9 @@ function readEvents(file, graphId) {
     // rewrite of the same content keeps the same remembered hash.
     const rawLine = line.endsWith("\r") ? line.slice(0, -1) : line;
     const hash = () => createHash("sha256").update(rawLine).digest("hex");
-    if (rawLine === "") {
-      if (index < lines.length - 1) malformed.push({ line: index + 1, hash: hash() });
-      return;
-    }
+    // Blank lines are skipped silently: appendEvent never writes them, but a trailing "\n\n" or a
+    // benign editor/CRLF rewrite must not classify as corruption and block later lines for the run.
+    if (rawLine === "") return;
     let record;
     try {
       record = JSON.parse(rawLine);
@@ -116,6 +126,12 @@ function readEvents(file, graphId) {
       malformed.push({
         line: index + 1,
         hash: hash(),
+        // Actionable reason: a renamed/mis-filed log (record graphId != filename graphId) is remembered
+        // by hash after one report, so the single report must say why every line was rejected.
+        why:
+          typeof record?.graphId === "string" && record.graphId !== graphId
+            ? `graphId mismatch: line has ${record.graphId}, file is ${graphId}`
+            : undefined,
         seq:
           record?.graphId === graphId && Number.isInteger(record.seq) && record.seq >= 1 ? record.seq : undefined,
         worktreeId:
@@ -221,7 +237,15 @@ function planeLedger(env) {
       throw new Error(`${basename(command)} failed: ${detail}`);
     }
   };
-  const sql = (query) => run(bendsql, [`--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], { env: childEnv });
+  // bendsql takes the whole query (incl. the unbounded snapshot-history JSON) as one argv string: Linux caps a
+  // single argument at ~128KiB, past which every run would fail with a generic "Argument list too long".
+  // Fail loudly and descriptively instead, so the history-growth ceiling is actionable (see README).
+  const sql = (query) => {
+    const full = `SET ROLE omega_plane; USE kanbanos_bridge; ${query}`;
+    if (new TextEncoder().encode(full).length > 120 * 1024)
+      throw new Error(`bendsql query exceeds single-argv limit (${full.length} chars): snapshot history JSON grows with every transition; compact/rotate the node snapshot before retrying`);
+    return run(bendsql, [`--query=${full}`], { env: childEnv });
+  };
   const firstRow = (query) => firstCsvField(sql(query));
   return {
     ensureSchema() {
@@ -260,7 +284,7 @@ function planeLedger(env) {
       // quoted field (which may embed commas/newlines).
       const text = sql(`SELECT snapshot FROM continuum_snapshots WHERE node_id = ${lit(nodeId)}`);
       const row = text === "" ? undefined : text.startsWith('"') ? firstCsvField(text) : text.trim();
-      return row === undefined ? undefined : JSON.parse(row);
+      return row === undefined ? undefined : sanitizeSnapshotStrings(JSON.parse(row));
     },
     recordTransition(row) {
       if (!Number.isInteger(row.seq) || row.seq < 1) throw new Error(`invalid transition seq for ${row.nodeId}: ${String(row.seq)}`);
@@ -288,7 +312,12 @@ function planeLedger(env) {
       try {
         const file = join(dir, "payload.json");
         writeFileSync(file, JSON.stringify(payload), { mode: 0o600 });
-        run(env.CONTINUUM_PYTHON ?? "python3", [join(HERE, "publish.py"), `continuum.machine.${nodeId}`, file, `${nodeId}:${seq}`], { env });
+        // publish.py needs only PATH/HOME-class vars plus its three CONTINUUM_NATS_* settings; never spread
+        // the sender's full environment (cloud creds/other secrets would leak to the child and /proc/<pid>/environ).
+        const publishEnv = { ...childEnv };
+        for (const key of ["CONTINUUM_NATS_URL", "CONTINUUM_NATS_TOKEN_FILE", "CONTINUUM_NATS_CONF"])
+          if (env[key] !== undefined) publishEnv[key] = env[key];
+        run(env.CONTINUUM_PYTHON ?? "python3", [join(HERE, "publish.py"), `continuum.machine.${nodeId}`, file, `${nodeId}:${seq}`], { env: publishEnv });
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -395,6 +424,9 @@ function withLock(lock, run) {
         if (readFileSync(candidate, "utf8").trim() !== match[1]) continue;
         const again = statSync(candidate);
         if (again.ino !== before.ino || again.mtimeMs !== before.mtimeMs) continue;
+        // Re-check immediately before deletion: a pid-reusing creator may have replaced the file since `again`.
+        const atDelete = statSync(candidate);
+        if (atDelete.ino !== before.ino || atDelete.mtimeMs !== before.mtimeMs || atDelete.dev !== before.dev) continue;
         rmSync(candidate, { force: true });
       } catch {}
     }
@@ -529,7 +561,8 @@ function kernelStateBeforeSeq(ledger, nodeId, key, seq) {
 
 /** Durably replace the cursor: fsync the tmp file before rename, then fsync the directory. */
 function writeCursor(cursorFile, cursor) {
-  const tmp = `${cursorFile}.tmp`;
+  // Pid-unique tmp (like the lock code): a fixed name could be renamed away by a concurrent/manual sender.
+  const tmp = `${cursorFile}.tmp-${process.pid}`;
   const fd = openSync(tmp, "w", 0o600);
   try {
     writeFileSync(fd, JSON.stringify(cursor));
@@ -598,7 +631,7 @@ export function send(stateDir, ledger) {
         if (already || (bad.hash !== undefined && pendingMalformed.get(malformedKey)?.has(bad.hash))) continue;
         if (bad.worktreeId) stopped.add(badKey);
         else blockedAfterLine = Math.min(blockedAfterLine, bad.line);
-        report.failed.push({ key: badKey, seq: bad.seq ?? bad.line, why: `malformed graph event line ${bad.line} in ${name}` });
+        report.failed.push({ key: badKey, seq: bad.seq ?? bad.line, why: `malformed graph event line ${bad.line} in ${name}${bad.why ? `: ${bad.why}` : ""}` });
         if (bad.hash !== undefined) {
           if (!pendingMalformed.has(malformedKey)) pendingMalformed.set(malformedKey, new Set());
           pendingMalformed.get(malformedKey).add(bad.hash);
@@ -606,6 +639,8 @@ export function send(stateDir, ledger) {
       }
       for (const event of events) {
         const key = `${graphId}/${event.worktreeId}`;
+        // Intentionally before the stopped/cursor skip checks: an already-sent (cursor-skipped) queued->paused
+        // replay must still prove "proposed" for later events this run; a stopped worktree processes none, so marking it is harmless.
         if (event.from === "queued" && (event.to === "paused" || event.to === "failed")) proposedKnown.add(key);
         if (stopped.has(key) || event.seq <= (cursor[key] ?? 0)) continue;
         if ((event._line ?? Infinity) > blockedAfterLine) continue;
@@ -647,6 +682,7 @@ export function send(stateDir, ledger) {
               if (kernelEvent.type === "LAND") {
                 // deriveNodeId escapes hyphens in each part and joins with '/', so distinct
                 // (graphId, worktreeId) pairs can never collide after joining with hyphens.
+                // Receipt ids contain '/' (nodeId is "<graph>/<worktree>"): consumers must not split the ref on '/' beyond the prefix (see README).
                 const id = `rcpt-realm-${nodeId}-${event.seq}`;
                 const detail = `realm graph completion graphId ${graphId} worktreeId ${event.worktreeId} seq ${event.seq} cause ${event.cause ?? ""}`;
                 kernelEvent = { ...kernelEvent, evidenceRef: `${RECEIPT_PREFIX}${id}` };

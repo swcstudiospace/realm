@@ -79,6 +79,9 @@ export function planKernelEvents({ from, to, cause, kernelState }, at) {
     }
     if ((from === "failed" || from === "paused") && to === "queued") {
       if (kernelState === "gated") return { kind: "refused", why: `no kernel mapping for ${from} -> ${to} from gated` };
+      // Unknown kernel state is ambiguous (queued->paused left it proposed, where REPROPOSE wedges in drive()):
+      // refuse retryably like held->failed until the caller supplies kernelState.
+      if (kernelState === undefined) return { kind: "refused", why: `${from} -> queued requires kernelState (from ${from})` };
       return send({ type: "REPROPOSE", at, note: `graph ${from}->${to}` });
     }
     // held -> failed must not lose the failure: the kernel has no held->held edge, so pass back through

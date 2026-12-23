@@ -46,10 +46,26 @@ def _strip_comment_lines(text: str) -> str:
 
 
 def _authorization_scope(text: str) -> str:
-    match = re.search(r"(?m)^\s*authorization\s*\{", text)
-    if not match:
+    # String-aware entry search: a quoted value containing "\nauthorization {" must not win over the real block.
+    start = None
+    in_string, i = False, 0
+    while i < len(text):
+        ch = text[i]
+        if in_string:
+            if ch == "\\":
+                i += 1
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif i == 0 or text[i - 1] == "\n":
+            match = re.match(r"\s*authorization\s*\{", text[i:])
+            if match:
+                start = i + match.end()
+                break
+        i += 1
+    if start is None:
         raise RuntimeError("no authorization block found in NATS config")
-    start = match.end()
     depth, in_string = 1, False
     i = start
     while i < len(text):
@@ -110,7 +126,7 @@ def _top_level_token(scope: str):
             depth += 1
         elif ch == "}":
             depth -= 1
-        elif depth == 0 and (i == 0 or scope[i - 1] in " \t\r\n{;,"):
+        elif depth == 0 and (i == 0 or scope[i - 1] in " \t\r\n{;,}"):
             # Boundary anchor: 'token' glued to a preceding word char (e.g. 'mytoken:') is a
             # longer key/value word, not the authorization token.
             match = re.match(r"token\s*:\s*", scope[i:])
@@ -131,7 +147,8 @@ def extract_token() -> str:
     if token_file:
         try:
             path = Path(token_file)
-            token = path.read_text().strip()
+            # Strip only trailing editor whitespace/newlines, never leading spaces (may be part of the token).
+            token = re.sub(r"(?:\r\n|\r|\n)+$", "", path.read_text()).rstrip(" ")
             if path.stat().st_mode & 0o077:
                 print(f"warning: CONTINUUM_NATS_TOKEN_FILE {token_file} is group/world-readable; chmod 600", file=sys.stderr)
         except OSError as error:

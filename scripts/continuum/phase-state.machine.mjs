@@ -1,7 +1,7 @@
 // Vendored from the estate Graph Phase Continuum kernel (@continuum/kernel 1.0.0): the phase machine, transpiled.
 // Loaded only by send.mjs. Vendored snapshot: no upstream integrity/version check exists, so before
 // upgrading, diff this file against the upstream 1.1.0 machine (guards/transitions) and bump
-// PHASE_MACHINE_VERSION in lockstep. The gated branch is unreachable via mapping.mjs (which never
+// PHASE_MACHINE_VERSION in lockstep. Behaviour is pinned by the conformance vectors in mapping.test.mjs. The gated branch is unreachable via mapping.mjs (which never
 // plans GATE events) but retained for upstream fidelity and snapshot replay.
 import { assign, setup } from "xstate";
 export const PHASE_MACHINE_VERSION = "1.1.0";

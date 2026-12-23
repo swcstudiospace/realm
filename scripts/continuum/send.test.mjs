@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 // Fails loudly (rather than skipping) when dist/ is missing: a skip would report missing coverage as a pass.
 const { appendEvent } = await import(new URL("../../dist/src/session/graph-events.js", import.meta.url));
 const test = nodeTest;
-import { firstCsvField, isCountOne, lit, schemaCreateStatements, send } from "./send.mjs";
+import { firstCsvField, isCountOne, lit, sanitizeSnapshotStrings, schemaCreateStatements, send } from "./send.mjs";
 
 const SENDER = join(dirname(fileURLToPath(import.meta.url)), "send.mjs");
 
@@ -571,7 +571,7 @@ test("malformed line from another graph does not stop this graph's worktree", (t
   writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(1, "queued", "running"), foreign, ev(2, "running", "waiting")].join("\n") + "\n");
   const { ledger } = memoryLedger();
   const first = send(stateDir, ledger);
-  assert.ok(first.failed.some((f) => f.key === "g/?"), JSON.stringify(first));
+  assert.ok(first.failed.some((f) => f.key === "g/?" && /graphId mismatch: line has other, file is g/.test(f.why)), JSON.stringify(first));
   assert.ok(!first.failed.some((f) => f.key === "g/w1"));
   assert.equal(send(stateDir, ledger).sent, 1);
 });
@@ -593,6 +593,61 @@ test("truncated replay with later history but unknown pre-state refuses instead 
   const replay = send(stateDir, ledger);
   assert.equal(replay.sent, 0);
   assert.ok(replay.refused.some((f) => f.seq === 3), JSON.stringify(replay));
+});
+
+test("saveSnapshot failure after successful publish retries without duplicating transitions", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [["w1", "queued", "running"]]);
+  const { ledger, transitions, published } = memoryLedger();
+  const origSave = ledger.saveSnapshot;
+  let failSave = true;
+  ledger.saveSnapshot = (...args) => { if (failSave) { failSave = false; throw new Error("snapshot store unavailable"); } return origSave(...args); };
+  const first = send(stateDir, ledger);
+  assert.equal(first.failed.length, 1);
+  assert.match(first.failed[0].why, /snapshot store unavailable/);
+  assert.equal(transitions.size, 1); // record+publish landed, only snapshot is missing
+  assert.deepEqual(published, ["g/w1:1"]);
+  const second = send(stateDir, ledger);
+  assert.deepEqual(second.refused, []);
+  assert.equal(transitions.size, 1);
+  assert.equal(second.sent, 1);
+});
+
+test("blank log lines are skipped silently, not malformed", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  const at = "2026-12-23T00:00:00.000Z";
+  const ev = (seq, from, to) => JSON.stringify({ graphId: "g", seq, worktreeId: "w1", from, to, at });
+  writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(1, "queued", "running"), "", ev(2, "running", "waiting")].join("\n") + "\n\n");
+  const { ledger, transitions } = memoryLedger();
+  const report = send(stateDir, ledger);
+  assert.deepEqual(report.failed, []);
+  assert.equal(transitions.size, 2);
+});
+
+test("cursor-loss replay starting mid-log at paused->running resumes from the held snapshot", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [["w1", "queued", "running"], ["w1", "running", "paused"]]);
+  const { ledger, transitions } = memoryLedger();
+  assert.equal(send(stateDir, ledger).sent, 2); // snapshot now held (not proposed)
+  const logFile = join(stateDir, "graph-events", "g.jsonl");
+  const lines = readFileSync(logFile, "utf8").trim().split("\n");
+  const resumed = JSON.stringify({ graphId: "g", seq: 3, worktreeId: "w1", from: "paused", to: "running", at: "2026-12-23T00:01:00.000Z" });
+  writeFileSync(logFile, [resumed].join("\n") + "\n"); // log now starts at seq 3; no queued->paused proof in-loop
+  rmSync(join(stateDir, "continuum", "cursor.json"));
+  const replay = send(stateDir, ledger);
+  assert.deepEqual(replay.refused, []);
+  assert.deepEqual([...transitions.values()].map((r) => r.event), ["ACTIVATE", "HOLD", "RESUME"]);
+});
+
+test("schemaCreateStatements keeps -- inside a DEFAULT expression (not a comment without following whitespace)", () => {
+  const statements = schemaCreateStatements("CREATE TABLE d (n INT DEFAULT 1--2, m INT);");
+  assert.equal(statements.length, 1);
+  assert.ok(statements[0].includes("1--2") && statements[0].includes("m INT"), statements[0]);
+});
+
+test("loaded snapshots are lone-surrogate sanitised once (lit no longer mutates them)", () => {
+  assert.deepEqual(sanitizeSnapshotStrings({ context: { holdReason: "a\ud800b", history: ["x\udc00y"] } }), { context: { holdReason: "a\uFFFDb", history: ["x\uFFFDy"] } });
 });
 
 test("non-object cursor JSON is the documented corrupt-cursor error", (t) => {

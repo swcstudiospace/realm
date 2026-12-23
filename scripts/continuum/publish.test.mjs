@@ -54,4 +54,15 @@ test("token file trailing whitespace from editors is stripped, not wedging", (t)
   writeFileSync(file, "secret-token \n");
   const token = py(`${LOAD}print(mod.extract_token())`, { CONTINUUM_NATS_TOKEN_FILE: file });
   assert.equal(token, "secret-token");
+  // Leading spaces are part of the token and must survive (only trailing editor whitespace is stripped).
+  writeFileSync(file, "  lead-token\n");
+  assert.equal(py(`${LOAD}print(repr(mod.extract_token()))`, { CONTINUUM_NATS_TOKEN_FILE: file }), "'  lead-token'");
+});
+
+test("authorization block search is string-aware and } is a token boundary", () => {
+  const scopeOf = (conf) => py(`${LOAD}print(mod._top_level_token(mod._authorization_scope(${JSON.stringify(conf)})))`);
+  // A quoted value containing a fake authorization block must not win over the real one.
+  assert.equal(scopeOf('description: "x\\nauthorization { token: fake }"\nauthorization { token: real }'), "real");
+  // token immediately after a nested block's closing brace on the same line.
+  assert.equal(scopeOf("authorization { users { name: x }token: right }"), "right");
 });

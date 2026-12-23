@@ -22,3 +22,16 @@ window, so a retry after the window can duplicate the message: consumers must de
 It needs `bendsql`, a python with `nats-py`, the Databend password file and the NATS token; the header of
 `send.mjs` and `publish.py` list the environment variables. The password reaches `bendsql` in `BENDSQL_DSN`,
 never on its command line.
+
+Receipt ids are `rcpt-realm-<nodeId>-<seq>` where `nodeId` is `<graph>/<worktree>`, so receipt ids (and refs
+`ledger://receipts/<id>`) contain a `/`: consumers must take everything after the prefix as the id, not split on `/`.
+
+Queries reach `bendsql` as a single `--query` argv argument, and `saveSnapshot` persists the full history JSON,
+so a long-lived node's snapshot grows without bound until it nears Linux's ~128KiB single-argument limit; the
+sender then fails descriptively instead of with a generic argv error. Compact/rotate such a node's snapshot
+(or move queries to stdin) before it reaches that ceiling.
+
+Vendored-machine fidelity (kernel 1.0.0 / machine 1.1.0) is pinned by conformance vectors in `mapping.test.mjs`
+that drive `phase-state.machine.mjs` directly; there is still no upstream hash check, so re-verify those vectors
+against upstream when bumping `PHASE_MACHINE_VERSION`. `xstate` stays a runtime dependency (not dev) because the
+sender is run as a standalone `node` script after a production `npm ci --omit=dev`, where devDependencies are absent.
