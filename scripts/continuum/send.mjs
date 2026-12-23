@@ -13,7 +13,7 @@
 //   CONTINUUM_PYTHON     python with nats-py (default: python3)
 //   CONTINUUM_NATS_URL, CONTINUUM_NATS_TOKEN_FILE, CONTINUUM_NATS_CONF  read by publish.py
 
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -81,7 +81,9 @@ export const isCountOne = (field) => {
 function readEvents(file, graphId) {
   const events = [];
   const malformed = [];
-  const lines = readFileSync(file, "utf8").split("\n");
+  // Strip a leading UTF-8 BOM (editor/foreign-writer artefact): JSON.parse would fail on the
+  // first line otherwise, and its remembered hash would then skip that transition on later runs.
+  const lines = readFileSync(file, "utf8").replace(/^\uFEFF/, "").split("\n");
   const lastSeqByWorktree = new Map();
   lines.forEach((line, index) => {
     // Hash the CR-normalised line (computed lazily, only for malformed lines) so a CRLF<->LF
@@ -220,22 +222,31 @@ function planeLedger(env) {
   // The DSN carries the password, so it goes in the environment: an argv is readable by every local user.
   // Minimal env: do not spread the sender's whole environment (CONTINUUM_* secrets/config) to bendsql.
   const childEnv = { BENDSQL_DSN: `databend://omega_prime:${strictPassword}@127.0.0.1:18000/default?sslmode=disable` };
+  // PATH/HOME-class variables only: publish.py must never see BENDSQL_DSN (it carries the password).
+  const plainEnv = {};
   for (const key of ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TERM", "TMPDIR", "TZ"]) {
-    if (env[key] !== undefined) childEnv[key] = env[key];
+    if (env[key] !== undefined) plainEnv[key] = env[key];
   }
+  Object.assign(childEnv, plainEnv);
+  // Redact every plausible rendering (strict/standard-encoded and raw/decoded), longest first.
+  const redact = (text) => {
+    let out = String(text);
+    for (const variant of [...new Set([strictPassword, encodedPassword, password])].filter(Boolean).sort((a, b) => b.length - a.length))
+      out = out.replaceAll(variant, "***");
+    return out;
+  };
   const run = (command, args, options) => {
-    try {
-      return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options }).trim();
-    } catch (error) {
-      let detail = String(error.stderr || error.message);
-      // Redact every plausible rendering (strict/standard-encoded and raw/decoded), longest first.
-      for (const variant of [...new Set([strictPassword, encodedPassword, password])].filter(Boolean).sort((a, b) => b.length - a.length))
-        detail = detail.replaceAll(variant, "***");
-      detail = detail.slice(0, 500);
+    const result = spawnSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options });
+    if (result.error || result.status !== 0) {
+      const detail = redact(result.stderr || result.error?.message || `exited with signal ${result.signal}`).slice(0, 500);
       // No {cause: error}: Node prints the cause chain (incl. the child's stderr/message, which
       // may echo the DSN) on uncaught errors, re-exposing the password the redaction hid.
       throw new Error(`${basename(command)} failed: ${detail}`);
     }
+    // Forward success stderr (e.g. publish.py's token-file permissions warning) instead of discarding it.
+    const stderr = String(result.stderr ?? "").trim();
+    if (stderr) process.stderr.write(`${redact(stderr)}\n`);
+    return String(result.stdout ?? "").trim();
   };
   // bendsql takes the whole query (incl. the unbounded snapshot-history JSON) as one argv string: Linux caps a
   // single argument at ~128KiB, past which every run would fail with a generic "Argument list too long".
@@ -314,7 +325,7 @@ function planeLedger(env) {
         writeFileSync(file, JSON.stringify(payload), { mode: 0o600 });
         // publish.py needs only PATH/HOME-class vars plus its three CONTINUUM_NATS_* settings; never spread
         // the sender's full environment (cloud creds/other secrets would leak to the child and /proc/<pid>/environ).
-        const publishEnv = { ...childEnv };
+        const publishEnv = { ...plainEnv };
         for (const key of ["CONTINUUM_NATS_URL", "CONTINUUM_NATS_TOKEN_FILE", "CONTINUUM_NATS_CONF"])
           if (env[key] !== undefined) publishEnv[key] = env[key];
         run(env.CONTINUUM_PYTHON ?? "python3", [join(HERE, "publish.py"), `continuum.machine.${nodeId}`, file, `${nodeId}:${seq}`], { env: publishEnv });
@@ -326,7 +337,8 @@ function planeLedger(env) {
       // One statement, upserting on UNIQUE(node_id): DELETE+INSERT in two bendsql calls is not atomic, and a
       // crash/concurrent sender between them would leave no snapshot (loadSnapshot -> kernelStateOf falls back
       // to proposed, so a held->failed/paused->running retry could plan ACTIVATE instead of RESUME+HOLD).
-      const values = `(${lit(nodeId)}, ${lit(graphId)}, ${lit(state)}, ${lit(context.gateQuestion)}, ${lit(context.holdReason)}, ${lit(context.holdOrigin)}, ${lit(JSON.stringify(snapshot))}, ${lit(`${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`)}, ${lit(at)})`;
+      const litOrNull = (value) => (value ? lit(value) : "NULL");
+      const values = `(${lit(nodeId)}, ${lit(graphId)}, ${lit(state)}, ${litOrNull(context.gateQuestion)}, ${litOrNull(context.holdReason)}, ${litOrNull(context.holdOrigin)}, ${lit(JSON.stringify(snapshot))}, ${lit(`${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`)}, ${lit(at)})`;
       sql(
         `INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES ${values} ON DUPLICATE KEY UPDATE graph_id = VALUES(graph_id), state = VALUES(state), gate_question = VALUES(gate_question), hold_reason = VALUES(hold_reason), hold_origin = VALUES(hold_origin), snapshot = VALUES(snapshot), kernel_version = VALUES(kernel_version), saved_at = VALUES(saved_at)`,
       );
@@ -411,17 +423,23 @@ function withLock(lock, run) {
   let myIno;
   let staleAttempts = 0;
   // Clear orphan .tmp-/.stale- lock files left by crashed processes, but only when old (>30s, so a
-  // creator mid-link is never raced), content still names the dead pid in the filename (pid reuse by
-  // an unrelated process is alive, hence kept), and the inode/mtime are unchanged at deletion time.
+  // creator mid-link is never raced) and the inode/mtime are unchanged at deletion time. A .tmp-<pid>
+  // file is named for (and contains) its creator pid, so both must be that dead pid. A .stale-<pid>
+  // file is named for the renamer pid but contains the previous holder's pid, so only the contents
+  // pid must be dead (pid reuse by an unrelated process is alive, hence kept); the renamer may be alive.
   try {
     for (const name of readdirSync(dirname(lock))) {
-      const match = name.match(new RegExp(`^${basename(lock).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.(?:tmp|stale)-(\\d+)$`));
-      if (!match || isAlive(Number(match[1]))) continue;
+      const match = name.match(new RegExp(`^${basename(lock).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\.(tmp|stale)-(\\d+)$`));
+      if (!match) continue;
+      const [, kind, namePid] = match;
+      if (kind === "tmp" && isAlive(Number(namePid))) continue;
       const candidate = join(dirname(lock), name);
       try {
         const before = statSync(candidate);
         if (Date.now() - before.mtimeMs < 30_000) continue;
-        if (readFileSync(candidate, "utf8").trim() !== match[1]) continue;
+        const content = readFileSync(candidate, "utf8").trim();
+        if (kind === "tmp" && content !== namePid) continue;
+        if (kind === "stale" && /^\d+$/.test(content) && isAlive(Number(content))) continue;
         const again = statSync(candidate);
         if (again.ino !== before.ino || again.mtimeMs !== before.mtimeMs) continue;
         // Re-check immediately before deletion: a pid-reusing creator may have replaced the file since `again`.

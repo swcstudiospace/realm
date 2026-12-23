@@ -136,7 +136,7 @@ if (query.includes("SELECT snapshot FROM continuum_snapshots")) {
     .filter((q) => q.includes("INSERT INTO continuum_snapshots")).at(-1);
   if (saved) {
     const literals = [...saved.matchAll(/'((?:\\\\.|''|[^'\\\\])*)'/g)].map((m) => m[1].replace(/\\\\(.)|''/g, (_, c) => c ?? "'"));
-    const v = literals[6] ?? "";
+    const v = literals[3] ?? "";
     process.stdout.write(v.includes('"') ? '"' + v.replaceAll('"', '""') + '"' : v);
   }
 }
@@ -171,7 +171,7 @@ if (query.includes("SELECT snapshot FROM continuum_snapshots")) {
   const savedSnapshots = queries.split("\n").filter(Boolean).map((line) => JSON.parse(line))
     .filter((q) => q.includes("INSERT INTO continuum_snapshots"));
   const snapLiterals = [...savedSnapshots.at(-1).matchAll(/'((?:\\.|''|[^'\\])*)'/g)].map((m) => m[1].replace(/\\(.)|''/g, (_, c) => c ?? "'"));
-  const persisted = JSON.parse(snapLiterals[6]);
+  const persisted = JSON.parse(snapLiterals[5]);
   assert.equal(typeof persisted.value, "string");
   assert.equal(persisted.value, "held");
   assert.equal(persisted.context.history.length, 2);
