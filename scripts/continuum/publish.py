@@ -108,7 +108,9 @@ def extract_token() -> str:
     token_file = os.environ.get("CONTINUUM_NATS_TOKEN_FILE")
     if token_file:
         try:
-            token = Path(token_file).read_text().strip()
+            token = Path(token_file).read_text().rstrip("\r\n")
+            if token != token.strip():
+                raise RuntimeError(f"CONTINUUM_NATS_TOKEN_FILE {token_file} contains leading/trailing whitespace")
         except OSError as error:
             raise RuntimeError(f"cannot read CONTINUUM_NATS_TOKEN_FILE {token_file}: {error.strerror or error}") from None
         if not token:
@@ -126,12 +128,20 @@ def extract_token() -> str:
 
 
 async def main() -> None:
+    if len(sys.argv) != 4:
+        print("usage: publish.py <subject> <json-file> <msg-id>", file=sys.stderr)
+        raise SystemExit(2)
     subject, path, msg_id = sys.argv[1], sys.argv[2], sys.argv[3]
+    try:
+        payload = Path(path).read_bytes()
+    except OSError as error:
+        print(f"cannot read payload file {path}: {error.strerror or error}", file=sys.stderr)
+        raise SystemExit(1) from None
     import nats
 
     nc = await nats.connect(NATS_URL, token=extract_token(), max_reconnect_attempts=2, connect_timeout=10)
     try:
-        ack = await nc.jetstream().publish(subject, Path(path).read_bytes(), headers={"Nats-Msg-Id": msg_id})
+        ack = await nc.jetstream().publish(subject, payload, headers={"Nats-Msg-Id": msg_id})
         print(f"published {subject} seq={ack.seq} stream={ack.stream}")
     finally:
         await nc.close()

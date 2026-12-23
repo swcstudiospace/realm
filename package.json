@@ -58,7 +58,7 @@
     "test:coverage": "tsc -p tsconfig.json && node scripts/check/coverage.mjs",
     "build": "tsc -p tsconfig.json && node scripts/build/build-launcher.mjs",
     "build:launcher": "node scripts/build/build-launcher.mjs",
-    "test:scripts": "tsc -p tsconfig.json && node --test \"scripts/**/*.test.mjs\"",
+    "test:scripts": "node --test \"scripts/**/*.test.mjs\"",
     "check:docs": "node scripts/check/host-paths.mjs && node scripts/check/agents-sync.mjs && node scripts/check/default-mode.mjs",
     "check:mcp": "node scripts/check/mcp-smoke.mjs",
     "check:pack": "node scripts/check/pack-smoke.mjs",

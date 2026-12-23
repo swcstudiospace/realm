@@ -380,3 +380,61 @@ test("cause null/empty/overlong is normalised, not malformed, and repeated same-
   assert.deepEqual([...transitions.values()].map((r) => r.event), ["ACTIVATE", "HOLD", "RESUME", "HOLD"]);
   assert.ok([...transitions.values()].at(-1).note.length <= 1024);
 });
+
+test("malformed line with no worktreeId stops later lines this run, then progresses next run", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  const at = "2026-12-23T00:00:00.000Z";
+  const ev = (seq, from, to) => JSON.stringify({ graphId: "g", seq, worktreeId: "w1", from, to, at });
+  writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(1, "queued", "running"), "{bad", ev(2, "running", "waiting")].join("\n") + "\n");
+  const { ledger, transitions } = memoryLedger();
+  const first = send(stateDir, ledger);
+  assert.equal(first.sent, 1);
+  assert.ok(first.failed.some((f) => f.key === "g/?" && /malformed/.test(f.why)), JSON.stringify(first));
+  assert.equal(transitions.size, 1);
+  const second = send(stateDir, ledger);
+  assert.equal(second.sent, 1);
+  assert.equal(transitions.size, 2);
+});
+
+test("lock release keeps a successor's lock recreated with the same pid (inode differs)", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [["w1", "queued", "running"]]);
+  const mem = memoryLedger();
+  const lock = join(stateDir, "continuum", "sender.lock");
+  const origPublish = mem.ledger.publish.bind(mem.ledger);
+  mem.ledger.publish = (...args) => {
+    rmSync(lock, { force: true });
+    writeFileSync(lock, String(process.pid));
+    return origPublish(...args);
+  };
+  assert.equal(send(stateDir, mem.ledger).sent, 1);
+  assert.equal(readFileSync(lock, "utf8"), String(process.pid));
+});
+
+test("astral cause at the truncation boundary and lone surrogates are normalised, not wedged", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "graph-events"), { recursive: true });
+  const at = "2026-12-23T00:00:00.000Z";
+  const ev = (seq, from, to, cause) => JSON.stringify({ graphId: "g", seq, worktreeId: "w1", from, to, at, cause });
+  const cause = "x".repeat(1023) + "\uD83D\uDE00" + "tail";
+  writeFileSync(join(stateDir, "graph-events", "g.jsonl"), [ev(1, "queued", "running"), ev(2, "running", "waiting", cause), ev(3, "waiting", "running", "a\ud800b")].join("\n") + "\n");
+  const { ledger, transitions } = memoryLedger();
+  const report = send(stateDir, ledger);
+  assert.deepEqual(report.failed, []);
+  const notes = [...transitions.values()].map((r) => r.note ?? "");
+  assert.ok(notes[1].includes("\uD83D\uDE00"), notes[1].slice(-10));
+  assert.ok([...notes[1]].length <= 1024);
+  assert.ok(!notes[1].includes("\uFFFD"));
+});
+
+test("already-applied replay after saveSnapshot is not counted as sent", (t) => {
+  const stateDir = scratch(t);
+  record(stateDir, [["w1", "queued", "running"]]);
+  const { ledger, transitions } = memoryLedger();
+  assert.equal(send(stateDir, ledger).sent, 1);
+  rmSync(join(stateDir, "continuum", "cursor.json"));
+  const replay = send(stateDir, ledger);
+  assert.equal(replay.sent, 0);
+  assert.equal(transitions.size, 1);
+});

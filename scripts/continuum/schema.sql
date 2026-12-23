@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS continuum_transitions (
 -- One row per node: the node's current machine snapshot. A CACHE, never
 -- the truth — the truth is continuum_transitions, and every snapshot must
 -- be reproducible by replaying it (conformance K8/K10). Replaced in place
--- by the driver after each transition (DELETE + INSERT, as Delta W7).
+-- by the driver after each transition with a single INSERT ... ON DUPLICATE
+-- KEY UPDATE statement (never a separate DELETE + INSERT, which is not atomic).
 CREATE TABLE IF NOT EXISTS continuum_snapshots (
     node_id       VARCHAR NOT NULL UNIQUE,
     graph_id      VARCHAR,

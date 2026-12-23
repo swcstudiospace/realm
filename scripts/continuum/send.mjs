@@ -36,8 +36,14 @@ const RECEIPT_PREFIX = "ledger://receipts/";
 // Control characters are escaped too, so a free-text cause from the graph log can never put a raw newline (or
 // other control character) into the --query argument where client-side statement splitting could act on it.
 const CONTROL_ESCAPES = { "\0": "\\0", "\b": "\\b", "\f": "\\f", "\v": "\\v", "\n": "\\n", "\r": "\\r", "\t": "\\t" };
+// Lone surrogates (e.g. from a "\ud800" escape in the log) mangle when encoded for SQL/argv; replace with U+FFFD.
+const replaceLoneSurrogates = (s) => s.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD");
+// Truncate by code point (never split a surrogate pair) and replace controls lit() must reject, so a cosmetic
+// cause can never wedge its worktree with a retryable lit() throw on every run.
+const sanitizeCause = (s) =>
+  replaceLoneSurrogates([...s].slice(0, CAUSE_MAX_CHARS).join("")).replace(/[\u0001-\u0008\u000e-\u001f\u007f]/g, "\uFFFD");
 const lit = (value) =>
-  `'${String(value ?? "")
+  `'${replaceLoneSurrogates(String(value ?? ""))
     .replaceAll("\\", "\\\\")
     .replaceAll("'", "''")
     .replace(/[\u0000-\u001f\u007f]/g, (ch) => {
@@ -72,7 +78,7 @@ function readEvents(file, graphId) {
     // null/empty/overlong causes, but a legacy or foreign writer may. Normalise instead of
     // classifying the whole transition malformed, which would drop it and stop its worktree.
     const cause =
-      typeof record?.cause === "string" && record.cause.length > 0 ? record.cause.slice(0, CAUSE_MAX_CHARS) : undefined;
+      typeof record?.cause === "string" && record.cause.length > 0 ? sanitizeCause(record.cause) : undefined;
     const wellFormed =
       record?.graphId === graphId &&
       Number.isInteger(record.seq) &&
@@ -82,7 +88,7 @@ function readEvents(file, graphId) {
       GRAPH_STATES.has(record.from) &&
       GRAPH_STATES.has(record.to) &&
       validAt(record.at);
-    if (wellFormed) events.push(cause === undefined ? { ...record, cause: undefined } : { ...record, cause });
+    if (wellFormed) events.push({ ...record, cause, _line: index + 1 });
     else
       malformed.push({
         line: index + 1,
@@ -238,16 +244,22 @@ function planeLedger(env) {
       }
     },
     saveSnapshot({ nodeId, graphId, state, context, snapshot, at }) {
-      sql(`DELETE FROM continuum_snapshots WHERE node_id = ${lit(nodeId)}`);
+      // One statement, upserting on UNIQUE(node_id): DELETE+INSERT in two bendsql calls is not atomic, and a
+      // crash/concurrent sender between them would leave no snapshot (loadSnapshot -> kernelStateOf falls back
+      // to proposed, so a held->failed/paused->running retry could plan ACTIVATE instead of RESUME+HOLD).
+      const values = `(${lit(nodeId)}, ${lit(graphId)}, ${lit(state)}, ${lit(context.gateQuestion)}, ${lit(context.holdReason)}, ${lit(context.holdOrigin)}, ${lit(JSON.stringify(snapshot))}, ${lit(`${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`)}, ${lit(at)})`;
       sql(
-        `INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES (${lit(nodeId)}, ${lit(graphId)}, ${lit(state)}, ${lit(context.gateQuestion)}, ${lit(context.holdReason)}, ${lit(context.holdOrigin)}, ${lit(JSON.stringify(snapshot))}, ${lit(`${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`)}, ${lit(at)})`,
+        `INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES ${values} ON DUPLICATE KEY UPDATE graph_id = VALUES(graph_id), state = VALUES(state), gate_question = VALUES(gate_question), hold_reason = VALUES(hold_reason), hold_origin = VALUES(hold_origin), snapshot = VALUES(snapshot), kernel_version = VALUES(kernel_version), saved_at = VALUES(saved_at)`,
       );
     },
   };
 }
 
 // One kernel event under the driver discipline (SPEC 6): a refusal records nothing; a LAND ref must resolve first.
-// Returns the refusal reason, or undefined once the transition is recorded, published and saved.
+// Returns the refusal reason, undefined once the transition is recorded, published and saved this run, or
+// ALREADY_APPLIED when a saved snapshot proves a previous run already did all three (record->publish->snapshot
+// order, the sender lock, and the atomic snapshot make that proof sound) so this run must not count it sent.
+const ALREADY_APPLIED = Symbol("already-applied");
 function drive(ledger, nodeId, graphId, event, onAccepted) {
   if (event.type === "LAND") {
     // A LAND reaching drive() without a seeded ref (e.g. planKernelEvents emits evidenceRef:"") has no
@@ -266,7 +278,7 @@ function drive(ledger, nodeId, graphId, event, onAccepted) {
   // A per-graph-event ref (graph seq + sub-event index) identifies this exact sub-event anywhere in
   // history, so a distinct later event with the same type+at is never mistaken for an applied one,
   // and a partially applied multi-event plan skips only the sub-events already recorded.
-  if (event.ref && actor.getSnapshot().context.history.some((entry) => entry.ref === event.ref)) return undefined;
+  if (event.ref && actor.getSnapshot().context.history.some((entry) => entry.ref === event.ref)) return ALREADY_APPLIED;
   // No ref: only the last entry matching type+at proves nothing (distinct events routinely share both,
   // and LAND history carries the evidence in note, not ref), so never skip on it — let the machine
   // refuse a true replay retryably instead of silently dropping a distinct second event.
@@ -304,6 +316,7 @@ function withLock(lock, run) {
   const tmpLock = `${lock}.tmp-${mine}`;
   const sleepBriefly = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
   let acquired = false;
+  let myIno;
   let staleAttempts = 0;
   // Clear tmp lock files left by crashed creators (their pid is dead), so they do not accumulate.
   try {
@@ -321,7 +334,7 @@ function withLock(lock, run) {
       } finally {
         rmSync(tmpLock, { force: true });
       }
-      if (acquired) break;
+      if (acquired) { try { myIno = statSync(lock).ino; } catch {} break; }
       throw Object.assign(new Error("lock exists"), { code: "EEXIST" });
     } catch (error) {
       if (error.code !== "EEXIST") throw new Error(`another sender holds ${lock}`, { cause: error });
@@ -382,7 +395,9 @@ function withLock(lock, run) {
     return run();
   } finally {
     try {
-      if (readFileSync(lock, "utf8").trim() === mine) rmSync(lock, { force: true });
+      // Content alone is not proof: a successor could unlink+recreate the lock with the same pid string.
+      // Only remove the exact inode we created.
+      if (statSync(lock).ino === myIno && readFileSync(lock, "utf8").trim() === mine) rmSync(lock, { force: true });
     } catch {}
   }
 }
@@ -452,6 +467,11 @@ export function send(stateDir, ledger) {
     for (const name of logs) {
       const graphId = basename(name, ".jsonl");
       const { events, malformed } = readEvents(join(eventsDir, name), graphId);
+      // A malformed line with no parseable worktreeId cannot stop just its worktree, so it stops every
+      // later line in this file for the rest of the run (cursor untouched): sending them would drive the
+      // kernel machine out of order past a corrupt line. Once the hash is remembered (end of run) the next
+      // run progresses, as with a known-worktree malformed line.
+      let blockedAfterLine = Infinity;
       for (const bad of malformed) {
         const badKey = bad.worktreeId ? `${graphId}/${bad.worktreeId}` : `${graphId}/?`;
         // Remember malformed lines by content hash, not line number: a rewritten/reordered log or a
@@ -464,6 +484,7 @@ export function send(stateDir, ledger) {
         const already = Array.isArray(seen) ? (bad.hash !== undefined && seen.includes(bad.hash)) : bad.line <= (seen ?? 0);
         if (already || (bad.hash !== undefined && pendingMalformed.get(malformedKey)?.has(bad.hash))) continue;
         if (bad.worktreeId) stopped.add(badKey);
+        else blockedAfterLine = Math.min(blockedAfterLine, bad.line);
         report.failed.push({ key: badKey, seq: bad.seq ?? bad.line, why: `malformed graph event line ${bad.line} in ${name}` });
         if (bad.hash !== undefined) {
           if (!pendingMalformed.has(malformedKey)) pendingMalformed.set(malformedKey, new Set());
@@ -473,6 +494,7 @@ export function send(stateDir, ledger) {
       for (const event of events) {
         const key = `${graphId}/${event.worktreeId}`;
         if (stopped.has(key) || event.seq <= (cursor[key] ?? 0)) continue;
+        if ((event._line ?? Infinity) > blockedAfterLine) continue;
         let blocked = false;
         try {
           // A held graph state does not tell us the kernel state: a hold from proposed is a no-op there
@@ -505,7 +527,8 @@ export function send(stateDir, ledger) {
               }
               const ref = `${key}#${event.seq}:${index}:${kernelEvent.type}`;
               const refusal = drive(ledger, deriveNodeId(graphId, event.worktreeId), graphId, { ...kernelEvent, ref }, seed);
-              if (refusal) {
+              if (refusal === ALREADY_APPLIED) report.noop += 1;
+              else if (refusal) {
                 blocked = true;
                 stopped.add(key);
                 report.refused.push({ key, seq: event.seq, why: refusal });
