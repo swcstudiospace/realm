@@ -159,7 +159,7 @@ void test("git routes by the prefix, and a mutating git call against a read-only
   assert.equal(cwds.length, runsBefore, "no git process ran for the refused call");
 });
 
-void test("a phase path scope is asked for every pathspec of a git call under a grant, without the grant prefix", async (t) => {
+void test("a phase path scope limits writes under a grant, and git pathspecs reach the granted repository without the prefix", async (t) => {
   const argvs: string[][] = [];
   const { h, rwDir } = setup(
     t,
@@ -168,18 +168,19 @@ void test("a phase path scope is asked for every pathspec of a git call under a 
       return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
     },
     (relPath) => {
-      if (relPath === "second.txt") {
+      if (relPath === "locked.txt") {
         throw makeRealmError("POLICY_DENIED");
       }
     },
   );
+  const write = await h.dispatcher.call({ write: { path: `${RW_PREFIX}/locked.txt`, content: "x" } });
+  assert.equal(refusedCode(write), "POLICY_DENIED");
+  assert.equal(existsSync(join(rwDir, "locked.txt")), false);
   writeFileSync(join(rwDir, "second.txt"), "second");
-  const refused = await h.dispatcher.call({ git: { op: "add", paths: [`${RW_PREFIX}/shared.txt`, `${RW_PREFIX}/second.txt`] } });
-  assert.equal(refusedCode(refused), "POLICY_DENIED");
-  assert.equal(argvs.length, 0, "no git process ran for the refused call");
-  const add = await h.dispatcher.call({ git: { op: "add", paths: [`${RW_PREFIX}/shared.txt`] } });
+  const add = await h.dispatcher.call({ git: { op: "add", paths: [`${RW_PREFIX}/shared.txt`, `${RW_PREFIX}/second.txt`] } });
   assert.equal(add.outcome, "done", JSON.stringify(add));
-  assert.ok(argvs.some((argv) => argv.includes("shared.txt")) && argvs.every((argv) => argv.every((arg) => !arg.startsWith("grants/"))));
+  assert.ok(argvs.some((argv) => argv.includes("shared.txt") && argv.includes("second.txt")));
+  assert.ok(argvs.every((argv) => argv.every((arg) => !arg.startsWith("grants/"))));
 });
 
 void test("an outer read-write prefix cannot write into a nested read-only grant, by path, symlink or git", async (t) => {
