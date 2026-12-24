@@ -1,12 +1,12 @@
-// The sender against graph logs written by the real appendEvent (needs `npm run build`).
+// The sender against ledgers written by the real continuum API (needs `npm run build`).
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { appendEvent } from "../../dist/src/session/graph-events.js";
+import { openContinuum } from "../../dist/src/continuum/ledger.js";
 import { send } from "./send.mjs";
 
 const SENDER = join(dirname(fileURLToPath(import.meta.url)), "send.mjs");
@@ -17,104 +17,118 @@ function scratch(t) {
   return dir;
 }
 
-function record(stateDir, moves) {
-  for (const [worktreeId, from, to, cause] of moves) {
-    appendEvent(stateDir, "g", { worktreeId, from, to, ...(cause === undefined ? {} : { cause }) });
-  }
+function started(stateDir, nodeId, resolveEvidence) {
+  const ledger = openContinuum({ stateDir, resolveEvidence });
+  ledger.propose("g", nodeId, { title: nodeId, owner: "test" });
+  ledger.activate("g", nodeId);
+  return ledger;
 }
 
-// An in-memory ledger with the same contract as the plane one.
-function memoryLedger() {
+// An in-memory plane with the same contract as the real one. Receipts exist only when a test adds them.
+function memoryPlane() {
   const transitions = new Map();
   const snapshots = new Map();
-  const receipts = new Set();
   const published = [];
-  const ledger = {
+  const receipts = new Set();
+  const plane = {
     failNextPublish: false,
     ensureSchema() {},
     ensureGraph() {},
-    seedReceipt: ({ id }) => receipts.add(id),
     hasReceipt: (id) => receipts.has(id),
-    loadSnapshot: (nodeId) => (snapshots.has(nodeId) ? JSON.parse(snapshots.get(nodeId)) : undefined),
-    recordTransition: (row) => transitions.set(`${row.nodeId}#${row.seq}`, row),
+    recordTransition(row) {
+      const key = `${row.nodeId}#${row.seq}`;
+      const held = transitions.get(key);
+      if (held !== undefined && held.event !== row.event) throw new Error(`conflicting row ${row.seq}`);
+      transitions.set(key, held ?? row);
+    },
     publish(nodeId, seq) {
-      if (ledger.failNextPublish) {
-        ledger.failNextPublish = false;
+      if (plane.failNextPublish) {
+        plane.failNextPublish = false;
         throw new Error("jetstream unavailable");
       }
-      published.push(`${nodeId}:${seq}`);
+      published.push(`${nodeId.split("/")[1]}:${seq}`);
     },
-    saveSnapshot: ({ nodeId, snapshot }) => snapshots.set(nodeId, JSON.stringify(snapshot)),
+    saveSnapshot: (saved) => snapshots.set(saved.nodeId.split("/")[1], saved),
   };
-  return { ledger, transitions, published };
+  return { plane, transitions, snapshots, published, receipts };
 }
 
-test("a worktree's lifecycle is sent once, in order", (t) => {
+test("a node's transitions are sent once, in order, with a restorable snapshot", async (t) => {
   const stateDir = scratch(t);
-  record(stateDir, [
-    ["w1", "queued", "running"],
-    ["w1", "running", "reconciling"],
-    ["w1", "reconciling", "running"],
-    ["w1", "running", "waiting"],
-    ["w1", "waiting", "running"],
-    ["w1", "running", "completed"],
-  ]);
-  const { ledger, transitions } = memoryLedger();
-  assert.deepEqual(send(stateDir, ledger), { sent: 4, noop: 2, refused: [], failed: [], skipped: [] });
+  const ledger = started(stateDir, "n", () => true);
+  ledger.gate("g", "n", "ship?");
+  ledger.hold("g", "n", { reason: "later" });
+  ledger.resume("g", "n");
+  ledger.approve("g", "n");
+  await ledger.land("g", "n", "receipt:abc");
+  const { plane, transitions, snapshots } = memoryPlane();
+  assert.deepEqual(send(stateDir, plane), { sent: 6, failed: [] });
   assert.deepEqual(
-    [...transitions.values()].map((row) => [row.seq, row.event, row.to, row.evidenceRef]),
+    [...transitions.values()].map((row) => [row.seq, row.event, row.to, row.origin, row.evidenceRef]),
     [
-      [1, "ACTIVATE", "active", ""],
-      [2, "HOLD", "held", ""],
-      [3, "RESUME", "active", ""],
-      [4, "LAND", "landed", "ledger://receipts/rcpt-realm-g.w1.6"],
+      [1, "ACTIVATE", "active", "", ""],
+      [2, "GATE", "gated", "", ""],
+      [3, "HOLD", "held", "gated", ""],
+      [4, "RESUME", "gated", "", ""],
+      [5, "GATE_APPROVE", "active", "", ""],
+      [6, "LAND", "landed", "", "receipt:abc"],
     ],
   );
-  assert.deepEqual(send(stateDir, ledger), { sent: 0, noop: 0, refused: [], failed: [], skipped: [] });
+  const { snapshot } = snapshots.get("n");
+  assert.equal(snapshot.status, "done");
+  assert.equal(snapshot.value, "landed");
+  assert.equal(snapshot.context.evidenceRef, "receipt:abc");
+  assert.equal(snapshot.context.history.length, 6);
+  assert.deepEqual(send(stateDir, plane), { sent: 0, failed: [] });
 });
 
-test("a failed publish stops that worktree, and the next run resumes it without duplicates", (t) => {
+test("a failed publish stops that node, and the next run resumes it without duplicates", (t) => {
   const stateDir = scratch(t);
-  record(stateDir, [
-    ["w1", "queued", "running"],
-    ["w2", "queued", "running"],
-    ["w1", "running", "waiting"],
-    ["w1", "waiting", "running"],
-  ]);
-  const { ledger, transitions, published } = memoryLedger();
-  ledger.failNextPublish = true;
-  const first = send(stateDir, ledger);
+  started(stateDir, "a").hold("g", "a", { reason: "wait" });
+  started(stateDir, "b");
+  const { plane, transitions, published } = memoryPlane();
+  plane.failNextPublish = true;
+  const first = send(stateDir, plane);
   assert.equal(first.sent, 1);
-  assert.deepEqual(first.failed, [{ key: "g/w1", seq: 1, why: "jetstream unavailable" }]);
-  assert.deepEqual(send(stateDir, ledger), { sent: 3, noop: 0, refused: [], failed: [], skipped: [] });
-  assert.deepEqual(published, ["g/w2:1", "g/w1:1", "g/w1:2", "g/w1:3"]);
-  assert.deepEqual([...transitions.keys()].toSorted(), ["g/w1#1", "g/w1#2", "g/w1#3", "g/w2#1"]);
+  assert.deepEqual(first.failed, [{ key: "g/a", why: "jetstream unavailable" }]);
+  assert.deepEqual(send(stateDir, plane), { sent: 2, failed: [] });
+  assert.deepEqual(published, ["b:1", "a:1", "a:2"]);
+  assert.equal(transitions.size, 3);
 });
 
-test("the command line keeps the password off argv and hostile causes inside their literals", (t) => {
+test("an estate receipt ref that does not resolve holds the landing until another producer writes it", async (t) => {
+  const stateDir = scratch(t);
+  await started(stateDir, "n", () => true).land("g", "n", "ledger://receipts/r1");
+  const { plane, receipts, transitions } = memoryPlane();
+  const first = send(stateDir, plane);
+  assert.equal(first.sent, 1);
+  assert.match(first.failed[0].why, /does not resolve/);
+  assert.equal(transitions.size, 1);
+  receipts.add("r1");
+  assert.deepEqual(send(stateDir, plane), { sent: 1, failed: [] });
+});
+
+test("two state directories never share an estate node", (t) => {
+  const ids = [scratch(t), scratch(t)].map((stateDir) => {
+    started(stateDir, "n");
+    const { plane, transitions } = memoryPlane();
+    send(stateDir, plane);
+    return [...transitions.values()][0].nodeId;
+  });
+  assert.notEqual(ids[0], ids[1]);
+});
+
+test("the command line sends statements on stdin and keeps the password off argv", (t) => {
   const dir = scratch(t);
   const stateDir = join(dir, "state");
-  record(stateDir, [
-    ["w1", "queued", "running"],
-    ["w1", "running", "waiting", "o'brien\\\0"],
-  ]);
-  const log = join(dir, "queries.log");
-  // Stand-in bendsql: logs each query and replays the last saved snapshot, so the HOLD drives a restored actor.
+  started(stateDir, "n").hold("g", "n", { reason: "o'brien\\\n" });
+  const log = join(dir, "calls.log");
   const bendsql = `#!/usr/bin/env node
 const fs = require("node:fs");
-const query = process.argv.slice(2).join(" ");
-fs.writeFileSync(${JSON.stringify(join(dir, "password-seen"))}, process.env.BENDSQL_PASSWORD || "");
-fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(query) + "\\n");
-if (query.includes("SELECT snapshot FROM continuum_snapshots")) {
-  const saved = fs.readFileSync(${JSON.stringify(log)}, "utf8").split("\\n").filter(Boolean).map((line) => JSON.parse(line))
-    .filter((q) => q.includes("REPLACE INTO continuum_snapshots")).at(-1);
-  if (saved) {
-    const literals = [...saved.matchAll(/'((?:\\\\.|''|[^'\\\\])*)'/g)].map((m) => m[1].replace(/\\\\(.)|''/g, (_, c) => c ?? "'"));
-    // bendsql CSV-quotes a field that holds quotes.
-    const value = literals[6] ?? "";
-    process.stdout.write(value.includes('"') ? '"' + value.replaceAll('"', '""') + '"' : value);
-  }
-}
+const input = fs.readFileSync(0, "utf8");
+fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.slice(2), input, password: process.env.BENDSQL_PASSWORD }) + "\\n");
+if (input.includes("SELECT COUNT(*), COUNT_IF")) process.stdout.write("0\\t0\\n");
+else if (input.includes("SELECT COUNT(*)")) process.stdout.write("0\\n");
 `;
   writeFileSync(join(dir, "bendsql"), bendsql);
   writeFileSync(join(dir, "python"), "#!/bin/sh\nexit 0\n");
@@ -130,42 +144,14 @@ if (query.includes("SELECT snapshot FROM continuum_snapshots")) {
       CONTINUUM_PASS_FILE: join(dir, "pass"),
     },
   });
-  assert.deepEqual(JSON.parse(out), { sent: 2, noop: 0, refused: [], failed: [], skipped: [] });
-  const queries = readFileSync(log, "utf8");
-  assert.ok(!queries.includes("pw-only-in-env"));
-  assert.equal(readFileSync(join(dir, "password-seen"), "utf8"), "pw-only-in-env@:/#%");
-  const hold = queries.split("\n").filter(Boolean).map((line) => JSON.parse(line))
-    .find((query) => query.includes("INSERT INTO continuum_transitions") && query.includes("'HOLD'"));
-  assert.ok(hold.includes("'o''brien\\\\\\0'"), hold);
-});
-
-test("a node that paused or failed before it was active is activated when it starts", (t) => {
-  const stateDir = scratch(t);
-  record(stateDir, [
-    ["w1", "queued", "paused"],
-    ["w1", "paused", "running"],
-    ["w1", "running", "completed"],
-    ["w2", "queued", "failed"],
-    ["w2", "failed", "queued"],
-    ["w2", "queued", "running"],
-  ]);
-  const { ledger, transitions } = memoryLedger();
-  assert.deepEqual(send(stateDir, ledger), { sent: 3, noop: 3, refused: [], failed: [], skipped: [] });
-  assert.deepEqual(
-    [...transitions.values()].map((row) => [row.nodeId, row.event, row.to]),
-    [["g/w1", "ACTIVATE", "active"], ["g/w1", "LAND", "landed"], ["g/w2", "ACTIVATE", "active"]],
-  );
-});
-
-test("lines that are not events are reported, and a dead sender's lock is taken over", (t) => {
-  const stateDir = scratch(t);
-  record(stateDir, [["w1", "queued", "running"]]);
-  appendFileSync(join(stateDir, "graph-events", "g.jsonl"), "not json\n");
-  mkdirSync(join(stateDir, "continuum"), { recursive: true });
-  const lock = join(stateDir, "continuum", "sender.lock");
-  writeFileSync(lock, String(process.pid));
-  const { ledger } = memoryLedger();
-  assert.throws(() => send(stateDir, ledger), /another sender holds/);
-  writeFileSync(lock, "999999999");
-  assert.deepEqual(send(stateDir, ledger), { sent: 1, noop: 0, refused: [], failed: [], skipped: ["g.jsonl:2"] });
+  assert.deepEqual(JSON.parse(out), { sent: 2, failed: [] });
+  const calls = readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  for (const call of calls) {
+    assert.equal(call.password, "pw-only-in-env@:/#%");
+    assert.ok(!call.argv.join(" ").includes("pw-only-in-env") && !call.argv.join(" ").includes("SELECT"));
+  }
+  const inputs = calls.map((call) => call.input);
+  assert.ok(!inputs.some((input) => input.includes("INSERT INTO continuum_receipts")));
+  const hold = inputs.find((input) => input.includes("INSERT INTO continuum_transitions") && input.includes("'HOLD'"));
+  assert.ok(hold.includes("'o''brien\\\\\\n'"), hold);
 });

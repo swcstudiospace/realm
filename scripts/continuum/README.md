@@ -1,20 +1,24 @@
 # Graph Phase Continuum sender
 
-Mirrors Realm graph transitions into the estate Graph Phase Continuum (kernel 1.0.0, phase machine 1.1.0).
-Nothing in Realm runs it. The graph event log that `appendEvent` writes is the outbox:
+Mirrors Realm's continuum ledger ([docs/continuum.md](../../docs/continuum.md)) into the estate Graph Phase Continuum
+(kernel 1.0.0, phase machine 1.1.0). Nothing in Realm runs it:
 
 ```sh
 npm ci && npm run build
 node scripts/continuum/send.mjs <state-dir>
 ```
 
-Each run sends the events after the cursor in `<state-dir>/continuum/cursor.json`. A worktree stops at its first
-failed event and the next run retries it, so order is kept; transitions are rewritten, not duplicated, on retry.
-Refusals by the kernel machine are reported and skipped. The exit code is 1 when anything failed.
+The local ledger is the record and the outbox. Each run sends the transitions after the cursor in
+`<state-dir>/continuum/sender/cursor.json`: ledger row, then flow event, then snapshot. A node stops at its first
+failure and the next run retries it from there; the exit code is 1 when anything failed.
 
-It needs `bendsql`, a python with `nats-py`, the Databend password file and the NATS token; the header of
-`send.mjs` and `publish.py` list the environment variables. The password reaches `bendsql` in `BENDSQL_PASSWORD`,
-never on its command line.
+- Estate ids are `realm-<installation id>-<graphId>` and `<that>/<nodeId>`; the installation id is created once per
+  state directory.
+- A transition is inserted only when the estate has no row for its node and seq. A different row there fails the node,
+  and nothing is rewritten.
+- The sender writes no evidence. A `ledger://receipts/<id>` ref must already resolve in `continuum_receipts`; any other
+  ref is Realm's own and is copied as it is.
 
-Each query reaches `bendsql` as one argument, so a worktree whose snapshot history outgrows Linux's 128 KiB
-per-argument limit (hundreds of transitions) fails loudly; compact its snapshot before then.
+It needs `bendsql`, a python with `nats-py`, the Databend password file and the NATS token; the header of `send.mjs`
+and `publish.py` list the environment variables. Statements reach `bendsql` on stdin and the password in
+`BENDSQL_PASSWORD`, never on its command line.

@@ -72,6 +72,7 @@ Every gate must pass before a change is reviewed (`CONTRIBUTING.md`).
 ## Layout
 
 - `src/`: strict TypeScript. `npm run build` emits it to `dist/src/`.
+  - `continuum/`: the estate Graph Phase Continuum core: the pure phase machine (`machine.ts`) and the append-only per-graph ledger and node API (`ledger.ts`); `docs/continuum.md`. `scripts/continuum/` is the operator-run mirror into the estate ledger.
   - `cli/main.ts`: entry for the `realm` CLI; `cli/init.ts` holds `realm init`, its preflight and its no-clobber publish of the two templates.
   - `cli/stdio-host.ts`: the boot sequence of `realm mcp` and `realm acp` (resolve, ensure, up, readback, settle, expose), their exit contract and their teardown on stdin end and on signals. `realm mcp` serves its handshake and `tools/list` at once and runs ensure, up and readback behind a not-active gate: tool calls are refused `REALM_NOT_ACTIVE` (retryable) until the boot driver has adopted a verified client, and `cli/stdio-settle.ts` decides the one diagnostic and whether the process exits 1 at stdin end. `realm acp` still answers only after the boot settles. Both write a one-time stderr hint on the first refused `POLICY_DENIED` (`host/refusal-hint.ts`). It reads no environment and never sends `down`. `--host <id>` and `--reattach` are parsed in `cli/main.ts`.
   - `cli/checkpoint.ts`: the realm checkpoint CLI.

@@ -1,67 +1,48 @@
 #!/usr/bin/env node
-// Mirrors Realm graph transitions into the estate Graph Phase Continuum.
+// Mirrors the continuum ledger (src/continuum/ledger.ts, docs/continuum.md) into the estate Graph Phase Continuum.
 //
 //   node scripts/continuum/send.mjs <state-dir>
 //
-// The graph event log (<state-dir>/graph-events/<graphId>.jsonl, written by appendEvent) is the outbox. This script
-// reads it, keeps a per-worktree cursor in <state-dir>/continuum/cursor.json, and stops a worktree at its first failed
-// event so a later run retries it in order. Nothing in the daemon calls it: running it is the opt-in.
+// The local ledger is the record and the outbox; this script only copies it. It writes no evidence, inserts a
+// transition only when the estate has no row for that node and seq, and never changes one. A node stops at its first
+// failure and a later run retries it from there. Nothing in the daemon calls it: running it is the opt-in.
 //
-// Needs node with the xstate package, bendsql, and a python with nats-py. Environment:
-//   CONTINUUM_BENDSQL    bendsql binary (default: bendsql on PATH)
-//   CONTINUUM_PASS_FILE  Databend password file (default: ~/.continuum/databend-omega.pass)
-//   CONTINUUM_PYTHON     python with nats-py (default: python3)
+// Needs `npm run build`, bendsql, and a python with nats-py. Environment:
+//   CONTINUUM_BENDSQL         bendsql binary (default: bendsql on PATH)
+//   CONTINUUM_PASS_FILE       Databend password file (default: ~/.continuum/databend-omega.pass)
+//   CONTINUUM_DATABEND_HOST   default 127.0.0.1
+//   CONTINUUM_DATABEND_PORT   default 18000
+//   CONTINUUM_DATABEND_USER   default omega_prime
+//   CONTINUUM_PYTHON          python with nats-py (default: python3)
 //   CONTINUUM_NATS_URL, CONTINUUM_NATS_TOKEN_FILE, CONTINUUM_NATS_CONF  read by publish.py
 
 import { execFileSync } from "node:child_process";
-import { linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createActor } from "xstate";
-import { deriveNodeId, planKernelEvents } from "./mapping.mjs";
-import { phaseStateMachine, PHASE_MACHINE_VERSION } from "./phase-state.machine.mjs";
+import { openContinuum } from "../../dist/src/continuum/ledger.js";
+import { transition } from "../../dist/src/continuum/machine.js";
+import { atomicWriteFile, observeSha256 } from "../../dist/src/fs/atomic-write.js";
+import { acquireSessionLock, releaseSessionLock } from "../../dist/src/session/checkpoint-lock.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KERNEL_VERSION = "1.0.0";
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+const PHASE_MACHINE_VERSION = "1.1.0";
 const RECEIPT_PREFIX = "ledger://receipts/";
+const COMMAND_TIMEOUT_MS = 60_000;
 
 // A SQL string literal. Databend reads backslash escapes inside literals, so backslashes are escaped before quotes, and
-// a NUL (which no argv may carry) is written as its escape.
-const lit = (value) => `'${String(value ?? "").replaceAll("\\", "\\\\").replaceAll("'", "''").replaceAll("\0", "\\0")}'`;
-// bendsql CSV-quotes a field that holds quotes.
-const unquote = (field) => (field.startsWith('"') ? field.slice(1, -1).replaceAll('""', '"') : field);
-
-/**
- * Events in one graph log: complete lines only (the text after the last newline is empty or a torn tail). Complete
- * lines that are not a well-formed event of this graph are listed by line number so the report can show them.
- */
-function readEvents(file, graphId) {
-  const events = [];
-  const skipped = [];
-  for (const [index, line] of readFileSync(file, "utf8").split("\n").slice(0, -1).entries()) {
-    let record;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      skipped.push(`${graphId}.jsonl:${index + 1}`);
-      continue;
-    }
-    const wellFormed =
-      record?.graphId === graphId &&
-      Number.isInteger(record.seq) &&
-      record.seq >= 1 &&
-      typeof record.worktreeId === "string" &&
-      SAFE_ID.test(record.worktreeId) &&
-      typeof record.from === "string" &&
-      typeof record.to === "string" &&
-      typeof record.at === "string";
-    if (wellFormed) events.push(record);
-    else skipped.push(`${graphId}.jsonl:${index + 1}`);
-  }
-  return { events, skipped };
-}
+// NUL and line breaks are written as escapes so a statement stays on one line.
+const lit = (value) =>
+  `'${String(value ?? "")
+    .replaceAll("\\", "\\\\")
+    .replaceAll("'", "''")
+    .replaceAll("\0", "\\0")
+    .replaceAll("\n", "\\n")
+    .replaceAll("\r", "\\r")}'`;
+const litOrNull = (value) => (value ? lit(value) : "NULL");
 
 /** The Databend ledger and JetStream publisher, reached through bendsql and publish.py. */
 function planeLedger(env) {
@@ -71,50 +52,61 @@ function planeLedger(env) {
   // character of it has to survive URL parsing. A DSN inherited from the caller would override the flags below.
   const childEnv = { ...env, BENDSQL_PASSWORD: password };
   delete childEnv.BENDSQL_DSN;
-  const connection = ["--host", "127.0.0.1", "--port", "18000", "--user", "omega_prime", "--database", "default", "--tls", "false"];
+  const connection = [
+    "--host", env.CONTINUUM_DATABEND_HOST ?? "127.0.0.1",
+    "--port", env.CONTINUUM_DATABEND_PORT ?? "18000",
+    "--user", env.CONTINUUM_DATABEND_USER ?? "omega_prime",
+    "--database", "default",
+    "--tls", "false",
+    "--non-interactive",
+    "--output", "tsv",
+  ];
   const run = (command, args, options) => {
     try {
-      return execFileSync(command, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options }).trim();
+      return execFileSync(command, args, {
+        encoding: "utf8",
+        timeout: COMMAND_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+        ...options,
+      }).trim();
     } catch (error) {
-      const detail = String(error.stderr || error.message).replaceAll(password, "***").slice(0, 500);
+      const raw = String(error.stderr || error.message);
+      const detail = (password ? raw.replaceAll(password, "***") : raw).slice(0, 500);
       throw new Error(`${basename(command)} failed: ${detail}`, { cause: error });
     }
   };
-  const sql = (query) => run(bendsql, [...connection, `--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], { env: childEnv });
-  const firstRow = (query) => sql(query).split("\n")[0] || undefined;
+  // Statements go on stdin: an argument has a size limit that a long history would reach.
+  const sql = (query) => run(bendsql, connection, { env: childEnv, input: `SET ROLE omega_plane;\nUSE kanbanos_bridge;\n${query};\n` });
   return {
     ensureSchema() {
       const statements = readFileSync(join(HERE, "schema.sql"), "utf8")
         .split("\n")
         .filter((line) => !line.trim().startsWith("--"))
-        .join("\n")
-        .split(/;\s*\n/)
+        .map((line) => line.replace(/\s+--.*$/, ""))
+        .join(" ")
+        .split(";")
         .map((statement) => statement.trim())
         .filter((statement) => statement.startsWith("CREATE TABLE"));
       for (const statement of statements) sql(statement);
     },
-    ensureGraph(graphId, at) {
-      if (firstRow(`SELECT graph_id FROM continuum_graphs WHERE graph_id = ${lit(graphId)}`) !== undefined) return;
+    ensureGraph(graphId, title, at) {
+      if (sql(`SELECT COUNT(*) FROM continuum_graphs WHERE graph_id = ${lit(graphId)}`) !== "0") return;
       sql(
-        `INSERT INTO continuum_graphs (graph_id, title, owner, kernel_version, machine_version, created_at) VALUES (${lit(graphId)}, ${lit(`realm graph ${graphId}`)}, 'realm', ${lit(KERNEL_VERSION)}, ${lit(PHASE_MACHINE_VERSION)}, ${lit(at)})`,
+        `INSERT INTO continuum_graphs (graph_id, title, owner, kernel_version, machine_version, created_at) VALUES (${lit(graphId)}, ${lit(title)}, 'realm', ${lit(KERNEL_VERSION)}, ${lit(PHASE_MACHINE_VERSION)}, ${lit(at)})`,
       );
     },
-    seedReceipt({ id, at, graphId, detail }) {
-      sql(`DELETE FROM continuum_receipts WHERE receipt_id = ${lit(id)}`);
-      sql(
-        `INSERT INTO continuum_receipts (receipt_id, ts, correlation_id, caller, tool, outcome, detail) VALUES (${lit(id)}, ${lit(at)}, ${lit(graphId)}, 'realm-continuum-sender', 'realm-graph-events', 'completed', ${lit(detail)})`,
-      );
-    },
-    hasReceipt: (id) => firstRow(`SELECT receipt_id FROM continuum_receipts WHERE receipt_id = ${lit(id)}`) !== undefined,
-    loadSnapshot(nodeId) {
-      const row = firstRow(`SELECT snapshot FROM continuum_snapshots WHERE node_id = ${lit(nodeId)}`);
-      return row === undefined ? undefined : JSON.parse(unquote(row));
-    },
+    hasReceipt: (id) => sql(`SELECT COUNT(*) FROM continuum_receipts WHERE receipt_id = ${lit(id)}`) !== "0",
+    // Insert if absent. A row that is already there must be this transition.
     recordTransition(row) {
-      // DELETE then INSERT: a retry after a failed publish rewrites the same (node, seq) row instead of doubling it.
-      sql(`DELETE FROM continuum_transitions WHERE node_id = ${lit(row.nodeId)} AND seq = ${row.seq}`);
+      const [total, same] = sql(
+        `SELECT COUNT(*), COUNT_IF(from_state = ${lit(row.from)} AND to_state = ${lit(row.to)} AND event = ${lit(row.event)} AND at = ${lit(row.at)} AND COALESCE(evidence_ref, '') = ${lit(row.evidenceRef)}) FROM continuum_transitions WHERE node_id = ${lit(row.nodeId)} AND seq = ${row.seq}`,
+      ).split("\t");
+      if (total !== "0") {
+        if (same === total) return;
+        throw new Error(`the estate ledger holds a different transition ${row.seq} for ${row.nodeId}`);
+      }
       sql(
-        `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES (${lit(row.nodeId)}, ${lit(row.graphId)}, ${row.seq}, ${lit(row.from)}, ${lit(row.to)}, ${lit(row.event)}, ${row.origin ? lit(row.origin) : "NULL"}, ${row.evidenceRef ? lit(row.evidenceRef) : "NULL"}, ${lit(row.at)}, ${lit(row.note)})`,
+        `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES (${lit(row.nodeId)}, ${lit(row.graphId)}, ${row.seq}, ${lit(row.from)}, ${lit(row.to)}, ${lit(row.event)}, ${litOrNull(row.origin)}, ${litOrNull(row.evidenceRef)}, ${lit(row.at)}, ${lit(row.note)})`,
       );
     },
     publish(nodeId, seq, payload) {
@@ -127,163 +119,119 @@ function planeLedger(env) {
         rmSync(dir, { recursive: true, force: true });
       }
     },
+    // The snapshot is a cache of the transitions (schema.sql), so it is replaced in place.
     saveSnapshot({ nodeId, graphId, state, context, snapshot, at }) {
+      sql(`DELETE FROM continuum_snapshots WHERE node_id = ${lit(nodeId)}`);
       sql(
-        `REPLACE INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) ON (node_id) VALUES (${lit(nodeId)}, ${lit(graphId)}, ${lit(state)}, ${lit(context.gateQuestion)}, ${lit(context.holdReason)}, ${lit(context.holdOrigin)}, ${lit(JSON.stringify(snapshot))}, ${lit(`${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`)}, ${lit(at)})`,
+        `INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES (${lit(nodeId)}, ${lit(graphId)}, ${lit(state)}, ${lit(context.gateQuestion)}, ${lit(context.holdReason)}, ${lit(context.holdOrigin)}, ${lit(JSON.stringify(snapshot))}, ${lit(`${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`)}, ${lit(at)})`,
       );
     },
   };
 }
 
-// One kernel event under the driver discipline (SPEC 6): a refusal records nothing; a LAND ref must resolve first.
-// Returns the refusal reason, null when the node needs no kernel event, or undefined once the transition is recorded,
-// published and saved.
-function drive(ledger, nodeId, graphId, event) {
-  if (event.type === "LAND" && !ledger.hasReceipt(event.evidenceRef.slice(RECEIPT_PREFIX.length))) {
-    return `evidence ref does not resolve: ${event.evidenceRef}`;
-  }
-  const saved = ledger.loadSnapshot(nodeId);
-  const options = saved ? { snapshot: saved } : { input: { nodeId, title: nodeId, owner: "realm" } };
-  const actor = createActor(phaseStateMachine, options).start();
-  const before = actor.getSnapshot().context.history.length;
-  // A node that paused or failed before it was ever active is still proposed in the kernel (there is no hold from
-  // proposed): its restart is the activation, and requeuing it changes nothing.
-  if (actor.getSnapshot().value === "proposed") {
-    if (event.type === "REPROPOSE") return null;
-    if (event.type === "RESUME") event = { type: "ACTIVATE", at: event.at };
-  }
-  actor.send(event);
-  const { context, value } = actor.getSnapshot();
-  if (context.history.length === before) return `machine refused ${event.type} in state ${String(value)}`;
-  const record = context.history.at(-1);
-  const seq = context.history.length;
-  const evidenceRef = event.type === "LAND" ? event.evidenceRef : "";
-  ledger.recordTransition({ nodeId, graphId, seq, ...record, evidenceRef });
-  ledger.publish(nodeId, seq, { node_id: nodeId, seq, ...record });
-  ledger.saveSnapshot({ nodeId, graphId, state: String(value), context, snapshot: actor.getPersistedSnapshot(), at: event.at });
-  return undefined;
+// The estate shapes of a node's history: one ledger row per transition, and the context after the last of them.
+function mirrorOf(node, nodeId) {
+  let phase = { state: "proposed" };
+  const history = [];
+  return node.history.map(({ seq, from, to, at, event }) => {
+    phase = transition(phase, event, at);
+    const evidenceRef = event.type === "LAND" ? event.evidenceRef : "";
+    const note = evidenceRef || (event.question ?? event.reason ?? event.note ?? "");
+    const origin = to === "held" ? from : "";
+    history.push({ from, to, event: event.type, at, ...(note ? { note } : {}), ...(origin ? { origin } : {}) });
+    const { state } = phase;
+    // The kernel context has no state of its own and no not-before.
+    const context = { nodeId, title: node.title, owner: node.owner, ...phase, history: [...history] };
+    delete context.state;
+    delete context.notBefore;
+    return {
+      seq,
+      at,
+      row: { from, to, event: event.type, origin, evidenceRef, at, note },
+      record: history.at(-1),
+      state,
+      context,
+      // The XState persisted-snapshot shape the estate kernel restores from.
+      snapshot: { status: state === "landed" ? "done" : "active", value: state, historyValue: {}, context, children: {} },
+    };
+  });
 }
 
-function isAlive(pid) {
-  if (!Number.isInteger(pid) || pid < 1) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error.code === "EPERM";
+// Node ids carry the installation, so two state directories never share an estate node.
+function installationId(workDir) {
+  const file = join(workDir, "installation-id");
+  if (observeSha256(file) === null) {
+    atomicWriteFile(file, randomBytes(8).toString("hex"), { expectedPriorSha256: null });
   }
+  const id = readFileSync(file, "utf8");
+  if (!/^[0-9a-f]{16}$/.test(id)) throw new Error(`${file} does not hold an installation id`);
+  return id;
 }
 
-// Linking a file that already holds the pid creates the lock with its content, so no one reads it half-written.
-function acquire(lock) {
-  const mine = `${lock}.${process.pid}`;
-  writeFileSync(mine, String(process.pid), { mode: 0o600 });
-  const holder = () => readIfPresent(() => readFileSync(lock, "utf8"), "");
-  try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        linkSync(mine, lock);
-        return;
-      } catch (error) {
-        if (error.code !== "EEXIST") throw error;
-      }
-      const stale = holder();
-      if (isAlive(Number(stale))) break;
-      // One taker at a time removes a dead holder's lock, so a second cannot remove the first taker's new one.
-      const guard = `${lock}.takeover`;
-      try {
-        writeFileSync(guard, "", { flag: "wx" });
-      } catch (error) {
-        throw new Error(`another sender is taking over ${lock}; remove ${guard} if none is running`, { cause: error });
-      }
-      try {
-        if (holder() === stale) rmSync(lock, { force: true });
-      } finally {
-        rmSync(guard, { force: true });
-      }
-    }
-    throw new Error(`another sender holds ${lock}`);
-  } finally {
-    rmSync(mine, { force: true });
-  }
-}
+const reason = (error) => (error instanceof Error ? error.message : String(error));
 
-// One sender per state directory; a lock left by a dead process is taken over.
-function withLock(lock, run) {
-  acquire(lock);
-  try {
-    return run();
-  } finally {
-    rmSync(lock, { force: true });
-  }
-}
-
-function readIfPresent(read, fallback) {
-  try {
-    return read();
-  } catch (error) {
-    if (error.code === "ENOENT") return fallback;
-    throw error;
-  }
-}
-
-/** Send every unsent event under stateDir: counts, permanent refusals, and the failures a later run retries. */
-export function send(stateDir, ledger) {
-  const eventsDir = join(stateDir, "graph-events");
-  const workDir = join(stateDir, "continuum");
+/** Mirrors every unsent transition under stateDir: how many were sent, and the failures a later run retries. */
+export function send(stateDir, plane) {
+  const root = realpathSync(stateDir);
+  const workDir = join(root, "continuum", "sender");
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
-  return withLock(join(workDir, "sender.lock"), () => {
+  // Realm's own lock: it records pid, start time and boot id, so a dead sender's lock is taken over.
+  const lock = acquireSessionLock(workDir);
+  try {
+    const install = installationId(workDir);
     const cursorFile = join(workDir, "cursor.json");
-    const cursor = readIfPresent(() => JSON.parse(readFileSync(cursorFile, "utf8")), {});
-    const report = { sent: 0, noop: 0, refused: [], failed: [], skipped: [] };
-    const stopped = new Set();
-    const graphs = new Set();
-    const logs = readIfPresent(() => readdirSync(eventsDir), [])
-      .filter((name) => name.endsWith(".jsonl") && SAFE_ID.test(basename(name, ".jsonl")))
-      .sort();
-    for (const name of logs) {
-      const graphId = basename(name, ".jsonl");
-      const { events, skipped } = readEvents(join(eventsDir, name), graphId);
-      report.skipped.push(...skipped);
-      for (const event of events) {
-        const key = `${graphId}/${event.worktreeId}`;
-        if (stopped.has(key) || event.seq <= (cursor[key] ?? 0)) continue;
+    const cursor = observeSha256(cursorFile) === null ? {} : JSON.parse(readFileSync(cursorFile, "utf8"));
+    const local = openContinuum({ stateDir: root });
+    const report = { sent: 0, failed: [] };
+    let schema = false;
+    for (const graphId of local.graphs()) {
+      const estateGraph = `realm-${install}-${graphId}`;
+      let nodes;
+      try {
+        nodes = local.graph(graphId);
+      } catch (error) {
+        report.failed.push({ key: graphId, why: reason(error) });
+        continue;
+      }
+      let graphEnsured = false;
+      for (const node of nodes) {
+        const key = `${graphId}/${node.nodeId}`;
+        const sent = cursor[key] ?? 0;
         try {
-          const plan = planKernelEvents(event, event.at);
-          if (plan.kind === "noop") report.noop += 1;
-          else if (plan.kind === "refused") report.refused.push({ key, seq: event.seq, why: plan.why });
-          else {
-            if (!graphs.has(graphId)) {
-              if (graphs.size === 0) ledger.ensureSchema();
-              ledger.ensureGraph(graphId, event.at);
-              graphs.add(graphId);
+          if (sent > node.history.length) throw new Error(`the local ledger is shorter than what was already sent (${sent})`);
+          if (sent === node.history.length) continue;
+          const nodeId = `${estateGraph}/${node.nodeId}`;
+          for (const step of mirrorOf(node, nodeId).slice(sent)) {
+            if (!schema) {
+              plane.ensureSchema();
+              schema = true;
             }
-            for (let kernelEvent of plan.events) {
-              if (kernelEvent.type === "LAND") {
-                // Ids cannot contain "." (SAFE_ID), so it separates them unambiguously.
-                const id = `rcpt-realm-${graphId}.${event.worktreeId}.${event.seq}`;
-                const detail = `realm graph completion graphId ${graphId} worktreeId ${event.worktreeId} seq ${event.seq} cause ${event.cause ?? ""}`;
-                ledger.seedReceipt({ id, at: event.at, graphId, detail });
-                kernelEvent = { ...kernelEvent, evidenceRef: `${RECEIPT_PREFIX}${id}` };
-              }
-              const refusal = drive(ledger, deriveNodeId(graphId, event.worktreeId), graphId, kernelEvent);
-              if (refusal === null) report.noop += 1;
-              else if (refusal) report.refused.push({ key, seq: event.seq, why: refusal });
-              else report.sent += 1;
+            if (!graphEnsured) {
+              plane.ensureGraph(estateGraph, `realm graph ${graphId}`, step.at);
+              graphEnsured = true;
             }
+            const { evidenceRef } = step.row;
+            // A ref into the estate receipts must already resolve there; the sender never creates one.
+            if (evidenceRef.startsWith(RECEIPT_PREFIX) && !plane.hasReceipt(evidenceRef.slice(RECEIPT_PREFIX.length))) {
+              throw new Error(`evidence ref does not resolve: ${evidenceRef}`);
+            }
+            plane.recordTransition({ nodeId, graphId: estateGraph, seq: step.seq, ...step.row });
+            plane.publish(nodeId, step.seq, { node_id: nodeId, seq: step.seq, ...step.record });
+            plane.saveSnapshot({ nodeId, graphId: estateGraph, state: step.state, context: step.context, snapshot: step.snapshot, at: step.at });
+            cursor[key] = step.seq;
+            atomicWriteFile(cursorFile, JSON.stringify(cursor), { expectedPriorSha256: observeSha256(cursorFile) });
+            report.sent += 1;
           }
         } catch (error) {
-          stopped.add(key);
-          report.failed.push({ key, seq: event.seq, why: error instanceof Error ? error.message : String(error) });
-          continue;
+          report.failed.push({ key, why: reason(error) });
         }
-        cursor[key] = event.seq;
-        writeFileSync(`${cursorFile}.tmp`, JSON.stringify(cursor), { mode: 0o600 });
-        renameSync(`${cursorFile}.tmp`, cursorFile);
       }
     }
     return report;
-  });
+  } finally {
+    const released = releaseSessionLock(lock);
+    if (!released.ok) console.error(`${join(workDir, ".lock")}: ${released.error.message}`);
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
