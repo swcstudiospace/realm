@@ -63,6 +63,7 @@ function dockerfile({ base = `\${NODE_BASE}`, epoch = String(EPOCH), snapshot = 
 
 const FILES = { "package.json": "{}", "sandbox/run-code": "#!/bin/sh\n" };
 
+/** @param {{ digests?: any, docker?: string, files?: Record<string, string>, builderVersion?: string | null }} [fixture] */
 function run({ digests = digestsJson(), docker = dockerfile(), files = FILES, builderVersion = null } = {}) {
   const text = JSON.stringify(digests);
   return analyse({
@@ -266,6 +267,7 @@ function fakeIo(files, written = []) {
   };
 }
 
+/** @param {{ digests?: any, docker?: string }} [fixture] */
 function harness({ digests = digestsJson(), docker = dockerfile() } = {}) {
   return fakeIo({
     "/d/expected.json": JSON.stringify(digests),

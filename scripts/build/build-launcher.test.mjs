@@ -59,8 +59,7 @@ test("a failed compile fails the build and reports the compiler output", () => {
 
 test("a missing compiler fails the build loudly instead of skipping the launcher", () => {
   const root = tempRoot();
-  const error = new Error("spawnSync cc ENOENT");
-  error.code = "ENOENT";
+  const error = Object.assign(new Error("spawnSync cc ENOENT"), { code: "ENOENT" });
   const { run } = fakeRun({ status: null, error });
   const result = buildLauncher(root, run);
   assert.equal(result.code, 1);

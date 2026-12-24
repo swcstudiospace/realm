@@ -320,6 +320,11 @@ function parseGithubOutput(text) {
 // Runs the named steps of one job in order, each in its own bash process, until one fails. A step whose `if:` is
 // false is skipped (listed in `skipped`). `outputs` seeds the outputs of steps that are not run (keyed by step id);
 // `needs` seeds needs.build.outputs. Result `outputs` holds the seeds plus everything the run steps wrote.
+/**
+ * @param {string} job
+ * @param {string[]} names
+ * @param {{ outputs?: object, needs?: object, env?: object, [fixtureKey: string]: any }} [options]
+ */
 function runSteps(job, names, { outputs = {}, needs = {}, env = {}, ...fixture } = {}) {
   const ctx = createScratch(fixture);
   const outputFile = path.join(ctx.scratch, 'github-output');
@@ -790,7 +795,7 @@ const RELEASE_STEPS = [
   ['Create milestone GitHub release', { milestone: { tag: MILESTONE_TAG, version: '0.3.4' } }, { milestone_tag: MILESTONE_TAG }, MILESTONE_TAG, MILESTONE_ASSETS],
 ];
 
-for (const [step, seed, needs, tag, assets] of RELEASE_STEPS) {
+for (const [step, seed, needs, tag, assets] of /** @type {Array<[string, object, object, string, string[]]>} */ (RELEASE_STEPS)) {
   const run = (fake) => runStep(publishJob, step, { outputs: seed, needs, fake });
   const draftWith = (...names) => ['draft', ...names].join('\n');
 

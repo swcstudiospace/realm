@@ -318,7 +318,7 @@ test("runCheck fails a packed package that lacks a host module, naming the file"
     const err = [];
     const code = await runCheck(["--tarball", tarball], {
       root: sourceRoot,
-      run: async (file, args, options) => {
+      run: async (_file, args, options) => {
         if (args[0] === "install") {
           writePackageTree(join(options.cwd, "node_modules", "agent-realm"), "1.0.0");
           rmSync(join(options.cwd, "node_modules", "agent-realm", "dist/src/host/install.js"));
@@ -341,7 +341,7 @@ test("runCheck probes the shipped host runtime table and default manifests, and 
     const out = [];
     const code = await runCheck(["--tarball", tarball], {
       root: sourceRoot,
-      run: async (file, args, options) => {
+      run: async (_file, args, options) => {
         if (args[0] === "install") {
           writePackageTree(join(options.cwd, "node_modules", "agent-realm"), "1.0.0");
         }
@@ -441,7 +441,7 @@ test("runCheck removes its temporary directories after a failed run", () =>
     const created = [];
     const code = await runCheck(["--tarball", tarball, "--expect-version", "9.9.9"], {
       root: sourceRoot,
-      run: async (file, args, options) => {
+      run: async (_file, args, options) => {
         if (args[0] === "install") {
           writePackageTree(join(options.cwd, "node_modules", "agent-realm"), "1.0.0");
         }
@@ -469,6 +469,7 @@ test("runCheck removes its temporary directories after a failed run", () =>
 const PACK_SMOKE_SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "pack-smoke.mjs");
 
 async function runPackSmokeWithoutAdapterFile(omitted) {
+  /** @type {any} */
   let result;
   await withTempRootsAsync("realm-pack-adapter-", 2, async (fixtureRoot, scratch) => {
     for (const path of ADAPTER_FILES.filter((entry) => entry !== omitted)) {
@@ -537,6 +538,7 @@ function fixtureArchive(root) {
 }
 
 function runMilestoneFixture(options = {}) {
+  /** @type {any} */
   let result;
   withTempRoots("realm-milestone-workflow-", 1, (root) => {
     const workspace = join(root, "workspace");

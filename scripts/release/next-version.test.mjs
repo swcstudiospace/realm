@@ -62,7 +62,7 @@ test('rejects an unreadable or invalid release/milestone.json', () => {
     [{ milestone: 'v2.0', minor: 0 }, /minor in .* must be a positive integer/],
     [{ milestone: 'v2.0', minor: '2' }, /minor in .* must be a positive integer/],
   ];
-  for (const [milestone, expected] of cases) {
+  for (const [milestone, expected] of /** @type {Array<[any, RegExp]>} */ (cases)) {
     assert.throws(() => planNextVersion(makeRepo({ milestone })), expected);
   }
 });

@@ -1,12 +1,19 @@
 // Module size ratchet (Q0-002). Builtins only. Every src/**/*.ts file is limited to LINE_LIMIT newline-terminated
 // lines. A file over the limit must be on the allowlist, at or below its recorded ceiling. An allowlisted file that
 // is at or under the limit is stale and fails, so the allowlist shrinks as the splits land.
+//
+// With MODULE_SIZE_BASE set to a git revision (CI passes the base of the change), a ceiling above the one recorded at
+// that revision, or a new entry, also fails unless module-size-waivers.json holds a current waiver for it:
+// { "src/x.ts": { "ceiling": 1200, "reason": "...", "expires": "YYYY-MM-DD" } }.
+import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const ALLOWLIST_PATH = "scripts/check/module-size-allowlist.json";
+const WAIVERS_PATH = "scripts/check/module-size-waivers.json";
+const GIT_TIMEOUT_MS = 30_000;
 
 export const LINE_LIMIT = 1000;
 
@@ -36,6 +43,30 @@ export function checkModuleSizes({ files, limit, allowlist }) {
   return violations;
 }
 
+// One violation per ceiling raised above the base allowlist (a file absent from it has the limit as its ceiling)
+// without a waiver that covers the new ceiling, gives a reason and has not expired. `today` is YYYY-MM-DD.
+export function checkCeilingIncreases({ base, allowlist, waivers, today, limit }) {
+  const violations = [];
+  for (const [file, ceiling] of Object.entries(allowlist)) {
+    const previous = Object.hasOwn(base, file) ? base[file] : limit;
+    if (ceiling <= previous) {
+      continue;
+    }
+    const waiver = Object.hasOwn(waivers, file) ? waivers[file] : undefined;
+    const current =
+      waiver !== undefined &&
+      waiver.ceiling >= ceiling &&
+      typeof waiver.reason === "string" &&
+      waiver.reason.trim() !== "" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(waiver.expires) &&
+      waiver.expires >= today;
+    if (!current) {
+      violations.push({ file, ceiling, previous });
+    }
+  }
+  return violations;
+}
+
 // The number of newline bytes, which is what wc -l reports.
 export function countLines(buffer) {
   let count = 0;
@@ -60,9 +91,15 @@ function main(root = DEFAULT_ROOT) {
   }));
   const allowlist = JSON.parse(readFileSync(join(root, ALLOWLIST_PATH), "utf8"));
   const violations = checkModuleSizes({ files, limit: LINE_LIMIT, allowlist });
-  if (violations.length === 0) {
+  const increases = increasesSince(process.env.MODULE_SIZE_BASE, root, allowlist);
+  if (violations.length === 0 && increases.length === 0) {
     console.log(`module size: ${String(files.length)} files checked, no violations`);
     return 0;
+  }
+  for (const { file, ceiling, previous } of increases) {
+    console.error(
+      `module size: ${file}: ceiling raised from ${String(previous)} to ${String(ceiling)} without a current waiver in ${WAIVERS_PATH}; split the file instead`,
+    );
   }
   for (const violation of violations) {
     const detail =
@@ -76,6 +113,25 @@ function main(root = DEFAULT_ROOT) {
     console.error(`module size: ${violation.file}: ${violation.reason}: ${detail}`);
   }
   return 1;
+}
+
+// A named base that cannot be read throws: an unreadable base must not pass as "nothing increased".
+function increasesSince(revision, root, allowlist) {
+  if (!revision) {
+    return [];
+  }
+  const text = execFileSync("git", ["show", "--end-of-options", `${revision}:${ALLOWLIST_PATH}`], {
+    cwd: root,
+    encoding: "utf8",
+    timeout: GIT_TIMEOUT_MS,
+  });
+  return checkCeilingIncreases({
+    base: JSON.parse(text),
+    allowlist,
+    waivers: JSON.parse(readFileSync(join(root, WAIVERS_PATH), "utf8")),
+    today: new Date().toISOString().slice(0, 10),
+    limit: LINE_LIMIT,
+  });
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

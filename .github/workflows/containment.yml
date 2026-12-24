@@ -13,11 +13,12 @@ on:
 permissions:
   contents: read
 
-# Every job runs on a GitHub-hosted runner (ubuntu-24.04).
+# The suite needs Podman 5.x, which the ubuntu-26.04 GitHub-hosted image ships (ubuntu-24.04 ships 4.x). A skipped
+# test fails this lane: a run that proved nothing must not be green.
 jobs:
   containment:
     name: Escape suite
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
@@ -38,5 +39,18 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Show the Podman version
+        run: podman --version
+
       - name: Run the escape suite
-        run: node --test --test-concurrency=1 dist/test/integration/containment-escape.test.js
+        env:
+          REALM_TEST_RESULTS_DIR: ${{ github.workspace }}/coverage/test-results
+        run: node scripts/check/run-tests.mjs --require-all-run containment --test-concurrency=1 dist/test/integration/containment-escape.test.js
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: containment-test-results
+          path: coverage/test-results
+          if-no-files-found: ignore

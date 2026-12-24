@@ -181,6 +181,10 @@ function loadBaseline(path, name, readFile) {
   return { baseline: parsed.baseline, detail: null };
 }
 
+/**
+ * @param {string[]} [argv]
+ * @param {{ writeOut?: (line: string) => unknown, writeErr?: (line: string) => unknown, readFile?: (path: string, encoding: "utf8") => string, now?: () => string }} [io]
+ */
 export function main(
   argv = process.argv.slice(2),
   { writeOut = (line) => process.stdout.write(line), writeErr = (line) => process.stderr.write(line), readFile = readFileSync, now = () => new Date().toISOString() } = {},

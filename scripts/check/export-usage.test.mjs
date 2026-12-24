@@ -752,7 +752,7 @@ test("usage errors exit 2 with the usage line and never read the tree", () => {
     [["--dir", "src"], /--dir must name a directory under src\//],
     [["--list", "--json"], /--list and --json are exclusive/],
   ];
-  for (const [argv, pattern] of cases) {
+  for (const [argv, pattern] of /** @type {Array<[string[], RegExp]>} */ (cases)) {
     const { code, output } = runCheck(argv, { loadFiles });
     assert.equal(code, 2, argv.join(" "));
     assert.match(output, pattern);
@@ -823,7 +823,7 @@ const TRICKY = [
   ["a generic constructor: new Map<string, number>()", "export const map = new Map<string, number>(), after = 1;\nexport const more = 2;\n", { map: "self-only", after: "self-only", more: "self-only" }],
 ];
 
-for (const [title, source, expected] of TRICKY) {
+for (const [title, source, expected] of /** @type {Array<[string, string, Record<string, string>]>} */ (TRICKY)) {
   test(`snippet table: ${title}`, () => {
     const files = { "src/a/one.ts": source, "src/b/two.ts": "export const x = usedByTwo;\n" };
     const classes = classesOf(files);
