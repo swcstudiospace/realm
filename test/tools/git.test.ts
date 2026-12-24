@@ -5,8 +5,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runHostGit } from "../../src/daemon/git-broker-host.js";
 import type { GitCredentialsPolicy, Policy } from "../../src/contract/validate.js";
-import type { GitRunner } from "../../src/tools/git.js";
+import { createEventBus } from "../../src/core/events.js";
+import { makeRealmError } from "../../src/core/errors.js";
+import { RealmStateMachine } from "../../src/core/state-machine.js";
+import { executeGitCall, gitClassOf, type GitRunner } from "../../src/tools/git.js";
 import { ADVISORY, makeHarness, refusal, type Harness } from "../support/fake-tools.js";
+
+type ToolDeps = Parameters<typeof executeGitCall>[0];
 
 // The daemon-side git tool (P-SPE-26, ruling B): argv construction from structured params,
 // per-op field discipline, the network allowlist, and one real-git round trip through the
@@ -524,4 +529,190 @@ void test("git normalizes allowlisted remote spellings and refuses decoded separ
   ] as const) {
     assert.deepEqual(await pushWith(t, [host], url).dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), url);
   }
+});
+
+// executeGitCall on its own, for the stages the dispatcher's schema and gate keep a tool call away from.
+function direct(t: Parameters<typeof makeHarness>[0], overrides: Partial<ToolDeps> = {}): { readonly deps: ToolDeps; readonly runs: string[][] } {
+  const h = makeHarness(t);
+  const runs: string[][] = [];
+  const inner = overrides.runGit ?? fakeRunner({});
+  const deps: ToolDeps = {
+    boundRoot: h.root,
+    policy: NETWORK_POLICY,
+    controller: { events: createEventBus(), snapshot: () => h.machine.snapshot(), mutationGate: () => ({ outcome: "proceed" }) },
+    audited: (_path, execute) => execute(),
+    ...overrides,
+    runGit: (argv, cwd) => {
+      runs.push([...argv]);
+      return inner(argv, cwd);
+    },
+  };
+  return { deps, runs };
+}
+
+void test("an op outside the set classifies as the highest mutation tier", () => {
+  assert.equal(gitClassOf("rebase"), "network");
+  assert.equal(gitClassOf("status"), "read");
+  assert.equal(gitClassOf("commit"), "write");
+});
+
+void test("git refuses hidden or lock ref components and incomplete add and commit shapes", async (t) => {
+  const { deps, runs } = direct(t);
+  for (const params of [
+    { op: "checkout", name: "feat/.hidden" },
+    { op: "checkout", name: "feat.lock/x" },
+    { op: "branch_create", name: "ok", from: "main/" },
+    { op: "add" },
+    { op: "add", paths: [] },
+    { op: "commit", message: "m", paths: [] },
+    { op: "commit", message: "m".repeat(4_097) },
+  ] as const) {
+    await assert.rejects(executeGitCall(deps, params), { code: "SCHEMA_INVALID" }, JSON.stringify(params));
+  }
+  assert.deepEqual(runs, []);
+});
+
+void test("git runs only while the realm is active, waiting out connecting", async (t) => {
+  const build = (): { readonly machine: RealmStateMachine; readonly deps: ToolDeps; readonly runs: string[][] } => {
+    const events = createEventBus();
+    const machine = new RealmStateMachine("sess-git", events, () => new Date(0));
+    const { deps, runs } = direct(t, { controller: { events, snapshot: () => machine.snapshot(), mutationGate: () => ({ outcome: "proceed" }) } });
+    return { machine, deps, runs };
+  };
+
+  const unbound = build();
+  await assert.rejects(executeGitCall(unbound.deps, { op: "status" }), { code: "REALM_UNBOUND" });
+  assert.deepEqual(unbound.runs, []);
+
+  const connecting = build();
+  connecting.machine.transition("connecting", "test");
+  const waiting = executeGitCall(connecting.deps, { op: "status" });
+  assert.deepEqual(connecting.runs, [], "nothing runs while connecting");
+  connecting.machine.transition("active", "test");
+  assert.equal((await waiting).exitCode, 0);
+  assert.equal(connecting.runs.length, 1);
+
+  const stuck = build();
+  stuck.machine.transition("connecting", "test");
+  await assert.rejects(executeGitCall({ ...stuck.deps, policy: { ...NETWORK_POLICY, toolQueueMs: 1 } }, { op: "status" }), { code: "REALM_NOT_ACTIVE" });
+  assert.deepEqual(stuck.runs, []);
+});
+
+void test("a refusing mutation gate stops write and network ops but not reads", async (t) => {
+  const h = makeHarness(t);
+  const { deps, runs } = direct(t, {
+    controller: { events: createEventBus(), snapshot: () => h.machine.snapshot(), mutationGate: () => ({ outcome: "refused", code: "REALM_NOT_ACTIVE" }) },
+  });
+  for (const op of ["add", "fetch"] as const) {
+    await assert.rejects(executeGitCall(deps, { op }), { code: "REALM_NOT_ACTIVE" }, op);
+  }
+  assert.deepEqual(runs, []);
+  assert.equal((await executeGitCall(deps, { op: "status" })).exitCode, 0);
+});
+
+void test("a runner failure is a typed refusal, and a typed one passes through", async (t) => {
+  const raw = direct(t, { runGit: () => Promise.reject(new Error("spawn git ENOENT")) });
+  await assert.rejects(executeGitCall(raw.deps, { op: "status" }), { code: "POLICY_DENIED" });
+  const typed = direct(t, { runGit: () => Promise.reject(makeRealmError("REALM_STOPPING")) });
+  await assert.rejects(executeGitCall(typed.deps, { op: "status" }), { code: "REALM_STOPPING" });
+});
+
+void test("a failure of the path scope itself is not taken for an unreadable path", async (t) => {
+  const broken = new Error("scope failed");
+  const { deps, runs } = direct(t, {
+    runGit: fakeRunner({ "--literal-pathspecs": { exitCode: 0, stdout: "doc.txt\0" } }),
+    admitPath: () => {
+      throw broken;
+    },
+  });
+  await assert.rejects(executeGitCall(deps, { op: "diff" }), broken);
+  assert.equal(runs.length, 1, "no content diff ran");
+});
+
+void test("git diff leaves out changed files outside the path scope", async (t) => {
+  const { deps, runs } = direct(t, {
+    runGit: fakeRunner({ "--literal-pathspecs": { exitCode: 0, stdout: "doc.txt\0other/secret.txt\0" } }),
+    admitPath: (path) => {
+      if (path !== "doc.txt") {
+        throw makeRealmError("POLICY_DENIED");
+      }
+    },
+  });
+  await executeGitCall(deps, { op: "diff" });
+  const diffed = runs.at(-1) ?? [];
+  assert.deepEqual(diffed.slice(diffed.indexOf("--") + 1), ["doc.txt"]);
+});
+
+void test("git diff reports a failed listing or a failed batch as git's own exit", async (t) => {
+  const listing = direct(t, { runGit: fakeRunner({ "--literal-pathspecs": { exitCode: 128, stdout: "", stderr: "fatal: listing\n" } }) });
+  const unlisted = await executeGitCall(listing.deps, { op: "diff" });
+  assert.equal(unlisted.exitCode, 128);
+  assert.match(unlisted.output, /fatal: listing/);
+  assert.equal(listing.runs.length, 1);
+
+  const batch = direct(t, {
+    runGit: (argv) => Promise.resolve(argv.includes("--name-only") ? { exitCode: 0, stdout: "doc.txt\0", stderr: "" } : { exitCode: 129, stdout: "", stderr: "fatal: batch\n" }),
+  });
+  const failed = await executeGitCall(batch.deps, { op: "diff" });
+  assert.equal(failed.exitCode, 129);
+  assert.match(failed.output, /fatal: batch/);
+});
+
+void test("git add and commit record nothing when the listing of what they would record fails", async (t) => {
+  for (const params of [{ op: "add", paths: ["doc.txt"] }, { op: "commit", message: "m" }] as const) {
+    const { deps, runs } = direct(t, { runGit: fakeRunner({ "--literal-pathspecs": { exitCode: 128, stdout: "", stderr: "fatal: index\n" } }) });
+    const value = await executeGitCall(deps, params);
+    assert.equal(value.exitCode, 128, params.op);
+    assert.match(value.output, /fatal: index/);
+    assert.equal(runs.length, 1, `${params.op} never ran`);
+  }
+});
+
+void test("git pull does not merge after a failed fetch", async (t) => {
+  const { deps, runs } = direct(t, {
+    runGit: fakeRunner({
+      "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
+      "remote get-url --all origin": { exitCode: 0, stdout: "https://github.com/swcstudiospace/agent-realm.git\n" },
+      fetch: { exitCode: 128, stdout: "", stderr: "fatal: unreachable\n" },
+    }),
+  });
+  assert.equal((await executeGitCall(deps, { op: "pull" })).exitCode, 128);
+  assert.ok(!runs.some((argv) => argv[0] === "merge"));
+});
+
+void test("git network ops refuse when origin's URL cannot be read", async (t) => {
+  const { deps, runs } = direct(t, {
+    runGit: fakeRunner({
+      "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
+      "remote get-url --all origin": { exitCode: 2, stdout: "https://github.com/swcstudiospace/agent-realm.git\n" },
+    }),
+  });
+  await assert.rejects(executeGitCall(deps, { op: "fetch" }), { code: "POLICY_DENIED" });
+  assert.ok(!runs.some((argv) => argv[0] === "fetch"));
+});
+
+void test("git push sends nothing unless the branch resolves to a commit id", async (t) => {
+  const base = {
+    "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
+    "remote get-url --push --all origin": { exitCode: 0, stdout: "https://github.com/swcstudiospace/agent-realm.git\n" },
+  };
+  const missing = direct(t, { runGit: fakeRunner({ ...base, [HEAD_QUERY]: { exitCode: 128, stdout: "", stderr: "fatal: needed a single revision\n" } }) });
+  assert.equal((await executeGitCall(missing.deps, { op: "push" })).exitCode, 128);
+  const empty = direct(t, { runGit: fakeRunner({ ...base, [HEAD_QUERY]: { exitCode: 0, stdout: "\n" } }) });
+  await assert.rejects(executeGitCall(empty.deps, { op: "push" }), { code: "POLICY_DENIED" });
+  for (const { runs } of [missing, empty]) {
+    assert.ok(!runs.some((argv) => argv[0] === "push"));
+  }
+});
+
+void test("a rejected push does not move the tracking ref", async (t) => {
+  const { deps, runs } = direct(t, {
+    runGit: fakeRunner({
+      "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
+      "remote get-url --push --all origin": { exitCode: 0, stdout: "https://github.com/swcstudiospace/agent-realm.git\n" },
+      push: { exitCode: 1, stdout: "", stderr: "rejected\n" },
+    }),
+  });
+  assert.equal((await executeGitCall(deps, { op: "push" })).exitCode, 1);
+  assert.ok(!runs.some((argv) => argv[0] === "update-ref"));
 });
