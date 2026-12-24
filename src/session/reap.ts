@@ -57,6 +57,12 @@ export type ReapVerdict<Property extends string = string> = { readonly ok: true 
 
 export interface SelectiveReapDeps<Property extends string = string> {
   readonly store: Pick<SessionStore, "list" | "load" | "delete">;
+  // Quarantines one record instead of deleting it (SessionStore.quarantine in production). A record
+  // whose container is simply gone ("no-container") is quarantined when this seam is present: the
+  // container may have been removed by the compute driver's adoption in the same boot, and the
+  // record is the session's only durable trace, so it stays recoverable. Absent, every planned
+  // deletion deletes, as before.
+  readonly quarantine?: (sessionId: string) => void;
   // The state directory the binding lock files live in. Present, a session with a live binder is kept
   // by the reap (CBIND precondition). Absent, no binding is consulted.
   readonly stateDir?: string;
@@ -83,7 +89,10 @@ export interface SelectiveReapResult<Property extends string = string> {
   // deleted, with the state the record was kept in. The daemon's startup reconcile (SPE-51270) is handed these, so a
   // bound session whose container did not survive is driven back instead of forgotten.
   readonly kept: readonly { readonly sessionId: string; readonly state: SessionRecord["state"] }[];
-  readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number };
+  // Records quarantined instead of deleted (cause "no-container", when the quarantine seam is
+  // present). They are not counted in deleted: nothing was destroyed.
+  readonly quarantined: readonly { readonly sessionId: string; readonly cause: string }[];
+  readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number; readonly quarantined: number };
 }
 
 interface StoredRecord {
@@ -110,15 +119,29 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       throw error;
     },
   );
-  for (const { sessionId } of plan.deleted) {
-    deps.store.delete(sessionId);
+  const deleted: { sessionId: string; cause: string }[] = [];
+  const quarantined: { sessionId: string; cause: string }[] = [];
+  for (const entry of plan.deleted) {
+    if (entry.cause === "no-container" && deps.quarantine !== undefined) {
+      deps.quarantine(entry.sessionId);
+      quarantined.push(entry);
+    } else {
+      deps.store.delete(entry.sessionId);
+      deleted.push(entry);
+    }
   }
   return {
     adopted: plan.adopted,
     removed: plan.removed,
-    deleted: plan.deleted,
+    deleted,
     kept: plan.kept,
-    counts: { adopted: plan.adopted.length, removed: plan.removed.length, deleted: plan.deleted.length },
+    quarantined,
+    counts: {
+      adopted: plan.adopted.length,
+      removed: plan.removed.length,
+      deleted: deleted.length,
+      quarantined: quarantined.length,
+    },
   };
 }
 

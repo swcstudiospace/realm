@@ -358,6 +358,7 @@ function emitStartup(writeStderr: (line: string) => void, report: StartupReport)
     removedCauses: report.removedCauses,
     removalCodes: report.removalCodes,
     recordsDeleted: report.recordsDeleted,
+    recordsQuarantined: report.recordsQuarantined,
     adopted: report.adopted,
     adoptedContainerIds: report.adoptedContainerIds,
     tempFilesRemoved: report.tempFilesRemoved,

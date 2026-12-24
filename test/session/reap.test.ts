@@ -138,7 +138,8 @@ void test("D19-1: a conforming container named by its record is adopted, its rec
     removed: [],
     deleted: [],
     kept: [],
-    counts: { adopted: 1, removed: 0, deleted: 0 },
+    quarantined: [],
+    counts: { adopted: 1, removed: 0, deleted: 0, quarantined: 0 },
   });
   assert.deepEqual(store.list(), ["session-alpha"]);
   assert.deepEqual(events, []);
@@ -263,7 +264,8 @@ void test("D19-1 D-86: a record with a null containerId and no live container is
     removed: [],
     deleted: [{ sessionId: "session-crashed-up", cause: "no-container" }],
     kept: [],
-    counts: { adopted: 0, removed: 0, deleted: 1 },
+    quarantined: [],
+    counts: { adopted: 0, removed: 0, deleted: 1, quarantined: 0 },
   });
   assert.deepEqual(events, ["delete:session-crashed-up"], "no container removal and no proof listing; only the record delete");
   assert.deepEqual(store.list(), []);
@@ -435,4 +437,22 @@ void test("SPE-51270: a bound session a candidate names is adopted, not kept", a
   });
   assert.deepEqual(result.adopted, [{ sessionId, containerId: "c-bound" }]);
   assert.deepEqual(result.kept, [], "a session with a container to adopt is not a reconcile seed");
+});
+
+void test("F2: with the quarantine seam, a record whose container is gone is quarantined, not deleted", async (t) => {
+  const { stateDir, store } = await startFixture(t);
+  store.save(recordFor(stateDir, "session-orphaned", null), null);
+  const events: string[] = [];
+  const quarantinedIds: string[] = [];
+  const result = await reapStartupSelective({
+    ...selectiveDeps({ store, events, candidates: [] }),
+    quarantine: (sessionId) => {
+      quarantinedIds.push(sessionId);
+    },
+  });
+  assert.deepEqual(result.deleted, []);
+  assert.deepEqual(result.quarantined, [{ sessionId: "session-orphaned", cause: "no-container" }]);
+  assert.deepEqual(result.counts, { adopted: 0, removed: 0, deleted: 0, quarantined: 1 });
+  assert.deepEqual(quarantinedIds, ["session-orphaned"]);
+  assert.deepEqual(events, [], "the record is not deleted when it is quarantined");
 });

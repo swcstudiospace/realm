@@ -72,6 +72,11 @@ export interface TempSweepOptions {
   readonly maxEntries?: number;
   // Wall budget in milliseconds. Default 15 000. The walk stops with `truncated` when it is spent.
   readonly deadlineMs?: number;
+  // Deepest directory level below a root the walk enters (the root itself is level 0, so 0 walks
+  // only files directly in the root). Absent, the walk is unbounded. A bounded walk that reaches
+  // the bound is NOT truncated: the bound is the caller's stated scope for those roots, so the
+  // roots still count as finished.
+  readonly maxDepth?: number;
   // Overrides /proc/self/fd, as in atomic-write.ts.
   readonly procFdDir?: string;
 }
@@ -103,6 +108,7 @@ interface SweepState {
   readonly options: TempSweepOptions;
   readonly procFdDir: string;
   readonly maxEntries: number;
+  readonly maxDepth: number;
   readonly deadlineMs: number;
   readonly startedAt: number;
   readonly removed: TempSweepRemoved[];
@@ -119,6 +125,7 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     options,
     procFdDir: options.procFdDir ?? PROC_FD_DIR,
     maxEntries: options.maxEntries ?? DEFAULT_SWEEP_MAX_ENTRIES,
+    maxDepth: options.maxDepth ?? Number.POSITIVE_INFINITY,
     deadlineMs: options.deadlineMs ?? DEFAULT_SWEEP_DEADLINE_MS,
     startedAt: performance.now(),
     removed: [],
@@ -221,7 +228,7 @@ function sweepRoot(root: string, state: SweepState): void {
       recordExclusion(state, "PATH_ESCAPE", realPath, 0);
       return;
     }
-    walk(fd, realPath, dev, state);
+    walk(fd, realPath, dev, state, 0);
   } catch (error: unknown) {
     countFailure(state, codeOfError(error, "PATH_ESCAPE"), realPath, 0);
   } finally {
@@ -229,8 +236,10 @@ function sweepRoot(root: string, state: SweepState): void {
   }
 }
 
-// Visits one directory held open as fd, whose real path is dirPath.
-function walk(fd: number, dirPath: string, rootDev: number, state: SweepState): void {
+// Visits one directory held open as fd, whose real path is dirPath. depth is the directory's
+// level below its root (the root is 0); a directory at the state's depth bound is read for its
+// files but its subdirectories are not entered.
+function walk(fd: number, dirPath: string, rootDev: number, state: SweepState, depth: number): void {
   const viaDir = join(state.procFdDir, String(fd));
   let dir: Dir;
   try {
@@ -263,7 +272,9 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState): 
         return;
       }
       if (entry.isDirectory()) {
-        enterDirectory(viaDir, dirPath, entry.name, rootDev, state);
+        if (depth < state.maxDepth) {
+          enterDirectory(viaDir, dirPath, entry.name, rootDev, state, depth);
+        }
       } else if (entry.isFile() && TEMP_NAME_PATTERN.test(entry.name)) {
         considerFile(viaDir, dirPath, entry.name, state);
       }
@@ -276,7 +287,7 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState): 
 // Opens the child with O_NOFOLLOW|O_DIRECTORY through the parent descriptor. A symlink fails the
 // open and is never entered. The child must be on the root's device and must be the directory the
 // kernel names childPath.
-function enterDirectory(viaDir: string, dirPath: string, name: string, rootDev: number, state: SweepState): void {
+function enterDirectory(viaDir: string, dirPath: string, name: string, rootDev: number, state: SweepState, depth: number): void {
   const childPath = join(dirPath, name);
   let fd: number;
   try {
@@ -306,7 +317,7 @@ function enterDirectory(viaDir: string, dirPath: string, name: string, rootDev: 
       state.skipped += 1;
       return;
     }
-    walk(fd, childPath, rootDev, state);
+    walk(fd, childPath, rootDev, state, depth + 1);
   } finally {
     closeSync(fd);
   }

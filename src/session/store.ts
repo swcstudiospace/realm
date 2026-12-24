@@ -7,7 +7,7 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, closeSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
@@ -105,6 +105,34 @@ export class SessionStore {
       }
     }
     return ids.sort();
+  }
+
+  // Quarantining a record that does not exist is a no-op; an existing record is moved, byte for byte,
+  // to <sessions>/quarantine/<sessionId>.json (mode 0600 under a 0700 directory), from where a
+  // later start or an operator can restore it by moving it back. The startup reap quarantines
+  // instead of deleting when a record's container is simply gone (F2): the record is the only
+  // durable trace of the session, and its container may have been removed by the compute
+  // driver's adoption in the same boot, which is a driver verdict, not a session verdict.
+  quarantine(sessionId: string): void {
+    const fileName = recordFileName(sessionId);
+    const dir = sessionsDirOf(this.stateDir);
+    if (!existsSync(dir)) {
+      return;
+    }
+    const realPath = bindRoot(dir).realPath;
+    const source = join(realPath, fileName);
+    if (!existsSync(source)) {
+      return;
+    }
+    const quarantineDir = join(realPath, "quarantine");
+    mkdirSync(quarantineDir, { recursive: true, mode: DIRECTORY_MODE });
+    renameSync(source, join(quarantineDir, fileName));
+    try {
+      syncDirectory(realPath);
+      syncDirectory(quarantineDir);
+    } catch {
+      // The move itself is complete; a failed directory sync is not a reason to lose the record.
+    }
   }
 
   // Removing a record that does not exist is a no-op.

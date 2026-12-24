@@ -19,7 +19,7 @@ import type {
 } from "../../../src/runtime/libpod-client.js";
 import { sessionOfRealmSandbox } from "../../../src/runtime/openshell.js";
 import { sandboxNameOfSession, sessionIdOfWorkspace } from "../../../src/session/paths.js";
-import { CONFORMING_PROC_STATUS, RUNTIME_OCI_CONFIG_TEXT } from "../hardening-fixtures.js";
+import { CONFORMING_PROC_STATUS, procStatusOf, RUNTIME_OCI_CONFIG_TEXT } from "../hardening-fixtures.js";
 import { OCI_CONFIG_PATH, ociReaderOf, STATIC_DIR } from "../seccomp-fixtures.js";
 import { driverConfig, realmLabels, writeSandboxWorkspaceEntry } from "./fakes.js";
 
@@ -373,4 +373,59 @@ void test("a sandbox with no adopted container has its secret entries removed on
   assert.deepEqual(adoption, { adopted: [], removed: [], volumesRemoved: [], secretsRemoved: [orphan.sandboxName] });
   assert.deepEqual(presentSecretEntries(orphanDir), []);
   assert.equal(existsSync(orphanDir), false);
+});
+
+void test("a stopped conforming survivor is adopted: live-process properties are unprovable without an init process and are proven at its restart", async () => {
+  const h = harnessOf();
+  const made = madeSandbox(h, "project-stopped");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: 0 };
+  });
+
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+
+  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
+  assert.deepEqual(adoption.removed, []);
+  assert.ok(h.libpod.containers.has(containerId));
+});
+
+void test("a stopped survivor that fails a static property is still removed with that property's cause", async () => {
+  const h = harnessOf();
+  const made = madeSandbox(h, "project-stopped-bad");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: 0 };
+    (inspect.HostConfig as Record<string, unknown>).Privileged = true;
+  });
+
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+
+  assert.deepEqual(adoption.adopted, []);
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "privileged" }]);
+  assert.equal(h.libpod.containers.has(containerId), false);
+});
+
+void test("a running survivor whose init process has no seccomp filter is still removed with cause live-seccomp", async () => {
+  const config = driverConfig();
+  const libpod = new SurvivorLibpod();
+  const lifecycle = new DriverLifecycle({
+    libpod,
+    sandboxStateRoot: config.sandboxStateRoot,
+    secretRoot: config.secretRoot,
+    readOciConfig: ociReaderOf(RUNTIME_OCI_CONFIG_TEXT),
+    readProcStatus: () => procStatusOf({ Seccomp: "0" }),
+  });
+  const h: Harness = {
+    config,
+    libpod,
+    lifecycle,
+    roots: { workspaceStateDir: config.stateDir, workspaceCeiling: config.workspaceRoot, image: config.sandboxImage },
+  };
+  const made = madeSandbox(h, "project-running-noseccomp");
+  const containerId = addContainer(h, made);
+
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+
+  assert.deepEqual(adoption.adopted, []);
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "live-seccomp" }]);
+  assert.equal(libpod.containers.has(containerId), false);
 });

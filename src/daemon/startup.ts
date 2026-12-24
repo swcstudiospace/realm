@@ -13,7 +13,7 @@ import type { StateSnapshot } from "../core/state-machine.js";
 import { withTimeout } from "../core/timeout.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { bindRoot, isInsideRoot, type PinnedRoot } from "../fs/root.js";
-import { DEFAULT_SWEEP_DEADLINE_MS, ORPHAN_TEMP_MIN_AGE_MS, sweepOrphanTempFiles } from "../fs/temp-sweep.js";
+import { DEFAULT_SWEEP_DEADLINE_MS, ORPHAN_TEMP_MIN_AGE_MS, sweepOrphanTempFiles, type TempSweepAuditEntry } from "../fs/temp-sweep.js";
 import { hydrateAdopted } from "../lifecycle/adoption.js";
 import { storedPinOf } from "../lifecycle/session-state.js";
 import type { Logger } from "../observe/logger.js";
@@ -44,6 +44,12 @@ import { codeOf, type ResolvedSelection } from "./sessions.js";
 // reported as unfinished and a later start finishes it. The gate opens once this work is done: the reconciliation needs no call in flight.
 export const STARTUP_MAINTENANCE_BUDGET_MS = 10_000;
 
+// The depth bound of the startup sweep's walk of the policy's workspace roots (the admission
+// ceiling), in directory levels below the root. The recorded workspaces and the state roots
+// are walked unbounded; see the sweep block in runStartupMaintenance for why the ceiling is
+// bounded explicitly instead of walked in full.
+export const POLICY_SWEEP_MAX_DEPTH = 2;
+
 // What the startup maintenance did, handed to onStartup. The stable seam for the startup log line (Phases 17 and 19 reshape
 // the reap and the logger, not this object). `failures` counts the maintenance steps that threw and the entries the sweeps
 // report as failed; a failure never aborts the start.
@@ -52,6 +58,9 @@ export interface StartupReport {
   readonly containerIds: readonly string[];
   readonly containersRemoved: number;
   readonly recordsDeleted: number;
+  // Records the reap quarantined instead of deleting (their containers were gone at startup).
+  // They survive under the sessions directory's quarantine subdirectory and are recoverable.
+  readonly recordsQuarantined: number;
   // The sessions the reap adopted: their containers and records were kept. Each is hydrated after the gate opens.
   readonly adopted: number;
   // One entry per container in containerIds, in no particular order: the container id and its RemovalCause, separated by one space.
@@ -121,7 +130,7 @@ export type StartupReapSeams = Omit<SelectiveReapDeps<RemovalCause>, "store"> & 
 };
 
 interface StartupMaintenanceDeps {
-  readonly store: Pick<SessionStore, "list" | "load" | "delete">;
+  readonly store: Pick<SessionStore, "list" | "load" | "delete" | "quarantine">;
   // The reap's container seams: the listing, the verdict, the removal and the removal proof.
   readonly reap: StartupReapSeams;
   // Hydrates the container of one adopted session and resolves with the session's snapshot.
@@ -173,6 +182,9 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     unreadableRecordCodes = captured.unreadableCodes;
     reaped = await reapStartupSelective({
       store: deps.store,
+      quarantine: (sessionId) => {
+        deps.store.quarantine(sessionId);
+      },
       stateDir: deps.stateDir,
       listCandidates: deps.reap.listCandidates,
       verdict: deps.reap.verdict,
@@ -262,43 +274,73 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // The roots the sweep was to walk, once sweepRootsOf has returned. A sweep that does not finish leaves every one of them unfinished.
   let sweepRootList: readonly string[] = [];
   try {
-    const sweepRoots = sweepRootsOf(deps.policy.workspaceRoots, deps.stateDir);
-    sweepRootList = sweepRoots.roots;
-    failures += sweepRoots.failureCodes.length;
-    failureCodes.push(...sweepRoots.failureCodes);
+    // The sweep walks in two scopes. The full scope — the recorded sessions' workspaces and the
+    // state directory's own roots — is walked without a depth bound: a realm temp file can be
+    // attributed to a session only through a recorded workspace (ownerOfPath), and those trees
+    // are the realm's own working set. The policy's workspace roots are an admission ceiling,
+    // not a sweep scope: on the Texas host the ceiling is /home/administrator/src, the whole
+    // estate (8.5M entries, including other products' trees), and walking it in full truncated
+    // on the entry bound at every start, so maintenanceComplete stayed false from 2026-12-06
+    // on. The ceiling roots are therefore walked to an explicit depth bound
+    // (POLICY_SWEEP_MAX_DEPTH: the root, one project level, and one level inside a project —
+    // where a workspace root's own temp files land); deeper residue belongs to a recorded
+    // workspace whenever a session exists, and is walked in the full scope. A bounded walk
+    // that reaches its bound is finished, not truncated (temp-sweep.ts), so a start whose
+    // scopes both complete reports maintenanceComplete honestly.
+    const recordedRoots = [...new Set(owners.map((owner) => owner.workspaceRoot))];
+    const fullRoots = sweepRootsOf(recordedRoots, deps.stateDir);
+    const ceilingRoots = sweepRootsOf(deps.policy.workspaceRoots, deps.stateDir, undefined, false);
+    const boundedRoots = ceilingRoots.roots.filter((root) => !fullRoots.roots.includes(root));
+    sweepRootList = [...fullRoots.roots, ...boundedRoots];
+    failures += fullRoots.failureCodes.length + ceilingRoots.failureCodes.length;
+    failureCodes.push(...fullRoots.failureCodes, ...ceilingRoots.failureCodes);
     if (ownerUid === undefined) {
       // Without a uid the owner rule cannot be applied, so nothing is removed; the report counts the gap and every root is unwalked.
       failures += 1;
       unfinishedSweepRoots = sweepRootList;
     } else {
       const sweepShareMs = Math.max(0, Math.floor((deadline - deps.monotonicNow()) / 2));
-      const swept = sweepOrphanTempFiles(sweepRootList, {
+      const audit = (entry: TempSweepAuditEntry): void => {
+        const sessionId = ownerOfPath(owners, entry.path);
+        if (sessionId === undefined) {
+          unattributedTempFiles += 1;
+          return;
+        }
+        appendAudit(deps.stateDir, {
+          sessionId,
+          tool: entry.tool,
+          outcome: entry.outcome,
+          path: entry.path,
+          bytes: entry.bytes,
+        });
+      };
+      const sweepStartedAt = deps.monotonicNow();
+      const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
         now: deps.now(),
         minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
         ownerUid,
         deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, sweepShareMs),
-        audit: (entry) => {
-          const sessionId = ownerOfPath(owners, entry.path);
-          if (sessionId === undefined) {
-            unattributedTempFiles += 1;
-            return;
-          }
-          appendAudit(deps.stateDir, {
-            sessionId,
-            tool: entry.tool,
-            outcome: entry.outcome,
-            path: entry.path,
-            bytes: entry.bytes,
-          });
-        },
+        audit,
       });
-      tempFilesRemoved = swept.removed.length;
-      truncated = swept.truncated;
-      unfinishedSweepRoots = swept.unfinishedRoots;
+      const remainingShareMs = Math.max(0, sweepShareMs - Math.floor(deps.monotonicNow() - sweepStartedAt));
+      const sweptBounded =
+        boundedRoots.length === 0
+          ? { removed: [], truncated: false, unfinishedRoots: [] as readonly string[], errors: [] as readonly ErrorCode[] }
+          : sweepOrphanTempFiles(boundedRoots, {
+              now: deps.now(),
+              minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
+              ownerUid,
+              deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, remainingShareMs),
+              maxDepth: POLICY_SWEEP_MAX_DEPTH,
+              audit,
+            });
+      tempFilesRemoved = sweptFull.removed.length + sweptBounded.removed.length;
+      truncated = sweptFull.truncated || sweptBounded.truncated;
+      unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots];
       sweepFinished = true;
       // Each failure the sweep counted carries its code in `errors`, and a refused audit line is one entry more.
-      failures += swept.errors.length;
-      failureCodes.push(...swept.errors);
+      failures += sweptFull.errors.length + sweptBounded.errors.length;
+      failureCodes.push(...sweptFull.errors, ...sweptBounded.errors);
     }
   } catch (error: unknown) {
     // The sweep never throws on a bad root or file; this is a failure of the sweep itself, counted in the report with its code.
@@ -376,6 +418,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     containerIds,
     containersRemoved: reaped.counts.removed,
     recordsDeleted: reaped.counts.deleted,
+    recordsQuarantined: reaped.counts.quarantined,
     adopted: reaped.counts.adopted,
     removedCauses: reaped.removed.map((removal) => `${removal.containerId} ${removal.cause}`),
     adoptedContainerIds: reaped.adopted.map((session) => session.containerId),
@@ -417,6 +460,7 @@ function failedStartReport(failure: {
     containerIds: failure.containerIds,
     containersRemoved: failure.reaped?.counts.removed ?? failure.containerIds.length,
     recordsDeleted: failure.reaped?.counts.deleted ?? 0,
+    recordsQuarantined: failure.reaped?.counts.quarantined ?? 0,
     adopted: failure.reaped?.counts.adopted ?? 0,
     removedCauses: removed.map((removal) => `${removal.containerId} ${removal.cause}`),
     adoptedContainerIds: adopted.map((session) => session.containerId),
@@ -505,8 +549,11 @@ export function sweepRootsOf(
   workspaceRoots: readonly string[],
   stateDir: string,
   deviceOf: (path: string) => number = (path) => statSync(path).dev,
+  includeStateRoots = true,
 ): SweepRoots {
-  const candidates = [...workspaceRoots, sessionsDirOf(stateDir), join(stateDir, "runtime"), join(stateDir, "audit")];
+  const candidates = includeStateRoots
+    ? [...workspaceRoots, sessionsDirOf(stateDir), join(stateDir, "runtime"), join(stateDir, "audit")]
+    : [...workspaceRoots];
   const bound: PinnedRoot[] = [];
   const roots: string[] = [];
   const failureCodes: ErrorCode[] = [];

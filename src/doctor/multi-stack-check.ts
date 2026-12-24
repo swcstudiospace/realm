@@ -7,7 +7,11 @@
 // the store/socket identities their open file descriptors point at. Unlike gateway-store it
 // counts foreign accounts too, because the coexistence verdict needs them; a foreign process
 // whose descriptors cannot be read falls back to a per-process key, so distinct stacks are never
-// merged into a false pass. A detail names counts only, never a path, username or file content,
+// merged into a false pass. A descriptor that is a unix socket reads back as `socket:[<inode>]`,
+// never as its path, so socket identities are resolved through /proc/net/unix (inode -> bound
+// path): without that step a single healthy stack counted as three stacks on the Texas host
+// (2026-12-24 doctor: gateway grouped by its store file, driver and daemon each falling back
+// to a per-process key, because neither's socket descriptors name a path). A detail names counts only, never a path, username or file content,
 // and the check never throws: every failure is a `fail` result carrying a catalogue code. It
 // signals no process, dials no socket and retires nothing. A process that exits, or cannot be
 // read, while it is being scanned is skipped; only a process directory that cannot be listed at
@@ -157,7 +161,43 @@ function ownerUidOf(options: MultiStackCheckOptions, procDir: string, pid: strin
 
 // The distinct stack keys one process holds open. A descriptor directory or link that cannot be
 // read contributes nothing; the caller then falls back to a per-process key.
-async function keysOf(options: MultiStackCheckOptions, procDir: string, pid: string, readTimeoutMs: number): Promise<readonly string[]> {
+const SOCKET_TARGET = /^socket:\[(\d+)\]$/;
+
+// The bound paths of the realm socket names, by socket inode, from /proc/net/unix: one line per
+// socket, whitespace-separated fields, the inode in field 7 and the bound path (when the socket
+// is bound to a filesystem path) in field 8. Abstract sockets (path starting with @) and unnamed
+// sockets name no stack identity and are skipped. An unreadable table gives an empty map: the
+// probe then groups by descriptor paths alone, exactly as it did before this resolution existed.
+async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string, readTimeoutMs: number): Promise<ReadonlyMap<string, string>> {
+  let text: string;
+  try {
+    text = await withTimeout(readFileOf(options)(join(procDir, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
+  } catch {
+    return new Map();
+  }
+  const paths = new Map<string, string>();
+  for (const line of text.split("\n")) {
+    const fields = line.trim().split(/\s+/);
+    const inode = fields[6];
+    const path = fields[7];
+    if (inode === undefined || path === undefined || !/^\d+$/.test(inode)) {
+      continue;
+    }
+    const name = basename(path);
+    if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME) {
+      paths.set(inode, path);
+    }
+  }
+  return paths;
+}
+
+async function keysOf(
+  options: MultiStackCheckOptions,
+  procDir: string,
+  pid: string,
+  readTimeoutMs: number,
+  unixPaths: ReadonlyMap<string, string>,
+): Promise<readonly string[]> {
   const fdDir = join(procDir, pid, "fd");
   let fds: readonly string[];
   try {
@@ -173,7 +213,9 @@ async function keysOf(options: MultiStackCheckOptions, procDir: string, pid: str
     } catch {
       continue;
     }
-    const key = keyOf(target);
+    const socket = SOCKET_TARGET.exec(target.endsWith(DELETED_SUFFIX) ? target.slice(0, -DELETED_SUFFIX.length) : target);
+    const resolved = socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
+    const key = keyOf(resolved ?? target);
     if (key !== null) {
       keys.add(key);
     }
@@ -181,7 +223,13 @@ async function keysOf(options: MultiStackCheckOptions, procDir: string, pid: str
   return [...keys];
 }
 
-// Groups processes sharing any key into one stack (union by key). A group formed across accounts
+// Groups processes sharing any key into one stack (union by key). Two processes also group when
+// their keys name files in the same directory: one stack's gateway holds only its store, its
+// driver only the driver socket beside that store, and its daemon the driver and control
+// sockets, so no single key is held by all three — the directory the store and the sockets
+// share is the identity that joins them (the gateway/ directory of a state root, joined to the
+// daemon through the driver's socket directory). A second stack's store and sockets live in
+// its own directories, so it never merges. A group formed across accounts
 // keeps the first process's owner; grouping alone then decides the count, as the sharing damage
 // itself is the gateway-store item's verdict.
 function groupStacks(processes: readonly MultiStackObservation[]): readonly MultiStackObservation[] {
@@ -199,7 +247,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   };
   const byKey = new Map<string, number>();
   processes.forEach((process, index) => {
-    for (const key of process.keys) {
+    for (const key of [...process.keys, ...directoryKeysOf(process.keys)]) {
       const seen = byKey.get(key);
       if (seen === undefined) {
         byKey.set(key, index);
@@ -226,10 +274,34 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   });
 }
 
+// The directory identities of a process's keys: for a key naming a file path (store:, driver: or
+// control:), the directory holding that file. Per-process fallback keys (pid:) name no file and
+// contribute none.
+function directoryKeysOf(keys: readonly string[]): readonly string[] {
+  const dirs = new Set<string>();
+  for (const key of keys) {
+    const separator = key.indexOf(":");
+    if (separator <= 0) {
+      continue;
+    }
+    const kind = key.slice(0, separator);
+    if (kind !== "store" && kind !== "driver" && kind !== "control") {
+      continue;
+    }
+    const path = key.slice(separator + 1);
+    const dir = dirname(path);
+    if (dir !== path) {
+      dirs.add(`dir:${dir}`);
+    }
+  }
+  return [...dirs];
+}
+
 // The default probe: a read-only /proc scan. A per-pid read failure skips that pid; a process with
 // no readable descriptor key (typical across accounts) is its own stack by a (ownerUid, pid) key.
 async function defaultProbe(options: MultiStackCheckOptions, procDir: string, readTimeoutMs: number): Promise<MultiStackReading> {
   const pids = await listPidNames(options, procDir, readTimeoutMs);
+  const unixPaths = await unixSocketPaths(options, procDir, readTimeoutMs);
   const processes: MultiStackObservation[] = [];
   for (const pid of pids) {
     let cmdline: string;
@@ -246,7 +318,7 @@ async function defaultProbe(options: MultiStackCheckOptions, procDir: string, re
     if (ownerUid === null) {
       continue;
     }
-    const keys = await keysOf(options, procDir, pid, readTimeoutMs);
+    const keys = await keysOf(options, procDir, pid, readTimeoutMs, unixPaths);
     processes.push({ ownerUid, keys: keys.length > 0 ? keys : [`pid:${String(ownerUid)}:${pid}`] });
   }
   return { stacks: groupStacks(processes) };

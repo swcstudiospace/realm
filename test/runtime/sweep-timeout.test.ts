@@ -273,7 +273,7 @@ void test("RT-08: a successful reap removes and proves every container before an
 
   const result = await reapStartupSelective(destroyAllDeps(recording, records.store));
 
-  assert.deepEqual(result.counts, { adopted: 0, removed: 2, deleted: 2 });
+  assert.deepEqual(result.counts, { adopted: 0, removed: 2, deleted: 2, quarantined: 0 });
   const firstDelete = events.findIndex((event) => event.startsWith("delete:"));
   assert.ok(firstDelete > 0, "the records must be deleted after the removals");
   const beforeDeletes = events.slice(0, firstDelete);

@@ -250,3 +250,48 @@ void test("multi-stack: runChecks passes zero-stack and one-stack readings", asy
   assert.equal(one.detail, "1 Realm stack found");
   assert.equal(one.fix, null);
 });
+
+void test("multi-stack: a real /proc shape (socket descriptors read as socket:[inode], resolved through net/unix) groups one stack and passes", async (t) => {
+  const { root, procDir } = fixture(t);
+  const state = join(root, "state");
+  const store = join(state, "gateway", "openshell.db");
+  const driverSock = join(state, "gateway", "driver.sock");
+  const controlSock = join(state, "run", "control.sock");
+  // As the kernel reports them: the gateway holds its store file; the driver and the daemon hold
+  // only sockets, whose descriptor links name an inode, never the bound path.
+  addProcess(procDir, "101", GATEWAY_ARGV, [store]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  addProcess(procDir, "103", DAEMON_ARGV, ["socket:[42514]", "socket:[47690]"]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    [
+      "Num       RefCount Protocol Flags    Type St Inode Path",
+      `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${driverSock}`,
+      `0000000000000000: 00000003 00000000 00000000 0001 03 42514 ${driverSock}`,
+      `0000000000000000: 00000002 00000000 00010000 0001 01 47690 ${controlSock}`,
+      "",
+    ].join("\n"),
+  );
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});
+
+void test("multi-stack: a scratch stack beside a real-shaped stack under one account still fails", async (t) => {
+  const { root, procDir } = fixture(t);
+  const state = join(root, "state");
+  const store = join(state, "gateway", "openshell.db");
+  const driverSock = join(state, "gateway", "driver.sock");
+  addProcess(procDir, "101", GATEWAY_ARGV, [store]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  addProcess(procDir, "201", GATEWAY_ARGV, [join(root, "scratch", "openshell.db")]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${driverSock}\n`,
+  );
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});

@@ -665,11 +665,21 @@ export class DriverLifecycle {
   private verificationFailure(inspect: LibpodInspect, binding: HardeningBinding): AdoptionCause | undefined {
     try {
       const attached = attachRuntimeEvidence(inspect, this.readOciConfig, this.readProcStatus);
-      const failed: readonly LifecycleProperty[] = [
+      const all: readonly LifecycleProperty[] = [
         ...verifyInspect(binding, attached),
         ...liveCapabilityFailures(attached),
         ...postCreateFailures(inspect),
       ];
+      // The live-process properties (live-seccomp, live-no-new-privs, cap-drop) read the container init
+      // process's /proc status. A container that is not running — every sandbox container after a host
+      // reboot, which stops them all — has no init process to read (State.Pid is 0), so those properties
+      // can never hold at adoption time and every survivor was removed with cause=live-seccomp
+      // (2026-12-24 boot: 7 of 9 removals). They are not waived: an adopted stopped container is never
+      // registered or used until rebuildRegistry restarts it through restartAdopted, whose
+      // startAndVerify runs the full check set — live properties included — against the running
+      // container and removes it on any failure. A container that IS running at adoption keeps the
+      // live checks here, exactly as before.
+      const failed = isRunningInspect(inspect) ? all : all.filter((property) => !LIVE_PROCESS_PROPERTIES.has(property));
       return failed[0];
     } catch (error: unknown) {
       return asRealmError(error).code;
@@ -699,6 +709,18 @@ export class DriverLifecycle {
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
   }
+}
+
+// The hardening properties that read the live init process of a container (its /proc status):
+// the seccomp mode, the no_new_privs flag and the capability sets. They can only be proven
+// against a running container; see verificationFailure.
+const LIVE_PROCESS_PROPERTIES: ReadonlySet<LifecycleProperty> = new Set(["live-seccomp", "live-no-new-privs", "cap-drop"]);
+
+// True when the inspect reports a running container. Anything else (a missing or malformed
+// State, Running not exactly true) is not running, as session-execution's isRunning judges it.
+function isRunningInspect(inspect: LibpodInspect): boolean {
+  const state: unknown = inspect["State"];
+  return isRecord(state) && state["Running"] === true;
 }
 
 // The catalogue code of a RealmError, or undefined for any other error.
