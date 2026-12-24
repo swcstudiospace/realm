@@ -115,3 +115,20 @@ test("real compile: --probe-abi prints the host Landlock ABI and exits 0", (t) =
   assert.equal(probe.status, 0, probe.stderr);
   assert.match(probe.stdout, /^[1-9][0-9]*\n$/);
 });
+
+test("real compile: --probe-connect-unix prints 1 or 0 and exits 0 either way", (t) => {
+  if (spawnSync(COMPILER, ["--version"], { encoding: "utf8" }).error !== undefined) {
+    t.skip("no C compiler on this host");
+    return;
+  }
+  const root = tempRoot();
+  copyFileSync(join(ROOT, LAUNCHER_SOURCE), join(root, LAUNCHER_SOURCE));
+  const result = buildLauncher(root);
+  assert.equal(result.code, 0, result.output);
+  const { output } = launcherPaths(root);
+  const probe = spawnSync(output, ["--probe-connect-unix"], { encoding: "utf8" });
+  // Absence of the right is an answer, not a failure: the probe exits 0 with 0 on a
+  // kernel without the right (mainline Landlock has none) and 0 with 1 where it exists.
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.match(probe.stdout, /^[01]\n$/);
+});
