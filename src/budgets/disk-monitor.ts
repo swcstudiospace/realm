@@ -40,16 +40,12 @@ export function startDiskMonitor(deps: DiskMonitorDeps): DiskMonitor {
       return;
     }
     inFlight.add(session.sessionId);
-    // The mark is dropped in the measuring promise's own finally, before that promise settles for any awaiter, so a
-    // tick starting right after this one returns can never see a settled walk still marked. The deadline stops the
-    // wait, not the walk, so the session stays marked until the walk itself settles.
-    const measuring = (async () => {
-      try {
-        return await session.measureBytes();
-      } finally {
-        inFlight.delete(session.sessionId);
-      }
-    })();
+    const measuring = (async () => session.measureBytes())();
+    // The deadline stops the wait, not the walk, so the session stays marked until the walk itself settles.
+    const settled = (): void => {
+      inFlight.delete(session.sessionId);
+    };
+    void measuring.then(settled, settled);
     try {
       session.gate.observeDisk(await withTimeout(measuring, MEASURE_DEADLINE_MS, "TOOL_TIMEOUT"));
     } catch (error: unknown) {

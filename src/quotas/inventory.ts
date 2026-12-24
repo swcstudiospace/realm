@@ -90,10 +90,6 @@ export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams, options
     }
   };
   let total = 0;
-  // The first strict failure stops the pool: workers record it instead of rejecting, every waiter is woken, and
-  // duBytes throws it only after all workers have returned, so a strict refusal can neither hang nor strand walks.
-  let failure: unknown;
-  let failed = false;
   const queue: string[] = [dir];
   let active = 0;
   let waiters: (() => void)[] = [];
@@ -106,9 +102,6 @@ export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams, options
   };
   const worker = async (): Promise<void> => {
     for (;;) {
-      if (failed) {
-        return;
-      }
       const next = queue.pop();
       if (next === undefined) {
         if (active === 0) {
@@ -145,11 +138,6 @@ export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams, options
             total += bytes;
           }
         }
-      } catch (error: unknown) {
-        if (!failed) {
-          failed = true;
-          failure = error;
-        }
       } finally {
         active -= 1;
         wake();
@@ -157,9 +145,6 @@ export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams, options
     }
   };
   await Promise.all(Array.from({ length: DU_WALK_CONCURRENCY }, () => worker()));
-  if (failed) {
-    throw failure;
-  }
   return total;
 }
 

@@ -367,13 +367,8 @@ function takeOverIfGone(lockPath: string): boolean {
   // The inode is taken before the owner is read, so a lock published after the read is never the one removed.
   const seen = lstatSync(lockPath, { throwIfNoEntry: false });
   const text = readLockFile(lockPath);
-  if (text === undefined) {
+  if (seen === undefined || text === undefined) {
     return true;
-  }
-  // A lock published between the stat and the read was never seen: not gone, matching workspace-binding. The caller
-  // retries the link and is refused rather than spinning on a takeover of an unseen lock.
-  if (seen === undefined) {
-    return false;
   }
   const owner = parseOwner(text);
   if (owner === undefined) {

@@ -97,16 +97,13 @@ function moveAside(sessionDir: string, root: string, names: readonly string[]): 
   return entries;
 }
 
-// Only a missing path counts as absent: ENOENT, or ENOTDIR when an ancestor is not a directory (for example a work
-// directory replaced by a regular file, under which backup and the markers cannot exist). Any other failure to look is
-// thrown, so recovery never skips a move it could not check.
+// Only a missing path counts as absent; any other failure to look is thrown, so recovery never skips a move it could not check.
 function present(path: string): boolean {
   try {
     lstatSync(path);
     return true;
   } catch (error: unknown) {
-    const code = errnoOf(error);
-    if (code === "ENOENT" || code === "ENOTDIR") {
+    if (errnoOf(error) === "ENOENT") {
       return false;
     }
     throw error;

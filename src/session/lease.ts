@@ -319,8 +319,7 @@ export class LeaseStore {
     }
     const stats = statIfPresent(this.#dir);
     if (stats === null) {
-      // No directory yet: write no marker. A record an older binary creates later must still be sealable at a later
-      // start, not permanently refused because a marker landed before any record existed.
+      this.#writeText(SEALED_MARKER, "", null);
       return 0;
     }
     assertPrivateDirectory(stats);
@@ -331,9 +330,6 @@ export class LeaseStore {
       throw storeFailure(error);
     }
     let sealed = 0;
-    // A record left unsealed below (unparseable, vanished mid-scan, or beyond the listing bound) keeps the marker
-    // unwritten, so a later start retries it instead of refusing it forever.
-    let skipped = names.length > MAX_LISTED_LEASES;
     for (const name of names.slice(0, MAX_LISTED_LEASES)) {
       const sessionId = name.slice(0, -LEASE_SUFFIX.length);
       if (!isSessionId(sessionId)) {
@@ -344,21 +340,16 @@ export class LeaseStore {
         parsed = this.#readParsed(sessionId);
       } catch (error: unknown) {
         if (error instanceof RealmError && error.code === "LEASE_STORE_FAILED") {
-          skipped = true;
           continue;
         }
         throw error;
       }
-      if (parsed === null) {
-        skipped = true;
-      } else if (parsed.mac === undefined) {
+      if (parsed !== null && parsed.mac === undefined) {
         this.#save(parsed.state, parsed.sha256);
         sealed += 1;
       }
     }
-    if (!skipped) {
-      this.#writeText(SEALED_MARKER, "", null);
-    }
+    this.#writeText(SEALED_MARKER, "", null);
     return sealed;
   }
 
@@ -409,18 +400,7 @@ export class LeaseStore {
       if (!stagedPresent && quarantines.length === 0) {
         return { recovered: false };
       }
-      // The floor is the largest numeric quarantine suffix, not the lexicographically last name: with different digit
-      // lengths (quarantine-999, quarantine-10000) the lexicographic last need not be the largest, and a smaller floor
-      // could reissue a token a past record already issued.
-      let quarantinedAs = quarantines.at(-1);
-      let namedFloor: number | undefined;
-      for (const name of quarantines) {
-        const suffix = Number(name.slice(name.lastIndexOf("-") + 1));
-        if (Number.isSafeInteger(suffix) && (namedFloor === undefined || suffix > namedFloor)) {
-          namedFloor = suffix;
-          quarantinedAs = name;
-        }
-      }
+      const quarantinedAs = quarantines.at(-1);
       try {
         const dir = bindRoot(this.#dir).realPath;
         if (stagedPresent) {
@@ -440,7 +420,8 @@ export class LeaseStore {
           }
           rmSync(join(dir, staged), { force: true });
         }
-        const counterFloor = Math.max(this.#clock().getTime(), namedFloor ?? 0);
+        const namedFloor = quarantinedAs === undefined ? undefined : Number(quarantinedAs.slice(quarantinedAs.lastIndexOf("-") + 1));
+        const counterFloor = Math.max(this.#clock().getTime(), namedFloor !== undefined && Number.isSafeInteger(namedFloor) ? namedFloor : 0);
         if (!Number.isSafeInteger(counterFloor) || counterFloor < 1) {
           throw makeRealmError("LEASE_STORE_FAILED");
         }
