@@ -224,7 +224,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   let quarantinePruned = 0;
   if (deps.monotonicNow() < deadline) {
     try {
-      quarantinePruned = deps.store.pruneQuarantine(deps.now());
+      quarantinePruned = deps.store.pruneQuarantine(Date.now());
     } catch (error: unknown) {
       failures += 1;
       failureCodes.push(codeOf(error));
@@ -625,7 +625,6 @@ export function sweepRootsOf(
     const seenFailure = new Set(failureByRoot.map((f) => `${f.root}|${f.code}`));
     for (const failure of pendingFailures) {
       const key = `${pinned.realPath}|${failure.code}`;
-      const sameAncestor = failureByRoot.some((f) => f.code === failure.code) && pendingFailures.filter((p) => p.code === failure.code).length >= 0 && failureByRoot.some((f) => f.code === failure.code);
       if (seenFailure.has(key)) continue;
       // Dedup same covering-device failure already counted for another kept root.
       if (failureByRoot.some((f) => f.code === failure.code && f.root !== pinned.realPath) && failureByRoot.some((f) => f.code === failure.code)) {
@@ -635,7 +634,6 @@ export function sweepRootsOf(
           if (already.some((f) => f.root === pinned.realPath)) continue;
         }
       }
-      void sameAncestor;
       failureCodes.push(failure.code);
       failureByRoot.push({ root: pinned.realPath, code: failure.code });
       seenFailure.add(key);

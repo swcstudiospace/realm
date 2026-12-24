@@ -135,7 +135,8 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         deleted.push(entry);
       }
     } catch (error: unknown) {
-      entryFailures.push({ sessionId: entry.sessionId, code: causeOf(error) });
+      const code = causeOf(error);
+      entryFailures.push(code === undefined ? { sessionId: entry.sessionId } : { sessionId: entry.sessionId, code });
     }
   }
   return {
