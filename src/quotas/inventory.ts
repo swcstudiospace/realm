@@ -139,6 +139,10 @@ export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams, options
             try {
               bytes = (await seams.stat(path))?.bytes ?? 0;
             } catch (error: unknown) {
+              // A plain report walk rejects, so its caller retries instead of caching a short total.
+              if (options.strict !== true && options.onUnreadable === undefined) {
+                throw error;
+              }
               unreadable(error);
             }
             total += bytes;
