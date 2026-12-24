@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.59] - 2026-12-24
+
+### Maintenance
+- build(deps): refresh dev tooling and pull patched cross-spawn and minimatch (#473) (c7c3ee4c)
+
 ## [0.18.58] - 2026-12-24
 
 ### Fixed
