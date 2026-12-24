@@ -210,13 +210,16 @@ export class SessionStore {
         try {
           linkSync(sourceVia, destVia);
           // F-12: bind dest identity to the inode actually linked, opened
-          // through destVia, never assumed from sourceStat: a swapped final
-          // component must be the inode cleanup can unlink, and the source
-          // recheck below then fails closed on the swap.
+          // through destVia, and require it to be the source inode before
+          // fchmodding or retaining it: a destination name swapped between
+          // linkSync and this open must fail closed here (its inode is not
+          // ours to chmod, keep, or unlink, and the source stays live),
+          // because the source-only recheck below cannot see a dest swap.
           try {
             const destFdNow = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
             try {
               const destNow = fstatSync(destFdNow);
+              if (!destNow.isFile() || destNow.dev !== sourceStat.dev || destNow.ino !== sourceStat.ino) throw makeRealmError("LOCK_CONFLICT");
               destIdentity = { dev: destNow.dev, ino: destNow.ino };
               fchmodSync(destFdNow, 0o600);
             } finally { closeSync(destFdNow); }
@@ -297,23 +300,14 @@ export class SessionStore {
               }
               // A partially written copy must not survive as a valid-looking record,
               // but unlink it only while it is still the inode this attempt made.
-              // F-68: fstatSync(destFd) itself may be the failure, before `created`
-              // was assigned -- recover the identity from the just-created name so
-              // the empty/partial file this attempt made is still dropped, never
-              // left listed as a recoverable trace.
-              // Only a dest this attempt actually opened can be ours to drop:
-              // if openSync itself failed, a file now at destVia is a concurrent
-              // quarantine's trace and must survive.
-              if (created === undefined && destOpened) {
-                // F-3: fstat (and its fd-bound stat) failed before `created`
-                // was bound, leaving our just-created empty/partial file listed
-                // as a recoverable trace. Bind by the name's current lstat and
-                // unlink only that inode below via unlinkIfIdentity.
-                const namedNow = lstatIfPresent(destVia);
-                if (namedNow !== null && namedNow.isFile() && !namedNow.isSymbolicLink()) {
-                  created = { dev: namedNow.dev, ino: namedNow.ino };
-                }
-              }
+              // F-3: when fstat (and its fd-bound stat) failed before `created`
+              // was bound, the identity must never be recovered from the destVia
+              // name: our just-created file may already have been unlinked and
+              // replaced by a concurrent quarantine's trace at the same name,
+              // and binding by lstat would delete that other trace. With no
+              // descriptor-bound identity there is nothing safe to unlink, so
+              // `created` stays undefined and the partial file is left in place.
+              void destOpened;
               if (created !== undefined) unlinkIfIdentity(destVia, created.dev, created.ino);
               throw copyError;
             }
@@ -371,7 +365,11 @@ export class SessionStore {
         }
       }
       const recheck = lstatIfPresent(sourceVia);
-      if (recheck === null || recheck.dev !== sourceStat.dev || recheck.ino !== sourceStat.ino) {
+      const destRecheck = destIdentity === undefined ? null : lstatIfPresent(destVia);
+      if (
+        recheck === null || recheck.dev !== sourceStat.dev || recheck.ino !== sourceStat.ino ||
+        destIdentity !== undefined && (destRecheck === null || destRecheck.dev !== destIdentity.dev || destRecheck.ino !== destIdentity.ino)
+      ) {
         unlinkDestIfOurs();
         throw makeRealmError("LOCK_CONFLICT");
       }
@@ -427,9 +425,11 @@ export class SessionStore {
         }
       }
       // A persistent stamp failure after the source unlink leaves the durable trace in
-      // place unstamped; the move is complete, so it must not throw here and be counted
-      // upstream as a failed delete/quarantine for a record already in quarantine/.
+      // place unstamped, where its original mtime would make the next startup's prune
+      // drop a just-quarantined record: throw so the failure is reported, leaving the
+      // trace itself in place rather than unlinking the only copy.
       try { fsyncSync(quarantineFd); } catch { /* trace already durable from earlier sync */ }
+      if (!stamped) throw makeRealmError("CLEANUP_FAILED");
     } finally {
       closeSync(quarantineFd);
       closeSync(sessionsFd);

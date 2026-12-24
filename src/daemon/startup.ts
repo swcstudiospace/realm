@@ -224,13 +224,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // F-9: reserve the second half of the shared budget for the sweep/audit:
   // the quarantine prune gets only the first half, so housekeeping cannot
   // consume the whole deadline and starve the essential sweep.
-  let pruneDeadline = deadline;
-  try {
-    const pruneNow = deps.monotonicNow();
-    pruneDeadline = pruneNow + Math.max(0, Math.floor((deadline - pruneNow) / 2));
-  } catch {
-    pruneDeadline = deadline;
-  }
+  // One clock reading sizes the reserve: maintenanceNow already anchors
+  // `deadline`, so the prune share derives from it alone and a clock that
+  // advances between calls cannot make the two shares inconsistent.
+  const pruneDeadline = maintenanceNow + Math.max(0, Math.floor((deadline - maintenanceNow) / 2));
   let quarantinePruned = 0;
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
@@ -449,7 +446,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // F-20: one shared sweep deadline (half the remaining budget) for BOTH
       // scopes, so the bounded sweep cannot re-spend the full remaining budget
       // after the full sweep and starve the audit reconciliation that follows.
-      const sweepDeadline = deps.monotonicNow() + Math.max(0, Math.floor((deadline - deps.monotonicNow()) / 2));
+      const sweepNow = deps.monotonicNow();
+      const sweepDeadline = sweepNow + Math.max(0, Math.floor((deadline - sweepNow) / 2));
       // F-55: the bounded scope gets its own guaranteed slice of what remains
       // after the full sweep (half the rest, at least 1ms while any remains),
       // never the spent shared deadline's 0, so its roots are walked or named
@@ -488,7 +486,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // and removed again in the bounded scope is a distinct removal and must
       // be counted/audited again, not suppressed by the full scope's key.
       seenOkPaths.clear();
-      const boundedRemainingMs = Math.max(0, Math.floor(deadline - deps.monotonicNow()));
+      const boundedNow = deps.monotonicNow();
+      const boundedRemainingMs = Math.max(0, Math.floor(deadline - boundedNow));
       const boundedDeadlineMs = boundedRemainingMs === 0 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor(boundedRemainingMs / 2)));
       const sweptBounded =
         boundedRoots.length === 0
@@ -498,7 +497,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
               deadlineMs: boundedDeadlineMs,
-              deadlineAt: Math.min(deadline, deps.monotonicNow() + boundedDeadlineMs),
+              deadlineAt: Math.min(deadline, boundedNow + boundedDeadlineMs),
               monotonicNow: deps.monotonicNow,
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               excludeDirs: boundedExcludeDirs,
