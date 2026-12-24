@@ -32,7 +32,7 @@ import {
   type SelectiveReapDeps,
   type SelectiveReapResult,
 } from "../session/reap.js";
-import type { SessionStore } from "../session/store.js";
+import { QUARANTINE_RETENTION_MS, type SessionStore } from "../session/store.js";
 import { sweepCleanRoomStages } from "../session/clean-room-stage.js";
 import { listWorkspaceEntryIds, removeWorkspaceEntry } from "../session/workspace-registry.js";
 import type { ControlSelection } from "./channel.js";
@@ -244,7 +244,11 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       let pruneHitDeadline = false;
       try {
         if (typeof pruneFn !== "function") throw makeRealmError("SCHEMA_INVALID");
-        const pruned = pruneFn.call(deps.store, undefined, undefined, {
+        // F-6: pass explicit numbers, never undefined -- a prune double
+        // without default-parameter semantics would propagate undefined as
+        // NaN comparisons and silently prune nothing while reporting 0.
+        const pruned = pruneFn.call(deps.store, Date.now(), QUARANTINE_RETENTION_MS, {
+          onTruncated: () => { pruneHitDeadline = true; },
           isPastDeadline: () => {
             let past: boolean;
             try {
@@ -772,7 +776,12 @@ export function sweepRootsOf(
           // only entries spelled exactly at it: a covered child's entry is
           // recorded under the child's realPath, and equality alone left its
           // code behind after the earlier root was dropped.
-          if (entryRoot !== undefined && isInsideRoot(earlier, canonicalOr(entryRoot))) {
+          // F-4: an unresolvable entry (tryCanonical null) is never dropped
+          // here, matching the failed-root branch below: its fallback
+          // spelling may lexically fall inside the dropped root without
+          // naming the same place.
+          const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
+          if (entryCanon !== null && isInsideRoot(earlier, entryCanon)) {
             failureByRoot.splice(i, 1);
           }
         }

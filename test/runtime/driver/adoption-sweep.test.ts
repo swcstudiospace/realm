@@ -536,3 +536,17 @@ void test("an explicitly stopped survivor whose attached capability proof is an 
   assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }], "an empty placeholder from a stopped container's stale pid is unevidenced, not proof (F-65)");
   assert.deepEqual(adoption.removed, []);
 });
+
+void test("F-5: a stopped survivor with array or oddly-spelled KernelCaps proof is removed with cause cap-drop", async () => {
+  for (const [name, caps] of [["array", ["0000000000000001"]], ["spelling", { capEff: "0000000000000001" }]] as const) {
+    const h = harnessOf();
+    const made = madeSandbox(h, `project-stopped-caps-${name}`);
+    const containerId = addContainer(h, made, (inspect) => {
+      inspect.State = { Status: "exited", Running: false, Pid: 0 };
+      inspect.KernelCaps = caps;
+    });
+    const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+    assert.deepEqual(adoption.adopted, [], `${name} KernelCaps is evidenced, not waived on Running===false`);
+    assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
+  }
+});

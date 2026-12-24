@@ -678,15 +678,23 @@ export class DriverLifecycle {
       const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
       const capProofEvidenced = (value: unknown, present: boolean): boolean => {
         if (!present) return false;
+        // F-5: an array is never a capability record (isRecord excludes
+        // arrays); a present array is malformed proof, evidenced fail-closed
+        // like any other non-record value below, never unevidenced.
+        if (Array.isArray(value)) return true;
         if (isRecord(value)) {
-          // Only the five real capability sets are proof (F-13): an unrelated
-          // non-empty field (or an empty/whitespace placeholder synthesized when
-          // no Cap line was read) is unevidenced, not proof.
-          return ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].some((name) => {
-            if (!(name in value)) return false;
-            const entry: unknown = value[name];
-            return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
-          });
+          // F-5: any field carrying a non-empty/non-null value is evidenced
+          // proof, under the five Cap* spellings or any other: capability
+          // proof under a different spelling (or an unrelated non-empty
+          // field) is still present evidence that liveCapabilityFailures
+          // counted as a failure, so treating only the Cap* names as proof
+          // waived a cap-drop failure on Running===false alone. Only a
+          // record whose every field is empty/whitespace/null/absent -- the
+          // placeholder synthesized when no Cap line was read -- is
+          // unevidenced.
+          return Object.values(value).some((entry) =>
+            typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null,
+          );
         }
         // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not
         // an absent proof: liveCapabilityFailures counts it as a failure, so
