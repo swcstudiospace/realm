@@ -11,7 +11,7 @@
 // teardown — denied, a no-terminal arrival hangs to EOF and dies with a fatal
 // "Permission denied (os error 13)" crash instead of the unconfined clean exit; no other
 // device is writable); read-only on the system paths an agent binary needs, plus the Muse config
-// directory; CONNECT (unix socket, Landlock ABI >= 5) only to the daemon control socket;
+// directory; CONNECT (unix socket, Landlock ABI >= 9) only to the daemon control socket;
 // REFER on the ancestors of
 // those paths (traversal and cross-directory links into them), never read or write there; and
 // LIST (READ_DIR only, never READ_FILE) on exactly one anchor — the filesystem root —
@@ -48,11 +48,19 @@
 // It is the only stateDir path ever granted write access, and only in that exact
 // canonical shape — its ancestors (stateDir included) get REFER (traverse) only.
 //
-// On a host whose kernel reports Landlock ABI < 5 the CONNECT grant cannot exist (the right
-// itself arrived with ABI 5), so the rules are built identically minus the CONNECT leg — the
-// owner-ruled adaptation for ABI 4 hosts (P-SPE-26, 2026-12-15). That reduction is never
-// silent: the available result carries the probed landlockAbi and whether CONNECT confinement
-// is active (connect), and the caller records both in the session's admission audit line.
+// The CONNECT grant needs LANDLOCK_ACCESS_FS_RESOLVE_UNIX, which mainline Landlock has from
+// ABI 9 (Linux 7.1). No network right ever covers unix sockets: the net bits are port rights,
+// and bit 0x4 is UDP bind from ABI 10. On a host whose kernel cannot restrict unix-socket
+// connect, the rules are built identically minus the CONNECT leg — the owner-ruled
+// adaptation (P-SPE-26, 2026-12-15, for ABI 4 hosts; extended 2026-12-23 to every kernel
+// without the right), because failing closed would refuse every session there. The caller
+// probes the right itself (the launcher's --probe-connect-unix mode) and passes the answer
+// in as landlockConnectUnix; the leg is included only at ABI >= 9 with the probe reporting
+// the right. In the reduced profile Landlock does not restrict unix-socket connect, so the
+// broker path is not the only dialable route to the daemon and the daemon's per-frame
+// capability gate is the control. The reduction is never silent: the available result
+// carries the probed landlockAbi and whether CONNECT confinement is active (connect), and
+// the caller records both in the session's admission audit line.
 
 import { isAbsolute, posix } from "node:path";
 import { SchemaInvalidError } from "../../contract/validate.js";
@@ -73,7 +81,8 @@ export interface ConfinementRules {
 
 // Inputs to buildConfinementRules. landlockAbi is the highest Landlock ABI the host kernel reports
 // (sys_landlock_create_ruleset with LANDLOCK_CREATE_RULESET_VERSION); unix-socket CONNECT needs
-// ABI >= 5. museConfigDir defaults to the .config/muse directory under home when omitted.
+// ABI >= 9 and the right itself, which landlockConnectUnix carries (see its field comment).
+// museConfigDir defaults to the .config/muse directory under home when omitted.
 // agentBinDir (the directory of the agent command being spawned) and agentStateDir (the agent's
 // per-user state directory) are optional: a caller that does not know them gets exactly the
 // pre-agent grant set, and the ssh-session caller always supplies both.
@@ -89,12 +98,20 @@ export interface ConfinementInput {
   // buildConfinementRules); the one stateDir subtree granted read-write.
   readonly museSshActiveDir?: string;
   readonly landlockAbi: number;
+  // The caller's probe of the unix CONNECT right itself (the launcher's
+  // --probe-connect-unix mode): true only when a ruleset carrying
+  // LANDLOCK_ACCESS_FS_RESOLVE_UNIX can actually be created on the running kernel.
+  // Consulted only when landlockAbi >= LANDLOCK_ABI_UNIX_CONNECT_MIN — below that the leg
+  // is dropped on the ABI alone — and there an absent or false value drops the leg
+  // (connect: false on the result): the right is never inferred from the ABI number.
+  readonly landlockConnectUnix?: boolean;
 }
 
 // Whether confinement can be applied on this host, and with which rules. Unavailable is a
 // fail-closed outcome: the caller must not launch the agent unconfined. An available result
 // also surfaces the probed landlockAbi and whether the unix CONNECT leg is active (connect),
-// so a reduced profile on an ABI < 5 host is visible to every reader of the result.
+// so a reduced profile — a kernel without the CONNECT right — is visible to every reader of
+// the result.
 export type ConfinementAvailability =
   | {
       readonly available: true;
@@ -104,8 +121,9 @@ export type ConfinementAvailability =
     }
   | { readonly available: false; readonly reason: string };
 
-// The first Landlock ABI with unix-socket CONNECT (kernel 6.10).
-export const LANDLOCK_ABI_UNIX_CONNECT_MIN = 5;
+// The first Landlock ABI that can restrict unix-socket CONNECT by path
+// (LANDLOCK_ACCESS_FS_RESOLVE_UNIX, kernel 7.1).
+export const LANDLOCK_ABI_UNIX_CONNECT_MIN = 9;
 
 // System paths a confined agent binary reads and executes. Missing entries are skipped by the
 // launcher; a present one is never writable.
@@ -186,9 +204,15 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   if (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0)) {
     throw new SchemaInvalidError("landlockAbi must be a non-negative integer");
   }
-  // ABI < LANDLOCK_ABI_UNIX_CONNECT_MIN: the rules below are built without the CONNECT leg
-  // (connect: false on the result); every other grant is unchanged.
-  const connect = input.landlockAbi >= LANDLOCK_ABI_UNIX_CONNECT_MIN;
+  if (input.landlockConnectUnix !== undefined && typeof input.landlockConnectUnix !== "boolean") {
+    throw new SchemaInvalidError("landlockConnectUnix must be a boolean when supplied");
+  }
+  // The CONNECT leg needs both the ABI and the right itself: below
+  // LANDLOCK_ABI_UNIX_CONNECT_MIN the leg is dropped on the ABI alone, and at or above it
+  // the leg is dropped unless the caller's probe reports the right (landlockConnectUnix).
+  // Either way the rules below are built without the CONNECT leg (connect: false on the
+  // result) and every other grant is unchanged.
+  const connect = input.landlockAbi >= LANDLOCK_ABI_UNIX_CONNECT_MIN && input.landlockConnectUnix === true;
   if (isWithinOrEqual(root, stateDir) || isWithinOrEqual(stateDir, root)) {
     return {
       available: false,
