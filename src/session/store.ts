@@ -7,7 +7,7 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeSync } from "node:fs";
+import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
@@ -242,7 +242,19 @@ export class SessionStore {
               const destFd = openSync(destVia, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
               destOpened = true;
               try {
-                const made = fstatSync(destFd);
+                let made: ReturnType<typeof fstatSync>;
+                try {
+                  made = fstatSync(destFd);
+                } catch (fstatError: unknown) {
+                  // F-4: bind the identity to this open descriptor via its
+                  // /proc/self/fd path, never to the destVia name alone: if
+                  // our file was unlinked and replaced, the fd still names
+                  // our (now unlinked) inode, so unlinkIfIdentity below finds
+                  // a different inode at the name and unlinks nothing.
+                  const viaFd = statSync(join(PROC_FD_DIR, String(destFd)));
+                  created = { dev: viaFd.dev, ino: viaFd.ino };
+                  throw fstatError;
+                }
                 created = { dev: made.dev, ino: made.ino };
                 // Pin the dest identity as soon as it is known, not after the
                 // write loop, so cleanup can never act on a stale identity.
@@ -275,8 +287,10 @@ export class SessionStore {
               // if openSync itself failed, a file now at destVia is a concurrent
               // quarantine's trace and must survive.
               if (created === undefined && destOpened) {
-                const named = lstatIfPresent(destVia);
-                if (named !== null && named.isFile() && !named.isSymbolicLink()) created = { dev: named.dev, ino: named.ino };
+                // F-4: no name-only recovery. When neither fstat nor the
+                // fd-bound stat above could identity-bind our just-opened
+                // file, leave the partial copy in place rather than risk
+                // unlinking a concurrent replacement at destVia by lstat.
               }
               if (created !== undefined) unlinkIfIdentity(destVia, created.dev, created.ino);
               throw copyError;

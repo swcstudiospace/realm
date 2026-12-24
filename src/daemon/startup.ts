@@ -234,7 +234,16 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         if (typeof pruneFn !== "function") throw makeRealmError("SCHEMA_INVALID");
         const pruned = pruneFn.call(deps.store, undefined, undefined, {
           isPastDeadline: () => {
-            const past = deps.monotonicNow() >= deadline;
+            let past: boolean;
+            try {
+              past = deps.monotonicNow() >= deadline;
+            } catch (error: unknown) {
+              // F-3: a throwing clock spent the deadline lookup itself; flag it
+              // before rethrowing so the catch below counts STARTUP_BUDGET_EXCEEDED,
+              // not the clock error's own code.
+              pruneHitDeadline = true;
+              throw error;
+            }
             if (past) pruneHitDeadline = true;
             return past;
           },
@@ -764,7 +773,12 @@ export function sweepRootsOf(
       // candidate spelling (F-58 keeps the candidate for reporting): a
       // failed root named through a symlink or a non-canonical spelling
       // inside this root is covered even though its spelling is not.
-      const canonical = canonicalOr(failure.root);
+      // F-5: an unresolvable failure root has no trustworthy canonical
+      // spelling (canonicalOr would fall back to its candidate spelling, whose
+      // lexical containment and device stats need not name the same place),
+      // so it is never retroactively dropped as covered.
+      const canonical = tryCanonical(failure.root);
+      if (canonical === null) continue;
       if (!isInsideRoot(pinned, canonical)) continue;
       const relation = deviceRelation(effectiveDeviceOf, pinned.realPath, canonical);
       if (relation.known && relation.same) {

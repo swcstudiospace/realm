@@ -438,3 +438,14 @@ void test("multi-stack: a third socket-only process reusing the directory does n
   assert.equal(result.status, "fail");
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
+
+void test("multi-stack: two complete stacks sharing only a socket directory stay distinct (F-1)", async (t) => {
+  const { root, procDir } = fixture(t);
+  const d1 = join(root, "state1", "gateway");
+  const d2 = join(root, "state2", "gateway");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(d1, "openshell.db"), join(d1, "driver.sock")]);
+  addProcess(procDir, "201", GATEWAY_ARGV, [join(d2, "openshell.db"), join(d1, "control.sock")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});

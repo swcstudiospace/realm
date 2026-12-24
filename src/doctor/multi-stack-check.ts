@@ -380,12 +380,14 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       const crossOnly = (a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly);
       // F-5: two already-complete groups (e.g. combined gateway+driver
       // processes holding both a store and a socket, so neither is
-      // storeOnly/socketOnly) also bridge when they share an exact directory
-      // AND at least one canonical socket names that directory.
-      const sharedDirs = new Set([...a.store, ...a.socket].filter((dir) => b.store.has(dir) || b.socket.has(dir)));
+      // storeOnly/socketOnly) also bridge only when one directory holds a
+      // store and a canonical socket of BOTH groups (F-1): a directory shared
+      // only via one group's store, or only via one group's socket while the
+      // other's socket lives elsewhere, is a second stack reusing a directory,
+      // not the same stack.
       const completeBridge =
-        a.complete && b.complete && sharedDirs.size > 0 &&
-        [...sharedDirs].some((dir) => a.socket.has(dir) || b.socket.has(dir));
+        a.complete && b.complete &&
+        [...a.store].some((dir) => a.socket.has(dir) && b.store.has(dir) && b.socket.has(dir));
       if (!crossOnly && !completeBridge) continue;
       if (completeBridge || intersects(aStore, bSocket) || intersects(bStore, aSocket)) {
         union(index, other);
