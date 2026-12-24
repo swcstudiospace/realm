@@ -37,21 +37,22 @@ conflicted, failed, completed`; `conflicted` → `reconciling, paused, failed`; 
 → `queued, running, failed`; `failed` → `queued`; `completed` → terminal. Unknown names
 are illegal; `isLegalTransition` answers membership only and never throws.
 
-`RootState` derivation from the per-worktree latest `to`, in precedence order:
-`conflicted` if any latest is `conflicted`; `reconciled` if every latest (non-empty log)
-is `completed`; `progressing` if any latest is `running`, `reconciling`, or `waiting`;
-`degraded` if any latest is `paused` (there is no degraded worktree state; `paused` is
-the impaired marker); otherwise `progressing`. An empty log is the only `idle` case:
-`failed` never promotes to `degraded`, and a non-empty log is never `idle`.
+`RootState` summarises the latest state of each worktree. No Realm module derives it
+since the event log was removed; a consumer that does applies, in precedence order:
+`idle` if no worktree has a state (the only `idle` case); `conflicted` if any latest is
+`conflicted`; `reconciled` if every latest is `completed`; `progressing` if any latest
+is `running`, `reconciling`, or `waiting`; `degraded` if any latest is `paused` (there
+is no degraded worktree state; `paused` is the impaired marker); otherwise
+`progressing`. `failed` never promotes to `degraded`.
 
 ## Fail-closed properties
 
 - Validation runs before any filesystem touch: ids must match the safe set, paths must
-  already be canonical absolute, `graphId`/`runtimeId` must be non-empty, the registry
-  entry must hold exactly the nine contract fields, and the `from → to` edge must be
-  allow-listed — else `SCHEMA_INVALID` with zero bytes written.
+  already be canonical absolute, `graphId`/`runtimeId` must be non-empty, and the registry
+  entry must hold exactly the nine contract fields — else `SCHEMA_INVALID` with zero bytes
+  written.
 - Private storage: `0700` directories are `lstat`-checked real directories (a symlink is
-  refused), entry and log files are forced to `0600` after open so a umask cannot widen
+  refused), entry files are forced to `0600` after open so a umask cannot widen
   them, and opens use `O_NOFOLLOW | O_NONBLOCK` so a FIFO at the path is refused rather
   than blocking the open.
 - Identity is pinned: the worktree id is derived from the canonical root so aliases
@@ -68,9 +69,8 @@ the impaired marker); otherwise `progressing`. An empty log is the only `idle` c
   before the link and removed on every path (an unremovable temp fails the acquisition
   with `CLEANUP_FAILED` and releases a self-published lock).
 - Only pre-existing catalogue codes are used (`SCHEMA_INVALID`, `LOCK_CONFLICT`,
-  `PATH_ESCAPE`, `POLICY_DENIED`, `CLEANUP_FAILED`); `graph-states.ts` throws none, and
-  No secrets, tokens, or environment
-  reads appear in any of the three modules.
+  `PATH_ESCAPE`, `POLICY_DENIED`, `CLEANUP_FAILED`); `graph-states.ts` throws none.
+  No secrets, tokens, or environment reads appear in any of the three modules.
 
 ## Ultrathink handoff
 

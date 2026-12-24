@@ -22,4 +22,5 @@ failure and the next run retries it from there; the exit code is 1 when anything
 It needs `bendsql`, a python with `nats-py`, the Databend password file and the NATS token; the header of `send.mjs`
 and `publish.py` list the environment variables. Statements reach `bendsql` on stdin and the password in
 `BENDSQL_PASSWORD`, never on its command line. A `CONTINUUM_DATABEND_HOST` other than `127.0.0.1`, `localhost` or
-`::1` is reached over TLS.
+`::1` is reached over TLS. A `CONTINUUM_NATS_URL` naming any other host must be `tls://` or `wss://`, or nothing is
+published.

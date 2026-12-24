@@ -179,3 +179,21 @@ test("the publisher takes its token only from the authorization block of the NAT
   writeFileSync(conf, 'leafnodes { token: "other" }\nauthorization {\n  timeout: 1\n}\n');
   assert.throws(token, /no token found/);
 });
+
+test("the publisher refuses to send its token off this machine without TLS", () => {
+  const check = (url) =>
+    execFileSync("python3", ["-c", "import publish, sys; publish.check_transport(sys.argv[1])", url], {
+      cwd: HERE,
+      env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+      stdio: "pipe",
+    });
+  for (const url of ["nats://127.0.0.1:4422", "localhost:4422", "nats://[::1]:4422", "tls://nats.example.com:4222"]) check(url);
+  for (const url of ["nats://nats.example.com:4222", "nats.example.com:4222"]) assert.throws(() => check(url), /needs a tls/);
+  assert.throws(
+    () => execFileSync("python3", [join(HERE, "publish.py"), "s", "f", "id"], {
+      env: { ...process.env, CONTINUUM_NATS_URL: "nats://nats.example.com:4222", PYTHONDONTWRITEBYTECODE: "1" },
+      stdio: "pipe",
+    }),
+    /needs a tls/,
+  );
+});
