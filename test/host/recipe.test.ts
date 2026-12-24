@@ -508,6 +508,26 @@ void test("resumeDecision: done, apply or conflict by the current hash", () => {
   assert.equal(resumeDecision({ beforeSha256: null, afterSha256: sha256Text("after") }, null), "apply");
 });
 
+void test("recipeTargetPaths names the retired settings file of an ssh recipe on install and uninstall", () => {
+  const ssh: InstallRecipe = {
+    kind: "ssh-forced-command",
+    file: ".ssh/authorized_keys",
+    homeRole: "mcp",
+    command: "/usr/local/bin/realm",
+    workspace: "/srv/ws",
+    agent: ["/opt/fake/bin/muse"],
+    keyLine: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test",
+    retiredSettings: {
+      file: ".config/muse/settings.json",
+      keyPath: ["mcpServers", "realm"],
+      value: { command: "realm" },
+    },
+  };
+  const expected = [".config/muse/settings.json", ".ssh/authorized_keys"];
+  assert.deepEqual(recipeTargetPaths(ssh, "install", [], []), expected);
+  assert.deepEqual(recipeTargetPaths(ssh, "uninstall", [], []), expected);
+});
+
 void test("recipeTargetPaths includes receipt paths and validates them", () => {
   const entry: ReceiptEntry = { path: "old.json", kind: "json-merge", beforeSha256: null, afterSha256: sha256Text("x") };
   assert.deepEqual(recipeTargetPaths(json, "install", [], [entry]), ["old.json", "settings.json"]);

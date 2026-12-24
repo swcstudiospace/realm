@@ -1234,9 +1234,18 @@ function planSshUninstall(recipe: SshForcedRecipe, state: PlanState): RecipePlan
 }
 
 function ownedSshForcedPart(recipe: SshForcedRecipe, content: string): { readonly parsed: boolean; readonly sha256: string | null } {
-  const rendered = sshForcedLine(recipe);
+  // The declared table recipe carries empty command/workspace/keyLine placeholders and only a
+  // bare agent name, so rendering it throws SCHEMA_INVALID. Status/uninstall paths that reach
+  // here without a receipt hash must not throw for that: fall back to any forced-command line
+  // (the previous hardcoded-prefix behaviour) when the recipe cannot be rendered.
+  let keyId: string | null = null;
+  try {
+    keyId = sshForcedLine(recipe).keyId;
+  } catch {
+    keyId = null;
+  }
   for (const candidate of sshLines(content)) {
-    if (SSH_FORCED_LINE.test(candidate.text) && sshLineKeyId(candidate.text) === rendered.keyId) {
+    if (SSH_FORCED_LINE.test(candidate.text) && (keyId === null || sshLineKeyId(candidate.text) === keyId)) {
       return { parsed: true, sha256: sha256Text(candidate.text) };
     }
   }
@@ -1264,6 +1273,9 @@ export function recipeTargetPaths(
     // ".ssh/authorized_keys" under the old ".ssh" home to ".ssh/authorized_keys"
     // under "." — legacy entries need the new path).
     paths.add(requireRelPath(recipe.file));
+    if (recipe.retiredSettings !== undefined) {
+      paths.add(requireRelPath(recipe.retiredSettings.file));
+    }
   } else if (operation === "install") {
     paths.add(requireRelPath(recipe.file));
   }

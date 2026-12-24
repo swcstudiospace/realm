@@ -302,7 +302,7 @@ const CONFINED_AGENT_DISABLE_SANDBOX_FLAG = "--disable-sandbox";
 
 function isSandboxSkipAgent(resolvedAgent: string): boolean {
   const base = basename(resolvedAgent);
-  return base === "muse" || base === "muse-launcher" || base.startsWith("muse-bin");
+  return base === "muse" || base === "muse-launcher" || /^muse-bin-\d/.test(base);
 }
 
 function confinedAgentArgv(resolvedAgent: string, agentArgs: readonly string[]): readonly string[] {

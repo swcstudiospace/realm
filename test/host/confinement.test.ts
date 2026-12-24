@@ -44,6 +44,13 @@ function isWithinOrEqual(parent: string, child: string): boolean {
   return child === parent || child.startsWith(parent === "/" ? "/" : `${parent}/`);
 }
 
+void test("confinement rules: omitting tmpDir keeps pre-tmpDir callers working (no temporary grant)", () => {
+  const { tmpDir: _omitted, ...withoutTmpDir } = BASE_INPUT;
+  const rules = rulesOf(withoutTmpDir);
+  assert.deepEqual(rules.readWrite, [ROOT, "/dev/null", "/dev/tty"]);
+  assert.equal(rules.readWrite.includes(TMP_DIR), false);
+});
+
 void test("confinement rules: exact grants for a well-formed session", () => {
   const rules = rulesOf(BASE_INPUT);
   assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty"]);
