@@ -191,11 +191,16 @@ export class SessionStore {
       // The bytes of the EXDEV fallback copy, captured once (the descriptor is at EOF after
       // the first read, so a retry after an EEXIST must reuse them, never re-read empty).
       let copiedBytes: Buffer | undefined;
+      // The identity of the destination this attempt created (the source inode for a
+      // hard link, the new inode for an EXDEV copy), so a later cleanup unlinks only
+      // that copy -- never a replacement trace another quarantine left at destVia.
+      let destIdentity: { readonly dev: number; readonly ino: number } | undefined;
       for (let attempt = 0; attempt < MAX_QUARANTINE_ATTEMPTS; attempt += 1) {
         const destName = attempt === 0 ? fileName : `${stem}-${String(attempt)}${RECORD_SUFFIX}`;
         destVia = join(PROC_FD_DIR, String(quarantineFd), destName);
         try {
           linkSync(sourceVia, destVia);
+          destIdentity = { dev: sourceStat.dev, ino: sourceStat.ino };
           break;
         } catch (error: unknown) {
           const code = errnoOf(error);
@@ -235,12 +240,21 @@ export class SessionStore {
               }
               throw copyError;
             }
+            if (created !== undefined) destIdentity = created;
             break;
           }
           throw error;
         }
       }
       if (destVia === "") throw makeRealmError("CLEANUP_FAILED");
+      // Unlink destVia only while it is still the copy this attempt created.
+      const unlinkDestIfOurs = (): void => {
+        if (destIdentity === undefined) return;
+        try {
+          const now = lstatIfPresent(destVia);
+          if (now !== null && now.dev === destIdentity.dev && now.ino === destIdentity.ino) unlinkSync(destVia);
+        } catch { /* best-effort cleanup of this attempt's copy */ }
+      };
       if (copiedBytes !== undefined) {
         // The copy is not atomic like the link: prove it holds exactly the source bytes
         // captured above, and that the source itself did not change under the copy,
@@ -256,13 +270,13 @@ export class SessionStore {
           sourceAgain.mtimeMs !== sourceStat.mtimeMs ||
           sourceAgain.ctimeMs !== sourceStat.ctimeMs
         ) {
-          try { unlinkSync(destVia); } catch { /* keep the original; the copy is dropped best-effort */ }
+          unlinkDestIfOurs();
           throw makeRealmError("LOCK_CONFLICT");
         }
       }
       const recheck = lstatIfPresent(sourceVia);
       if (recheck === null || recheck.dev !== sourceStat.dev || recheck.ino !== sourceStat.ino) {
-        try { unlinkSync(destVia); } catch { /* source was replaced; keep new record */ }
+        unlinkDestIfOurs();
         throw makeRealmError("LOCK_CONFLICT");
       }
       // Retention runs from the quarantine time, not the record's original mtime
@@ -274,7 +288,7 @@ export class SessionStore {
         // F-18: retention runs from the quarantine time; an unstamped dest would
         // silently fall back to the record's original mtime and be prunable at
         // once. Fail the quarantine (source stays in place) instead.
-        try { unlinkSync(destVia); } catch { /* keep the source; drop the unstamped copy best-effort */ }
+        unlinkDestIfOurs();
         throw makeRealmError("CLEANUP_FAILED");
       }
       unlinkSync(sourceVia);
@@ -311,18 +325,19 @@ export class SessionStore {
       }
       // A retry suffix (-1..-99) is stripped only when the preceding trace is
       // also present; otherwise -<digits> belongs to the session id itself.
+      // At most one suffix is stripped: quarantine adds exactly one -<attempt>
+      // to the stem, so session-1-1 is a retry of session-1, never of session.
       const stemSet = new Set(stems);
       const ids = new Set<string>();
       for (const stem of stems) {
         let sessionId = stem;
-        for (;;) {
-          const digits = /-(\d+)$/.exec(sessionId)?.[1];
-          if (digits === undefined) break;
+        const digits = /-(\d+)$/.exec(sessionId)?.[1];
+        if (digits !== undefined) {
           const attemptNumber = Number(digits);
-          if (String(attemptNumber) !== digits || attemptNumber < 1 || attemptNumber > 99) break;
           const base = sessionId.slice(0, sessionId.length - digits.length - 1);
-          if (!stemSet.has(base)) break;
-          sessionId = base;
+          if (String(attemptNumber) === digits && attemptNumber >= 1 && attemptNumber <= 99 && stemSet.has(base)) {
+            sessionId = base;
+          }
         }
         if (isSessionId(sessionId)) ids.add(sessionId);
       }

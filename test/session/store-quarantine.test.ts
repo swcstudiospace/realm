@@ -69,3 +69,19 @@ void test("quarantine: a session id ending in -<digits> is listed whole, and its
   store.quarantine("session-123");
   assert.deepEqual(store.listQuarantined(), ["session-123"]);
 });
+
+void test("quarantine: session-1 coexisting with session stays listed after its re-quarantine (F-34)", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-digits2-")));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(sessions, "session.json"), "base\n");
+  store.quarantine("session");
+  writeFileSync(join(sessions, "session-1.json"), "first\n");
+  store.quarantine("session-1");
+  writeFileSync(join(sessions, "session-1.json"), "second\n");
+  store.quarantine("session-1");
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")).sort(), ["session-1-1.json", "session-1.json", "session.json"]);
+  assert.deepEqual(store.listQuarantined(), ["session", "session-1"]);
+});

@@ -310,14 +310,34 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const recordedRoots = [...new Set(owners.map((owner) => owner.workspaceRoot))];
     const fullRoots = sweepRootsOf(recordedRoots, deps.stateDir);
     const ceilingRoots = sweepRootsOf(deps.policy.workspaceRoots, deps.stateDir, undefined, false);
-    const fullRootKeys = new Set(fullRoots.roots.map((root) => canonicalOr(root)));
-    const boundedRoots = ceilingRoots.roots.filter((root) => !fullRootKeys.has(canonicalOr(root)));
+    // Cross-scope dedup by containment, not exact match (F-33): a ceiling root equal
+    // to or inside a full root (same device, so the full walk reaches it) is dropped;
+    // a ceiling root above a full root stays for its shallow siblings, but that full
+    // subtree is excluded from the bounded walk. Unknown/different device keeps the
+    // root and excludes nothing, as in sweepRootsOf.
+    const fullCanon = fullRoots.roots.map((root) => canonicalOr(root));
+    const containsPath = (ancestor: string, descendant: string): boolean => {
+      const rel = relative(ancestor, descendant);
+      return rel === "" || (!isAbsolute(rel) && rel.split(sep)[0] !== "..");
+    };
+    const sameDevice = (a: string, b: string): boolean => {
+      try { return statSync(a).dev === statSync(b).dev; } catch { return false; }
+    };
+    const coveredByFull = (root: string): boolean => {
+      const canon = canonicalOr(root);
+      return fullCanon.some((full) => full === canon || (containsPath(full, canon) && sameDevice(full, canon)));
+    };
+    const boundedRoots = ceilingRoots.roots.filter((root) => !coveredByFull(root));
+    const boundedCanon = boundedRoots.map((root) => canonicalOr(root));
+    const boundedExcludeDirs = fullCanon.filter((full) =>
+      boundedCanon.some((bounded) => bounded !== full && containsPath(bounded, full) && sameDevice(bounded, full)),
+    );
     sweepRootList = [...fullRoots.roots, ...boundedRoots];
     // A root present in both scopes fails to bind only once: count a ceiling failureCode
     // only for a root the full scope does not already carry.
     const fullFailureRoots = new Set(fullRoots.failureByRoot.map((failure) => canonicalOr(failure.root)));
     const ceilingFailureCodes = ceilingRoots.failureByRoot
-      .filter((failure) => !fullRootKeys.has(canonicalOr(failure.root)) && !fullFailureRoots.has(canonicalOr(failure.root)))
+      .filter((failure) => !coveredByFull(failure.root) && !fullFailureRoots.has(canonicalOr(failure.root)))
       .map((failure) => failure.code);
     failures += fullRoots.failureCodes.length + ceilingFailureCodes.length;
     failureCodes.push(...fullRoots.failureCodes, ...ceilingFailureCodes);
@@ -360,6 +380,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               ownerUid,
               deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(sweepDeadline - deps.monotonicNow()))),
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
+              excludeDirs: boundedExcludeDirs,
               audit,
             });
       tempFilesRemoved = sweptFull.removed.length + sweptBounded.removed.length;

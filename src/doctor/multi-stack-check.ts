@@ -123,13 +123,15 @@ async function listPidNames(options: MultiStackCheckOptions, procDir: string, re
 // socket (podman.sock, another service's socket) in the same directory as a store
 // must not bridge two stacks into one.
 function isRealmSocketName(name: string): boolean {
-  // F-15: exact names and startsWith prefixes only. A substring test
-  // (includes("realm") / includes("-driver")) would qualify unrelated sockets
-  // such as myrealm.sock or notrealm-driver.sock and bridge two stacks into one.
-  return (
-    name === DRIVER_SOCKET_NAME ||
-    name === CONTROL_SOCKET_NAME ||
-    (name.endsWith(".sock") && (name.startsWith("driver") || name.startsWith("control") || name.startsWith("realm")))
+  // F-15/F-35: the stem is exactly driver/control/realm or that word followed by
+  // a -, _ or . boundary (driver-renamed.sock). A bare prefix would qualify
+  // unrelated sockets such as driver2.sock, realms.sock or controlled.sock --
+  // and myrealm.sock -- and bridge two stacks into one.
+  if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME) return true;
+  if (!name.endsWith(".sock")) return false;
+  const stem = name.slice(0, -".sock".length);
+  return ["driver", "control", "realm"].some(
+    (prefix) => stem === prefix || stem.startsWith(`${prefix}-`) || stem.startsWith(`${prefix}_`) || stem.startsWith(`${prefix}.`),
   );
 }
 

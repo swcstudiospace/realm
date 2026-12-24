@@ -364,6 +364,32 @@ void test("temp-sweep maxDepth: files at POLICY_SWEEP_MAX_DEPTH are removed, bey
   assert.deepEqual(result.unfinishedRoots, []);
 });
 
+void test("temp-sweep excludeDirs: an excluded subtree is not entered, siblings still sweep (F-33)", async (t) => {
+  const fs = await import("node:fs");
+  const { sweepOrphanTempFiles } = await import("../../src/fs/temp-sweep.js");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-sweep-exclude-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const aged = (dir: string): string => {
+    fs.mkdirSync(dir, { recursive: true });
+    const file = join(dir, ".x.realm-tmp-0123456789abcdef");
+    fs.writeFileSync(file, "partial");
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(file, hourAgo, hourAgo);
+    return file;
+  };
+  const excluded = join(root, "recorded");
+  const inExcluded = aged(excluded);
+  const inSibling = aged(join(root, "other"));
+  const result = sweepOrphanTempFiles([root], {
+    now: Date.now(), minAgeMs: 60_000, ownerUid: process.getuid?.() ?? 0, audit: () => {},
+    maxDepth: 2, excludeDirs: [excluded],
+  });
+  assert.equal(fs.existsSync(inExcluded), true, "the excluded subtree is left to the covering scope");
+  assert.equal(fs.existsSync(inSibling), false);
+  assert.equal(result.skipped, 0);
+  assert.deepEqual(result.errors, []);
+});
+
 void test("startup maintenanceComplete: bounded ceiling walk reaching its depth bound is complete", async (t) => {
   const fs = await import("node:fs");
   const { performance } = await import("node:perf_hooks");
