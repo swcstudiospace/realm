@@ -203,7 +203,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
   const refuse = (
     sessionId: string,
     tool: string,
-    refusal: RefusalClass | "keyring" | "session" | "session-expired" | "session-closed" | "phase",
+    refusal: RefusalClass | "keyring" | "session" | "phase",
     principal: CapabilityPrincipal | undefined,
   ): CapabilityVerdict => {
     logger.warn("capability.refused", { refusal, tool, sessionId });
@@ -307,9 +307,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
       // Purge expired challenges before counting, so abandoned entries from dead client instances cannot
       // permanently exhaust the caps for this pair once their TTL has passed.
       for (const [staleKey, stale] of pending) {
-        // The confirm step accepts nowSeconds == expirationSeconds (it refuses only nowSeconds > expiration),
-        // so purge strictly past expiry to keep that boundary second confirmable.
-        if (stale.fields.expirationSeconds < nowSeconds) {
+        if (stale.fields.expirationSeconds <= nowSeconds) {
           pending.delete(staleKey);
         }
       }
@@ -368,12 +366,6 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
 
   return {
     attach: ({ sessionId, host, client = "", siws }) => {
-      // Defense in depth: the pending/limiter/registry keys join fields with \u0000, so a caller-chosen client
-      // or session id containing it could collide buckets across pairs. The channel regex already refuses it;
-      // the gate is a public interface taking arbitrary strings, so refuse it here too.
-      if (client.includes("\u0000") || sessionId.includes("\u0000")) {
-        throw makeRealmError("POLICY_DENIED");
-      }
       const hostId: HostId | undefined = HOST_IDS.find((known) => known === host);
       if (hostId === undefined) {
         throw makeRealmError("POLICY_DENIED");
@@ -401,18 +393,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
           }
           return { ok: true, principal };
         }
-        // Only superseded/none carry CAPABILITY_SESSION_STALE (via "session"): an expired or closed matched
-        // record is not retried, so a daemon-closed session is not replayed by a fresh attach.
-        return refuse(
-          sessionId,
-          name,
-          consult.state === "superseded" || consult.state === "none"
-            ? "session"
-            : consult.state === "expired"
-              ? "session-expired"
-              : "session-closed",
-          principal,
-        );
+        return refuse(sessionId, name, "session", principal);
       };
       try {
         if (settings.format === "rcap2") {

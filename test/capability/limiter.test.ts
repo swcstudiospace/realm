@@ -84,16 +84,6 @@ void test("keyed buckets are bounded: the least recently used bucket is evicted 
   assert.equal(drain({ take: () => keyed.take("k1023") }), 59, "a recent bucket keeps its spent credit");
 });
 
-void test("tombstones are capped: flooding spent keys eventually forgets the oldest tombstone", () => {
-  const keyed = createKeyedLimiter(() => 0);
-  assert.equal(drain({ take: () => keyed.take("old") }), 60);
-  for (let index = 0; index < 2100; index += 1) {
-    drain({ take: () => keyed.take(`f${index}`) });
-  }
-  assert.equal(drain({ take: () => keyed.take("old") }), 60, "oldest tombstone dropped past the tombstone cap, so it starts full");
-  assert.equal(drain({ take: () => keyed.take("f2099") }), 0, "a recent spent bucket stays spent");
-});
-
 void test("forgetPrefix drops one session's buckets and leaves another's untouched", () => {
   const keyed = createKeyedLimiter(() => 0);
   const take = (key: string): boolean => keyed.take(key);

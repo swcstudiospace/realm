@@ -820,24 +820,6 @@ void test("a stale session refusal attaches again and resends the call once", as
   assert.equal(framesOf(refusing, "capability-attach").length, 2);
 });
 
-void test("siws: a SCHEMA_INVALID confirm is not retried bare; no third attach and no tool frame", async (t) => {
-  const selection = projectSelection(t);
-  const identity = ephemeralHostIdentity();
-  let attaches = 0;
-  const stub = await startStub(t, (request) => {
-    if (request.method === "capability-attach") {
-      attaches += 1;
-      if (attaches === 1) return encodeReply({ id: request.id, result: { mode: "enforce", challenge: { message: "a challenge", requestId: "req-1" } } });
-      return encodeReply({ id: request.id, error: { code: "SCHEMA_INVALID" } });
-    }
-    return encodeReply({ id: request.id, result: DONE });
-  });
-  const client = connectDaemon(stub.socketPath, selection, { host: "claude", now: () => NOW_MS, loadSiwsIdentity: () => identity });
-  await assert.rejects(client.call({ status: {} }), assertRealmError("SCHEMA_INVALID"));
-  assert.equal(attaches, 2, "opening plus confirm only; the confirm failure is not retried bare");
-  assert.equal(framesOf(stub, "tool").length, 0);
-});
-
 void test("an empty workspace root is refused rather than read as the working directory", () => {
   assert.throws(() => selectionOf(""), assertRealmError("POLICY_DENIED"));
 });

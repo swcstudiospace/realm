@@ -360,6 +360,7 @@ export function connectDaemon(
   // daemon answered, so an attach that failed that way demonstrably did not establish a new token; a transport
   // failure after a minting send is not proof, and the renewal fallback must not treat the held token as live.
   const transportFailures = new WeakSet<object>();
+  let mintUncertain = false;
 
   // One request over the channel. sendRequest dials a fresh connection per request, so concurrent
   // calls from one client are in flight at the daemon at the same time; nothing here single-flights
@@ -408,7 +409,8 @@ export function connectDaemon(
   // which is right because such a daemon enforces nothing). The first call, and any call within RENEW_MARGIN_MS of the
   // expiry, attaches. Concurrent callers share one attach. The held token is replaced only by an answer from the daemon; a
   // failed attach is thrown as its RealmError unless the held token has not expired yet, which is then used.
-  const attach = async (attachAs: HostId, mintState: { uncertain: boolean }): Promise<string | undefined> => {
+  const attach = async (attachAs: HostId): Promise<string | undefined> => {
+    mintUncertain = false;
     const at = now();
     // The SIWS identity, loaded only when the entry injected a loader. Under siws auth the first request
     // carries the address and the daemon answers with a challenge to sign; under label auth the address
@@ -430,19 +432,19 @@ export function connectDaemon(
     // A send that can mint: uncertainty is set before it and cleared only by a received daemon refusal (or by a
     // reply classifying as off/challenge below), never by a lost or malformed reply.
     const sendMinting = async (members: Readonly<Record<string, string>>): Promise<unknown> => {
-      mintState.uncertain = true;
+      mintUncertain = true;
       try {
         return await send(members);
       } catch (error: unknown) {
         if (!transportFailures.has(error as object)) {
-          mintState.uncertain = false;
+          mintUncertain = false;
         }
         throw error;
       }
     };
     const opening = identity === undefined ? {} : { address: identity.address };
     const off = (): void => {
-      mintState.uncertain = false;
+      mintUncertain = false;
       held.token = undefined;
       held.offUntilMs = at + MODE_OFF_MEMORY_MS;
     };
@@ -471,16 +473,13 @@ export function connectDaemon(
     // A reply that is none of the shapes is SCHEMA_INVALID and is thrown: only the daemon's own refusal means an older daemon.
     let reply = attachReplyOf(answer);
     if (reply.mode === "enforce" && "challenge" in reply) {
-      mintState.uncertain = false;
+      mintUncertain = false;
       // The confirm step: sign the challenge's exact message bytes and send the signature back. A second
       // challenge, or a challenge with no identity to sign it, is a protocol violation (SCHEMA_INVALID).
       if (identity === undefined) {
         throw makeRealmError("SCHEMA_INVALID");
       }
       const signature = Buffer.from(identity.sign(new TextEncoder().encode(reply.challenge.message))).toString("base64url");
-      // No bare retry for a confirm: the bare-retry fallback applies only to the opening send above. A
-      // SCHEMA_INVALID confirm (old daemon/shape refusal) propagates; re-sending the opening bare could mint
-      // a label token or new challenge after a confirm that may have been processed, discarding the SIWS proof.
       const confirmed = await sendMinting({
         address: identity.address,
         requestId: reply.challenge.requestId,
@@ -510,32 +509,22 @@ export function connectDaemon(
     if (held.token === undefined && at < held.offUntilMs) {
       return Promise.resolve(undefined);
     }
-    if (held.pending === undefined) {
-      // Per-attach uncertainty (not a shared closure flag): concurrent attaches cannot clear each other's state.
-      const mintState = { uncertain: false };
-      const fallbackToken = held.token;
-      let pendingPromise: Promise<string | undefined>;
-      pendingPromise = attach(host, mintState)
-        .catch((error: unknown) => {
-          // Fall back only when THIS attach demonstrably did not mint. On a lost/malformed reply this mint
-          // may have superseded the held token server-side, so drop it (only if still the fallback token,
-          // never a concurrent attach's fresh token) instead of resurrecting it.
-          if (!mintState.uncertain && held.token !== undefined && now() < held.expiresAtMs) {
-            return held.token;
-          }
-          if (mintState.uncertain && held.token === fallbackToken) {
-            held.token = undefined;
-          }
-          throw error;
-        })
-        .finally(() => {
-          // Clear only our own pending: a replacement attach started meanwhile must not be orphaned.
-          if (held.pending === pendingPromise) {
-            held.pending = undefined;
-          }
-        });
-      held.pending = pendingPromise;
-    }
+    held.pending ??= attach(host)
+      .catch((error: unknown) => {
+        // Fall back to the held token only when the attach demonstrably did not mint: a received daemon refusal
+        // proves no new token was established. On a lost/malformed reply the mint may have superseded the held
+        // token server-side, so drop it instead of resurrecting it; the next call attaches afresh.
+        if (!mintUncertain && held.token !== undefined && now() < held.expiresAtMs) {
+          return held.token;
+        }
+        if (mintUncertain) {
+          held.token = undefined;
+        }
+        throw error;
+      })
+      .finally(() => {
+        held.pending = undefined;
+      });
     return held.pending;
   };
 
