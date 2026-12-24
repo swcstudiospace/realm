@@ -811,8 +811,6 @@ void test("CRASH-04: a reap that fails after removing a container still reports 
       removalCodes: [],
       containersRemoved: 1,
       recordsDeleted: 0,
-      recordsQuarantined: 0,
-      quarantinePruned: 0,
       adopted: 0,
       adoptedContainerIds: [],
       tempFilesRemoved: 0,
