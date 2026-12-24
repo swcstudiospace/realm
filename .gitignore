@@ -37,3 +37,6 @@ coverage/
 
 # Generated review state of the Muse review flow, never source.
 .muse-review-artifacts/
+
+# Bazel convenience symlinks into the local output base, never source.
+/bazel-*
