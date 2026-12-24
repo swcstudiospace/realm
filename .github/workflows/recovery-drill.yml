@@ -31,11 +31,11 @@ concurrency:
   group: recovery-drill
   cancel-in-progress: false
 
-# Every job runs on GitHub-hosted runners (ubuntu-24.04), matching ci.yml.
+# The runner is chosen as for the PR gate jobs in ci.yml (CI_RUNNER, else ubuntu-24.04).
 jobs:
   recovery-drill:
     name: Recovery drill
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || toJSON(vars.CI_RUNNER || 'ubuntu-24.04')) }}
     timeout-minutes: 30
     permissions:
       contents: read

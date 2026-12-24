@@ -13,11 +13,11 @@ on:
 permissions:
   contents: read
 
-# Every job runs on GitHub-hosted runners (ubuntu-24.04), matching ci.yml.
+# The runner is chosen as for the PR gate jobs in ci.yml (CI_RUNNER, else ubuntu-24.04).
 jobs:
   reconcile-stress:
     name: Reconcile stress
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || toJSON(vars.CI_RUNNER || 'ubuntu-24.04')) }}
     timeout-minutes: 30
     permissions:
       contents: read

@@ -15,12 +15,11 @@ on:
 permissions:
   contents: read
 
-# Every job runs on a GitHub-hosted runner (ubuntu-24.04). The omega-ci self-hosted pool was removed from this repository's
-# workflows on 2026-11-16.
+# The runner is ubuntu-24.04 unless the CI_RUNNER variable names another one (a label or a JSON array of labels).
 jobs:
   mutation:
     name: Mutation
-    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ fromJSON(startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || toJSON(vars.CI_RUNNER || 'ubuntu-24.04')) }}
     timeout-minutes: 45
     permissions:
       contents: read
