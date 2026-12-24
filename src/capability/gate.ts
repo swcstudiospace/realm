@@ -119,10 +119,7 @@ export interface CapabilityGate {
 const SIWS_CHALLENGE_TTL_SECONDS = 300;
 const SIWS_CLOCK_SKEW_SECONDS = 60;
 // At most this many challenges are outstanding at once; one per (session, host, client) replaces its predecessor.
-// The per-(session, host) cap bounds what one pair can occupy: the client id is caller-supplied, so without it a
-// caller could mint MAX_PENDING_CHALLENGES distinct ids for one pair and hold every slot for the TTL.
 const MAX_PENDING_CHALLENGES = 64;
-const MAX_PENDING_CHALLENGES_PER_PAIR = 16;
 const NONCE_BYTES = 16;
 
 // The gate for the policy, or undefined when the mode is off: nothing is minted, checked or logged then. Under enforce
@@ -312,16 +309,6 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
       if (pending.size >= MAX_PENDING_CHALLENGES && !pending.has(pendingKey)) {
         deny("siws-challenge");
       }
-      const pairPrefix = `${sessionId}\u0000${hostId}\u0000`;
-      let pairPending = 0;
-      for (const key of pending.keys()) {
-        if (key.startsWith(pairPrefix)) {
-          pairPending += 1;
-        }
-      }
-      if (pairPending >= MAX_PENDING_CHALLENGES_PER_PAIR && !pending.has(pendingKey)) {
-        deny("siws-challenge");
-      }
       const fields: SiwsFields = {
         address: step.address,
         nonce: nonceFromBytes(Uint8Array.from(random(NONCE_BYTES))),
@@ -413,9 +400,6 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
     },
 
     close: (sessionId) => {
-      // Drop this session's audit-limiter buckets with its records, so a closed session leaves nothing behind.
-      limiter.forgetPrefix(`attach\u0000${sessionId}\u0000`);
-      limiter.forgetPrefix(`refusal\u0000${sessionId}\u0000`);
       const dropped = sessions.close(sessionId);
       if (dropped === 0) {
         return;

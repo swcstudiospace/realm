@@ -489,35 +489,6 @@ void test("siws: a different key for an already pinned host is refused at the co
   );
 });
 
-void test("siws: pending challenges are capped per (session, host), so distinct client ids cannot occupy every slot", (t) => {
-  const r = rig(t, RCAP2_SIWS);
-  const identity = ephemeralHostIdentity();
-  const first = r.gate.attach({ sessionId: SESSION, host: "claude", client: "c0", siws: { address: identity.address } });
-  if (!("challenge" in first)) {
-    throw new Error("expected a SIWS challenge");
-  }
-  for (let index = 1; index < 16; index += 1) {
-    const step = r.gate.attach({ sessionId: SESSION, host: "claude", client: `c${index}`, siws: { address: identity.address } });
-    assert.ok("challenge" in step, `challenge ${index} within the per-pair cap`);
-  }
-  deniedWith(
-    () => r.gate.attach({ sessionId: SESSION, host: "claude", client: "c16", siws: { address: identity.address } }),
-    "POLICY_DENIED",
-  );
-  // Another session's pair is unaffected, and an outstanding challenge still confirms.
-  const other = r.gate.attach({ sessionId: "p0123456789ac", host: "claude", client: "c16", siws: { address: identity.address } });
-  assert.ok("challenge" in other);
-  const { token } = minted(
-    r.gate.attach({
-      sessionId: SESSION,
-      host: "claude",
-      client: "c0",
-      siws: { address: identity.address, requestId: first.challenge.requestId, signature: signChallenge(identity, first.challenge.message) },
-    }),
-  );
-  assert.ok(token.startsWith("rcap2."));
-});
-
 void test("rcap2: a SIWS host delegates an attenuated token the gate verifies under the delegate did, and the delegate's caps bind at the gate", (t) => {
   const r = rig(t, RCAP2_SIWS);
   const host = ephemeralHostIdentity();
