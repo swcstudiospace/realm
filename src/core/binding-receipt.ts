@@ -570,7 +570,7 @@ function judgeCommon(
   }
   // The check set must be exactly the live probes of the receipt's host, and the host the one the seam names, when it names
   // one: binding evidence that does not name this binding is a binding mismatch, never a pass.
-  const seamHost = seam.host ?? BINDING_RECEIPT_DEFAULT_HOST;
+  const seamHost = seam.host ?? receipt.host;
   const expected = bindingCheckIdsFor(seamHost);
   if (receipt.checks.length !== expected.length || receipt.checks.some((check, index) => check.id !== expected[index])) {
     return "binding-mismatch";
