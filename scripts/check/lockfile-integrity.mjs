@@ -3,8 +3,10 @@
 // sha512 SRI string, must resolve to https://registry.npmjs.org and nowhere else, and no entry may be a `link`
 // (a `file:` workspace or path dependency) or declare a dependency on a `file:`, `link:` or git source. Re-hashing a
 // tarball against its integrity value is deliberately out of scope here; `npm ci` does that on every install.
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+// A pnpm-lock.yaml beside it (the Bazel npm translation installs from that file, see docs/bazel.md) must lock exactly
+// the same name@version set with the same integrity values, and may resolve a package by integrity only.
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_LOCKFILE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "package-lock.json");
@@ -76,6 +78,72 @@ export function checkLockfile(lock) {
   return { checked, violations };
 }
 
+// name@version -> integrity for every registry entry of a parsed package-lock.json.
+function lockedPackages(lock) {
+  const locked = new Map();
+  for (const [entry, meta] of Object.entries(isRecord(lock) && isRecord(lock.packages) ? lock.packages : {})) {
+    if (entry === "" || !isRecord(meta) || typeof meta.resolved !== "string") {
+      continue;
+    }
+    const name = meta.name ?? entry.slice(entry.lastIndexOf("node_modules/") + "node_modules/".length);
+    locked.set(`${name}@${String(meta.version)}`, meta.integrity);
+  }
+  return locked;
+}
+
+// Returns the violations of a pnpm-lock.yaml text against a parsed package-lock.json. It reads only the shape
+// `pnpm import` writes and rejects every other line of the `packages` section, so no YAML spelling passes unread.
+export function checkPnpmLock(lock, text) {
+  const violations = [];
+  const lines = text.split(/\r?\n/);
+  const start = lines.indexOf("packages:");
+  if (start === -1 || lines.lastIndexOf("packages:") !== start || lines.some((line) => line.startsWith("---"))) {
+    return [{ entry: "", reason: "pnpm-lock.yaml must be one document with exactly one packages section" }];
+  }
+  const locked = lockedPackages(lock);
+  const seen = new Map();
+  let key;
+  for (const line of lines.slice(start + 1)) {
+    if (line === "") {
+      continue;
+    }
+    if (!line.startsWith(" ")) {
+      break;
+    }
+    const header = /^ {2}(?:'([^']+)'|([^\s'"{}&*?][^\s{}]*)):$/.exec(line);
+    if (header) {
+      key = header[1] ?? header[2];
+      if (seen.has(key)) {
+        violations.push({ entry: key, reason: "listed twice in pnpm-lock.yaml" });
+      }
+      seen.set(key, false);
+      continue;
+    }
+    const resolution = /^ {4}resolution: \{integrity: (sha512-[A-Za-z0-9+/]{86}==)\}$/.exec(line);
+    if (resolution && key !== undefined) {
+      seen.set(key, true);
+      if (!locked.has(key)) {
+        violations.push({ entry: key, reason: "in pnpm-lock.yaml but not in package-lock.json" });
+      } else if (locked.get(key) !== resolution[1]) {
+        violations.push({ entry: key, reason: "integrity differs between pnpm-lock.yaml and package-lock.json" });
+      }
+    } else if (!/^ {4}/.test(line) || /resolution|<</.test(line)) {
+      violations.push({ entry: key ?? "", reason: `unsupported pnpm-lock.yaml line: ${line.trim()}` });
+    }
+  }
+  for (const [name, resolved] of seen) {
+    if (!resolved) {
+      violations.push({ entry: name, reason: "pnpm-lock.yaml entry has no integrity-only resolution" });
+    }
+  }
+  for (const name of locked.keys()) {
+    if (!seen.has(name)) {
+      violations.push({ entry: name, reason: "in package-lock.json but not in pnpm-lock.yaml (run `pnpm import`)" });
+    }
+  }
+  return violations;
+}
+
 export function main(lockPath = DEFAULT_LOCKFILE) {
   let lock;
   try {
@@ -85,6 +153,10 @@ export function main(lockPath = DEFAULT_LOCKFILE) {
     return 1;
   }
   const { checked, violations } = checkLockfile(lock);
+  const pnpmPath = join(dirname(lockPath), "pnpm-lock.yaml");
+  if (existsSync(pnpmPath)) {
+    violations.push(...checkPnpmLock(lock, readFileSync(pnpmPath, "utf8")));
+  }
   if (violations.length === 0) {
     console.log(`lockfile integrity: ${String(checked)} resolved entries checked, no violations`);
     return 0;

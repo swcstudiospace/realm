@@ -54,6 +54,7 @@ export function enterRunfilesCopy(runnerUrl) {
         env: { ...process.env, REALM_BAZEL_RUNNER_REEXEC: "1" },
       },
     );
+    if (child.error) throw child.error;
     process.exit(child.status ?? 1);
   }
 

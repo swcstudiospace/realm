@@ -35,4 +35,5 @@ if (files.length === 0) {
 const result = spawnSync(process.execPath, ["--test", ...files], {
   stdio: "inherit",
 });
+if (result.error) throw result.error;
 process.exit(result.status ?? 1);
