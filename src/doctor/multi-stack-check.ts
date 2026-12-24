@@ -163,14 +163,17 @@ function keyOf(target: string, deletedIdentity?: string): string | null {
       return `socket-deleted:${stripped}`;
     }
     const deletedName = basename(stripped);
-    const identity = deletedIdentity ?? stripped;
     if (STORE_NAMES.has(deletedName)) {
       const storePath = join(dirname(stripped), STORE_NAME);
       return deletedIdentity === undefined ? `store-deleted:${storePath}` : `store-deleted:${storePath}:${deletedIdentity}`;
     }
-    if (deletedName === DRIVER_SOCKET_NAME) return `driver-deleted:${identity}`;
-    if (deletedName === CONTROL_SOCKET_NAME) return `control-deleted:${identity}`;
-    if (isRealmSocketName(deletedName)) return `socket-deleted:${identity}`;
+    // Keep the stripped socket path in the key (as the store branch does), with
+    // the inode identity as a suffix: socketDirsOf needs the path to bridge a
+    // deleted-socket holder to the live store holder beside it, while the
+    // suffix keeps distinct deleted inodes distinct and off a recreated live socket.
+    if (deletedName === DRIVER_SOCKET_NAME) return deletedIdentity === undefined ? `driver-deleted:${stripped}` : `driver-deleted:${stripped}:${deletedIdentity}`;
+    if (deletedName === CONTROL_SOCKET_NAME) return deletedIdentity === undefined ? `control-deleted:${stripped}` : `control-deleted:${stripped}:${deletedIdentity}`;
+    if (isRealmSocketName(deletedName)) return deletedIdentity === undefined ? `socket-deleted:${stripped}` : `socket-deleted:${stripped}:${deletedIdentity}`;
     return null;
   }
   const path = target;
@@ -515,12 +518,22 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
     const kind = key.slice(0, key.indexOf(":"));
     const path = key.slice(key.indexOf(":") + 1);
     if (kind === "driver" || kind === "control" || kind === "driver-deleted" || kind === "control-deleted") {
-      const name = basename(path);
+      // A deleted-socket key carries a trailing :dev:ino identity suffix after
+      // the path; strip it when the suffixed basename is not a realm socket name.
+      let effectivePath = path;
+      let name = basename(effectivePath);
+      if (!isRealmSocketName(name)) {
+        const strippedPath = path.replace(/:\d+:\d+$/, "");
+        if (strippedPath !== path && isRealmSocketName(basename(strippedPath))) {
+          effectivePath = strippedPath;
+          name = basename(effectivePath);
+        }
+      }
       // F-4: generic realm.sock never bridges by directory; only the canonical
       // driver/control sockets do (realm.sock still groups by exact key).
       if (isRealmSocketName(name) && name !== "realm.sock") {
-        const dir = dirname(path);
-        if (dir !== path) dirs.add(dir);
+        const dir = dirname(effectivePath);
+        if (dir !== effectivePath) dirs.add(dir);
       }
     }
   }

@@ -195,3 +195,26 @@ void test("pruneQuarantine F-8: a deadline-truncated prune reports truncation vi
   assert.equal(removed, 0);
   assert.equal(truncated, true, "a truncated prune is distinguishable from a complete one");
 });
+
+void test("quarantine F-2: a persistent stamp failure restores the live record and throws CLEANUP_FAILED", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f2-")));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const record = join(sessions, "session-f2.json");
+  writeFileSync(record, "trace\n");
+  const mocked = t.mock.method(fsExports, "futimesSync", (): void => {
+    throw Object.assign(new Error("injected persistent stamp refusal"), { code: "EACCES" });
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  assert.throws(
+    () => store.quarantine("session-f2"),
+    (error: unknown) => error instanceof RealmError && error.code === "CLEANUP_FAILED",
+  );
+  mocked.mock.restore();
+  syncBuiltinESMExports();
+  assert.equal(readFileSync(record, "utf8"), "trace\n", "the live record is restored, not left as an unstamped quarantine trace");
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")), [], "no unstamped trace remains to be pruned as long-expired");
+});

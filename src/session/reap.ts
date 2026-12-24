@@ -137,21 +137,13 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         deleted.push(entry);
       }
     } catch (error: unknown) {
-      const wasQuarantine = deps.quarantine !== undefined && entry.cause === "no-container";
-      let moved = false;
-      if (wasQuarantine) {
-        try {
-          moved = !deps.store.list().includes(entry.sessionId);
-        } catch {
-          moved = false;
-        }
-      }
-      if (moved) {
-        quarantined.push(entry);
-      } else {
-        const code = causeOf(error);
-        entryFailures.push(code === undefined ? { sessionId: entry.sessionId } : { sessionId: entry.sessionId, code });
-      }
+      // A throw is a failure even when the record is already gone from the live
+      // store (a quarantine that moved the trace but then failed its stamp
+      // throws CLEANUP_FAILED after unlinking the source): counting it as a
+      // clean quarantine would swallow the store's code, and startup counts no
+      // failure for it. The failed entry is neither deleted nor quarantined.
+      const code = causeOf(error);
+      entryFailures.push(code === undefined ? { sessionId: entry.sessionId } : { sessionId: entry.sessionId, code });
     }
   }
   return {
