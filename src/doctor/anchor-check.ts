@@ -128,12 +128,12 @@ export function anchorCheck(options: AnchorCheckOptions): CheckResult {
     };
   }
   const unreadable = reading.unreadable ?? 0;
-  if (unreadable > 0) {
+  if (unreadable > 0 && reading.failed > 0) {
     return {
       id: ID,
-      status: "warn",
-      detail: `${String(unreadable)} anchor queue file(s) cannot be read (${counts} in the rest)`,
-      fix: "repair the permissions or the content of the ledger queue files under the state directory, then re-run realm doctor",
+      status: "fail",
+      detail: `${String(unreadable)} anchor queue file(s) cannot be read (${counts} in the rest); publish attempts are being retried with backoff${reading.publicKey === undefined ? "" : ` for pubkey ${reading.publicKey}`}`,
+      fix: "repair the permissions or the content of the ledger queue files under the state directory, fund the anchor pubkey with devnet SOL from https://faucet.solana.com, or check REALM_ANCHOR_RPC_URL, then re-run realm doctor",
     };
   }
   if (reading.failed > 0) {
@@ -142,6 +142,14 @@ export function anchorCheck(options: AnchorCheckOptions): CheckResult {
       status: "warn",
       detail: `${counts}; publish attempts are being retried with backoff${reading.publicKey === undefined ? "" : ` for pubkey ${reading.publicKey}`}`,
       fix: "fund the anchor pubkey with devnet SOL from https://faucet.solana.com, or check REALM_ANCHOR_RPC_URL, then re-run realm doctor",
+    };
+  }
+  if (unreadable > 0) {
+    return {
+      id: ID,
+      status: "warn",
+      detail: `${String(unreadable)} anchor queue file(s) cannot be read (${counts} in the rest)`,
+      fix: "repair the permissions or the content of the ledger queue files under the state directory, then re-run realm doctor",
     };
   }
   if (reading.pending > 0) {
