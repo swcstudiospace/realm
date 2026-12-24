@@ -6,6 +6,32 @@ import { makeRealmError, RealmError } from "../core/errors.js";
 
 export type AdmitPath = (relPath: string) => void;
 
+// Lexically normalizes one git pathspec operand before admission, and refuses pathspec
+// magic outright. Git resolves `.`/`..` segments and expands wildcards and `:(...)` magic
+// itself, so `sub/../doc.txt` or `sub/:(glob)**/../doc.txt` would lexically start with an
+// admitted prefix yet operate outside the phase scope. Normalizing here judges the path
+// git will actually touch; any glob or magic syntax is POLICY_DENIED (fail closed).
+function normalizeGitPath(path: string): string {
+  if (path.startsWith("/") || path.includes(":") || /[*?[\]\\]/.test(path)) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const segments: string[] = [];
+  for (const segment of path.split("/")) {
+    if (segment === "" || segment === ".") {
+      continue;
+    }
+    if (segment === "..") {
+      if (segments.length === 0) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      segments.pop();
+      continue;
+    }
+    segments.push(segment);
+  }
+  return segments.length === 0 ? "." : segments.join("/");
+}
+
 export function admitsPath(admitPath: AdmitPath, relPath: string): boolean {
   try {
     admitPath(relPath);
@@ -40,7 +66,7 @@ export function admitGitCall(admitPath: AdmitPath, params: GitParams): void {
         throw makeRealmError("POLICY_DENIED");
       }
       for (const path of paths) {
-        admitPath(path);
+        admitPath(normalizeGitPath(path));
       }
       return;
     }
