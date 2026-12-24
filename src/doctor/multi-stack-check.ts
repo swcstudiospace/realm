@@ -149,6 +149,14 @@ function keyOf(target: string): string | null {
   // stack -- so a deleted target of any kind keys nothing and its holder
   // falls back to a per-process key.
   if (target.endsWith(DELETED_SUFFIX)) {
+    // F-6/F-3: a deleted store keeps a distinct kind so it never merges by key with a live
+    // recreated store, and storeDirsOf excludes this kind from the directory bridge: a holder
+    // of only a deleted store (a zombie stack whose DB was unlinked and recreated) must not
+    // bridge by directory to the live stack's socket holder and hide a second stack.
+    const live = target.slice(0, -DELETED_SUFFIX.length);
+    if (STORE_NAMES.has(basename(live))) {
+      return `store-deleted:${join(dirname(live), STORE_NAME)}`;
+    }
     return null;
   }
   const path = target;
@@ -221,7 +229,11 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // token-colon test would split such a path at the continuation and resolve
   // the inode to the truncated first fragment, which can keyOf to a real
   // socket path in another tree and bridge two stacks.
-  const RECORD_START = /^\s*[0-9a-fA-F]+:\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\d+(?:\s|$)/;
+  // F-4: only the kernel-canonical shape starts a record (16-hex-digit address, then the
+  // fixed-width hex fields): a continuation fragment of a path containing a newline that
+  // merely resembles a record (short address, variable-width fields) is joined to the
+  // previous path instead of splitting it into a truncated fake record.
+  const RECORD_START = /^\s*[0-9a-fA-F]{16}:\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
   const records: string[] = [];
   for (const line of text.split("\n")) {
     if (RECORD_START.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
@@ -325,6 +337,21 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // reusing one run directory under different socket names) never merge on directory alone.
   const storeDirs = processes.map((process) => storeDirsOf(process.keys));
   const socketDirs = processes.map((process) => socketDirsOf(process.keys));
+  // F-8/F-10: bridge only incomplete groups (store-only with socket-only, by exact-key group);
+  // two already-complete stacks reusing one directory never merge on directory alone. The
+  // flags are recomputed from the current union-find roots for every pair: a snapshot taken
+  // before the loop goes stale after the first merge, letting a third socket-only process
+  // (a second stack reusing the same directory) bridge transitively into the merged group.
+  const currentFlags = (root: number): { readonly storeOnly: boolean; readonly socketOnly: boolean } => {
+    let hasStore = false;
+    let hasSocket = false;
+    processes.forEach((_p, i) => {
+      if (find(i) !== root) return;
+      if ((storeDirs[i]?.size ?? 0) > 0) hasStore = true;
+      if ((socketDirs[i]?.size ?? 0) > 0) hasSocket = true;
+    });
+    return { storeOnly: hasStore && !hasSocket, socketOnly: hasSocket && !hasStore };
+  };
   processes.forEach((_process, index) => {
     for (let other = index + 1; other < processes.length; other += 1) {
       const aStore = storeDirs[index];
@@ -334,6 +361,12 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       if (aStore === undefined || bStore === undefined || aSocket === undefined || bSocket === undefined) {
         continue;
       }
+      const ra = find(index);
+      const rb = find(other);
+      if (ra === rb) continue;
+      const a = currentFlags(ra);
+      const b = currentFlags(rb);
+      if (!((a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly))) continue;
       if (intersects(aStore, bSocket) || intersects(bStore, aSocket)) {
         union(index, other);
       }
@@ -355,6 +388,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
 
 // The directories holding a process's store keys, and those holding its socket keys.
 function storeDirsOf(keys: readonly string[]): ReadonlySet<string> {
+  // F-3: only a live store bridges by directory; a store-deleted key never does.
   return dirsOfKind(keys, "store");
 }
 

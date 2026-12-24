@@ -156,3 +156,32 @@ void test("pruneQuarantine: a lost pin race returns 0 instead of throwing (F-49)
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
   assert.equal(store.pruneQuarantine(), 0);
 });
+
+void test("quarantine: a failed hard-link dest stamp drops the dest and restores the source mtime (F-69)", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f69-")));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const record = join(sessions, "session-f69.json");
+  writeFileSync(record, "trace\n");
+  const old = new Date(Date.now() - 3_600_000);
+  utimesSync(record, old, old);
+  const real = fs.futimesSync;
+  let failed = false;
+  const mocked = t.mock.method(fsExports, "futimesSync", (fd: number, atime: Date | number | string, mtime: Date | number | string): void => {
+    if (!failed) {
+      failed = true;
+      throw Object.assign(new Error("injected stamp refusal"), { code: "EACCES" });
+    }
+    real(fd, atime, mtime);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  assert.throws(() => store.quarantine("session-f69"));
+  assert.equal(existsSync(record), true, "the live record remains");
+  assert.equal(fs.statSync(record).mtimeMs, old.getTime(), "the failed hard-link stamp does not bump the live record's mtime (F-69)");
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")), [], "no dest trace survives a failed stamp");
+  store.quarantine("session-f69");
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")), ["session-f69.json"], "the retry reuses the first trace name");
+});
