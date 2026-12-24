@@ -57,11 +57,13 @@ export type ReapVerdict<Property extends string = string> = { readonly ok: true 
 
 export interface SelectiveReapDeps<Property extends string = string> {
   readonly store: Pick<SessionStore, "list" | "load" | "delete">;
-  // Quarantines one record instead of deleting it (SessionStore.quarantine in production). A record
-  // whose container is simply gone ("no-container") is quarantined when this seam is present: the
-  // container may have been removed by the compute driver's adoption in the same boot, and the
-  // record is the session's only durable trace, so it stays recoverable. Absent, every planned
-  // deletion deletes, as before.
+  // Quarantines one record instead of deleting it (SessionStore.quarantine in production), but
+  // only for the "no-container" cause: the container is simply gone (possibly removed by the
+  // driver's adoption in the same boot, a driver verdict not a session verdict), so the record
+  // stays recoverable as the session's trace. Records removed for security verdicts
+  // ("verdict-failed", "privileged") and unreadable records are hard-deleted: a quarantined
+  // trace an operator could restore by moving its file back would defeat the removal. Absent,
+  // every planned deletion deletes, as before.
   readonly quarantine?: (sessionId: string) => void;
   // The state directory the binding lock files live in. Present, a session with a live binder is kept
   // by the reap (CBIND precondition). Absent, no binding is consulted.
@@ -127,7 +129,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
   for (const entry of plan.deleted) {
     try {
-      if (entry.cause === "no-container" && deps.quarantine !== undefined) {
+      if (deps.quarantine !== undefined && entry.cause === "no-container") {
         deps.quarantine(entry.sessionId);
         quarantined.push(entry);
       } else {
@@ -135,8 +137,21 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         deleted.push(entry);
       }
     } catch (error: unknown) {
-      const code = causeOf(error);
-      entryFailures.push(code === undefined ? { sessionId: entry.sessionId } : { sessionId: entry.sessionId, code });
+      const wasQuarantine = deps.quarantine !== undefined && entry.cause === "no-container";
+      let moved = false;
+      if (wasQuarantine) {
+        try {
+          moved = !deps.store.list().includes(entry.sessionId);
+        } catch {
+          moved = false;
+        }
+      }
+      if (moved) {
+        quarantined.push(entry);
+      } else {
+        const code = causeOf(error);
+        entryFailures.push(code === undefined ? { sessionId: entry.sessionId } : { sessionId: entry.sessionId, code });
+      }
     }
   }
   return {

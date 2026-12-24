@@ -457,7 +457,7 @@ void test("F2: with the quarantine seam, a record whose container is gone is qua
   assert.deepEqual(events, [], "the record is not deleted when it is quarantined");
 });
 
-void test("F-9: with the quarantine seam, only a no-container record is quarantined; a verdict-failed record is deleted", async (t) => {
+void test("F-9: with the quarantine seam, a verdict-failed (security) record is hard-deleted, not quarantined", async (t) => {
   const { stateDir, store } = await startFixture(t);
   store.save(recordFor(stateDir, "session-refused", "c-refused"), null);
   const events: string[] = [];
@@ -466,12 +466,8 @@ void test("F-9: with the quarantine seam, only a no-container record is quaranti
     ...selectiveDeps({ store, events, candidates: [candidate("c-refused")], refuse: { "c-refused": "privileged" } }),
     quarantine: (sessionId) => { quarantinedIds.push(sessionId); },
   });
-  // The seam quarantines only the no-container cause (the container may have been
-  // removed by the driver's adoption in the same boot, so the record stays
-  // recoverable); a security-cause removal deletes, as the daemon suite pins.
-  // Widening this to every cause is a deliberate future change with its own
-  // test updates, not a silent default.
   assert.deepEqual(result.deleted, [{ sessionId: "session-refused", cause: "verdict-failed" }]);
   assert.deepEqual(result.quarantined, []);
-  assert.deepEqual(quarantinedIds, []);
+  assert.deepEqual(quarantinedIds, [], "a security-cause record must not remain restorable from quarantine/");
+  assert.deepEqual(store.list(), []);
 });

@@ -683,19 +683,17 @@ export class DriverLifecycle {
         // like any other non-record value below, never unevidenced.
         if (Array.isArray(value)) return true;
         if (isRecord(value)) {
-          // Only a wholly absent/empty placeholder record (no Cap* field at
-          // all, synthesized when no Cap line was read) is unevidenced. Any
-          // Cap* field actually present with a non-empty value -- even an
-          // all-zero mask in an otherwise partial/malformed record, which
-          // liveCapabilityFailures fails -- is evidenced and fails closed.
-          return Object.entries(value).some(([name, entry]) => {
-            if (!/^cap(?:inh|prm|eff|bnd|amb)$/i.test(name)) return false;
-            if (typeof entry === "string") {
-              const mask = entry.trim();
-              return mask !== "";
-            }
-            return entry !== undefined && entry !== null;
-          });
+          const hasCapField = Object.entries(value).some(
+            ([name, entry]) => /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) && entry !== undefined,
+          );
+          if (!hasCapField) return false;
+          // A complete all-zero record is good proof, not evidence of failure: it must
+          // not block the waiver when the failure came only from the synthesized empty
+          // attached placeholder. A partial/malformed/bad record is evidenced.
+          const completeGood = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every(
+            (fieldName) => typeof value[fieldName] === "string" && /^0+$/.test(value[fieldName] as string),
+          );
+          return !completeGood;
         }
         // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not
         // an absent proof: liveCapabilityFailures counts it as a failure, so
@@ -737,7 +735,10 @@ export class DriverLifecycle {
         const fieldEvidenced = (record: unknown): boolean => {
           if (!isRecord(record) || !(field in record)) return false;
           const entry: unknown = record[field];
-          return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
+          const good = field === "Seccomp" ? "2" : "1";
+          return typeof entry === "string"
+            ? entry.trim() !== "" && entry.trim() !== good
+            : entry !== undefined && entry !== null;
         };
         if (fieldEvidenced(kernelStatus) || fieldEvidenced(rawKernelStatus)) {
           return true;

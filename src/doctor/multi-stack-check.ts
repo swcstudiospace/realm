@@ -17,7 +17,7 @@
 // read, while it is being scanned is skipped; only a process directory that cannot be listed at
 // all fails the item. Stale state from a dead stack is not a running stack and is not counted.
 
-import { readdir, readFile, readlink } from "node:fs/promises";
+import { readdir, readFile, readlink, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
@@ -141,7 +141,7 @@ function isRealmSocketName(name: string): boolean {
   );
 }
 
-function keyOf(target: string): string | null {
+function keyOf(target: string, deletedIdentity?: string): string | null {
   // F-60/F-16/F-64: a deleted target names a since-unlinked inode, and a live
   // file may have been recreated at the same path (un-determinable from the
   // string alone). Keying a deleted store by its path would merge its holder
@@ -149,13 +149,20 @@ function keyOf(target: string): string | null {
   // stack -- so a deleted target of any kind keys nothing and its holder
   // falls back to a per-process key.
   if (target.endsWith(DELETED_SUFFIX)) {
-    // F-6/F-3: a deleted store keeps a distinct kind so it never merges by key with a live
-    // recreated store, and storeDirsOf excludes this kind from the directory bridge: a holder
-    // of only a deleted store (a zombie stack whose DB was unlinked and recreated) must not
-    // bridge by directory to the live stack's socket holder and hide a second stack.
-    // F-9: keying deleted stores by directory merged two distinct deleted-store
-    // holders (different inodes, both unlinked/recreated) into one stack via
-    // exact-key union, hiding a second stack. Key deleted targets by nothing.
+    // Inode-scoped deleted identity: holders of the same unlinked inode share a key, a
+    // holder of a recreated live store (store:<path>) never merges with it, and distinct
+    // deleted inodes stay distinct. deletedIdentity (dev:ino of the descriptor, from the
+    // caller) is absent when it cannot be read, so the stripped path is the fallback scope.
+    const stripped = target.slice(0, -DELETED_SUFFIX.length);
+    const deletedName = basename(stripped);
+    const identity = deletedIdentity ?? stripped;
+    if (STORE_NAMES.has(deletedName)) {
+      const storePath = join(dirname(stripped), STORE_NAME);
+      return deletedIdentity === undefined ? `store-deleted:${storePath}` : `store-deleted:${storePath}:${deletedIdentity}`;
+    }
+    if (deletedName === DRIVER_SOCKET_NAME) return `driver-deleted:${identity}`;
+    if (deletedName === CONTROL_SOCKET_NAME) return `control-deleted:${identity}`;
+    if (isRealmSocketName(deletedName)) return `socket-deleted:${identity}`;
     return null;
   }
   const path = target;
@@ -209,12 +216,16 @@ const SOCKET_TARGET = /^socket:\[(\d+)\]$/;
 // is bound to a filesystem path) in field 8. Abstract sockets (path starting with @) and unnamed
 // sockets name no stack identity and are skipped. An unreadable table gives an empty map: the
 // probe then groups by descriptor paths alone, exactly as it did before this resolution existed.
-async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string, readTimeoutMs: number): Promise<ReadonlyMap<string, string>> {
+async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string, pid: string, readTimeoutMs: number): Promise<ReadonlyMap<string, string>> {
   let text: string;
   try {
-    text = await withTimeout(readFileOf(options)(join(procDir, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
+    text = await withTimeout(readFileOf(options)(join(procDir, pid, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
   } catch {
-    return new Map();
+    try {
+      text = await withTimeout(readFileOf(options)(join(procDir, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
+    } catch {
+      return new Map();
+    }
   }
   const paths = new Map<string, string>();
   // F-44/F-70: join continuation lines first (a bound path containing a newline spans
@@ -235,7 +246,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // F-2: the address width is not guaranteed (32-bit kernels and %pK printing
   // pad differently), so accept 1-16 hex digits; requiring exactly 16 made
   // every real record a continuation of the header and collapsed resolution.
-  const RECORD_START = /^\s*[0-9a-fA-F]{1,16}:\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+\d+(?:\s|$)/;
+  const RECORD_START = /^\s*(?:[0-9a-fA-F]{16}|[0-9a-fA-F]{8}):\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -300,11 +311,19 @@ async function keysOf(
     } catch {
       continue;
     }
-    // F-60: deleted targets go through keyOf, which keys a deleted store path
-    // by its directory store identity and drops deleted sockets.
     const socket = SOCKET_TARGET.exec(target);
     const resolved = socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
-    const key = keyOf(resolved ?? target);
+    const resolvedTarget = resolved ?? target;
+    let deletedIdentity: string | undefined;
+    if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
+      try {
+        const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
+        deletedIdentity = `${descriptorStat.dev}:${descriptorStat.ino}`;
+      } catch {
+        deletedIdentity = undefined;
+      }
+    }
+    const key = keyOf(resolvedTarget, deletedIdentity);
     if (key !== null) {
       keys.add(key);
     }
@@ -418,9 +437,9 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       const pairwiseDirs = new Set<string>();
       for (const dir of aStore) if (bSocket.has(dir)) pairwiseDirs.add(dir);
       for (const dir of bStore) if (aSocket.has(dir)) pairwiseDirs.add(dir);
-      const completeBridge =
-        a.complete && b.complete &&
-        [...pairwiseDirs].some((dir) => a.store.has(dir) && a.socket.has(dir) && b.store.has(dir) && b.socket.has(dir));
+      // Two already-complete groups are two distinct stacks even when they
+      // cross-share one directory by store/socket: never bridge them.
+      const completeBridge = false;
       // F-2: crossOnly bridges on the groups' aggregate directories in the
       // crossOnly direction itself (a.storeOnly group's store directories
       // against b.socketOnly group's socket directories, and vice versa), not
@@ -431,9 +450,13 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // opposite direction from bridging, and a storeOnly group holds no
       // sockets (a socketOnly group no stores), so the aggregate sets cannot
       // smuggle in the opposite direction.
+      const pairBridge =
+        intersects(aStore, bSocket) || intersects(bStore, aSocket);
       const crossBridge =
         crossOnly &&
-        ((a.storeOnly && intersects(a.store, b.socket)) || (b.storeOnly && intersects(b.store, a.socket)));
+        pairBridge &&
+        ((a.storeOnly && intersects(a.store, b.socket)) ||
+          (b.storeOnly && intersects(b.store, a.socket)));
       if (!completeBridge && !crossBridge) continue;
       if (completeBridge || crossBridge) {
         // F-10: union by the roots resolved for this pair, not by raw indices
@@ -460,8 +483,10 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
 
 // The directories holding a process's store keys, and those holding its socket keys.
 function storeDirsOf(keys: readonly string[]): ReadonlySet<string> {
-  // F-3: only a live store bridges by directory; a store-deleted key never does.
-  return dirsOfKind(keys, "store");
+  // A deleted store bridges by directory under its own inode-scoped kind: it never
+  // exact-merges with a live recreated store, but a sole stack whose gateway holds the
+  // unlinked store still joins its driver socket in the same directory.
+  return new Set([...dirsOfKind(keys, "store"), ...dirsOfKind(keys, "store-deleted")]);
 }
 
 function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
@@ -477,7 +502,7 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
   for (const key of keys) {
     const kind = key.slice(0, key.indexOf(":"));
     const path = key.slice(key.indexOf(":") + 1);
-    if (kind === "driver" || kind === "control" || kind === "socket") {
+    if (kind === "driver" || kind === "control") {
       const name = basename(path);
       // F-4: generic realm.sock never bridges by directory; only the canonical
       // driver/control sockets do (realm.sock still groups by exact key).
@@ -519,8 +544,27 @@ function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 // no readable descriptor key (typical across accounts) is its own stack by a (ownerUid, pid) key.
 async function defaultProbe(options: MultiStackCheckOptions, procDir: string, readTimeoutMs: number): Promise<MultiStackReading> {
   const pids = await listPidNames(options, procDir, readTimeoutMs);
-  const unixPaths = await unixSocketPaths(options, procDir, readTimeoutMs);
   const processes: MultiStackObservation[] = [];
+  // Read and parse the unix table once per net namespace per probe, keyed by the pid's
+  // net link (net:[ino]); pids whose link cannot be read share the fallback scope.
+  const unixCache = new Map<string, Promise<ReadonlyMap<string, string>>>();
+  const unixPathsForPid = (pid: string): Promise<ReadonlyMap<string, string>> => {
+    const load = async (): Promise<ReadonlyMap<string, string>> => {
+      let namespaceKey = "";
+      try {
+        namespaceKey = await withTimeout(readLinkOf(options)(join(procDir, pid, "net")), readTimeoutMs, "TOOL_TIMEOUT");
+      } catch {
+        namespaceKey = "";
+      }
+      let pending = unixCache.get(namespaceKey);
+      if (pending === undefined) {
+        pending = unixSocketPaths(options, procDir, pid, readTimeoutMs);
+        unixCache.set(namespaceKey, pending);
+      }
+      return pending;
+    };
+    return load();
+  };
   for (const pid of pids) {
     let cmdline: string;
     try {
@@ -536,6 +580,7 @@ async function defaultProbe(options: MultiStackCheckOptions, procDir: string, re
     if (ownerUid === null) {
       continue;
     }
+    const unixPaths = await unixPathsForPid(pid);
     const keys = await keysOf(options, procDir, pid, readTimeoutMs, unixPaths);
     processes.push({ ownerUid, keys: keys.length > 0 ? keys : [`pid:${String(ownerUid)}:${pid}`] });
   }

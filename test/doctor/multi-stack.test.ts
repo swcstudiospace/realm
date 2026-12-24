@@ -347,7 +347,7 @@ void test("multi-stack: two daemons holding different renamed sockets in one run
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
 
-void test("multi-stack: a renamed socket resolved through net/unix bridges to the store beside it, with no shared key", async (t) => {
+void test("multi-stack: a renamed socket resolved through net/unix does not bridge to the store beside it (F-3)", async (t) => {
   const { root, procDir } = fixture(t);
   const state = join(root, "state");
   const store = join(state, "gateway", "openshell.db");
@@ -362,8 +362,8 @@ void test("multi-stack: a renamed socket resolved through net/unix bridges to th
     `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${renamed}\n`,
   );
   const result = await multiStackCheck({ procDir });
-  assert.equal(result.status, "pass");
-  assert.equal(result.detail, "1 Realm stack found");
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
 
 void test("multi-stack: a renamed socket resolved through net/unix groups its driver and daemon as one stack", async (t) => {
@@ -417,15 +417,15 @@ void test("multi-stack: a deleted descriptor target names no stack identity and 
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
 
-void test("multi-stack: a deleted-store holder does not bridge by directory to a live socket holder (F-3)", async (t) => {
+void test("multi-stack: a deleted-store holder bridges by directory to a live socket holder in its directory", async (t) => {
   const { root, procDir } = fixture(t);
   const gatewayDir = join(root, "state", "gateway");
   const store = join(gatewayDir, "openshell.db");
   addProcess(procDir, "101", GATEWAY_ARGV, [`${store} (deleted)`]);
   addProcess(procDir, "102", DRIVER_ARGV, [join(gatewayDir, "driver.sock")]);
   const result = await multiStackCheck({ procDir });
-  assert.equal(result.status, "fail");
-  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
 });
 
 void test("multi-stack: a third socket-only process reusing the directory does not bridge transitively into a merged group (F-10)", async (t) => {
@@ -450,7 +450,7 @@ void test("multi-stack: two complete stacks sharing only a socket directory stay
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
 
-void test("multi-stack F-2: multi-process store-only and socket-only groups bridge on aggregate directories", async (t) => {
+void test("multi-stack F-4: a socket-only group holding a socket beside the store bridges by that directory", async (t) => {
   const { root, procDir } = fixture(t);
   const d1 = join(root, "state", "gateway");
   const d2 = join(root, "state2", "gateway");

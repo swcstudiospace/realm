@@ -459,8 +459,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-16: dedupe every outcome by path across scopes, not only "ok":
         // a path attempted in both scopes (exclusion mismatch) must not
         // double-count unattributed files or audit lines.
-        const canonPath = tryCanonical(entry.path);
-        const key = canonPath !== null ? `${entry.outcome}:${canonPath}` : `${entry.outcome}:${entry.path}:${String(entry.bytes)}`;
+        const key = `${entry.outcome}:${canonicalOr(entry.path)}:${String(entry.bytes)}`;
         if (seenOkPaths.has(key)) return;
         seenOkPaths.add(key);
         const sessionId = ownerOfPath(owners, entry.path);
@@ -485,6 +484,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         monotonicNow: deps.monotonicNow,
         audit,
       });
+      // F-11: dedupe only within one scope. A file recreated between scopes
+      // and removed again in the bounded scope is a distinct removal and must
+      // be counted/audited again, not suppressed by the full scope's key.
+      seenOkPaths.clear();
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - deps.monotonicNow()));
       const boundedDeadlineMs = boundedRemainingMs === 0 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor(boundedRemainingMs / 2)));
       const sweptBounded =
@@ -501,7 +504,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               excludeDirs: boundedExcludeDirs,
               audit,
             });
-      tempFilesRemoved = new Set([...sweptFull.removed, ...sweptBounded.removed].map((entry) => canonicalOr(entry.path))).size;
+      tempFilesRemoved = sweptFull.removed.length + sweptBounded.removed.length;
       truncated = sweptFull.truncated || sweptBounded.truncated;
       unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots];
       sweepFinished = true;
@@ -805,8 +808,9 @@ export function sweepRootsOf(
           // spelling may lexically fall inside the dropped root without
           // naming the same place.
           const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
-          if (entryCanon !== null && isInsideRoot(earlier, entryCanon)) {
-            failureByRoot.splice(i, 1);
+          if (entryCanon !== null && isInsideRoot(earlier, entryCanon) && !bound.some((b) => b.realPath === entryCanon)) {
+            const rel = deviceRelation(effectiveDeviceOf, pinned.realPath, entryCanon);
+            if (rel.known && rel.same) failureByRoot.splice(i, 1);
           }
         }
         // failureCodes stays 1:1 with failureByRoot, in order: rebuild it from the
@@ -854,7 +858,7 @@ export function sweepRootsOf(
     // subtree, so counting the unknown relation against pinned over-counts a
     // failure for a subtree the walk may device-filter, marking maintenance
     // incomplete spuriously. The kept covering root is still walked on its own.
-    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering))) {
+    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering) && !isInsideRoot(pinned, entry.covering))) {
       if (recordedCodes.has(failure.code)) continue;
       recordedCodes.add(failure.code);
       failureCodes.push(failure.code);
@@ -863,7 +867,7 @@ export function sweepRootsOf(
     bound.push(pinned);
     roots.push(pinned.realPath);
   }
-  return { roots, failureCodes, failureByRoot };
+  return { roots, failureCodes: failureByRoot.map((failure) => failure.code), failureByRoot };
 }
 
 // The canonical spelling of a root that did not bind, so the same root names the same failure in every scope.

@@ -198,10 +198,10 @@ function pastDeadline(state: SweepState): boolean {
     try {
       return state.monotonicNow() >= state.deadlineAt;
     } catch {
-      // F-10: one monotonic-clock hiccup must not truncate the walk outright
-      // while the performance.now budget (deadlineMs from this call's start)
-      // still remains; fall back to that budget for this check.
-      return performance.now() - state.startedAt >= state.deadlineMs;
+      // A throwing injected clock spent the deadline lookup: treat as past
+      // deadline (truncate), never fall back to performance.now() whose epoch
+      // differs from the absolute deadlineAt on the caller's clock.
+      return true;
     }
   }
   return performance.now() - state.startedAt >= state.deadlineMs;
