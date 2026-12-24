@@ -563,3 +563,26 @@ void test("a lock left by a writer that is gone does not block the next append",
     assert.deepEqual(readdirSync(join(stateDir, "audit")), [`${SESSION}.jsonl`]);
   });
 });
+
+void test("a writer whose lock was taken over leaves the successor's lock in place", (t) => {
+  withStateDir((stateDir) => {
+    const lock = `${auditFile(stateDir)}.lock`;
+    const successor = `${String(process.pid)}:ffffffffffffffff`;
+    const fsync = fs.fsyncSync;
+    // The takeover happens while the first writer stalls in its fsync.
+    t.mock.method(fs, "fsyncSync", (fd: number) => {
+      if (fs.existsSync(lock)) {
+        writeFileSync(lock, successor);
+      }
+      fsync(fd);
+    });
+    syncBuiltinESMExports();
+    try {
+      appendAudit(stateDir, { sessionId: SESSION, tool: "status", outcome: "ok" });
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.equal(readFileSync(lock, "utf8"), successor);
+  });
+});

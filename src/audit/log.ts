@@ -409,7 +409,21 @@ function withAppendLock<T>(lockPath: string, run: () => T): T {
   try {
     return run();
   } finally {
-    rmSync(lockPath, { force: true });
+    releaseLock(lockPath, owner);
+  }
+}
+
+// Removes the lock only while it still carries this owner's token: after a stall past LOCK_STALE_MS
+// another writer has taken it over, and that writer's lock must keep excluding the next one.
+function releaseLock(lockPath: string, owner: string): void {
+  try {
+    if (readFileSync(lockPath, "utf8") === owner) {
+      rmSync(lockPath, { force: true });
+    }
+  } catch (error: unknown) {
+    if (!errnoIs(error, "ENOENT")) {
+      throw error;
+    }
   }
 }
 

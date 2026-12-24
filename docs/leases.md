@@ -81,7 +81,9 @@ An admitted call is also held to the lease while it runs: an `exec` that waited 
 it starts (a lease taken over or fenced in the meantime refuses it), and its runner deadline is bounded by what the lease
 has left (at least one second). Writes, edits and the other synchronous mutations run in the tick that admitted them, so
 there is nothing between the check and the commit; a git operation that reaches the network is not re-checked while it
-runs.
+runs. A checkpoint create or restore and a heal are likewise checked before they start and then run to completion, so a
+takeover never leaves one half applied. A rollback, whether the `rollback` tool or `rollback-execute`, asks again before
+each step: after a takeover it replays nothing further, and the receipt's `blockedAt` carries the refusal's reason.
 
 The lease operations are audited too (FF-L-7): each `acquire`, `renew`, `release` and `recover`, refused or done, is one
 result line (tool `lease.<op>`, outcome `ok` or the code, `path: holder:<label>`). The holder is the label the caller

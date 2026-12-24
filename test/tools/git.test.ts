@@ -378,6 +378,7 @@ void test("a phase path scope holds git to named paths inside it and refuses who
     { git: { op: "diff" } },
     { git: { op: "diff", path: "doc.txt" } },
     { git: { op: "add", paths: ["sub/a", "doc.txt"] } },
+    { git: { op: "add", paths: [":!sub/a"] } },
     { git: { op: "commit", message: "everything staged" } },
     { git: { op: "checkout", name: "main" } },
   ]) {

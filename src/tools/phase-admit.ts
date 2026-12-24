@@ -20,7 +20,9 @@ export function admitsPath(admitPath: AdmitPath, relPath: string): boolean {
 
 // Throws POLICY_DENIED when a git call would reach outside the phase's paths. A scope that admits the
 // workspace root limits nothing. Otherwise diff, add and commit must name paths and every one must be
-// admitted; status, checkout and pull act on the whole tree and are refused.
+// admitted; status, checkout and pull act on the whole tree and are refused. An operand is a git
+// pathspec, so pathspec magic (a leading ":", as in ":!x", which selects everything but x) is
+// refused too; the input schema already refuses "..", which git would resolve lexically.
 export function admitGitCall(admitPath: AdmitPath, params: GitParams): void {
   if (admitsPath(admitPath, ".")) {
     return;
@@ -40,6 +42,9 @@ export function admitGitCall(admitPath: AdmitPath, params: GitParams): void {
         throw makeRealmError("POLICY_DENIED");
       }
       for (const path of paths) {
+        if (path.startsWith(":")) {
+          throw makeRealmError("POLICY_DENIED");
+        }
         admitPath(path);
       }
       return;

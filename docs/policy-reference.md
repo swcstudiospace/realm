@@ -864,6 +864,7 @@ enforcement point:
   `POLICY_DENIED`, before any audit line. A phase path that does not exist admits nothing.
 - `paths` and `git`: when the scope does not cover the workspace root, `diff`, `add` and `commit` must name paths and every
   path must lie inside the scope; `status`, `checkout` and `pull` act on the whole tree and are refused `POLICY_DENIED`.
+  A path with pathspec magic (a leading `:`) is refused `POLICY_DENIED`; the schema already refuses a `..` segment.
   `log`, `branch_list`, `branch_create`, `fetch` and `push` are not path-scoped.
 - `paths` and `kb_search`: files outside the scope are neither searched nor reported.
 
