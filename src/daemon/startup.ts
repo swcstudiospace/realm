@@ -224,7 +224,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   if (pruneQuarantine !== undefined) {
     if (deps.monotonicNow() < deadline) {
       try {
-        quarantinePruned = pruneQuarantine(deps.now());
+        quarantinePruned = pruneQuarantine(Date.now());
       } catch (error: unknown) {
         failures += 1;
         failureCodes.push(codeOf(error));
