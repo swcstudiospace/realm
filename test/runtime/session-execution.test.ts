@@ -2080,6 +2080,18 @@ void test("a running sandbox whose policy document does not parse is refused at 
   assert.equal(f.store.list().length, 1);
 });
 
+void test("a running sandbox whose policy document cannot be read is refused at start and stopped by the probe", async (t) => {
+  const f = await fixture(t);
+  const { containerId } = await createSession(f);
+  const document = join(f.stateDir, "runtime", `${SESSION}.policy.json`);
+  rmSync(document);
+  mkdirSync(document);
+
+  await assertCode(f.exec.start(containerId, realmSandboxName(SESSION)), "OPENSHELL_START_FAILED");
+  assert.equal(await f.exec.probe(containerId, realmSandboxName(SESSION)), "unhealthy");
+  assert.equal(f.store.get(containerId)?.running, false, "the probe stopped the container");
+});
+
 void test("an outdated sandbox whose delete fails is replaced only when the gateway no longer holds it", async (t) => {
   let extra: { host: string; port: number }[] = [];
   const f = await fixture(t, { egressAllowSource: () => [...EGRESS, ...extra] });

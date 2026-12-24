@@ -102,3 +102,8 @@ void test("withRuntimeDirFallback restores /run/user/<uid> only when the variabl
   assert.equal(withRuntimeDirFallback({}, 1000, () => false)["XDG_RUNTIME_DIR"], undefined);
   assert.equal(withRuntimeDirFallback({ XDG_RUNTIME_DIR: "/x" }, 1000, () => true)["XDG_RUNTIME_DIR"], "/x");
 });
+
+void test("a root process with the rootful opt-in keeps the system socket when XDG_RUNTIME_DIR is absent", () => {
+  const env = withRuntimeDirFallback({ REALM_ALLOW_ROOTFUL_PODMAN: "1" }, 0, () => true);
+  assert.equal(podmanSocketPath(env), "/run/podman/podman.sock");
+});

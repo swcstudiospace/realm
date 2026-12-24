@@ -58,13 +58,14 @@ export function podmanSocketPath(env: EnvironmentLike): string | undefined {
 }
 
 // A process entry whose host scrubbed XDG_RUNTIME_DIR gets the account's /run/user/<uid> back when that directory exists,
-// so the socket path, Podman and OpenShell agree on it. Any other environment is returned unchanged.
+// so the socket path, Podman and OpenShell agree on it. Any other environment is returned unchanged, as is a root
+// process with the rootful opt-in, whose engine listens on the system socket (podmanSocketPath).
 export function withRuntimeDirFallback(
   env: EnvironmentLike,
   uid: number | undefined = process.getuid?.(),
   isDirectory: (path: string) => boolean = existsSync,
 ): EnvironmentLike {
-  if (env["XDG_RUNTIME_DIR"] !== undefined || uid === undefined) {
+  if (env["XDG_RUNTIME_DIR"] !== undefined || uid === undefined || (uid === 0 && env["REALM_ALLOW_ROOTFUL_PODMAN"] === "1")) {
     return env;
   }
   const runtimeDir = `/run/user/${String(uid)}`;

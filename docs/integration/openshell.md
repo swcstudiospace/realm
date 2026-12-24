@@ -456,7 +456,7 @@ Every sandbox container runs under a vendored seccomp profile: Podman's default 
 - Each project directory must be empty of realm files after `realm down`. The heartbeat lives in scratch space, not in the project directory.
 - Piped stdin is refused above 4 MiB. Move larger input with `openshell sandbox upload`.
 - The CLI receives only `PATH`, `HOME`, `XDG_CONFIG_HOME` and `XDG_RUNTIME_DIR` (`OPENSHELL_ENV_NAMES`). The gateway is therefore registered in the CLI's default config location, under `HOME`, and no gateway setting travels in the environment.
-- The Podman API socket the daemon, driver and probe dial is an absolute `REALM_PODMAN_SOCKET` when set, else `$XDG_RUNTIME_DIR/podman/podman.sock`, else `/run/podman/podman.sock` when `REALM_ALLOW_ROOTFUL_PODMAN=1`. A daemon or driver started without `XDG_RUNTIME_DIR` takes `/run/user/<uid>` when that directory exists.
+- The Podman API socket the daemon, driver and probe dial is an absolute `REALM_PODMAN_SOCKET` when set, else `$XDG_RUNTIME_DIR/podman/podman.sock`, else `/run/podman/podman.sock` when `REALM_ALLOW_ROOTFUL_PODMAN=1`. A daemon or driver started without `XDG_RUNTIME_DIR` takes `/run/user/<uid>` when that directory exists, except as root with `REALM_ALLOW_ROOTFUL_PODMAN=1`, which keeps the system socket.
 
 ## Production stack evidence (2026-10-28)
 

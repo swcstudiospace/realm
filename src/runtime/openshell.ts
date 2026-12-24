@@ -451,16 +451,16 @@ export function policyDocumentChanged(
 }
 
 // Whether the session's sandbox was created with an egress endpoint that `allowed` no longer names. False when no document
-// was written. A document that does not parse cannot show what the sandbox reaches, so it counts as holding more: the
-// sandbox is refused, stopped, and replaced by the next create.
+// was written. A document that cannot be read or does not parse cannot show what the sandbox reaches, so it counts as
+// holding more: the sandbox is refused and stopped.
 export function holdsEgressBeyond(stateDir: string, sessionId: string, allowed: readonly EgressRule[]): boolean {
-  const written = readPolicyDocumentText(stateDir, sessionId);
-  if (written === undefined) {
-    return false;
-  }
   const keyOf = (rule: EgressRule): string => `${rule.host.toLowerCase()}:${String(rule.port)}`;
   const permitted = new Set(allowed.map(keyOf));
   try {
+    const written = readPolicyDocumentText(stateDir, sessionId);
+    if (written === undefined) {
+      return false;
+    }
     const document = JSON.parse(written) as PolicyDocument;
     return Object.values(document.network_policies).some((entry) => entry.endpoints.some((end) => !permitted.has(keyOf(end))));
   } catch {
