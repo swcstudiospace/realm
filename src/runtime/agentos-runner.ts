@@ -4,7 +4,7 @@
 // the sandbox stops and the supervisor sees it. The sandbox image ships this file beside the library, so it
 // imports only the library and Node built-ins.
 
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { AgentOs } from "@rivet-dev/agentos-core";
 
@@ -15,9 +15,10 @@ const HEARTBEAT_PATH = "/tmp/realm-agentos/heartbeat";
 const HEARTBEAT_INTERVAL_MS = 5_000;
 
 function writeHeartbeat(path: string): void {
+  // The content is the host uptime in seconds, which a step of the wall clock does not move.
   // Write a staging file, then rename it, so the probe never reads a partly written heartbeat.
   const staging = `${path}.tmp`;
-  writeFileSync(staging, `${new Date().toISOString()}\n`);
+  writeFileSync(staging, readFileSync("/proc/uptime", "utf8"));
   renameSync(staging, path);
 }
 

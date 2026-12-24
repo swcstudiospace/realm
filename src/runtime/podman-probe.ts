@@ -2,13 +2,13 @@
 // with no shell, and connectSocket dials a Unix socket. The probe runs three steps in order
 // and stops at the first failure. It never installs or upgrades anything.
 
-import { isAbsolute, join } from "node:path";
 import { ERROR_CATALOGUE, RealmError } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
 import type { EnvironmentLike } from "../session/paths.js";
+import { podmanSocketPath } from "./host-paths.js";
 import { OPENSHELL_MIN_PODMAN_MAJOR, parsePodmanVersion } from "./podman-version.js";
 
-// The only host environment names that reach the version command or the socket dial (T-03-04).
+// The only host environment names that reach the version command (T-03-04).
 const PASSED_ENV_NAMES = ["PATH", "HOME", "XDG_RUNTIME_DIR"] as const;
 
 const FIX_START_SOCKET = "Fix: run systemctl --user start podman.socket.";
@@ -77,7 +77,7 @@ export async function probePodman(options: PodmanProbeOptions): Promise<PodmanPr
     );
   }
 
-  const socketPath = apiSocketPath(env);
+  const socketPath = podmanSocketPath(options.env);
   if (socketPath === undefined) {
     return failure(
       "PODMAN_MACHINE_DOWN",
@@ -115,15 +115,6 @@ function minimalEnv(env: EnvironmentLike): Record<string, string> {
     }
   }
   return passed;
-}
-
-// The rootless API socket lives under XDG_RUNTIME_DIR (OQ-P3-13). No other path is dialed.
-function apiSocketPath(env: Readonly<Record<string, string>>): string | undefined {
-  const runtimeDir = env["XDG_RUNTIME_DIR"];
-  if (runtimeDir === undefined || !isAbsolute(runtimeDir)) {
-    return undefined;
-  }
-  return join(runtimeDir, "podman", "podman.sock");
 }
 
 type VersionRead =

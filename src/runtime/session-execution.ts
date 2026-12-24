@@ -60,12 +60,18 @@ import {
   OPENSHELL_MANAGED_LABEL_KEY,
   OPENSHELL_MANAGED_LABEL_VALUE,
   OPENSHELL_SANDBOX_NAME_LABEL_KEY,
+  OPENSHELL_ISOLATION_ROLE_LABEL_KEY,
+  OPENSHELL_SANDBOX_ROLE_VALUE,
+  holdsEgressBeyond,
+  policyDocumentChanged,
   realmSandboxName,
   runOpenShellCreate,
+  sessionWorkloads,
   writePolicyDocument,
   type OpenShellRunner,
   type OpenShellRunOutcome,
 } from "./openshell.js";
+import { recordScratchDir } from "./scratch-record.js";
 
 // Bound for the whole OpenShell create, including the label poll (OQ-P3-01).
 const OPENSHELL_CREATE_DEADLINE_MS = 60_000;
@@ -89,7 +95,7 @@ export const AGENTOS_WORKLOAD_BINARY = "/usr/local/bin/node";
 
 // The only environment names the OpenShell CLI receives. Each one is needed by the CLI to locate its
 // configuration and the rootless Podman socket. No other name crosses from the host.
-const OPENSHELL_ENV_NAMES: readonly string[] = Object.freeze(["PATH", "HOME", "XDG_RUNTIME_DIR"]);
+const OPENSHELL_ENV_NAMES: readonly string[] = Object.freeze(["PATH", "HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"]);
 
 // The libpod calls the composition needs. The closed client satisfies it.
 export type SessionContainers = Pick<
@@ -122,6 +128,10 @@ export interface SessionExecutionOptions {
   // that list instead of the fixed one, so a sandbox created after a phase switch carries the phase's contract. It is
   // validated again at every create. Absent, the list fixed at construction applies for the whole session.
   readonly egressAllowSource?: () => readonly EgressRule[];
+  // Every egress rule a running sandbox of this session may carry now (the policy list and the live grants). A sandbox
+  // created with a rule outside it is stopped by probe() and refused by start(), and the next create replaces it. Absent,
+  // the list fixed at construction.
+  readonly egressCeiling?: () => readonly EgressRule[];
   // Reads the text of a host process's status file. The create-time check reads the container's init process
   // through it, to prove its capability sets are empty (D-51). Defaults to the host's /proc.
   readonly readProcStatus?: (pid: number) => string;
@@ -189,6 +199,7 @@ export class SessionExecution implements ExecutionService {
   private readonly sandboxStateRoot: string | undefined;
   private readonly egressAllow: readonly EgressRule[];
   private readonly egressAllowSource: (() => readonly EgressRule[]) | undefined;
+  private readonly egressCeiling: () => readonly EgressRule[];
   private readonly readProcStatus: (pid: number) => string;
   private readonly readOciConfig: (path: string) => string;
   private readonly stopDeadlineMs: number;
@@ -212,6 +223,7 @@ export class SessionExecution implements ExecutionService {
   constructor(options: SessionExecutionOptions) {
     this.egressAllow = validateEgressAllow(options.egressAllow);
     this.egressAllowSource = options.egressAllowSource;
+    this.egressCeiling = options.egressCeiling ?? (() => this.egressAllow);
     this.libpod = options.libpod;
     this.runner = options.runner;
     this.readProcStatus = options.readProcStatus ?? readHostProcStatus;
@@ -268,12 +280,12 @@ export class SessionExecution implements ExecutionService {
         ...sandboxBindingOf({ workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandbox),
         ...(this.resources === undefined ? {} : { resourceCeiling: this.resources }),
       };
-      const policyPath = writePolicyDocument(
-        runtime.stateDir,
-        sessionId,
-        this.egressAllowSource?.() ?? this.egressAllow,
-        AGENTOS_WORKLOAD_BINARY,
-      );
+      const egress = this.egressAllowSource?.() ?? this.egressAllow;
+      // The create reuses a labelled container, so one built from other rules is removed first.
+      if (policyDocumentChanged(runtime.stateDir, sessionId, egress, AGENTOS_WORKLOAD_BINARY)) {
+        await this.removeOutdatedSandbox(sessionId, sandbox);
+      }
+      const policyPath = writePolicyDocument(runtime.stateDir, sessionId, egress, AGENTOS_WORKLOAD_BINARY);
       let containerId: string;
       try {
         containerId = await runOpenShellCreate(
@@ -319,12 +331,29 @@ export class SessionExecution implements ExecutionService {
   // Checks the container is running. It starts nothing itself: the create ran with --detach. It starts the AgentOS runner
   // in the session's sandbox through the supervisor, the only path that starts it (RT-04).
   async start(containerId: string, sandbox: string): Promise<void> {
-    const agentos = this.requireAgentOs(sessionOf(sandbox));
+    const sessionId = sessionOf(sandbox);
+    const agentos = this.requireAgentOs(sessionId);
     const inspect = await this.libpod.inspectContainer(containerId);
-    if (inspect === null || !isRunning(inspect)) {
+    if (inspect === null || !isRunning(inspect) || holdsEgressBeyond(this.config.stateDir, sessionId, this.egressCeiling())) {
       throw makeRealmError("OPENSHELL_START_FAILED");
     }
     await agentos.start();
+  }
+
+  // Deletes the session's sandbox and removes its labelled containers. No sandbox, no calls beyond the lookup.
+  private async removeOutdatedSandbox(sessionId: string, sandbox: string): Promise<void> {
+    const listed = await this.libpod.listContainersByLabel(OPENSHELL_ISOLATION_ROLE_LABEL_KEY, OPENSHELL_SANDBOX_ROLE_VALUE);
+    const outdated = sessionWorkloads(listed, sessionId);
+    if (outdated.length === 0) {
+      return;
+    }
+    if (!(await this.deleteNamedSandbox(sandbox))) {
+      throw makeRealmError("AGENTOS_STOP_FAILED");
+    }
+    for (const { id } of outdated) {
+      await this.libpod.removeContainer(id, { force: true });
+    }
+    this.deletedSandboxes.delete(sandbox);
   }
 
   // Healthy only when the container runs and AgentOS reports alive. An unhealthy answer is a false result. A
@@ -340,7 +369,8 @@ export class SessionExecution implements ExecutionService {
   // controller records through enterError so the landed refresh dispatch admits it. Only the listing stdout is read;
   // nothing is logged or copied into an error.
   async probe(containerId: string, sandbox: string): Promise<ProbeResult> {
-    const agentos = this.requireAgentOs(sessionOf(sandbox));
+    const sessionId = sessionOf(sandbox);
+    const agentos = this.requireAgentOs(sessionId);
     const inspect = await this.libpod.inspectContainer(containerId);
     if (inspect === null) {
       if ((await this.gatewayHoldsSandbox(sandbox)) !== true) {
@@ -349,6 +379,12 @@ export class SessionExecution implements ExecutionService {
       return "unhealthy";
     }
     if (!isRunning(inspect)) {
+      return "unhealthy";
+    }
+    if (holdsEgressBeyond(this.config.stateDir, sessionId, this.egressCeiling())) {
+      // A grant ended or the policy tightened under a running sandbox. Stopping it ends the egress now; a stop that fails
+      // still reports unhealthy, so the session leaves service either way.
+      await this.containerStep(containerId, "stop");
       return "unhealthy";
     }
     return (await agentos.check()) ? "healthy" : "unhealthy";
@@ -588,8 +624,9 @@ export class SessionExecution implements ExecutionService {
   private async verifyOrRemove(containerId: string, binding: HardeningBinding): Promise<void> {
     let failed: readonly (HardeningProperty | LiveProperty)[] | null;
     let inspectCause: ErrorCode | undefined;
+    let inspect: LibpodInspect | null = null;
     try {
-      const inspect = await this.libpod.inspectContainer(containerId);
+      inspect = await this.libpod.inspectContainer(containerId);
       failed =
         inspect === null
           ? null
@@ -599,6 +636,9 @@ export class SessionExecution implements ExecutionService {
       inspectCause = catalogueCodeOf(error);
     }
     if (failed?.length === 0) {
+      if (inspect !== null) {
+        recordScratchDir(this.config.stateDir, binding.sessionId, inspect);
+      }
       return;
     }
     let removeCause: ErrorCode | undefined;

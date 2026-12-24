@@ -10,7 +10,7 @@
 // the scratch-volume copy-up and launches conmon before it replies; on the live host that work measured 8 to
 // 11 s under load, so the 5 s request bound aborted healthy starts and the lifecycle then removed the
 // just-started container.
-// A malformed body or an unexpected status gives
+// An unexpected 5xx status gives PODMAN_REQUEST_FAILED. A malformed body or any other unexpected status gives
 // SCHEMA_INVALID, and the response body is never echoed into an error.
 //
 // The client reads no environment and takes its socket path as an argument. The socket
@@ -330,7 +330,7 @@ export class LibpodClient {
   }
 
   // Creates a named volume with the given labels. Podman answers 201. A volume of that name already present is a 409, which is the
-  // sandbox name in use: the caller refuses, and removes nothing. Any other status is an unexpected reply.
+  // sandbox name in use: the caller refuses, and removes nothing. Any other status is an unexpected reply (see expectStatus).
   async createVolume(name: string, labels: Readonly<Record<string, string>>): Promise<void> {
     const labelsValid = Object.keys(labels).every((key) => LABEL_KEY_PATTERN.test(key));
     if (!VOLUME_NAME_PATTERN.test(name) || !labelsValid) {
@@ -488,9 +488,11 @@ function requestHeaders(body: string): Readonly<Record<string, string>> {
   return { "Content-Length": String(Buffer.byteLength(body)), "Content-Type": "application/json" };
 }
 
+// A server error is the engine failing a well-formed request, so it is retryable. Any other unexpected status is a reply the
+// client does not understand.
 function expectStatus(reply: HttpReply, allowed: readonly number[]): void {
   if (!allowed.includes(reply.status)) {
-    throw makeRealmError("SCHEMA_INVALID");
+    throw makeRealmError(reply.status >= 500 ? "PODMAN_REQUEST_FAILED" : "SCHEMA_INVALID");
   }
 }
 

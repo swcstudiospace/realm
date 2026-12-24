@@ -586,10 +586,10 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     1024.
   - `pids`: `integer`, 32 to 512. The container's process limit; the profile's limit is 512.
   - `diskMb`: `integer`, minimum 1. The session's footprint in MiB: the logical bytes under its workspace plus the
-    bytes under its checkpoint directory (`sessionFootprintBytes`, `src/budgets/footprint.ts`), so build output and
-    anything an `exec` writes into the workspace count, and so does every snapshot of it. It does not bound the
-    sandbox's own writable layer in container storage (no container storage quota is set) or the tmpfs the
-    hardening profile caps.
+    bytes of its `/scratch` volume and under its checkpoint directory (`sessionFootprintBytes`,
+    `src/budgets/footprint.ts`), so build output and anything an `exec` writes into the workspace or `/scratch` count,
+    and so does every snapshot of the workspace. It is a budget on further calls, not a storage quota. It does not
+    count the tmpfs mounts the hardening profile caps.
   - `execWallMs`: `integer`, 1000 to 28000. The wall clock of one `exec` or `run_code` call: it narrows the
     runner deadline, and so the in-sandbox watchdog built from it, below the dispatcher's 28 s.
   - `writeBytesPerMin`: `integer`, minimum 1024. The bytes the workspace write handler accepts in a rolling
@@ -801,6 +801,11 @@ denied from then on in the daemon's own decisions (the credential broker), but n
 (see the limit below). Going back, skipping ahead and an unknown phase are refused with `POLICY_DENIED`, and the
 refusal is audited as the same pair. A request for the phase already in force changes nothing. A policy with no
 overlay has no phases: `egress-phase` is refused with `POLICY_DENIED` and egress behaves as before.
+
+A running sandbox is held to the session's egress ceiling (`egressAllow` plus the live break-glass egress grants). One
+created with a destination outside it (a grant that ended, or a policy tightened before a daemon restart) is stopped at
+its next health probe, is refused on re-attach, and is replaced by the next create. A create also replaces a labelled
+sandbox that was built from different rules.
 
 Limit: OpenShell 0.1.5 has no verb that Realm uses to change the network policy of a running sandbox (OQ-P4-10:
 egress is fixed at create, and live `openshell policy set` is a separate owner decision). A switch therefore governs
@@ -1088,7 +1093,8 @@ proof states what Realm found, not who issued it.
     request or approval is audited as the same pair.
 - **Limits:** the pinned OpenShell CLI has no verb to change the network policy of a running sandbox (OQ-P4-10), so an
   egress grant governs the daemon's own egress decisions at once and the policy of the next sandbox create, not a
-  running sandbox; a path grant governs which workspaces may be bound, and a session already bound under an expired
+  running sandbox. A running sandbox created with a grant since ended or revoked is stopped at its next health probe
+  and replaced at the next create. A path grant governs which workspaces may be bound, and a session already bound under an expired
   grant keeps its workspace until `realm down`. A process of the same user as the daemon can call the approve method
   on the control socket: the control is that no host capability token and no tool reaches it, not a defence against a
   process that can open the socket (compare `docs/integration/mcp.md`, Q10). The uid in the audit line is not an
@@ -1158,6 +1164,7 @@ Keys (`ACCEPTED_KEYS`, `src/runtime/config.ts`). The key set is closed, and any 
 - `workspaceRoot` (required): an absolute path.
 - `secretRoot` (optional): an absolute path, the directory that holds per-sandbox secret directories. When omitted it is `<stateDir>/secrets`, derived by `runtimeRootsOf` (`src/runtime/config.ts`).
 - `sandboxStateRoot` (optional): an absolute path, the directory that holds per-sandbox state. When omitted it is `<stateDir>/sandboxes`.
+- `maxSessions` (optional): an integer from 1 to 64, the most sessions the daemon admits at once on this host. When omitted the hardening profile's aggregate budget decides (10). The per-sandbox limits stay the profile's; the policy key `budgets` can tighten them.
 - Retired keys: `andaUrl` was removed in the 0.4 release line with the Anda bridge. A `config.json` that still has it is refused with `SCHEMA_INVALID`, like any key outside the list above, and the CLI prints the line "andaUrl was removed in the 0.4 release line, with the Anda bridge: delete it from config.json". To migrate, delete the key. Nothing replaces it: a session is `active` once its container runs, and `exec` and `write` are refused only in the states that were already refused.
 
 An explicit `secretRoot` or `sandboxStateRoot` that equals, contains or lies inside the other explicit root or `workspaceRoot` is refused when the file loads (`SCHEMA_INVALID`). That check is lexical; the doctor's `runtime-roots` item also checks the effective (derived) roots.

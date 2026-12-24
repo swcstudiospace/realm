@@ -13,7 +13,7 @@
 // failure before create propagates the client's own code, because it says why the start could
 // not be checked.
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
@@ -46,7 +46,7 @@ export const OPENSHELL_SANDBOX_ROLE_VALUE = "sandbox";
 // The session's workload containers out of the sandbox-role listing: the ones under the session's sandbox
 // name. The supervisor container of the same sandbox carries that name too, but its role is supervisor, so
 // the role listing never includes it.
-function sessionWorkloads(listed: readonly LibpodContainerSummary[], sessionId: string): LibpodContainerSummary[] {
+export function sessionWorkloads(listed: readonly LibpodContainerSummary[], sessionId: string): LibpodContainerSummary[] {
   const name = realmSandboxName(sessionId);
   return listed.filter((container) => container.labels?.[OPENSHELL_SANDBOX_NAME_LABEL_KEY] === name);
 }
@@ -295,8 +295,9 @@ export function buildExecArgv(sessionId: string, argv: readonly string[]): reado
 // container) is refused at once and never retried. A transient libpod failure (socket refused or
 // timed out) is polled through until the deadline; any other libpod failure ends the poll at once.
 // Deadline expiry, a non-transient libpod failure and every create failure give
-// OPENSHELL_START_FAILED. An ambiguous match gives OPENSHELL_LABEL_AMBIGUOUS. A libpod code, when
-// one was involved, appears only as causeCode. No refusal carries container ids or libpod message text.
+// OPENSHELL_START_FAILED. An ambiguous match gives OPENSHELL_LABEL_AMBIGUOUS. The catalogue code of a
+// failed create or libpod call, when there was one, appears only as causeCode. No refusal carries
+// container ids or libpod message text.
 export async function runOpenShellCreate(
   deps: OpenShellCreateDeps,
   request: SandboxCreateRequest,
@@ -325,8 +326,12 @@ export async function runOpenShellCreate(
       throw makeRealmError("OPENSHELL_START_FAILED");
     }
     await withTimeout(deps.createSandbox(request, budget), budget, "OPENSHELL_START_FAILED");
-  } catch {
-    throw makeRealmError("OPENSHELL_START_FAILED");
+  } catch (error: unknown) {
+    let cause: ErrorCode | undefined;
+    if (error instanceof RealmError) {
+      cause = error.causeCode ?? (error.code === "OPENSHELL_START_FAILED" ? undefined : error.code);
+    }
+    throw makeRealmError("OPENSHELL_START_FAILED", cause);
   }
 
   let lastLibpodCode: ErrorCode | undefined;
@@ -406,13 +411,60 @@ export function writePolicyDocument(
   if (!isAbsolute(stateDir)) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  const text = `${JSON.stringify(buildPolicyDocument(egress, workloadBinary), null, 2)}\n`;
+  const text = policyDocumentText(egress, workloadBinary);
   const dir = join(stateDir, RUNTIME_DIR_NAME);
   mkdirSync(dir, { recursive: true, mode: RUNTIME_DIR_MODE });
   const root = bindRoot(dir);
   const target = join(root.realPath, `${sessionId}.policy.json`);
   atomicWriteFile(target, text, { expectedPriorSha256: observeSha256(target) });
   return target;
+}
+
+function policyDocumentText(egress: readonly EgressRule[], workloadBinary: string): string {
+  return `${JSON.stringify(buildPolicyDocument(egress, workloadBinary), null, 2)}\n`;
+}
+
+// The document the session's sandbox was last created with, or undefined when none was written. A document that is there
+// and cannot be read is SCHEMA_INVALID.
+function readPolicyDocumentText(stateDir: string, sessionId: string): string | undefined {
+  recordFileName(sessionId);
+  try {
+    return readFileSync(join(stateDir, RUNTIME_DIR_NAME, `${sessionId}.policy.json`), "utf8");
+  } catch (error: unknown) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return undefined;
+    }
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+}
+
+// Whether a document was written for the session and differs from the one these rules render, so a sandbox created from it
+// does not carry the policy now in force.
+export function policyDocumentChanged(
+  stateDir: string,
+  sessionId: string,
+  egress: readonly EgressRule[],
+  workloadBinary: string,
+): boolean {
+  const written = readPolicyDocumentText(stateDir, sessionId);
+  return written !== undefined && written !== policyDocumentText(egress, workloadBinary);
+}
+
+// Whether the session's sandbox was created with an egress endpoint that `allowed` no longer names. False when no document
+// was written; a document that does not parse is SCHEMA_INVALID.
+export function holdsEgressBeyond(stateDir: string, sessionId: string, allowed: readonly EgressRule[]): boolean {
+  const written = readPolicyDocumentText(stateDir, sessionId);
+  if (written === undefined) {
+    return false;
+  }
+  const keyOf = (rule: EgressRule): string => `${rule.host.toLowerCase()}:${String(rule.port)}`;
+  const permitted = new Set(allowed.map(keyOf));
+  try {
+    const document = JSON.parse(written) as PolicyDocument;
+    return Object.values(document.network_policies).some((entry) => entry.endpoints.some((end) => !permitted.has(keyOf(end))));
+  } catch {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
 }
 
 // The one container id in a non-empty lookup result. More than one match for one session is refused

@@ -319,7 +319,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const upWaitMs = upLockWaitMs(clientBoundMs("up"), probeTimeoutMs, replyAllowanceMs);
   const downWaitMs = downLockWaitMs(clientBoundMs("down"), replyAllowanceMs);
   // The one admission ledger of the daemon: the count of admitted sessions is the daemon's, never the driver's (C7).
-  const maxSessions = options.maxSessions ?? MAX_CONCURRENT_SESSIONS;
+  const maxSessions = options.maxSessions ?? config.maxSessions ?? MAX_CONCURRENT_SESSIONS;
   // Warm sandbox slots (Realm 20, E7) count in the same ledger beside the session records, so warm and bound sandboxes share
   // the one bound; a request at the bound evicts a warm slot before it is refused.
   const ledger = new AdmissionLedger({

@@ -50,6 +50,7 @@ import {
   sessionOfRealmSandbox,
 } from "../openshell.js";
 import { listRealmContainers, SWEEP_CALL_TIMEOUT_MS } from "../sweep.js";
+import { CONTAINER_STOP_GRACE_MS } from "../teardown-stages.js";
 import { LAUNCH_FILE_NAME, presentSecretEntries, presentTeardownEntries, removeSecretDirIfEmpty, removeSecretEntries, secretDirExists, secretDirOf, secretDirsUnder } from "./secret-store.js";
 import { assertStrictlyInside, isInsideInclusive, lstatOrAbsent } from "./fs-guards.js";
 import {
@@ -61,9 +62,6 @@ import {
   assertWorkspaceHasNoSocket,
 } from "./lifecycle-guards.js";
 import { sandboxBindingOf } from "./sandbox-binding.js";
-
-// Grace period a sandbox container gets to stop before it is killed. Matches the session composition's grace.
-const STOP_GRACE_MS = 10_000;
 
 // The grace an adopted sandbox's container gets before the adoption restart kills it. The workload ended with the previous driver's
 // generation, and the runtime ignores SIGTERM, so a long grace only holds the driver's start (and the daemon's health re-attach, which
@@ -388,7 +386,8 @@ export class DriverLifecycle {
     return id;
   }
 
-  // Stops and force-removes the containers that are this sandbox's own, then removes the sandbox's state directory.
+  // Force-removes the containers that are this sandbox's own, then removes the sandbox's state directory. The removal kills a
+  // running container itself, so no separate stop runs first and a failing stop cannot hold the removal back.
   // A container is this sandbox's own only when it carries the managed and sandbox-name labels, and its name is the
   // sandbox name. Every role of the sandbox counts. The name must be a realm sandbox name and one container-name-safe
   // segment. The directory is checked before any container is touched, and a symlink or other non-directory is refused,
@@ -409,7 +408,6 @@ export class DriverLifecycle {
     const listed = await this.libpod.listContainersByLabel(OPENSHELL_SANDBOX_NAME_LABEL_KEY, sandboxName);
     for (const container of listed) {
       if (await isSandboxOwned(this.libpod, container, sandboxName)) {
-        await this.libpod.stopContainer(container.id, STOP_GRACE_MS);
         await this.libpod.removeContainer(container.id, { force: true });
       }
     }
@@ -440,7 +438,7 @@ export class DriverLifecycle {
   // delete removes it. A stop that fails is thrown to the caller.
   async stop(sandboxName: string): Promise<void> {
     this.requireSwept();
-    await this.libpod.stopContainer(sandboxName, STOP_GRACE_MS);
+    await this.libpod.stopContainer(sandboxName, CONTAINER_STOP_GRACE_MS);
   }
 
   // Restarts an adopted sandbox's container and proves it conforms again. The runtime in a container stays bound to the host supervisor that

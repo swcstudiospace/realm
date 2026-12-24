@@ -350,7 +350,7 @@ void test("RT-01, RT-03: an inspect that cannot be read refuses the start and ke
   await assert.rejects(
     f.exec.create({ idempotencyKey: SESSION, workspaceRoot: f.workspaceRoot }),
     (error: unknown) =>
-      error instanceof RealmError && error.code === "OPENSHELL_START_FAILED" && error.causeCode === "SCHEMA_INVALID",
+      error instanceof RealmError && error.code === "OPENSHELL_START_FAILED" && error.causeCode === "PODMAN_REQUEST_FAILED",
   );
 });
 
@@ -361,7 +361,7 @@ void test("RT-01, RT-03: a container that fails hardening and survives its remov
   await assert.rejects(
     f.exec.create({ idempotencyKey: SESSION, workspaceRoot: f.workspaceRoot }),
     (error: unknown) =>
-      error instanceof HardeningFailedError && error.property === "privileged" && error.causeCode === "SCHEMA_INVALID",
+      error instanceof HardeningFailedError && error.property === "privileged" && error.causeCode === "PODMAN_REQUEST_FAILED",
   );
 });
 
@@ -589,7 +589,7 @@ void test("RT-01, RT-04: a probe whose inspect cannot be read rejects with the l
   const { containerId } = await createSession(f);
   await f.exec.start(containerId, realmSandboxName(SESSION));
   f.libpod.respondNext("inspectContainer", { status: 500 });
-  await assertCode(f.exec.probe(containerId, realmSandboxName(SESSION)), "SCHEMA_INVALID");
+  await assertCode(f.exec.probe(containerId, realmSandboxName(SESSION)), "PODMAN_REQUEST_FAILED");
 });
 
 void test("RT-04, D-59: a runner that exits while the session is active makes probe fail with AGENTOS_CRASH_LOOP, and the runner is not restarted", async (t) => {
@@ -2009,3 +2009,33 @@ function sleepingRunner(t: TestContext): RunnerChild {
     },
   };
 }
+
+void test("a running sandbox created with an egress destination outside the ceiling is refused at start, stopped by the probe, and replaced by the next create", async (t) => {
+  let granted = [{ host: "granted.example.com", port: 443 }];
+  const f = await fixture(t);
+  const exec = new SessionExecution({
+    libpod: new LibpodClient(join(f.base, "podman.sock")),
+    runner: f.openshell.runner,
+    agentosFor: () => f.supervisor,
+    config: { image: IMAGE, stateDir: f.stateDir },
+    secretRoot: f.secretRoot,
+    sandboxStateRoot: f.sandboxStateRoot,
+    egressAllow: EGRESS,
+    egressAllowSource: () => [...EGRESS, ...granted],
+    egressCeiling: () => [...EGRESS, ...granted],
+    readProcStatus: () => f.procStatus.text,
+    readOciConfig: f.readOciConfig,
+  });
+  const { containerId } = await createWith(f, exec);
+  await exec.start(containerId, realmSandboxName(SESSION));
+  assert.equal(await exec.probe(containerId, realmSandboxName(SESSION)), "healthy");
+
+  granted = [];
+  await assertCode(exec.start(containerId, realmSandboxName(SESSION)), "OPENSHELL_START_FAILED");
+  assert.equal(await exec.probe(containerId, realmSandboxName(SESSION)), "unhealthy");
+  assert.equal(f.store.list()[0]?.running, false, "the probe stopped the container");
+
+  const replaced = await createWith(f, exec);
+  assert.notEqual(replaced.containerId, containerId);
+  assert.equal(f.store.list().length, 1);
+});

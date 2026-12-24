@@ -343,3 +343,18 @@ void test("phase 9.7 correction: the applied defaultErrnoRet must be 38", () => 
     assert.equal(defaultErrnoIsEnosys(junk), false, JSON.stringify(junk));
   }
 });
+
+void test("the socket family decision refuses a socketcall allow, an unrestricted or inexact socket allow, and an excluded family", () => {
+  const family = (op: string, value: number): unknown => ({ names: ["socket"], action: "SCMP_ACT_ALLOW", args: [{ index: 0, value, op }] });
+  const withSocketRules = (...rules: readonly unknown[]): unknown => verdictOfSpec(ociSpec([...withoutClone, CLONE_MASKED_RULE, ...rules]));
+  assert.equal(withSocketRules(family("SCMP_CMP_EQ", 2)), true);
+  for (const rule of [
+    { names: ["socketcall"], action: "SCMP_ACT_ALLOW" },
+    { names: ["socket"], action: "SCMP_ACT_ALLOW" },
+    family("SCMP_CMP_NE", 40),
+    family("SCMP_CMP_EQ", 38),
+    family("SCMP_CMP_EQ", 40),
+  ]) {
+    assert.equal(withSocketRules(family("SCMP_CMP_EQ", 2), rule), false, JSON.stringify(rule));
+  }
+});

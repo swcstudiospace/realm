@@ -42,15 +42,33 @@ export function readHostRuntime(
   return { runtimeInput, stateDir };
 }
 
-// The rootless API socket lives under an absolute XDG_RUNTIME_DIR; otherwise there is no
-// socket path to report. This mirrors the probe's apiSocketPath rule (podman-probe.ts,
-// OQ-P3-13). String operations keep the result exactly that rule.
+// The Podman API socket to dial: an absolute REALM_PODMAN_SOCKET, else the rootless socket under an absolute
+// XDG_RUNTIME_DIR, else the system socket when the operator opted into a rootful engine (REALM_ALLOW_ROOTFUL_PODMAN=1).
+// Otherwise there is no socket path to report (OQ-P3-13). The probe (podman-probe.ts) dials the same path.
 export function podmanSocketPath(env: EnvironmentLike): string | undefined {
-  const runtimeDir = env["XDG_RUNTIME_DIR"];
-  if (runtimeDir === undefined || !runtimeDir.startsWith("/")) {
-    return undefined;
+  const override = env["REALM_PODMAN_SOCKET"];
+  if (override !== undefined && override.startsWith("/")) {
+    return override;
   }
-  return `${runtimeDir}/podman/podman.sock`;
+  const runtimeDir = env["XDG_RUNTIME_DIR"];
+  if (runtimeDir !== undefined && runtimeDir.startsWith("/")) {
+    return `${runtimeDir}/podman/podman.sock`;
+  }
+  return env["REALM_ALLOW_ROOTFUL_PODMAN"] === "1" ? "/run/podman/podman.sock" : undefined;
+}
+
+// A process entry whose host scrubbed XDG_RUNTIME_DIR gets the account's /run/user/<uid> back when that directory exists,
+// so the socket path, Podman and OpenShell agree on it. Any other environment is returned unchanged.
+export function withRuntimeDirFallback(
+  env: EnvironmentLike,
+  uid: number | undefined = process.getuid?.(),
+  isDirectory: (path: string) => boolean = existsSync,
+): EnvironmentLike {
+  if (env["XDG_RUNTIME_DIR"] !== undefined || uid === undefined) {
+    return env;
+  }
+  const runtimeDir = `/run/user/${String(uid)}`;
+  return isDirectory(runtimeDir) ? { ...env, XDG_RUNTIME_DIR: runtimeDir } : env;
 }
 
 // Conventional policy location beside the state directory. String concatenation keeps the
