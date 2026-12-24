@@ -216,7 +216,10 @@ void test("startup: a real SessionStore's quarantine prune runs bound and remove
       reports.push(report);
     },
   });
-  assert.equal(reports[0]?.quarantinePruned, 1, "the bound prune removed the stale trace");
-  assert.equal(reports[0]?.failures, 0);
+  assert.equal(reports.length, 1, "the start reported");
+  const report = reports[0];
+  assert.ok(report !== undefined, "the maintenance reported once");
+  assert.equal(report.quarantinePruned, 1, "the bound prune removed the stale trace");
+  assert.equal(report.failures, 0);
   assert.equal(existsSync(stale), false);
 });

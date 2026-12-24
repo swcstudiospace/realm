@@ -233,6 +233,7 @@ export class SessionStore {
                   offset += written;
                 }
                 fsyncSync(destFd);
+                destIdentity = created;
               } finally {
                 closeSync(destFd);
               }
@@ -254,7 +255,6 @@ export class SessionStore {
               if (created !== undefined) unlinkIfIdentity(destVia, created.dev, created.ino);
               throw copyError;
             }
-            if (created !== undefined) destIdentity = created;
             break;
           }
           throw error;

@@ -16,7 +16,7 @@ const fsExports = createRequire(import.meta.url)("node:fs") as typeof fs;
 
 void test("quarantine: re-quarantining one session keeps both traces, lists the id, and prune removes stale ones", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-")));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const store = new SessionStore(stateDir);
   const sessions = join(stateDir, "sessions");
   mkdirSync(sessions, { recursive: true });
@@ -48,7 +48,7 @@ void test("quarantine: re-quarantining one session keeps both traces, lists the 
 
 void test("quarantine: retention runs from quarantine time, not the record's original mtime", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-old-")));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const store = new SessionStore(stateDir);
   const sessions = join(stateDir, "sessions");
   mkdirSync(sessions, { recursive: true });
@@ -63,7 +63,7 @@ void test("quarantine: retention runs from quarantine time, not the record's ori
 
 void test("quarantine: a session id ending in -<digits> is listed whole, and its re-quarantine still dedupes", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-digits-")));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const store = new SessionStore(stateDir);
   const sessions = join(stateDir, "sessions");
   mkdirSync(sessions, { recursive: true });
@@ -78,7 +78,7 @@ void test("quarantine: a session id ending in -<digits> is listed whole, and its
 
 void test("quarantine: session-1 coexisting with session stays listed after its re-quarantine (F-34)", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-digits2-")));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const store = new SessionStore(stateDir);
   const sessions = join(stateDir, "sessions");
   mkdirSync(sessions, { recursive: true });
@@ -94,7 +94,7 @@ void test("quarantine: session-1 coexisting with session stays listed after its 
 
 void test("quarantine: session and session-1 first traces are both listed (F-48)", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f48-")));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const store = new SessionStore(stateDir);
   const sessions = join(stateDir, "sessions");
   mkdirSync(sessions, { recursive: true });
@@ -108,13 +108,14 @@ void test("quarantine: session and session-1 first traces are both listed (F-48)
 
 void test("quarantine: a failed source unlink drops the dest copy (F-47)", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f47-")));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const store = new SessionStore(stateDir);
   const sessions = join(stateDir, "sessions");
   mkdirSync(sessions, { recursive: true });
   const record = join(sessions, "session-f47.json");
   writeFileSync(record, "trace\n");
   const old = new Date(Date.now() - 3_600_000);
+  old.setMilliseconds(0); // whole-second stamp: the Date -> timespec float round-trip can land 1ms under a fractional value
   utimesSync(record, old, old);
   const real = fs.unlinkSync;
   let failed = false;
@@ -127,7 +128,7 @@ void test("quarantine: a failed source unlink drops the dest copy (F-47)", (t) =
   });
   syncBuiltinESMExports();
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
-  assert.throws(() => store.quarantine("session-f47"));
+  assert.throws(() => { store.quarantine("session-f47"); });
   assert.equal(existsSync(record), true, "the live record remains");
   assert.equal(fs.statSync(record).mtimeMs, old.getTime(), "the failed hard-link stamp does not bump the live record's mtime (F-69)");
   assert.deepEqual(readdirSync(join(sessions, "quarantine")), [], "no duplicate dest trace survives");
@@ -138,7 +139,7 @@ void test("quarantine: a failed source unlink drops the dest copy (F-47)", (t) =
 
 void test("pruneQuarantine: a lost pin race returns 0 instead of throwing (F-49)", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f49-")));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const store = new SessionStore(stateDir);
   const sessions = join(stateDir, "sessions");
   const quarantineDir = join(sessions, "quarantine");

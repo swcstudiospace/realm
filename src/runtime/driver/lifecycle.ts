@@ -740,7 +740,7 @@ export class DriverLifecycle {
       };
       const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [
         ...verifyInspect(binding, attached).map((property) => ({ property, live: LIVE_VERIFY_PROPERTIES.has(property) })),
-        ...liveCapabilityFailures(attached).map((property) => ({ property: property as LifecycleProperty, live: true })),
+        ...liveCapabilityFailures(attached).map((property) => ({ property: property, live: true })),
         ...postCreateFailures(inspect).map((property) => ({ property, live: false })),
       ];
       const failed = entries

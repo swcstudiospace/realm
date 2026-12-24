@@ -227,7 +227,8 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     if (RECORD_START.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
       records.push(line);
     } else if (line !== "") {
-      records[records.length - 1] += `\n${line}`;
+      const last = records[records.length - 1];
+      if (last !== undefined) records[records.length - 1] = `${last}\n${line}`;
     }
   }
   for (const line of records) {

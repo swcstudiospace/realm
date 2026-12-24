@@ -343,7 +343,7 @@ void test("temp-sweep maxDepth: files at POLICY_SWEEP_MAX_DEPTH are removed, bey
   const { sweepOrphanTempFiles } = await import("../../src/fs/temp-sweep.js");
   const { POLICY_SWEEP_MAX_DEPTH } = await import("../../src/daemon/startup.js");
   const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-sweep-depth-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
   const aged = (dir: string): string => {
     fs.mkdirSync(dir, { recursive: true });
     const file = join(dir, ".x.realm-tmp-0123456789abcdef");
@@ -368,7 +368,7 @@ void test("temp-sweep excludeDirs: an excluded subtree is not entered, siblings 
   const fs = await import("node:fs");
   const { sweepOrphanTempFiles } = await import("../../src/fs/temp-sweep.js");
   const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-sweep-exclude-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
   const aged = (dir: string): string => {
     fs.mkdirSync(dir, { recursive: true });
     const file = join(dir, ".x.realm-tmp-0123456789abcdef");
@@ -396,7 +396,7 @@ void test("startup maintenanceComplete: bounded ceiling walk reaching its depth 
   const { runStartupMaintenance } = await import("../../src/daemon/startup.js");
   type StartupReport = import("../../src/daemon/startup.js").StartupReport;
   const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-depth-")));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => { rmSync(base, { recursive: true, force: true }); });
   const stateDir = join(base, "state");
   const ceiling = join(base, "ceiling");
   for (const dir of [join(stateDir, "sessions"), join(stateDir, "runtime"), join(stateDir, "audit"), ceiling]) {
@@ -415,8 +415,8 @@ void test("startup maintenanceComplete: bounded ceiling walk reaching its depth 
   let report: StartupReport | undefined;
   const deps = {
     store: { list: () => [], load: () => null, delete: () => {}, quarantine: () => {} },
-    reap: { listCandidates: async () => [], verdict: async () => ({}), remove: async () => {}, listSurvivors: async () => [] },
-    hydrate: async () => { throw new Error("no adopted sessions"); },
+    reap: { listCandidates: () => Promise.resolve([]), verdict: () => Promise.resolve({}), remove: () => Promise.resolve(), listSurvivors: () => Promise.resolve([]) },
+    hydrate: () => Promise.reject(new Error("no adopted sessions")),
     serve: () => {},
     pending: new Set<string>(),
     policy: { workspaceRoots: [ceiling], startupBudgetMs: 1_000 },

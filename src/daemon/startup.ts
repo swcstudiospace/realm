@@ -228,7 +228,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // The prune re-checks the shared deadline between entries (F-38), not only here.
         // Retention is wall-clock housekeeping: nowMs stays the store Date.now() default, never the
         // injected maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
-        quarantinePruned = deps.store.pruneQuarantine?.(undefined, undefined, { isPastDeadline: () => deps.monotonicNow() >= deadline }) ?? 0;
+        quarantinePruned = deps.store.pruneQuarantine(undefined, undefined, { isPastDeadline: () => deps.monotonicNow() >= deadline });
       } catch (error: unknown) {
         failures += 1;
         failureCodes.push(codeOf(error));
