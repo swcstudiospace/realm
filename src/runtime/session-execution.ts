@@ -631,14 +631,14 @@ export class SessionExecution implements ExecutionService {
         inspect === null
           ? null
           : conformanceFailures(inspect, binding, { readOciConfig: this.readOciConfig, readProcStatus: this.readProcStatus });
-      if (failed?.length === 0 && inspect !== null) {
-        recordScratchDir(this.config.stateDir, binding.sessionId, inspect);
-      }
     } catch (error) {
       failed = null;
       inspectCause = catalogueCodeOf(error);
     }
     if (failed?.length === 0) {
+      if (inspect !== null) {
+        recordScratchDir(this.config.stateDir, binding.sessionId, inspect);
+      }
       return;
     }
     let removeCause: ErrorCode | undefined;

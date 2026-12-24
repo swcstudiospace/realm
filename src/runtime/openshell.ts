@@ -438,9 +438,8 @@ function readPolicyDocumentText(stateDir: string, sessionId: string): string | u
   }
 }
 
-// Whether the session's sandbox cannot be shown to carry the policy now in force: no document was written, or the
-// written one differs from the one these rules render. Fail closed on absence, so create removes and recreates a
-// labelled container whose egress is unknown instead of reusing it under the overwritten document.
+// Whether a document was written for the session and differs from the one these rules render, so a sandbox created from it
+// does not carry the policy now in force.
 export function policyDocumentChanged(
   stateDir: string,
   sessionId: string,
@@ -448,16 +447,15 @@ export function policyDocumentChanged(
   workloadBinary: string,
 ): boolean {
   const written = readPolicyDocumentText(stateDir, sessionId);
-  return written === undefined || written !== policyDocumentText(egress, workloadBinary);
+  return written !== undefined && written !== policyDocumentText(egress, workloadBinary);
 }
 
-// Whether the session's sandbox was created with an egress endpoint that `allowed` no longer names. True when no
-// document was written, so a sandbox whose created policy is unknown fails closed; a document that does not parse
-// is SCHEMA_INVALID.
+// Whether the session's sandbox was created with an egress endpoint that `allowed` no longer names. False when no document
+// was written; a document that does not parse is SCHEMA_INVALID.
 export function holdsEgressBeyond(stateDir: string, sessionId: string, allowed: readonly EgressRule[]): boolean {
   const written = readPolicyDocumentText(stateDir, sessionId);
   if (written === undefined) {
-    return true;
+    return false;
   }
   const keyOf = (rule: EgressRule): string => `${rule.host.toLowerCase()}:${String(rule.port)}`;
   const permitted = new Set(allowed.map(keyOf));

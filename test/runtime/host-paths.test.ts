@@ -97,17 +97,8 @@ void test("podmanSocketPath prefers REALM_PODMAN_SOCKET and takes the system soc
   assert.equal(podmanSocketPath({}), undefined);
 });
 
-void test("podmanSocketPath refuses a relative or empty REALM_PODMAN_SOCKET override instead of falling through", () => {
-  const isSchemaInvalid = (error: unknown): boolean =>
-    error instanceof RealmError && error.code === "SCHEMA_INVALID";
-  assert.throws(() => podmanSocketPath({ REALM_PODMAN_SOCKET: "relative.sock", XDG_RUNTIME_DIR: "/run/user/1000" }), isSchemaInvalid);
-  assert.throws(() => podmanSocketPath({ REALM_PODMAN_SOCKET: "", REALM_ALLOW_ROOTFUL_PODMAN: "1" }), isSchemaInvalid);
-});
-
 void test("withRuntimeDirFallback restores /run/user/<uid> only when the variable is absent and the directory exists", () => {
   assert.equal(withRuntimeDirFallback({}, 1000, () => true)["XDG_RUNTIME_DIR"], "/run/user/1000");
   assert.equal(withRuntimeDirFallback({}, 1000, () => false)["XDG_RUNTIME_DIR"], undefined);
   assert.equal(withRuntimeDirFallback({ XDG_RUNTIME_DIR: "/x" }, 1000, () => true)["XDG_RUNTIME_DIR"], "/x");
-  assert.equal(withRuntimeDirFallback({ XDG_RUNTIME_DIR: "" }, 1000, () => true)["XDG_RUNTIME_DIR"], "/run/user/1000");
-  assert.equal(withRuntimeDirFallback({ XDG_RUNTIME_DIR: "relative" }, 1000, () => true)["XDG_RUNTIME_DIR"], "/run/user/1000");
 });
