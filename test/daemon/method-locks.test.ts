@@ -1,6 +1,6 @@
 // The per-session reader/writer lock of the control methods (method-locks.ts).
 
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { RealmError } from "../../src/core/errors.js";
 import { SessionAccessLocks } from "../../src/daemon/method-locks.js";
@@ -40,7 +40,16 @@ void test("an exclusive request waits for its own session's calls only, and late
   assert.equal(locks.isHeld("a"), false);
 });
 
-void test("a request not granted within its wait is TOOL_TIMEOUT, never runs, and no longer holds others back", async () => {
+// The lock's timeout timer is unref'd, so a test that awaits it holds the loop open itself.
+function holdEventLoop(t: TestContext): void {
+  const keepAlive = setInterval(() => undefined, 1_000);
+  t.after(() => {
+    clearInterval(keepAlive);
+  });
+}
+
+void test("a request not granted within its wait is TOOL_TIMEOUT, never runs, and no longer holds others back", async (t) => {
+  holdEventLoop(t);
   const locks = new SessionAccessLocks();
   const call = held();
   const first = locks.run("a", "shared", 1_000, () => call.done);
@@ -50,7 +59,6 @@ void test("a request not granted within its wait is TOOL_TIMEOUT, never runs, an
     return Promise.resolve();
   });
   const late = locks.run("a", "shared", 1_000, () => Promise.resolve("late"));
-  // The timeout timer is referenced, so it keeps the test alive until it fires.
   await assert.rejects(down, (error: unknown) => error instanceof RealmError && error.code === "TOOL_TIMEOUT");
   assert.equal(await late, "late", "the shared request behind the abandoned one runs beside the first");
   call.release();

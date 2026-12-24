@@ -1705,6 +1705,10 @@ void test("QUAL-01: a down whose socket file cannot be removed answers SCHEMA_IN
     (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
     "a socket file that cannot be removed fails done",
   );
+  // The state directory's ownership is released all the same: the next start takes it.
+  rmSync(daemon.socketPath, { recursive: true });
+  const next = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(next));
 });
 
 void test("QUAL-01: a failed start whose socket file cannot be removed keeps its code and names the removal cause", async () => {
@@ -3066,6 +3070,33 @@ function destroyedNoticeOf(containers: number, records: number): string {
 function adoptedNoticeOf(sessions: number): string {
   return `${String(sessions)} session(s) from the previous daemon were adopted and kept. Their records were kept and each was brought back while the daemon served; a session that did not come back is in error.`;
 }
+
+void test("a start that fails after hydrating a survivor releases the survivor's handle", async () => {
+  const fixture = makeDirs();
+  const released: string[] = [];
+  const parts = daemonParts(fixture, {
+    ...survivorOptionsOf(fixture),
+    onStartup: () => {
+      throw makeRealmError("SCHEMA_INVALID");
+    },
+    buildHandle: (handleOptions) => {
+      const handle = buildDaemonHandle(handleOptions);
+      return {
+        ...handle,
+        release: () => {
+          released.push(handleOptions.sessionId);
+          handle.release();
+        },
+      };
+    },
+  });
+  await seedSurvivor(fixture, parts, fixture.ws);
+  await boundedWait(
+    assert.rejects(startDaemon(parts.options), (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID"),
+    "the failed start",
+  );
+  assert.deepEqual(released, [sessionOf(fixture)]);
+});
 
 void test("startup with a verified survivor: the session is adopted, its record and registry entry are kept, its controller reaches active, its container is not removed", async (t) => {
   const fixture = makeDirs();

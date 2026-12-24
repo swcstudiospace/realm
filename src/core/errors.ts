@@ -332,5 +332,6 @@ export function stackFramesOf(error: unknown): string[] {
     .map((line) => line.trim())
     .filter((line) => /^at .*:\d+:\d+\)?$/.test(line))
     .slice(0, MAX_STACK_FRAMES)
-    .map((line) => line.replace(/(?:file:\/\/)?\/(?:[^/\s()]+\/)+/g, ""));
+    // A location starts after "(" or "at [async ]"; everything up to its last "/" goes, spaces and parentheses included.
+    .map((line) => line.replace(/(^at (?:async )?|\()(?:file:\/\/)?\/.*\//, "$1"));
 }

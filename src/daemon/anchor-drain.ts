@@ -1,7 +1,7 @@
 // The daemon's drain of the anchor queues that have no live session. A live session's ledger publishes its own queue; a
 // session that was taken down, or not brought back after a restart, has no ledger, so its pending jobs are published here.
 
-import { readdirSync } from "node:fs";
+import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { CheckpointLedger, type AnchorPublisher } from "../audit/checkpoint-chain.js";
 import { RealmError } from "../core/errors.js";
@@ -20,10 +20,19 @@ export interface AnchorDrainOptions {
   readonly intervalMs?: number;
 }
 
+// What the last pass left of one queue: the file it read, and when the earliest of its pending jobs is due.
+interface DrainedQueue {
+  readonly size: number;
+  readonly mtimeMs: number;
+  readonly dueAtMs: number;
+}
+
 // Starts the drain and returns its stop. Passes never overlap, and the timer never keeps the process alive.
 export function startAnchorDrain(options: AnchorDrainOptions): () => void {
   let running = false;
   let stopped = false;
+  // A queue that has not changed and has nothing due is not read again.
+  const drained = new Map<string, DrainedQueue>();
   const drain = async (): Promise<void> => {
     let names: string[];
     try {
@@ -40,8 +49,18 @@ export function startAnchorDrain(options: AnchorDrainOptions): () => void {
         continue;
       }
       try {
+        const { size, mtimeMs } = statSync(join(options.stateDir, "ledger", name));
+        const last = drained.get(name);
+        if (last !== undefined && last.size === size && last.mtimeMs === mtimeMs && options.clock().getTime() < last.dueAtMs) {
+          continue;
+        }
         const ledger = new CheckpointLedger({ stateDir: options.stateDir, sessionId, publisher: options.publisher, now: options.clock });
         await ledger.processAnchorsNow();
+        const dueAtMs = Math.min(...ledger.pendingJobs().map((job) => (job.nextAttemptAt === undefined ? 0 : Date.parse(job.nextAttemptAt))));
+        // A queue that could not be read or written is tried again on the next pass.
+        if (ledger.lastError === undefined) {
+          drained.set(name, { size, mtimeMs, dueAtMs });
+        }
       } catch (error: unknown) {
         // A queue file whose name is no session id is refused by the ledger; the other queues are still drained.
         options.logger.warn("anchor.drain_failed", { code: error instanceof RealmError ? error.code : "AUDIT_WRITE_FAILED" });

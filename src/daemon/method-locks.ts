@@ -105,6 +105,8 @@ export class SessionAccessLocks {
         // An abandoned exclusive request may have been all that held back the shared ones behind it.
         this.#pump(sessionId, held);
       }, waitMs);
+      // The listening socket keeps a serving daemon alive; a waiter left at a stop must not delay the exit.
+      timer.unref();
       held.queue.push(waiter);
     });
   }

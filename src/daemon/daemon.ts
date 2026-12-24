@@ -929,7 +929,10 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     server.close();
     events.close();
     // A socket file that cannot be removed is the stop's refusal, never a silent loss. The daemon stops either way.
-    const removal = removeSocketFile(socketPath) ?? releaseOwnership();
+    // The ownership lock is released whether or not the socket file could be removed.
+    const unremoved = removeSocketFile(socketPath);
+    const unreleased = releaseOwnership();
+    const removal = unremoved ?? unreleased;
     if (reason !== undefined) {
       rejectDone(makeRealmError(reason, removal?.code));
     } else if (removal !== undefined) {
@@ -1257,6 +1260,17 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     budgetMonitor?.stop();
     warm.pool.stop();
     breakGlass.dispose();
+    // No reconcile flight, health loop or handle of this daemon acts after its start has failed. The containers are kept:
+    // the next start's reap judges them.
+    downRequested = true;
+    for (const wake of backoffs) {
+      wake();
+    }
+    for (const entry of registry.values()) {
+      entry.health.dispose();
+      reconcilers.get(entry.sessionId)?.dispose();
+      entry.handle.release();
+    }
     server.close();
     const removal = removeSocketFile(socketPath);
     if (removal === undefined) {

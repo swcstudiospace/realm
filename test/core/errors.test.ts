@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  stackFramesOf,
   ERROR_CATALOGUE,
   ERROR_CODES,
   makeRealmError,
@@ -275,4 +276,15 @@ void test("causeCode round-trips for every primary and cause code pair, and no r
       assert.equal(err.reason.includes(cause), false, `${code} reason must not contain cause ${cause}`);
     }
   }
+});
+
+void test("stack frames keep names and positions and leave out every directory, spaces and parentheses included", () => {
+  const error = new Error("secret /home/owner");
+  error.stack = [
+    "Error: secret /home/owner",
+    "    at run (/home/a b/My (old) Projects/realm/src/x.ts:1:2)",
+    "    at async /home/a b/src/y.ts:3:4",
+    "    at file:///opt/realm/z.js:5:6",
+  ].join("\n");
+  assert.deepEqual(stackFramesOf(error), ["at run (x.ts:1:2)", "at async y.ts:3:4", "at z.js:5:6"]);
 });

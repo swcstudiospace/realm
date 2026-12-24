@@ -264,6 +264,36 @@ void test("a child that exits is started again after the delay, is held past max
   assert.equal(processes.length, 4, "no restart after stop");
 });
 
+void test("a child that stays up clears the restart count before the relay is ever held", async (t) => {
+  holdEventLoop(t);
+  const processes: Fake[] = [];
+  let announce: (() => void) | undefined;
+  const relay = createGitBrokerRelay({
+    sessionId: "sess-relay",
+    broker: fixedBroker(),
+    startRelay: (argv) => {
+      const child = spawner(processes)(argv);
+      announce?.();
+      return child;
+    },
+    restartDelayMs: 1,
+    maxRestarts: 2,
+    stableMs: 5,
+  });
+  t.after(() => {
+    relay.stop();
+  });
+  relay.start();
+  const next = new Promise<void>((resolve) => {
+    announce = resolve;
+  });
+  processes[0]?.exit();
+  await next;
+  assert.equal(relay.status().restarts, 1);
+  await new Promise<void>((resolve) => setTimeout(resolve, NO_FURTHER_START_MS));
+  assert.deepEqual(relay.status(), { held: false, restarts: 0 });
+});
+
 void test("a spawn that throws is retried like an exit and never escapes start", async (t) => {
   holdEventLoop(t);
   let attempts = 0;

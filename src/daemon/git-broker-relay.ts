@@ -35,7 +35,7 @@ const DEFAULT_MAX_RESTARTS = 5;
 // Past maxRestarts the relay is held: it is still restarted, after a delay that doubles from this up to the cap.
 const DEFAULT_HELD_DELAY_MS = 30_000;
 const MAX_HELD_DELAY_MS = 300_000;
-// A held relay whose child stays up this long is running again.
+// A relay whose child stays up this long is running again: its restart count is cleared.
 const DEFAULT_STABLE_MS = 30_000;
 
 // The part of the relay child this module uses. The production spawner wraps a ChildProcess; a test supplies a fake.
@@ -179,12 +179,11 @@ export function createGitBrokerRelay(options: GitBrokerRelayOptions): GitBrokerR
       return;
     }
     child = started;
-    if (restarts > maxRestarts) {
-      stableTimer = setTimeout(() => {
-        restarts = 0;
-      }, stableMs);
-      stableTimer.unref();
-    }
+    // A child that stays up ends the run of failures, held or not.
+    stableTimer = setTimeout(() => {
+      restarts = 0;
+    }, stableMs);
+    stableTimer.unref();
     started.onLine((line) => {
       if (child === started) {
         void answer(started, line);
