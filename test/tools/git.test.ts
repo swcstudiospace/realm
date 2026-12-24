@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { runHostGit } from "../../src/daemon/git-broker-host.js";
 import type { Policy } from "../../src/contract/validate.js";
 import type { GitRunner } from "../../src/tools/git.js";
+import { makeRealmError } from "../../src/core/errors.js";
 import { ADVISORY, makeHarness, refusal, type Harness } from "../support/fake-tools.js";
 
 // The daemon-side git tool (P-SPE-26, ruling B): argv construction from structured params,
@@ -361,4 +362,49 @@ void test("git round-trips a real scratch repo through the production runner", a
   assert.match(status.value.output, /feat\/proof/);
   const log = spawnSync("git", ["log", "--oneline"], { cwd: h.ws, encoding: "utf8" });
   assert.match(log.stdout, /first/);
+});
+
+void test("a phase path scope holds git to named paths inside it and refuses whole-tree operations", async (t) => {
+  const h = makeHarness(t, {
+    gitRunner: fakeRunner({}),
+    admitPath: (relPath) => {
+      if (relPath !== "sub" && !relPath.startsWith("sub/")) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+    },
+  });
+  for (const call of [
+    { git: { op: "status" } },
+    { git: { op: "diff" } },
+    { git: { op: "diff", path: "doc.txt" } },
+    { git: { op: "add", paths: ["sub/a", "doc.txt"] } },
+    { git: { op: "commit", message: "everything staged" } },
+    { git: { op: "checkout", name: "main" } },
+  ]) {
+    assert.deepEqual(await h.dispatcher.call(call), refusal("git", "POLICY_DENIED", false), JSON.stringify(call));
+  }
+  assert.deepEqual(h.gitRuns, [], "a refused call runs no git");
+  const allowed = await h.dispatcher.call({ git: { op: "add", paths: ["sub/a"] } });
+  assert.equal(allowed.outcome, "done");
+});
+
+void test("a lease lost before a git subprocess stops the call", async (t) => {
+  const h = makeHarness(t, { gitRunner: fakeRunner({}) });
+  let checks = 0;
+  const outcome = await h.dispatcher.call(
+    { git: { op: "add", paths: ["doc.txt"] } },
+    {
+      lease: {
+        recheck: () => {
+          checks += 1;
+          if (checks > 2) {
+            throw makeRealmError("LEASE_STALE_TOKEN");
+          }
+        },
+        remainingMs: () => undefined,
+      },
+    },
+  );
+  assert.equal(outcome.outcome === "refused" ? outcome.code : outcome.outcome, "LEASE_STALE_TOKEN");
+  assert.deepEqual(h.gitRuns, [["config", "--local", "--list"], ["config", "--worktree", "--list"]], "the add never runs");
 });

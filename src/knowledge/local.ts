@@ -260,7 +260,8 @@ export function readLesson(lessonsDir: string, rawName: string): KnowledgeReadVa
 // symlink (a symlinked entry is skipped, and every read is pinned), never descends a
 // dot directory, .git or node_modules, and opens at most KB_SCAN_MAX_FILES files. A
 // hit's name is the workspace-relative path. At most 20 hits.
-export function searchKb(workspaceRoot: string, query: string): KnowledgeSearchValue {
+// `admits`, when given, is asked with a file's workspace-relative path; a file it rejects is neither read nor reported.
+export function searchKb(workspaceRoot: string, query: string, admits?: (relPath: string) => boolean): KnowledgeSearchValue {
   const needle = safeQuery(query);
   const hits: KnowledgeSearchHit[] = [];
   const rootFd = openPinnedDirLenient(workspaceRoot);
@@ -269,7 +270,7 @@ export function searchKb(workspaceRoot: string, query: string): KnowledgeSearchV
   }
   const budget = { files: 0 };
   try {
-    walkKb(rootFd, "", needle, hits, budget);
+    walkKb(rootFd, "", needle, hits, budget, admits);
   } finally {
     closeSync(rootFd);
   }
@@ -282,6 +283,7 @@ function walkKb(
   needle: string,
   hits: KnowledgeSearchHit[],
   budget: { files: number },
+  admits: ((relPath: string) => boolean) | undefined,
 ): void {
   const entries = sortedEntries(fd);
   if (entries === undefined) {
@@ -309,12 +311,12 @@ function walkKb(
           continue;
         }
         try {
-          walkKb(childFd, rel, needle, hits, budget);
+          walkKb(childFd, rel, needle, hits, budget, admits);
         } finally {
           closeSync(childFd);
         }
       }
-    } else if (entry.isFile() && entry.name.endsWith(".md")) {
+    } else if (entry.isFile() && entry.name.endsWith(".md") && (admits === undefined || admits(rel))) {
       budget.files += 1;
       const hit = searchFile(join(viaDir, entry.name), rel, needle);
       if (hit !== undefined) {

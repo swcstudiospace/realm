@@ -2,16 +2,14 @@
 // first), credential check on the canonical path, the resolve-to-open hook, then the
 // verified open (D-30). Non-regular files are PATH_ESCAPE. At most maxBytes of content are
 // returned; sha256 covers the whole file, so it matches the hash a locked write compares
-// against (ifMatchSha256).
+// against (ifMatchSha256). A file over WORKSPACE_FILE_MAX_BYTES is POLICY_DENIED.
 
-import { createHash } from "node:crypto";
-import { closeSync, fstatSync, readSync } from "node:fs";
+import { closeSync, fstatSync } from "node:fs";
 import { makeRealmError } from "../core/errors.js";
+import { hashDescriptor, WORKSPACE_FILE_MAX_BYTES } from "./atomic-write.js";
 import { canonicalize, lstatIfPresent, openVerified, type OpenOptions } from "./canonicalize.js";
 import { assertCredentialAccess, relPathOf } from "./credentials.js";
 import type { PinnedRoot } from "./root.js";
-
-const CHUNK_BYTES = 64 * 1024;
 
 export interface ReadOptions extends OpenOptions {
   readonly maxBytes: number;
@@ -41,7 +39,11 @@ export function readFileCapped(root: PinnedRoot, relPath: string, options: ReadO
   options.onResolveBoundary?.(resolved.realPath);
   const fd = openVerified(resolved.realPath, options.procFdDir);
   try {
-    requireRegular(fstatSync(fd));
+    const stats = fstatSync(fd);
+    requireRegular(stats);
+    if (stats.size > WORKSPACE_FILE_MAX_BYTES) {
+      throw makeRealmError("POLICY_DENIED");
+    }
     return captureCapped(fd, options.maxBytes);
   } finally {
     closeSync(fd);
@@ -57,30 +59,23 @@ function requireRegular(stats: { isFile(): boolean } | null): void {
 }
 
 function captureCapped(fd: number, maxBytes: number): ReadFound {
-  const hash = createHash("sha256");
-  const chunk = Buffer.alloc(CHUNK_BYTES);
   const kept: Buffer[] = [];
   let keptBytes = 0;
-  let total = 0;
-  for (;;) {
-    const count = readSync(fd, chunk, 0, chunk.length, null);
-    if (count === 0) {
-      break;
-    }
-    total += count;
-    hash.update(chunk.subarray(0, count));
-    const room = maxBytes - keptBytes;
-    if (room > 0) {
-      const take = Math.min(room, count);
+  const digest = hashDescriptor(fd, WORKSPACE_FILE_MAX_BYTES, (chunk) => {
+    const take = Math.min(maxBytes - keptBytes, chunk.length);
+    if (take > 0) {
       kept.push(Buffer.from(chunk.subarray(0, take)));
       keptBytes += take;
     }
+  });
+  if (digest === null) {
+    throw makeRealmError("POLICY_DENIED");
   }
   return {
     status: "found",
     content: Buffer.concat(kept),
-    sha256: hash.digest("hex"),
-    truncated: total > maxBytes,
+    sha256: digest.sha256,
+    truncated: digest.byteLength > maxBytes,
   };
 }
 
@@ -110,21 +105,8 @@ export function fileDigest(root: PinnedRoot, relPath: string, options: DigestOpt
   const fd = openVerified(resolved.realPath, options.procFdDir);
   try {
     requireRegular(fstatSync(fd));
-    const hash = createHash("sha256");
-    const chunk = Buffer.alloc(CHUNK_BYTES);
-    let total = 0;
-    for (;;) {
-      const count = readSync(fd, chunk, 0, chunk.length, null);
-      if (count === 0) {
-        break;
-      }
-      total += count;
-      if (total > options.maxBytes) {
-        return { status: "too-large" };
-      }
-      hash.update(chunk.subarray(0, count));
-    }
-    return { status: "found", byteLength: total, sha256: hash.digest("hex") };
+    const digest = hashDescriptor(fd, options.maxBytes);
+    return digest === null ? { status: "too-large" } : { status: "found", ...digest };
   } finally {
     closeSync(fd);
   }

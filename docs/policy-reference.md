@@ -161,6 +161,17 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     (`writeWorkspaceFile`, `src/tools/workspace.ts` → `lockedWrite`, `src/fs/write.ts`, plus the
     pre-lock `writeTargetOf` check in `src/tools/workspace.ts`).
 
+## File tool limits
+
+These are constants, not policy keys.
+
+- `write` and `edit` refuse a target that is, or is below, a `.git` entry (`POLICY_DENIED`, after symlink resolution), so
+  file tools cannot change the repository metadata that the host-side `git` tool reads.
+- `read`, `edit` and `write` refuse a file over 64 MiB (`POLICY_DENIED`).
+- `list` descends to the requested `depth` (0 and 1 both list the directory itself). Nested entries are named by their
+  path below the listed directory. Symlinks are not followed and credential directories are not descended. At most 1000
+  entries are returned, shallower levels first; `truncated` is `true` when the listing is incomplete.
+
 ## `egressAllow`
 
 - **Type:** `{ host: string; port: number }[]`
@@ -851,9 +862,13 @@ enforcement point:
 - `paths`: the workspace file handlers (`read`, `list`, `write`, `edit`) canonicalise the target (symlinks resolved, a file the
   call would create judged by where it would land) and refuse one outside the real path of every phase path with
   `POLICY_DENIED`, before any audit line. A phase path that does not exist admits nothing.
+- `paths` and `git`: when the scope does not cover the workspace root, `diff`, `add` and `commit` must name paths and every
+  path must lie inside the scope; `status`, `checkout` and `pull` act on the whole tree and are refused `POLICY_DENIED`.
+  `log`, `branch_list`, `branch_create`, `fetch` and `push` are not path-scoped.
+- `paths` and `kb_search`: files outside the scope are neither searched nor reported.
 
-Known limit: `paths` scope the four file tools only. An `exec`, `run_code` or `git` call acts on the sandbox or the bound
-workspace as a whole, so it is held back by the phase's `tools` list (`exec.argv`, `exec.shell`, `fs.write`), not by `paths`; a
+Known limit: `paths` scope the file tools, `git` and `kb_search` only. An `exec` or `run_code` call acts on the sandbox as a
+whole, so it is held back by the phase's `tools` list (`exec.argv`, `exec.shell`, `fs.write`), not by `paths`; a
 path scope is not containment against a process the phase may start. As with egress, the scopes govern the daemon's own
 decisions; a sandbox that is already running keeps its create-time network policy (see above).
 

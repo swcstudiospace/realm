@@ -1,7 +1,8 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
 import fs, { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -12,7 +13,7 @@ import {
   summarizeExec,
   type AuditEntryInput,
 } from "../../src/audit/log.js";
-import { AUDIT_LINE_MAX_BYTES } from "../../src/audit/chain.js";
+import { AUDIT_LINE_MAX_BYTES, verifyAuditFile } from "../../src/audit/chain.js";
 
 const SESSION = "11111111-2222-4333-8444-555555555555";
 const HEX64 = "a".repeat(64);
@@ -527,5 +528,38 @@ void test("refresh.begin and refresh.end audit lines round-trip their tool names
     assert.equal((JSON.parse(lines[0] ?? "") as Record<string, unknown>)["tool"], "refresh.begin");
     assert.equal((JSON.parse(lines[1] ?? "") as Record<string, unknown>)["tool"], "refresh.end");
     assert.equal((JSON.parse(lines[1] ?? "") as Record<string, unknown>)["outcome"], "ok");
+  });
+});
+
+void test("appends from concurrent processes keep one verifiable chain", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "realm-audit-"));
+  try {
+    const script = `
+      const { appendAudit } = await import(${JSON.stringify(new URL("../../src/audit/log.js", import.meta.url).href)});
+      for (let i = 0; i < 40; i += 1) {
+        appendAudit(${JSON.stringify(stateDir)}, { sessionId: ${JSON.stringify(SESSION)}, tool: "status", outcome: "ok" });
+      }
+    `;
+    const writers = Array.from({ length: 4 }, () =>
+      promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { timeout: 30_000 }),
+    );
+    await Promise.all(writers);
+    const report = verifyAuditFile(auditFile(stateDir));
+    assert.equal(report.ok, true);
+    assert.equal(report.chainedLines, 160);
+    assert.deepEqual(readdirSync(join(stateDir, "audit")), [`${SESSION}.jsonl`]);
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+void test("a lock left by a writer that is gone does not block the next append", () => {
+  withStateDir((stateDir) => {
+    mkdirSync(join(stateDir, "audit"), { recursive: true });
+    const exited = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(`${auditFile(stateDir)}.lock`, `${String(exited)}:0000000000000000`);
+    appendAudit(stateDir, { sessionId: SESSION, tool: "status", outcome: "ok" });
+    assert.equal(readLines(stateDir).length, 1);
+    assert.deepEqual(readdirSync(join(stateDir, "audit")), [`${SESSION}.jsonl`]);
   });
 });
