@@ -5,10 +5,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionStore } from "../../src/session/store.js";
+
+// mock.method cannot redefine the frozen ESM namespace: mock the CJS exports object instead and
+// let syncBuiltinESMExports carry the mock into the live bindings the store imported by name.
+const fsExports = createRequire(import.meta.url)("node:fs") as typeof fs;
 
 void test("quarantine: re-quarantining one session keeps both traces, lists the id, and prune removes stale ones", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-")));
@@ -112,7 +116,7 @@ void test("quarantine: a failed source unlink drops the dest copy (F-47)", (t) =
   writeFileSync(record, "trace\n");
   const real = fs.unlinkSync;
   let failed = false;
-  const mocked = t.mock.method(fs, "unlinkSync", (path: fs.PathLike): void => {
+  const mocked = t.mock.method(fsExports, "unlinkSync", (path: fs.PathLike): void => {
     if (!failed && String(path).endsWith("session-f47.json")) {
       failed = true;
       throw Object.assign(new Error("injected unlink refusal"), { code: "EACCES" });
@@ -138,7 +142,7 @@ void test("pruneQuarantine: a lost pin race returns 0 instead of throwing (F-49)
   mkdirSync(quarantineDir, { recursive: true });
   writeFileSync(join(quarantineDir, "stale.json"), "stale\n");
   const real = fs.openSync;
-  const mocked = t.mock.method(fs, "openSync", ((path: fs.PathLike, flags?: fs.OpenMode, mode?: number): number => {
+  const mocked = t.mock.method(fsExports, "openSync", ((path: fs.PathLike, flags?: fs.OpenMode, mode?: number): number => {
     if (String(path) === quarantineDir) {
       throw Object.assign(new Error("gone"), { code: "ENOENT" });
     }
