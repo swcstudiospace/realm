@@ -139,6 +139,8 @@ ts_project(
         "tsconfig.agentos.json",
     ] + [
         ":landlock_launch",
+        # One test compiles the launcher from source to probe it.
+        "src/host/confinement/landlock-launch/landlock-launch.c",
         # Code and tests read the root package.json (version, engines)
         # from disk at runtime; keep it beside the compiled output.
         "package.json",
