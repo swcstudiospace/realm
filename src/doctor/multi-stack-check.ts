@@ -343,14 +343,13 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // before the loop goes stale after the first merge, letting a third socket-only process
   // (a second stack reusing the same directory) bridge transitively into the merged group.
   const currentFlags = (root: number): { readonly storeOnly: boolean; readonly socketOnly: boolean } => {
-    let hasStore = false;
-    let hasSocket = false;
+    const flags = { hasStore: false, hasSocket: false };
     processes.forEach((_p, i) => {
       if (find(i) !== root) return;
-      if ((storeDirs[i]?.size ?? 0) > 0) hasStore = true;
-      if ((socketDirs[i]?.size ?? 0) > 0) hasSocket = true;
+      if ((storeDirs[i]?.size ?? 0) > 0) flags.hasStore = true;
+      if ((socketDirs[i]?.size ?? 0) > 0) flags.hasSocket = true;
     });
-    return { storeOnly: hasStore && !hasSocket, socketOnly: hasSocket && !hasStore };
+    return { storeOnly: flags.hasStore && !flags.hasSocket, socketOnly: flags.hasSocket && !flags.hasStore };
   };
   processes.forEach((_process, index) => {
     for (let other = index + 1; other < processes.length; other += 1) {

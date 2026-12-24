@@ -159,7 +159,7 @@ void test("pruneQuarantine: a lost pin race returns 0 instead of throwing (F-49)
 
 void test("quarantine: a failed hard-link dest stamp drops the dest and restores the source mtime (F-69)", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f69-")));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const store = new SessionStore(stateDir);
   const sessions = join(stateDir, "sessions");
   mkdirSync(sessions, { recursive: true });
@@ -178,7 +178,7 @@ void test("quarantine: a failed hard-link dest stamp drops the dest and restores
   });
   syncBuiltinESMExports();
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
-  assert.throws(() => store.quarantine("session-f69"));
+  assert.throws(() => { store.quarantine("session-f69"); });
   assert.equal(existsSync(record), true, "the live record remains");
   assert.equal(fs.statSync(record).mtimeMs, old.getTime(), "the failed hard-link stamp does not bump the live record's mtime (F-69)");
   assert.deepEqual(readdirSync(join(sessions, "quarantine")), [], "no dest trace survives a failed stamp");
