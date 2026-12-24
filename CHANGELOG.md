@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.57] - 2026-12-24
+
+### Maintenance
+- ci(review): pin the reviewer that honours repository-admin finding dispositions (#471) (666255ac)
+
 ## [0.18.56] - 2026-12-20
 
 ### Maintenance
