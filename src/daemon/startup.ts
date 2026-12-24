@@ -60,7 +60,9 @@ export interface StartupReport {
   readonly recordsDeleted: number;
   // Records the reap quarantined instead of deleting (their containers were gone at startup).
   // They survive under the sessions directory's quarantine subdirectory and are recoverable.
-  readonly recordsQuarantined: number;
+  readonly recordsQuarantined?: number;
+  // Quarantined records the startup prune removed past retention. Optional for seam compat.
+  readonly quarantinePruned?: number;
   // The sessions the reap adopted: their containers and records were kept. Each is hydrated after the gate opens.
   readonly adopted: number;
   // One entry per container in containerIds, in no particular order: the container id and its RemovalCause, separated by one space.
@@ -130,7 +132,7 @@ export type StartupReapSeams = Omit<SelectiveReapDeps<RemovalCause>, "store"> & 
 };
 
 interface StartupMaintenanceDeps {
-  readonly store: Pick<SessionStore, "list" | "load" | "delete" | "quarantine">;
+  readonly store: Pick<SessionStore, "list" | "load" | "delete" | "quarantine" | "pruneQuarantine">;
   // The reap's container seams: the listing, the verdict, the removal and the removal proof.
   readonly reap: StartupReapSeams;
   // Hydrates the container of one adopted session and resolves with the session's snapshot.
@@ -216,18 +218,20 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       containerIds.push(removal.containerId);
     }
   }
-  try {
-    const prune = (deps.store as SessionStore).pruneQuarantine;
-    if (typeof prune === "function") {
-      prune.call(deps.store);
-    }
-  } catch (error: unknown) {
-    failures += 1;
-    failureCodes.push(codeOf(error));
-  }
   // The deadline counts from the end of the reap, as the sweep and the reconciliation have always been bounded. The hydration
   // below has its own bound (the controller's startup budget), so it is not counted against this one.
   const deadline = deps.monotonicNow() + deps.budgetMs;
+  let quarantinePruned = 0;
+  if (deps.monotonicNow() < deadline) {
+    try {
+      quarantinePruned = deps.store.pruneQuarantine(deps.now());
+    } catch (error: unknown) {
+      failures += 1;
+      failureCodes.push(codeOf(error));
+    }
+  } else {
+    failures += 1;
+  }
   // The reap deleted the records of every session it did not adopt or keep, so no registry entry of those sessions is live:
   // each is removed. An adopted session's entry is written again by its hydration. A kept session's entry must also survive:
   // the reconcile seed below builds the kept session's entry from the pin its registry entry holds (SPE-51270), so removing
@@ -331,6 +335,14 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         });
       };
       const sweepStartedAt = deps.monotonicNow();
+      const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
+        now: deps.now(),
+        minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
+        ownerUid,
+        deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(deadline - deps.monotonicNow())), sweepShareMs),
+        audit,
+      });
+      const remainingShareMs = Math.max(0, sweepShareMs - Math.floor(deps.monotonicNow() - sweepStartedAt));
       const sweptBounded =
         boundedRoots.length === 0
           ? { removed: [], truncated: false, unfinishedRoots: [] as readonly string[], errors: [] as readonly ErrorCode[] }
@@ -338,18 +350,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               now: deps.now(),
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
-              deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, sweepShareMs),
+              deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, remainingShareMs),
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               audit,
             });
-      const remainingShareMs = Math.max(0, sweepShareMs - Math.floor(deps.monotonicNow() - sweepStartedAt));
-      const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
-        now: deps.now(),
-        minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
-        ownerUid,
-        deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, remainingShareMs),
-        audit,
-      });
       tempFilesRemoved = sweptFull.removed.length + sweptBounded.removed.length;
       truncated = sweptFull.truncated || sweptBounded.truncated;
       unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots];
@@ -435,6 +439,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     containersRemoved: reaped.counts.removed,
     recordsDeleted: reaped.counts.deleted,
     recordsQuarantined: reaped.counts.quarantined,
+    quarantinePruned,
     adopted: reaped.counts.adopted,
     removedCauses: reaped.removed.map((removal) => `${removal.containerId} ${removal.cause}`),
     adoptedContainerIds: reaped.adopted.map((session) => session.containerId),
@@ -454,7 +459,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     reconcileFailed,
     reconcileFailureCodes,
     reconcileFailures,
-    failures: failures + hydrated,
+    failures: failures + hydrated + (reaped.failures?.length ?? 0),
     failureCodes,
   });
 }
@@ -477,6 +482,7 @@ function failedStartReport(failure: {
     containersRemoved: failure.reaped?.counts.removed ?? failure.containerIds.length,
     recordsDeleted: failure.reaped?.counts.deleted ?? 0,
     recordsQuarantined: failure.reaped?.counts.quarantined ?? 0,
+    quarantinePruned: 0,
     adopted: failure.reaped?.counts.adopted ?? 0,
     removedCauses: removed.map((removal) => `${removal.containerId} ${removal.cause}`),
     adoptedContainerIds: adopted.map((session) => session.containerId),
@@ -589,25 +595,50 @@ export function sweepRootsOf(
       continue;
     }
     let covered = false;
-    const pendingFailures: ErrorCode[] = [];
+    const pendingFailures: { covering: string; code: ErrorCode }[] = [];
     for (const earlier of bound) {
-      if (!isInsideRoot(earlier, pinned.realPath)) {
-        continue;
-      }
+      if (!isInsideRoot(earlier, pinned.realPath)) continue;
       const relation = deviceRelation(deviceOf, earlier.realPath, pinned.realPath);
       if (!relation.known) {
-        pendingFailures.push(relation.failure);
-      } else if (relation.same) {
-        covered = true;
-        break;
+        pendingFailures.push({ covering: earlier.realPath, code: relation.failure });
+      } else if (relation.same) { covered = true; break; }
+    }
+    if (covered) continue;
+    // Retroactively drop earlier roots this root covers on same device, with their failures.
+    for (const earlier of [...bound]) {
+      if (!isInsideRoot(pinned, earlier.realPath)) continue;
+      const relation = deviceRelation(deviceOf, pinned.realPath, earlier.realPath);
+      if (relation.known && relation.same) {
+        const idx = bound.indexOf(earlier);
+        if (idx >= 0) bound.splice(idx, 1);
+        const ridx = roots.indexOf(earlier.realPath);
+        if (ridx >= 0) roots.splice(ridx, 1);
+        for (let i = failureByRoot.length - 1; i >= 0; i -= 1) {
+          if (failureByRoot[i]?.root === earlier.realPath) {
+            const [removedFailure] = failureByRoot.splice(i, 1);
+            const cidx = removedFailure ? failureCodes.indexOf(removedFailure.code) : -1;
+            if (cidx >= 0) failureCodes.splice(cidx, 1);
+          }
+        }
       }
     }
-    if (covered) {
-      continue;
-    }
+    const seenFailure = new Set(failureByRoot.map((f) => `${f.root}|${f.code}`));
     for (const failure of pendingFailures) {
-      failureCodes.push(failure);
-      failureByRoot.push({ root: pinned.realPath, code: failure });
+      const key = `${pinned.realPath}|${failure.code}`;
+      const sameAncestor = failureByRoot.some((f) => f.code === failure.code) && pendingFailures.filter((p) => p.code === failure.code).length >= 0 && failureByRoot.some((f) => f.code === failure.code);
+      if (seenFailure.has(key)) continue;
+      // Dedup same covering-device failure already counted for another kept root.
+      if (failureByRoot.some((f) => f.code === failure.code && f.root !== pinned.realPath) && failureByRoot.some((f) => f.code === failure.code)) {
+        const already = failureByRoot.filter((f) => f.code === failure.code);
+        if (already.length > 0 && pendingFailures.some((p) => p.covering === failure.covering)) {
+          // Only skip if an earlier pending failure for same covering root was recorded.
+          if (already.some((f) => f.root === pinned.realPath)) continue;
+        }
+      }
+      void sameAncestor;
+      failureCodes.push(failure.code);
+      failureByRoot.push({ root: pinned.realPath, code: failure.code });
+      seenFailure.add(key);
     }
     bound.push(pinned);
     roots.push(pinned.realPath);

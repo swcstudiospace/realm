@@ -215,9 +215,11 @@ async function keysOf(
     } catch {
       continue;
     }
-    const socket = SOCKET_TARGET.exec(target.endsWith(DELETED_SUFFIX) ? target.slice(0, -DELETED_SUFFIX.length) : target);
-    const resolved = socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
-    const key = resolved === undefined ? keyOf(target) : `socket:${resolved}`;
+    const wasDeleted = target.endsWith(DELETED_SUFFIX);
+    const stripped = wasDeleted ? target.slice(0, -DELETED_SUFFIX.length) : target;
+    const socket = SOCKET_TARGET.exec(stripped);
+    const resolved = wasDeleted || socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
+    const key = resolved === undefined ? keyOf(stripped) : (keyOf(resolved) ?? `socket:${resolved}`);
     if (key !== null) {
       keys.add(key);
     }
@@ -300,8 +302,7 @@ function storeDirsOf(keys: readonly string[]): ReadonlySet<string> {
 }
 
 function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
-  const dirs = new Set<string>([...dirsOfKind(keys, "driver"), ...dirsOfKind(keys, "control"), ...dirsOfKind(keys, "socket")]);
-  return dirs;
+  return new Set<string>([...dirsOfKind(keys, "driver"), ...dirsOfKind(keys, "control")]);
 }
 
 function dirsOfKind(keys: readonly string[], wanted: string): ReadonlySet<string> {

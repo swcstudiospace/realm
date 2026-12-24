@@ -675,16 +675,24 @@ export class DriverLifecycle {
       // restartAdopted, whose startAndVerify runs the full check set on the running container.
       const explicitlyStopped = isExplicitlyStoppedInspect(inspect);
       const kernelStatus: unknown = attached[KERNEL_STATUS_FIELD];
+      const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
       const evidenced = (property: LifecycleProperty): boolean => {
         if (property === "cap-drop") {
           // Any KernelCaps proof present, attached or raw (even malformed/non-record), is
           // corrupt evidence that fails closed; only its complete absence is unevidenced.
           return "KernelCaps" in attached || "KernelCaps" in inspect;
         }
-        return (
-          (isRecord(kernelStatus) && typeof kernelStatus[property === "live-seccomp" ? "Seccomp" : "NoNewPrivs"] === "string") ||
-          KERNEL_STATUS_FIELD in inspect
-        );
+        const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;
+        if (field === undefined) {
+          return true;
+        }
+        if (isRecord(kernelStatus) && typeof kernelStatus[field] === "string") {
+          return true;
+        }
+        if (isRecord(rawKernelStatus)) {
+          return typeof rawKernelStatus[field] === "string";
+        }
+        return KERNEL_STATUS_FIELD in inspect;
       };
       const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [
         ...verifyInspect(binding, attached).map((property) => ({ property, live: LIVE_VERIFY_PROPERTIES.has(property) })),
@@ -742,7 +750,8 @@ function isExplicitlyStoppedInspect(inspect: LibpodInspect): boolean {
   if (pid !== undefined && pid !== 0) {
     return false;
   }
-  return !(typeof state["Status"] === "string" && state["Status"] === "running");
+  const status = state["Status"];
+  return typeof status === "string" && (status === "exited" || status === "dead");
 }
 
 // The catalogue code of a RealmError, or undefined for any other error.

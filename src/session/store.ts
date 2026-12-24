@@ -7,13 +7,14 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, fchmodSync, fsyncSync, fstatSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, closeSync, fchmodSync, fsyncSync, fstatSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import {
   atomicWriteFile,
   sha256Hex,
+  assertDirectoryPinned,
   pinDirectory,
   syncDirectory,
   WriteNotAtomicError,
@@ -153,6 +154,8 @@ export class SessionStore {
       throw error;
     }
     try {
+      assertDirectoryPinned(quarantineFd, quarantineDir, PROC_FD_DIR);
+      assertDirectoryPinned(sessionsFd, root.realPath, PROC_FD_DIR);
       fchmodSync(quarantineFd, DIRECTORY_MODE);
       const sourceStat = fstatSync(opened.fd);
       if (!sourceStat.isFile()) {
@@ -163,21 +166,38 @@ export class SessionStore {
       if (named === null || named.isSymbolicLink() || !named.isFile() || named.dev !== sourceStat.dev || named.ino !== sourceStat.ino) {
         throw makeRealmError("PATH_ESCAPE");
       }
-      // linkSync fails with EEXIST rather than overwriting (F7): re-quarantining the same
-      // session lands beside the earlier trace (<id>-1.json, <id>-2.json, ...), never over it.
       const stem = fileName.slice(0, -RECORD_SUFFIX.length);
-      for (let attempt = 0; ; attempt += 1) {
+      const MAX_QUARANTINE_ATTEMPTS = 100;
+      let destVia = "";
+      for (let attempt = 0; attempt < MAX_QUARANTINE_ATTEMPTS; attempt += 1) {
         const destName = attempt === 0 ? fileName : `${stem}-${attempt}${RECORD_SUFFIX}`;
-        const destVia = join(PROC_FD_DIR, String(quarantineFd), destName);
+        destVia = join(PROC_FD_DIR, String(quarantineFd), destName);
         try {
           linkSync(sourceVia, destVia);
           break;
         } catch (error: unknown) {
-          if (errnoOf(error) === "EEXIST") {
+          const code = errnoOf(error);
+          if (code === "EEXIST") {
+            if (attempt === MAX_QUARANTINE_ATTEMPTS - 1) throw makeRealmError("CLEANUP_FAILED");
             continue;
+          }
+          if (code === "EXDEV") {
+            try {
+              writeFileSync(destVia, readFileSync(opened.fd), { flag: "wx", mode: 0o600 });
+            } catch (copyError: unknown) {
+              if (errnoOf(copyError) === "EEXIST") continue;
+              throw copyError;
+            }
+            break;
           }
           throw error;
         }
+      }
+      if (destVia === "") throw makeRealmError("CLEANUP_FAILED");
+      const recheck = lstatIfPresent(sourceVia);
+      if (recheck === null || recheck.dev !== sourceStat.dev || recheck.ino !== sourceStat.ino) {
+        try { unlinkSync(destVia); } catch { /* source was replaced; keep new record */ }
+        throw makeRealmError("LOCK_CONFLICT");
       }
       unlinkSync(sourceVia);
       try {
@@ -201,17 +221,19 @@ export class SessionStore {
     if (stats === null || !stats.isDirectory() || stats.isSymbolicLink()) {
       return [];
     }
-    const ids = new Set<string>();
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) {
-        continue;
+    let fd: number;
+    try { fd = pinDirectory(dir, PROC_FD_DIR); } catch { return []; }
+    try {
+      assertDirectoryPinned(fd, dir, PROC_FD_DIR);
+      const via = join(PROC_FD_DIR, String(fd));
+      const ids = new Set<string>();
+      for (const entry of readdirSync(via, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
+        const sessionId = entry.name.slice(0, -RECORD_SUFFIX.length).replace(/-\d+$/, "");
+        if (isSessionId(sessionId)) ids.add(sessionId);
       }
-      const sessionId = entry.name.slice(0, -RECORD_SUFFIX.length).replace(/-\d+$/, "");
-      if (isSessionId(sessionId)) {
-        ids.add(sessionId);
-      }
-    }
-    return [...ids].sort();
+      return [...ids].sort();
+    } catch { return []; } finally { closeSync(fd); }
   }
 
   // Removes quarantined records older than the retention bound, so quarantine does not
@@ -222,22 +244,24 @@ export class SessionStore {
     if (stats === null || !stats.isDirectory() || stats.isSymbolicLink()) {
       return 0;
     }
-    let removed = 0;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) {
-        continue;
+    const fd = pinDirectory(dir, PROC_FD_DIR);
+    try {
+      assertDirectoryPinned(fd, dir, PROC_FD_DIR);
+      const viaDir = join(PROC_FD_DIR, String(fd));
+      let removed = 0;
+      for (const entry of readdirSync(viaDir, { withFileTypes: true })) {
+        if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
+        const via = join(viaDir, entry.name);
+        const stale = lstatIfPresent(via);
+        if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
+        if (nowMs - stale.mtimeMs > maxAgeMs) {
+          const again = lstatIfPresent(via);
+          if (again === null || again.dev !== stale.dev || again.ino !== stale.ino || again.mtimeMs !== stale.mtimeMs) continue;
+          try { unlinkSync(via); removed += 1; } catch { /* race: leave for next boot */ }
+        }
       }
-      const path = join(dir, entry.name);
-      const stale = lstatIfPresent(path);
-      if (stale === null || !stale.isFile() || stale.isSymbolicLink()) {
-        continue;
-      }
-      if (nowMs - stale.mtimeMs > maxAgeMs) {
-        rmSync(path, { force: true });
-        removed += 1;
-      }
-    }
-    return removed;
+      return removed;
+    } finally { closeSync(fd); }
   }
 
   // Removing a record that does not exist is a no-op.

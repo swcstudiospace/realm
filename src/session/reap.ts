@@ -92,7 +92,10 @@ export interface SelectiveReapResult<Property extends string = string> {
   // Records quarantined instead of deleted (cause "no-container", when the quarantine seam is
   // present). They are not counted in deleted: nothing was destroyed.
   readonly quarantined: readonly { readonly sessionId: string; readonly cause: string }[];
-  readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number; readonly quarantined: number };
+  // Per-entry delete/quarantine failures isolated by the reap loop (present only when non-empty, so
+  // a clean reap's result shape is unchanged). A failed entry is neither deleted nor quarantined.
+  readonly failures?: readonly { readonly sessionId: string; readonly code?: ErrorCode }[];
+  readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number; readonly quarantined: number; readonly failures?: number };
 }
 
 interface StoredRecord {
@@ -121,13 +124,18 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   );
   const deleted: { sessionId: string; cause: string }[] = [];
   const quarantined: { sessionId: string; cause: string }[] = [];
+  const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
   for (const entry of plan.deleted) {
-    if (entry.cause === "no-container" && deps.quarantine !== undefined) {
-      deps.quarantine(entry.sessionId);
-      quarantined.push(entry);
-    } else {
-      deps.store.delete(entry.sessionId);
-      deleted.push(entry);
+    try {
+      if (entry.cause === "no-container" && deps.quarantine !== undefined) {
+        deps.quarantine(entry.sessionId);
+        quarantined.push(entry);
+      } else {
+        deps.store.delete(entry.sessionId);
+        deleted.push(entry);
+      }
+    } catch (error: unknown) {
+      entryFailures.push({ sessionId: entry.sessionId, code: causeOf(error) });
     }
   }
   return {
@@ -136,11 +144,13 @@ export async function reapStartupSelective<Property extends string>(deps: Select
     deleted,
     kept: plan.kept,
     quarantined,
+    ...(entryFailures.length === 0 ? {} : { failures: entryFailures }),
     counts: {
       adopted: plan.adopted.length,
       removed: plan.removed.length,
       deleted: deleted.length,
       quarantined: quarantined.length,
+      ...(entryFailures.length === 0 ? {} : { failures: entryFailures.length }),
     },
   };
 }
