@@ -382,7 +382,7 @@ interface FixtureOptions {
   // Bounded re-attach (O4). Omitted means the attach-once behaviour the existing tests pin.
   readonly reattach?: { readonly enabled: boolean; readonly random: () => number };
   // Bounds and callbacks the Phase 22 plugin options add. Omitted means the defaults the existing tests pin.
-  readonly extra?: Pick<RealmPluginOptions, "bounds" | "onAttach" | "onSessionEnd" | "startSandboxOff" | "bringDown">;
+  readonly extra?: Pick<RealmPluginOptions, "bounds" | "onAttach" | "onSessionEnd" | "startSandboxOff" | "bringDown" | "sandboxSwitch">;
 }
 
 interface Fixture {
@@ -2991,4 +2991,119 @@ void test("P105: a session that starts in sandbox-off attaches and polls nothing
   assert.match(await commandOf(fixture.pi, "realm-on").handler(), /^realm sandbox ON; realm on: active/);
   assert.equal(fixture.attachCalls.length, 1);
   assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST));
+});
+
+// ---- Plugin-level posture gate: fresh advisory read before native bash (F-1) ------------------------------------------
+
+const NATIVE_RESULT = { content: [{ type: "text", text: "native" }], details: { outcome: "refused", tool: null, code: "SCHEMA_INVALID", retryable: false } as ToolOutcome, isError: false };
+const DONE_EXEC: ToolOutcome = { outcome: "done", tool: "exec", value: { ok: true } };
+
+async function bashRun(fixture: Fixture): Promise<{ native: unknown[]; result: Awaited<ReturnType<HostToolDefinition["execute"]>> }> {
+  const native: unknown[] = [];
+  const result = await toolOf(fixture.pi, "bash").execute("call-1", { command: "ls" }, undefined, undefined, {
+    invokeTool: (params) => {
+      native.push(params);
+      return Promise.resolve(NATIVE_RESULT);
+    },
+  });
+  return { native, result };
+}
+
+void test("posture gate: a stale cached advisory never delegates bash natively when a fresh read reports fail-closed", async () => {
+  const fixture = makeFixture({ mode: "advisory" });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => fixture.view().mode === "advisory");
+  await yieldTurn();
+  const readsBefore = fixture.daemon.count("status");
+  fixture.daemon.mode = "fail-closed";
+  fixture.daemon.callOutcome = DONE_EXEC;
+
+  const { native, result } = await bashRun(fixture);
+
+  assert.deepEqual(native, [], "native bash is not invoked on a stale advisory cache");
+  assert.deepEqual(fixture.daemon.dispatched, [{ exec: { argv: ["bash", "-c", "ls"] } }], "bash reaches the daemon instead");
+  assert.equal(result.isError, false);
+  assert.ok(fixture.daemon.count("status") > readsBefore, "a fresh status read gated the delegation");
+  assert.equal(fixture.view().mode, "fail-closed", "the fresh mode is reconciled into the session");
+});
+
+void test("posture gate: a freshly confirmed advisory still delegates bash natively and reaches no daemon", async () => {
+  const fixture = makeFixture({ mode: "advisory" });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => fixture.view().mode === "advisory");
+  await yieldTurn();
+  const readsBefore = fixture.daemon.count("status");
+
+  const { native, result } = await bashRun(fixture);
+
+  assert.deepEqual(native, [{ command: "ls" }]);
+  assert.deepEqual(result, NATIVE_RESULT);
+  assert.deepEqual(fixture.daemon.dispatched, [], "no daemon dispatch under a fresh advisory");
+  assert.ok(fixture.daemon.count("status") > readsBefore, "the delegation followed a fresh status read");
+  assert.equal(fixture.view().mode, "advisory");
+});
+
+void test("posture gate: a failed fresh status read falls through to the daemon, never to native bash", async () => {
+  const fixture = makeFixture({ mode: "advisory" });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => fixture.view().mode === "advisory");
+  await yieldTurn();
+  fixture.daemon.failStatus = "REALM_NOT_ACTIVE";
+  fixture.daemon.callOutcome = DONE_EXEC;
+
+  const { native, result } = await bashRun(fixture);
+
+  assert.deepEqual(native, [], "an unconfirmed posture never delegates natively");
+  assert.deepEqual(fixture.daemon.dispatched, [{ exec: { argv: ["bash", "-c", "ls"] } }]);
+  assert.equal(result.isError, false);
+});
+
+// ---- Shared sandboxSwitch sync across registrations (F-1) --------------------------------------------------------------
+
+void test("shared switch: a subagent session follows /realm-off and /realm-on from the parent registration at its next tool_call", async () => {
+  const shared = { operator: null as boolean | null };
+  const parent = makeFixture({ mode: "fail-closed", extra: { sandboxSwitch: shared } });
+  const child = makeFixture({ mode: "fail-closed", extra: { sandboxSwitch: shared } });
+  startHandlerOf(parent.pi)(parent.ctx);
+  startHandlerOf(child.pi)(child.ctx);
+  await waitUntil(() => parent.view().mode === "fail-closed" && child.view().mode === "fail-closed");
+  assert.ok(sameActive(child.pi, FAIL_CLOSED_ALLOWLIST));
+  assert.deepEqual(await toolCallOf(child.pi)({ toolName: "eval" }), POLICY_DENIED_VERDICT);
+
+  await commandOf(parent.pi, "realm-off").handler();
+  assert.equal(shared.operator, true, "the parent wrote the shared switch");
+
+  assert.equal(await toolCallOf(child.pi)({ toolName: "eval" }), undefined, "the child guard passes host tools after following the switch off");
+  assert.equal(child.view().sandboxOff, true, "the child session settled off");
+  assert.ok(sameActive(child.pi, OFF_TOOLS), "the child restored its built-ins");
+  assert.ok(child.daemon.calls.includes("close"), "the child released its daemon client");
+  const { native } = await bashRun(child);
+  assert.deepEqual(native, [{ command: "ls" }], "the synced-off child delegates bash natively");
+  assert.deepEqual(child.daemon.dispatched, []);
+
+  await commandOf(parent.pi, "realm-on").handler();
+  assert.equal(shared.operator, false, "the parent wrote the shared switch back on");
+  void await toolCallOf(child.pi)({ toolName: "eval" });
+  await waitUntil(() => child.view().sandboxOff === undefined && child.attachCalls.length === 2);
+  await waitUntil(() => sameActive(child.pi, FAIL_CLOSED_ALLOWLIST));
+  assert.deepEqual(await toolCallOf(child.pi)({ toolName: "eval" }), POLICY_DENIED_VERDICT, "the fail-closed guard is back on the synced-on child");
+});
+
+void test("shared switch: a repaint poll tick syncs a subagent session a removed built-in can never reach via tool_call", async () => {
+  const shared = { operator: null as boolean | null };
+  const parent = makeFixture({ mode: "fail-closed", extra: { sandboxSwitch: shared } });
+  const child = makeFixture({ mode: "fail-closed", extra: { sandboxSwitch: shared } });
+  startHandlerOf(parent.pi)(parent.ctx);
+  startHandlerOf(child.pi)(child.ctx);
+  await waitUntil(() => parent.view().mode === "fail-closed" && child.view().mode === "fail-closed");
+
+  await commandOf(parent.pi, "realm-off").handler();
+  assert.equal(child.view().sandboxOff, undefined, "the child has not synced yet");
+
+  pollOf(child.ctx).callback();
+  await waitUntil(() => child.view().sandboxOff === true);
+
+  assert.ok(sameActive(child.pi, OFF_TOOLS), "the poll tick settled the child off");
+  assert.ok(child.daemon.calls.includes("close"), "the child released its daemon client");
+  assert.equal(child.attachCalls.length, 1, "following the switch off attaches nothing");
 });
