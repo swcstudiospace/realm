@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.62] - 2026-12-24
+
+### Maintenance
+- build(deps): move the docs site to a patched Vite (#483) (acca9230)
+
 ## [0.18.61] - 2026-12-24
 
 ### Fixed
