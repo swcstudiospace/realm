@@ -650,7 +650,9 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
       if (lostLink && client === daemon) {
         loseLink(code, causeCode);
       }
-      if (isUnknownOutcome(tool, error) || isUnknownOutcome(forward, error)) {
+      // Only the normalised forwarded call decides: OR-ing the raw MCP-shape check would refuse a
+      // read-only git status whose stringified arguments forwardTool parsed as read-only.
+      if (isUnknownOutcome(forward, error)) {
         return refused(name, "AUDIT_OUTCOME_UNKNOWN", ERROR_CATALOGUE.AUDIT_OUTCOME_UNKNOWN.retryable, code);
       }
       return refused(name, code, lostLink, causeCode);

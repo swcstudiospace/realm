@@ -31,6 +31,7 @@ interface LineWaiter {
 
 interface AcpClient {
   readonly input: PassThrough;
+  readonly output: PassThrough;
   readonly lines: string[];
   readonly diagnostics: string[];
   readonly done: Promise<void>;
@@ -86,7 +87,7 @@ function startClient(t: TestContext, dispatcher: Pick<ToolDispatcher, "call">, i
     input.end();
     await done;
   };
-  return { input, lines, diagnostics, done, waitFor, close };
+  return { input, output, lines, diagnostics, done, waitFor, close };
 }
 
 function send(client: AcpClient, message: unknown): void {
@@ -590,4 +591,12 @@ void test("a _realm/tool read replies with the file content as text", testTimeou
   assert.equal(result.value.content, "h\u00e9llo");
   assert.equal(result.value.encoding, "utf8");
   await client.close();
+});
+
+void test("a stdout error ends the ACP session while stdin remains open", testTimeout(10_000), async (t) => {
+  const h = makeHarness(t);
+  const client = startClient(t, h.dispatcher);
+  client.output.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+  await client.done;
+  assert.ok(client.diagnostics.some((line) => line.includes("output stream failed")), "the stdout failure is diagnosed");
 });

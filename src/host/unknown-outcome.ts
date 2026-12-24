@@ -7,8 +7,23 @@ import { SentRequestError } from "../daemon/channel.js";
 const MUTATING_TOOLS: readonly string[] = ["exec", "run_code", "write", "edit", "rollback", "heal", "checkpoint_create", "checkpoint_restore"];
 const READ_ONLY_GIT_OPS: readonly unknown[] = ["status", "diff", "log", "branch_list"];
 
+// An MCP-shape git call may carry stringified-JSON arguments (a shape forwardTool explicitly normalises), so unwrap
+// a JSON string that decodes to an object before reading `op`.
+function argsObject(args: unknown): unknown {
+  if (typeof args !== "string") {
+    return args;
+  }
+  try {
+    const parsed: unknown = JSON.parse(args);
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : args;
+  } catch {
+    return args;
+  }
+}
+
 function isReadOnlyGit(args: unknown): boolean {
-  return typeof args === "object" && args !== null && "op" in args && READ_ONLY_GIT_OPS.includes((args as { readonly op: unknown }).op);
+  const object = argsObject(args);
+  return typeof object === "object" && object !== null && "op" in object && READ_ONLY_GIT_OPS.includes((object as { readonly op: unknown }).op);
 }
 
 function mutates(call: object): boolean {

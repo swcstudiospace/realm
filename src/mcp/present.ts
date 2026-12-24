@@ -1,18 +1,20 @@
 // The outcome a wire surface (MCP, ACP) shows for a tool call. Every outcome passes through unchanged except a found
-// read, which gains additive `text`/`encoding` fields beside its frozen `content` bytes: existing clients that decode
-// `content` as bytes keep working, and hosts that want text read `text`. Valid UTF-8 is emitted as text
-// (`encoding: "utf8"`); any other content is emitted as base64 in `text` (`encoding: "base64"`).
+// read, whose frozen byte `content` is presented as a string: valid UTF-8 as `content` itself (`encoding: "utf8"`),
+// any other content base64-encoded in `content` (`encoding: "base64"`). The same string is also carried in the
+// additive `text` field for clients that read it there. Clients must read `content` as that string, not as bytes.
 
 import { Buffer } from "node:buffer";
 import { makeRealmError } from "../core/errors.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 
 type ReadValue = Extract<ToolOutcome, { readonly tool: "read" }>["value"];
+type FoundRead = Extract<ReadValue, { readonly status: "found" }>;
 
 interface PresentedRead {
   readonly outcome: "done";
   readonly tool: "read";
-  readonly value: ReadValue & {
+  readonly value: Omit<FoundRead, "content"> & {
+    readonly content: string;
     readonly text: string;
     readonly encoding: "utf8" | "base64";
   };
@@ -69,13 +71,14 @@ export function presentOutcome(outcome: ToolOutcome): PresentedOutcome {
   }
   const bytes = bytesOf(outcome.value.content);
   const text = utf8Of(bytes, outcome.value.truncated);
+  const shown = text ?? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
   return {
     outcome: "done",
     tool: "read",
-    // Frozen `content` bytes pass through untouched; text/encoding are additive.
     value: {
       ...outcome.value,
-      text: text ?? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+      content: shown,
+      text: shown,
       encoding: text === null ? "base64" : "utf8",
     },
   };
