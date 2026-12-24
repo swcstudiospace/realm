@@ -1,15 +1,16 @@
 // Hermetic pins for the multi-worktree reconciliation stress harness (Phase 66,
 // code halves: nightly-CI wiring belongs to Wave B). Observable behaviour only:
-// seeded determinism, FSM-record reconciliation, refusal completeness, and the
+// seeded determinism, record reconciliation, refusal completeness, and the
 // scaling table shape. No live surface: the state dir is always a tmp dir.
 
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { testTimeout } from "../support/timing.js";
 import {
+  ledgerFileOf,
   reconcileStressArtifacts,
   runReconcileStress,
   scalingTable,
@@ -26,16 +27,16 @@ function makeStateDir(t: { after: (fn: () => void) => void }): string {
 void test(
   "seeded runs replay the identical attempt sequence",
   testTimeout(30_000),
-  (t) => {
+  async (t) => {
     const firstDir = makeStateDir(t);
     const secondDir = makeStateDir(t);
     const options = { seed: 20260601, worktrees: 4, transitionsPerWorktree: 12 };
-    const first = runReconcileStress({ stateDir: firstDir, graphId: "g", ...options });
-    const second = runReconcileStress({ stateDir: secondDir, graphId: "g", ...options });
+    const first = await runReconcileStress({ stateDir: firstDir, graphId: "g", ...options });
+    const second = await runReconcileStress({ stateDir: secondDir, graphId: "g", ...options });
     assert.equal(first.attempts.length, second.attempts.length);
     assert.deepEqual(
-      first.attempts.map((a) => [a.worktreeId, a.from, a.to, a.applied]),
-      second.attempts.map((a) => [a.worktreeId, a.from, a.to, a.applied]),
+      first.attempts.map((a) => [a.nodeId, a.from, a.event, a.applied]),
+      second.attempts.map((a) => [a.nodeId, a.from, a.event, a.applied]),
     );
     assert.equal(first.summary.applied, second.summary.applied);
     assert.equal(first.summary.refused, second.summary.refused);
@@ -45,9 +46,9 @@ void test(
 void test(
   "reconciliation holds on a mixed legal/illegal run",
   testTimeout(60_000),
-  (t) => {
+  async (t) => {
     const stateDir = makeStateDir(t);
-    const { attempts, refusals, summary } = runReconcileStress({
+    const { attempts, refusals, summary } = await runReconcileStress({
       stateDir,
       graphId: "mixed",
       seed: 7,
@@ -67,9 +68,9 @@ void test(
 void test(
   "an all-illegal run applies nothing and records every refusal",
   testTimeout(30_000),
-  (t) => {
+  async (t) => {
     const stateDir = makeStateDir(t);
-    const { attempts, refusals, summary } = runReconcileStress({
+    const { attempts, refusals, summary } = await runReconcileStress({
       stateDir,
       graphId: "all-refused",
       seed: 3,
@@ -88,9 +89,9 @@ void test(
 void test(
   "the checker reports a duplicated log entry as applied-twice",
   testTimeout(30_000),
-  (t) => {
+  async (t) => {
     const stateDir = makeStateDir(t);
-    const { attempts, refusals } = runReconcileStress({
+    const { attempts, refusals } = await runReconcileStress({
       stateDir,
       graphId: "dup",
       seed: 11,
@@ -99,8 +100,10 @@ void test(
       illegalRatio: 0,
     });
     assert.ok(attempts.length > 0);
-    const logFile = join(stateDir, "graph-events", "dup.jsonl");
-    appendFileSync(logFile, `${JSON.stringify({ seq: 1, graphId: "dup", worktreeId: "w-0", from: "queued", to: "running", at: "x" })}\n`);
+    const logFile = ledgerFileOf(stateDir, "dup");
+    const first = readFileSync(logFile, "utf8").split("\n").find((line) => line.includes('"kind":"transition"'));
+    assert.ok(first);
+    appendFileSync(logFile, `${first}\n`);
     const { ok, findings } = reconcileStressArtifacts(stateDir, "dup", attempts, refusals);
     assert.equal(ok, false);
     assert.ok(
@@ -113,9 +116,9 @@ void test(
 void test(
   "the checker reports a refused attempt with no record as a silent drop",
   testTimeout(30_000),
-  (t) => {
+  async (t) => {
     const stateDir = makeStateDir(t);
-    const { attempts, refusals } = runReconcileStress({
+    const { attempts, refusals } = await runReconcileStress({
       stateDir,
       graphId: "drop",
       seed: 7,
@@ -137,9 +140,9 @@ void test(
 void test(
   "scaling table reports one reconciled row per N",
   testTimeout(120_000),
-  (t) => {
+  async (t) => {
     const root = makeStateDir(t);
-    const rows = scalingTable(root, "scale", 99, [1, 2, 4], 6);
+    const rows = await scalingTable(root, "scale", 99, [1, 2, 4], 6);
     assert.equal(rows.length, 3);
     assert.deepEqual(rows.map((r) => r.n), [1, 2, 4]);
     for (const row of rows) {

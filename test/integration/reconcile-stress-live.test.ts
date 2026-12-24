@@ -34,13 +34,13 @@ const gate = await liveReconcileSkipReason(process.env);
 void test(
   "live reconciliation across N worktrees with a SUMMARY receipt",
   { skip: gate, ...testTimeout(300_000) },
-  (t) => {
+  async (t) => {
     const stateDir = mkdtempSync(join(tmpdir(), "realm-reconcile-live-"));
     t.after(() => {
       rmSync(stateDir, { recursive: true, force: true });
     });
     const graphId = "live";
-    const { attempts, refusals, summary } = runReconcileStress({
+    const { attempts, refusals, summary } = await runReconcileStress({
       stateDir,
       graphId,
       seed: LIVE_SEED,
@@ -51,7 +51,7 @@ void test(
     const { ok, findings } = reconcileStressArtifacts(stateDir, graphId, attempts, refusals);
     assert.deepEqual(findings, [], `reconciliation failed: ${JSON.stringify(findings)}`);
     assert.equal(ok, true);
-    const rows = scalingTable(join(stateDir, "scaling"), "live-scale", LIVE_SEED, [1, 4, 8, LIVE_N], 8);
+    const rows = await scalingTable(join(stateDir, "scaling"), "live-scale", LIVE_SEED, [1, 4, 8, LIVE_N], 8);
     const largestVerifiedN = rows.every((r) => r.ok) ? LIVE_N : 0;
     const receipt = {
       gate: LIVE_RECONCILE_VARIABLE,

@@ -1,52 +1,43 @@
-// Multi-worktree reconciliation stress harness (Phase 66). Hermetic driver plus
-// FSM-record reconciliation asserts over the graph event log (src/session/graph-events.ts).
+// Multi-node reconciliation stress harness (Phase 66). Hermetic driver plus record reconciliation over the continuum
+// ledger (src/continuum/ledger.ts).
 //
-// What it does: N worktrees of one fixture graph each walk the FSM from "queued",
-// attempts interleaved in a seeded order (Node is single-threaded and appendEvent
-// is synchronous, so true thread concurrency is simulated by deterministic
-// interleaving; appends for one graph must still be serialized externally per the
-// module's contract). A fraction of attempts are deliberately illegal. Every
-// refused append leaves a refusal record in the driver's refusal file; a refused
-// transition with no record is a silent drop and fails reconciliation.
+// What it does: N nodes of one fixture graph each walk the phase machine from "proposed", attempts interleaved in a
+// seeded order. A fraction of attempts are deliberately illegal for the node's state. Every refused attempt leaves a
+// refusal record in the driver's refusal file; a refused transition with no record is a silent drop and fails
+// reconciliation.
 //
-// Seeded determinism: every choice (worktree order, legal vs illegal, target
-// state) comes from a mulberry32 PRNG seeded by the caller. The same seed over
-// a fresh state dir replays the identical attempt sequence; only the `at`
-// timestamps differ.
+// Seeded determinism: every choice (node order, legal vs illegal, event) comes from a mulberry32 PRNG seeded by the
+// caller. The same seed over a fresh state dir replays the identical attempt sequence; only the `at` timestamps differ.
 //
-// Scaling numbers: runReconcileStress reports wall-clock elapsedMs and
-// per-transition averages; scalingTable runs several N values and returns the
-// latency-vs-N rows. Nothing here asserts a performance threshold: the numbers
-// are evidence, and the SUMMARY states the largest N verified.
+// Scaling numbers: runReconcileStress reports wall-clock elapsedMs and per-transition averages; scalingTable runs
+// several N values and returns the latency-vs-N rows. Nothing here asserts a performance threshold.
 //
-// Live surfaces: the hermetic driver needs none (tmpdir state only). The live
-// test (test/integration/reconcile-stress-live.test.ts) is Podman-gated through
-// liveReconcileSkipReason and skips with a named reason otherwise.
+// Live surfaces: the hermetic driver needs none (tmpdir state only). The live test
+// (test/integration/reconcile-stress-live.test.ts) is Podman-gated through liveReconcileSkipReason and skips with a
+// named reason otherwise.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { openContinuum, type Continuum } from "../../src/continuum/ledger.js";
+import { transition, type NodePhase, type PhaseEvent, type PhaseState } from "../../src/continuum/machine.js";
 import { RealmError } from "../../src/core/errors.js";
-import {
-  appendEvent,
-  readLoopContext,
-  type GraphEventInput,
-  type GraphState,
-} from "../../src/session/graph-events.js";
-import { isLegalTransition } from "../../src/session/graph-states.js";
 import { probePodman } from "./production-live.js";
 
 export const LIVE_RECONCILE_VARIABLE = "REALM_LIVE_RECONCILE";
 
-const ALL_STATES: readonly GraphState[] = [
-  "queued",
-  "running",
-  "waiting",
-  "reconciling",
-  "conflicted",
-  "paused",
-  "failed",
-  "completed",
+const AT = "2026-01-01T00:00:00.000Z";
+const EVIDENCE = "stress:evidence";
+const EVENTS: readonly PhaseEvent[] = [
+  { type: "ACTIVATE" },
+  { type: "GATE", question: "continue?" },
+  { type: "GATE_APPROVE" },
+  { type: "GATE_REJECT", reason: "no" },
+  { type: "HOLD", reason: "wait" },
+  { type: "BLOCK", reason: "stuck" },
+  { type: "RESUME" },
+  { type: "REPROPOSE" },
+  { type: "LAND", evidenceRef: EVIDENCE },
 ];
 
 const REFUSALS_DIR = "graph-refusals";
@@ -74,17 +65,17 @@ export interface ReconcileStressOptions {
 
 export interface AttemptRecord {
   readonly index: number;
-  readonly worktreeId: string;
-  readonly from: GraphState;
-  readonly to: GraphState;
+  readonly nodeId: string;
+  readonly from: PhaseState;
+  readonly event: PhaseEvent["type"];
   readonly applied: boolean;
 }
 
 export interface RefusalRecord {
   readonly index: number;
-  readonly worktreeId: string;
-  readonly from: GraphState;
-  readonly to: GraphState;
+  readonly nodeId: string;
+  readonly from: PhaseState;
+  readonly event: PhaseEvent["type"];
   readonly reason: string;
 }
 
@@ -108,8 +99,8 @@ function refusalsFileOf(stateDir: string, graphId: string): string {
   return join(stateDir, REFUSALS_DIR, `${graphId}.jsonl`);
 }
 
-function eventsFileOf(stateDir: string, graphId: string): string {
-  return join(stateDir, "graph-events", `${graphId}.jsonl`);
+export function ledgerFileOf(stateDir: string, graphId: string): string {
+  return join(stateDir, "continuum", "graphs", graphId, "ledger.jsonl");
 }
 
 function pick<T>(rng: () => number, items: readonly T[]): T {
@@ -120,24 +111,43 @@ function pick<T>(rng: () => number, items: readonly T[]): T {
   return item;
 }
 
-function legalTargets(from: GraphState): GraphState[] {
-  return ALL_STATES.filter((to) => isLegalTransition(from, to));
+async function send(continuum: Continuum, graphId: string, nodeId: string, event: PhaseEvent): Promise<void> {
+  switch (event.type) {
+    case "ACTIVATE":
+      continuum.activate(graphId, nodeId);
+      return;
+    case "GATE":
+      continuum.gate(graphId, nodeId, event.question);
+      return;
+    case "GATE_APPROVE":
+      continuum.approve(graphId, nodeId);
+      return;
+    case "GATE_REJECT":
+      continuum.reject(graphId, nodeId, event.reason);
+      return;
+    case "HOLD":
+    case "BLOCK":
+      continuum.hold(graphId, nodeId, { reason: event.reason, blocked: event.type === "BLOCK" });
+      return;
+    case "RESUME":
+      continuum.resume(graphId, nodeId);
+      return;
+    case "REPROPOSE":
+      continuum.repropose(graphId, nodeId);
+      return;
+    case "LAND":
+      await continuum.land(graphId, nodeId, event.evidenceRef);
+  }
 }
 
-function illegalTargets(from: GraphState): GraphState[] {
-  return ALL_STATES.filter((to) => !isLegalTransition(from, to));
-}
-
-// Runs the N-worktree fixture: every worktree starts at "queued" and attempts
-// transitionsPerWorktree appends in seeded-interleaved order. Returns the
-// attempt log, the refusal records, and the scaling summary. Throws on any
-// unexpected (non-SCHEMA_INVALID) append error: fail closed, never recorded
-// as a refusal.
-export function runReconcileStress(options: ReconcileStressOptions): {
+// Runs the N-node fixture: every node starts proposed and attempts transitionsPerWorktree events in seeded-interleaved
+// order. Returns the attempt log, the refusal records, and the scaling summary. Throws on any error other than a
+// refused transition: fail closed, never recorded as a refusal.
+export async function runReconcileStress(options: ReconcileStressOptions): Promise<{
   readonly attempts: readonly AttemptRecord[];
   readonly refusals: readonly RefusalRecord[];
   readonly summary: ReconcileStressSummary;
-} {
+}> {
   const illegalRatio = options.illegalRatio ?? 0.2;
   if (!Number.isInteger(options.worktrees) || options.worktrees < 1) {
     throw new Error("worktrees must be a positive integer");
@@ -146,9 +156,12 @@ export function runReconcileStress(options: ReconcileStressOptions): {
     throw new Error("transitionsPerWorktree must be a positive integer");
   }
   const rng = mulberry32(options.seed);
-  const current = new Map<string, GraphState>();
+  const continuum = openContinuum({ stateDir: options.stateDir, resolveEvidence: (ref) => ref === EVIDENCE });
+  const current = new Map<string, NodePhase>();
   for (let w = 0; w < options.worktrees; w += 1) {
-    current.set(`w-${String(w)}`, "queued");
+    const nodeId = `w-${String(w)}`;
+    continuum.propose(options.graphId, nodeId, { title: nodeId, owner: "stress" });
+    current.set(nodeId, { state: "proposed" });
   }
   const attempts: AttemptRecord[] = [];
   const refusals: RefusalRecord[] = [];
@@ -166,30 +179,33 @@ export function runReconcileStress(options: ReconcileStressOptions): {
         order[j] = left;
       }
     }
-    for (const worktreeId of order) {
-      const from = current.get(worktreeId);
-      if (from === undefined) {
-        throw new Error(`unknown worktree ${worktreeId}`);
+    for (const nodeId of order) {
+      const phase = current.get(nodeId);
+      if (phase === undefined) {
+        throw new Error(`unknown node ${nodeId}`);
       }
-      const legal = legalTargets(from);
-      const illegal = illegalTargets(from);
-      // A terminal state (completed) has no legal outbound edge: the attempt is
-      // forced illegal, so the gate refuses it and the refusal is recorded.
+      const legal = EVENTS.filter((event) => transition(phase, event, AT) !== undefined);
+      const illegal = EVENTS.filter((event) => transition(phase, event, AT) === undefined);
+      // A landed node has no legal event: the attempt is forced illegal and its refusal recorded.
       const goIllegal = legal.length === 0 || (rng() < illegalRatio && illegal.length > 0);
-      const to = goIllegal ? pick(rng, illegal) : pick(rng, legal);
-      const input: GraphEventInput = { worktreeId, from, to };
+      const event = goIllegal ? pick(rng, illegal) : pick(rng, legal);
+      const record = { index, nodeId, from: phase.state, event: event.type };
       try {
-        appendEvent(options.stateDir, options.graphId, input);
-        current.set(worktreeId, to);
-        attempts.push({ index, worktreeId, from, to, applied: true });
+        await send(continuum, options.graphId, nodeId, event);
+        const next = transition(phase, event, AT);
+        if (next === undefined) {
+          throw new Error(`the ledger applied an illegal ${event.type} from ${phase.state}`);
+        }
+        current.set(nodeId, next);
+        attempts.push({ ...record, applied: true });
       } catch (error: unknown) {
-        if (!(error instanceof RealmError) || error.code !== "SCHEMA_INVALID") {
+        if (!(error instanceof RealmError) || error.code !== "REALM_INVALID_TRANSITION") {
           throw error;
         }
-        const refusal: RefusalRecord = { index, worktreeId, from, to, reason: error.code };
+        const refusal: RefusalRecord = { ...record, reason: error.code };
         refusals.push(refusal);
         appendFileSync(refusalsFileOf(options.stateDir, options.graphId), `${JSON.stringify(refusal)}\n`);
-        attempts.push({ index, worktreeId, from, to, applied: false });
+        attempts.push({ ...record, applied: false });
       }
       index += 1;
     }
@@ -212,15 +228,13 @@ export function runReconcileStress(options: ReconcileStressOptions): {
   };
 }
 
-// Reconciles the FSM record against the driver's attempt log. Every check is
-// over observable artifacts (the event log, the refusal file, the read model):
-//   1. no transition applied twice: (worktreeId, seq) pairs are unique;
-//   2. per-worktree seqs are contiguous from 1 (no gap, no duplicate seq);
-//   3. applied events chain: each from equals the previous to ("queued" first);
-//   4. refused transitions leave refusal records: every failed attempt has
-//      exactly one refusal record, and no refusal is orphaned (never a silent
-//      drop in either direction);
-//   5. the read model matches: readLoopContext agrees with the driver's finals.
+// Reconciles the ledger against the driver's attempt log. Every check is over observable artifacts (the ledger, the
+// refusal file, the read model):
+//   1. no transition applied twice: (nodeId, seq) pairs are unique;
+//   2. per-node seqs are contiguous from 1;
+//   3. applied transitions chain: each from equals the previous to ("proposed" first);
+//   4. refused transitions leave refusal records, one each and none orphaned;
+//   5. the read model, replayed afresh from disk, matches the ledger.
 export function reconcileStressArtifacts(
   stateDir: string,
   graphId: string,
@@ -228,49 +242,29 @@ export function reconcileStressArtifacts(
   refusals: readonly RefusalRecord[],
 ): { readonly ok: boolean; readonly findings: readonly ReconcileFinding[] } {
   const findings: ReconcileFinding[] = [];
-  const eventsFile = eventsFileOf(stateDir, graphId);
-  const text = existsSync(eventsFile) ? readFileSync(eventsFile, "utf8") : "";
-  const lines = text.split("\n").filter((line) => line.length > 0);
+  const file = ledgerFileOf(stateDir, graphId);
+  const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const lines = text
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => JSON.parse(line) as { kind: string; nodeId: string; seq: number; from: PhaseState; to: PhaseState })
+    .filter((line) => line.kind === "transition");
   const seen = new Set<string>();
-  const lastTo = new Map<string, GraphState>();
-  const seqs = new Map<string, number[]>();
+  const last = new Map<string, { to: PhaseState; seq: number }>();
   for (const line of lines) {
-    const event = JSON.parse(line) as { seq: number; worktreeId: string; from: GraphState; to: GraphState };
-    const key = `${event.worktreeId}#${String(event.seq)}`;
+    const key = `${line.nodeId}#${String(line.seq)}`;
     if (seen.has(key)) {
-      findings.push({ check: "no-transition-twice", detail: `duplicate log entry ${key}` });
+      findings.push({ check: "no-transition-twice", detail: `duplicate ledger entry ${key}` });
     }
     seen.add(key);
-    const previous = lastTo.get(event.worktreeId);
-    if (previous === undefined) {
-      if (event.from !== "queued") {
-        findings.push({
-          check: "chain-continuity",
-          detail: `${event.worktreeId} first from is ${event.from}, not queued`,
-        });
-      }
-    } else if (event.from !== previous) {
-      findings.push({
-        check: "chain-continuity",
-        detail: `${event.worktreeId} seq ${String(event.seq)} from ${event.from} follows ${previous}`,
-      });
+    const previous = last.get(line.nodeId) ?? { to: "proposed", seq: 0 };
+    if (line.from !== previous.to) {
+      findings.push({ check: "chain-continuity", detail: `${key} from ${line.from} follows ${previous.to}` });
     }
-    lastTo.set(event.worktreeId, event.to);
-    const list = seqs.get(event.worktreeId) ?? [];
-    list.push(event.seq);
-    seqs.set(event.worktreeId, list);
-  }
-  for (const [worktreeId, list] of seqs) {
-    const sorted = [...list].sort((a, b) => a - b);
-    for (let i = 0; i < sorted.length; i += 1) {
-      if (sorted[i] !== i + 1) {
-        findings.push({
-          check: "seq-contiguity",
-          detail: `${worktreeId} seqs are not contiguous from 1`,
-        });
-        break;
-      }
+    if (line.seq !== previous.seq + 1) {
+      findings.push({ check: "seq-contiguity", detail: `${key} follows seq ${String(previous.seq)}` });
     }
+    last.set(line.nodeId, { to: line.to, seq: line.seq });
   }
   const failed = attempts.filter((a) => !a.applied);
   const refusalByIndex = new Map<number, RefusalRecord>();
@@ -284,11 +278,7 @@ export function reconcileStressArtifacts(
     const refusal = refusalByIndex.get(attempt.index);
     if (refusal === undefined) {
       findings.push({ check: "refusal-recorded", detail: `silent drop: attempt ${String(attempt.index)} refused with no record` });
-    } else if (
-      refusal.worktreeId !== attempt.worktreeId ||
-      refusal.from !== attempt.from ||
-      refusal.to !== attempt.to
-    ) {
+    } else if (refusal.nodeId !== attempt.nodeId || refusal.from !== attempt.from || refusal.event !== attempt.event) {
       findings.push({ check: "refusal-recorded", detail: `refusal ${String(attempt.index)} does not match its attempt` });
     }
   }
@@ -298,17 +288,23 @@ export function reconcileStressArtifacts(
       findings.push({ check: "refusal-orphan", detail: `refusal ${String(refusal.index)} names no failed attempt` });
     }
   }
-  const context = readLoopContext(stateDir, graphId);
-  for (const [worktreeId, to] of lastTo) {
-    if (context.worktrees[worktreeId] !== to) {
-      findings.push({ check: "read-model", detail: `${worktreeId} read model disagrees with the log` });
+  try {
+    for (const node of openContinuum({ stateDir }).graph(graphId)) {
+      if (node.state !== (last.get(node.nodeId)?.to ?? "proposed")) {
+        findings.push({ check: "read-model", detail: `${node.nodeId} read model disagrees with the ledger` });
+      }
     }
+  } catch (error: unknown) {
+    if (!(error instanceof RealmError)) {
+      throw error;
+    }
+    findings.push({ check: "read-model", detail: `the ledger does not replay: ${error.code}` });
   }
   const appliedCount = attempts.filter((a) => a.applied).length;
   if (lines.length !== appliedCount) {
     findings.push({
       check: "applied-count",
-      detail: `log holds ${String(lines.length)} lines for ${String(appliedCount)} applied attempts`,
+      detail: `ledger holds ${String(lines.length)} transitions for ${String(appliedCount)} applied attempts`,
     });
   }
   return { ok: findings.length === 0, findings };
@@ -323,20 +319,21 @@ export interface ScalingRow {
   readonly ok: boolean;
 }
 
-// Latency vs N: runs the driver once per N over fresh per-N state dirs and
-// reconciles each run. Returns one row per N, in input order.
-export function scalingTable(
+// Latency vs N: runs the driver once per N over fresh per-N state dirs and reconciles each run. Returns one row per N,
+// in input order.
+export async function scalingTable(
   stateDirRoot: string,
   graphIdPrefix: string,
   seed: number,
   ns: readonly number[],
   transitionsPerWorktree: number,
-): readonly ScalingRow[] {
-  return ns.map((n) => {
+): Promise<readonly ScalingRow[]> {
+  const rows: ScalingRow[] = [];
+  for (const n of ns) {
     const stateDir = join(stateDirRoot, `n-${String(n)}`);
     mkdirSync(stateDir, { recursive: true });
     const graphId = `${graphIdPrefix}-n${String(n)}`;
-    const { attempts, refusals, summary } = runReconcileStress({
+    const { attempts, refusals, summary } = await runReconcileStress({
       stateDir,
       graphId,
       seed,
@@ -344,20 +341,20 @@ export function scalingTable(
       transitionsPerWorktree,
     });
     const { ok } = reconcileStressArtifacts(stateDir, graphId, attempts, refusals);
-    return {
+    rows.push({
       n,
       elapsedMs: summary.elapsedMs,
       avgMsPerTransition: summary.avgMsPerTransition,
       applied: summary.applied,
       refused: summary.refused,
       ok,
-    };
-  });
+    });
+  }
+  return rows;
 }
 
-// Podman gate for the live reconciliation run. Returns false when the run may
-// proceed, otherwise the named skip reason. The hermetic driver needs no live
-// surface; only the larger-N live run with receipts goes through this gate.
+// Podman gate for the live reconciliation run. Returns false when the run may proceed, otherwise the named skip reason.
+// The hermetic driver needs no live surface; only the larger-N live run with receipts goes through this gate.
 export async function liveReconcileSkipReason(env: NodeJS.ProcessEnv): Promise<string | false> {
   if (env[LIVE_RECONCILE_VARIABLE] !== "1") {
     return `${LIVE_RECONCILE_VARIABLE}=1 is not set (live reconciliation needs an operator opt-in)`;

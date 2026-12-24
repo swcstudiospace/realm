@@ -84,6 +84,11 @@
       "owner": "SPE-47110",
       "expires": "2027-06-30"
     },
+    "src/continuum": {
+      "reason": "New continuum ledger (PR 466); floor it once the daemon wires it in",
+      "owner": "continuum-ledger",
+      "expires": "2027-03-31"
+    },
     "src/contract": {
       "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
       "owner": "SPE-47110",
