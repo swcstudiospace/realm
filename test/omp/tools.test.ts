@@ -341,6 +341,13 @@ void test("a session holding no mutating built-in is handed no gated Realm tool 
   }
 });
 
+void test("an agent whose tool list never registered edit or eval is handed no gated Realm tool", () => {
+  const registered = ["read", "grep", "exec", "run_code", "realm_edit", "rollback", "checkpoint_create", "checkpoint_restore"];
+  for (const mode of ["start", "fail-closed", "advisory", "off"] as const) {
+    assert.deepEqual(sortedOf(planHostTools(mode, registered, ["read", "grep"], []).wanted), ["grep", "read"], mode);
+  }
+});
+
 void test("off gives back the removed built-ins and drops the gated Realm tools, and a later fail-closed plan switches them on again", () => {
   const registered = ["read", "bash", "edit", "eval", "exec", "realm_edit"];
   const off = planHostTools("off", registered, ["read", "bash", "exec", "realm_edit"], ["edit", "eval"]);
