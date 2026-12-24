@@ -401,11 +401,8 @@ function takeOverProvablyGone(lockPath: string): boolean {
   // The inode is taken before the owner is read, so a lock published after the read is never the one removed.
   const seen = lstatSync(lockPath, { throwIfNoEntry: false });
   const text = readLockFile(lockPath);
-  if (text === undefined) {
+  if (seen === undefined || text === undefined) {
     return true;
-  }
-  if (seen === undefined) {
-    return false;
   }
   const owner = parseOwner(text);
   if (owner === undefined) {

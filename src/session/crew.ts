@@ -395,7 +395,6 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
     restored: boolean;
     granted: LeaseGrant | undefined;
     recorded: boolean;
-    recordedSha256?: string;
     // The checkpoint of the next member's prior state: the rollback point of its workspace.
     priorCheckpointId: string | undefined;
   }
@@ -521,7 +520,7 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
         issuedAt: nowIso(),
       });
       stage = "record";
-      progress.recordedSha256 = store.write(recordHandoff(record, receipt), sha256);
+      store.write(recordHandoff(record, receipt), sha256);
       progress.recorded = true;
       stage = "fence";
       // The holder is still the holder here: another driver that took the lease while the copy ran makes this refuse and undo.
@@ -589,7 +588,7 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
     if (progress.recorded) {
       await undo("record", () => {
         // Replaces this handoff's own write.
-        store.write(record, progress.recordedSha256 ?? null);
+        store.write(record, store.load(crewId).sha256);
       });
     }
     if (progress.granted !== undefined) {

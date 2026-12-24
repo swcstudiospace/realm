@@ -118,14 +118,9 @@ export async function withStartLock<T>(
   const lockPath = join(sessionDir, LOCK_FILE);
   const holders = startHolders.get(lockPath);
   if (holders === undefined) {
-    try {
-      acquireForStart(sessionDir);
-      if (pinned !== undefined) {
-        recoverBeforeStart(sessionDir, lockPath, pinned);
-      }
-    } catch (error: unknown) {
-      startHolders.delete(lockPath);
-      throw error;
+    acquireForStart(sessionDir);
+    if (pinned !== undefined) {
+      recoverBeforeStart(sessionDir, lockPath, pinned);
     }
   }
   startHolders.set(lockPath, (holders ?? 0) + 1);
@@ -144,7 +139,7 @@ export async function withStartLock<T>(
 function recoverBeforeStart(sessionDir: string, lockPath: string, pinned: PinnedRoot): void {
   try {
     const recovery = recoverInterruptedRestores(sessionDir, pinned);
-    for (const workDir of recovery.workDirs) {
+    for (const workDir of recovery.undone) {
       rmSync(workDir, { recursive: true, force: true });
     }
     if (recovery.undone.length > 0) {
@@ -152,7 +147,6 @@ function recoverBeforeStart(sessionDir: string, lockPath: string, pinned: Pinned
       process.stderr.write(`realm: an interrupted restore of ${pinned.realPath} was undone${kept}\n`);
     }
   } catch (error: unknown) {
-    startHolders.delete(lockPath);
     const release = releaseSessionLock(lockPath);
     throw release.ok ? error : operationError(error, release.error);
   }
@@ -377,19 +371,18 @@ function operationError(error: unknown, cleanup: RealmError | undefined): RealmE
 // Removes an existing lock only when its owner is provably gone. A live or unprovable owner is LOCK_CONFLICT.
 function takeOverProvablyGone(lockPath: string): void {
   const bootId = currentBootId();
-  let seen: Stats | undefined;
+  let seen: Stats;
   try {
-    seen = lstatSync(lockPath, { throwIfNoEntry: false });
+    seen = lstatSync(lockPath);
   } catch (error) {
+    if (errnoOf(error) === "ENOENT") {
+      return;
+    }
     throw makeRealmError("LOCK_CONFLICT");
   }
   // The lock was released between the failed link and this read. The caller tries again.
   const raw = readLockFile(lockPath);
   if (raw === undefined) {
-    return;
-  }
-  // A lock published between the stat and the read is not the gone lock; never take it over.
-  if (seen === undefined) {
     return;
   }
   const owner = parseOwner(raw);
