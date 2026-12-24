@@ -12,7 +12,6 @@ function isReadOnlyGit(args: unknown): boolean {
 }
 
 function mutates(call: object): boolean {
-  // (shape recognition only; normalisation lives in boot-driver forwardTool)
   const record = call as Record<string, unknown>;
   // The MCP params shape { name, arguments } reaches a host dispatcher unchanged from some surfaces, so it is
   // recognised beside the ToolCall map { exec: {...} }.

@@ -1,20 +1,20 @@
 // The outcome a wire surface (MCP, ACP) shows for a tool call. Every outcome passes through unchanged except a found
-// read, which gains additive `text`/`encoding` fields beside its frozen `content` bytes: existing clients that decode
-// `content` as bytes keep working, and hosts that want text read `text`. Valid UTF-8 is emitted as text
-// (`encoding: "utf8"`); any other content is emitted as base64 in `text` (`encoding: "base64"`).
+// read: its bytes become text, so a host receives the file content and not a list of byte values. Content that is valid
+// UTF-8 is emitted as it is (`encoding: "utf8"`); any other content is emitted as base64 (`encoding: "base64"`).
 
 import { Buffer } from "node:buffer";
 import { makeRealmError } from "../core/errors.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 
-type ReadValue = Extract<ToolOutcome, { readonly tool: "read" }>["value"];
-
 interface PresentedRead {
   readonly outcome: "done";
   readonly tool: "read";
-  readonly value: ReadValue & {
-    readonly text: string;
+  readonly value: {
+    readonly status: "found";
+    readonly content: string;
     readonly encoding: "utf8" | "base64";
+    readonly sha256: string;
+    readonly truncated: boolean;
   };
 }
 
@@ -39,27 +39,16 @@ function bytesOf(content: unknown): Uint8Array {
   throw makeRealmError("SCHEMA_INVALID");
 }
 
-// The text of the bytes, or null when they are not UTF-8. A capped read may end inside a character: that incomplete
-// tail is held back (stream decode) whether or not `truncated` was set, e.g. after a daemon-side cap. A leading BOM
-// is consumed by the decoder (ignoreBOM defaults to false), so `text` never carries a stray U+FEFF.
+// The text of the bytes, or null when they are not UTF-8. A capped read may end inside a character: that incomplete tail
+// is left out of the text (the read already says it is truncated).
 function utf8Of(bytes: Uint8Array, truncated: boolean): string | null {
-  const decode = (stream: boolean): string => new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream });
   try {
-    return decode(truncated);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, { stream: truncated });
   } catch (error: unknown) {
-    if (!(error instanceof TypeError)) {
-      throw error;
+    if (error instanceof TypeError) {
+      return null;
     }
-    if (!truncated) {
-      try {
-        return decode(true);
-      } catch (retryError: unknown) {
-        if (!(retryError instanceof TypeError)) {
-          throw retryError;
-        }
-      }
-    }
-    return null;
+    throw error;
   }
 }
 
@@ -67,16 +56,18 @@ export function presentOutcome(outcome: ToolOutcome): PresentedOutcome {
   if (outcome.outcome !== "done" || outcome.tool !== "read" || outcome.value.status !== "found") {
     return outcome;
   }
-  const bytes = bytesOf(outcome.value.content);
-  const text = utf8Of(bytes, outcome.value.truncated);
+  const { content, sha256, truncated } = outcome.value;
+  const bytes = bytesOf(content);
+  const text = utf8Of(bytes, truncated);
   return {
     outcome: "done",
     tool: "read",
-    // Frozen `content` bytes pass through untouched; text/encoding are additive.
     value: {
-      ...outcome.value,
-      text: text ?? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
+      status: "found",
+      content: text ?? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64"),
       encoding: text === null ? "base64" : "utf8",
+      sha256,
+      truncated,
     },
   };
 }
