@@ -58,14 +58,7 @@ export function lockedWrite(
   const target =
     resolved.status === "found" ? resolved.realPath : join(resolved.nearest, ...resolved.missing);
 
-  const relTarget = relPathOf(root, resolved);
-  assertCredentialAccess(relTarget, options.credentialAllow);
-  // Defense in depth (the workspace surface checks this too, on the pre-lock path):
-  // repository metadata steers the host-side git tool, so the locked write itself
-  // refuses any `.git` entry, whichever entry point reaches it.
-  if (relTarget.split("/").includes(".git")) {
-    throw makeRealmError("POLICY_DENIED");
-  }
+  assertCredentialAccess(relPathOf(root, resolved), options.credentialAllow);
 
   const alreadyHeld = options.locks.isHeldBy(target, options.owner);
   const handle = options.locks.acquire(target, options.owner);

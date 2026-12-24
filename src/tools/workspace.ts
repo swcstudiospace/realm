@@ -35,8 +35,7 @@ import { join } from "node:path";
 import type { AuditEntryInput } from "../audit/log.js";
 import type { EditParams, ListParams, ReadParams, WriteParams } from "../contract/validate.js";
 import { RealmError, makeRealmError } from "../core/errors.js";
-import { statSync } from "node:fs";
-import { canonicalize } from "../fs/canonicalize.js";
+import { canonicalize, lstatIfPresent } from "../fs/canonicalize.js";
 import { assertCredentialAccess, relPathOf } from "../fs/credentials.js";
 import { listDir, type ListResult } from "../fs/list.js";
 import type { LockTable } from "../fs/locks.js";
@@ -49,15 +48,11 @@ import { ROLLBACK_FILE_MAX_BYTES } from "../rollback/store.js";
 
 // Reads the target's current bytes for the pre-write hook, through the same verified open as a
 // read: null preImage when the write would create the file, or when the file exceeds the capture
-// cap (tooLarge). A read failure still yields an observation (existed and tooLarge when the
-// target is present), so the hook runs and rollback records the step unrestorable instead of
-// silently capturing nothing.
+// cap (tooLarge). Returns null when the target is unreadable, so the caller captures nothing.
 function readPreWrite(deps: WorkspaceDeps, relPath: string, target: string): Omit<PreWriteObservation, "path"> | null {
   try {
-    // stat (not lstat) follows a link: a symlink to a regular in-workspace file is
-    // captured through readFileCapped below, as the previous stat+read path captured it.
-    // A target that is not a regular file, or is already over the cap, is tooLarge without a read.
-    const stats = statIfPresent(target);
+    // A target that is not a regular file, or is already over the cap, is recorded as tooLarge without a read.
+    const stats = lstatIfPresent(target);
     if (stats !== null && (!stats.isFile() || stats.size > ROLLBACK_FILE_MAX_BYTES)) {
       return { preImage: null, existed: true, tooLarge: true };
     }
@@ -74,17 +69,8 @@ function readPreWrite(deps: WorkspaceDeps, relPath: string, target: string): Omi
     const { buffer, byteOffset, byteLength } = read.content;
     return { preImage: Buffer.from(buffer, byteOffset, byteLength), existed: true, tooLarge: false };
   } catch {
-    // An unreadable target still yields an observation: existed (and tooLarge,
-    // i.e. unrestorable) when present, so capture records it instead of nothing.
-    const existed = statIfPresent(target) !== null;
-    return { preImage: null, existed, tooLarge: existed };
-  }
-}
-
-function statIfPresent(target: string): ReturnType<typeof statSync> | null {
-  try {
-    return statSync(target);
-  } catch {
+    // An unreadable target captures nothing: the step replays as unrestorable
+    // (no pre-image) instead of blocking the write.
     return null;
   }
 }

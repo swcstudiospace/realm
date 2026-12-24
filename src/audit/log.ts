@@ -409,29 +409,7 @@ function withAppendLock<T>(lockPath: string, run: () => T): T {
   try {
     return run();
   } finally {
-    releaseOwnedLock(lockPath, owner, `${candidate}.release`);
-  }
-}
-
-// Releases the lock only when it still carries this owner's token. A lock taken over as stale
-// during a slow append belongs to the successor: moving it aside first (the takeOverAbandoned
-// pattern) lets a successor's lock be linked back into place instead of deleted, so a third
-// writer cannot append concurrently and interleave the chain.
-function releaseOwnedLock(lockPath: string, owner: string, aside: string): void {
-  try {
-    renameSync(lockPath, aside);
-  } catch (error: unknown) {
-    if (errnoIs(error, "ENOENT")) {
-      return;
-    }
-    throw error;
-  }
-  try {
-    if (readFileSync(aside, "utf8") !== owner) {
-      tryLink(aside, lockPath);
-    }
-  } finally {
-    rmSync(aside, { force: true });
+    rmSync(lockPath, { force: true });
   }
 }
 

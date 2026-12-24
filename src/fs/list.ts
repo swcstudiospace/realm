@@ -108,9 +108,8 @@ function readPinned(
   prefix: string,
   room: number,
 ): { readonly entries: readonly ListEntry[]; readonly total: number } {
-  let fd: number | undefined;
+  const fd = pinDirectory(path, PROC_FD_DIR);
   try {
-    fd = pinDirectory(path, PROC_FD_DIR);
     const via = join(PROC_FD_DIR, String(fd));
     const dirents = readdirSync(via, { withFileTypes: true }).sort(byName);
     return {
@@ -118,13 +117,9 @@ function readPinned(
       total: dirents.length,
     };
   } catch {
-    // Every failure, pinDirectory's included (raw EACCES/EMFILE included), is the
-    // classified PATH_ESCAPE the caller turns into a truncated deep listing.
     throw makeRealmError("PATH_ESCAPE");
   } finally {
-    if (fd !== undefined) {
-      closeSync(fd);
-    }
+    closeSync(fd);
   }
 }
 
