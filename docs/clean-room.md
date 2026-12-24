@@ -98,6 +98,7 @@ own exec calls land in the room's session audit file under its sandbox session i
 - `git archive` honours the repository's `export-ignore` attributes and rewrites `export-subst` ones (from the committed
   `.gitattributes` and from `.git/info/attributes`, which a builder with write access to the repository can set), so a ref
   verifies the files the archive includes, as rewritten; the receipt's archive digest names that content.
+- The archive is taken under the daemon's own git configuration: the workspace's `.git/config`, and any filter driver it defines, is not in force. A repository with object alternates, or whose `.git` leads outside the bound root (other than a registered linked worktree), is refused.
 - A checkpoint-sourced receipt is not a pristine-tree claim; use `--gate` for that.
 - A git archive is held in memory up to 128 MiB and a checkpoint copy runs under the checkpoint library's own bounds.
 - The command is bounded by the exec path's 30 s, so long test suites do not fit; split them or run them in a bound session.

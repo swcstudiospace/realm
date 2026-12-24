@@ -159,3 +159,8 @@ void test("spawnGitBrokerRelay kills a child whose stdout line grows past the ca
     child.onExit(resolve);
   });
 });
+
+void test("runHostCommand runs outside the daemon's working directory", async () => {
+  const printed = await runHostCommand(process.execPath, ["-e", "process.stdout.write(process.cwd())"], "", ENV);
+  assert.equal(printed.stdout, "/");
+});
