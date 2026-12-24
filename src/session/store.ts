@@ -7,7 +7,7 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeSync } from "node:fs";
+import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
@@ -175,7 +175,6 @@ export class SessionStore {
     try {
       assertDirectoryPinned(quarantineFd, quarantineDir, PROC_FD_DIR);
       assertDirectoryPinned(sessionsFd, root.realPath, PROC_FD_DIR);
-      fchmodSync(quarantineFd, DIRECTORY_MODE);
       const sourceStat = fstatSync(opened.fd);
       if (!sourceStat.isFile()) {
         throw makeRealmError("PATH_ESCAPE");
@@ -185,6 +184,7 @@ export class SessionStore {
       if (named === null || named.isSymbolicLink() || !named.isFile() || named.dev !== sourceStat.dev || named.ino !== sourceStat.ino) {
         throw makeRealmError("PATH_ESCAPE");
       }
+      fchmodSync(quarantineFd, DIRECTORY_MODE);
       const stem = fileName.slice(0, -RECORD_SUFFIX.length);
       const MAX_QUARANTINE_ATTEMPTS = 100;
       let destVia = "";
@@ -298,14 +298,15 @@ export class SessionStore {
       const restoreSourceTimes = (): void => {
         if (copiedBytes !== undefined) return;
         try {
-          utimesSync(sourceVia, new Date(sourceStat.atimeMs), new Date(sourceStat.mtimeMs));
+          futimesSync(opened.fd, new Date(sourceStat.atimeMs), new Date(sourceStat.mtimeMs));
         } catch { /* best effort: the failure below is the reported one */ }
       };
       // Retention runs from the quarantine time, not the record's original mtime
       // (a hard link carries the original mtime): stamp the retained file now.
       try {
         const stamp = new Date();
-        utimesSync(destVia, stamp, stamp);
+        const destFd = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try { futimesSync(destFd, stamp, stamp); } finally { closeSync(destFd); }
       } catch {
         // F-18: retention runs from the quarantine time; an unstamped dest would
         // silently fall back to the record's original mtime and be prunable at

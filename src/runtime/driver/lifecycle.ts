@@ -738,11 +738,17 @@ export class DriverLifecycle {
         }
         return false;
       };
-      const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [
-        ...verifyInspect(binding, attached).map((property) => ({ property, live: LIVE_VERIFY_PROPERTIES.has(property) })),
-        ...liveCapabilityFailures(attached).map((property) => ({ property: property as LifecycleProperty, live: true })),
-        ...postCreateFailures(inspect).map((property) => ({ property, live: false })),
-      ];
+      // F-9: dedupe by property, preferring live:true, so a cap-drop reported by both
+      // verifyInspect and liveCapabilityFailures is waived (or not) exactly once.
+      const byProperty = new Map<LifecycleProperty, { property: LifecycleProperty; live: boolean }>();
+      const addEntry = (property: LifecycleProperty, live: boolean): void => {
+        const prev = byProperty.get(property);
+        byProperty.set(property, { property, live: live || prev?.live === true });
+      };
+      for (const property of verifyInspect(binding, attached)) addEntry(property, LIVE_VERIFY_PROPERTIES.has(property));
+      for (const property of liveCapabilityFailures(attached)) addEntry(property as LifecycleProperty, true);
+      for (const property of postCreateFailures(inspect)) addEntry(property, false);
+      const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [...byProperty.values()];
       const failed = entries
         .filter((entry) => !(explicitlyStopped && entry.live && !evidenced(entry.property)))
         .map((entry) => entry.property);
@@ -780,7 +786,7 @@ export class DriverLifecycle {
 // The verifier properties that read the live init process of a container (its /proc status):
 // the seccomp mode and the no_new_privs flag. cap-drop (the live capability proof) is likewise
 // live-only and is added as a live entry in verificationFailure; see there.
-const LIVE_VERIFY_PROPERTIES: ReadonlySet<LifecycleProperty> = new Set(["live-seccomp", "live-no-new-privs"]);
+const LIVE_VERIFY_PROPERTIES: ReadonlySet<LifecycleProperty> = new Set(["live-seccomp", "live-no-new-privs", "cap-drop"]);
 
 // True only when the inspect explicitly reports a stopped container: a present State record
 // whose Running is exactly false. A missing or malformed State, or any other Running value,

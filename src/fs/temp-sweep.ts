@@ -83,6 +83,11 @@ export interface TempSweepOptions {
   readonly excludeDirs?: readonly string[];
   // Overrides /proc/self/fd, as in atomic-write.ts.
   readonly procFdDir?: string;
+  // Absolute deadline on the caller's monotonic clock (F-3). When present it takes precedence over
+  // deadlineMs, so a share computed on the injected clock is enforced on that same clock, not on
+  // performance.now from this call's start.
+  readonly deadlineAt?: number;
+  readonly monotonicNow?: () => number;
 }
 
 export interface TempSweepRemoved {
@@ -122,6 +127,8 @@ interface SweepState {
   readonly errors: ErrorCode[];
   truncated: boolean;
   entries: number;
+  readonly deadlineAt: number | undefined;
+  readonly monotonicNow: (() => number) | undefined;
 }
 
 // Sweeps every root. A root that does not bind is counted and skipped; it never aborts the sweep.
@@ -140,6 +147,8 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     errors: [],
     truncated: false,
     entries: 0,
+    deadlineAt: options.deadlineAt,
+    monotonicNow: options.monotonicNow,
   };
   const unfinishedRoots: string[] = [];
   for (const root of roots) {
@@ -165,6 +174,11 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
 // A function call, not a property read, so the compiler does not keep the narrowing from the check before sweepRoot ran.
 function sweepTruncated(state: SweepState): boolean {
   return state.truncated;
+}
+
+function pastDeadline(state: SweepState): boolean {
+  if (state.deadlineAt !== undefined && state.monotonicNow !== undefined) return state.monotonicNow() >= state.deadlineAt;
+  return performance.now() - state.startedAt >= state.deadlineMs;
 }
 
 // The catalogue code a caught error carries. A raw Node error carries none, so the site's fallback code is used.
@@ -259,7 +273,7 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState, d
     // Both budgets are checked between reads, so a directory with millions of entries is never
     // loaded whole and the walk stops soon after a budget is spent.
     while (!state.truncated) {
-      if (performance.now() - state.startedAt >= state.deadlineMs) {
+      if (pastDeadline(state)) {
         state.truncated = true;
         return;
       }

@@ -149,6 +149,12 @@ function keyOf(target: string): string | null {
   // stack -- so a deleted target of any kind keys nothing and its holder
   // falls back to a per-process key.
   if (target.endsWith(DELETED_SUFFIX)) {
+    // F-6: a deleted store still names its directory for the cross-kind bridge (store dir vs
+    // socket dir), under a distinct kind so it never merges by key with a live recreated store.
+    const live = target.slice(0, -DELETED_SUFFIX.length);
+    if (STORE_NAMES.has(basename(live))) {
+      return `store-deleted:${join(dirname(live), STORE_NAME)}`;
+    }
     return null;
   }
   const path = target;
@@ -221,7 +227,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // token-colon test would split such a path at the continuation and resolve
   // the inode to the truncated first fragment, which can keyOf to a real
   // socket path in another tree and bridge two stacks.
-  const RECORD_START = /^\s*[0-9a-fA-F]+:\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\d+(?:\s|$)/;
+  const RECORD_START = /^\s*[0-9a-fA-F]+:\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+\d+(?:\s|$)/;
   const records: string[] = [];
   for (const line of text.split("\n")) {
     if (RECORD_START.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
@@ -324,6 +330,15 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // reusing one run directory under different socket names) never merge on directory alone.
   const storeDirs = processes.map((process) => storeDirsOf(process.keys));
   const socketDirs = processes.map((process) => socketDirsOf(process.keys));
+  // F-8: bridge only incomplete groups (store-only with socket-only, by exact-key group);
+  // two already-complete stacks reusing one directory never merge on directory alone.
+  const groupHasStore = new Map<number, boolean>();
+  const groupHasSocket = new Map<number, boolean>();
+  processes.forEach((_p, i) => {
+    const r = find(i);
+    if ((storeDirs[i]?.size ?? 0) > 0) groupHasStore.set(r, true);
+    if ((socketDirs[i]?.size ?? 0) > 0) groupHasSocket.set(r, true);
+  });
   processes.forEach((_process, index) => {
     for (let other = index + 1; other < processes.length; other += 1) {
       const aStore = storeDirs[index];
@@ -333,6 +348,13 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       if (aStore === undefined || bStore === undefined || aSocket === undefined || bSocket === undefined) {
         continue;
       }
+      const ra = find(index);
+      const rb = find(other);
+      const aStoreOnly = groupHasStore.get(ra) === true && groupHasSocket.get(ra) !== true;
+      const bStoreOnly = groupHasStore.get(rb) === true && groupHasSocket.get(rb) !== true;
+      const aSocketOnly = groupHasSocket.get(ra) === true && groupHasStore.get(ra) !== true;
+      const bSocketOnly = groupHasSocket.get(rb) === true && groupHasStore.get(rb) !== true;
+      if (!((aStoreOnly && bSocketOnly) || (bStoreOnly && aSocketOnly))) continue;
       if (intersects(aStore, bSocket) || intersects(bStore, aSocket)) {
         union(index, other);
       }
@@ -354,7 +376,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
 
 // The directories holding a process's store keys, and those holding its socket keys.
 function storeDirsOf(keys: readonly string[]): ReadonlySet<string> {
-  return dirsOfKind(keys, "store");
+  return new Set([...dirsOfKind(keys, "store"), ...dirsOfKind(keys, "store-deleted")]);
 }
 
 function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {

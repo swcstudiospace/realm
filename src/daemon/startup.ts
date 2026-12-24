@@ -8,7 +8,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { reconcileAuditLogs } from "../audit/reconcile.js";
 import type { Policy, SessionRecord } from "../contract/validate.js";
-import type { ErrorCode } from "../core/errors.js";
+import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { withTimeout } from "../core/timeout.js";
 import { errnoOf } from "../fs/canonicalize.js";
@@ -182,9 +182,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     owners = captured.owners;
     unreadableRecords = captured.unreadable;
     unreadableRecordCodes = captured.unreadableCodes;
+    const quarantineFn = deps.store.quarantine;
     reaped = await reapStartupSelective({
       store: deps.store,
-      ...(deps.store.quarantine === undefined ? {} : { quarantine: (sessionId: string): void => { deps.store.quarantine?.(sessionId); } }),
+      ...(quarantineFn === undefined ? {} : { quarantine: (sessionId: string): void => { if (typeof quarantineFn !== "function") throw makeRealmError("SCHEMA_INVALID"); quarantineFn(sessionId); } }),
       stateDir: deps.stateDir,
       listCandidates: deps.reap.listCandidates,
       verdict: deps.reap.verdict,
@@ -222,13 +223,14 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   let quarantinePruned = 0;
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
-  if (deps.store.pruneQuarantine !== undefined) {
+  const pruneFn = deps.store.pruneQuarantine;
+  if (pruneFn !== undefined) {
     if (deps.monotonicNow() < deadline) {
       try {
-        // The prune re-checks the shared deadline between entries (F-38), not only here.
-        // Retention is wall-clock housekeeping: nowMs stays the store Date.now() default, never the
-        // injected maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
-        quarantinePruned = deps.store.pruneQuarantine?.(undefined, undefined, { isPastDeadline: () => deps.monotonicNow() >= deadline }) ?? 0;
+        if (typeof pruneFn !== "function") throw makeRealmError("SCHEMA_INVALID");
+        const pruned = pruneFn.call(deps.store, undefined, undefined, { isPastDeadline: () => deps.monotonicNow() >= deadline });
+        if (typeof pruned !== "number" || !Number.isFinite(pruned) || pruned < 0) throw makeRealmError("SCHEMA_INVALID");
+        quarantinePruned = pruned;
       } catch (error: unknown) {
         failures += 1;
         failureCodes.push(codeOf(error));
@@ -341,7 +343,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const devOf = (path: string): number | undefined => {
       if (devCache.has(path)) return devCache.get(path);
       let dev: number | undefined;
-      try { dev = statSync(path).dev; } catch { dev = undefined; }
+      try { dev = lstatSync(path).dev; } catch { dev = undefined; }
       devCache.set(path, dev);
       return dev;
     };
@@ -360,7 +362,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const boundedRoots = ceilingRoots.roots.filter((root) => !coveredByFull(root));
     const boundedCanon = boundedRoots.map((root) => canonicalOr(root));
     const boundedExcludeDirs = fullCanon.filter((full) =>
-      boundedCanon.some((bounded) => bounded !== full && containsPath(bounded, full) && sameDevice(bounded, full)),
+      boundedCanon.some((bounded) => containsPath(bounded, full) && sameDevice(bounded, full)),
     );
     sweepRootList = [...fullRoots.roots, ...boundedRoots];
     // A root present in both scopes fails to bind only once: count a ceiling failureCode
@@ -384,7 +386,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // after the full sweep (half the rest, at least 1ms while any remains),
       // never the spent shared deadline's 0, so its roots are walked or named
       // unfinished instead of silently receiving no time.
+      const seenOkPaths = new Set<string>();
       const audit = (entry: TempSweepAuditEntry): void => {
+        if (entry.outcome === "ok") {
+          const key = canonicalOr(entry.path);
+          if (seenOkPaths.has(key)) return;
+          seenOkPaths.add(key);
+        }
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
           unattributedTempFiles += 1;
@@ -403,6 +411,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
         ownerUid,
         deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(sweepDeadline - deps.monotonicNow()))),
+        deadlineAt: sweepDeadline,
+        monotonicNow: deps.monotonicNow,
         audit,
       });
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - deps.monotonicNow()));
@@ -415,11 +425,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
               deadlineMs: boundedDeadlineMs,
+              deadlineAt: Math.min(deadline, deps.monotonicNow() + boundedDeadlineMs),
+              monotonicNow: deps.monotonicNow,
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               excludeDirs: boundedExcludeDirs,
               audit,
             });
-      tempFilesRemoved = sweptFull.removed.length + sweptBounded.removed.length;
+      tempFilesRemoved = new Set([...sweptFull.removed, ...sweptBounded.removed].map((entry) => canonicalOr(entry.path))).size;
       truncated = sweptFull.truncated || sweptBounded.truncated;
       unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots];
       sweepFinished = true;
@@ -653,9 +665,10 @@ export function sweepRootsOf(
     try {
       pinned = bindRoot(candidate);
     } catch (error: unknown) {
-      const canonical = canonicalOr(candidate);
+      const canonicalResolved = tryCanonical(candidate);
+      const canonical = canonicalResolved ?? candidate;
       let coveredByBound = false;
-      for (const earlier of bound) {
+      for (const earlier of canonicalResolved === null ? [] : bound) {
         if (!isInsideRoot(earlier, canonical)) continue;
         const relation = deviceRelation(deviceOf, earlier.realPath, canonical);
         if (relation.known && relation.same) { coveredByBound = true; break; }
@@ -750,6 +763,14 @@ function canonicalOr(candidate: string): string {
     return realpathSync(candidate);
   } catch {
     return candidate;
+  }
+}
+
+function tryCanonical(candidate: string): string | null {
+  try {
+    return realpathSync(candidate);
+  } catch {
+    return null;
   }
 }
 
