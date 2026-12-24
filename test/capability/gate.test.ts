@@ -619,6 +619,34 @@ void test("n2-2: close ends the verified session until a re-attach establishes i
   assert.ok(r.gate.check({ tool: { read: { path: "a" } }, token: second.token, sessionId: SESSION }).ok);
 });
 
+void test("n2-2: a closed session token carries no STALE cause code, and a NUL-bearing client or session id is refused", (t) => {
+  const r = rig(t, undefined);
+  const { token } = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
+  r.gate.close(SESSION);
+  assert.deepEqual(r.gate.check({ tool: { read: { path: "a" } }, token, sessionId: SESSION }), { ok: false, tool: "read" });
+  deniedWith(() => r.gate.attach({ sessionId: SESSION, host: "claude", client: "x\u0000y" }), "POLICY_DENIED");
+  deniedWith(() => r.gate.attach({ sessionId: "x\u0000y", host: "claude" }), "POLICY_DENIED");
+});
+
+void test("siws: a challenge purge at exactly expirationSeconds does not break a confirm in that second", (t) => {
+  const r = rig(t, RCAP2_SIWS);
+  const identity = ephemeralHostIdentity();
+  const first = r.gate.attach({ sessionId: SESSION, host: "claude", client: "c0", siws: { address: identity.address } });
+  if (!("challenge" in first)) throw new Error("expected a SIWS challenge");
+  r.clock.ms += 300_000;
+  const other = r.gate.attach({ sessionId: SESSION, host: "claude", client: "c1", siws: { address: identity.address } });
+  assert.ok("challenge" in other, "the purge-triggering request itself succeeds");
+  const { token } = minted(
+    r.gate.attach({
+      sessionId: SESSION,
+      host: "claude",
+      client: "c0",
+      siws: { address: identity.address, requestId: first.challenge.requestId, signature: signChallenge(identity, first.challenge.message) },
+    }),
+  );
+  assert.ok(token.startsWith("rcap2."));
+});
+
 void test("two clients of one host do not supersede each other, and only a stale session token carries a cause code", (t) => {
   const r = rig(t, undefined);
   const call = (token: string) => r.gate.check({ tool: { read: { path: "a" } }, token, sessionId: SESSION });

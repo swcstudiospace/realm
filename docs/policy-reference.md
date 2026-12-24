@@ -392,7 +392,9 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
 - **Renewal:** the client renews 120 seconds before expiry and keeps using the
   held token, for as long as it is valid, if the renewal fails.
 - **Audit bound:** attach lines and refusal lines are bounded separately per
-  session and host (a burst of 60, one more per second). An attach over its
+  session and host (a burst of 60, one more per second), plus one unverified
+  refusal bucket per session. The aggregate per session is therefore
+  60 × (number of hosts + 1 unverified), not a global 60. An attach over its
   bound is refused; a refusal over its bound is still refused and only its
   line is dropped and counted.
 - **What it does not do:** it gives no defence against a process of the same

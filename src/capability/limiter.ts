@@ -39,6 +39,9 @@ function creditAt(state: BucketState, now: number): number {
 // next take resumes from the tombstone credit, refilled only by elapsed time. A bucket that can still take is simply
 // forgotten, as before. Tombstones are dropped by forget/forgetPrefix with their bucket.
 const MAX_KEYED_BUCKETS = 1024;
+// Tombstones are bounded too: past this many the oldest spent key is forgotten outright (its next take starts
+// full), so flooding distinct spent keys cannot grow memory without bound.
+const MAX_TOMBSTONES = 1024;
 
 export function createKeyedLimiter(nowMs: () => number): {
   take(key: string): boolean;
@@ -56,7 +59,13 @@ export function createKeyedLimiter(nowMs: () => number): {
       const state = buckets.get(oldest);
       buckets.delete(oldest);
       if (state !== undefined && creditAt(state, nowMs()) < MILLI) {
+        tombstones.delete(oldest);
         tombstones.set(oldest, state);
+        while (tombstones.size > MAX_TOMBSTONES) {
+          const oldestTombstone = tombstones.keys().next().value;
+          if (oldestTombstone === undefined) break;
+          tombstones.delete(oldestTombstone);
+        }
       }
     }
   };
