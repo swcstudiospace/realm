@@ -382,8 +382,7 @@ export class LeaseStore {
     }
     assertPrivateDirectory(stats);
     const fileName = `${sessionId}${LEASE_SUFFIX}`;
-    const recordStats = statIfPresent(join(this.#dir, fileName));
-    if (recordStats === null) {
+    if (statIfPresent(join(this.#dir, fileName)) === null) {
       return { recovered: false };
     }
     const unreadable = ((): boolean => {
@@ -408,30 +407,14 @@ export class LeaseStore {
     // Sealed and written beside the record first: a key or disk failure leaves the damaged record, and its counter, in place.
     const staged = `${sessionId}.lease.recovering`;
     const text = this.#sealedText({ schema: STATE_SCHEMA, sessionId, counter: counterFloor, lease: null });
-    let dir: string | undefined;
     try {
-      dir = bindRoot(this.#dir).realPath;
+      const dir = bindRoot(this.#dir).realPath;
       rmSync(join(dir, staged), { force: true });
       this.#writeText(staged, text, null);
-      if (recordStats.isFile()) {
-        linkSync(join(dir, fileName), join(dir, quarantinedAs));
-        renameSync(join(dir, staged), join(dir, fileName));
-      } else {
-        // A directory (or other non-regular record) cannot be hard-linked: rename it aside, then rename the staged
-        // record in, restoring it aside if the second rename fails.
-        renameSync(join(dir, fileName), join(dir, quarantinedAs));
-        try {
-          renameSync(join(dir, staged), join(dir, fileName));
-        } catch (error: unknown) {
-          renameSync(join(dir, quarantinedAs), join(dir, fileName));
-          throw error;
-        }
-      }
+      linkSync(join(dir, fileName), join(dir, quarantinedAs));
+      renameSync(join(dir, staged), join(dir, fileName));
       syncDirectory(dir);
     } catch (error: unknown) {
-      if (dir !== undefined) {
-        rmSync(join(dir, staged), { force: true });
-      }
       throw storeFailure(error);
     }
     return { recovered: true, counterFloor, quarantinedAs };

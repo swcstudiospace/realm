@@ -6,10 +6,8 @@
 //
 // Both insertion orders converge on `recordPair` (D81-2): substrate-first
 // from the snapshot seam, realm-first imperative. Ids are SAFE_ID on write.
-// A torn line (an append that never completed, so it does not parse) is
-// skipped and reported; a complete line that parses but is not a valid pair
-// is SCHEMA_INVALID, never silently dropped. An append starts on a new line
-// and is synced.
+// A malformed line (a torn append) is skipped and reported, so it never hides
+// the other pairs; an append starts on a new line and is synced.
 
 import { closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -155,12 +153,10 @@ export function readPairs(stateDir: string, sessionId: string, onDamaged: Damage
       continue;
     }
     try {
-      JSON.parse(line);
+      pairs.push(parseLine(line));
     } catch {
       damaged += 1;
-      continue;
     }
-    pairs.push(parseLine(line));
   }
   if (damaged > 0) {
     onDamaged(sessionId, damaged);
