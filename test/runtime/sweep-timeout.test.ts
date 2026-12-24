@@ -367,7 +367,8 @@ void test("temp-sweep maxDepth: files at POLICY_SWEEP_MAX_DEPTH are removed, bey
 void test("startup maintenanceComplete: bounded ceiling walk reaching its depth bound is complete", async (t) => {
   const fs = await import("node:fs");
   const { performance } = await import("node:perf_hooks");
-  const { runStartupMaintenance, type StartupReport } = await import("../../src/daemon/startup.js");
+  const { runStartupMaintenance } = await import("../../src/daemon/startup.js");
+  type StartupReport = import("../../src/daemon/startup.js").StartupReport;
   const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-depth-")));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const stateDir = join(base, "state");
