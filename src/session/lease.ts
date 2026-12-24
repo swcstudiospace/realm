@@ -384,7 +384,54 @@ export class LeaseStore {
     const fileName = `${sessionId}${LEASE_SUFFIX}`;
     const recordStats = statIfPresent(join(this.#dir, fileName));
     if (recordStats === null) {
-      return { recovered: false };
+      // A crash between setting a non-regular record aside and installing the staged
+      // one leaves no record, but the staged record (or only its quarantine) remains.
+      // Install/rebuild the counter-floor record instead of reporting no lease.
+      const staged = `${sessionId}.lease.recovering`;
+      const stagedPresent = statIfPresent(join(this.#dir, staged)) !== null;
+      let quarantines: string[] = [];
+      try {
+        quarantines = readdirSync(this.#dir)
+          .filter((name) => name.startsWith(`${sessionId}.lease.quarantine-`))
+          .sort();
+      } catch (error: unknown) {
+        throw storeFailure(error);
+      }
+      if (!stagedPresent && quarantines.length === 0) {
+        return { recovered: false };
+      }
+      const quarantinedAs = quarantines.at(-1);
+      try {
+        const dir = bindRoot(this.#dir).realPath;
+        if (stagedPresent) {
+          let floor: number | undefined;
+          try {
+            const parsed = stateFrom(readFileSync(join(dir, staged), "utf8"), sessionId);
+            if (parsed.mac !== undefined && this.#sealHolds(parsed.state, parsed.mac) && parsed.state.lease === null) {
+              floor = parsed.state.counter;
+            }
+          } catch {
+            floor = undefined;
+          }
+          if (floor !== undefined) {
+            renameSync(join(dir, staged), join(dir, fileName));
+            syncDirectory(dir);
+            return { recovered: true, counterFloor: floor, ...(quarantinedAs === undefined ? {} : { quarantinedAs }) };
+          }
+          rmSync(join(dir, staged), { force: true });
+        }
+        const namedFloor = quarantinedAs === undefined ? undefined : Number(quarantinedAs.slice(quarantinedAs.lastIndexOf("-") + 1));
+        const counterFloor = Math.max(this.#clock().getTime(), namedFloor !== undefined && Number.isSafeInteger(namedFloor) ? namedFloor : 0);
+        if (!Number.isSafeInteger(counterFloor) || counterFloor < 1) {
+          throw makeRealmError("LEASE_STORE_FAILED");
+        }
+        this.#writeText(staged, this.#sealedText({ schema: STATE_SCHEMA, sessionId, counter: counterFloor, lease: null }), null);
+        renameSync(join(dir, staged), join(dir, fileName));
+        syncDirectory(dir);
+        return { recovered: true, counterFloor, ...(quarantinedAs === undefined ? {} : { quarantinedAs }) };
+      } catch (error: unknown) {
+        throw storeFailure(error);
+      }
     }
     const unreadable = ((): boolean => {
       try {
@@ -430,7 +477,17 @@ export class LeaseStore {
       syncDirectory(dir);
     } catch (error: unknown) {
       if (dir !== undefined) {
-        rmSync(join(dir, staged), { force: true });
+        // Keep the staged record when no record is in place (a failed rollback after
+        // setting a non-regular record aside): the next recover() installs it.
+        let recordPresent = true;
+        try {
+          recordPresent = statIfPresent(join(dir, fileName)) !== null;
+        } catch {
+          recordPresent = true;
+        }
+        if (recordPresent) {
+          rmSync(join(dir, staged), { force: true });
+        }
       }
       throw storeFailure(error);
     }

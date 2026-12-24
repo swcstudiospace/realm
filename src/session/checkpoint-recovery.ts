@@ -58,7 +58,7 @@ export function recoverInterruptedRestores(sessionDir: string, pinned: PinnedRoo
         continue;
       }
       const inTheWay = readdirSync(pinned.realPath).filter(
-        (name) => !isExcludedRootEntry(name) && (marked || originals.includes(name)),
+        (name) => originals.includes(name) || (marked && !isExcludedRootEntry(name)),
       );
       if (inTheWay.length > 0) {
         setAside.push(moveAside(sessionDir, pinned.realPath, inTheWay));

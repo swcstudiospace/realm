@@ -88,7 +88,7 @@ export class CrewStore {
 
   // Replaces the record of a crew atomically. The caller has already decided the new record; the write is the commit.
   // expectedPriorSha256 is what load returned (null for a new crew): a record changed since then is not overwritten.
-  write(record: CrewRecord, expectedPriorSha256: string | null): void {
+  write(record: CrewRecord, expectedPriorSha256: string | null): string {
     try {
       mkdirSync(this.#dir, { recursive: true, mode: DIRECTORY_MODE });
       const stats = statIfPresent(this.#dir);
@@ -97,7 +97,9 @@ export class CrewStore {
       }
       assertPrivateDirectory(stats);
       const target = join(bindRoot(this.#dir).realPath, `${record.crewId}${RECORD_SUFFIX}`);
-      atomicWriteFile(target, `${JSON.stringify(record, null, 2)}\n`, { expectedPriorSha256 });
+      const text = `${JSON.stringify(record, null, 2)}\n`;
+      atomicWriteFile(target, text, { expectedPriorSha256 });
+      return sha256Hex(text);
     } catch (error: unknown) {
       throw error instanceof RealmError && error.code === "SCHEMA_INVALID" ? error : makeRealmError("WRITE_NOT_ATOMIC", error instanceof RealmError ? error.code : undefined);
     }
