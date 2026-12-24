@@ -29,13 +29,6 @@ updates:
         # A major bump gets its own pull request, so it cannot hold the other updates back.
         update-types: ["minor", "patch"]
   - package-ecosystem: npm
-    directory: "/.github/tools/qwen-cli"
-    schedule:
-      interval: weekly
-    commit-message:
-      prefix: "ci"
-      include: scope
-  - package-ecosystem: npm
     directory: "/site"
     schedule:
       interval: weekly

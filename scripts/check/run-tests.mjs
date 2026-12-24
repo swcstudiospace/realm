@@ -9,7 +9,7 @@
 //
 // Exit codes: node:test's own non-zero code; 1 when --require-all-run is not satisfied; 2 for a usage error.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -39,9 +39,12 @@ export function notAllRun(tap) {
   if (directive !== null) {
     return `a test or suite did not run: ${directive[0].trim()}`;
   }
-  // node:test reports a file that registered no test as one passing test named after the file.
-  const empty = /^ok \d+ - (?:\\.|[^#\\\n])*\.test\.[cm]?js$/m.exec(tap);
-  if (empty !== null) {
+  // node:test reports a file that registered no test as one passing test named after the file. A test that is only
+  // named like one is told apart by the file not existing.
+  const empty = [...tap.matchAll(/^ok \d+ - ((?:\\.|[^#\\\n])*\.test\.[cm]?js)$/gm)].find(([, name = ""]) =>
+    existsSync(name.replace(/\\(.)/g, "$1")),
+  );
+  if (empty !== undefined) {
     return `a file ran no test: ${empty[0]}`;
   }
   // The summary is the last thing written; test output echoed earlier in the report cannot stand in for it.

@@ -47,5 +47,6 @@ test("--require-all-run fails a run that skips a test or a suite, or runs none",
 
 test("--require-all-run passes when every test ran, and a skip is allowed without it", () => {
   assert.equal(runSuite('test("mentions # SKIP in its name", () => {});', ["--require-all-run"]).status, 0);
+  assert.equal(runSuite('test("handles report.test.js", () => {});', ["--require-all-run"]).status, 0);
   assert.equal(runSuite('test("gated", { skip: "no runtime" }, () => {});', []).status, 0);
 });
