@@ -9,7 +9,7 @@
 
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import { selectOpenShellEnvironment } from "../runtime/session-execution.js";
@@ -319,11 +319,19 @@ async function spawnConfinedGit(args: readonly string[], cwd: string, env: Reado
 
 const NOT_A_REPOSITORY: ProcessOutcome = Object.freeze({ exitCode: 128, stdout: Buffer.alloc(0), stderr: "fatal: not a git repository\n" });
 
+// The child environment of host git. A relative or empty PATH entry resolves against git's working directory, the
+// workspace, so the sandbox could plant the git or helper the host would run: only absolute entries pass.
+function gitEnvironment(sourceEnv: EnvironmentLike): Readonly<Record<string, string>> {
+  const { PATH, ...rest } = childEnvironment(sourceEnv);
+  const search = (PATH ?? "").split(":").filter((entry) => isAbsolute(entry)).join(":");
+  return search === "" ? rest : { ...rest, PATH: search };
+}
+
 // Runs one git argv on the workspace's repository under the daemon's own configuration and confinement. The work
 // tree and the repository are named through the environment, so git never discovers one; a workspace with no .git
 // entry gets git's own "not a repository" outcome without a spawn.
 async function runIsolated(argv: readonly string[], workspaceDir: string, sourceEnv: EnvironmentLike, stateDir: string, maxBytes: number, timeoutMs: number): Promise<ProcessOutcome> {
-  const base = childEnvironment(sourceEnv);
+  const base = gitEnvironment(sourceEnv);
   const repository = await isolateRepository(workspaceDir, stateDir, async (configPath, view, writable) => {
     const env = { ...base, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CEILING_DIRECTORIES: dirname(view) };
     const listed = await spawnConfinedGit(["config", "--file", configPath, "--no-includes", "--list", "-z"], view, env, { network: false, writable, hostFiles: [] }, view, GIT_CONFIG_LIST_MAX_BYTES, timeoutMs);

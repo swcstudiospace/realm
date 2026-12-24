@@ -279,6 +279,21 @@ void test("a failed push reports a fixed line, never git's own stderr", async (t
   assert.doesNotMatch(`${unparsed.stdout}${unparsed.stderr}`, /host-secret-line/);
 });
 
+void test("a relative or empty PATH entry never runs a program planted in the workspace", async (t) => {
+  const { repo } = scratch(t);
+  // Inside the root, where a program run under the git confinement could still write.
+  const marker = join(repo, "ran");
+  writeFileSync(join(repo, "git"), `#!/bin/sh\ntouch ${marker}\n`);
+  chmodSync(join(repo, "git"), 0o755);
+  const commit = git(repo, "rev-parse", "HEAD").trim();
+  const argv = ["push", "--no-recurse-submodules", "https://127.0.0.1:1/o/r.git", `${commit}:refs/heads/main`];
+  for (const prefix of [".", ""]) {
+    const outcome = await runHostGit(argv, repo, { PATH: `${prefix}:${process.env["PATH"] ?? ""}` }, STATE);
+    assert.equal(outcome.stderr, "git: could not reach the remote\n", `PATH entry "${prefix}"`);
+  }
+  assert.equal(existsSync(marker), false);
+});
+
 void test("a root below a directory named worktrees cannot claim its grandparent as the repository", async (t) => {
   const { base } = scratch(t);
   const root = join(base, "worktrees", "project");
