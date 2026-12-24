@@ -4,18 +4,23 @@
  *
  * Usage: landlock-launch RULES_FILE COMMAND [ARGS...]
  *        landlock-launch --probe-abi   (print the host Landlock ABI, exit 0)
+ *        landlock-launch --probe-connect-unix
+ *          (print 1 when the kernel can restrict unix-socket CONNECT by path,
+ *           0 when it cannot, exit 0 either way)
  *
  * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, REFER,
  * LIST, FILE_RO or CONNECT), a space, then an absolute path. It creates a Landlock ruleset
- * (deny-by-default for every handled filesystem right, plus unix-socket
- * CONNECT when CONNECT lines are present), adds one rule per line, calls
- * landlock_restrict_self, and execvp(3)s the remaining arguments. The
- * restrictions are inherited by every descendant of the wrapped command.
+ * (deny-by-default for every handled filesystem right; when CONNECT lines are
+ * present, also for connecting to unix sockets, by path and by abstract name),
+ * adds one rule per line, sets no_new_privs, calls landlock_restrict_self, and
+ * execvp(3)s the remaining arguments. The restrictions are inherited by every
+ * descendant of the wrapped command.
  *
  * Fail-closed: any error (bad usage, unreadable or malformed rules file,
  * ruleset creation or rule failure, a CONNECT line on a kernel below
- * Landlock ABI 5, restrict_self failure, execvp failure) prints the reason
- * to stderr and exits 97. The command is never exec'd unconfined. The one
+ * Landlock ABI 9 or naming anything but a socket, no_new_privs or
+ * restrict_self failure, execvp failure) prints the reason to stderr and
+ * exits 97. The command is never exec'd unconfined. The one
  * tolerated miss is an RO, REFER, LIST or FILE_RO path that does not exist: granting
  * nothing for a missing system path is safe, and minimal hosts lack some.
  */
@@ -31,11 +36,10 @@
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
-#include "sys/socket.h"
+#include "sys/prctl.h"
 #include "sys/stat.h"
 #include "sys/syscall.h"
 #include "sys/types.h"
-#include "sys/un.h"
 #include "unistd.h"
 
 /* Exit status for every confinement failure (never an exec failure alias). */
@@ -49,9 +53,8 @@
 #define KIND_LIST 4
 #define KIND_FILE_RO 5
 
-/* enum landlock_rule_type values, spelled as literals so older headers work. */
+/* enum landlock_rule_type value, spelled as a literal so older headers work. */
 #define REALM_RULE_PATH_BENEATH 1
-#define REALM_RULE_NET_PORT 2
 
 /* Fallbacks for headers older than the rights used below (bit values are the
  * stable kernel ABI assignments). */
@@ -64,29 +67,31 @@
 #ifndef LANDLOCK_ACCESS_FS_TRUNCATE
 #define LANDLOCK_ACCESS_FS_TRUNCATE 0x4000ULL
 #endif
-#ifndef LANDLOCK_ACCESS_NET_CONNECT_UNIX
-#define LANDLOCK_ACCESS_NET_CONNECT_UNIX 0x4ULL
+#ifndef LANDLOCK_ACCESS_FS_RESOLVE_UNIX
+#define LANDLOCK_ACCESS_FS_RESOLVE_UNIX 0x10000ULL
+#endif
+#ifndef LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
+#define LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET 0x1ULL
 #endif
 
 /*
- * Landlock ABI 5 network rule attribute for a unix-socket path, mirroring the
- * kernel uapi layout (allowed_access, then the address union, then flags).
- * Defined locally so this file also builds against headers that predate
- * unix-socket support; the ABI probe in main refuses CONNECT rules when the
- * running kernel is older than ABI 5, so this layout is only ever handed to
- * a kernel that expects it.
+ * First Landlock ABI with LANDLOCK_ACCESS_FS_RESOLVE_UNIX (Linux 7.1), the
+ * right that restricts connecting to a unix socket by path. It is a file
+ * right: the Landlock network rights are port rights and never cover unix
+ * sockets (net bit 0x4 is UDP bind from ABI 10).
  */
-struct realm_net_unix_attr {
-	uint64_t allowed_access;
-	union {
-		uint64_t port;
-		struct sockaddr_un unix_addr;
-	};
-	uint64_t flags;
-};
+#define REALM_ABI_RESOLVE_UNIX 9
 
-/* flags bit: unix_addr.sun_path is an absolute filesystem path. */
-#define REALM_ATTR_NET_PORT_ABS_PATH 0x1ULL
+/*
+ * struct landlock_ruleset_attr up to `scoped`, spelled here so this file builds
+ * against headers that predate that member. Older kernels accept the longer
+ * struct while the members they do not know are zero.
+ */
+struct realm_ruleset_attr {
+	uint64_t handled_access_fs;
+	uint64_t handled_access_net;
+	uint64_t scoped;
+};
 
 /* Every failure path ends here: reason on stderr, exit 97, no exec. */
 static _Noreturn void fail(const char *message) {
@@ -298,28 +303,31 @@ static void add_path_rule(int ruleset_fd, const struct realm_rule *rule, int abi
 }
 
 /*
- * Grants unix-socket CONNECT to one socket path. The caller has already
- * refused CONNECT rules on kernels below ABI 5, so the ABI 5 attribute
- * layout (struct realm_net_unix_attr) is what the kernel expects here.
+ * Grants connecting to one unix socket: a file right on the socket itself.
+ * Anything but a socket is refused, because the same right on a directory
+ * would open every socket beneath it. The caller has already refused CONNECT
+ * rules on kernels below REALM_ABI_RESOLVE_UNIX.
  */
 static void add_connect_rule(int ruleset_fd, const char *path) {
+	int fd = open(path, O_PATH | O_CLOEXEC);
+	if (fd == -1) {
+		fail_with_errno("cannot open connect path named in rules file");
+	}
 	struct stat st;
-	if (stat(path, &st) == -1) {
-		fail_with_errno("connect path in rules file does not exist");
+	if (fstat(fd, &st) == -1) {
+		fail_with_errno("cannot stat connect path named in rules file");
 	}
-	size_t path_len = strlen(path);
-	struct realm_net_unix_attr attr;
-	memset(&attr, 0, sizeof(attr));
-	if (path_len >= sizeof(attr.unix_addr.sun_path)) {
-		fail("connect path too long for a unix socket rule");
+	if (!S_ISSOCK(st.st_mode)) {
+		fail("connect path in rules file is not a unix socket");
 	}
-	attr.allowed_access = LANDLOCK_ACCESS_NET_CONNECT_UNIX;
-	attr.unix_addr.sun_family = AF_UNIX;
-	memcpy(attr.unix_addr.sun_path, path, path_len + 1);
-	attr.flags = REALM_ATTR_NET_PORT_ABS_PATH;
-	if (syscall(SYS_landlock_add_rule, ruleset_fd, REALM_RULE_NET_PORT, &attr, 0) == -1) {
+	struct landlock_path_beneath_attr attr = {
+		.allowed_access = LANDLOCK_ACCESS_FS_RESOLVE_UNIX,
+		.parent_fd = fd,
+	};
+	if (syscall(SYS_landlock_add_rule, ruleset_fd, REALM_RULE_PATH_BENEATH, &attr, 0) == -1) {
 		fail_with_errno("landlock_add_rule (unix connect) failed");
 	}
+	close(fd);
 }
 
 /*
@@ -334,6 +342,30 @@ static int probe_abi(void) {
 	return (int)abi_long;
 }
 
+/*
+ * The CONNECT-right probe: attempts to create a ruleset whose only handled
+ * access is LANDLOCK_ACCESS_FS_RESOLVE_UNIX, and reports whether the kernel
+ * accepted it. Returns 1 when creation succeeds and 0 when the kernel refuses
+ * it with EINVAL, its answer for an unknown access right (kernels before 7.1):
+ * the caller then drops the CONNECT leg, visibly, on its own record. Any other
+ * error says nothing about the right, so it fails the probe and no reduced
+ * profile is chosen on it.
+ */
+static int probe_connect_unix(void) {
+	struct realm_ruleset_attr attr = {
+		.handled_access_fs = LANDLOCK_ACCESS_FS_RESOLVE_UNIX,
+	};
+	int ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0);
+	if (ruleset_fd == -1) {
+		if (errno != EINVAL) {
+			fail_with_errno("unix CONNECT probe failed");
+		}
+		return 0;
+	}
+	close(ruleset_fd);
+	return 1;
+}
+
 int main(int argc, char **argv) {
 	/*
 	 * Probe mode: `landlock-launch --probe-abi` prints the host Landlock ABI
@@ -344,6 +376,19 @@ int main(int argc, char **argv) {
 	 */
 	if (argc == 2 && strcmp(argv[1], "--probe-abi") == 0) {
 		printf("%d\n", probe_abi());
+		return 0;
+	}
+	/*
+	 * Probe mode: `landlock-launch --probe-connect-unix` prints 1 when the
+	 * running kernel can restrict unix-socket CONNECT by path (a ruleset
+	 * handling only that right can be created) and 0 when it cannot,
+	 * exiting 0 either way: absence of the right is an answer, not a
+	 * failure. The TypeScript entry probes through this mode for the same
+	 * reason it probes the ABI here — Node has no Landlock syscall — and
+	 * builds its rules without the CONNECT leg when the answer is 0.
+	 */
+	if (argc == 2 && strcmp(argv[1], "--probe-connect-unix") == 0) {
+		printf("%d\n", probe_connect_unix());
 		return 0;
 	}
 	if (3 > argc) {
@@ -358,15 +403,21 @@ int main(int argc, char **argv) {
 			has_connect = true;
 		}
 	}
-	if (has_connect && 5 > abi) {
+	if (has_connect && REALM_ABI_RESOLVE_UNIX > abi) {
 		char reason[160];
-		snprintf(reason, sizeof(reason), "rules require unix CONNECT (Landlock ABI >= 5), host ABI is %d", abi);
+		snprintf(reason, sizeof(reason), "rules require unix CONNECT (Landlock ABI >= %d), host ABI is %d",
+			REALM_ABI_RESOLVE_UNIX, abi);
 		fail(reason);
 	}
-	struct landlock_ruleset_attr attr = {
+	struct realm_ruleset_attr attr = {
 		.handled_access_fs = handled_fs_access(abi),
-		.handled_access_net = has_connect ? LANDLOCK_ACCESS_NET_CONNECT_UNIX : 0,
 	};
+	if (has_connect) {
+		/* Only the listed sockets: by path through their rules, and no abstract
+		 * socket made outside the sandbox. */
+		attr.handled_access_fs |= LANDLOCK_ACCESS_FS_RESOLVE_UNIX;
+		attr.scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET;
+	}
 	int ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0);
 	if (ruleset_fd == -1) {
 		fail_with_errno("landlock_create_ruleset failed");
@@ -377,6 +428,12 @@ int main(int argc, char **argv) {
 		} else {
 			add_path_rule(ruleset_fd, &rules[i], abi);
 		}
+	}
+	/* restrict_self fails with EPERM for an unprivileged caller without
+	 * no_new_privs, which also stops any confined process from gaining
+	 * privilege through a setuid or file-capability exec. */
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == -1) {
+		fail_with_errno("prctl(PR_SET_NO_NEW_PRIVS) failed");
 	}
 	if (syscall(SYS_landlock_restrict_self, ruleset_fd, 0) == -1) {
 		fail_with_errno("landlock_restrict_self failed");
