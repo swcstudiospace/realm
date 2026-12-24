@@ -131,7 +131,7 @@ realm lease verify <receipt file> [--audit-digest <sha256>] [--offline]
 `heartbeatMs`, `acquiredAt`, `lastHeartbeatAt`, `expiresAt`); a driver renews every `heartbeatMs`. `recover` is for a
 lease record that cannot be read or verified (a truncated or hand-edited file, a file that is not a regular file at mode
 0600 owned by the daemon user): it keeps the record aside (`<sessionId>.lease.quarantine-<ms>`, for the operator) and
-atomically replaces it with a fresh record with no lease and a counter floor equal to the wall clock in milliseconds (above any counter a record
+atomically replaces it (a directory at the record path is moved aside first) with a fresh record with no lease and a counter floor equal to the wall clock in milliseconds (above any counter a record
 could hold, so no earlier token is issued again), and replies `{ recovered, counterFloor, quarantinedAs }`; a readable
 record is left alone (`recovered: false`), and a lease directory that is not private stays `LEASE_STORE_FAILED`. The record
 carries a seal (FF-L-10): a tag over its canonical content, `counter` included, made with the daemon's own key (the Ed25519

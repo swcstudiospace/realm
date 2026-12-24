@@ -73,7 +73,7 @@ Restore replaces the workspace contents. The current entries under the root are 
 
 ### Interrupted restores
 
-A restore that stops before it commits (an interrupted command, a crash, power loss) is undone before the next sandbox start and before the next create or restore that runs with the sandbox stopped: the original entries return to the root. An entry that is in their way, which can be work written after the interruption, is not deleted. It is moved to `<state-dir>/checkpoints/<session-id>/.set-aside-<hex>/entries/`, and its path is reported (a warning of the checkpoint command, or a line on the daemon's standard error). Realm never removes that directory; it counts toward the session's `diskMb` footprint until you remove it. When the undo cannot be done, the start or the operation is refused and nothing is removed.
+A restore that stops before it commits (an interrupted command, a crash, power loss) is undone before the next sandbox start and before the next create or restore that runs with the sandbox stopped: the original entries return to the root. An entry that is in their way, which can be work written after the interruption, is not deleted. It is moved to `<state-dir>/checkpoints/<session-id>/.set-aside-<hex>/entries/`, and its path is written to the standard error of the process that runs the undo (a checkpoint command that succeeds also returns it as a warning). Realm never removes that directory; it counts toward the session's `diskMb` footprint until you remove it. When the undo cannot be done, the start or the operation is refused and nothing is removed.
 
 ## Where checkpoints live
 

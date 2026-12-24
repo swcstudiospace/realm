@@ -14,11 +14,13 @@ interface FootprintScope {
 }
 
 // Logical bytes under the workspace root and under the session's checkpoint directory. A missing directory reads as zero;
-// one that cannot be read fails the measurement, so nothing under it escapes the budget.
-export async function sessionFootprintBytes(scope: FootprintScope): Promise<number> {
+// one that cannot be read fails the measurement, so nothing under it escapes the budget. With onUnreadable (the disk monitor)
+// it is reported there and counts as zero instead: the readable remainder is a lower bound that is still judged.
+export async function sessionFootprintBytes(scope: FootprintScope, onUnreadable?: () => void): Promise<number> {
+  const walk = onUnreadable === undefined ? { strict: true } : { onUnreadable };
   const [workspace, checkpoints] = await Promise.all([
-    duBytes(scope.workspaceRoot, nodeFsSeams, { strict: true }),
-    duBytes(checkpointSessionDirOf(scope.stateDir, scope.sessionId), nodeFsSeams, { strict: true }),
+    duBytes(scope.workspaceRoot, nodeFsSeams, walk),
+    duBytes(checkpointSessionDirOf(scope.stateDir, scope.sessionId), nodeFsSeams, walk),
   ]);
   return workspace + checkpoints;
 }

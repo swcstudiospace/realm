@@ -213,3 +213,17 @@ void test("a strict walk refuses a directory it cannot read, a report walk count
   assert.equal(await duBytes("/x", denied), 0);
   await assert.rejects(duBytes("/x", denied, { strict: true }), { code: "POLICY_DENIED" });
 });
+
+void test("a report walk that is told of unreadable directories still counts the readable remainder", async () => {
+  const seams: FsSeams = {
+    readdir: (dir) =>
+      dir === "/x"
+        ? Promise.resolve([{ name: "locked", isDirectory: true }, { name: "file", isDirectory: false }])
+        : Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" })),
+    stat: () => Promise.resolve({ bytes: 7, mtimeMs: 0 }),
+    removeDir: () => Promise.resolve(),
+  };
+  let unreadable = 0;
+  assert.equal(await duBytes("/x", seams, { onUnreadable: () => void (unreadable += 1) }), 7);
+  assert.equal(unreadable, 1);
+});

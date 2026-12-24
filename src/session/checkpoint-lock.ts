@@ -134,17 +134,20 @@ export async function withStartLock<T>(
   return await outcome;
 }
 
-// Runs under the start's lock. A failure releases the lock and is thrown. The removed work directories hold only the staged
-// copy of a checkpoint.
+// Runs under the start's lock. A failed undo releases the lock and is thrown. No work directory holds an original entry after
+// the undo, so all of them are removed; one that cannot be removed is reported and does not refuse the start.
 function recoverBeforeStart(sessionDir: string, lockPath: string, pinned: PinnedRoot): void {
   try {
     const recovery = recoverInterruptedRestores(sessionDir, pinned);
-    for (const workDir of recovery.undone) {
-      rmSync(workDir, { recursive: true, force: true });
+    for (const workDir of recovery.workDirs) {
+      try {
+        rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        process.stderr.write(`realm: CLEANUP_FAILED: ${workDir}\n`);
+      }
     }
     if (recovery.undone.length > 0) {
-      const kept = recovery.setAside.length === 0 ? "" : `; displaced entries kept: ${recovery.setAside.join(", ")}`;
-      process.stderr.write(`realm: an interrupted restore of ${pinned.realPath} was undone${kept}\n`);
+      process.stderr.write(`realm: an interrupted restore of ${pinned.realPath} was undone\n`);
     }
   } catch (error: unknown) {
     const release = releaseSessionLock(lockPath);

@@ -77,6 +77,8 @@ const DU_WALK_CONCURRENCY = 16;
 export interface DuOptions {
   // For a walk that enforces a limit: a directory or file that is there but cannot be read is POLICY_DENIED, never zero.
   readonly strict?: boolean;
+  // Told of each directory or file that is there but cannot be read, by a walk that counts it as zero.
+  readonly onUnreadable?: () => void;
 }
 
 // Recursive logical bytes under a directory. A missing directory reads as zero, so absent
@@ -85,9 +87,13 @@ export interface DuOptions {
 // report walk counts a directory that cannot be read as zero; a strict walk refuses.
 export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams, options: DuOptions = {}): Promise<number> {
   const unreadable = (error: unknown): void => {
-    if (options.strict === true && !isAbsent(error)) {
+    if (isAbsent(error)) {
+      return;
+    }
+    if (options.strict === true) {
       throw makeRealmError("POLICY_DENIED");
     }
+    options.onUnreadable?.();
   };
   let total = 0;
   const queue: string[] = [dir];

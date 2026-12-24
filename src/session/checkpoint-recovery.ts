@@ -87,6 +87,8 @@ function moveAside(sessionDir: string, root: string, names: readonly string[]): 
   const holder = join(sessionDir, `${SET_ASIDE_PREFIX}${randomBytes(8).toString("hex")}`);
   const entries = join(holder, SET_ASIDE_ENTRIES);
   mkdirSync(entries, { recursive: true, mode: 0o700 });
+  // Said here, before the first move: the operation that called for the undo may still fail, and no later one reports it.
+  process.stderr.write(`realm: undoing an interrupted restore of ${root}; displaced entries are kept: ${entries}\n`);
   for (const name of names) {
     renameSync(join(root, name), join(entries, name));
   }

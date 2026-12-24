@@ -496,6 +496,20 @@ void test("a start after an interrupted restore returns the original tree and ke
   assert.equal(readFileSync(join(sessionDirOf(f), kept, "entries", "a.txt"), "utf8"), "A-restored");
 });
 
+void test("a start removes the work directory a committed restore left behind", async (t) => {
+  const f = fixture(t);
+  const workDir = join(sessionDirOf(f), ".restore-feedfacefeedface");
+  mkdirSync(join(workDir, "backup"), { recursive: true });
+  writeFileSync(join(workDir, "backup", "a.txt"), "A-replaced");
+  writeFileSync(join(workDir, "committed"), "");
+  writeFileSync(join(f.ws, "a.txt"), "A-restored");
+
+  await withStartLock(f.state, f.entry.sessionId, () => Promise.resolve(), () => [], bindRoot(f.ws));
+
+  assert.deepEqual(workDirsOf(f), []);
+  assert.equal(readFileSync(join(f.ws, "a.txt"), "utf8"), "A-restored");
+});
+
 void test("the next restore first returns a crashed restore's tree to its original content", async (t) => {
   const f = fixture(t);
   writeFileSync(join(f.ws, "a.txt"), "A-saved");
@@ -519,7 +533,13 @@ void test("the next restore first returns a crashed restore's tree to its origin
   // restore's own writes over it.
   writeFileSync(join(checkpointPath(f, "c1"), "tree", "a.txt"), "tampered");
 
+  const stderr = t.mock.method(process.stderr, "write", () => true);
   await assert.rejects(restoreWorkspace({ ...scope(f), checkpointId: "c1" }), codeIs("SCHEMA_INVALID"));
+  stderr.mock.restore();
+  const [kept] = readdirSync(sessionDirOf(f)).filter((name) => name.startsWith(".set-aside-"));
+  assert.ok(kept !== undefined);
+  const said = stderr.mock.calls.map((call) => String(call.arguments[0])).join("");
+  assert.ok(said.includes(join(sessionDirOf(f), kept, "entries")), "a failed restore still says where the entries went");
 
   assert.deepEqual(readdirSync(f.ws).sort(), ["a.txt", "b.txt", "c.txt"]);
   assert.equal(readFileSync(join(f.ws, "a.txt"), "utf8"), "A-current");

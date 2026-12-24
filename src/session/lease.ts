@@ -369,7 +369,8 @@ export class LeaseStore {
   }
 
   // The typed recovery of a lease record that cannot be read or verified (FF-L-10): the record is kept aside under a second name
-  // (for the operator, never read again) and atomically replaced by a fresh record, so there is no instant without a record. The
+  // (for the operator, never read again) and atomically replaced by a fresh record, so there is no instant without a record (except
+  // for a directory at the record path, which is moved aside first). The
   // fresh record has no lease and a counter floor that is the wall clock in
   // milliseconds, which exceeds any counter a record could hold, so no token issued before the damage is issued again. A readable
   // record is left alone (recovered false). A lease directory that is not private is not recoverable here and stays
@@ -382,7 +383,8 @@ export class LeaseStore {
     }
     assertPrivateDirectory(stats);
     const fileName = `${sessionId}${LEASE_SUFFIX}`;
-    if (statIfPresent(join(this.#dir, fileName)) === null) {
+    const record = statIfPresent(join(this.#dir, fileName));
+    if (record === null) {
       return { recovered: false };
     }
     const unreadable = ((): boolean => {
@@ -411,7 +413,9 @@ export class LeaseStore {
       const dir = bindRoot(this.#dir).realPath;
       rmSync(join(dir, staged), { force: true });
       this.#writeText(staged, text, null);
-      linkSync(join(dir, fileName), join(dir, quarantinedAs));
+      // A directory takes no hard link and no file can be renamed over it, so it is moved aside instead.
+      const keepAside = record.isDirectory() ? renameSync : linkSync;
+      keepAside(join(dir, fileName), join(dir, quarantinedAs));
       renameSync(join(dir, staged), join(dir, fileName));
       syncDirectory(dir);
     } catch (error: unknown) {

@@ -466,6 +466,19 @@ void test("FF-L-10: recover quarantines an unreadable record and restarts the co
   assert.deepEqual(w.store().list().unreadable, [], "the quarantined file is not a lease record");
 });
 
+void test("FF-L-10: recover moves aside a directory at the record path", () => {
+  const w = world();
+  w.store().acquire(SESSION, "driver-a", POLICY);
+  const file = join(w.leasesDir, `${SESSION}.lease.json`);
+  rmSync(file);
+  mkdirSync(file, { mode: 0o700 });
+
+  const recovery = w.store().recover(SESSION);
+  assert.equal(recovery.recovered, true);
+  assert.ok(statSync(join(w.leasesDir, recovery.quarantinedAs ?? "")).isDirectory(), "the directory is kept aside");
+  assert.equal(w.store().read(SESSION)?.counter, w.now);
+});
+
 void test("FF-L-10: recover does not repair a lease directory that is not private", () => {
   const w = world();
   w.store().acquire(SESSION, "driver-a", POLICY);
