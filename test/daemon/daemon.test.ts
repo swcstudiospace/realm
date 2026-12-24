@@ -311,13 +311,17 @@ function awaitDone(daemon: StartedDaemon): Promise<void> {
 
 // Stops the daemon and waits for its done, each within a bound, so a teardown that does not finish fails here instead of hanging
 // the file. A case that holds a start releases it before this runs, so no teardown waits on a held call.
-async function cleanupDaemon(daemon: StartedDaemon): Promise<void> {
+async function cleanupDaemon(daemon: Readonly<Pick<StartedDaemon, "stop" | "done">>): Promise<void> {
+  // Signal disposal only through local references: never assign to the caller's
+  // handle, so a caller retaining it keeps its original stop function intact.
+  const stop = daemon.stop;
+  const done = daemon.done;
   try {
-    await boundedWait(daemon.stop(), "daemon stop during cleanup");
+    await boundedWait(stop(), "daemon stop during cleanup");
   } catch {
     // A teardown that failed still leaves the daemon stopped; its failure is reported through done.
   }
-  await boundedWait(daemon.done, "daemon done during cleanup").catch(() => undefined);
+  await boundedWait(done, "daemon done during cleanup").catch(() => undefined);
 }
 
 function sendRawLine(socketPath: string, line: string): Promise<string> {

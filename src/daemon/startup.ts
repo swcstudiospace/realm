@@ -226,14 +226,28 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   const pruneFn = deps.store.pruneQuarantine;
   if (pruneFn !== undefined) {
     if (deps.monotonicNow() < deadline) {
+      // F-4: record whether the callback observed the spent budget during the
+      // call, so a prune that returns early on the deadline is the promised
+      // STARTUP_BUDGET_EXCEEDED failure, not an uncounted skip.
+      let pruneHitDeadline = false;
       try {
         if (typeof pruneFn !== "function") throw makeRealmError("SCHEMA_INVALID");
-        const pruned = pruneFn.call(deps.store, undefined, undefined, { isPastDeadline: () => deps.monotonicNow() >= deadline });
+        const pruned = pruneFn.call(deps.store, undefined, undefined, {
+          isPastDeadline: () => {
+            const past = deps.monotonicNow() >= deadline;
+            if (past) pruneHitDeadline = true;
+            return past;
+          },
+        });
         if (typeof pruned !== "number" || !Number.isFinite(pruned) || pruned < 0) throw makeRealmError("SCHEMA_INVALID");
         quarantinePruned = pruned;
+        if (pruneHitDeadline) {
+          failures += 1;
+          failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+        }
       } catch (error: unknown) {
         failures += 1;
-        failureCodes.push(codeOf(error));
+        failureCodes.push(pruneHitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
       }
     } else {
       failures += 1;
@@ -694,7 +708,20 @@ export function sweepRootsOf(
         pendingFailures.push({ covering: earlier.realPath, code: relation.failure });
       } else if (relation.same) { covered = true; break; }
     }
-    if (covered) continue;
+    if (covered) {
+      // F-2: a covered root whose device relation to another earlier root was
+      // unreadable still counts that unknown relation once per code: same-device
+      // coverage by one root does not prove the other relation, so the failure
+      // must not be silently dropped with the covered root.
+      const coveredCodes = new Set<string>();
+      for (const failure of pendingFailures) {
+        if (coveredCodes.has(failure.code)) continue;
+        coveredCodes.add(failure.code);
+        failureCodes.push(failure.code);
+        failureByRoot.push({ root: pinned.realPath, code: failure.code });
+      }
+      continue;
+    }
     // Retroactively drop earlier roots this root covers on same device, with their failures.
     for (const earlier of [...bound]) {
       if (!isInsideRoot(pinned, earlier.realPath)) continue;
@@ -749,7 +776,7 @@ export function sweepRootsOf(
     // subtree, so counting the unknown relation against pinned over-counts a
     // failure for a subtree the walk may device-filter, marking maintenance
     // incomplete spuriously. The kept covering root is still walked on its own.
-    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering) && !isInsideRoot(pinned, entry.covering))) {
+    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering))) {
       if (recordedCodes.has(failure.code)) continue;
       recordedCodes.add(failure.code);
       failureCodes.push(failure.code);

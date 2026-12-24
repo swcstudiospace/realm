@@ -451,14 +451,14 @@ export class SessionStore {
             removed += 1;
           }
         }
-      } finally { dirHandle.closeSync(); }
+      } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
       return removed;
     } catch {
-      // F-59: a scan failure (directory replaced/vanished mid-prune) is a lost
-      // race under the best-effort contract, not a startup failure; keep the
-      // count removed so far.
+      // F-3: a scan failure (readSync/opendirSync) must not discard removals
+      // already counted: return the count removed so far, never 0, so the
+      // startup report does not understate the prune.
       return removed;
-    } finally { closeSync(fd); }
+    } finally { try { closeSync(fd); } catch { /* a failed close must not discard the count */ } }
   }
 
   // Removing a record that does not exist is a no-op.

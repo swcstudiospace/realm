@@ -392,15 +392,24 @@ function storeDirsOf(keys: readonly string[]): ReadonlySet<string> {
 }
 
 function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
-  // The generic `socket:` kind bridges only for realm socket names/prefixes; an
-  // unrelated socket beside a store never bridges. The bridge stays cross-kind
-  // (store <-> socket), so two sockets sharing a directory still never merge alone.
-  const dirs = new Set<string>([...dirsOfKind(keys, "driver"), ...dirsOfKind(keys, "control")]);
+  // F-5: the directory bridge requires the same socket identity, not mere
+  // co-location: only the canonical socket names bridge a store to a socket
+  // holder. A renamed/foreign socket beside a store (an attacker socket in the
+  // gateway directory, or a second stack reusing the directory under a
+  // different socket name) never bridges by directory alone; it still groups
+  // by exact socket key with whoever holds that same socket. The bridge stays
+  // cross-kind (store <-> socket), so two sockets sharing a directory still
+  // never merge alone.
+  const dirs = new Set<string>();
   for (const key of keys) {
-    if (!key.startsWith("socket:")) continue;
-    const path = key.slice("socket:".length);
-    if (isRealmSocketName(basename(path))) {
-      dirs.add(dirname(path));
+    const kind = key.slice(0, key.indexOf(":"));
+    const path = key.slice(key.indexOf(":") + 1);
+    if (kind === "driver" || kind === "control" || kind === "socket") {
+      const name = basename(path);
+      if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME || name === "realm.sock") {
+        const dir = dirname(path);
+        if (dir !== path) dirs.add(dir);
+      }
     }
   }
   return dirs;
