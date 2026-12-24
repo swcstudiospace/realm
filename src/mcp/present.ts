@@ -41,7 +41,7 @@ function bytesOf(content: unknown): Uint8Array {
     }
     return content;
   }
-  if (isRecord(content) && Object.keys(content).length === 2 && Object.keys(content).includes("type") && Object.keys(content).includes("data")) {
+  if (isRecord(content) && Object.keys(content).includes("type") && Object.keys(content).includes("data")) {
     const { type, data } = content;
     if (type === "Buffer" && Array.isArray(data) && data.length <= MAX_READ_BYTES && data.every(isByte)) {
       return Buffer.from(data);

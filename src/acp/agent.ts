@@ -14,7 +14,6 @@
 import { StringDecoder } from "node:string_decoder";
 import { RealmError } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
-import { callMutates } from "../host/unknown-outcome.js";
 import { presentOutcome, type PresentedOutcome } from "../mcp/present.js";
 import type { ToolDispatcher } from "../tools/dispatch.js";
 
@@ -192,10 +191,8 @@ async function handleLine(
       return;
     }
     let outcome: PresentedOutcome;
-    let rawOutcome: unknown;
     try {
-      rawOutcome = await dispatcher.call(params["tool"]);
-      outcome = presentOutcome(rawOutcome as Parameters<typeof presentOutcome>[0]);
+      outcome = presentOutcome(await dispatcher.call(params["tool"]));
     } catch (error: unknown) {
       if (error instanceof RealmError) {
         // The catalogue code travels in the reply data and in the message (G-08).
@@ -207,22 +204,9 @@ async function handleLine(
       send(failure(id, INTERNAL_ERROR, "tool dispatch failed"));
       return;
     }
-    // A refusal manufactured by presentation (a malformed done/read) is a failure reply, matching
-    // MCP's isError signalling, not a successful result carrying a refusal payload. Dispatcher
-    // refusals keep crossing as the result payload, as before.
-    if (isRecord(rawOutcome) && rawOutcome["outcome"] === "done" && outcome.outcome === "refused") {
-      diagnose(`realm acp agent tool presentation refused: ${outcome.code}`);
-      send(failure(id, INTERNAL_ERROR, `${outcome.code}: ${outcome.reason}`, { code: outcome.code, retryable: outcome.retryable }));
-      return;
-    }
     // The output failed while the call was in flight: the effect has happened, but no reply is written
-    // to a broken stream. For a mutating call that is exactly an unknown outcome: diagnose it as such.
+    // to a broken stream (the write would error again and add noise, not a delivery).
     if (isOutputFailed?.() === true) {
-      diagnose(
-        callMutates(params["tool"])
-          ? "realm acp agent tool reply lost to output failure: AUDIT_OUTCOME_UNKNOWN (the call may have taken effect)"
-          : "realm acp agent tool reply lost to output failure",
-      );
       return;
     }
     send(success(id, outcome));
@@ -249,11 +233,7 @@ export async function runAcpAgent(options: AcpAgentOptions): Promise<void> {
   };
   diagnose("realm acp agent listening: protocolVersion 1 over stdio");
   const send: Sender = (message: RpcSuccess | RpcFailure): void => {
-    try {
-      output.write(`${JSON.stringify(message)}\n`);
-    } catch {
-      // The output error handler owns the failure; a reply to a broken stream is lost either way.
-    }
+    output.write(`${JSON.stringify(message)}\n`);
   };
   // The adapter decodes locally, so the caller's stream keeps its encoding and mode.
   const decoder = new StringDecoder("utf8");
@@ -286,10 +266,7 @@ export async function runAcpAgent(options: AcpAgentOptions): Promise<void> {
       await handleLine(buffer, dispatcher, send, diagnose, () => outputState.failed);
     }
   } catch (error: unknown) {
-    // Destroying the input with no argument ends the read normally, so an error here is genuine.
-    // Diagnose it even when the output also failed (never silently swallow it), then rethrow only
-    // when the output is intact, where the caller can still report it.
-    diagnose(`realm acp agent input failed: ${error instanceof Error ? error.message : "unknown"}`);
+    // Destroying the input ends the read with an error of its own; only that one is expected here.
     if (!outputState.failed) {
       throw error;
     }

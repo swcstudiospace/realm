@@ -992,8 +992,7 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
         return runUp(resolved, socketPath, workspaceRoot, runtimeConfig.workspaceRoot);
       }
       if (command === "mcp") {
-        // A muse-ssh session's broker is bound to its start workspace, so it is excluded from roots resolution here.
-        return runStdio("mcp", resolved, socketPath, workspaceRoot, parsed.host, parsed.reattach, parsed.workspace === undefined && parsed.host !== "muse-ssh");
+        return runStdio("mcp", resolved, socketPath, workspaceRoot, parsed.host, parsed.reattach, parsed.workspace === undefined);
       }
       return runStdio("acp", resolved, socketPath, workspaceRoot, parsed.host, parsed.reattach);
     }
