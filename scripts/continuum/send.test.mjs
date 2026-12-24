@@ -136,25 +136,34 @@ else if (input.includes("SELECT COUNT(*)")) process.stdout.write("0\\n");
   chmodSync(join(dir, "bendsql.cjs"), 0o755);
   chmodSync(join(dir, "python"), 0o755);
   writeFileSync(join(dir, "pass"), "pw-only-in-env@:/#%\n");
-  const out = execFileSync(process.execPath, [SENDER, stateDir], {
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      CONTINUUM_BENDSQL: join(dir, "bendsql.cjs"),
-      CONTINUUM_PYTHON: join(dir, "python"),
-      CONTINUUM_PASS_FILE: join(dir, "pass"),
-    },
-  });
+  const env = {
+    ...process.env,
+    CONTINUUM_BENDSQL: join(dir, "bendsql.cjs"),
+    CONTINUUM_PYTHON: join(dir, "python"),
+    CONTINUUM_PASS_FILE: join(dir, "pass"),
+  };
+  delete env.CONTINUUM_DATABEND_HOST;
+  const out = execFileSync(process.execPath, [SENDER, stateDir], { encoding: "utf8", env });
   assert.deepEqual(JSON.parse(out), { sent: 2, failed: [] });
   const calls = readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
   for (const call of calls) {
     assert.equal(call.password, "pw-only-in-env@:/#%");
     assert.ok(!call.argv.join(" ").includes("pw-only-in-env") && !call.argv.join(" ").includes("SELECT"));
+    assert.equal(call.argv[call.argv.indexOf("--tls") + 1], "false");
   }
   const inputs = calls.map((call) => call.input);
   assert.ok(!inputs.some((input) => input.includes("INSERT INTO continuum_receipts")));
   const hold = inputs.find((input) => input.includes("INSERT INTO continuum_transitions") && input.includes("'HOLD'"));
   assert.ok(hold.includes("'o''brien\\\\\\n'"), hold);
+
+  // A host off this machine is never sent the password in the clear.
+  rmSync(log);
+  started(stateDir, "remote");
+  execFileSync(process.execPath, [SENDER, stateDir], { env: { ...env, CONTINUUM_DATABEND_HOST: "db.example.com" } });
+  for (const line of readFileSync(log, "utf8").split("\n").filter(Boolean)) {
+    const { argv } = JSON.parse(line);
+    assert.equal(argv[argv.indexOf("--tls") + 1], "true");
+  }
 });
 
 test("the publisher takes its token only from the authorization block of the NATS conf", (t) => {

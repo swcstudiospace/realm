@@ -10,7 +10,7 @@
 // Needs `npm run build`, bendsql, and a python with nats-py. Environment:
 //   CONTINUUM_BENDSQL         bendsql binary (default: bendsql on PATH)
 //   CONTINUUM_PASS_FILE       Databend password file (default: ~/.continuum/databend-omega.pass)
-//   CONTINUUM_DATABEND_HOST   default 127.0.0.1
+//   CONTINUUM_DATABEND_HOST   default 127.0.0.1; any host but 127.0.0.1, localhost or ::1 is reached over TLS
 //   CONTINUUM_DATABEND_PORT   default 18000
 //   CONTINUUM_DATABEND_USER   default omega_prime
 //   CONTINUUM_PYTHON          python with nats-py (default: python3)
@@ -32,6 +32,8 @@ const KERNEL_VERSION = "1.0.0";
 const PHASE_MACHINE_VERSION = "1.1.0";
 const RECEIPT_PREFIX = "ledger://receipts/";
 const COMMAND_TIMEOUT_MS = 60_000;
+// Only these are reached without TLS: the password must not cross a network in the clear.
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
 
 // A SQL string literal. Databend reads backslash escapes inside literals, so backslashes are escaped before quotes, and
 // NUL and line breaks are written as escapes so a statement stays on one line.
@@ -52,12 +54,13 @@ function planeLedger(env) {
   // character of it has to survive URL parsing. A DSN inherited from the caller would override the flags below.
   const childEnv = { ...env, BENDSQL_PASSWORD: password };
   delete childEnv.BENDSQL_DSN;
+  const host = env.CONTINUUM_DATABEND_HOST ?? "127.0.0.1";
   const connection = [
-    "--host", env.CONTINUUM_DATABEND_HOST ?? "127.0.0.1",
+    "--host", host,
     "--port", env.CONTINUUM_DATABEND_PORT ?? "18000",
     "--user", env.CONTINUUM_DATABEND_USER ?? "omega_prime",
     "--database", "default",
-    "--tls", "false",
+    "--tls", String(!LOOPBACK_HOSTS.has(host)),
     "--non-interactive",
     "--output", "tsv",
   ];
