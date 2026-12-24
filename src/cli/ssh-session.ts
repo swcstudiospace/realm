@@ -3,6 +3,9 @@
 // recipe writes), so this process is the root of the agent session: every check below runs
 // before the agent is spawned, and any refusal exits nonzero with the agent never started.
 //
+// The agent gets a private temporary directory (TMPDIR) and a private configuration home
+// (XDG_CONFIG_HOME, see ssh-agent-config.ts), both removed when the session ends.
+//
 // The conjunction, in order: the policy on disk is fail-closed (C2b; advisory would re-open
 // host writes for a designated session); the workspace canonicalizes to one selection and the
 // daemon attach plus status readback name exactly that root and session in the active state
@@ -14,11 +17,13 @@
 // The Landlock ABI the rules are built for is probed from the host kernel, never assumed:
 // the entry (src/cli/main.ts) probes it through the launcher's --probe-abi mode and threads
 // the value in; when no value arrives this verb probes the same way itself. On an ABI < 5
-// host the rules are built without the unix CONNECT leg, and the admission line records the
-// probed ABI and that CONNECT confinement is inactive (landlockConnect: false), so the
-// reduced profile is visible to every reader of the audit — never a silent degradation.
+// host the rules are built without the unix CONNECT leg. That reduced profile leaves unix
+// sockets unrestricted, so the session is refused unless the policy accepts it
+// (allowUnrestrictedUnixSockets), and an accepted one is recorded on the admission line
+// (landlockConnect: false).
 
-import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, type Stats } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
@@ -34,8 +39,9 @@ import { BOOT_BOUNDS, withStartupBudget } from "../host/boot.js";
 import { buildConfinementRules, STARTUP_SKILL_ROOTS } from "../host/confinement/landlock-rules.js";
 import { defaultPolicyPath } from "../runtime/host-paths.js";
 import type { EnvironmentLike } from "../session/paths.js";
+import { writeSessionAgentConfig } from "./ssh-agent-config.js";
 import { defaultProbeLandlockAbi, defaultSpawnConfined, type ProbeLandlockAbi } from "./ssh-spawn.js";
-import { startBroker, type StartBroker } from "./ssh-broker.js";
+import { brokerRuntimeDirFor, startBroker, type StartBroker } from "./ssh-broker.js";
 
 
 export interface SshSessionInput {
@@ -128,7 +134,8 @@ function launcherPresent(path: string): boolean {
 // The agent's exact startup config files under home, enumerated host-side before confinement:
 // the personal rules file plus <closed skill root>/<name>/SKILL.md for every installed skill
 // (STARTUP_SKILL_ROOTS, the same closed set the rules builder validates against). A missing
-// root or file grants nothing; symlinked skill dirs count (stat follows links). Names with
+// root or file grants nothing; a file that is itself a symlink is never named, so a rule
+// cannot reach its target (symlinked skill directories still count). Names with
 // control characters are skipped here — the rules file is line-based and the builder would
 // refuse them. No env-skip is used instead: the agent's foreign-personal-context kill switch
 // covers only the .claude/.codex roots, leaving the remaining roots' denied reads fatal.
@@ -136,7 +143,7 @@ function startupReadFilesOf(home: string): readonly string[] {
   const files: string[] = [];
   const pushIfFile = (path: string): void => {
     try {
-      if (statSync(path).isFile()) {
+      if (lstatSync(path).isFile()) {
         files.push(path);
       }
     } catch {
@@ -214,7 +221,7 @@ function ensureMuseSshActiveDir(stateDir: string): void {
     try {
       stat = lstatSync(dir);
     } catch {
-      mkdirSync(dir, { mode: 0o700 });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
       continue;
     }
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -476,6 +483,13 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       upstreamSocketPath: input.socketPath,
       env: input.env,
     });
+    // Per-session private directories (temporary space and configuration home).
+    const privateDirs: string[] = [];
+    const privateDir = (prefix: string): string => {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+      privateDirs.push(dir);
+      return dir;
+    };
     try {
       const launcherPath = options.launcherPath ?? defaultLauncherPath();
       // The probed ABI: the entry's threaded value first, then the explicit test override,
@@ -510,11 +524,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       // writes stay only on the RW set. The derivations above are still passed so the
       // closed-set validations run; the covered entries drop at build time. Same-uid
       // disclosure: the confined agent can read any file the user can read — confinement
-      // protects writes outside the RW set only (see the builder header). The terminal
-      // device grant (grantTerminalDevice below) adds RW on the exact /dev/tty beside
-      // /dev/null: the confined agent opens its controlling terminal RDWR at teardown,
-      // where Landlock EACCES is fatal and ENXIO (no controlling terminal) is tolerated;
-      // the launcher skips that one rule when no terminal device can be opened at launch.
+      // protects writes outside the RW set only (see the builder header).
       const agentCommand = parsed.agent[0];
       if (agentCommand === undefined) {
         throw makeRealmError("SCHEMA_INVALID");
@@ -523,11 +533,19 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       const resolvedAgent = resolveAgent(agentCommand, (input.env["PATH"] ?? "").split(":"));
       const agentBinDir = dirname(resolvedAgent);
       ensureMuseSshActiveDir(input.stateDir);
+      const tmpDir = privateDir("realm-ssh-tmp-");
+      const configHome = privateDir("realm-ssh-config-");
+      writeSessionAgentConfig({
+        sourceHome: dirname(museConfigDir),
+        targetHome: configHome,
+        runtimeDir: brokerRuntimeDirFor(input.env),
+      });
       const built = buildRules({
         root: selection.workspaceRoot,
         stateDir: input.stateDir,
         controlSocket: broker.socketPath,
         home,
+        tmpDir,
         museConfigDir,
         agentBinDir,
         agentStateDir: join(home, ".local", "share", "muse"),
@@ -535,11 +553,20 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         startupReadFiles: startupReadFilesOf(home),
         installReadDirs: realmInstallReadDirs(),
         writeDenyRootRead: true,
-        grantTerminalDevice: true,
         landlockAbi,
       });
       if (!built.available) {
         throw makeRealmError("POLICY_DENIED");
+      }
+      // Without the CONNECT leg the confined agent can dial any unix socket the user can.
+      if (!built.connect && policy.allowUnrestrictedUnixSockets !== true) {
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr:
+            "POLICY_DENIED: this kernel cannot restrict unix sockets for the confined agent; " +
+            "set allowUnrestrictedUnixSockets to true in the policy to accept that reduced profile\n",
+        };
       }
       if (!launcherPresent(launcherPath)) {
         throw makeRealmError("POLICY_DENIED");
@@ -564,7 +591,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         launcherPath,
         rules: built.rules,
         agent: confinedAgentArgv(resolvedAgent, parsed.agent.slice(1)),
-        env: scrubbedEnv(input.env),
+        env: { ...scrubbedEnv(input.env), TMPDIR: tmpDir, XDG_CONFIG_HOME: configHome },
         cwd: selection.workspaceRoot,
       });
       // The surfaced status of the session carries the same profile as the audit line.
@@ -575,6 +602,9 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         confinement: { landlockAbi: built.landlockAbi, connect: built.connect },
       };
     } finally {
+      for (const dir of privateDirs) {
+        rmSync(dir, { recursive: true, force: true });
+      }
       try {
         await broker.close();
       } catch {

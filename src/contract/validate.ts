@@ -49,11 +49,199 @@ export interface CapabilityTokenPolicy {
   readonly auth: CapabilityAttachAuth;
   readonly ttlSeconds: number;
   readonly profiles: Readonly<Record<string, readonly string[]>>;
+  // Set only by the confinement overlay merge (src/core/confinement-derive.ts), never read from the policy file: the
+  // capabilities the overlay keeps. profileFor intersects every host's profile with it, so it can only narrow.
+  readonly ceiling?: readonly string[];
+}
+
+// Where the host-side git credential broker resolves a credential from: the host's own `git credential fill` chain
+// (whatever helper the operator configured, for example a repo-scoped fine-grained token), or `gh auth token`.
+export type GitCredentialSource = "git-helper" | "gh";
+
+// The gitCredentials policy key: the opt-in host-side git credential broker. Off by default. When enabled, a request from
+// the session's own sandbox is answered only for a host in hosts and a repository (owner/name) in repos, only while the
+// session is active; both lists are lowercase and empty lists allow nothing. ttlSeconds is the lifetime a grant is
+// advertised to git (password_expiry_utc); it does not shorten the host credential's own lifetime.
+export interface GitCredentialsPolicy {
+  readonly enabled: boolean;
+  readonly source: GitCredentialSource;
+  readonly hosts: readonly string[];
+  readonly repos: readonly string[];
+  readonly ttlSeconds: number;
+}
+
+// The kinds of brokered capability (policy key brokers): a git credential resolved from the host's own git helper chain or
+// gh, or a token read from a 0600 host file (a package registry token such as npm's, or a generic HTTPS API token).
+export type BrokerCapabilityKind = "git-credential" | "file-token";
+
+// The rate window of one capability: at most requests decisions in windowSeconds. Defaults (20 per 60 seconds) are applied
+// where the registry is compiled (src/core/broker-registry.ts), not by the schema.
+export interface BrokerRatePolicy {
+  readonly requests?: number;
+  readonly windowSeconds?: number;
+}
+
+// One declared capability of the brokers policy key. hosts and paths are allowlists and empty lists allow nothing. For a
+// git-credential capability paths are lowercase owner/name entries and source is git-helper (the default) or gh; for a
+// file-token capability paths are request paths (an entry ending in "/" is a prefix), tokenFile is the absolute host path
+// of a 0600 or 0400 token file, and username is the user name handed back beside the token (default "token"). ttlSeconds
+// (30 to 300, default 300) is the lifetime a grant is advertised for; it does not shorten the host credential's own.
+export interface BrokerCapabilityPolicy {
+  readonly id: string;
+  readonly kind: BrokerCapabilityKind;
+  readonly source?: GitCredentialSource;
+  readonly tokenFile?: string;
+  readonly username?: string;
+  readonly hosts: readonly string[];
+  readonly paths: readonly string[];
+  readonly ttlSeconds?: number;
+  readonly rate?: BrokerRatePolicy;
+}
+
+// The budgets policy key (Realm 20, E15): per-sandbox resource budgets. Every dimension is optional and an absent one
+// has no budget; the key itself is absent unless the policy names it, and a policy without it behaves exactly as before.
+// cpu (cores), memoryMb and pids tighten the container limits at create; diskMb bounds the session's workspace plus
+// checkpoint footprint; execWallMs bounds one exec call's wall clock; writeBytesPerMin bounds the bytes written
+// through the workspace write handler in a rolling minute. softRatio is the fraction of a hard limit at which a soft
+// breach is reported (an event only); reaching the hard limit refuses with BUDGET_EXCEEDED.
+export interface BudgetsPolicy {
+  readonly cpu?: number;
+  readonly memoryMb?: number;
+  readonly pids?: number;
+  readonly diskMb?: number;
+  readonly execWallMs?: number;
+  readonly writeBytesPerMin?: number;
+  readonly softRatio: number;
+}
+
+// One phase's egress contract, as the confinement overlay carries it (Realm 20, E10), and its scopes for the other dimensions
+// (FF-C-5): a member that is present limits the phase to exactly those workspace paths (absolute directories), host capabilities or
+// brokered capability ids; an absent one leaves the session-wide list in force. Each can only narrow what the overlay and policy grant.
+export interface ConfinementPhaseContract {
+  readonly id: string;
+  readonly justification: string;
+  readonly egress: readonly EgressRule[];
+  readonly paths?: readonly string[];
+  readonly tools?: readonly string[];
+  readonly brokers?: readonly string[];
+}
+
+// What the confinement overlay merge resolved: the phase the session starts in, the per-phase egress contracts, and the
+// order of phases (the only switches the daemon admits). Never read from the policy file.
+export interface ResolvedConfinement {
+  readonly initial: string;
+  readonly phases: readonly ConfinementPhaseContract[];
+  readonly edges: readonly { readonly from: string; readonly to: string }[];
+}
+
+// The confinement policy key (Realm 20, E4): an optional absolute path of the overlay file derived from a confinement
+// graph. The overlay is merged at load and can only narrow the policy. `resolved` is filled by that merge and is not
+// part of the schema, so a policy file that names it is refused.
+export interface ConfinementPolicy {
+  readonly overlayPath?: string;
+  // The absolute path of the confinement graph the overlay was derived from. When set, the loader refuses an overlay whose
+  // graphDigest is not the digest of that graph (FF-C-5).
+  readonly graphPath?: string;
+  // The absolute path of the environment-parity inventory (src/core/confinement-parity.ts). When set, the merge also holds every
+  // grant left in force to it, and refuses (POLICY_DENIED) one the inventory does not admit.
+  readonly parityPath?: string;
+  // When true, a confinement phase switch (the egress-phase control method with a phase) must present a binding receipt that
+  // verifies at the seam (signed by the daemon's key, this project and session, inside its window, naming the live binding
+  // instance), on top of the lease fence and the capability token (FF-C-3). Absent or false: the switch needs only those.
+  readonly requireBindingReceipt?: boolean;
+  readonly resolved?: ResolvedConfinement;
+}
+
+// Whether the session fencing service runs (Realm 20 E5, SPE-51389): enforce is the default, and a session with no lease
+// is unaffected by it; off is the opt-out and disables lease checks, the lease control method and the wedge detector.
+export type LeaseMode = "off" | "enforce";
+
+// The leases policy key: one live driver per sandbox under a heartbeated lease. ttlMs is how long a lease lives without a
+// heartbeat, heartbeatMs the cadence a driver is told to renew at, and wedgeAfterMs how long a heartbeat may be overdue
+// before the wedge detector probes the runner. The loader requires heartbeatMs < ttlMs <= wedgeAfterMs.
+export interface LeasePolicy {
+  readonly mode: LeaseMode;
+  readonly ttlMs: number;
+  readonly heartbeatMs: number;
+  readonly wedgeAfterMs: number;
+  // The longest a lease may live from its acquire, however often it is renewed (FF-L-5: no host acquires a lease by itself, so a
+  // holder that heartbeats forever would otherwise lock every other driver out). Optional: absent means the contract default
+  // (leaseMaxLifeMs, src/core/lease-contract.ts).
+  readonly maxLifeMs?: number;
+  // Opt-in (FF-L-5): when true, a host that attaches to a session (the stdio hosts and the Omp plugin) takes the session's lease
+  // after its up, heartbeats it, presents its fencing token on mutating calls and releases it when it ends. Absent or false, no host
+  // acquires a lease, as before. A host that finds the lease held by another driver stays attached read-only: its mutating calls
+  // are refused LEASE_HELD (retryable) until the lease frees.
+  readonly hostAcquire?: boolean;
+}
+
+// The SLO targets of the health policy key (Realm 20 E12). Each target is judged over the rolling window: statusP95Ms is the
+// status latency a 95th percentile reply must not exceed, the two ratios are the least fraction of good exec calls and
+// good runner liveness probes, and maxRecoveries is the most revive, reconcile and refresh recoveries one session may need.
+// startP95Ms is the time a 95th percentile start (an up that takes a session to active) may take, maxWedges the most wedge
+// fences (a session whose driver stopped heartbeating and whose runner stopped answering) one session may suffer, and
+// brokerSuccessRatio the least fraction of brokered credential requests that reach a granted answer once policy admitted them.
+export interface HealthTargets {
+  readonly statusP95Ms: number;
+  readonly execSuccessRatio: number;
+  readonly probeSuccessRatio: number;
+  readonly maxRecoveries: number;
+  readonly startP95Ms: number;
+  readonly maxWedges: number;
+  readonly brokerSuccessRatio: number;
+}
+
+// The self-healing bounds of the health policy key: whether a sustained burn may run the existing bounded heal loop, how many
+// consecutive burning evaluations count as sustained, the most attempts per window and the quiet time after each attempt.
+export interface HealthHealPolicy {
+  readonly enabled: boolean;
+  readonly sustainedEvaluations: number;
+  readonly maxAttemptsPerWindow: number;
+  readonly cooldownMs: number;
+}
+
+// The health policy key (Realm 20 E12): the rolling window the SLIs are judged over, the burn rate at which a missed target
+// becomes a burning verdict, the targets, and the heal bounds. Read it through healthPolicyOf (src/health/slo.ts), which applies
+// the schema defaults to a hand-built Policy that carries none.
+export interface HealthPolicy {
+  readonly windowMs: number;
+  readonly burnThreshold: number;
+  readonly targets: HealthTargets;
+  readonly heal: HealthHealPolicy;
+}
+
+// The warmPool policy key (Realm 20, E7): how many cap-counted warm sandbox slots the daemon keeps ready, and how long a
+// slot's readiness evidence stays valid. size 0 (the default) is off. The slots live inside the daemon's one session cap
+// (MAX_CONCURRENT_SESSIONS); this key can lower the pool, never raise the cap.
+export interface WarmPoolPolicy {
+  readonly size: number;
+  readonly maxAgeMs: number;
+}
+
+// The breakGlass policy key (Realm 20, E20): the time-boxed, audited widening of the effective confinement. Absent, the
+// feature is off. Present, `enabled` still defaults to false, `maxTtlSeconds` is the hard maximum lifetime of any grant,
+// and `ceiling` lists the only things that may ever be granted: host:port egress destinations and absolute paths (a
+// requested path must lie inside one). The base policy file is never edited by a grant (src/core/break-glass.ts).
+export interface BreakGlassPolicy {
+  readonly enabled: boolean;
+  readonly maxTtlSeconds: number;
+  readonly ceiling: readonly string[];
+}
+
+// The crews policy key (Realm 20, E13): whether loop crews may be created and handed off, and the most members one crew may
+// have. A crew's member sandboxes count against the daemon's one session cap (MAX_CONCURRENT_SESSIONS), so maxMembers can lower
+// a crew, never raise the cap.
+export interface CrewsPolicy {
+  readonly enabled: boolean;
+  readonly maxMembers: number;
 }
 
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
+  // Present only when the policy names it. True accepts a muse-ssh session on a kernel whose Landlock cannot
+  // restrict unix-socket connect; absent or false, ssh-session refuses it.
+  readonly allowUnrestrictedUnixSockets?: boolean;
   readonly workspaceRoots: readonly string[];
   readonly credentialAllow: readonly string[];
   readonly egressAllow: readonly EgressRule[];
@@ -67,12 +255,48 @@ export interface Policy {
   // hand-built Policy literals keep compiling. Read it through capabilityPolicyOf (src/capability/admit.ts), which
   // applies the same default (DEFAULT_CAPABILITY_POLICY).
   readonly capabilityTokens?: CapabilityTokenPolicy;
+  // Always present on a validated policy (the schema fills the default, enabled false). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means off.
+  readonly gitCredentials?: GitCredentialsPolicy;
+  // The generic broker's declared capabilities (absent: none declared). gitCredentials stays supported and is normalised
+  // into the same registry as the capability "git" (src/core/broker-registry.ts).
+  readonly brokers?: readonly BrokerCapabilityPolicy[];
+  // Present only when the policy names it (no schema default), and then with softRatio filled in. Absent means no
+  // budgets at all: every seam behaves as it did before the key existed.
+  readonly budgets?: BudgetsPolicy;
+  // Optional: absent when the policy names no overlay and no overlay was merged.
+  readonly confinement?: ConfinementPolicy;
+  // Always present on a validated policy (the schema fills the default, mode enforce). Optional in the type only so
+  // hand-built Policy literals keep compiling; read it through leasePolicyOf (src/core/lease-contract.ts).
+  readonly leases?: LeasePolicy;
+  // Always present on a validated policy (the schema fills the default, self-healing off). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means the defaults.
+  readonly health?: HealthPolicy;
+  // Always present on a validated policy (the schema fills the default, size 0 = off). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means off.
+  readonly warmPool?: WarmPoolPolicy;
+  // Optional: absent means break-glass is off and every request is refused.
+  readonly breakGlass?: BreakGlassPolicy;
+  // Present only when the policy names it (no schema default), and then with its members filled in. Absent means crews are off.
+  readonly crews?: CrewsPolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.
 export type ExecParams =
   | { readonly argv: readonly string[] }
   | { readonly shell: true; readonly script: string };
+
+// The languages the in-image run-code launcher accepts.
+export type RunCodeLanguage = "typescript" | "python" | "rust" | "elixir" | "php" | "csharp";
+
+// The arguments of a run_code call: a language, exactly one of an inline snippet or a workspace-relative file, and
+// optional program arguments.
+export interface RunCodeParams {
+  readonly language: RunCodeLanguage;
+  readonly code?: string;
+  readonly path?: string;
+  readonly args?: readonly string[];
+}
 
 // The arguments of a read call: a path and the most bytes to return.
 export interface ReadParams {
@@ -141,12 +365,42 @@ export interface LessonsSearchParams {
   readonly source?: "local" | "substrate";
 }
 
+// The operations of the git tool (P-SPE-26, ruling B): the minimum set that unblocks real
+// work in a bound workspace. Local reads, local writes, and network ops against origin only.
+export type GitOp =
+  | "status"
+  | "diff"
+  | "log"
+  | "branch_list"
+  | "branch_create"
+  | "checkout"
+  | "add"
+  | "commit"
+  | "fetch"
+  | "pull"
+  | "push";
+
+// The arguments of a git call: one op and exactly that op's fields (the handler enforces the
+// per-op field set, the rollback exactly-one precedent). name/from are branch or ref names,
+// paths are workspace-relative, message is the whole commit message as one string.
+export interface GitParams {
+  readonly op: GitOp;
+  readonly name?: string;
+  readonly from?: string;
+  readonly message?: string;
+  readonly paths?: readonly string[];
+  readonly path?: string;
+  readonly staged?: boolean;
+  readonly limit?: number;
+}
+
 // The arguments of a call that takes none.
 export type NoParams = Readonly<Record<string, never>>;
 
 // The arguments of each tool, keyed by tool name.
 export interface ToolParams {
   readonly exec: ExecParams;
+  readonly run_code: RunCodeParams;
   readonly read: ReadParams;
   readonly write: WriteParams;
   readonly edit: EditParams;
@@ -163,6 +417,7 @@ export interface ToolParams {
   readonly lessons_search: LessonsSearchParams;
   readonly lessons_read: KnowledgeNameParams;
   readonly kb_search: KnowledgeSearchParams;
+  readonly git: GitParams;
 }
 
 // The name of a tool, one of the keys of ToolParams.

@@ -46,6 +46,7 @@ import {
   type ResolvedBoot,
 } from "../../src/host/boot.js";
 import { hostToolSetOf, type HostToolSet } from "../../src/omp/host-tools.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const STARTUP_BUDGET_MS = BOOT_BOUNDS.startupBudgetMs;
 const GUARD_STATUS_BUDGET_MS = BOOT_BOUNDS.guardStatusBudgetMs;
@@ -63,9 +64,9 @@ type ReattachState = BootLink;
 // FakeDaemon client. Required mode is the fail-closed policy mode, which is also the policy default; advisory is an explicit opt-in.
 
 const CLOCK_ISO = "2026-10-21T09:30:00.000Z";
-const ACTIVE: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
-const CONNECTING: StateSnapshot = { state: "connecting", reason: "connecting", lastTransitionAt: CLOCK_ISO };
-const UNBOUND: StateSnapshot = { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
+const ACTIVE: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
+const CONNECTING: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "connecting", reason: "connecting", lastTransitionAt: CLOCK_ISO };
+const UNBOUND: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
 const ACTIVE_LABEL = `● ${STATUS_LABELS.active}`;
 const DISCONNECTED_LABEL = `○ ${STATUS_LABELS.disconnected}`;
 const WORKSPACE = "/ws";
@@ -381,7 +382,7 @@ interface FixtureOptions {
   // Bounded re-attach (O4). Omitted means the attach-once behaviour the existing tests pin.
   readonly reattach?: { readonly enabled: boolean; readonly random: () => number };
   // Bounds and callbacks the Phase 22 plugin options add. Omitted means the defaults the existing tests pin.
-  readonly extra?: Pick<RealmPluginOptions, "bounds" | "onAttach" | "onSessionEnd">;
+  readonly extra?: Pick<RealmPluginOptions, "bounds" | "onAttach" | "onSessionEnd" | "startSandboxOff" | "bringDown">;
 }
 
 interface Fixture {
@@ -675,7 +676,7 @@ void test("OMP-01 (b): session shutdown closes the client, never calls down, and
   assert.equal(fixture.daemon.count("call"), 0, "shutdown dispatches no tool");
 
   const paintsAtShutdown = fixture.ui.calls.length;
-  fixture.daemon.snapshot = { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
+  fixture.daemon.snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
   assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "edit" }), { block: true, reason: "realm not started" });
   assert.equal(fixture.ui.calls.length, paintsAtShutdown, "no paint after shutdown");
   assert.equal(fixture.daemon.count("status"), 1, "a refused call after shutdown reads no status");
@@ -687,7 +688,7 @@ void test("OMP-02: every status read paints one shared label across every transi
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
-  fixture.daemon.snapshot = { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
+  fixture.daemon.snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
   await toolCall({ toolName: "edit" });
   fixture.daemon.snapshot = ACTIVE;
   await toolCall({ toolName: "edit" });
@@ -716,7 +717,7 @@ void test("OMP-03: the label alone paints in the one status item on every transi
   const toolCall = toolCallOf(fixture.pi);
 
   const transitions: Array<{ readonly snapshot: StateSnapshot; readonly label: string }> = [
-    { snapshot: { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO }, label: DISCONNECTED_LABEL },
+    { snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO }, label: DISCONNECTED_LABEL },
     { snapshot: ACTIVE, label: ACTIVE_LABEL },
   ];
   for (const transition of transitions) {
@@ -732,7 +733,7 @@ void test("OMP-02: a daemon transition reaches the indicator on the poll, with n
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
-  fixture.daemon.snapshot = { state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
+  fixture.daemon.snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "AGENTOS_CRASH_LOOP", lastTransitionAt: CLOCK_ISO };
   pollOf(fixture.ctx).callback();
   await waitUntil(() => lastLabel(fixture.ui) === DISCONNECTED_LABEL);
   assert.equal(statusTexts(fixture.ui).at(-1), DISCONNECTED_LABEL);
@@ -863,9 +864,9 @@ void test("OMP-05 (c): required mode lets the Realm edit reach the daemon in eve
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
   const toolCall = toolCallOf(fixture.pi);
 
-  fixture.daemon.snapshot = { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
+  fixture.daemon.snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
   assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon gate when unbound");
-  fixture.daemon.snapshot = { state: "stopping", reason: "stopping", lastTransitionAt: CLOCK_ISO };
+  fixture.daemon.snapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "stopping", reason: "stopping", lastTransitionAt: CLOCK_ISO };
   assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon gate when stopping");
   fixture.daemon.snapshot = CONNECTING;
   assert.equal(await toolCall({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon gate when connecting");
@@ -961,6 +962,13 @@ void test("OMP-05 / LOW-01: a tool name the guard cannot classify is refused, ne
   assert.equal(await guardHostToolCall("read", null, toolSetOf(new FakePi())), undefined);
 });
 
+void test("P107: the guard lets an MCP tool through with no session and no daemon read, but still blocks bash and an unlisted tool", async () => {
+  const tools = toolSetOf(new FakePi());
+  assert.equal(await guardHostToolCall("mcp__linear_list_issues", null, tools), undefined);
+  assert.notEqual(await guardHostToolCall("bash", null, tools), undefined);
+  assert.notEqual(await guardHostToolCall("web_search", null, tools), undefined);
+});
+
 void test("OMP-05: the package manifest points at the compiled edge entry (P5-D4)", () => {
   // The compiled test runs from dist/test/omp/, so the repository root is three levels up.
   const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -1053,7 +1061,7 @@ void test("OMP-02 / MED-03: a throwing status write leaves the paint cache stale
     },
     notify() {},
   };
-  const snapshot: StateSnapshot = { state: "error", reason: "STARTUP_BUDGET_EXCEEDED", lastTransitionAt: CLOCK_ISO };
+  const snapshot: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "STARTUP_BUDGET_EXCEEDED", lastTransitionAt: CLOCK_ISO };
 
   assert.throws(() => { renderRealmStatus(ui, snapshot, null, false); }, /rpc transport/);
   renderRealmStatus(ui, snapshot, null, false);
@@ -1068,11 +1076,11 @@ void test("OMP-02 / MED-03: a throwing status write leaves the paint cache stale
 
 // The fail-closed allowlist (docs/integration/omp.md, Enforcement spike rule 1): the read-only built-ins, the Realm tools, and bash,
 // which the tool_call guard refuses with a catalogue code (OMPX-03).
-const FAIL_CLOSED_ALLOWLIST = ["ask", "bash", "checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "glob", "grep", "kb_search", "lessons_read", "lessons_search", "list", "read", "rollback", "skills_list", "skills_read", "status", "todo", "wait", "write"];
+const FAIL_CLOSED_ALLOWLIST = ["ask", "bash", "checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "glob", "grep", "kb_search", "lessons_read", "lessons_search", "list", "read", "rollback", "run_code", "skills_list", "skills_read", "status", "todo", "wait", "write"];
 // Built-ins a fail-closed attach must remove, including web_search (network outside the realm's egress policy).
 // edit is not among them: the Realm edit shares its name and is kept like every Realm tool.
 const REMOVED_BUILTINS = ["ast_edit", "debug", "eval", "lsp", "task", "web_search"];
-const REALM_TOOLS = ["checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "kb_search", "lessons_read", "lessons_search", "list", "read", "rollback", "skills_list", "skills_read", "status", "write"];
+const REALM_TOOLS = ["checkpoint_create", "checkpoint_list", "checkpoint_restore", "edit", "exec", "kb_search", "lessons_read", "lessons_search", "list", "read", "rollback", "run_code", "skills_list", "skills_read", "status", "write"];
 
 function sortedNames(names: readonly string[]): string[] {
   return [...names].sort();
@@ -1084,13 +1092,17 @@ function toolOf(pi: FakePi, name: string): HostToolDefinition {
   return tool;
 }
 
-void test("OMPX-02: the Realm tools register as the fifteen model tools, with no glob tool and retry and heal kept as commands", () => {
+void test("OMPX-02: the Realm tools register as the sixteen model tools, with no glob tool and retry and heal kept as commands", () => {
   const fixture = makeFixture();
   assert.deepEqual(sortedNames([...fixture.pi.tools.keys()]), REALM_TOOLS);
   assert.ok(!fixture.pi.tools.has("glob"), "no glob tool is registered");
   assert.ok(!fixture.pi.tools.has("retry"), "retry is a command, not a tool");
   assert.ok(!fixture.pi.tools.has("heal"), "heal is a command, not a tool");
-  assert.deepEqual([...fixture.pi.commands.keys()], [REALM_RETRY_COMMAND, "realm-heal"], "realm-retry and realm-heal are the only commands");
+  assert.deepEqual(
+    [...fixture.pi.commands.keys()],
+    [REALM_RETRY_COMMAND, "realm-heal", "realm-down", "realm-up", "realm-off", "realm-on"],
+    "retry, heal and the four sandbox-control commands are the only commands",
+  );
   for (const tool of fixture.pi.tools.values()) {
     assert.equal(tool.loadMode, "essential", `${tool.name} is offered to the model`);
     assert.equal(tool.parameters["type"], "object", `${tool.name} declares an object schema`);
@@ -1327,7 +1339,7 @@ function makeRegisteredWorkspace(t: TestContext, mode: PolicyMode): {
   const stateDir = join(base, "state");
   const parsed = validate("policy", { mode, workspaceRoots: [workspace] });
   assert.ok(parsed.ok);
-  const fixture = makeFixture({ cwd: workspace, mode, snapshot: { state: "error", reason: "runner unavailable", lastTransitionAt: CLOCK_ISO } });
+  const fixture = makeFixture({ cwd: workspace, mode, snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "runner unavailable", lastTransitionAt: CLOCK_ISO } });
   const dispatcher = new ToolDispatcher({
     sessionId: "sess-omp-registered",
     boundRoot: bindRoot(workspace),
@@ -1474,7 +1486,7 @@ void test("P16 (e): a status whose mode cannot be read is refused: no host tool 
 
 const POLICY_DENIED_VERDICT: HostToolVerdict = { block: true, reason: "POLICY_DENIED" };
 // Every tool the fake Omp reports once the Realm tools are registered, each name once.
-const EVERY_TOOL: readonly string[] = [...new Set([...OMP_BUILTIN_TOOLS, "exec", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"])];
+const EVERY_TOOL: readonly string[] = [...new Set([...OMP_BUILTIN_TOOLS, "exec", "run_code", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"])];
 
 function sameActive(pi: FakePi, expected: readonly string[]): boolean {
   return sortedNames(pi.getActiveTools()).join(",") === sortedNames(expected).join(",");
@@ -1482,7 +1494,7 @@ function sameActive(pi: FakePi, expected: readonly string[]): boolean {
 
 // A session the guard reads directly, with the client and the mode it last published.
 function sessionOf(fixture: Fixture, client: DaemonClient | null, mode: PolicyMode | null): ActiveSession {
-  return { ctx: fixture.ctx, attachedCwd: fixture.ctx.cwd, tools: fixture.tools, client, mode, timers: new Map(), poll: null, refreshing: false, errorStamp: null, refusal: null, link: "off", reattachCount: 0, wait: null, onLinkLost: null };
+  return { ctx: fixture.ctx, attachedCwd: fixture.ctx.cwd, tools: fixture.tools, sandboxOff: false, client, mode, timers: new Map(), poll: null, refreshing: false, errorStamp: null, refusal: null, link: "off", reattachCount: 0, wait: null, onLinkLost: null };
 }
 
 // The policy mode the plugin last published. With the status unreadable, the Realm write is the one guarded call whose verdict
@@ -2811,4 +2823,168 @@ void test("guard queue-full and pure mismatch paints stay bare with no cause", a
     assert.match(lastDetail(fixture.ui) ?? "", /^POLICY_DENIED$/, `${failure}: the paint stays bare`);
     assert.equal(await retryCommandOf(fixture.pi).handler(), "realm retry refused: POLICY_DENIED", `${failure}: the retry reply stays bare`);
   }
+});
+
+// ---- P105: sandbox-off ----------------------------------------------------------------------------------------------------
+
+function commandOf(pi: FakePi, name: string): RealmRetryCommand {
+  const command = pi.commands.get(name);
+  assert.ok(command !== undefined, `${name} is registered`);
+  return command;
+}
+
+// The daemon calls a session made, without the closes a release adds.
+function daemonTraffic(daemon: FakeDaemon): string[] {
+  return daemon.calls.filter((call) => call !== "close");
+}
+
+void test("P105: /realm-off gives back every owed built-in, the guard passes host tools, and nothing talks to the daemon afterwards", async () => {
+  const fixture = makeFixture({ mode: "fail-closed" });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+  const toolCall = toolCallOf(fixture.pi);
+  assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST), "fail-closed holds the allowlist first");
+  assert.deepEqual(await toolCall({ toolName: "bash" }), POLICY_DENIED_VERDICT);
+  const poll = pollOf(fixture.ctx);
+  const trafficBefore = daemonTraffic(fixture.daemon);
+
+  const reply = await commandOf(fixture.pi, "realm-off").handler();
+
+  assert.match(reply, /^realm sandbox OFF: host tools restored/);
+  assert.ok(sameActive(fixture.pi, EVERY_TOOL), "setActiveTools holds every built-in and every Realm tool again");
+  assert.deepEqual(sortedNames(fixture.tools.removed), [], "nothing is owed");
+  for (const toolName of ["bash", "ast_edit", "eval", "task", "web_search"]) {
+    assert.equal(await toolCall({ toolName }), undefined, `${toolName} passes the guard`);
+  }
+  assert.equal(statusTexts(fixture.ui).at(-1), "○ realm sandbox OFF");
+  assert.deepEqual(fixture.view(), { state: "unbound", mode: null, link: "off", sandboxOff: true });
+  assert.ok(fixture.ctx.cleared.includes(poll.handle), "the repaint poll is cleared");
+  poll.callback();
+  await yieldTurn();
+  assert.deepEqual(daemonTraffic(fixture.daemon), trafficBefore, "a sandbox-off session reads and sends nothing, and down is never a client call");
+  assert.equal(fixture.attachCalls.length, 1, "no attach ran");
+  assert.equal(await retryCommandOf(fixture.pi).handler(), "realm sandbox is OFF; run /realm-on to use the realm");
+  assert.equal(fixture.attachCalls.length, 1, "retry does not attach while the sandbox is off");
+});
+
+void test("P105: while the sandbox is off the Realm tools refuse with REALM_SANDBOX_OFF and reach no daemon", async () => {
+  const fixture = makeFixture({ mode: "fail-closed" });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+  await commandOf(fixture.pi, "realm-off").handler();
+  const refused = { outcome: "refused", code: "REALM_SANDBOX_OFF", retryable: false };
+
+  for (const name of ["write", "edit", "exec"]) {
+    const result = await toolOf(fixture.pi, name).execute("call-1", name === "exec" ? { argv: ["ls"] } : { path: "a.txt", content: "x", oldString: "a", newString: "b" });
+    assert.deepEqual(result.details, { ...refused, tool: name }, `${name} is refused as not sandboxed`);
+    assert.equal(result.isError, true);
+  }
+  assert.deepEqual(fixture.daemon.dispatched, [], "no Realm tool reached the daemon");
+  assert.equal(await toolCallOf(fixture.pi)({ toolName: "edit" }), undefined, "the guard lets the Realm edit through to its own refusal");
+});
+
+void test("P105: /realm-on re-applies the fail-closed removal and re-attaches", async () => {
+  const fixture = makeFixture({ mode: "fail-closed" });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+  await commandOf(fixture.pi, "realm-off").handler();
+  assert.ok(sameActive(fixture.pi, EVERY_TOOL));
+
+  const reply = await commandOf(fixture.pi, "realm-on").handler();
+
+  assert.match(reply, /^realm sandbox ON; realm on: active/);
+  assert.equal(fixture.attachCalls.length, 2, "the session attached again");
+  assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST), "the removal is back");
+  assert.deepEqual(sortedNames(fixture.tools.removed), REMOVED_BUILTINS);
+  assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT, "the guard refuses host tools again");
+  assert.equal(fixture.view().sandboxOff, undefined);
+  assert.equal(lastLabel(fixture.ui), ACTIVE_LABEL);
+  assert.equal(await commandOf(fixture.pi, "realm-on").handler(), "realm sandbox is already ON");
+  assert.equal(fixture.ctx.intervals.length, 2, "the repaint poll is armed again");
+});
+
+void test("P105 regression: a default session whose realm is unbound keeps refusing host tools, never turns itself off, and names the two ways out", async () => {
+  const fixture = makeFixture({ mode: "fail-closed", snapshot: UNBOUND });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitForSettledDetails(fixture);
+  await waitUntil(() => statusTexts(fixture.ui).length > 0 && fixture.daemon.count("status") > 0);
+  await yieldTurn();
+
+  assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT);
+  assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST), "the built-ins stay removed");
+  assert.equal(statusTexts(fixture.ui).at(-1), "○ realm disconnected: realm down — /realm-up to rebind or /realm-off for native Omp");
+  assert.equal(fixture.view().sandboxOff, undefined, "an unbound realm never enters sandbox-off by itself");
+});
+
+void test("P105: /realm-down sends down for the session workspace and then enters sandbox-off", async () => {
+  const downs: string[] = [];
+  const fixture = makeFixture({
+    mode: "fail-closed",
+    extra: {
+      bringDown: (root) => {
+        downs.push(root);
+        return Promise.resolve();
+      },
+    },
+  });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+
+  const reply = await commandOf(fixture.pi, "realm-down").handler();
+
+  assert.deepEqual(downs, [WORKSPACE]);
+  assert.match(reply, /^realm down: realm sandbox OFF/);
+  assert.ok(sameActive(fixture.pi, EVERY_TOOL));
+  assert.equal(fixture.view().sandboxOff, true);
+});
+
+void test("P105: a /realm-down the daemon fails leaves the sandbox on and the guard in force", async () => {
+  const fixture = makeFixture({
+    mode: "fail-closed",
+    extra: { bringDown: () => Promise.reject(makeRealmError("TOOL_TIMEOUT")) },
+  });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+
+  const reply = await commandOf(fixture.pi, "realm-down").handler();
+
+  assert.match(reply, /^realm down failed \(TOOL_TIMEOUT\); the sandbox stays on/);
+  assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST), "no tool came back");
+  assert.deepEqual(await toolCallOf(fixture.pi)({ toolName: "bash" }), POLICY_DENIED_VERDICT);
+  assert.equal(fixture.view().sandboxOff, undefined);
+});
+
+void test("P105: /realm-up rebinds a session that an external down unbound, and leaves sandbox-off when it was off", async () => {
+  const fixture = makeFixture({ mode: "fail-closed" });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+  assert.equal(fixture.attachCalls.length, 1);
+
+  fixture.daemon.snapshot = UNBOUND;
+  assert.match(await commandOf(fixture.pi, "realm-up").handler(), /^realm up: /);
+  assert.equal(fixture.attachCalls.length, 2, "the up ran the attach path again");
+
+  await commandOf(fixture.pi, "realm-off").handler();
+  fixture.daemon.snapshot = ACTIVE;
+  assert.match(await commandOf(fixture.pi, "realm-up").handler(), /^realm up: active/);
+  assert.equal(fixture.attachCalls.length, 3);
+  assert.equal(fixture.view().sandboxOff, undefined);
+  assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST), "up from off re-applies the removal");
+});
+
+void test("P105: a session that starts in sandbox-off attaches and polls nothing, says so, and /realm-on brings the realm up", async () => {
+  const fixture = makeFixture({ mode: "fail-closed", extra: { startSandboxOff: true } });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await yieldTurn();
+
+  assert.deepEqual(fixture.attachCalls, [], "no attach");
+  assert.deepEqual(fixture.ctx.intervals, [], "no poll");
+  assert.deepEqual(statusTexts(fixture.ui), ["○ realm sandbox OFF"]);
+  assert.deepEqual(fixture.ui.notifications, ["realm sandbox OFF at session start; /realm-on to use the realm"]);
+  assert.ok(sameActive(fixture.pi, EVERY_TOOL), "every tool is active");
+  assert.equal(await toolCallOf(fixture.pi)({ toolName: "bash" }), undefined);
+
+  assert.match(await commandOf(fixture.pi, "realm-on").handler(), /^realm sandbox ON; realm on: active/);
+  assert.equal(fixture.attachCalls.length, 1);
+  assert.ok(sameActive(fixture.pi, FAIL_CLOSED_ALLOWLIST));
 });

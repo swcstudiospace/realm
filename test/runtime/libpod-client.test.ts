@@ -10,6 +10,7 @@ import {
   DEFAULT_INFO_TIMEOUT_MS,
   DEFAULT_INFO_TTL_MS,
   DEFAULT_REQUEST_TIMEOUT_MS,
+  DEFAULT_START_TIMEOUT_MS,
   FORCE_REMOVE_STOP_GRACE_SECONDS,
   LibpodClient,
 } from "../../src/runtime/libpod-client.js";
@@ -284,15 +285,25 @@ void test("RT-09: an info reply that never comes fails with PODMAN_MACHINE_DOWN 
   await fake.waitForSocketClose(hung.seq, scaledMs(2000));
 });
 
-void test("RT-09: the default bounds are 5000 ms for requests and 30000 ms for info", () => {
+void test("RT-09: the default bounds are 5000 ms for requests and 30000 ms for info and start", () => {
   assert.equal(DEFAULT_REQUEST_TIMEOUT_MS, 5000);
   assert.equal(DEFAULT_INFO_TIMEOUT_MS, 30000);
+  assert.equal(DEFAULT_START_TIMEOUT_MS, 30000);
 });
 
 void test("RT-09: an invalid infoTimeoutMs is refused with SCHEMA_INVALID", () => {
   for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
     assert.throws(
       () => new LibpodClient("/run/user/1000/podman/podman.sock", { infoTimeoutMs: bad }),
+      (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+    );
+  }
+});
+
+void test("RT-09: an invalid startTimeoutMs is refused with SCHEMA_INVALID", () => {
+  for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.throws(
+      () => new LibpodClient("/run/user/1000/podman/podman.sock", { startTimeoutMs: bad }),
       (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
     );
   }
@@ -620,7 +631,7 @@ void test("RT-09 (R2): the create body mounts the session's scratch volume read-
     readonly volumes: unknown;
     readonly mounts: readonly { readonly type: string; readonly destination: string }[];
   };
-  assert.deepEqual(body.volumes, [{ name: "realm-scratch-sess-1", dest: "/scratch", options: ["rw", "noexec", "nosuid", "nodev"] }]);
+  assert.deepEqual(body.volumes, [{ name: "realm-scratch-sess-1", dest: "/scratch", options: ["rw", "noexec", "nosuid", "nodev", "U"] }]);
   assert.deepEqual(
     body.mounts.filter((mount) => mount.type === "bind").map((mount) => mount.destination),
     ["/workspace", "/realm-state", "/run/openshell/channel"],

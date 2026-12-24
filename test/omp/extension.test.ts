@@ -5,12 +5,13 @@ import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCli } from "../../src/cli/main.js";
-import realmExtension, { reattachEnabledOf } from "../../src/omp/extension.js";
+import realmExtension, { pluginEnabledOf, reattachEnabledOf, pluginToolsOf, sandboxOffOf } from "../../src/omp/extension.js";
 import type { OmpExtensionApi, OmpSessionContext } from "../../src/omp/plugin.js";
 import type { HostToolDefinition } from "../../src/omp/tools.js";
 import { controlSocketPath, sessionIdOfWorkspace } from "../../src/session/paths.js";
 import { publicKeyOfSolanaAddress } from "../../src/capability/did-key.js";
 import { RealmError } from "../../src/core/errors.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 import { BOOT_BOUNDS, resolveBoot } from "../../src/host/boot.js";
 import { defaultManifestFor, parseHostPluginManifest } from "../../src/host/manifest.js";
 import { parseHostBootReport, type HostBootReport } from "../../src/host/boot-report.js";
@@ -21,14 +22,14 @@ const IMAGE = `registry.example.com/realm/workload@sha256:${"0".repeat(64)}`;
 const AT = "2026-10-22T00:00:00.000Z";
 // The status every stand-in control socket answers with: an active, advisory daemon.
 const ACTIVE_STATUS = {
-  snapshot: { state: "active", reason: "realm active", lastTransitionAt: AT },
+  snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "realm active", lastTransitionAt: AT },
   display: { label: "realm active", reason: "realm active", lastTransitionAt: AT },
   mode: "advisory",
 };
 
 // The status a daemon reports while no realm is bound: inactive, advisory.
 const INACTIVE_STATUS = {
-  snapshot: { state: "unbound", reason: "no realm bound", lastTransitionAt: AT },
+  snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "unbound", reason: "no realm bound", lastTransitionAt: AT },
   display: { label: "realm disconnected", reason: "no realm bound", lastTransitionAt: AT },
   mode: "advisory",
 };
@@ -498,14 +499,180 @@ void test("O4 edge: any other REALM_OMP_REATTACH value fails the load with SCHEM
     );
   }
 });
-void test("unset REALM_OMP_ENABLED leaves the plugin off at the entry: 0 tools, 0 handlers, no attach", (t) => {
+void test("unset REALM_OMP_ENABLED with no installed setting leaves the plugin off at the entry: 0 tools, no guard, no attach, one visible notice", (t) => {
   const base = configBase(t);
   const { pi, events } = recordingPi();
-  withProcessEnv({ XDG_CONFIG_HOME: join(base, "config"), REALM_OMP_ENABLED: undefined }, () => {
+  const written: string[] = [];
+  t.mock.method(process.stderr, "write", (chunk: string | Uint8Array): boolean => {
+    written.push(String(chunk));
+    return true;
+  });
+  withProcessEnv({ XDG_CONFIG_HOME: join(base, "config"), REALM_OMP_ENABLED: undefined, REALM_OMP_SANDBOX: undefined }, () => {
     realmExtension(pi);
   });
-  assert.deepEqual(events, [], "unset leaves the plugin off: nothing is registered, so no attach can start");
+  assert.deepEqual(events, ["session_start"], "the only handler is the notice's: no tool_call guard, no attach path");
+  assert.equal(written.filter((line) => line.startsWith("realm plugin disabled: ")).length, 1, "one stderr line");
 });
+
+interface Shown {
+  readonly widgets: string[];
+  readonly notes: string[];
+}
+
+// Runs one session_start in base with a recording UI, so a test reads what the entry painted and noticed.
+function startShown(host: Host, base: string): Shown {
+  const shown: Shown = { widgets: [], notes: [] };
+  const ctx: OmpSessionContext = {
+    cwd: base,
+    ui: {
+      setWidget(_key: string, text: string | string[]): void {
+        shown.widgets.push(Array.isArray(text) ? text.join("\n") : text);
+      },
+      notify(message: string): void {
+        shown.notes.push(message);
+      },
+    },
+    setTimeout: () => ({}),
+    setInterval: () => ({}),
+    clearTimer: () => undefined,
+  };
+  const sessionStart = host.handlers.get("session_start");
+  assert.ok(sessionStart, "a session_start handler is registered");
+  sessionStart({ type: "session_start" }, ctx);
+  return shown;
+}
+
+const mutedStderr = new WeakSet<TestContext>();
+
+// One load of the entry under the given environment and installed setting. stderr is muted so the disabled line stays out of the test log.
+function loadHost(t: TestContext, base: string, env: Readonly<Record<string, string | undefined>>, installed?: unknown): Host {
+  if (!mutedStderr.has(t)) {
+    mutedStderr.add(t);
+    t.mock.method(process.stderr, "write", () => true);
+  }
+  const host = createHost();
+  withProcessEnv({ XDG_CONFIG_HOME: join(base, "config"), REALM_OMP_ENABLED: undefined, REALM_OMP_SANDBOX: undefined, ...env }, () => {
+    realmExtension(host.pi, installed);
+  });
+  return host;
+}
+
+void test("P104: unset REALM_OMP_ENABLED with an installed boot.enabled true registers the Realm tools", (t) => {
+  const host = loadHost(t, configBase(t), {}, { enabled: true });
+  assert.equal(host.tools.size, 16, "the installed setting turns the plugin on");
+  assert.ok(host.handlers.has("tool_call"), "the guard is registered");
+});
+
+void test("P104: REALM_OMP_ENABLED beats the installed setting in both directions", (t) => {
+  const base = configBase(t);
+  assert.equal(loadHost(t, base, { REALM_OMP_ENABLED: "1" }, { enabled: false }).tools.size, 16, "1 turns an installed-off plugin on");
+  assert.equal(loadHost(t, base, { REALM_OMP_ENABLED: "0" }, { enabled: true }).tools.size, 0, "0 turns an installed-on plugin off");
+});
+
+void test("P104: an explicit 0 shows the disabled notice with its reason at session start", (t) => {
+  const base = configBase(t);
+  const host = loadHost(t, base, { REALM_OMP_ENABLED: "0" }, { enabled: true });
+  assert.equal(host.tools.size, 0);
+  assert.equal(host.handlers.has("tool_call"), false, "no guard for a plugin that is off");
+  assert.deepEqual(startShown(host, base).notes, ["realm plugin disabled: REALM_OMP_ENABLED=0"]);
+});
+
+void test("P104: an installed boot.enabled false names itself in the disabled notice", (t) => {
+  const base = configBase(t);
+  const host = loadHost(t, base, {}, { enabled: false });
+  assert.equal(host.tools.size, 0);
+  const { notes, widgets } = startShown(host, base);
+  assert.equal(notes.length, 1);
+  assert.match(notes[0] ?? "", /^realm plugin disabled: the installed Omp manifest has boot\.enabled false/);
+  assert.deepEqual(widgets, [], "an off plugin paints nothing");
+});
+
+void test("P104: a malformed installed boot setting fails the load with SCHEMA_INVALID", (t) => {
+  const base = configBase(t);
+  for (const installed of [{ enabled: "yes" }, { unknown: true }, "on", null]) {
+    assert.throws(
+      () => loadHost(t, base, {}, installed),
+      (error: unknown) => error instanceof Error && /manifest/.test(error.message),
+    );
+  }
+});
+
+void test("pluginEnabledOf: the environment decides when set, else the installed setting, else off", () => {
+  assert.equal(pluginEnabledOf(undefined), false);
+  assert.equal(pluginEnabledOf(undefined, true), true);
+  assert.equal(pluginEnabledOf(undefined, false), false);
+  assert.equal(pluginEnabledOf("1", false), true);
+  assert.equal(pluginEnabledOf("0", true), false);
+  assert.throws(
+    () => pluginEnabledOf("yes", true),
+    (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+  );
+});
+
+void test("P105: sandboxOffOf reads REALM_OMP_SANDBOX first, the marker second, and refuses any other value with SCHEMA_INVALID", () => {
+  assert.equal(sandboxOffOf(undefined, false), false);
+  assert.equal(sandboxOffOf(undefined, true), true, "the marker starts the session off");
+  assert.equal(sandboxOffOf("off", false), true);
+  assert.equal(sandboxOffOf("on", true), false, "an explicit on beats the marker");
+  for (const value of ["", "OFF", "0", "1", "true", " off"]) {
+    assert.throws(
+      () => sandboxOffOf(value, false),
+      (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+      JSON.stringify(value),
+    );
+  }
+});
+
+void test("P105: an invalid REALM_OMP_SANDBOX fails the load with SCHEMA_INVALID before anything registers", (t) => {
+  const base = configBase(t);
+  const host = createHost();
+  t.mock.method(process.stderr, "write", () => true);
+  assert.throws(
+    () => {
+      withProcessEnv({ XDG_CONFIG_HOME: join(base, "config"), REALM_OMP_ENABLED: "1", REALM_OMP_SANDBOX: "maybe" }, () => {
+        realmExtension(host.pi);
+      });
+    },
+    (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+  );
+  assert.equal(host.tools.size, 0);
+  assert.equal(host.handlers.size, 0);
+});
+
+void test("P105: REALM_OMP_SANDBOX=off starts the session in sandbox-off: the off line is painted, no daemon is dialled and a Realm write refuses REALM_SANDBOX_OFF", async (t) => {
+  const base = configBase(t);
+  mkdirSync(join(base, "state", "run"), { recursive: true });
+  const hits: Hit[] = [];
+  const server = await startStub(controlSocketPath(join(base, "state")), (hit) => {
+    hits.push(hit);
+  });
+  t.after(() => {
+    server.close();
+  });
+  const host = loadHost(t, base, { REALM_OMP_ENABLED: "1", REALM_OMP_SANDBOX: "off" });
+  const shown = startShown(host, base);
+  assert.deepEqual(shown.widgets, ["○ realm sandbox OFF"]);
+  assert.deepEqual(shown.notes, ["realm sandbox OFF at session start; /realm-on to use the realm"]);
+  const result = await realmWrite(host).execute("call-1", { path: "notes.txt", content: "x" });
+  assert.deepEqual(result.details, { outcome: "refused", tool: "write", code: "REALM_SANDBOX_OFF", retryable: false });
+  assert.deepEqual(hits, [], "a sandbox-off session sends the daemon nothing");
+  handlersShutdown(host);
+});
+
+void test("P105: the omp-sandbox-off marker in the state directory starts the session in sandbox-off, and REALM_OMP_SANDBOX=on overrides it", (t) => {
+  const base = configBase(t);
+  writeFileSync(join(base, "state", "omp-sandbox-off"), "");
+  const off = loadHost(t, base, { REALM_OMP_ENABLED: "1" });
+  assert.deepEqual(startShown(off, base).widgets, ["○ realm sandbox OFF"]);
+  handlersShutdown(off);
+  const on = loadHost(t, base, { REALM_OMP_ENABLED: "1", REALM_OMP_SANDBOX: "on" });
+  assert.equal(on.tools.size, 16);
+  assert.equal(on.handlers.has("tool_call"), true);
+});
+
+function handlersShutdown(host: Host): void {
+  host.handlers.get("session_shutdown")?.();
+}
 
 void test("a refused attach for a subdirectory of the daemon's project keeps no client: a write with no workspace is refused and never reaches the daemon or the project's files", async (t) => {
   const base = scratchDir(t);
@@ -974,4 +1141,10 @@ void test("OMPR-05: the real entry starts the attach through setImmediate, one t
   recorded[0]?.();
   await pollUntil(() => statuses.some((text) => text.includes("realm active")), "the attach proceeds once the deferral runs");
   assert.ok(hits.length > 0, "the stand-in answered the attach");
+});
+
+void test("P107: REALM_OMP_ALLOW_TOOLS extends the default mcp__* patterns, drops blanks and refuses a bare *", () => {
+  assert.deepEqual(pluginToolsOf(undefined), ["mcp__*"]);
+  assert.deepEqual(pluginToolsOf(" a_tool, ,b_*"), ["mcp__*", "a_tool", "b_*"]);
+  assert.throws(() => pluginToolsOf("a,*"), (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID");
 });

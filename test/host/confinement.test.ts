@@ -18,12 +18,14 @@ const STATE_DIR = "/home/alice/.local/state/realm";
 const CONTROL_SOCKET = `${STATE_DIR}/run/control.sock`;
 const AUDIT_DIR = `${STATE_DIR}/audit`;
 const MUSE_CONFIG_DIR = "/home/alice/.config/muse";
+const TMP_DIR = "/tmp/realm-ssh-tmp-test";
 
 const BASE_INPUT: ConfinementInput = {
   root: ROOT,
   stateDir: STATE_DIR,
   controlSocket: CONTROL_SOCKET,
   home: HOME,
+  tmpDir: TMP_DIR,
   museConfigDir: MUSE_CONFIG_DIR,
   landlockAbi: LANDLOCK_ABI_UNIX_CONNECT_MIN,
 };
@@ -42,30 +44,54 @@ function isWithinOrEqual(parent: string, child: string): boolean {
 
 void test("confinement rules: exact grants for a well-formed session", () => {
   const rules = rulesOf(BASE_INPUT);
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null"]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty"]);
   assert.deepEqual(rules.readOnly, ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", "/proc", MUSE_CONFIG_DIR]);
-  assert.deepEqual(rules.listOnly, ["/", "/home/alice/.config"]);
-  assert.deepEqual(rules.readFiles, []);
   assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
+  assert.deepEqual(rules.listOnly, ["/"]);
+  assert.deepEqual(rules.fileReadOnly, ["/home/alice/.claude/CLAUDE.md"]);
   assert.deepEqual(rules.refer, [
     "/",
     "/home",
     "/home/alice",
     "/home/alice/projects",
     "/dev",
+    "/tmp",
     "/home/alice/.config",
     "/home/alice/.local",
     "/home/alice/.local/state",
     "/home/alice/.local/state/realm",
     "/home/alice/.local/state/realm/run",
+    "/home/alice/.claude",
   ]);
 });
 
-void test("confinement rules: read-write is the root subtree, /tmp and /dev/null only", () => {
+void test("confinement rules: LIST anchor is exactly / and FILE_RO is exactly the personal rules file (muse-bin 1.5.0)", () => {
+  const rules = rulesOf(BASE_INPUT);
+  // The Agent Definition filesystem source enumerates / at startup; a denied listing is
+  // the "Agent Definition filesystem source failed: IoError" death. LIST is listing
+  // only: / joins neither read-only nor read-write, so no file contents widen.
+  assert.deepEqual(rules.listOnly, ["/"]);
+  assert.equal(rules.readOnly.includes("/"), false);
+  assert.equal(rules.readWrite.includes("/"), false);
+  // The runtime host reads <home>/.claude/CLAUDE.md at startup and dies on a denial.
+  // FILE_RO names that one exact file: home and ~/.claude themselves stay ungranted.
+  assert.deepEqual(rules.fileReadOnly, ["/home/alice/.claude/CLAUDE.md"]);
+  assert.equal(rules.readOnly.includes("/home/alice/.claude"), false);
+  assert.equal(rules.readOnly.includes("/home/alice"), false);
+  assert.equal(rules.readWrite.includes("/home/alice/.claude/CLAUDE.md"), false);
+});
+
+void test("confinement rules: the FILE_RO rules file follows home, not museConfigDir", () => {
+  const custom = rulesOf({ ...BASE_INPUT, home: "/srv/home", museConfigDir: "/srv/muse/settings" });
+  assert.deepEqual(custom.fileReadOnly, ["/srv/home/.claude/CLAUDE.md"]);
+  assert.deepEqual(custom.listOnly, ["/"]);
+});
+
+void test("confinement rules: read-write is the root subtree, the private temp dir and the two device files only", () => {
   const rules = rulesOf(BASE_INPUT);
   for (const writable of rules.readWrite) {
     assert.ok(
-      writable === ROOT || writable === "/tmp" || writable === "/dev/null",
+      writable === ROOT || writable === TMP_DIR || writable === "/dev/null" || writable === "/dev/tty",
       `unexpected writable path: ${writable}`,
     );
   }
@@ -128,7 +154,7 @@ void test("confinement rules: ABI below 5 adapts — identical rules minus the C
   assert.deepEqual(result.rules.readWrite, full.readWrite);
   assert.deepEqual(result.rules.readOnly, full.readOnly);
   assert.deepEqual(result.rules.listOnly, full.listOnly);
-  assert.deepEqual(result.rules.readFiles, full.readFiles);
+  assert.deepEqual(result.rules.fileReadOnly, full.fileReadOnly);
   assert.deepEqual(result.rules.refer, full.refer);
   const rendered = renderConfinementRulesFile(result.rules);
   assert.equal(rendered.includes("CONNECT"), false);
@@ -162,7 +188,7 @@ void test("confinement rules: Muse config defaults under home when omitted", () 
 
 void test("confinement rules: trailing slashes normalize away", () => {
   const rules = rulesOf({ ...BASE_INPUT, root: `${ROOT}/` });
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null"]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty"]);
 });
 
 void test("confinement rules file: one KIND path line per grant, newline terminated", () => {
@@ -170,12 +196,14 @@ void test("confinement rules file: one KIND path line per grant, newline termina
   assert.equal(rendered.endsWith("\n"), true);
   const lines = rendered.slice(0, -1).split("\n");
   for (const line of lines) {
-    assert.match(line, /^(RW|RO|FILE_RO|LIST|REFER|CONNECT) \//);
+    assert.match(line, /^(RW|RO|REFER|LIST|FILE_RO|CONNECT) \//);
   }
   assert.equal(lines.includes(`RW ${ROOT}`), true);
   assert.equal(lines.includes(`RO ${MUSE_CONFIG_DIR}`), true);
   assert.equal(lines.includes(`CONNECT ${CONTROL_SOCKET}`), true);
   assert.equal(lines.includes("REFER /"), true);
+  assert.equal(lines.includes("LIST /"), true);
+  assert.equal(lines.includes("FILE_RO /home/alice/.claude/CLAUDE.md"), true);
 });
 
 void test("confinement rules: malformed inputs throw SchemaInvalidError", () => {
@@ -202,7 +230,7 @@ void test("confinement rules: the agent binary dir is granted read-only, never w
 
 void test("confinement rules: the agent state dir joins read-write and nothing else widens", () => {
   const rules = rulesOf({ ...BASE_INPUT, agentBinDir: AGENT_BIN_DIR, agentStateDir: AGENT_STATE_DIR });
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", AGENT_STATE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty", AGENT_STATE_DIR]);
   assert.deepEqual(rules.readOnly, [
     "/usr",
     "/bin",
@@ -257,7 +285,7 @@ const MUSE_SSH_ACTIVE_DIR = `${STATE_DIR}/hosts/muse-ssh-active`;
 
 void test("confinement rules: the muse-ssh active dir is the only writable stateDir subtree, REFER on ancestors", () => {
   const rules = rulesOf({ ...BASE_INPUT, museSshActiveDir: MUSE_SSH_ACTIVE_DIR });
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty", MUSE_SSH_ACTIVE_DIR]);
   // Ancestors carry REFER only: the stateDir itself stays unwritable.
   assert.equal(rules.refer.includes(STATE_DIR), true);
   assert.equal(rules.refer.includes(`${STATE_DIR}/hosts`), true);
@@ -312,7 +340,7 @@ void test("confinement rules: a muse-ssh active dir overlapping the root or a re
   assert.match(overSocket.reason, /control socket is inside the muse-ssh active marker directory/);
 });
 
-void test("confinement rules: /dev/null is the only writable device, never the /dev directory", () => {
+void test("confinement rules: /dev/null and /dev/tty are the only writable devices, never the /dev directory", () => {
   const rules = rulesOf({
     ...BASE_INPUT,
     agentBinDir: AGENT_BIN_DIR,
@@ -320,74 +348,26 @@ void test("confinement rules: /dev/null is the only writable device, never the /
     museSshActiveDir: MUSE_SSH_ACTIVE_DIR,
   });
   assert.equal(rules.readWrite.includes("/dev/null"), true);
+  // /dev/tty: the agent opens its controlling terminal O_RDWR from startup through
+  // teardown; denied, a no-terminal arrival dies with a fatal os error 13 crash at EOF
+  // instead of exiting cleanly (muse-bin 1.5.0, strace + crash-report evidence).
+  assert.equal(rules.readWrite.includes("/dev/tty"), true);
   assert.equal(rules.readWrite.includes("/dev"), false);
-  // /dev needs REFER (traversal) so Landlock can reach /dev/null.
+  // /dev needs REFER (traversal) so Landlock can reach the device files.
   assert.equal(rules.refer.includes("/dev"), true);
   assert.deepEqual(
     rules.readWrite.filter((writable) => writable.startsWith("/dev")),
-    ["/dev/null"],
+    ["/dev/null", "/dev/tty"],
   );
   // Every existing grant is unchanged alongside the device file.
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
   assert.equal(rules.readOnly.includes(AGENT_BIN_DIR), true);
   assert.equal(rules.readWrite.includes(AGENT_BIN_DIR), false);
   const rendered = renderConfinementRulesFile(rules);
   assert.equal(rendered.includes("RW /dev/null\n"), true);
-  assert.equal(rendered.includes("RW /dev\n"), false);
-  assert.equal(rendered.includes("REFER /dev\n"), true);
-});
-
-void test("confinement rules: /dev/tty joins read-write only under the muse-ssh terminal grant, exact file only", () => {
-  // Without the grant the narrow shape is unchanged: /dev/null stays the only writable device.
-  const base = rulesOf(BASE_INPUT);
-  assert.equal(base.readWrite.includes("/dev/tty"), false);
-  assert.deepEqual(
-    rulesOf({ ...BASE_INPUT, grantTerminalDevice: false }).readWrite,
-    [ROOT, "/tmp", "/dev/null"],
-  );
-  // With the grant (the muse-ssh ssh-session shape) the exact terminal device sits beside
-  // /dev/null; never the /dev directory and never a /dev/pts subtree.
-  const rules = rulesOf({
-    ...BASE_INPUT,
-    agentBinDir: AGENT_BIN_DIR,
-    agentStateDir: AGENT_STATE_DIR,
-    museSshActiveDir: MUSE_SSH_ACTIVE_DIR,
-    writeDenyRootRead: true,
-    grantTerminalDevice: true,
-  });
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", "/dev/tty", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
-  assert.equal(rules.readWrite.includes("/dev"), false);
-  assert.equal(rules.readWrite.some((writable) => writable.startsWith("/dev/pts")), false);
-  assert.equal(rules.refer.includes("/dev"), true);
-  const rendered = renderConfinementRulesFile(rules);
   assert.equal(rendered.includes("RW /dev/tty\n"), true);
   assert.equal(rendered.includes("RW /dev\n"), false);
-  assert.equal(rendered.includes("/dev/pts"), false);
-});
-
-void test("confinement rules: LIST anchors are / and the Muse config parent only, never read-file", () => {
-  const rules = rulesOf(BASE_INPUT);
-  // Exactly the two Agent Definition anchor directories, derived from the normalized config dir.
-  assert.deepEqual(rules.listOnly, ["/", "/home/alice/.config"]);
-  // File contents under the anchors stay denied: a sibling config secret is neither read-only
-  // nor writable, and neither anchor itself carries a read-file grant.
-  const siblingSecret = "/home/alice/.config/other-app/secret.txt";
-  assert.equal(rules.readOnly.includes(siblingSecret), false);
-  assert.equal(rules.readWrite.includes(siblingSecret), false);
-  assert.equal(rules.readOnly.includes("/"), false);
-  assert.equal(rules.readOnly.includes("/home/alice/.config"), false);
-  const rendered = renderConfinementRulesFile(rules);
-  assert.equal(rendered.includes("LIST /\n"), true);
-  assert.equal(rendered.includes("LIST /home/alice/.config\n"), true);
-  assert.equal(rendered.includes("RO /\n"), false);
-  assert.equal(rendered.includes("RO /home/alice/.config\n"), false);
-});
-
-void test("confinement rules: the LIST anchor follows a non-default Muse config dir and dedupes at /", () => {
-  const custom = rulesOf({ ...BASE_INPUT, museConfigDir: "/xdg/muse" });
-  assert.deepEqual(custom.listOnly, ["/", "/xdg"]);
-  const atRoot = rulesOf({ ...BASE_INPUT, museConfigDir: "/muse" });
-  assert.deepEqual(atRoot.listOnly, ["/"]);
+  assert.equal(rendered.includes("REFER /dev\n"), true);
 });
 
 void test("confinement rules: malformed agent dirs throw SchemaInvalidError", () => {
@@ -411,7 +391,7 @@ const STARTUP_FILES = [
 
 void test("confinement rules: startup sources are exact FILE_RO grants, deduped, never a subtree", () => {
   const rules = rulesOf({ ...BASE_INPUT, startupReadFiles: [...STARTUP_FILES, STARTUP_FILES[1] as string] });
-  assert.deepEqual(rules.readFiles, STARTUP_FILES);
+  assert.deepEqual(rules.fileReadOnly, STARTUP_FILES);
   // No subtree grant widens to the containing directories: sibling files stay denied.
   for (const dir of ["/home/alice/.claude", "/home/alice/.claude/skills", "/home/alice/.agents/skills"]) {
     assert.equal(rules.readOnly.includes(dir), false, `read-only subtree widened to ${dir}`);
@@ -428,7 +408,7 @@ void test("confinement rules: startup sources are exact FILE_RO grants, deduped,
   }
   // ABI 4 parity: FILE_RO needs no newer ABI, only the CONNECT leg drops.
   const abi4 = availableOf({ ...BASE_INPUT, landlockAbi: 4, startupReadFiles: STARTUP_FILES });
-  assert.deepEqual(abi4.rules.readFiles, STARTUP_FILES);
+  assert.deepEqual(abi4.rules.fileReadOnly, STARTUP_FILES);
   assert.equal(renderConfinementRulesFile(abi4.rules).includes("FILE_RO"), true);
   assert.equal(renderConfinementRulesFile(abi4.rules).includes("CONNECT"), false);
 });
@@ -462,7 +442,7 @@ void test("confinement rules: a startup source inside the writable root drops, i
     root: "/home/alice/.claude",
     startupReadFiles: STARTUP_FILES,
   });
-  assert.deepEqual(covered.readFiles, [STARTUP_FILES[2], STARTUP_FILES[3], STARTUP_FILES[4], STARTUP_FILES[5]]);
+  assert.deepEqual(covered.fileReadOnly, [STARTUP_FILES[2], STARTUP_FILES[3], STARTUP_FILES[4], STARTUP_FILES[5]]);
   // A source inside the daemon state directory can never be granted readable there.
   const result = buildConfinementRules({
     ...BASE_INPUT,
@@ -588,10 +568,10 @@ void test("confinement rules: write-deny model grants RO / and drops every cover
   };
   const rules = rulesOf(input);
   assert.deepEqual(rules.readOnly, ["/"]);
-  assert.deepEqual(rules.readFiles, []);
+  assert.deepEqual(rules.fileReadOnly, []);
   assert.deepEqual(rules.listOnly, []);
   // The write set is exactly the pre-model RW set: the model widens reads only.
-  assert.deepEqual(rules.readWrite, [ROOT, "/tmp", "/dev/null", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
   assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
   assert.equal(rules.refer.includes("/"), true);
   assert.equal(rules.refer.includes(STATE_DIR), true);
@@ -611,8 +591,8 @@ void test("confinement rules: write-deny model grants RO / and drops every cover
   assert.equal(rendered.includes("RW /\n"), false);
   // Control: the same input without the flag keeps the narrow per-path shape exactly.
   const narrow = rulesOf({ ...input, writeDenyRootRead: false });
-  assert.deepEqual(narrow.readFiles, STARTUP_FILES);
-  assert.deepEqual(narrow.listOnly, ["/", "/home/alice/.config"]);
+  assert.deepEqual(narrow.fileReadOnly, STARTUP_FILES);
+  assert.deepEqual(narrow.listOnly, ["/"]);
   for (const path of ["/usr", "/proc", MUSE_CONFIG_DIR, AGENT_BIN_DIR, INSTALL_DIST, INSTALL_NM]) {
     assert.equal(narrow.readOnly.includes(path), true, `narrow shape lost read-only grant: ${path}`);
   }
@@ -656,7 +636,7 @@ void test("confinement rules: write-deny model keeps closed-set validation and t
   const abi4 = availableOf({ ...BASE_INPUT, landlockAbi: 4, writeDenyRootRead: true, startupReadFiles: STARTUP_FILES });
   assert.equal(abi4.connect, false);
   assert.deepEqual(abi4.rules.readOnly, ["/"]);
-  assert.deepEqual(abi4.rules.readFiles, []);
+  assert.deepEqual(abi4.rules.fileReadOnly, []);
   const rendered4 = renderConfinementRulesFile(abi4.rules);
   assert.equal(rendered4.includes("RO /\n"), true);
   assert.equal(rendered4.includes("CONNECT"), false);
@@ -668,7 +648,7 @@ void test("confined launcher: FILE_RO reads exact startup files; sibling secret 
     t.skip("no C compiler for the real-artifact launcher probe");
     return;
   }
-  // The fixture home must sit outside every read-write grant the rules render (root, /tmp),
+  // The fixture home must sit outside every read-write grant the rules render (root, tmpDir),
   // or the sibling-secret denial below would be masked by the wider grant.
   const home = mkdtempSync(join(process.cwd(), ".confinement-fileroprobe-"));
   try {
@@ -676,6 +656,7 @@ void test("confined launcher: FILE_RO reads exact startup files; sibling secret 
     mkdirSync(skillDir, { recursive: true });
     mkdirSync(join(home, "ws"), { recursive: true });
     mkdirSync(join(home, "state", "run"), { recursive: true });
+    mkdirSync(join(home, "tmp"));
     const skill = join(skillDir, "SKILL.md");
     const secret = join(skillDir, "secret.txt");
     const rulesMd = join(home, ".claude", "CLAUDE.md");
@@ -702,6 +683,7 @@ void test("confined launcher: FILE_RO reads exact startup files; sibling secret 
       stateDir: join(home, "state"),
       controlSocket,
       home,
+      tmpDir: join(home, "tmp"),
       landlockAbi: abi,
     };
     const runCat = (rendered: string, target: string) => {
@@ -727,6 +709,15 @@ void test("confined launcher: FILE_RO reads exact startup files; sibling secret 
     // FILE_RO on a directory fails closed (exit 97), never widened to a subtree read.
     const onDir = runCat(`FILE_RO ${skillDir}\n`, skill);
     assert.equal(onDir.status, 97);
+    // Rules over an inherited descriptor: a whole stream applies, a cut one never does.
+    const overFd = (rendered: string) =>
+      spawnSync("/bin/sh", ["-c", 'printf %s "$1" | "$2" --rules-fd 3 /bin/cat "$3" 3<&0', "sh", rendered, launcher, skill], {
+        encoding: "utf8",
+      });
+    const streamed = overFd(granted);
+    assert.equal(streamed.status, 0, streamed.stderr);
+    assert.match(streamed.stdout, /PUBLIC-SKILL/);
+    assert.equal(overFd(granted.slice(0, -1)).status, 97);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -738,12 +729,13 @@ void test("confined launcher: RO /proc and install dirs read; sibling secret and
     t.skip("no C compiler for the real-artifact launcher probe");
     return;
   }
-  // The fixture home must sit outside every read-write grant the rules render (root, /tmp),
+  // The fixture home must sit outside every read-write grant the rules render (root, tmpDir),
   // or the sibling-secret denial below would be masked by the wider grant.
   const home = mkdtempSync(join(process.cwd(), ".confinement-procprobe-"));
   try {
     const installDist = join(home, "install", "dist");
     mkdirSync(installDist, { recursive: true });
+    mkdirSync(join(home, "tmp"));
     mkdirSync(join(home, "ws"), { recursive: true });
     mkdirSync(join(home, "state", "run"), { recursive: true });
     const codeFile = join(installDist, "main.js");
@@ -770,6 +762,7 @@ void test("confined launcher: RO /proc and install dirs read; sibling secret and
       stateDir: join(home, "state"),
       controlSocket,
       home,
+      tmpDir: join(home, "tmp"),
       landlockAbi: abi,
       installReadDirs: [installDist],
     };
@@ -819,7 +812,7 @@ void test("confined launcher: write-deny RO / reads everywhere, writes union ont
   // Fixture dirs mimic the host layout: a config-like tree and a settings-like tree sit
   // outside every RW grant, beneath the RO / subtree the model grants.
   const home = mkdtempSync(join(process.cwd(), ".confinement-writedenyprobe-"));
-  const tmpProbe = `/tmp/realm-writedeny-probe-${String(process.pid)}`;
+  const sharedTmpProbe = `/tmp/realm-writedeny-probe-${String(process.pid)}`;
   try {
     const ws = join(home, "ws");
     const stateDir = join(home, "state");
@@ -832,7 +825,8 @@ void test("confined launcher: write-deny RO / reads everywhere, writes union ont
     const skill = join(skillDir, "SKILL.md");
     const rulesMd = join(home, ".claude", "CLAUDE.md");
     const installDist = join(home, "install", "dist");
-    for (const dir of [ws, join(stateDir, "run"), markerDir, agentStateDir, museConfigDir, skillDir, installDist]) {
+    const tmpDir = join(home, "tmp");
+    for (const dir of [ws, tmpDir, join(stateDir, "run"), markerDir, agentStateDir, museConfigDir, skillDir, installDist]) {
       mkdirSync(dir, { recursive: true });
     }
     mkdirSync(join(home, ".config", "realm"), { recursive: true });
@@ -861,6 +855,7 @@ void test("confined launcher: write-deny RO / reads everywhere, writes union ont
       stateDir,
       controlSocket,
       home,
+      tmpDir,
       museConfigDir,
       agentStateDir,
       museSshActiveDir: markerDir,
@@ -894,14 +889,14 @@ void test("confined launcher: write-deny RO / reads everywhere, writes union ont
       join(ws, "probe.txt"),
       join(markerDir, "probe.txt"),
       join(agentStateDir, "probe.txt"),
-      tmpProbe,
+      join(tmpDir, "probe.txt"),
     ]) {
       const allowed = runWith(granted, ["/bin/sh", "-c", `echo x > ${target}`]);
       assert.equal(allowed.status, 0, `${target}: ${allowed.stderr}`);
     }
     const devNull = runWith(granted, ["/bin/sh", "-c", "echo x > /dev/null"]);
     assert.equal(devNull.status, 0, devNull.stderr);
-    for (const target of [realmConfigFile, settingsProbe, join(museConfigDir, "new-file.txt"), join(stateDir, "probe.txt")]) {
+    for (const target of [realmConfigFile, settingsProbe, join(museConfigDir, "new-file.txt"), join(stateDir, "probe.txt"), sharedTmpProbe]) {
       const denied = runWith(granted, ["/bin/sh", "-c", `echo x >> ${target}`]);
       assert.notEqual(denied.status, 0, `write unexpectedly allowed: ${target}`);
     }
@@ -911,7 +906,7 @@ void test("confined launcher: write-deny RO / reads everywhere, writes union ont
     }
   } finally {
     rmSync(home, { recursive: true, force: true });
-    rmSync(tmpProbe, { force: true });
+    rmSync(sharedTmpProbe, { force: true });
   }
 });
 
@@ -935,7 +930,8 @@ void test("confined launcher: RW /dev/tty restores the tolerated ENXIO path with
     const ws = join(home, "ws");
     const stateDir = join(home, "state");
     const museConfigDir = join(home, ".config", "muse");
-    for (const dir of [ws, join(stateDir, "run"), museConfigDir]) {
+    const tmpDir = join(home, "tmp");
+    for (const dir of [ws, tmpDir, join(stateDir, "run"), museConfigDir]) {
       mkdirSync(dir, { recursive: true });
     }
     const controlSocket = join(stateDir, "run", "control.sock");
@@ -958,6 +954,7 @@ void test("confined launcher: RW /dev/tty restores the tolerated ENXIO path with
       stateDir,
       controlSocket,
       home,
+      tmpDir,
       museConfigDir,
       writeDenyRootRead: true,
       landlockAbi: abi,
@@ -975,13 +972,12 @@ void test("confined launcher: RW /dev/tty restores the tolerated ENXIO path with
         { encoding: "utf8" },
       );
     };
-    const denied = runOpeningTty(renderConfinementRulesFile(rulesOf(baseInput)));
+    const granting = renderConfinementRulesFile(rulesOf(baseInput));
+    const denied = runOpeningTty(granting.replace("RW /dev/tty\n", ""));
     assert.notEqual(denied.status, 0);
     assert.notEqual(denied.status, 97, denied.stderr);
     assert.match(denied.stderr, /Permission denied/);
-    const granted = runOpeningTty(
-      renderConfinementRulesFile(rulesOf({ ...baseInput, grantTerminalDevice: true })),
-    );
+    const granted = runOpeningTty(granting);
     assert.notEqual(granted.status, 0);
     assert.notEqual(granted.status, 97, granted.stderr);
     assert.equal(granted.stderr.includes("landlock-launch:"), false, granted.stderr);

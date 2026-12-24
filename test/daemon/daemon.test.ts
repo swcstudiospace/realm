@@ -20,6 +20,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { spawn } from "node:child_process";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -53,8 +54,8 @@ import { listWorkspaceEntryIds, workspaceRegistryDirOf, writeWorkspaceEntry } fr
 import { HYDRATE_CONCURRENCY } from "../../src/lifecycle/bounds.js";
 import { bindRoot, PinnedRoot } from "../../src/fs/root.js";
 import type { PodmanProbeResult } from "../../src/runtime/podman-probe.js";
-import { controlSocketPath } from "../../src/session/paths.js";
-import { currentBootId } from "../../src/session/proc-identity.js";
+import { bindingLockPathOf, controlSocketPath } from "../../src/session/paths.js";
+import { currentBootId, startTicksOf } from "../../src/session/proc-identity.js";
 import { writeRunnerRecord } from "../../src/session/runner-record.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import { FakeExecutionService } from "../support/fake-execution.js";
@@ -75,6 +76,7 @@ import { OCI_CONFIG_PATH, STATIC_DIR } from "../runtime/seccomp-fixtures.js";
 import type { LibpodInspect } from "../../src/runtime/libpod-client.js";
 import type { SessionContainers } from "../../src/runtime/session-execution.js";
 import type { State } from "../../src/core/states.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 // The digest the test image is pinned to. A survivor's inspect reports it as its image digest.
 const IMAGE_DIGEST = `sha256:${"0".repeat(64)}`;
@@ -691,6 +693,10 @@ void test("CRASH-01, CRASH-02, CRASH-04: startDaemon sweeps orphan temp files, r
       failures: 0,
       failureCodes: [],
       unattributedRecordCodes: ["SCHEMA_INVALID"],
+      reconciled: 0,
+      reconcileFailed: 0,
+      reconcileFailureCodes: [],
+      reconcileFailures: [],
     },
   ]);
 
@@ -811,6 +817,10 @@ void test("CRASH-04: a reap that fails after removing a container still reports 
       unattributedRecordCodes: [],
       reapFailure: "REALM_STOPPING",
       failures: 1,
+      reconciled: 0,
+      reconcileFailed: 0,
+      reconcileFailureCodes: [],
+      reconcileFailures: [],
     },
   ]);
 });
@@ -1227,7 +1237,7 @@ void test("OBS-02: up logs the catalogue code when create returns an error snaps
     buildHandle: (handleOptions) => {
       const handle = buildDaemonHandle(handleOptions);
       handle.controller.create = () =>
-        Promise.resolve({
+        Promise.resolve({ contractVersion: LIFECYCLE_CONTRACT_VERSION, 
           state: "error",
           reason: "OPENSHELL_START_FAILED",
           lastTransitionAt: CLOCK_ISO,
@@ -1260,7 +1270,7 @@ void test("OBS-02: a probe that resolves in error is logged", async (t) => {
   t.after(() => cleanupDaemon(daemon));
   const up = await sendRequest(daemon.socketPath, { id: "u1", method: "up", params: { workspaceRoot: fixture.ws } });
   assert.equal(snapshotStateOf(up), "active");
-  entryOf(daemon, fixture).handle.controller.probe = () => Promise.resolve({
+  entryOf(daemon, fixture).handle.controller.probe = () => Promise.resolve({ contractVersion: LIFECYCLE_CONTRACT_VERSION, 
     state: "error",
     reason: "OPENSHELL_GATEWAY_LOST",
     lastTransitionAt: CLOCK_ISO,
@@ -1914,7 +1924,7 @@ void test("OBS-03: a probe that returns probe failed is counted", async (t) => {
   t.after(() => cleanupDaemon(daemon));
   const up = await sendRequest(daemon.socketPath, { id: "u1", method: "up", params: { workspaceRoot: fixture.ws } });
   assert.equal(snapshotStateOf(up), "active");
-  entryOf(daemon, fixture).handle.controller.probe = () => Promise.resolve({
+  entryOf(daemon, fixture).handle.controller.probe = () => Promise.resolve({ contractVersion: LIFECYCLE_CONTRACT_VERSION, 
     state: "error",
     reason: "probe failed",
     lastTransitionAt: "2026-01-01T00:00:00.000Z",
@@ -3088,6 +3098,75 @@ void test("startup with a verified survivor: the session is adopted, its record 
   const status = await sendRequest(daemon.socketPath, { id: "v-status", method: "status", params: selectedBy(fixture.ws) });
   assert.equal(snapshotStateOf(status), "active");
   await sendRequest(daemon.socketPath, { id: "v-down", method: "down", params: selectedBy(fixture.ws) });
+  await awaitDone(daemon);
+});
+
+void test("SPE-51270: startup with a CBIND-kept record: the seed handover builds its entry and the reconcile flight runs", async (t) => {
+  const fixture = makeDirs();
+  const sessionId = sessionOf(fixture);
+  // A previous daemon stopped while a client still bound this session, and its container did not survive: the record
+  // names a container no listing names, its workspace entry holds its pin, and its binding lock is live. The reap keeps
+  // the record (CBIND); the startup seed must drive it back through the daemon's own handover wiring — the registry
+  // cleanup must not remove the entry the handover builds from, and the flight must actually run.
+  const store = new SessionStore(fixture.stateDir);
+  store.save(
+    {
+      realmId: `realm-${sessionId}`,
+      sessionId,
+      workspaceRoot: fixture.ws,
+      state: "error",
+      controlSocketPath: controlSocketPath(fixture.stateDir),
+      containerId: "c-gone",
+    },
+    null,
+  );
+  writeWorkspaceEntry(fixture.stateDir, bindRoot(fixture.ws), sessionId);
+  // The binder is the previous generation, a separate process: alive across the reap (so the record is kept), and
+  // it dies while the seed flight's create waits on the binding — the drain shape that produces kept records — so
+  // the flight takes the binding over and drives the session back. A binder that never released could not be
+  // created over, by the single-binder rule.
+  const binder = spawn("sleep", ["30"], { stdio: "ignore" });
+  t.after(() => {
+    binder.kill("SIGKILL");
+  });
+  const binderPid = binder.pid;
+  assert.ok(binderPid !== undefined, "the binder process started");
+  const lockPath = bindingLockPathOf(fixture.stateDir, sessionId);
+  mkdirSync(dirname(lockPath), { recursive: true });
+  writeFileSync(
+    lockPath,
+    `${JSON.stringify({
+      schema: 1,
+      pid: binderPid,
+      startTicks: String(startTicksOf(binderPid) ?? 0),
+      bootId: currentBootId() ?? "",
+      sessionId,
+      dev: 1,
+      ino: 2,
+    })}\n`,
+  );
+  const reports: StartupReport[] = [];
+  const parts = daemonParts(fixture, {
+    reconcile: { delaysMs: [] },
+    onStartup: (report) => {
+      reports.push(report);
+    },
+  });
+  const daemon = await startDaemon(parts.options);
+  t.after(() => cleanupDaemon(daemon));
+  const report = firstReport(reports);
+  assert.equal(report.recordsDeleted, 0, "the kept record is not deleted");
+  assert.equal(report.registryEntriesRemoved, 0, "the kept session's registry entry survives the cleanup");
+  assert.equal(report.reconciled, 1, "the seed flight recovers the kept session");
+  assert.equal(report.reconcileFailed, 0);
+  assert.deepEqual(report.reconcileFailures, []);
+  const tools = auditLinesOf(fixture, sessionId).map((line) => line.tool);
+  assert.ok(tools.includes("reconcile.begin"), "the flight opened its audit pair");
+  assert.ok(tools.includes("reconcile.end"), "the flight closed its audit pair");
+  assert.equal(stateOf(daemon, sessionId), "active", "the kept session is driven back to active");
+  const status = await sendRequest(daemon.socketPath, { id: "sk-status", method: "status", params: selectedBy(fixture.ws) });
+  assert.equal(snapshotStateOf(status), "active", "the recovered session resolves over the control channel");
+  await sendRequest(daemon.socketPath, { id: "sk-down", method: "down", params: selectedBy(fixture.ws) });
   await awaitDone(daemon);
 });
 

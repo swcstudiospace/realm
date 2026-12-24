@@ -79,6 +79,10 @@ export interface SelectiveReapResult<Property extends string = string> {
   // Records deleted. The cause is "unreadable" (the record could not be loaded), "no-container" (no candidate names its
   // container) or "verdict-failed" (its container failed the verdict and was removed).
   readonly deleted: readonly { readonly sessionId: string; readonly cause: string }[];
+  // Records kept by the binding precondition (CBIND) that no candidate names a container for: neither adopted nor
+  // deleted, with the state the record was kept in. The daemon's startup reconcile (SPE-51270) is handed these, so a
+  // bound session whose container did not survive is driven back instead of forgotten.
+  readonly kept: readonly { readonly sessionId: string; readonly state: SessionRecord["state"] }[];
   readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number };
 }
 
@@ -91,6 +95,7 @@ interface SweepPlan<Property extends string = string> {
   readonly adopted: SelectiveReapResult["adopted"];
   readonly removed: SelectiveReapResult<Property>["removed"];
   readonly deleted: SelectiveReapResult["deleted"];
+  readonly kept: SelectiveReapResult["kept"];
 }
 
 // Runs the selective reap. The sweep never deletes a record: the records are deleted here, only after the sweep has resolved
@@ -112,6 +117,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
     adopted: plan.adopted,
     removed: plan.removed,
     deleted: plan.deleted,
+    kept: plan.kept,
     counts: { adopted: plan.adopted.length, removed: plan.removed.length, deleted: plan.deleted.length },
   };
 }
@@ -169,6 +175,7 @@ async function judge<Property extends string>(
   const adopted: { sessionId: string; containerId: string }[] = [];
   const removed = new Map<string, Property | "no-record">();
   const deleted: { sessionId: string; cause: string }[] = [];
+  const kept: { sessionId: string; state: SessionRecord["state"] }[] = [];
   for (const { sessionId, record } of records) {
     // Cross-process binding precondition (CBIND, D-87 extended): a session with a live binder is kept.
     // The reap deletes no binding lock file of an adopted session; takeover handles the rest.
@@ -179,6 +186,10 @@ async function judge<Property extends string>(
       if (candidate !== undefined) {
         named.add(candidate.containerId);
         adopted.push({ sessionId, containerId: candidate.containerId });
+      } else if (record !== undefined) {
+        // Kept by the precondition but with no container to adopt: the record survives, and the keep is
+        // reported so the daemon can drive the session back (SPE-51270).
+        kept.push({ sessionId, state: record.state });
       }
       continue;
     }
@@ -209,6 +220,7 @@ async function judge<Property extends string>(
     adopted,
     removed: [...removed].map(([containerId, cause]) => ({ containerId, cause })),
     deleted,
+    kept,
   };
 }
 

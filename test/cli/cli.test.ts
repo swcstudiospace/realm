@@ -31,6 +31,7 @@ import { validate, type Policy } from "../../src/contract/validate.js";
 import { removeWorkspaceEntry, writeWorkspaceEntry } from "../../src/session/workspace-registry.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import { boundedWait, pollUntil, scaledMs, testTimeout } from "../support/timing.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 // This file runs from dist/test/cli, so three levels up is the package root.
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -103,7 +104,7 @@ function okVersion(): Promise<{ exitCode: number; stdout: string }> {
 // A complete status (the shape the real client validates). The status a fake answers after the probe names the selection's own
 // root and session id, and reports what the last up reported, because the boot readback after up reads it.
 const STATUS: DaemonStatus = {
-  snapshot: { state: "active", reason: "realm active", lastTransitionAt: "2026-10-22T00:00:00.000Z" },
+  snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "realm active", lastTransitionAt: "2026-10-22T00:00:00.000Z" },
   display: { label: "realm active", reason: "realm active", lastTransitionAt: "2026-10-22T00:00:00.000Z" },
   mode: "advisory",
   sessionId: "p0123456789ab",
@@ -883,7 +884,7 @@ void test("a failed realm mcp up writes the code and the daemon log path to stde
 
 // The up reply an active realm returns, in the DaemonStatus shape the client validates.
 const ACTIVE_DAEMON_STATUS: DaemonStatus = {
-  snapshot: { state: "active", reason: "realm active", lastTransitionAt: "2026-10-22T00:00:00.000Z" },
+  snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "realm active", lastTransitionAt: "2026-10-22T00:00:00.000Z" },
   display: { label: "realm active", reason: "realm active", lastTransitionAt: "2026-10-22T00:00:00.000Z" },
   mode: "advisory",
   sessionId: "p0123456789ab",
@@ -941,7 +942,7 @@ void test("realm acp attaches with up for the workspace, forwards _realm/tool to
 void test("realm acp exits 1 with the refusal code on stderr when up leaves the realm not active, and writes no frames (CLI-01)", async () => {
   const notActive: DaemonStatus = {
     ...ACTIVE_DAEMON_STATUS,
-    snapshot: { state: "error", reason: "AGENTOS_NOT_CONFIGURED", lastTransitionAt: "2026-10-22T00:00:00.000Z" },
+    snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "AGENTOS_NOT_CONFIGURED", lastTransitionAt: "2026-10-22T00:00:00.000Z" },
   };
   const daemon = fakeDaemon({ probes: [true], up: () => Promise.resolve(notActive) });
   const input = new PassThrough();
@@ -1724,7 +1725,7 @@ function checkpointStatus(answer: CheckpointDaemonAnswer): Promise<DaemonStatus>
   }
   return Promise.resolve<DaemonStatus>({
     ...ACTIVE_DAEMON_STATUS,
-    snapshot: { state: "active", reason: "realm checkpoint test", lastTransitionAt: ACTIVE_DAEMON_STATUS.snapshot.lastTransitionAt },
+    snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "realm checkpoint test", lastTransitionAt: ACTIVE_DAEMON_STATUS.snapshot.lastTransitionAt },
   });
 }
 

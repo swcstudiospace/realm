@@ -12,6 +12,11 @@
 //   "never":    close the client and rethrow. This is realm acp, which cannot serve without a successful up.
 // A refusal that is not a RealmError is returned as SCHEMA_INVALID, as Omp does today.
 //
+// Lease (E5, FF-L-5): an entry that passes `lease` gets the client wrapped by src/host/host-lease.ts after a successful up. The
+// wrapper reads the daemon's leases policy and, only when it sets `hostAcquire`, takes the session's lease, heartbeats it, presents
+// its fencing token on mutating calls and releases it when the client ends; with the key absent it changes nothing. A refused up
+// is never wrapped: there is no running session to lease.
+//
 // Selection is resolved on every call and never cached, so a root swapped for a symlink between two attempts is canonicalized
 // again. Errors of selectionOf, ensureDaemon and connect propagate unchanged.
 
@@ -19,6 +24,7 @@ import { makeRealmError, RealmError } from "../core/errors.js";
 import type { ControlSelection } from "../daemon/channel.js";
 import { selectionOf, type ConnectDaemonOptions, type DaemonClient, type DaemonStatus } from "../daemon/client.js";
 import { daemonAnswers, ensureDaemon, reportingStartFailure } from "../daemon/ensure.js";
+import { leasedClient, type HostLeaseOptions } from "./host-lease.js";
 import type { HostId } from "./types.js";
 import type { HostIdentity } from "../capability/host-identity.js";
 
@@ -46,6 +52,8 @@ export interface DaemonAttachOptions {
   readonly onSelection?: (sessionId: string) => void;
   // Called once with the up reply when up succeeds. Never called for a refusal. A throw propagates: it is the caller's contract.
   readonly onUp?: (status: DaemonStatus) => void;
+  // Opt-in lease handling for the adopted client (host-lease.ts). Absent, the client is returned as the connect made it.
+  readonly lease?: HostLeaseOptions;
 }
 
 export interface DaemonAttachResult {
@@ -111,6 +119,6 @@ export function createDaemonAttach(options: DaemonAttachOptions): (workspaceRoot
       return retainOrClose(client, selection, error, options.refusalRetention);
     }
     options.onUp?.(status);
-    return { client, refusal: null };
+    return { client: options.lease === undefined ? client : await leasedClient(client, options.lease), refusal: null };
   };
 }

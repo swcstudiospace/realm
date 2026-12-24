@@ -1,11 +1,16 @@
-// Typed error catalogue (D-10, spec n6). Exactly these 32 codes; no others.
+// Typed error catalogue (D-10, spec n6). Exactly these 45 codes; no others.
 // The 20 spec n6 codes plus PODMAN_UNSUPPORTED_VERSION (plan 01-06, explicit override), AUDIT_WRITE_FAILED,
 // and three codes from the 2026-10-22 closure: AGENTOS_NOT_CONFIGURED, AGENTOS_STOP_FAILED, OPENSHELL_LABEL_AMBIGUOUS.
 // MCP_INPUT_FAILED and CLEANUP_FAILED are catalogued after the closure codes, then DAEMON_START_TIMEOUT and SANDBOX_NAME_IN_USE,
 // then AUDIT_OUTCOME_UNKNOWN (phase 14, D-1403), then OPENSHELL_GATEWAY_LOST (phase 17, D5),
 // then ROLLBACK_REFUSED and ROLLBACK_STORE_FAILED (rollback replay, n2-4 SPE-45731),
 // then DAEMON_CONFINED (2026-12-10 live incident: a daemon launched under an inherited seccomp
-// USER_NOTIF filter loses every file-mutation syscall to ENOSYS when the external supervisor exits).
+// USER_NOTIF filter loses every file-mutation syscall to ENOSYS when the external supervisor exits),
+// then REALM_SANDBOX_OFF (an Omp session the operator switched to sandbox-off with /realm-off or REALM_OMP_SANDBOX=off),
+// then BUDGET_EXCEEDED (Realm 20, E15: a per-sandbox resource budget declared by the policy key `budgets` reached its hard limit).
+// then LEASE_HELD, LEASE_STALE_TOKEN, SESSION_FENCED and LEASE_STORE_FAILED (Realm 20 E5, SPE-51389: one live driver per sandbox under a fenced lease).
+// then the four Great-Reset codes (Realm 20 E18): RESET_INVENTORY_DIRTY, RESET_REFUSED, RESET_ROLLED_BACK and RESET_ROLLBACK_FAILED.
+// then the three loop-crew codes (Realm 20 E13): CREW_REFUSED, CREW_HANDOFF_ROLLED_BACK and CREW_ROLLBACK_FAILED.
 // Only this file defines retryable values or reasons. Every code surfaces to
 // MCP and ACP hosts, so renaming one is a costly change.
 
@@ -42,6 +47,19 @@ export const ERROR_CODES = Object.freeze([
   "ROLLBACK_REFUSED",
   "ROLLBACK_STORE_FAILED",
   "DAEMON_CONFINED",
+  "REALM_SANDBOX_OFF",
+  "BUDGET_EXCEEDED",
+  "LEASE_HELD",
+  "LEASE_STALE_TOKEN",
+  "SESSION_FENCED",
+  "LEASE_STORE_FAILED",
+  "RESET_INVENTORY_DIRTY",
+  "RESET_REFUSED",
+  "RESET_ROLLED_BACK",
+  "RESET_ROLLBACK_FAILED",
+  "CREW_REFUSED",
+  "CREW_HANDOFF_ROLLED_BACK",
+  "CREW_ROLLBACK_FAILED",
 ] as const);
 
 // One of the catalogue codes listed in ERROR_CODES.
@@ -160,7 +178,7 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
       retryable: false,
     },
     SHELL_NOT_ALLOWED: {
-      reason: "Shell execution is disabled by policy; use the argv form.",
+      reason: "Shell execution is disabled by policy; set shellEnabled to true in the policy, or pass the argv form [\"sh\", \"-c\", script].",
       retryable: false,
     },
     SCHEMA_INVALID: {
@@ -199,6 +217,66 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
     DAEMON_CONFINED: {
       reason:
         "The daemon process runs under seccomp confinement, so its file writes cannot be guaranteed; launch the daemon from an unconfined context (a plain shell or a service unit without a syscall filter), not from inside a supervised agent exec.",
+      retryable: false,
+    },
+    REALM_SANDBOX_OFF: {
+      reason: "The sandbox is switched off for this session, so no Realm tool ran and nothing was written; run /realm-on to use the realm, or work with the host's native tools.",
+      retryable: false,
+    },
+    BUDGET_EXCEEDED: {
+      reason:
+        "A per-sandbox resource budget (policy key budgets) reached its hard limit, so the call was refused and nothing ran or was written; wait for the budget window to pass or reduce the work, then retry. The breach is in the audit log and the events spool.",
+      retryable: false,
+    },
+    LEASE_HELD: {
+      reason: "Another driver holds the lease of this session, so nothing ran; the lease frees when its holder releases it or stops heartbeating, then the request can be retried.",
+      retryable: true,
+    },
+    LEASE_STALE_TOKEN: {
+      reason: "The fencing token presented is not the current one for this session, so the call was rejected and nothing was written; acquire the lease again to obtain a current token.",
+      retryable: false,
+    },
+    SESSION_FENCED: {
+      reason: "The session was fenced because its driver stopped heartbeating and its runner stopped answering, so the call was rejected and nothing was written; the session is reaped, and a new session needs a new up.",
+      retryable: false,
+    },
+    LEASE_STORE_FAILED: {
+      reason: "The lease store could not be read or written, so the call was refused to keep the session fenced; run realm doctor to inspect the lease store.",
+      retryable: false,
+    },
+    RESET_INVENTORY_DIRTY: {
+      reason:
+        "The preservation inventory is not clean (the checkpoint lineage or the audit chain does not verify, or a fact that must survive cannot be read), so nothing was reset; repair the finding, then plan again.",
+      retryable: false,
+    },
+    RESET_REFUSED: {
+      reason:
+        "The reset was refused before anything was destroyed: the target is not exactly one session, the confirmation does not match the current inventory, or another reset of the session is unfinished.",
+      retryable: false,
+    },
+    RESET_ROLLED_BACK: {
+      reason:
+        "A step of the reset failed after the sandbox was stopped; the sandbox and workspace were rolled back to the state before the reset, and the journal records the failed step.",
+      retryable: false,
+    },
+    RESET_ROLLBACK_FAILED: {
+      reason:
+        "A step of the reset failed and the rollback to the pre-reset snapshot also failed; the journal and the pre-reset snapshot are kept, so the operator can run realm reset rollback again.",
+      retryable: false,
+    },
+    CREW_REFUSED: {
+      reason:
+        "The crew request was refused before anything changed: the crews policy is off, the member set is not allowed (too many members, a member in another active crew, or two members that would share a host path), the crew is unknown or dissolved, or the holder has no next member.",
+      retryable: false,
+    },
+    CREW_HANDOFF_ROLLED_BACK: {
+      reason:
+        "A step of the handoff failed; everything it had done was undone, the previous holder still holds its lease and the next member's workspace is as it was, so the handoff can be requested again.",
+      retryable: false,
+    },
+    CREW_ROLLBACK_FAILED: {
+      reason:
+        "A step of the handoff failed and undoing one of its steps also failed; the crew record and the lease of the previous holder are unchanged, but the next member's workspace or lease may need attention (realm crew status, realm lease status, then realm crew dissolve if it cannot be repaired).",
       retryable: false,
     },
   });

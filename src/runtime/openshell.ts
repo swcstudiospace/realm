@@ -216,6 +216,15 @@ export function buildAgentOsSandboxArgv(request: AgentOsSandboxRequest): AgentOs
   });
 }
 
+// Where the sandbox image bakes the git credential helper (sandbox/Dockerfile).
+const GIT_CREDENTIAL_HELPER_PATH = "/usr/local/bin/git-credential-realm";
+
+// The exec argv of the git credential broker's relay child: the baked helper in relay mode, in the session's sandbox. The
+// daemon spawns it with piped stdio (src/daemon/git-broker-host.ts) and answers its requests (src/daemon/git-broker-relay.ts).
+export function buildGitBrokerRelayArgv(sessionId: string): readonly string[] {
+  return buildExecArgv(sessionId, [GIT_CREDENTIAL_HELPER_PATH, "relay"]);
+}
+
 // The argv that deletes one realm sandbox by name (D-014). Only a name with the realm prefix is accepted, so the realm
 // never deletes a sandbox it did not create.
 export function buildSandboxDeleteArgv(sandboxName: string): readonly string[] {

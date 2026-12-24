@@ -1,8 +1,10 @@
 // The disk-quotas doctor item (Phase 62). Reports per-project checkpoint usage against the
-// resolved quota caps with projected exhaustion, plus the whole-state total against its cap.
+// resolved quota caps with projected exhaustion, plus the whole-state total against its cap, and
+// the events spool finding when the spool is failing (src/doctor/event-spool-check.ts).
 // Details name session ids, counts and sizes, never paths: doctor output stays path-free.
 
 import { withTimeout } from "../core/timeout.js";
+import { eventSpoolFinding, withEventSpoolFinding } from "./event-spool-check.js";
 import type { RuntimeConfig } from "../runtime/config.js";
 import { collectStateInventory, type StateInventory } from "../quotas/inventory.js";
 import {
@@ -32,7 +34,12 @@ const WARN_FRACTION = 0.8;
 // A projected exhaustion at or under this many days warns.
 const WARN_PROJECTION_DAYS = 30;
 
+// The disk-quotas item: the checkpoint and state quotas, and the finding of the events spool (E19) when it is failing.
 export async function quotaCheck(options: QuotaCheckOptions): Promise<CheckResult> {
+  return withEventSpoolFinding(await quotaUsageCheck(options), eventSpoolFinding(options.stateDir));
+}
+
+async function quotaUsageCheck(options: QuotaCheckOptions): Promise<CheckResult> {
   const id = "disk-quotas" as const;
   const limits = resolveQuotaLimits(options.runtimeConfig ?? {});
   const nowMs = options.nowMs ?? Date.now();

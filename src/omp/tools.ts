@@ -3,7 +3,7 @@
 // validates the input, takes the lock, writes the audit lines and applies the state gate, so none of that
 // is repeated here. The Omp parameter schemas are hints for the model; the daemon schema is the authority.
 //
-// Names. The fifteen names are the frozen ToolCall keys a model needs (retry and heal stay command-only). Omp gives an extension tool that
+// Names. The sixteen names are the frozen ToolCall keys a model needs (retry and heal stay command-only). Omp gives an extension tool that
 // shares a built-in's name the built-in's place (spike S1), so the Realm read, write and edit replace the
 // built-ins of the same name. There is no glob tool, and retry and heal are commands, not tools.
 
@@ -13,7 +13,7 @@ import type { ToolOutcome } from "../tools/dispatch.js";
 
 export type RealmToolName = Exclude<ToolName, "retry" | "heal">;
 
-export const REALM_TOOL_NAMES: readonly RealmToolName[] = Object.freeze(["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"] as const);
+export const REALM_TOOL_NAMES: readonly RealmToolName[] = Object.freeze(["exec", "run_code", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"] as const);
 
 // Built-in tools that only read (spike rule 1): none writes a workspace file or runs a command by its own
 // description. read is also a Realm tool name and appears once in the allowlist.
@@ -36,8 +36,21 @@ export const PASS_THROUGH_HOST_TOOLS: readonly string[] = Object.freeze([
 // egress policy. Every other tool is removed, including tools another extension or an MCP server registers later.
 const FAIL_CLOSED_KEEP: readonly string[] = Object.freeze([...READ_ONLY_HOST_TOOLS, ...REALM_TOOL_NAMES, "bash"]);
 
-export function failClosedToolNames(registered: readonly string[]): string[] {
-  return [...new Set(registered)].filter((name) => FAIL_CLOSED_KEEP.includes(name));
+// Plugin tools stay callable in fail-closed mode (P107): every MCP tool (`mcp__<server>_<tool>`) plus the extra names the operator lists
+// in REALM_OMP_ALLOW_TOOLS. A pattern is an exact tool name or a prefix ending in `*`. They run out of process, so the realm cannot
+// contain them; the allowance is the operator's explicit choice, not containment. bash and the Realm tool names never match, so no
+// pattern can reopen a host shell or a host write.
+export const DEFAULT_PLUGIN_TOOL_PATTERNS: readonly string[] = Object.freeze(["mcp__*"]);
+
+export function isPluginToolAllowed(name: string, patterns: readonly string[]): boolean {
+  if (name === "bash" || REALM_TOOL_NAMES.some((tool) => tool === name)) {
+    return false;
+  }
+  return patterns.some((pattern) => (pattern.endsWith("*") ? name.startsWith(pattern.slice(0, -1)) : name === pattern));
+}
+
+export function failClosedToolNames(registered: readonly string[], plugins: readonly string[] = DEFAULT_PLUGIN_TOOL_PATTERNS): string[] {
+  return [...new Set(registered)].filter((name) => FAIL_CLOSED_KEEP.includes(name) || isPluginToolAllowed(name, plugins));
 }
 
 // Order-insensitive comparison of two tool name lists. A duplicate on either side is a difference.
@@ -85,9 +98,10 @@ export function planHostTools(
   registered: readonly string[],
   active: readonly string[],
   owed: readonly string[],
+  plugins: readonly string[] = DEFAULT_PLUGIN_TOOL_PATTERNS,
 ): HostToolPlan {
   if (mode === "fail-closed") {
-    const wanted = failClosedToolNames(registered).filter(
+    const wanted = failClosedToolNames(registered, plugins).filter(
       (name) => active.includes(name) || REALM_TOOL_NAMES.some((tool) => tool === name),
     );
     const owedNow = unionOf(owed, active).filter((name) => registered.includes(name) && !wanted.includes(name));
@@ -169,7 +183,7 @@ const SPECS: readonly ToolSpec[] = [
   {
     name: "exec",
     description:
-      "Run a command in the realm sandbox. Pass argv (preferred, no shell), or {shell: true, script} when the policy enables the shell.",
+      "Run a command in the realm sandbox. Pass argv (preferred), or {shell: true, script} when the policy sets shellEnabled to true; argv [\"sh\", \"-c\", script] runs a shell without that setting.",
     approval: "exec",
     parameters: {
       type: "object",
@@ -181,6 +195,24 @@ const SPECS: readonly ToolSpec[] = [
       },
     },
     toCall: (input) => callOf("exec", input),
+  },
+  {
+    name: "run_code",
+    description:
+      "Run code in the realm sandbox in TypeScript, Python, Rust, Elixir, PHP or C#. Give exactly one of code (an inline snippet) or path (a workspace file). The toolchains are baked into the sandbox image and run offline. Rust is compile-checked only: execution is unavailable in the noexec sandbox.",
+    approval: "exec",
+    parameters: {
+      type: "object",
+      additionalProperties: false,
+      required: ["language"],
+      properties: {
+        language: { type: "string", enum: ["typescript", "python", "rust", "elixir", "php", "csharp"] },
+        code: { type: "string", minLength: 1, maxLength: 65536, description: "An inline snippet. Do not combine with path." },
+        path: { ...WORKSPACE_PATH, maxLength: 4096, description: "Workspace-relative file to run: no leading slash, no drive letter, no '..' segment. Do not combine with code." },
+        args: { type: "array", maxItems: 32, items: { type: "string", maxLength: 4096 }, description: "Arguments passed to the program." },
+      },
+    },
+    toCall: (input) => callOf("run_code", input),
   },
   {
     name: "read",
@@ -377,7 +409,7 @@ const SPECS: readonly ToolSpec[] = [
   },
 ];
 
-// The fifteen Realm tools, bound to one daemon call. The plugin registers each with pi.registerTool.
+// The sixteen Realm tools, bound to one daemon call. The plugin registers each with pi.registerTool.
 export function realmToolDefinitions(call: DaemonCall): readonly HostToolDefinition[] {
   return SPECS.map((spec) => definitionOf(spec, call));
 }

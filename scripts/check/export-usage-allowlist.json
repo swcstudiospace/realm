@@ -3,6 +3,16 @@
   "note": "Explicit allowlist for scripts/check/export-usage-gate.mjs. Each entry is an export of src/ kept as a documented D-1306 test-only seam. Remove an entry when its export is deleted or gains a src importer; the gate fails on a stale entry.",
   "allowed": [
     {
+      "file": "src/budgets/report.ts",
+      "name": "BudgetForecast",
+      "reason": "D-1306 test-only seam: the forecast shape BudgetReporter.forecast receives, referenced by the budget gate tests"
+    },
+    {
+      "file": "src/capability/gate.ts",
+      "name": "CapabilityVerdict",
+      "reason": "D-1306 test-only seam: the verdict shape of the capability gate, referenced by the gate tests"
+    },
+    {
       "file": "src/host/confinement/landlock-rules.ts",
       "name": "LANDLOCK_ABI_UNIX_CONNECT_MIN",
       "reason": "P-SPE-26 test-only seam: the first Landlock ABI with unix-socket CONNECT, named by the confinement rules tests; src importers dropped it when ssh-session began threading the probed ABI instead of the constant"
@@ -124,11 +134,6 @@
     },
     {
       "file": "src/audit/chain.ts",
-      "name": "formatAuditCheckpoint",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/audit/chain.ts",
       "name": "verifyAuditFile",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
@@ -193,14 +198,19 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/core/events.ts",
-      "name": "RealmEvent",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+      "file": "src/core/lifecycle-contract.ts",
+      "name": "PROGRAMME_STATE_MAP",
+      "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the programme-plane state mapping as inspectable data; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
     },
     {
-      "file": "src/core/states.ts",
-      "name": "ALLOWED_TRANSITIONS",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+      "file": "src/core/lifecycle-contract.ts",
+      "name": "programmeStateOf",
+      "reason": "Realm 20 E3 published contract surface (SPE-51388, FF-R-10): derives the programme-plane state of a session from its daemon state and the binding, checkpoint and ended-run facts; kept as a documented seam, referenced only by tests until a status surface reports programme states"
+    },
+    {
+      "file": "src/core/lifecycle-contract.ts",
+      "name": "transitionVerdict",
+      "reason": "Realm 20 E3 published contract surface (Phase 110, SPE-51388): the transition verdict over the published contract; kept as a documented seam, referenced only by tests until the next Realm 20 units build on it"
     },
     {
       "file": "src/core/status.ts",
@@ -281,11 +291,6 @@
       "file": "src/doctor/fix.ts",
       "name": "ProtectedLocations",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/doctor/heal.ts",
-      "name": "HealFinding",
-      "reason": "public signature: HealReport.preDiagnosis + HealDeps.preDiagnose return type"
     },
     {
       "file": "src/doctor/multi-stack-check.ts",
@@ -959,6 +964,11 @@
     },
     {
       "file": "src/runtime/libpod-client.ts",
+      "name": "DEFAULT_START_TIMEOUT_MS",
+      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
+    },
+    {
+      "file": "src/runtime/libpod-client.ts",
       "name": "DEFAULT_INFO_TTL_MS",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
@@ -1190,11 +1200,6 @@
     {
       "file": "src/session/runner-record.ts",
       "name": "RunnerRecord",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/session/workspace-pin.ts",
-      "name": "readWorkspacePin",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
@@ -1711,6 +1716,126 @@
       "file": "src/cli/ssh-broker.ts",
       "name": "BrokerHandle",
       "reason": "V18-FDPASS test-only seam: the broker handle type named by broker tests; ssh-session infers it from startBroker (Phase 101 broker pivot)"
+    },
+    {
+      "file": "src/cli/preflight.ts",
+      "name": "PREFLIGHT_USAGE",
+      "reason": "Realm 20 E6 service surface (Phase 111, SPE-51390): the preflight command's usage line, printed by the command itself on a usage error; referenced only by tests, in the ROLLBACK_USAGE/CHECKPOINT_USAGE seam pattern"
+    },
+    {
+      "file": "src/core/binding-receipt.ts",
+      "name": "BINDING_RECEIPT_PURPOSE",
+      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt's purpose literal, part of the versioned contract document; referenced only by tests until Core/Substrate consumers cite it"
+    },
+    {
+      "file": "src/core/binding-receipt.ts",
+      "name": "BINDING_RECEIPT_DEFAULT_TTL_SECONDS",
+      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the receipt's default ttl as a published bound of the contract; referenced only by tests until consumers cite it"
+    },
+    {
+      "file": "src/core/binding-receipt.ts",
+      "name": "bindingChecksDigest",
+      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the check-set digest recompute, the verifier half of the contract \u2014 any provenance consumer re-derives a receipt's checksDigest with it; referenced only by tests until consumers wire in"
+    },
+    {
+      "file": "src/session/lineage.ts",
+      "name": "LineageIo",
+      "reason": "Realm 20 E8 (SPE-51399): the two filesystem effects of a lineage publish; a documented test seam so a test can fail a write part way and prove no node or orphan is left"
+    },
+    {
+      "file": "src/cli/broker.ts",
+      "name": "BROKER_USAGE",
+      "reason": "Realm 20 E9 service surface: the broker command's usage line, printed by the command itself on a usage error; referenced only by tests, in the ROLLBACK_USAGE/PREFLIGHT_USAGE seam pattern"
+    },
+    {
+      "file": "src/daemon/git-broker.ts",
+      "name": "createGitBroker",
+      "reason": "Realm 20 E9 legacy front: the Phase 106 gitCredentials broker as a thin adapter over the generic broker (src/daemon/broker-core.ts), kept so the shipped git broker contract and its tests decide identically; the composition root builds the generic broker from the whole registry, so only tests build the front"
+    },
+    {
+      "file": "src/core/budgets.ts",
+      "name": "BUDGET_RANGES",
+      "reason": "Realm 20 E15 test-only seam: the budget dimension ranges as inspectable data; test/core/budgets.test.ts pins them to src/core/policy.schema.json, the hardening profile and the exec runner bound so the three copies cannot drift"
+    },
+    {
+      "file": "src/cli/lease.ts",
+      "name": "LeaseDeps",
+      "reason": "Realm 20 E5 (SPE-51389): the injectable dependencies of the lease command; a documented test seam so tests drive the CLI with fakes"
+    },
+    {
+      "file": "src/cli/reset.ts",
+      "name": "ResetCliDeps",
+      "reason": "Realm 20 E18 (SPE-51402): the injectable dependencies of the reset command; a documented test seam so tests drive the CLI with fakes"
+    },
+    {
+      "file": "src/core/reset-contract.ts",
+      "name": "InventoryBody",
+      "reason": "Realm 20 E18: the digested fields of a preservation inventory; the published contract shape that consumers and tests build inventories from"
+    },
+    {
+      "file": "src/core/reset-contract.ts",
+      "name": "ResetReceiptInput",
+      "reason": "Realm 20 E18: the facts a reset receipt is issued from; the published contract shape that consumers and tests build receipts from"
+    },
+    {
+      "file": "src/daemon/lease-service.ts",
+      "name": "WedgeOutcome",
+      "reason": "Realm 20 E5: the outcome of one wedge probe; a documented test seam for the lease service"
+    },
+    {
+      "file": "src/daemon/lease-service.ts",
+      "name": "LeaseServiceOptions",
+      "reason": "Realm 20 E5: the options of the lease service (clock, ports, bounds); a documented test seam"
+    },
+    {
+      "file": "src/core/confinement-proof.ts",
+      "name": "ConfinementProofInput",
+      "reason": "Realm 20 E16 (SPE-51395): the evidence a confinement proof is built from; the published contract shape that tests and any future proof consumer build inputs from"
+    },
+    {
+      "file": "src/cli/crew.ts",
+      "name": "CrewDeps",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/core/crew-contract.ts",
+      "name": "HandoffReceiptInput",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/daemon/crew-host.ts",
+      "name": "CrewControlResult",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/daemon/crew-host.ts",
+      "name": "DaemonCrewsDeps",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/session/crew.ts",
+      "name": "CrewMemberRef",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/session/crew.ts",
+      "name": "CrewServiceOptions",
+      "reason": "Realm 20 E13 (SPE-52108): a documented test seam of the crew service (injectable dependencies / published shape) so tests drive it with fakes, no daemon"
+    },
+    {
+      "file": "src/health/heal-receipt.ts",
+      "name": "verifyHealReceipt",
+      "reason": "E12 test-only seam: the offline verifier of the heal receipt digest; no CLI reads heal receipts yet, tests pin that a forged or edited receipt fails it"
+    },
+    {
+      "file": "src/daemon/control-fence.ts",
+      "name": "ControlAdmissionDeps",
+      "reason": "D-1306 test-only seam: the control-admission dependency shape, referenced by its tests"
+    },
+    {
+      "file": "src/daemon/lease-service.ts",
+      "name": "FenceGuardInput",
+      "reason": "D-1306 test-only seam: the guard input shape, referenced by the lease service tests"
     }
   ]
 }

@@ -199,6 +199,75 @@ export function scratchVolumeLabelsOf(sessionId: string): Readonly<Record<string
   return Object.freeze({ [REALM_MANAGED_LABEL_KEY]: REALM_MANAGED_LABEL_VALUE, [REALM_SESSION_LABEL_KEY]: sessionId });
 }
 
+// ---- Per-sandbox container resources (Realm 20, E15, SPE-51414) ------------------------------------------------------
+// The profile's pids, memory and cpu limits are the ceiling of every sandbox. A budget (policy key `budgets`: pids, memoryMb,
+// cpu) tightens them for a sandbox, never raises them. The tightened values are recorded on the container itself as the label
+// RESOURCES_LABEL_KEY at create, so a verifier that holds no spec (the driver's adoption after a restart) still knows what the
+// container was created with: each limit must equal the label's value (the profile's when there is no label), and that value
+// must be a positive integer no larger than the profile's. A container whose limits drift from its label (a `podman update`),
+// or whose label asks for more than the profile, fails its limit property.
+export interface ContainerResources {
+  readonly nanoCpus: number;
+  readonly memoryBytes: number;
+  readonly pidsLimit: number;
+}
+
+export const RESOURCES_LABEL_KEY = "io.realm.resources";
+
+// The profile's limits as resources: the ceiling.
+export function profileResources(): ContainerResources {
+  return { nanoCpus: HARDENING_PROFILE.nanoCpus, memoryBytes: HARDENING_PROFILE.memoryBytes, pidsLimit: HARDENING_PROFILE.pidsLimit };
+}
+
+function withinCeiling(value: unknown, ceiling: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= ceiling;
+}
+
+// True when every limit is a positive integer at or under the profile's.
+export function resourcesWithinProfile(resources: ContainerResources): boolean {
+  const ceiling = profileResources();
+  return (
+    withinCeiling(resources.nanoCpus, ceiling.nanoCpus) &&
+    withinCeiling(resources.memoryBytes, ceiling.memoryBytes) &&
+    withinCeiling(resources.pidsLimit, ceiling.pidsLimit)
+  );
+}
+
+// The label value of a resource set: the three limits, colon-separated, in the order cpu, memory, pids.
+export function encodeResources(resources: ContainerResources): string {
+  return `${String(resources.nanoCpus)}:${String(resources.memoryBytes)}:${String(resources.pidsLimit)}`;
+}
+
+function decodeResources(text: unknown): ContainerResources | undefined {
+  const match = typeof text === "string" ? /^([1-9][0-9]{0,18}):([1-9][0-9]{0,18}):([1-9][0-9]{0,9})$/.exec(text) : null;
+  if (match === null) {
+    return undefined;
+  }
+  const resources: ContainerResources = { nanoCpus: Number(match[1]), memoryBytes: Number(match[2]), pidsLimit: Number(match[3]) };
+  return resourcesWithinProfile(resources) ? resources : undefined;
+}
+
+// The limits a container must carry: the label's when it has one (invalid or over the profile reads as undefined, so every limit
+// check fails), the profile's when it has none.
+function expectedResourcesOf(inspect: unknown): ContainerResources | undefined {
+  const labels = field(inspect, ["Config", "Labels"]);
+  if (!isRecord(labels) || !Object.hasOwn(labels, RESOURCES_LABEL_KEY)) {
+    return profileResources();
+  }
+  return decodeResources(labels[RESOURCES_LABEL_KEY]);
+}
+
+// One limit property: the container's value equals what it was created with, and the binding's ceiling (the policy budgets,
+// when the caller holds them) is not exceeded.
+function resourceLimitMatches(inspect: unknown, binding: HardeningBinding, path: readonly string[], limit: keyof ContainerResources): boolean {
+  const expected = expectedResourcesOf(inspect);
+  return (
+    expected !== undefined &&
+    field(inspect, path) === expected[limit] &&
+    (binding.resourceCeiling === undefined || expected[limit] <= binding.resourceCeiling[limit])
+  );
+}
+
 // The properties that verifyInspect checks, in report order.
 export const HARDENING_PROPERTIES = Object.freeze([
   "privileged",
@@ -252,6 +321,9 @@ export interface HardeningBinding {
   readonly channelDir: string;
   // The session the sandbox belongs to. Its scratch volume is named for it, so the verifier checks the volume against this id.
   readonly sessionId: string;
+  // The most the session's budgets allow each limit (policy key budgets, E15). Held by the daemon, which knows the policy; the
+  // driver's adoption holds none. When present, a container whose limits are above it fails the limit property.
+  readonly resourceCeiling?: ContainerResources;
 }
 
 type Check = (inspect: unknown, binding: HardeningBinding) => boolean;
@@ -273,9 +345,9 @@ const CHECKS: Readonly<Record<HardeningProperty, Check>> = Object.freeze({
       Object.entries(tmpfs).every(([destination, options]) => tmpfsConforms(destination, options))
     );
   },
-  "pids-limit": (inspect) => field(inspect, ["HostConfig", "PidsLimit"]) === HARDENING_PROFILE.pidsLimit,
-  "memory-limit": (inspect) => field(inspect, ["HostConfig", "Memory"]) === HARDENING_PROFILE.memoryBytes,
-  "cpu-limit": (inspect) => field(inspect, ["HostConfig", "NanoCpus"]) === HARDENING_PROFILE.nanoCpus,
+  "pids-limit": (inspect, binding) => resourceLimitMatches(inspect, binding, ["HostConfig", "PidsLimit"], "pidsLimit"),
+  "memory-limit": (inspect, binding) => resourceLimitMatches(inspect, binding, ["HostConfig", "Memory"], "memoryBytes"),
+  "cpu-limit": (inspect, binding) => resourceLimitMatches(inspect, binding, ["HostConfig", "NanoCpus"], "nanoCpus"),
   "network-mode": (inspect) => field(inspect, ["HostConfig", "NetworkMode"]) === HARDENING_PROFILE.networkMode,
   "image-digest": (inspect, binding) => {
     // NON-ADMISSION: a desktop binding image is refused here, before any
@@ -340,7 +412,10 @@ const CHECKS: Readonly<Record<HardeningProperty, Check>> = Object.freeze({
   // No option that switches off the SELinux label or unmasks a path.
   "security-opt": (inspect) => securityOptionsSafe(field(inspect, ["HostConfig", "SecurityOpt"])),
   // Swap equals the memory limit, so the container has no swap.
-  "memory-swap": (inspect) => field(inspect, ["HostConfig", "MemorySwap"]) === HARDENING_PROFILE.memoryBytes,
+  "memory-swap": (inspect) => {
+    const expected = expectedResourcesOf(inspect);
+    return expected !== undefined && field(inspect, ["HostConfig", "MemorySwap"]) === expected.memoryBytes;
+  },
   // The OCI config carries every rlimit the create body sets, each once with soft and hard equal to the limit. An engine default
   // of another type (for example RLIMIT_NPROC) is tolerated.
   ulimits: (inspect) => rlimitsMatch(field(inspect, [OCI_RUNTIME_FIELD, "rlimits"])),
@@ -553,7 +628,7 @@ function pathIsClear(value: unknown): boolean {
 }
 
 // The sha256 digest after the "@" of a digest-pinned reference, or undefined when there is none.
-function digestOf(imageRef: string): string | undefined {
+export function digestOf(imageRef: string): string | undefined {
   const at = imageRef.lastIndexOf("@");
   return at < 0 ? undefined : imageRef.slice(at + 1);
 }

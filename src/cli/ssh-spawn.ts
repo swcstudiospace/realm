@@ -7,10 +7,8 @@
 // the CLI, and ssh-session.ts is not a gate entry or a gate dependency.
 
 import { execFileSync, spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import type { Writable } from "node:stream";
 import { makeRealmError } from "../core/errors.js";
 import { renderConfinementRulesFile, type ConfinementRules } from "../host/confinement/landlock-rules.js";
 
@@ -47,29 +45,28 @@ export interface SpawnConfinedRequest {
 
 // Runs the agent under the Landlock launcher and waits for it: the agent inherits this
 // process's stdio (the SSH session channel), so no output is captured or bounded here.
-// The launcher contract is RULES_FILE then the command argv; it re-checks the kernel ABI
-// and exits 97 without exec'ing anything when confinement cannot be honoured, and that
-// code passes through as this verb's exit code. The rendered rules file is owner-only and
-// removed once the launcher has read it (the child has exited or failed to start).
+// The rules travel on an inherited descriptor (launcher --rules-fd 3), never through a file:
+// nothing another process can rewrite stands between building the rules and applying them.
+// The launcher re-checks the kernel ABI and exits 97 without exec'ing anything when
+// confinement cannot be honoured, and that code passes through as this verb's exit code.
 export async function defaultSpawnConfined(request: SpawnConfinedRequest) {
-  const rulesDir = mkdtempSync(join(tmpdir(), "realm-ssh-rules-"));
-  const rulesFile = join(rulesDir, "rules.txt");
+  const rules = renderConfinementRulesFile(request.rules as ConfinementRules);
+  const child = spawn(request.launcherPath, ["--rules-fd", "3", ...request.agent], {
+    cwd: request.cwd,
+    env: request.env,
+    stdio: ["inherit", "inherit", "inherit", "pipe"],
+  });
+  const channel = child.stdio[3] as Writable;
+  // A launcher that exits before reading everything breaks the pipe; its exit code reports
+  // the failure, and it never applies a partial stream.
+  channel.on("error", () => undefined);
+  channel.end(rules);
+  let outcome: unknown[];
   try {
-    writeFileSync(rulesFile, renderConfinementRulesFile(request.rules as ConfinementRules), { mode: 0o600 });
-    const child = spawn(request.launcherPath, [rulesFile, ...request.agent], {
-      cwd: request.cwd,
-      env: request.env,
-      stdio: "inherit",
-    });
-    let outcome: unknown[];
-    try {
-      outcome = await once(child, "exit");
-    } catch {
-      throw makeRealmError("POLICY_DENIED");
-    }
-    const code = outcome[0];
-    return typeof code === "number" ? code : 1;
-  } finally {
-    rmSync(rulesDir, { recursive: true, force: true });
+    outcome = await once(child, "exit");
+  } catch {
+    throw makeRealmError("POLICY_DENIED");
   }
+  const code = outcome[0];
+  return typeof code === "number" ? code : 1;
 }

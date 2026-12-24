@@ -12,7 +12,7 @@ import { withTimeout } from "../core/timeout.js";
 import { appendAudit } from "../audit/log.js";
 import type { Logger } from "../observe/logger.js";
 import type { HostAuditFn } from "./host-audit.js";
-import { resolveAgentPath } from "./agent-path.js";
+import { resolveAgentPath, resolveExecutablePath } from "./agent-path.js";
 import { bootHookOf } from "./boot-driver.js";
 import {
   defaultHostReader,
@@ -466,10 +466,9 @@ export function createHostAdapter(
     // An ssh-forced-command install resolves its bare agent name through PATH now
     // (fail-closed when unresolvable), so the forced line and the receipt record the
     // absolute path — the same resolution ssh-session re-checks at session time.
-    const resolvedAgent =
-      op === "install" && recipe !== null && recipe.kind === "ssh-forced-command"
-        ? resolveAgentPath(recipe.agent[0] ?? "", env.pathDirs)
-        : undefined;
+    const forced = op === "install" && recipe !== null && recipe.kind === "ssh-forced-command" ? recipe : undefined;
+    const resolvedAgent = forced === undefined ? undefined : resolveAgentPath(forced.agent[0] ?? "", env.pathDirs);
+    const resolvedCommand = forced === undefined ? undefined : resolveExecutablePath("realm", env.pathDirs);
     const outcome = await runHostOperation(
       {
         op,
@@ -479,8 +478,8 @@ export function createHostAdapter(
         bundle,
         ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
         ...(options.keyLine === undefined ? {} : { keyLine: options.keyLine }),
-        ...(op === "install" && options.runtimeDir !== undefined ? { runtimeDir: options.runtimeDir } : {}),
         ...(resolvedAgent === undefined ? {} : { resolvedAgent }),
+        ...(resolvedCommand === undefined ? {} : { resolvedCommand }),
       },
       ctx,
       { dryRun: options.dryRun },

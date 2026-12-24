@@ -3,10 +3,12 @@
  * landlock-launch - apply a Landlock ruleset, then exec a command under it.
  *
  * Usage: landlock-launch RULES_FILE COMMAND [ARGS...]
+ *        landlock-launch --rules-fd FD COMMAND [ARGS...]   (rules from an inherited
+ *        descriptor, closed before exec; every line must be newline-terminated)
  *        landlock-launch --probe-abi   (print the host Landlock ABI, exit 0)
  *
- * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, FILE_RO, LIST, REFER or
- * CONNECT), a space, then an absolute path. It creates a Landlock ruleset
+ * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, REFER,
+ * LIST, FILE_RO or CONNECT), a space, then an absolute path. It creates a Landlock ruleset
  * (deny-by-default for every handled filesystem right, plus unix-socket
  * CONNECT when CONNECT lines are present), adds one rule per line, calls
  * landlock_restrict_self, and execvp(3)s the remaining arguments. The
@@ -34,6 +36,7 @@
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
+#include "sys/prctl.h"
 #include "sys/socket.h"
 #include "sys/stat.h"
 #include "sys/syscall.h"
@@ -117,14 +120,14 @@ static int kind_from_token(const char *token) {
 	if (strcmp(token, "REFER") == 0) {
 		return KIND_REFER;
 	}
-	if (strcmp(token, "CONNECT") == 0) {
-		return KIND_CONNECT;
-	}
 	if (strcmp(token, "LIST") == 0) {
 		return KIND_LIST;
 	}
 	if (strcmp(token, "FILE_RO") == 0) {
 		return KIND_FILE_RO;
+	}
+	if (strcmp(token, "CONNECT") == 0) {
+		return KIND_CONNECT;
 	}
 	return -1;
 }
@@ -135,8 +138,7 @@ static int kind_from_token(const char *token) {
  * hard failure: a rules file this launcher cannot read exactly is not a
  * rules file to guess at.
  */
-static struct realm_rule *read_rules(const char *path, size_t *count_out) {
-	FILE *file = fopen(path, "r");
+static struct realm_rule *read_rules(FILE *file, bool require_newline, size_t *count_out) {
 	if (file == NULL) {
 		fail_with_errno("cannot open rules file");
 	}
@@ -147,6 +149,10 @@ static struct realm_rule *read_rules(const char *path, size_t *count_out) {
 	size_t line_cap = 0;
 	ssize_t len;
 	while ((len = getline(&line, &line_cap, file)) != -1) {
+		/* A stream cut short must never turn a path into one of its prefixes. */
+		if (require_newline && (len == 0 || line[len - 1] != '\n')) {
+			fail("truncated rules stream");
+		}
 		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
 			line[len - 1] = '\0';
 			len--;
@@ -196,7 +202,7 @@ static struct realm_rule *read_rules(const char *path, size_t *count_out) {
  * Filesystem rights granted per rule kind. FILE_RO carries READ_FILE only, on an
  * exact file: a directory named there is a hard failure (directory rights on a
  * file, or file rights on a directory, are rejected by the kernel with EINVAL,
- * and guessing would widen the grant). LIST carries READ_DIR only: opening
+ * and guessing would widen the grant). LIST carries READ_DIR, EXECUTE (and REFER): opening
  * the directory O_RDONLY and listing it succeed, reading files stays denied.
  * REFER also carries EXECUTE so the
  * confined process can traverse ancestor directories to reach granted paths;
@@ -235,13 +241,6 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
 	case KIND_RO:
 		return LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR |
 			LANDLOCK_ACCESS_FS_EXECUTE;
-	case KIND_LIST:
-		return LANDLOCK_ACCESS_FS_READ_DIR;
-	case KIND_FILE_RO:
-		if (is_dir) {
-			fail("FILE_RO rule names a directory; FILE_RO grants one exact file");
-		}
-		return LANDLOCK_ACCESS_FS_READ_FILE;
 	case KIND_REFER: {
 		uint64_t access = LANDLOCK_ACCESS_FS_EXECUTE;
 		if (abi > 1) {
@@ -249,6 +248,18 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
 		}
 		return access;
 	}
+	case KIND_LIST: {
+		uint64_t access = LANDLOCK_ACCESS_FS_READ_DIR | LANDLOCK_ACCESS_FS_EXECUTE;
+		if (abi > 1) {
+			access |= LANDLOCK_ACCESS_FS_REFER;
+		}
+		return access;
+	}
+	case KIND_FILE_RO:
+		if (is_dir) {
+			fail("FILE_RO rule names a directory; FILE_RO grants one exact file");
+		}
+		return LANDLOCK_ACCESS_FS_READ_FILE;
 	default:
 		fail("internal error: bad rule kind");
 	}
@@ -358,12 +369,25 @@ int main(int argc, char **argv) {
 		printf("%d\n", probe_abi());
 		return 0;
 	}
-	if (3 > argc) {
-		fail("usage: landlock-launch RULES_FILE COMMAND [ARGS...]");
+	bool from_fd = argc > 1 && strcmp(argv[1], "--rules-fd") == 0;
+	int command = from_fd ? 3 : 2;
+	if (command >= argc) {
+		fail("usage: landlock-launch RULES_FILE|--rules-fd FD COMMAND [ARGS...]");
 	}
 	int abi = probe_abi();
 	size_t count = 0;
-	struct realm_rule *rules = read_rules(argv[1], &count);
+	FILE *stream;
+	if (from_fd) {
+		char *end = NULL;
+		long fd = strtol(argv[2], &end, 10);
+		if (end == argv[2] || *end != '\0' || 3 > fd || fd > 1024) {
+			fail("--rules-fd needs a descriptor number above stderr");
+		}
+		stream = fdopen((int)fd, "r");
+	} else {
+		stream = fopen(argv[1], "r");
+	}
+	struct realm_rule *rules = read_rules(stream, from_fd, &count);
 	bool has_connect = false;
 	for (size_t i = 0; count > i; i++) {
 		if (rules[i].kind == KIND_CONNECT) {
@@ -390,10 +414,14 @@ int main(int argc, char **argv) {
 			add_path_rule(ruleset_fd, &rules[i], abi);
 		}
 	}
+	/* Required for an unprivileged restrict_self; also keeps setuid binaries from gaining rights. */
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == -1) {
+		fail_with_errno("prctl(PR_SET_NO_NEW_PRIVS) failed");
+	}
 	if (syscall(SYS_landlock_restrict_self, ruleset_fd, 0) == -1) {
 		fail_with_errno("landlock_restrict_self failed");
 	}
 	close(ruleset_fd);
-	execvp(argv[2], &argv[2]);
+	execvp(argv[command], &argv[command]);
 	fail_with_errno("execvp failed");
 }

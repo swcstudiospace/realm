@@ -115,7 +115,7 @@ void test("PD-05: a complete environment yields the sockets, the libpod socket, 
   });
 });
 
-const OPTIONAL_KEYS: readonly string[] = [DRIVER_ENV.supervisorSha256];
+const OPTIONAL_KEYS: readonly string[] = [DRIVER_ENV.supervisorSha256, DRIVER_ENV.pidsLimit];
 // The digest of the supervisor fixture's contents (fixturesFor).
 const SUPERVISOR_SHA256 = createHash("sha256").update("fixture supervisor\n").digest("hex");
 

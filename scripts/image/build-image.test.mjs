@@ -11,6 +11,12 @@ const CARGO_LOCK = "b".repeat(64);
 const RUNTIME = "c".repeat(64);
 const RUNNER = "d".repeat(64);
 const PROBE = "e".repeat(64);
+const RUN_CODE = "1".repeat(64);
+const RUST = "2".repeat(64);
+const DOTNET = "3".repeat(128);
+const EPOCH = 1797638400;
+const SNAPSHOT = "20261216T000000Z";
+const INTEGRITY = `sha512-${"A".repeat(86)}==`;
 
 function fixture() {
   return {
@@ -20,6 +26,17 @@ function fixture() {
     runtime: { path: "/usr/local/lib/realm/openshell-sandbox", sha256: RUNTIME },
     agentosRunner: { path: "/usr/local/lib/realm/agentos-runner.js", sha256: RUNNER },
     agentosProbe: { path: "/usr/local/lib/realm/agentos-probe.js", sha256: PROBE },
+    runCode: { path: "/usr/local/lib/realm/run-code", sha256: RUN_CODE },
+    determinism: { sourceDateEpoch: EPOCH, debianSnapshot: SNAPSHOT, acceptedUnpinned: [] },
+    toolchains: {
+      typescript: { version: "5.9.3", integrity: INTEGRITY },
+      python: { version: "3.11.2" },
+      rust: { version: "1.98.1", sha256: RUST },
+      elixir: { version: "1.14.0" },
+      php: { version: "8.2.36" },
+      csharp: { version: "10.0.405", sha512: DOTNET },
+      bun: { version: "1.4.0", integrity: INTEGRITY },
+    },
   };
 }
 
@@ -96,6 +113,13 @@ test("a clean run builds with the exact argv taken from the digests file and exi
       "build",
       "-f",
       "sandbox/Dockerfile",
+      "--format",
+      "oci",
+      "--no-cache",
+      "--omit-history",
+      "--identity-label=false",
+      "--timestamp",
+      String(EPOCH),
       "--build-arg",
       `RUNTIME_SHA256=${RUNTIME}`,
       "--build-arg",
@@ -106,6 +130,34 @@ test("a clean run builds with the exact argv taken from the digests file and exi
       `AGENTOS_PROBE_SHA256=${PROBE}`,
       "--build-arg",
       `OPENSHELL_REVISION=${REVISION}`,
+      "--build-arg",
+      `RUN_CODE_SHA256=${RUN_CODE}`,
+      "--build-arg",
+      "TYPESCRIPT_VERSION=5.9.3",
+      "--build-arg",
+      `TYPESCRIPT_INTEGRITY=${INTEGRITY}`,
+      "--build-arg",
+      "PYTHON_VERSION=3.11.2",
+      "--build-arg",
+      "RUST_VERSION=1.98.1",
+      "--build-arg",
+      `RUST_SHA256=${RUST}`,
+      "--build-arg",
+      "ELIXIR_VERSION=1.14.0",
+      "--build-arg",
+      "PHP_VERSION=8.2.36",
+      "--build-arg",
+      "DOTNET_SDK_VERSION=10.0.405",
+      "--build-arg",
+      `DOTNET_SDK_SHA512=${DOTNET}`,
+      "--build-arg",
+      "BUN_VERSION=1.4.0",
+      "--build-arg",
+      `BUN_INTEGRITY=${INTEGRITY}`,
+      "--build-arg",
+      `SOURCE_DATE_EPOCH=${EPOCH}`,
+      "--build-arg",
+      `DEBIAN_SNAPSHOT=${SNAPSHOT}`,
       "-t",
       "realm:t",
       dir,
@@ -121,14 +173,24 @@ test("a clean run builds with the exact argv taken from the digests file and exi
 
 test("a malformed digests file exits 2 before any podman call", (context) => {
   const output = capture(context);
-  for (const text of ["not json", JSON.stringify({ ...fixture(), runtime: { path: "/x", sha256: "ABC" } })]) {
+  const { determinism, ...withoutDeterminism } = fixture();
+  assert.ok(determinism);
+  const badEpoch = { ...fixture(), determinism: { sourceDateEpoch: 0, acceptedUnpinned: [] } };
+  const badSnapshot = { ...fixture(), determinism: { sourceDateEpoch: EPOCH, debianSnapshot: "yesterday", acceptedUnpinned: [] } };
+  for (const text of [
+    "not json",
+    JSON.stringify({ ...fixture(), runtime: { path: "/x", sha256: "ABC" } }),
+    JSON.stringify(withoutDeterminism),
+    JSON.stringify(badEpoch),
+    JSON.stringify(badSnapshot),
+  ]) {
     withHarness(({ expected }) => {
       const { calls, io } = fakeIo();
       assert.equal(main(["--expected", expected], io), 2);
       assert.deepEqual(calls, { build: [], verify: [] });
     }, text);
   }
-  assert.equal(output.err.length, 2);
+  assert.equal(output.err.length, 5);
 });
 
 test("an unreadable digests file and bad arguments exit 2 before any podman call", (context) => {

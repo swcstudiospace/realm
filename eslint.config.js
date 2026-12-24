@@ -19,6 +19,7 @@ const CHILD_PROCESS_ALLOWED = [
   "src/runtime/session-execution.ts",
   "src/runtime/agentos-workload.ts",
   "src/cli/ssh-spawn.ts",
+  "src/daemon/git-broker-host.ts",
   ...DRIVER_CHILD_PROCESS_ALLOWED,
 ];
 const GATE_MODULES = ["src/core/policy.ts", "src/core/states.ts", "src/core/errors.ts", "src/contract/validate.ts"];
@@ -33,9 +34,10 @@ const SPECIAL_SRC = [
   "src/cli/ssh-spawn.ts",
   "src/doctor/checks.ts",
   "src/runtime/driver/supervisor.ts",
+  "src/daemon/git-broker-host.ts",
 ];
 const SPAWN_MESSAGE =
-  "P6-D1: spawn( is allowed only in src/runtime/session-execution.ts, src/runtime/agentos-workload.ts, src/daemon/launch.ts, src/cli/ssh-spawn.ts and src/runtime/driver/supervisor.ts. The driver's channel.ts holds child_process for openssl and never spawns (phase 9.5, owner decision 2).";
+  "P6-D1: spawn( is allowed only in src/runtime/session-execution.ts, src/runtime/agentos-workload.ts, src/daemon/launch.ts, src/cli/ssh-spawn.ts, src/daemon/git-broker-host.ts and src/runtime/driver/supervisor.ts. The driver's channel.ts holds child_process for openssl and never spawns (phase 9.5, owner decision 2).";
 const GUARD_OWNER = {
   buildExecArgv: "src/runtime/openshell.ts",
   lockedWrite: "src/fs/write.ts",
@@ -121,7 +123,7 @@ const GENERIC = [...DYNAMIC, ...SPAWN, "openshellBinary", ...GUARDS];
 const withoutKey = (keys, drop) => keys.filter((key) => key !== drop);
 const childProcessPaths = CHILD_PROCESS_PATHS.map((name) => ({
   name,
-  message: "TOOL-02: only the allowlisted modules (src/daemon/launch.ts, src/doctor/checks.ts, src/runtime/session-execution.ts, src/runtime/agentos-workload.ts, src/cli/ssh-spawn.ts, src/runtime/driver/channel.ts, src/runtime/driver/supervisor.ts) import child_process. The two driver modules are phase 9.5 owner decision 2: channel.ts runs openssl, supervisor.ts starts the host supervisor. agentos-workload.ts starts the AgentOS runner child. ssh-spawn.ts runs the confined ssh-session agent.",
+  message: "TOOL-02: only the allowlisted modules (src/daemon/launch.ts, src/doctor/checks.ts, src/runtime/session-execution.ts, src/runtime/agentos-workload.ts, src/cli/ssh-spawn.ts, src/daemon/git-broker-host.ts, src/runtime/driver/channel.ts, src/runtime/driver/supervisor.ts) import child_process. The two driver modules are phase 9.5 owner decision 2: channel.ts runs openssl, supervisor.ts starts the host supervisor. agentos-workload.ts starts the AgentOS runner child. ssh-spawn.ts runs the confined ssh-session agent. git-broker-host.ts runs the host git credential command and starts the git credential relay child.",
 }));
 // Dispatcher internals that host adapters (src/mcp, src/acp, src/omp) must never reference (P5-D11, P5-D12).
 const ADAPTER_INTERNALS = [
@@ -164,7 +166,7 @@ const CHANNEL_REFUSED_IMPORT = "^(?!(?:node:fs|node:net|\\.\\./core/errors\\.js|
 export default tseslint.config(
   {
     // adapters/omp/index.js is an install template: its token is not valid JavaScript until `realm host install omp` expands it.
-    ignores: ["dist/**", "coverage/**", "node_modules/**", "adapters/omp/index.js"],
+    ignores: ["dist/**", "coverage/**", "node_modules/**", "adapters/omp/index.js", "sandbox/*.cjs"],
   },
   js.configs.recommended,
   {
@@ -251,6 +253,11 @@ export default tseslint.config(
   {
     // The ssh-session confined spawn: the one module of the SSH forced-command entry that spawns the agent, so it omits the spawn rule.
     files: ["src/cli/ssh-spawn.ts"],
+    rules: { "no-restricted-syntax": syntaxRule([...DYNAMIC, ...NAMED_ONLY, "openshellBinary", ...GUARDS]) },
+  },
+  {
+    // The git credential broker's spawns (the host's git or gh, and the relay child): the one module of the broker that spawns, so it omits the spawn rule.
+    files: ["src/daemon/git-broker-host.ts"],
     rules: { "no-restricted-syntax": syntaxRule([...DYNAMIC, ...NAMED_ONLY, "openshellBinary", ...GUARDS]) },
   },
   {

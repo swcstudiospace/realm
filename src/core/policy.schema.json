@@ -29,6 +29,10 @@
       "type": "boolean",
       "default": false
     },
+    "allowUnrestrictedUnixSockets": {
+      "type": "boolean",
+      "description": "Accept a muse-ssh session on a kernel whose Landlock cannot restrict unix-socket connect. The key has no default; absent or false, realm ssh-session refuses there."
+    },
     "sessionRefresh": {
       "type": "string",
       "enum": ["off", "on"],
@@ -67,9 +71,175 @@
         }
       },
       "default": {}
+    },
+    "gitCredentials": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "source": { "type": "string", "enum": ["git-helper", "gh"], "default": "git-helper" },
+        "hosts": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$" },
+          "default": []
+        },
+        "repos": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 64,
+          "items": { "type": "string", "pattern": "^[a-z0-9._-]{1,100}/[a-z0-9._-]{1,100}$" },
+          "default": []
+        },
+        "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 300, "default": 300 }
+      },
+      "default": {}
+    },
+    "brokers": {
+      "type": "array",
+      "maxItems": 16,
+      "items": { "$ref": "#/$defs/brokerCapability" }
+    },
+    "budgets": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Per-sandbox resource budgets (Realm 20, E15). The key has no default: a policy with no budgets key loads without one and behaves exactly as before. A dimension that is absent has no budget. cpu, memoryMb and pids tighten the container limits of the hardening profile and so cannot exceed them (2 cores, 1024 MiB, 512 pids); execWallMs cannot exceed the exec runner bound (28000 ms). softRatio is the fraction of a hard limit at which a soft breach is reported as an event only.",
+      "properties": {
+        "cpu": { "type": "integer", "minimum": 1, "maximum": 2 },
+        "memoryMb": { "type": "integer", "minimum": 128, "maximum": 1024 },
+        "pids": { "type": "integer", "minimum": 32, "maximum": 512 },
+        "diskMb": { "type": "integer", "minimum": 1 },
+        "execWallMs": { "type": "integer", "minimum": 1000, "maximum": 28000 },
+        "writeBytesPerMin": { "type": "integer", "minimum": 1024 },
+        "softRatio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.8 }
+      }
+    },
+    "confinement": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "overlayPath": { "type": "string", "minLength": 1 },
+        "graphPath": { "type": "string", "minLength": 1 },
+        "parityPath": { "type": "string", "minLength": 1 },
+        "requireBindingReceipt": { "type": "boolean" }
+      }
+    },
+    "leases": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mode": { "type": "string", "enum": ["off", "enforce"], "default": "enforce" },
+        "ttlMs": { "type": "integer", "minimum": 1000, "maximum": 3600000, "default": 30000 },
+        "heartbeatMs": { "type": "integer", "minimum": 100, "maximum": 600000, "default": 10000 },
+        "wedgeAfterMs": { "type": "integer", "minimum": 1000, "maximum": 86400000, "default": 60000 },
+        "maxLifeMs": { "type": "integer", "minimum": 1000, "maximum": 604800000 },
+        "hostAcquire": { "type": "boolean" }
+      },
+      "default": {}
+    },
+    "health": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "windowMs": { "type": "integer", "minimum": 60000, "maximum": 86400000, "default": 3600000 },
+        "burnThreshold": { "type": "number", "exclusiveMinimum": 1, "maximum": 1000, "default": 2 },
+        "targets": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "statusP95Ms": { "type": "integer", "minimum": 1, "maximum": 60000, "default": 2000 },
+            "execSuccessRatio": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.99 },
+            "probeSuccessRatio": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.99 },
+            "maxRecoveries": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 3 },
+            "startP95Ms": { "type": "integer", "minimum": 1, "maximum": 3600000, "default": 60000 },
+            "maxWedges": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 1 },
+            "brokerSuccessRatio": { "type": "number", "minimum": 0, "maximum": 1, "default": 0.99 }
+          },
+          "default": {}
+        },
+        "heal": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean", "default": false },
+            "sustainedEvaluations": { "type": "integer", "minimum": 1, "maximum": 1000, "default": 3 },
+            "maxAttemptsPerWindow": { "type": "integer", "minimum": 1, "maximum": 100, "default": 2 },
+            "cooldownMs": { "type": "integer", "minimum": 1000, "maximum": 86400000, "default": 600000 }
+          },
+          "default": {}
+        }
+      },
+      "default": {}
+    },
+    "warmPool": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "size": { "type": "integer", "minimum": 0, "maximum": 10, "default": 0 },
+        "maxAgeMs": { "type": "integer", "minimum": 1000, "maximum": 3600000, "default": 300000 }
+      },
+      "default": {}
+    },
+    "breakGlass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "maxTtlSeconds": { "type": "integer", "minimum": 1, "maximum": 86400, "default": 3600 },
+        "ceiling": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 4096 },
+          "default": []
+        }
+      }
+    },
+    "crews": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Multi-sandbox loop crews (Realm 20, E13). The key has no default: a policy with no crews key loads without one and crews are off. enabled turns the crew create and handoff operations on; maxMembers bounds the members of one crew and cannot exceed the daemon's 10-sandbox cap, which crew members count against.",
+      "properties": {
+        "enabled": { "type": "boolean", "default": false },
+        "maxMembers": { "type": "integer", "minimum": 2, "maximum": 10, "default": 3 }
+      }
     }
   },
   "$defs": {
+    "brokerCapability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind", "hosts", "paths"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,62}$" },
+        "kind": { "type": "string", "enum": ["git-credential", "file-token"] },
+        "source": { "type": "string", "enum": ["git-helper", "gh"] },
+        "tokenFile": { "type": "string", "minLength": 2, "maxLength": 4096 },
+        "username": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$" },
+        "hosts": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 8,
+          "items": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$" }
+        },
+        "paths": {
+          "type": "array",
+          "uniqueItems": true,
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1, "maxLength": 200 }
+        },
+        "ttlSeconds": { "type": "integer", "minimum": 30, "maximum": 300 },
+        "rate": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "windowSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 }
+          }
+        }
+      }
+    },
     "egressRule": {
       "type": "object",
       "additionalProperties": false,

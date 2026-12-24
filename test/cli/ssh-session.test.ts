@@ -9,9 +9,10 @@ import { tmpdir } from "node:os";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSshSession, type SpawnConfinedRequest } from "../../src/cli/ssh-session.js";
+import { defaultSpawnConfined } from "../../src/cli/ssh-spawn.js";
 import { brokerSocketPathFor, type StartBrokerOptions } from "../../src/cli/ssh-broker.js";
 import { makeRealmError } from "../../src/core/errors.js";
-import { buildConfinementRules, type ConfinementInput, type ConfinementRules } from "../../src/host/confinement/landlock-rules.js";
+import { buildConfinementRules, renderConfinementRulesFile, type ConfinementInput, type ConfinementRules } from "../../src/host/confinement/landlock-rules.js";
 import { selectionOf } from "../../src/daemon/client.js";
 import { defaultPolicyPath } from "../../src/runtime/host-paths.js";
 import { FakeDaemon } from "../support/fake-host-daemon.js";
@@ -316,6 +317,7 @@ void test("ssh-session threads a probed ABI 4 into the real rules: no CONNECT le
   const daemon = new FakeDaemon({ root: fx.workspace });
   const rec = recorder();
   const probedWith: string[] = [];
+  writeFileSync(defaultPolicyPath(fx.stateDir), JSON.stringify({ allowUnrestrictedUnixSockets: true }) + "\n");
   const result = await runSshSession(
     ["--workspace", fx.workspace, "--", "muse"],
     { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
@@ -340,8 +342,9 @@ void test("ssh-session threads a probed ABI 4 into the real rules: no CONNECT le
   const rules = call.rules as ConfinementRules;
   assert.deepEqual(rules.connect, []);
   assert.ok(rules.readWrite.includes(fx.workspace));
-  // The muse-ssh caller passes the terminal grant: exact /dev/tty joins read-write.
+  // The controlling terminal is writable; the shared /tmp is not.
   assert.ok(rules.readWrite.includes("/dev/tty"));
+  assert.equal(rules.readWrite.includes("/tmp"), false);
   assert.deepEqual(result.confinement, { landlockAbi: 4, connect: false });
   const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
   assert.match(audit, /"landlockAbi":4/);
@@ -437,7 +440,7 @@ void test("ssh-session threads the agent command's directory and the home state 
     (builtInput.startupReadFiles ?? []).includes(join(fx.home, ".claude", "skills", "demo", "secret.txt")),
     false,
   );
-  assert.deepEqual(rules.readFiles, []);
+  assert.deepEqual(rules.fileReadOnly, []);
 });
 
 void test("ssh-session resolves a bare agent through PATH (wrapper hop) and grants its bin dir and the marker dir", async () => {
@@ -794,4 +797,85 @@ void test("ssh-session pin form refuses a symlink pin instead of falling through
   assert.match(result.stderr, /SCHEMA_INVALID/);
   assert.deepEqual(attached, []);
   assert.equal(rec.calls.length, 0);
+});
+
+void test("ssh-session refuses a kernel without unix CONNECT unless the policy accepts it", async () => {
+  const fx = fixture();
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  const rec = recorder();
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: rec.spawnConfined,
+      resolveAgent: fakeResolveAgent,
+      landlockAbi: 4,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /^POLICY_DENIED: .*allowUnrestrictedUnixSockets/);
+  assert.equal(rec.calls.length, 0);
+});
+
+void test("ssh-session gives the agent a private temp dir and config home, leaving the account's settings alone", async () => {
+  const fx = fixture();
+  const museDir = join(fx.home, ".config", "muse");
+  mkdirSync(museDir, { recursive: true });
+  mkdirSync(join(fx.home, ".config", "git"));
+  writeFileSync(join(museDir, "auth.json"), "{}\n");
+  const account = JSON.stringify({ schema_version: 1, mcpServers: { realm: { command: "realm", args: ["mcp", "--host", "muse-code"] }, other: { command: "x" } } });
+  writeFileSync(join(museDir, "settings.json"), account);
+  const daemon = new FakeDaemon({ root: fx.workspace });
+  let tmpDir = "";
+  let configHome = "";
+  const result = await runSshSession(
+    ["--workspace", fx.workspace, "--", "muse"],
+    { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    {
+      attach: () => ({ client: daemon, refusal: null }),
+      spawnConfined: (request: SpawnConfinedRequest) => {
+        tmpDir = request.env["TMPDIR"] ?? "";
+        configHome = request.env["XDG_CONFIG_HOME"] ?? "";
+        const rules = request.rules as ConfinementRules;
+        assert.ok(rules.readWrite.includes(tmpDir));
+        assert.equal(rules.readWrite.some((path) => path === configHome || path === "/tmp"), false);
+        const settings = JSON.parse(readFileSync(join(configHome, "muse", "settings.json"), "utf8")) as {
+          mcpServers: { realm: { args: string[] }; other: unknown };
+        };
+        assert.deepEqual(settings.mcpServers.realm.args.slice(1), ["mcp", "--host", "muse-ssh"]);
+        assert.deepEqual(settings.mcpServers.other, { command: "x" });
+        assert.equal(readFileSync(join(configHome, "muse", "auth.json"), "utf8"), "{}\n");
+        assert.ok(existsSync(join(configHome, "git")));
+        return Promise.resolve(0);
+      },
+      resolveAgent: fakeResolveAgent,
+      landlockAbi: 5,
+      launcherPath: fx.launcherPath,
+    },
+  );
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(readFileSync(join(museDir, "settings.json"), "utf8"), account);
+  assert.notEqual(tmpDir, "");
+  assert.equal(existsSync(tmpDir), false);
+  assert.equal(existsSync(configHome), false);
+});
+
+void test("the confined spawn hands the launcher its rules on descriptor 3", async () => {
+  const fx = fixture();
+  const received = join(fx.home, "received.txt");
+  writeFileSync(fx.launcherPath, `#!/bin/sh\n[ "$1 $2" = "--rules-fd 3" ] || exit 9\ncat <&3 > '${received}'\n`);
+  const built = buildConfinementRules({
+    root: fx.workspace,
+    stateDir: fx.stateDir,
+    controlSocket: fx.socketPath,
+    home: fx.home,
+    tmpDir: "/tmp/realm-ssh-tmp-test",
+    landlockAbi: 4,
+  });
+  assert.ok(built.available);
+  const code = await defaultSpawnConfined({ launcherPath: fx.launcherPath, rules: built.rules, agent: ["/bin/true"], env: { PATH: "/usr/bin:/bin" }, cwd: fx.workspace });
+  assert.equal(code, 0);
+  assert.equal(readFileSync(received, "utf8"), renderConfinementRulesFile(built.rules));
 });

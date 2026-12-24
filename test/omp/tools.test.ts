@@ -9,13 +9,16 @@ import {
   PASS_THROUGH_HOST_TOOLS,
   READ_ONLY_HOST_TOOLS,
   REALM_TOOL_NAMES,
+  DEFAULT_PLUGIN_TOOL_PATTERNS,
   failClosedToolNames,
+  isPluginToolAllowed,
   planHostTools,
   realmToolDefinitions,
   sameToolNames,
   type HostToolDefinition,
   type HostToolResult,
 } from "../../src/omp/tools.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 // OMPX-02 and OMPX-03: the Realm tool definitions and the fail-closed allowlist (src/omp/tools.ts). The daemon is a
 // stub that records each frozen ToolCall; the real dispatcher and its validation are covered by their own suites.
@@ -38,6 +41,7 @@ const OMP_NAMES_WITH_REALM_TOOLS = [
   "web_search",
   "wait",
   "exec",
+  "run_code",
   "list",
   "read",
   "status",
@@ -53,7 +57,7 @@ const OMP_NAMES_WITH_REALM_TOOLS = [
   "kb_search",
 ];
 
-const ACTIVE_SNAPSHOT: StateSnapshot = {
+const ACTIVE_SNAPSHOT: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, 
   state: "active",
   reason: "container running",
   lastTransitionAt: "2026-10-30T09:00:00.000Z",
@@ -67,8 +71,8 @@ function definitionNamed(defs: readonly HostToolDefinition[], name: string): Hos
   return found;
 }
 
-void test("OMPX-02: the Realm tool names are the fifteen model tools, with no glob, no retry and no heal", () => {
-  assert.deepEqual([...REALM_TOOL_NAMES], ["exec", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"]);
+void test("OMPX-02: the Realm tool names are the sixteen model tools, with no glob, no retry and no heal", () => {
+  assert.deepEqual([...REALM_TOOL_NAMES], ["exec", "run_code", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"]);
   const names: readonly string[] = REALM_TOOL_NAMES;
   assert.ok(!names.includes("glob"), "no glob tool");
   assert.ok(!names.includes("retry"), "retry is the realm-retry command, not a tool");
@@ -79,10 +83,11 @@ void test("OMPX-02: realmToolDefinitions defines one tool per Realm name, with i
   const defs = realmToolDefinitions(() => Promise.resolve(REFUSAL));
   assert.deepEqual(
     defs.map((tool) => tool.name),
-    ["exec", "read", "write", "list", "status", "edit", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"],
+    ["exec", "run_code", "read", "write", "list", "status", "edit", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"],
   );
   assert.deepEqual(Object.fromEntries(defs.map((tool) => [tool.name, tool.approval])), {
     exec: "exec",
+    run_code: "exec",
     read: "read",
     write: "write",
     edit: "write",
@@ -108,6 +113,7 @@ void test("OMPX-02: realmToolDefinitions defines one tool per Realm name, with i
   assert.deepEqual(definitionNamed(defs, "write").parameters["required"], ["path", "content"]);
   assert.deepEqual(definitionNamed(defs, "edit").parameters["required"], ["path", "find", "replace"]);
   assert.deepEqual(definitionNamed(defs, "list").parameters["required"], ["path", "depth"]);
+  assert.deepEqual(definitionNamed(defs, "run_code").parameters["required"], ["language"]);
 });
 
 void test("OMPX-02: each Realm tool sends its input under its own key as one frozen ToolCall, and status sends an empty input", async () => {
@@ -121,12 +127,14 @@ void test("OMPX-02: each Realm tool sends its input under its own key as one fro
   await definitionNamed(defs, "write").execute("call-3", { path: "a.txt", content: "x", ifMatchSha256: "a".repeat(64) });
   await definitionNamed(defs, "list").execute("call-4", { path: ".", depth: 0 });
   await definitionNamed(defs, "status").execute("call-5", {});
+  await definitionNamed(defs, "run_code").execute("call-6", { language: "python", code: "print(1)", args: ["a"] });
   assert.deepEqual(sent, [
     { exec: { argv: ["ls"] } },
     { read: { path: "a.txt", maxBytes: 4 } },
     { write: { path: "a.txt", content: "x", ifMatchSha256: "a".repeat(64) } },
     { list: { path: ".", depth: 0 } },
     { status: {} },
+    { run_code: { language: "python", code: "print(1)", args: ["a"] } },
   ]);
   for (const call of sent) {
     assert.equal(Object.keys(call).length, 1, "a ToolCall has exactly one key, the tool name");
@@ -179,6 +187,7 @@ void test("OMPX-03: failClosedToolNames keeps bash, the read-only built-ins and 
     "list",
     "read",
     "rollback",
+    "run_code",
     "skills_list",
     "skills_read",
     "status",
@@ -186,7 +195,22 @@ void test("OMPX-03: failClosedToolNames keeps bash, the read-only built-ins and 
     "wait",
     "write",
   ]);
-  assert.deepEqual(failClosedToolNames(["bash", "bash", "edit", "mcp__other__tool"]), ["bash", "edit"]);
+  assert.deepEqual(failClosedToolNames(["bash", "bash", "edit", "web_search"]), ["bash", "edit"]);
+});
+
+void test("P107: fail-closed keeps MCP tools and operator-listed plugin names, never a host shell or a Realm tool name", () => {
+  const registered = ["bash", "edit", "mcp__linear_list_issues", "web_search", "my_plugin_tool", "my_other_tool"];
+  assert.deepEqual(failClosedToolNames(registered), ["bash", "edit", "mcp__linear_list_issues"]);
+  assert.deepEqual(failClosedToolNames(registered, ["mcp__*", "my_plugin_tool", "my_other_*"]), [
+    "bash",
+    "edit",
+    "mcp__linear_list_issues",
+    "my_plugin_tool",
+    "my_other_tool",
+  ]);
+  assert.equal(isPluginToolAllowed("bash", ["*", "bash", "ba*"]), false);
+  assert.equal(isPluginToolAllowed("write", ["write", "wr*"]), false);
+  assert.equal(isPluginToolAllowed("mcp__x_y", DEFAULT_PLUGIN_TOOL_PATTERNS), true);
 });
 
 void test("OMPX-03: sameToolNames compares the set of names, not their order, and counts a duplicate as a difference", () => {
@@ -213,6 +237,7 @@ void test("OMPX-02: the pass-through names are the Realm tools, the read-only bu
     "read",
     "retry",
     "rollback",
+    "run_code",
     "skills_list",
     "skills_read",
     "status",

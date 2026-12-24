@@ -7,6 +7,7 @@ import { BOOT_BOUNDS, resolveBoot } from "../../src/host/boot.js";
 import { defaultManifestFor, parseHostPluginManifest } from "../../src/host/manifest.js";
 import type { StateSnapshot } from "../../src/core/state-machine.js";
 import { RealmError } from "../../src/core/errors.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const CLOCK = "2026-10-21T09:30:00.000Z";
 
@@ -84,8 +85,8 @@ void test("pluginEnabledOf is explicit opt-in: 1 on, unset/0 off, else SCHEMA_IN
   assert.equal(BOOT_BOUNDS.reattach.enabled, false);
 });
 
-void test("toggle text line states: on names 15 tools, off names 0 tools and hidden status", () => {
-  assert.equal(pluginToggleLine(true), "Realm plugin on — 15 tools registered");
+void test("toggle text line states: on names 16 tools, off names 0 tools and hidden status", () => {
+  assert.equal(pluginToggleLine(true), "Realm plugin on — 16 tools registered");
   assert.equal(pluginToggleLine(false), "Realm plugin off — 0 tools registered, status hidden");
 });
 
@@ -93,10 +94,10 @@ void test("toggle switch target measures 48x28 px (WCAG 2.2 SC 2.5.8)", () => {
   assert.deepEqual(PLUGIN_TOGGLE_TARGET, { widthPx: 48, heightPx: 28 });
 });
 
-void test("toggle on (explicit 1): 15 tools registered, widget paints, 0 under-bar paints", async () => {
+void test("toggle on (explicit 1): 16 tools registered, widget paints, 0 under-bar paints", async () => {
   const pi = new RecordingPi();
   const ui = new WidgetUi();
-  const snapshot: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK };
+  const snapshot: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "container running", lastTransitionAt: CLOCK };
   createRealmPlugin(pi, {
     attachDaemon: () => {
       return Promise.resolve({
@@ -111,8 +112,8 @@ void test("toggle on (explicit 1): 15 tools registered, widget paints, 0 under-b
       });
     },
   });
-  assert.equal(pi.registrations.length, 15, "on registers all 15 Realm tools");
-  assert.deepEqual(pi.commands, ["realm-retry", "realm-heal"]);
+  assert.equal(pi.registrations.length, 16, "on registers all 16 Realm tools");
+  assert.deepEqual(pi.commands, ["realm-retry", "realm-heal", "realm-down", "realm-up", "realm-off", "realm-on"]);
   // renderRealmStatus is the paint funnel: widget only, compact label text, 0 under-bar.
   renderRealmStatus(ui, snapshot, "fail-closed", true);
   assert.equal(ui.widgetCalls.length, 1);
@@ -149,10 +150,11 @@ void test("toggle off: 0 tools, 0 commands, 0 handlers, 0 paints, attach never c
 
 void test("4 truthful daemon states paint snapshot-matching text with 1 label per paint (AC-40)", () => {
   const cases: ReadonlyArray<{ readonly snapshot: StateSnapshot; readonly marker: string }> = [
-    { snapshot: { state: "active", reason: "container running", lastTransitionAt: CLOCK }, marker: "● realm active" },
-    { snapshot: { state: "connecting", reason: "connecting", lastTransitionAt: CLOCK }, marker: "○ realm disconnected" },
-    { snapshot: { state: "error", reason: "TOOL_TIMEOUT", lastTransitionAt: CLOCK }, marker: "○ realm disconnected" },
-    { snapshot: { state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK }, marker: "○ realm disconnected" },
+    { snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "container running", lastTransitionAt: CLOCK }, marker: "● realm active" },
+    { snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "connecting", reason: "connecting", lastTransitionAt: CLOCK }, marker: "○ realm disconnected" },
+    { snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "error", reason: "TOOL_TIMEOUT", lastTransitionAt: CLOCK }, marker: "○ realm disconnected" },
+    // Unbound under fail-closed also names the two ways out of a realm that is down (P105).
+    { snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK }, marker: "○ realm disconnected: realm down — /realm-up to rebind or /realm-off for native Omp" },
   ];
   for (const { snapshot, marker } of cases) {
     const ui = new WidgetUi();
@@ -165,7 +167,7 @@ void test("4 truthful daemon states paint snapshot-matching text with 1 label pe
 
 void test("identical status reads stay quiet; widget region is non-interactive text only", () => {
   const ui = new WidgetUi();
-  const snapshot: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK };
+  const snapshot: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "container running", lastTransitionAt: CLOCK };
   renderRealmStatus(ui, snapshot, "advisory", true);
   renderRealmStatus(ui, snapshot, "advisory", true);
   assert.equal(ui.widgetCalls.length, 1, "paint happens on change only (poll cadence unchanged)");
@@ -181,7 +183,7 @@ void test("GET /plugin/status-paint op: additional-ui target, 0 under-bar paints
 
 void test("off retains the last truthful text: paints once, off adds 0 paints, text unchanged (AC-41)", () => {
   const ui = new WidgetUi();
-  const snapshot: StateSnapshot = { state: "active", reason: "container running", lastTransitionAt: CLOCK };
+  const snapshot: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "container running", lastTransitionAt: CLOCK };
   renderRealmStatus(ui, snapshot, "fail-closed", true);
   assert.equal(ui.widgetCalls.length, 1, "the on-path paints once");
   const retained = ui.widgetCalls[0]?.text;

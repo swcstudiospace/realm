@@ -7,8 +7,9 @@ import { Buffer } from "node:buffer";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, rmSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { AnchorPublisher, CheckpointLedger } from "../audit/checkpoint-chain.js";
-import type { Policy, PolicyMode } from "../contract/validate.js";
+import type { EgressRule, Policy, PolicyMode } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import type { LeaseView } from "../core/lease-contract.js";
 import type { ExecutionService } from "../core/ports.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { displayStatus, type DisplayStatus } from "../core/status.js";
@@ -21,14 +22,20 @@ import {
   type SessionQuotaUsage,
 } from "../quotas/quotas.js";
 import { AgentOsSupervisor, type AgentOsDriver } from "../runtime/agentos.js";
+import type { EventEmitter } from "../events/emitter.js";
+import { containerResourcesOf } from "../runtime/budget-resources.js";
 import type { RuntimeConfig } from "../runtime/config.js";
 import { LibpodClient } from "../runtime/libpod-client.js";
 import type { OpenShellRunner } from "../runtime/openshell.js";
+import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
 import { SessionExecution, type SessionContainers, type SupervisorFor } from "../runtime/session-execution.js";
 import { checkpointSessionDirOf, type EnvironmentLike } from "../session/paths.js";
 import type { SubstrateConfig } from "../knowledge/substrate.js";
+import type { DriftSummary } from "../health/drift.js";
+import type { HealthSummary } from "../health/slo.js";
 import { isControlErrorDetail, type ControlId, type ControlReply, type ControlSelection } from "./channel.js";
 import { codeOf, type SessionEntry } from "./sessions.js";
+import type { BreakGlass } from "./break-glass.js";
 import { AUDIT_LINE_MAX_BYTES, readAuditHead } from "../audit/chain.js";
 import { AnchorError, merkleRoot } from "../audit/anchor.js";
 import {
@@ -102,10 +109,33 @@ export interface BuildDaemonHandleOptions {
   // The host-local skill directories of the knowledge tools (Phase 96), resolved by the daemon
   // entry from REALM_SKILL_DIRS or the HOME defaults. Absent, the skills tools read no directory.
   readonly skillDirs?: readonly string[];
+  // The events fabric's emitter (E19), shared by every session's handle. Absent, the handle emits nothing.
+  readonly events?: EventEmitter;
   // The substrate endpoint of lessons_search source "substrate" (Phase 97), resolved by the
   // daemon entry from REALM_SUBSTRATE_MCP_URL/REALM_SUBSTRATE_TOKEN. Absent, that source
   // refuses POLICY_DENIED (substrate not configured).
   readonly substrate?: SubstrateConfig;
+  // The break-glass service (Realm 20, E20), built by startDaemon. Its live egress grants are added to the rules every
+  // sandbox create renders and every egress decision reads. Absent, egress is the policy's own (and the phase contract's).
+  readonly breakGlass?: Pick<BreakGlass, "widenEgress" | "widenPolicy">;
+  // Told, for each brokered request policy admitted, whether the credential source answered (the health monitor's broker SLI). Set
+  // per session by startDaemon.
+  readonly onBrokerOutcome?: (ok: boolean) => void;
+}
+
+// The egress rules widened by the session's live break-glass grants (Realm 20, E20), read on every call so an expired grant is gone
+// from the next one; undefined without a break-glass service.
+export function egressWidener(
+  breakGlass: Pick<BreakGlass, "widenEgress"> | undefined,
+  sessionId: string,
+): ((rules: readonly EgressRule[]) => readonly EgressRule[]) | undefined {
+  return breakGlass === undefined ? undefined : (rules) => breakGlass.widenEgress(sessionId, rules);
+}
+
+// The policy with the workspace roots of the session's live break-glass path grants added (only the roots: the handle binds its
+// workspace once, at build, while egress is widened on every read). Without a service, or with no grant live, the same policy.
+export function rootsWidened(breakGlass: Pick<BreakGlass, "widenPolicy"> | undefined, sessionId: string, policy: Policy): Policy {
+  return breakGlass === undefined ? policy : { ...policy, workspaceRoots: breakGlass.widenPolicy(sessionId, policy).workspaceRoots };
 }
 
 // The report of status, up and down. `notice` is present only after a startup reap that destroyed something, so a reply with
@@ -125,6 +155,16 @@ export interface StatusResult extends StatusReport {
   // The per-project quota line (Phase 62). Present only when the inventory read finished inside
   // the bound; an unreadable or overlong walk omits it and never fails the status.
   readonly usage?: SessionQuotaUsage;
+  // The session lease (E5): present when the leases policy mode is enforce and the session has a lease or the receipt of a
+  // wedge reap. The fencing token is never reported.
+  readonly lease?: LeaseView;
+  // The health verdict of the session (Realm 20 E12) and the drift summary of its last sentinel report (Realm 20 E11). Present only
+  // when the daemon runs the health monitor and has judged the session; an older daemon or a session not yet judged omits them.
+  readonly health?: HealthSummary;
+  readonly drift?: DriftSummary;
+  // The confinement phase in force (Realm 20 E10), with the phase the sandbox's network policy was rendered from and whether it is
+  // the phase in force's. Present only for a session whose policy merged a confinement overlay.
+  readonly egressPhase?: { readonly phase: string; readonly sandboxPhase: string | null; readonly appliedToSandbox: boolean };
 }
 
 export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: string | undefined): StatusReport {
@@ -136,9 +176,14 @@ export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: 
   };
 }
 
-// The bound on one status usage read, in milliseconds. Usage is informational: it must never
-// hold the status reply open.
-const STATUS_USAGE_TIMEOUT_MS = 5_000;
+// How long one status caller waits for the usage walk, in milliseconds. Usage is
+// informational: it must never hold the status reply open. The wait used to be 5_000 —
+// exactly the control channel's status bound (CONTROL_TIMEOUT_MS.status in
+// daemon/channel.ts) — so a session whose walk outlasted it (a large checkpoint tree;
+// SPE-51270) had every status reply land past the client's own timeout and became
+// unreachable while healthy. A caller now waits only this long, then replies with the
+// last completed walk, or without usage; the walk itself continues for the next caller.
+const STATUS_USAGE_WAIT_MS = 250;
 
 // How long one raw usage walk is reused, in milliseconds. Status polls arrive far more often than
 // checkpoint trees change, and a walk over a large tree can outlive the per-caller bound below: without
@@ -155,13 +200,21 @@ interface RawSessionUsageWalk {
 }
 
 interface UsageWalkEntry {
-  readonly startedAtMs: number;
-  readonly promise: Promise<RawSessionUsageWalk>;
+  // When the current or last walk for the key started.
+  startedAtMs: number;
+  // The walk in flight, or null when none is running. An entry with a walk in flight is
+  // never replaced (SPE-51270): replacing one used to strand its traversal to compete
+  // with its successor, so polling a slow session piled abandoned walks on the daemon.
+  promise: Promise<RawSessionUsageWalk> | null;
+  // The last completed walk for the key, served to a caller whose wait on a newer walk
+  // expires, so a status reply can carry recent usage without waiting for the walk.
+  result: RawSessionUsageWalk | undefined;
 }
 
-// In-flight and recently completed raw walks, keyed by stateDir and sessionId. An entry past the
-// cooldown is replaced on the next call for its key and pruned opportunistically when a new walk
-// starts, so the map stays bounded by the sessions walked within one cooldown window.
+// The raw usage walks, keyed by stateDir and sessionId: one entry per session ever walked,
+// holding its in-flight walk and its last completed result. Settled entries past the cooldown
+// are pruned opportunistically when a new walk starts, so the map stays bounded by the
+// sessions walked within one cooldown window plus the walks in flight.
 const usageWalks = new Map<string, UsageWalkEntry>();
 
 // Best-effort per-session quota usage for the status reply (Phase 62). Never throws and never
@@ -169,8 +222,9 @@ const usageWalks = new Map<string, UsageWalkEntry>();
 // parameter so tests stay hermetic. The raw walk is single-flight per session: concurrent polls
 // and polls within USAGE_WALK_COOLDOWN_MS of a walk start share that walk, while each caller
 // still computes its own limits and projection from the shared raw result with its own nowMs.
-// The per-caller bound is unchanged: a caller that times out omits the usage while the shared
-// walk continues for the next caller.
+// A caller waits at most STATUS_USAGE_WAIT_MS for the walk, then falls back to the last
+// completed walk for the session, and omits usage only when there is none; the shared walk
+// continues for the next caller either way.
 export async function sessionQuotaUsage(
   stateDir: string,
   quotas: QuotaInput,
@@ -181,29 +235,56 @@ export async function sessionQuotaUsage(
   try {
     const key = `${stateDir}\0${sessionId}`;
     let entry = usageWalks.get(key);
-    if (entry === undefined || nowMs - entry.startedAtMs >= USAGE_WALK_COOLDOWN_MS) {
+    if (entry === undefined) {
+      entry = { startedAtMs: 0, promise: null, result: undefined };
+      usageWalks.set(key, entry);
+    }
+    // A new walk starts only when none is in flight for this session and the last completed
+    // walk is absent or past the cooldown. An in-flight walk is never replaced (SPE-51270).
+    if (
+      entry.promise === null &&
+      (entry.result === undefined || nowMs - entry.startedAtMs >= USAGE_WALK_COOLDOWN_MS)
+    ) {
       for (const [otherKey, other] of usageWalks) {
-        if (nowMs - other.startedAtMs >= USAGE_WALK_COOLDOWN_MS) {
+        if (otherKey !== key && other.promise === null && nowMs - other.startedAtMs >= USAGE_WALK_COOLDOWN_MS) {
           usageWalks.delete(otherKey);
         }
       }
-      const promise = Promise.all([
+      entry.startedAtMs = nowMs;
+      const walk = Promise.all([
         listCheckpointRecords(stateDir, sessionId, seams),
         duBytes(checkpointSessionDirOf(stateDir, sessionId), seams),
       ]).then(([records, checkpointBytes]): RawSessionUsageWalk => ({ records, checkpointBytes }));
-      entry = { startedAtMs: nowMs, promise };
-      usageWalks.set(key, entry);
-      promise.catch(() => {
-        if (usageWalks.get(key) === entry) {
-          usageWalks.delete(key);
-        }
-      });
+      const tracked = walk.then(
+        (raw) => {
+          entry.result = raw;
+          entry.promise = null;
+          return raw;
+        },
+        (error: unknown) => {
+          entry.promise = null;
+          throw error;
+        },
+      );
+      entry.promise = tracked;
+      // A walk nobody ends up waiting on must not surface as an unhandled rejection.
+      tracked.catch(() => {});
     }
-    const { records, checkpointBytes } = await withTimeout(
-      entry.promise,
-      STATUS_USAGE_TIMEOUT_MS,
-      "TOOL_TIMEOUT",
-    );
+    // The caller waits STATUS_USAGE_WAIT_MS at most: on timeout or walk failure it falls
+    // back to the last completed walk for the session, and omits usage only when there is
+    // none. The walk continues either way for the next caller.
+    let raw: RawSessionUsageWalk | undefined;
+    if (entry.promise !== null) {
+      raw =
+        (await withTimeout(entry.promise, STATUS_USAGE_WAIT_MS, "TOOL_TIMEOUT").catch(() => undefined)) ??
+        entry.result;
+    } else {
+      raw = entry.result;
+    }
+    if (raw === undefined) {
+      return undefined;
+    }
+    const { records, checkpointBytes } = raw;
     const committed = records.filter((record) => record.complete);
     const limits = resolveQuotaLimits(quotas);
     return {
@@ -318,6 +399,7 @@ export function defaultExec(
   policy: Policy,
   options: BuildDaemonHandleOptions,
   runOpenShell: OpenShellRunner,
+  egress?: PhaseEgressContracts,
 ): ExecutionService {
   const libpod = libpodOf(options);
   if (libpod === undefined) {
@@ -327,9 +409,12 @@ export function defaultExec(
     options.agentosFor ?? (options.agentosDriver !== undefined ? supervisorsOver(options.agentosDriver) : undefined);
   // No driver and no supervisor leaves AgentOS unbound: SessionExecution then refuses every runtime-touching
   // call with AGENTOS_NOT_CONFIGURED, so the handle still builds.
+  // The pids, memory and cpu budgets of the policy (E15): the create requests them and the verifier holds the container to them.
+  const resources = containerResourcesOf(policy.budgets);
   return new SessionExecution({
     libpod,
     runner: runOpenShell,
+    ...(resources !== undefined ? { resources } : {}),
     ...(agentosFor !== undefined ? { agentosFor } : {}),
     ...(options.allowRootfulPodman !== undefined ? { allowRootfulPodman: options.allowRootfulPodman } : {}),
     ...(options.secretRoot !== undefined ? { secretRoot: options.secretRoot } : {}),
@@ -341,6 +426,14 @@ export function defaultExec(
       stateDir: config.stateDir,
     },
     egressAllow: policy.egressAllow,
+    // With a confinement overlay each create renders the egress contract of the phase then in force (E10), and with break-glass
+    // grants live (E20) it renders the rules they add; with neither, the policy's fixed list is rendered.
+    ...(egress === undefined && options.breakGlass === undefined
+      ? {}
+      : {
+          egressAllowSource: (): readonly EgressRule[] =>
+            egress?.renderForSandbox() ?? options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
+        }),
   });
 }
 

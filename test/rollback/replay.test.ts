@@ -14,6 +14,7 @@ import { bindRoot } from "../../src/fs/root.js";
 import type { PinnedRoot } from "../../src/fs/root.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import type { GateOutcome } from "../../src/lifecycle/mutation-gate.js";
+import { writeCallDigestOf } from "../../src/audit/checkpoint-chain.js";
 import { capturePreImage } from "../../src/rollback/store.js";
 import {
   assertRollbackAuditVerified,
@@ -59,6 +60,8 @@ function makeFixture(t: { after: (fn: () => void) => void }): Fixture {
 interface ChainEntry {
   readonly tool: string;
   readonly correlationId: string;
+  // The content the audited write left at the path: the call digest the record carries is the one of this write.
+  readonly wrote?: { readonly path: string; readonly content: string };
 }
 
 // Writes a valid hash-chained ledger for the session. Records are seq 1..N in
@@ -75,7 +78,10 @@ function writeChain(f: Fixture, entries: readonly ChainEntry[]): void {
       correlationId: entry.correlationId,
       tool: entry.tool,
       outcome: "ok",
-      call: sha256Hex(entry.correlationId),
+      call:
+        entry.wrote === undefined
+          ? sha256Hex(entry.correlationId)
+          : writeCallDigestOf(entry.wrote.path, Buffer.byteLength(entry.wrote.content, "utf8"), sha256Hex(entry.wrote.content)),
       auditSeq: index + 1,
       seq: index + 1,
       prev,
@@ -177,7 +183,7 @@ void test("plan restores newest first, then stops at exec with the rest pending"
 
 void test("execute restores bytes and emits a receipt with an audit line", async (t) => {
   const f = makeFixture(t);
-  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  writeChain(f, [{ tool: "write", correlationId: "c1", wrote: { path: "doc.txt", content: "changed" } }]);
   captureWrite(f, "c1", "doc.txt", Buffer.from("original"), true);
   writeFileSync(join(f.ws, "doc.txt"), "changed", "utf8");
   const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
@@ -216,7 +222,7 @@ void test("execute refuses a stale digest", async (t) => {
 void test("execute deletes a created file and treats an absent target as done", async (t) => {
   const f = makeFixture(t);
   writeChain(f, [
-    { tool: "write", correlationId: "c1" },
+    { tool: "write", correlationId: "c1", wrote: { path: "gone.txt", content: "created" } },
     { tool: "write", correlationId: "c2" },
   ]);
   captureWrite(f, "c1", "gone.txt", null, false);
@@ -241,11 +247,13 @@ void test("execute deletes a created file and treats an absent target as done", 
 void test("execute stops at the first failure with a receipt", async (t) => {
   const f = makeFixture(t);
   writeChain(f, [
-    { tool: "write", correlationId: "c1" },
-    { tool: "write", correlationId: "c2" },
+    { tool: "write", correlationId: "c1", wrote: { path: "a.txt", content: "a-new" } },
+    { tool: "write", correlationId: "c2", wrote: { path: "b.txt", content: "b-new" } },
   ]);
   captureWrite(f, "c1", "a.txt", Buffer.from("a-old"), true);
   captureWrite(f, "c2", "b.txt", Buffer.from("b-old"), true);
+  writeFileSync(join(f.ws, "a.txt"), "a-new", "utf8");
+  writeFileSync(join(f.ws, "b.txt"), "b-new", "utf8");
   const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
   let calls = 0;
   const deps = depsFor(f, new Map(), []);
@@ -312,7 +320,7 @@ function anchorRecordOver(file: string, tamperRoot = false): unknown {
 
 void test("execute passes the gate with a valid chain and a matching anchor, then restores", async (t) => {
   const f = makeFixture(t);
-  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  writeChain(f, [{ tool: "write", correlationId: "c1", wrote: { path: "doc.txt", content: "changed" } }]);
   captureWrite(f, "c1", "doc.txt", Buffer.from("original"), true);
   writeFileSync(join(f.ws, "doc.txt"), "changed", "utf8");
   const file = writeAuditLines(f);
@@ -381,4 +389,67 @@ void test("the gate passes with no audit file and no jobs, and refuses an anchor
   assertRefuses(() => {
     assertRollbackAuditVerified({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
   }, "SCHEMA_INVALID");
+});
+
+// --- Replay verifies the audited post-write state (FF-S-11) ---------------------------------
+
+void test("execute stops at a file changed after its audited write and restores nothing over the edit", async (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1", wrote: { path: "doc.txt", content: "agent text" } }]);
+  captureWrite(f, "c1", "doc.txt", Buffer.from("original"), true);
+  writeFileSync(join(f.ws, "doc.txt"), "human edit after the audited write", "utf8");
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  const calls: string[] = [];
+  const receipt = await executeRollback({
+    stateDir: f.stateDir,
+    sessionId: SESSION,
+    toSeq: 0,
+    planDigest: plan.digest,
+    deps: depsFor(f, new Map(), calls),
+  });
+  assert.equal(receipt.done.length, 0);
+  assert.equal(receipt.blockedAt?.seq, 1);
+  assert.match(receipt.blockedAt.reason, /audited write/u);
+  assert.equal(calls.length, 0);
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "human edit after the audited write");
+});
+
+void test("execute keeps a created file that was rewritten after its audited write", async (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1", wrote: { path: "made.txt", content: "created" } }]);
+  captureWrite(f, "c1", "made.txt", null, false);
+  writeFileSync(join(f.ws, "made.txt"), "someone rewrote it", "utf8");
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  const receipt = await executeRollback({
+    stateDir: f.stateDir,
+    sessionId: SESSION,
+    toSeq: 0,
+    planDigest: plan.digest,
+    deps: depsFor(f, new Map(), []),
+  });
+  assert.equal(receipt.done.length, 0);
+  assert.equal(receipt.blockedAt?.seq, 1);
+  assert.equal(readFileSync(join(f.ws, "made.txt"), "utf8"), "someone rewrote it");
+});
+
+void test("execute restores a file that still holds its audited write, conditional on that content", async (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1", wrote: { path: "doc.txt", content: "agent text" } }]);
+  captureWrite(f, "c1", "doc.txt", Buffer.from("original"), true);
+  writeFileSync(join(f.ws, "doc.txt"), "agent text", "utf8");
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  const tools: unknown[] = [];
+  const deps = depsFor(f, new Map(), []);
+  const recording: ReplayDeps = {
+    ...deps,
+    dispatcherCall: (tool, correlationId) => {
+      tools.push(tool);
+      return deps.dispatcherCall(tool, correlationId);
+    },
+  };
+  const receipt = await executeRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0, planDigest: plan.digest, deps: recording });
+  assert.equal(receipt.done.length, 1);
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "original");
+  assert.equal(tools.length, 1);
+  assert.deepEqual(tools[0], { write: { path: "doc.txt", content: "original", ifMatchSha256: sha256Hex("agent text") } });
 });

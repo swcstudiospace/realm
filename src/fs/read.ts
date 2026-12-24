@@ -83,3 +83,49 @@ function captureCapped(fd: number, maxBytes: number): ReadFound {
     truncated: total > maxBytes,
   };
 }
+
+export interface DigestOptions extends OpenOptions {
+  readonly maxBytes: number;
+  readonly credentialAllow: readonly string[];
+}
+
+/** The digest of a regular file: its byte count and sha256, or absent, or too large to count within maxBytes. */
+export type DigestResult =
+  | { readonly status: "absent" }
+  | { readonly status: "too-large" }
+  | { readonly status: "found"; readonly byteLength: number; readonly sha256: string };
+
+/**
+ * Hashes the whole file through the same canonicalize, credential and verified-open order as readFileCapped, without keeping its
+ * content. A file larger than maxBytes is reported as too-large and its hash is not completed.
+ */
+export function fileDigest(root: PinnedRoot, relPath: string, options: DigestOptions): DigestResult {
+  const resolved = canonicalize(root, relPath, { mode: "read" });
+  assertCredentialAccess(relPathOf(root, resolved), options.credentialAllow);
+  if (resolved.status === "absent") {
+    return { status: "absent" };
+  }
+  requireRegular(lstatIfPresent(resolved.realPath));
+  options.onResolveBoundary?.(resolved.realPath);
+  const fd = openVerified(resolved.realPath, options.procFdDir);
+  try {
+    requireRegular(fstatSync(fd));
+    const hash = createHash("sha256");
+    const chunk = Buffer.alloc(CHUNK_BYTES);
+    let total = 0;
+    for (;;) {
+      const count = readSync(fd, chunk, 0, chunk.length, null);
+      if (count === 0) {
+        break;
+      }
+      total += count;
+      if (total > options.maxBytes) {
+        return { status: "too-large" };
+      }
+      hash.update(chunk.subarray(0, count));
+    }
+    return { status: "found", byteLength: total, sha256: hash.digest("hex") };
+  } finally {
+    closeSync(fd);
+  }
+}

@@ -1,7 +1,7 @@
-// Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the seventeen
-// tools (the frozen six plus, since Phase 91, edit, checkpoint_create, checkpoint_restore, checkpoint_list
+// Shared tool dispatcher (TOOL-03, TOOL-04; D-88 to D-98). It is the only entry point for the eighteen
+// tools (the frozen six, run_code (exec through the in-image language launcher) plus, since Phase 91, edit, checkpoint_create, checkpoint_restore, checkpoint_list
 // and rollback, heal since Phase 94, and, since Phase 96, the read-only host-local knowledge tools
-// skills_list, skills_read, lessons_search, lessons_read and kb_search). Every call runs these stages in
+// skills_list, skills_read, lessons_search, lessons_read and kb_search, and, since P-SPE-26 ruling B, git). Every call runs these stages in
 // this order, and a refusal at any stage returns a structured result and runs no later stage and no
 // execution (D-89):
 //   1. schema: validate("tools", raw). The shell form then runs checkExecPolicy, so SHELL_NOT_ALLOWED
@@ -19,31 +19,34 @@
 // The file tools write their own audit lines, so the dispatcher writes them only for exec, status, retry,
 // edit (around its inner write pair), the checkpoint tools, rollback, heal, and the knowledge tools. The
 // knowledge tools are host-local and read-only: they are not state-gated and never reach the sandbox.
+// The git tool's handler lives in src/tools/git.ts; the dispatcher runs its state and mutation-gate stages.
 // The dispatcher reads no process.env. It uses the controller's lock table (D-96), and it
 // subscribes to the controller's event bus for one queue wait and removes that subscription when the
 // wait settles (D-105).
 
 import { join } from "node:path";
-import { appendAudit, summarizeExec, type AuditEntryInput, type AuditTenancy, type AuditTenancyWork, type ExecSummary } from "../audit/log.js";
+import { appendAudit, summarizeExec, summarizeRunCode, type AuditEntryInput, type AuditTenancy, type AuditTenancyWork, type ExecSummary } from "../audit/log.js";
 import { isCorrelationId, newCorrelationId } from "../observe/ids.js";
 import {
   validate,
   type CheckpointIdParams,
   type EditParams,
   type ExecParams,
+  type GitParams,
   type HealParams,
   type KnowledgeNameParams,
   type KnowledgeSearchParams,
   type LessonsSearchParams,
   type Policy,
   type RollbackParams,
+  type RunCodeParams,
   type SkillsListParams,
   type ToolCall,
   type ToolName,
   type WriteParams,
 } from "../contract/validate.js";
 import { ERROR_CATALOGUE, ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
-import type { EventBus } from "../core/events.js";
+import type { BudgetGate } from "../budgets/gate.js";
 import { checkExecPolicy } from "../core/policy.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { displayStatus, type DisplayStatus } from "../core/status.js";
@@ -61,7 +64,8 @@ import { runSandboxExec } from "../runtime/session-execution.js";
 import { readCheckpointRecords } from "../audit/checkpoint-chain.js";
 import { listCheckpointRecords } from "../quotas/inventory.js";
 import { executeRollback, planRollback, type ReplayDeps, type RollbackPlan, type RollbackReceipt } from "../rollback/replay.js";
-import { restoreWorkspace, snapshotWorkspace, type SandboxRunning } from "../session/checkpoint.js";
+import type { SandboxRunning } from "../session/checkpoint.js";
+import { restoreRecorded, snapshotRecorded } from "../session/checkpoint-lineage.js";
 import { runHeal, type HealReport } from "../doctor/heal.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import {
@@ -83,6 +87,8 @@ import {
   type WorkspaceDeps,
   type WriteOutcome,
 } from "./workspace.js";
+import { executeGitCall, type GitRunner, type GitValue } from "./git.js";
+import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
 
 // The controller members the dispatcher reads. Pick keeps the dispatcher off the controller's private
 // state, so it can be composed with any object that offers these members.
@@ -93,6 +99,13 @@ export type DispatcherController = Pick<
 
 // The bound on one call's awaited work (D-91). It is a constant, not a policy key (D-101).
 export const TOOL_CALL_TIMEOUT_MS = 30_000;
+
+// The lease a call was admitted under (E5, FF-L-8): recheck throws the typed fence refusal when the lease is no longer the call's,
+// remainingMs is what the lease has left (undefined when there is none), which bounds an exec.
+export interface CallLease {
+  readonly recheck: () => void;
+  readonly remainingMs: () => number | undefined;
+}
 
 // The runner must kill its child before the dispatcher outer bound settles, so the outer bound is only a backstop.
 const EXEC_RUNNER_MARGIN_MS = 2_000;
@@ -114,6 +127,9 @@ export interface ToolDispatcherDeps {
   // checkpoint ledger's drain trigger, called with the entry after its line is
   // durable. It must not throw, as the refusal logger must not.
   readonly onAuditLine?: (entry: AuditEntryInput) => void;
+  // The session's runtime budget gate (policy key budgets, E15): the write-rate, exec wall clock and disk
+  // budgets (a snapshot is admitted through it). Absent when the policy names no budgets, and every call then runs as it did before the key existed.
+  readonly budgets?: BudgetGate;
   // The workspace entry and stopped-sandbox predicate the checkpoint tools run against (Phase 91). Absent:
   // the stored registry entry for the session, else the entry the bound root derives, and a predicate that
   // reads the controller snapshot (any state but unbound is running, the CLI checkpoint proof's rule).
@@ -134,6 +150,11 @@ export interface ToolDispatcherDeps {
   // POLICY_DENIED (substrate not configured); the local source is unaffected. The config's
   // token never reaches an audit line: the knowledge calls audit no parameter summary.
   readonly substrate?: SubstrateConfig;
+  // The daemon-side git runner (P-SPE-26, ruling B): one constructed git argv in the bound
+  // workspace, run host-side. Absent, the git tool refuses POLICY_DENIED (not configured).
+  readonly runGit?: GitRunner;
+  // The confinement phase's path scope (FF-C-5): asked with a file tool's workspace-relative path; throws POLICY_DENIED outside it.
+  readonly admitPath?: (relPath: string) => void;
 }
 
 export interface StatusValue {
@@ -173,6 +194,7 @@ export type RollbackToolValue =
   | { readonly dryRun: false; readonly receipt: RollbackReceipt };
 export type ToolOutcome =
   | { readonly outcome: "done"; readonly tool: "exec"; readonly value: OpenShellRunOutcome }
+  | { readonly outcome: "done"; readonly tool: "run_code"; readonly value: OpenShellRunOutcome }
   | { readonly outcome: "done"; readonly tool: "read"; readonly value: ReadResult }
   | { readonly outcome: "done"; readonly tool: "write"; readonly value: WriteOutcome }
   | { readonly outcome: "done"; readonly tool: "edit"; readonly value: WriteOutcome }
@@ -189,6 +211,7 @@ export type ToolOutcome =
   | { readonly outcome: "done"; readonly tool: "kb_search"; readonly value: KnowledgeSearchValue }
   | { readonly outcome: "done"; readonly tool: "rollback"; readonly value: RollbackToolValue }
   | { readonly outcome: "done"; readonly tool: "heal"; readonly value: HealReport }
+  | { readonly outcome: "done"; readonly tool: "git"; readonly value: GitValue }
   | {
       readonly outcome: "refused";
       readonly tool: ToolName | null;
@@ -351,12 +374,15 @@ export class ToolDispatcher {
 
   constructor(deps: ToolDispatcherDeps) {
     this.deps = deps;
+    const budgets = deps.budgets;
     this.workspace = {
       sessionId: deps.sessionId,
       boundRoot: deps.boundRoot,
       locks: deps.locks,
       credentialAllow: deps.policy.credentialAllow,
       mutationGate: () => deps.controller.mutationGate(),
+      ...(deps.admitPath === undefined ? {} : { admitPath: deps.admitPath }),
+      ...(budgets === undefined ? {} : { checkWrite: (bytes: number): void => { budgets.checkWrite(bytes); } }),
     };
   }
 
@@ -368,7 +394,7 @@ export class ToolDispatcher {
   // only the additive envelope fields (state, reason); codes, retryable values and admission are unchanged.
   async call(
     raw: unknown,
-    context?: { readonly correlationId?: string; readonly upId?: string; readonly graphId?: string; readonly tenancy?: AuditTenancy; readonly principal?: CallPrincipal },
+    context?: { readonly correlationId?: string; readonly upId?: string; readonly graphId?: string; readonly tenancy?: AuditTenancy; readonly principal?: CallPrincipal; readonly lease?: CallLease },
   ): Promise<ToolOutcome> {
     const parsed = validate("tools", raw);
     if (!parsed.ok) {
@@ -411,7 +437,7 @@ export class ToolDispatcher {
       seen.audited = true;
     };
     try {
-      return await this.#run(parsed.value, scope, markAudited);
+      return await this.#run(parsed.value, scope, markAudited, context?.lease);
     } catch (error: unknown) {
       if (error instanceof RealmError) {
         if (!seen.audited) {
@@ -475,10 +501,15 @@ export class ToolDispatcher {
   }
 
   // Dispatches by tool key. Every ToolCall member has a branch; a value that matches none is refused (TOOL-03).
-  async #run(call: ToolCall, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #run(call: ToolCall, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     const workspace = this.#workspace(scope, markAudited);
     if ("exec" in call) {
-      return this.#exec(call.exec, scope, markAudited);
+      return { outcome: "done", tool: "exec", value: await this.#exec("exec", call.exec, summarizeExec(call.exec), scope, markAudited, lease) };
+    }
+    if ("run_code" in call) {
+      const argv = runCodeArgv(call.run_code);
+      const value = await this.#exec("run_code", { argv }, summarizeRunCode(call.run_code), scope, markAudited, lease);
+      return { outcome: "done", tool: "run_code", value };
     }
     if ("read" in call) {
       return { outcome: "done", tool: "read", value: readWorkspaceFile(workspace, call.read) };
@@ -528,6 +559,9 @@ export class ToolDispatcher {
     if ("kb_search" in call) {
       return this.#kbSearch(call.kb_search, scope, markAudited);
     }
+    if ("git" in call) {
+      return this.#git(call.git, scope, markAudited);
+    }
     return refused(null, "SCHEMA_INVALID");
   }
 
@@ -575,7 +609,8 @@ export class ToolDispatcher {
     return { entry, sandboxRunning };
   }
 
-  // Checkpoint create and restore run the session checkpoint library unchanged, catalogue codes and all.
+  // Checkpoint create and restore run the session checkpoint library unchanged, catalogue codes and all, and record each
+  // in the session's lineage graph (src/session/checkpoint-lineage.ts).
   // Neither is wrapped in TOOL_CALL_TIMEOUT_MS: the library bounds every copy and move step itself, and
   // abandoning the await here would leave its lock and work directory to recovery while the caller was
   // already told the call timed out.
@@ -586,11 +621,14 @@ export class ToolDispatcher {
       scope,
       async () => {
         const { entry, sandboxRunning } = this.#checkpointScope();
-        const result = await snapshotWorkspace({
+        // The disk budget admits the snapshot inside the library, after its scan and before its copy, with the bytes it would add.
+        const budgets = this.deps.budgets;
+        const result = await snapshotRecorded({
           entry,
           stateRoot: this.deps.stateDir,
           sandboxRunning,
           checkpointId: params.id,
+          ...(budgets === undefined ? {} : { admit: (projectedBytes: number) => budgets.admitSnapshot(projectedBytes) }),
         });
         return { id: params.id, entries: result.manifest.entries.length, warnings: result.warnings };
       },
@@ -606,7 +644,7 @@ export class ToolDispatcher {
       scope,
       async () => {
         const { entry, sandboxRunning } = this.#checkpointScope();
-        const result = await restoreWorkspace({
+        const result = await restoreRecorded({
           entry,
           stateRoot: this.deps.stateDir,
           sandboxRunning,
@@ -808,12 +846,36 @@ export class ToolDispatcher {
     return { outcome: "done", tool: "heal", value };
   }
 
+  // The git tool (P-SPE-26, ruling B): its state and gate stages run inside its handler
+  // (src/tools/git.ts) with the dispatcher's audit pair supplied here.
+  async #git(params: GitParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+    const value = await executeGitCall(
+      {
+        boundRoot: this.deps.boundRoot,
+        policy: this.deps.policy,
+        controller: this.deps.controller,
+        ...(this.deps.runGit === undefined ? {} : { runGit: this.deps.runGit }),
+        audited: (path, execute) => this.#audited("git", null, scope, execute, markAudited, path),
+      },
+      params,
+    );
+    return { outcome: "done", tool: "git", value };
+  }
+
   // exec runs only while active, in both modes (D-89, D-109). The argv form and the shell form both
   // reach the runner through runSandboxExec, which runs the workload under the in-sandbox watchdog and
   // builds the pinned exec argv. The audit summary below comes from the caller's params, so the watchdog
   // never appears in an audit line. The dispatcher also bounds the call with TOOL_CALL_TIMEOUT_MS, so a
-  // runner that ignores its own deadline still returns TOOL_TIMEOUT.
-  async #exec(params: ExecParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  // runner that ignores its own deadline still returns TOOL_TIMEOUT. run_code reaches the same path with the
+  // argv of the in-image launcher and its own audit summary, which never carries the code text.
+  async #exec(
+    tool: "exec" | "run_code",
+    params: ExecParams,
+    summary: ExecSummary,
+    scope: CallScope,
+    markAudited: () => void,
+    lease?: CallLease,
+  ): Promise<OpenShellRunOutcome> {
     checkExecPolicy(this.deps.policy, params);
     const workload: readonly string[] = "argv" in params ? params.argv : ["/bin/sh", "-c", params.script];
     // Refuses a malformed workload before admission. runSandboxExec adds the watchdog prefix and builds the argv.
@@ -826,19 +888,20 @@ export class ToolDispatcher {
     if (state !== "active") {
       throw makeRealmError(execRefusalCode(state));
     }
-    const value = await this.#audited("exec", summarizeExec(params), scope, () =>
-      withTimeout(
-        runSandboxExec(
-          this.deps.runOpenShell,
-          this.deps.sessionId,
-          workload,
-          TOOL_CALL_TIMEOUT_MS - EXEC_RUNNER_MARGIN_MS,
-        ),
-        TOOL_CALL_TIMEOUT_MS,
-        "TOOL_TIMEOUT",
-      )
+    // The queue wait above may have outlived the lease the call was admitted under: ask again before anything runs.
+    lease?.recheck();
+    return this.#audited(tool, summary, scope, () =>
+      withTimeout(this.#runBudgeted(workload, lease), TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT")
     , markAudited);
-    return { outcome: "done", tool: "exec", value };
+  }
+
+  // One exec under the session's exec wall-clock budget, when the policy sets one (E15): the runner deadline, and so the
+  // in-sandbox watchdog built from it, is the smaller of the dispatcher's bound and execWallMs.
+  #runBudgeted(workload: readonly string[], lease?: CallLease): Promise<OpenShellRunOutcome> {
+    const defaultMs = Math.min(TOOL_CALL_TIMEOUT_MS - EXEC_RUNNER_MARGIN_MS, lease?.remainingMs() ?? Infinity);
+    const run = (deadlineMs: number): Promise<OpenShellRunOutcome> =>
+      runSandboxExec(this.deps.runOpenShell, this.deps.sessionId, workload, deadlineMs);
+    return this.deps.budgets === undefined ? run(defaultMs) : this.deps.budgets.runExec(defaultMs, run);
   }
 
   // status is not gated. It returns the controller snapshot with its display mapping (D-27).
@@ -925,34 +988,11 @@ function refuseRetryIn(state: State): void {
   }
 }
 
-// The refusal an exec receives outside active (D-89, D-91). Only connecting waits, so the other
-// non-active states return at once.
-function execRefusalCode(state: Exclude<State, "active">): ErrorCode {
-  switch (state) {
-    case "unbound":
-      return "REALM_UNBOUND";
-    case "stopping":
-      return "REALM_STOPPING";
-    case "connecting":
-    case "error":
-      return "REALM_NOT_ACTIVE";
-  }
-}
+// The in-image launcher that run_code invokes: language, then --code <text> or --file <path>, then -- and the program args.
+const RUN_CODE_LAUNCHER = "/usr/local/lib/realm/run-code";
 
-// Resolves when the state leaves connecting, or when toolQueueMs has passed, whichever comes first
-// (D-91). Either outcome clears the timer and removes the listener (C-2, D-105).
-function waitLeavingConnecting(events: EventBus, toolQueueMs: number): Promise<void> {
-  return new Promise<void>((resolve) => {
-    const timer = setTimeout(finish, toolQueueMs);
-    const unsubscribe = events.subscribe((event) => {
-      if (event.from === "connecting") {
-        finish();
-      }
-    });
-    function finish(): void {
-      clearTimeout(timer);
-      unsubscribe();
-      resolve();
-    }
-  });
+function runCodeArgv(params: RunCodeParams): readonly string[] {
+  const source = params.code === undefined ? ["--file", params.path ?? ""] : ["--code", params.code];
+  const args = params.args ?? [];
+  return [RUN_CODE_LAUNCHER, params.language, ...source, ...(args.length === 0 ? [] : ["--", ...args])];
 }

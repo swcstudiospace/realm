@@ -29,11 +29,20 @@ The conjunction, in order:
    the policy's workspace roots; pin discovery does not bypass that gate.
 3. The confinement ruleset builds and the Landlock launcher binary sits
    beside its module. Absent means refuse, never launch unconfined. The
-   Landlock ABI is probed from the host kernel, never assumed.
+   Landlock ABI is probed from the host kernel, never assumed. A kernel
+   that cannot restrict unix-socket connect (ABI below 5) is refused with
+   `POLICY_DENIED` unless the policy sets
+   `allowUnrestrictedUnixSockets` to `true`.
 4. One audit admission line is appended.
 
 Only then is the agent spawned, confined, with every inherited `REALM_*`
 variable scrubbed from its environment. This verb never sends `down`.
+
+The agent gets two private per-session directories, removed when it exits:
+`TMPDIR`, the only temporary space it can write (not the shared `/tmp`), and
+`XDG_CONFIG_HOME`, which links the account's configuration files and holds
+its own `muse/settings.json` with the `muse-ssh` realm entry. The rules reach
+the launcher over an inherited descriptor, never through a file.
 
 Two command forms name the workspace:
 
@@ -45,9 +54,11 @@ Two command forms name the workspace:
   (see "Pin file" below). The entry supplies the process cwd; without
   one the pin form is a usage refusal and the explicit form is unaffected.
 
-The confined agent argv carries the probe-skip flag `--disable-sandbox`,
+When the resolved agent is a Muse binary (`muse`, `muse-launcher` or
+`muse-bin*`), its confined argv carries the probe-skip flag `--disable-sandbox`,
 inserted by `ssh-session` at spawn, ahead of the caller's own args and
-never duplicated when the caller already passed it. Inside Landlock
+never duplicated when the caller already passed it. Other agents are spawned
+with their arguments unchanged. Inside Landlock
 confinement the agent's inner bwrap probe cannot write `uid_map`
 (EACCES), so the probe is skipped; realm's Landlock rules remain the
 confinement for the session. The flag exists only on this confined
@@ -62,10 +73,10 @@ ways. Nothing is parsed: the daemon's per-frame capability gate stays
 the only protocol check. On Landlock ABI 5 or later the confined agent
 holds a unix CONNECT grant for the broker path only, never for the
 daemon socket, so the broker process, outside the confined tree, is the
-sole dialer of the daemon. Below ABI 5 there is no CONNECT leg and the
-broker is advisory only; the admission audit line records the probed ABI
-and `landlockConnect: false`, so the reduced profile is visible, never
-silent. A broker start failure fails the session closed.
+sole dialer of the daemon. Below ABI 5 there is no CONNECT leg: the
+session is refused unless the policy sets `allowUnrestrictedUnixSockets`,
+and an accepted one is audited with the probed ABI and
+`landlockConnect: false`. A broker start failure fails the session closed.
 
 ## Operator setup
 
@@ -87,19 +98,21 @@ server configuration or a global forced command.
    operator's.
 3. Explicit form via the installer: run
    `realm host install muse-ssh --workspace ABSOLUTE_PATH --key-line KEY_LINE`.
-   The installer writes the one `authorized_keys` line Realm owns, with
-   the absolute path to the `realm` binary resolved at install time and
-   the explicit `--workspace` forced command below. If `realm` is not
-   on PATH, install or link the binary first, or use its absolute path.
+   The installer writes the one `authorized_keys` line Realm owns: the
+   explicit `--workspace` form, with the absolute paths of `realm` and the
+   agent resolved from the installing shell's PATH (it refuses when `realm`
+   is not on it). The forced command runs in a shell, so these paths and
+   the workspace may hold only letters, digits and `_ / . , : = @ % + -`.
+   An interactive agent needs a terminal, so the line does not refuse pty.
 4. Pin form by hand: the installer writes only the explicit form, so a
    pin-form deployment is a hand-written line in `authorized_keys`:
 
    ```
-   command="realm ssh-session -- muse",no-port-forwarding,no-pty,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3... muse-ssh
+   command="/absolute/path/to/realm ssh-session -- muse",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3... muse-ssh
    ```
 
-   Substitute the absolute path to the `realm` binary if it is not on
-   PATH, and the operator's own key. The forced command refuses anything
+   Substitute the absolute path to the `realm` binary (sshd's PATH usually
+   misses per-user installs) and the operator's own key. The forced command refuses anything
    else presented on that key.
 5. Policy roots: the workspace (explicit, empty-pin directory, or the
    path a pin names) must be covered by the policy's workspace roots.
@@ -176,7 +189,7 @@ not canonicalize refuses the session.
   exists. An install receipt alone never reads as active.
 - `~/.ssh/authorized_keys` holds exactly the intended forced line for
   the Muse key (explicit form from the installer, or the hand-written
-  pin-form line), with port forwarding, pty, agent forwarding, and X11
+  pin-form line), with port forwarding, agent forwarding, and X11
   forwarding refused.
 - A `.realm-muse-pin` sits in the intended workspace: empty if the
   folder itself is the workspace, or holding the single-line canonical

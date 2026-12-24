@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Policy } from "../../src/contract/validate.js";
 import { createEventBus } from "../../src/core/events.js";
 import { RealmStateMachine } from "../../src/core/state-machine.js";
+import { writeCallDigestOf } from "../../src/audit/checkpoint-chain.js";
 import { LockTable } from "../../src/fs/locks.js";
 import { bindRoot, type PinnedRoot } from "../../src/fs/root.js";
 import { gateMutation } from "../../src/lifecycle/mutation-gate.js";
@@ -14,6 +15,7 @@ import { capturePreImage } from "../../src/rollback/store.js";
 import { type SandboxRunning } from "../../src/session/checkpoint.js";
 import { checkpointDirOf, checkpointSessionDirOf, sessionIdOfWorkspace } from "../../src/session/paths.js";
 import { writeWorkspaceEntry } from "../../src/session/workspace-registry.js";
+import { createBudgetGate, type BudgetGate } from "../../src/budgets/gate.js";
 import { type DispatcherController, ToolDispatcher } from "../../src/tools/dispatch.js";
 import { ADVISORY, refusal } from "../support/fake-tools.js";
 
@@ -53,6 +55,8 @@ interface SuiteOptions {
   readonly injectSandboxRunning?: boolean;
   // Leave the machine unbound instead of driving it connecting -> active.
   readonly startActive?: boolean;
+  // The session's runtime budget gate, handed to the dispatcher as the composition root does.
+  readonly budgets?: BudgetGate;
 }
 
 function makeSuite(
@@ -97,6 +101,7 @@ function makeSuite(
     runOpenShell: () => Promise.resolve({ exitCode: 0, stdout: "", stderr: "", truncated: false }),
     ...(options.injectEntry === false || storedEntry === undefined ? {} : { checkpointEntry: storedEntry }),
     ...(options.injectSandboxRunning === false ? {} : { sandboxRunning }),
+    ...(options.budgets === undefined ? {} : { budgets: options.budgets }),
   });
 
   const auditLines = (): Record<string, unknown>[] => {
@@ -122,7 +127,15 @@ function makeSuite(
 }
 
 // Writes the valid hash-chained ledger planRollback reads, records seq 1..N in array order.
-function writeChain(s: Suite, entries: readonly { readonly tool: string; readonly correlationId: string }[]): void {
+// An entry's `wrote` is the content the audited write left at the path: the record's call digest is then the one of that write,
+// which rollback replay compares with the file before reversing the step.
+interface ChainEntry {
+  readonly tool: string;
+  readonly correlationId: string;
+  readonly wrote?: { readonly path: string; readonly content: string };
+}
+
+function writeChain(s: Suite, entries: readonly ChainEntry[]): void {
   const dir = join(s.stateDir, "ledger");
   mkdirSync(dir, { recursive: true });
   let prev = GENESIS;
@@ -134,7 +147,10 @@ function writeChain(s: Suite, entries: readonly { readonly tool: string; readonl
       correlationId: entry.correlationId,
       tool: entry.tool,
       outcome: "ok",
-      call: sha256Hex(entry.correlationId),
+      call:
+        entry.wrote === undefined
+          ? sha256Hex(entry.correlationId)
+          : writeCallDigestOf(entry.wrote.path, Buffer.byteLength(entry.wrote.content, "utf8"), sha256Hex(entry.wrote.content)),
       auditSeq: index + 1,
       seq: index + 1,
       prev,
@@ -151,8 +167,8 @@ function writeChain(s: Suite, entries: readonly { readonly tool: string; readonl
 // files currently hold their post-write bytes.
 function seedRollbackChain(s: Suite): void {
   writeChain(s, [
-    { tool: "write", correlationId: "c1" },
-    { tool: "write", correlationId: "c2" },
+    { tool: "write", correlationId: "c1", wrote: { path: "doc.txt", content: "changed" } },
+    { tool: "write", correlationId: "c2", wrote: { path: "other.txt", content: "created" } },
   ]);
   capturePreImage({
     stateDir: s.stateDir,
@@ -280,6 +296,44 @@ void test("checkpoint_create: a stopped sandbox snapshots the workspace between 
       ["result", "ok"],
     ],
   );
+});
+
+const MIB = 1024 * 1024;
+
+function diskGate(footprintBytes: number): { readonly gate: BudgetGate; readonly breaches: { readonly dimension: string; readonly level: string; readonly observed: number }[] } {
+  const breaches: { readonly dimension: string; readonly level: string; readonly observed: number }[] = [];
+  const gate = createBudgetGate({
+    budgets: { diskMb: 1, softRatio: 0.8 },
+    reporter: {
+      report: (breach) => {
+        breaches.push(breach);
+      },
+      forecast: () => undefined,
+    },
+    measureDiskBytes: () => Promise.resolve(footprintBytes),
+  });
+  return { gate, breaches };
+}
+
+void test("checkpoint_create: a snapshot that would take the footprint over diskMb is admitted through the budget gate and refused BUDGET_EXCEEDED, copying nothing", async (t) => {
+  const { gate, breaches } = diskGate(MIB);
+  const s = makeSuite(t, () => false, ADVISORY, { budgets: gate });
+  const outcome = await s.dispatcher.call({ checkpoint_create: { id: "cp1" } });
+  assert.deepEqual(outcome, refusal("checkpoint_create", "BUDGET_EXCEEDED", false));
+  assert.equal(breaches.length, 1);
+  assert.equal(breaches[0]?.dimension, "diskMb");
+  assert.equal(breaches[0].level, "hard");
+  assert.ok(breaches[0].observed > 1, "the projected footprint includes the workspace bytes the snapshot would add");
+  assert.equal(existsSync(join(checkpointDirOf(s.stateDir, s.sessionId, "cp1"), "manifest.json")), false);
+});
+
+void test("checkpoint_create: a snapshot that stays inside diskMb passes the budget gate and lands", async (t) => {
+  const { gate, breaches } = diskGate(0);
+  const s = makeSuite(t, () => false, ADVISORY, { budgets: gate });
+  const outcome = await s.dispatcher.call({ checkpoint_create: { id: "cp1" } });
+  assert.equal(outcome.outcome, "done");
+  assert.deepEqual(breaches, []);
+  assert.equal(existsSync(join(checkpointDirOf(s.stateDir, s.sessionId, "cp1"), "manifest.json")), true);
 });
 
 void test("checkpoint_create: a running sandbox is refused LOCK_CONFLICT before anything is copied", async (t) => {

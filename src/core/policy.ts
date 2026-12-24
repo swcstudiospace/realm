@@ -7,7 +7,7 @@
 // Nothing here executes a command. checkExecPolicy only decides.
 
 import { readFileSync, realpathSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute } from "node:path";
 import {
   SchemaInvalidError,
   validate,
@@ -15,6 +15,18 @@ import {
   type Policy,
   type ValidationResult,
 } from "../contract/validate.js";
+import { breakGlassConfigOf } from "./break-glass.js";
+import { compileBrokerRegistry } from "./broker-registry.js";
+import { assertTokenFilesOutsideRoots } from "./token-file-location.js";
+import {
+  confinementGraphDigest,
+  isPathInside,
+  parseConfinementGraph,
+  parseConfinementOverlay,
+  type ConfinementOverlay,
+} from "./confinement-graph.js";
+import { applyConfinementOverlay, inventoryDigest, inventoryOf } from "./confinement-derive.js";
+import { parseParityInventory, type ParityInventory } from "./confinement-parity.js";
 import { makeRealmError } from "./errors.js";
 import type { State } from "./states.js";
 
@@ -39,9 +51,30 @@ export function loadPolicyFile(explicitPath: string): Policy {
   return loadPolicyFileDetailed(explicitPath).policy;
 }
 
-// As loadPolicyFile, and also reports where the mode came from. The provenance is read from the
-// parsed value before validation, because validation fills defaults into it.
+// As loadPolicyFile, and also reports where the mode came from. When the policy names a confinement overlay
+// (confinement.overlayPath), the overlay is read, checked against the base and merged: the result can only be narrower
+// than the file's own policy, and the file is never written (Realm 20, E4). A configured overlay that is missing,
+// unreadable, malformed or that widens any grant fails the load closed.
 export function loadPolicyFileDetailed(explicitPath: string): LoadedPolicy {
+  const base = loadBasePolicyDetailed(explicitPath);
+  const overlayPath = base.policy.confinement?.overlayPath;
+  if (overlayPath === undefined) {
+    return base;
+  }
+  const overlay = readConfinementOverlay(overlayPath, base.policy);
+  const canonical = canonicalRoots(overlay, base.policy);
+  assertOverlayBinding(overlay, base.policy, canonical.policy);
+  const parity = readConfinementParity(base.policy);
+  return { policy: applyConfinementOverlay(canonical.policy, canonical.overlay, parity), modeSource: base.modeSource };
+}
+
+// The policy exactly as the file states it, before any confinement overlay is merged. The confinement derivation and
+// its doctor item compare against this value; every other caller wants loadPolicyFile.
+export function loadBasePolicyFile(explicitPath: string): Policy {
+  return loadBasePolicyDetailed(explicitPath).policy;
+}
+
+function loadBasePolicyDetailed(explicitPath: string): LoadedPolicy {
   const text = readPolicyText(explicitPath);
   if (text === undefined) {
     return { policy: unwrap(validate("policy", {})), modeSource: "no-file" };
@@ -51,8 +84,55 @@ export function loadPolicyFileDetailed(explicitPath: string): LoadedPolicy {
     typeof parsed === "object" && parsed !== null && Object.hasOwn(parsed, "mode") ? "explicit" : "default";
   const policy = unwrap(validate("policy", parsed));
   assertAbsoluteRoots(policy);
+  assertLeaseBounds(policy);
   assertPolicyOutsideRoots(explicitPath, policy);
+  // The brokered capability registry (E9) is compiled here to refuse an invalid declaration at load, and to refuse a token
+  // file the agent could read through a workspace root; the registry is rebuilt where the broker is composed.
+  assertTokenFilesOutsideRoots(compileBrokerRegistry(policy), policy.workspaceRoots);
+  // The break-glass ceiling (E20) is read here only to refuse an entry that is neither host:port nor an absolute path.
+  breakGlassConfigOf(policy);
   return { policy, modeSource };
+}
+
+// Reads the overlay file named by the policy. It must be an absolute path outside the workspace roots, like the policy
+// file itself, so the agent cannot rewrite it. An absent file is POLICY_DENIED, not defaults: a configured overlay that
+// cannot be read must not silently leave the confinement off. Invalid content is SCHEMA_INVALID.
+function readConfinementOverlay(overlayPath: string, policy: Policy): ConfinementOverlay {
+  return parseConfinementOverlay(readConfinementInput(overlayPath, policy));
+}
+
+// The text of a file a confinement key names (the overlay, the graph, the parity inventory): an absolute path outside the workspace
+// roots, present and readable. Anything else is POLICY_DENIED, so a configured input that cannot be read never silently turns a check off.
+function readConfinementInput(path: string, policy: Policy): string {
+  if (!isAbsolute(path)) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const text = readPolicyText(path);
+  if (text === undefined) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  assertPolicyOutsideRoots(path, policy);
+  return text;
+}
+
+// The environment-parity inventory the policy names (confinement.parityPath), or undefined when it names none. A configured file that
+// is missing, unreadable, malformed or whose digest does not recompute fails the load closed.
+export function readConfinementParity(policy: Policy): ParityInventory | undefined {
+  const parityPath = policy.confinement?.parityPath;
+  return parityPath === undefined ? undefined : parseParityInventory(readConfinementInput(parityPath, policy));
+}
+
+// Binds an overlay to what it claims to be derived from: the grant inventory of the policy file as it reads now (an overlay derived
+// against another policy proved nothing about this one), taken with its roots as written or as they resolve, and, when the policy
+// names the graph (confinement.graphPath), that graph. A digest that does not match is POLICY_DENIED.
+function assertOverlayBinding(overlay: ConfinementOverlay, base: Policy, canonicalBase: Policy): void {
+  if (overlay.inventoryDigest !== inventoryDigest(inventoryOf(base)) && overlay.inventoryDigest !== inventoryDigest(inventoryOf(canonicalBase))) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const graphPath = base.confinement?.graphPath;
+  if (graphPath !== undefined && confinementGraphDigest(parseConfinementGraph(readConfinementInput(graphPath, base))) !== overlay.graphDigest) {
+    throw makeRealmError("POLICY_DENIED");
+  }
 }
 
 function unwrap(result: ValidationResult<Policy>): Policy {
@@ -101,6 +181,30 @@ function assertAbsoluteRoots(policy: Policy): void {
   }
 }
 
+// E5: the schema bounds each leases member alone; the cross-member order (a driver heartbeats faster than its lease expires,
+// the wedge bound is not shorter than the lease, and a maximum lease life is not shorter than one ttl) is checked here. The detail names the rule, never a value.
+function assertLeaseBounds(policy: Policy): void {
+  const leases = policy.leases;
+  if (leases !== undefined && !(leases.heartbeatMs < leases.ttlMs && leases.ttlMs <= leases.wedgeAfterMs)) {
+    throw new SchemaInvalidError("/leases must satisfy heartbeatMs < ttlMs <= wedgeAfterMs");
+  }
+  if (leases?.maxLifeMs !== undefined && leases.maxLifeMs < leases.ttlMs) {
+    throw new SchemaInvalidError("/leases must satisfy ttlMs <= maxLifeMs");
+  }
+}
+
+// The workspace roots are realpath'd when a workspace is bound (src/fs/root.ts), so "the overlay can only narrow" is decided on
+// the same canonical paths: a lexical /ws/proj that is a symlink to somewhere else is judged where it leads, and is then
+// outside the base roots and refused as a widening. Every base root already exists (assertPolicyOutsideRoots canonicalises it
+// before this runs); an overlay root that cannot be canonicalised is POLICY_DENIED, as a root that cannot be bound would be.
+// The effective policy carries the canonical overlay roots, which is what the bind resolves to.
+function canonicalRoots(overlay: ConfinementOverlay, policy: Policy): { readonly overlay: ConfinementOverlay; readonly policy: Policy } {
+  return {
+    overlay: { ...overlay, workspaceRoots: overlay.workspaceRoots.map(canonical) },
+    policy: { ...policy, workspaceRoots: policy.workspaceRoots.map(canonical) },
+  };
+}
+
 // D-22: the policy file must not reside inside any of its own workspace roots,
 // because the agent can write there and could rewrite the policy. Both sides are
 // canonicalized with realpath, so a symlink into a root counts as inside. A root
@@ -111,7 +215,7 @@ function assertPolicyOutsideRoots(policyPath: string, policy: Policy): void {
   }
   const policyReal = canonical(policyPath);
   for (const root of policy.workspaceRoots) {
-    if (isInside(canonical(root), policyReal)) {
+    if (isPathInside(canonical(root), policyReal)) {
       throw makeRealmError("POLICY_DENIED");
     }
   }
@@ -123,16 +227,6 @@ function canonical(path: string): string {
   } catch {
     throw makeRealmError("POLICY_DENIED");
   }
-}
-
-// Segment comparison, not a string prefix: /ws-other is not inside /ws. Equality
-// counts as inside.
-function isInside(root: string, path: string): boolean {
-  const rel = relative(root, path);
-  if (rel === "") {
-    return true;
-  }
-  return !isAbsolute(rel) && rel.split(sep)[0] !== "..";
 }
 
 // ---- Mode decision (D-23) ---------------------------------------------------

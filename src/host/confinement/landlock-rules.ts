@@ -5,30 +5,21 @@
 // applies the rendered rules and execs the agent under them, so every descendant inherits the
 // restrictions, including children the agent spawns itself.
 //
-// The grant shape is deliberately narrow: read-write only on the bound project root, /tmp and
-// /dev/null (the one writable device in the narrow shape: shell redirects to it must succeed; no
-// other device is writable there — the controlling-terminal device /dev/tty joins the read-write
-// set only under the muse-ssh-only grantTerminalDevice input, see the TERMINAL DEVICE note
-// below); read-only on the system paths an agent binary needs, plus the Muse config
-// directory; LIST (READ_DIR only, never READ_FILE) on "/" and the parent of the Muse config
-// directory — the agent's Agent Definition source opens both anchors as O_RDONLY directories,
-// and EACCES there is fatal to it where an absent directory (ENOENT) is skipped; FILE_RO
-// (READ_FILE only, on exact files, never a subtree) on the agent's startup config sources
-// under home — its personal rules file and the SKILL.md files under the closed home skill
-// roots — because EACCES reading any of them is fatal at startup while every other denied
-// startup probe (sys paths, devices, benign paths) is continued past; RO on the
-// /proc subtree (inside SYSTEM_READ_ONLY_PATHS) because the agent's MCP startup
-// thread enumerates every pid's stat file there and the first EACCES is fatal at
-// mcp_startup (full-syscall trace: ~969 denied opens confined, all succeeding
-// unconfined; Landlock has no per-pid glob and a future pid can never be named by
-// an exact FILE_RO grant, so the subtree is the only shape that reaches dynamic
-// pid entries) — disclose: a same-uid confined agent can read other processes'
-// proc files (stat, status, environ); EXECUTE and READ_DIR on the subtree add
-// nothing, REFER / and LIST / already grant them beneath /, so READ_FILE is the
-// only exercised right; CONNECT
-// (unix socket, Landlock ABI >= 5) only to the daemon control socket;
-// REFER on the ancestors of
-// those paths (traversal and cross-directory links into them), never read or write there. The
+// The grant shape is deliberately narrow: read-write only on the bound project root, the
+// session's private temporary directory (tmpDir, never the shared /tmp) and the devices
+// /dev/null and /dev/tty (shell redirects to /dev/null must succeed, and the agent opens its
+// controlling terminal O_RDWR from startup through teardown — a denial is fatal where ENXIO,
+// no controlling terminal, is tolerated; no other device is writable); read-only on the system
+// paths an agent binary needs, plus the Muse config directory; CONNECT (unix socket, Landlock
+// ABI >= 5) only to the daemon control socket; REFER on the ancestors of those paths
+// (traversal and cross-directory links into them), never read or write there; LIST (never
+// READ_FILE) on exactly one anchor — the filesystem root — which the agent's Agent Definition
+// filesystem source enumerates at startup; and FILE_RO (READ_FILE on exact files, never a
+// directory) on the personal rules file (<home>/.claude/CLAUDE.md) and the other startup
+// config sources the caller names under the closed home skill roots. RO on the /proc subtree
+// (inside SYSTEM_READ_ONLY_PATHS) is there because the agent's MCP startup thread reads every
+// pid's stat file and Landlock has no per-pid glob; a same-uid confined agent can therefore
+// read other processes' proc files (stat, status, environ). The
 // only write anywhere under stateDir is the muse-ssh active marker directory (see
 // museSshActiveDir below), so the audit chain and the rest of daemon state stay
 // writable only by processes outside the confined tree. If the writable root would swallow
@@ -38,8 +29,8 @@
 // The write-deny variant (writeDenyRootRead, passed only by the muse-ssh ssh-session caller)
 // replaces the per-path read-only sets with one read-only subtree on "/": READ_FILE | READ_DIR |
 // EXECUTE everywhere (the native launcher's RO mapping), while WRITE stays exactly on the
-// read-write set (workspace root, /tmp, /dev/null, /dev/tty when grantTerminalDevice is set,
-// the agent state dir, the marker dir).
+// read-write set (workspace root, private temporary directory, /dev/null, /dev/tty, the
+// agent state dir, the marker dir).
 // System dirs, /proc, the install trees, the agent binary dir and the startup files need no
 // per-path grants under this shape — each is already readable beneath RO / — so the builder
 // drops every covered RO/FILE_RO/LIST entry at build time (the existing covered-drop logic,
@@ -55,21 +46,12 @@
 // included). Confinement protects WRITES outside the read-write set only; it is not a
 // read-discretion boundary. This ends the per-file grant rounds the narrow shape required.
 //
-// TERMINAL DEVICE (user-approved waiver, 2026-12-16): grantTerminalDevice (passed only by the
-// muse-ssh ssh-session caller) adds read-write on the exact /dev/tty device file. Confined, the
-// agent opens its controlling terminal RDWR at teardown; without this grant Landlock answers
-// EACCES and the session crashes (exit 1), where the unconfined open answers ENXIO (no
-// controlling terminal) and is tolerated — a confined full-syscall trace showed the six
-// /dev/tty EACCES denials as the only confined-only denials. The exact device path is the whole
-// grant: never the /dev directory and never a /dev/pts subtree — opening /dev/tty reaches the
-// session's own pts slave through the kernel tty layer, and a PTY launcher probe proved the
-// confined write lands on the terminal with no pts grant. The grant is optional at launch
-// time: the native launcher skips the /dev/tty rule when the device cannot be opened
-// (ENOENT/ENXIO, e.g. a launch with no controlling terminal) instead of exiting 97, so a host
-// without a terminal device still launches and the confined open then answers ENXIO. Disclose
-// the residual risk: a confined same-uid agent granted RW /dev/tty can write arbitrary bytes
-// (escape sequences included) to the user's terminal — the accepted cost of this waiver; the
-// grant still names only the session's own controlling terminal, reached through /dev/tty.
+// TERMINAL DEVICE (user-approved waiver, 2026-12-16): read-write on the exact /dev/tty device
+// file, never the /dev directory and never a /dev/pts subtree — opening /dev/tty reaches the
+// session's own pts slave through the kernel tty layer. The native launcher skips that one
+// rule when the device cannot be opened (ENOENT/ENXIO) instead of exiting 97. Residual risk:
+// a confined agent can write arbitrary bytes (escape sequences included) to the user's
+// terminal.
 //
 // Two caller-supplied agent directories extend the shape without widening it. agentBinDir is
 // the directory holding the agent command the session will exec: agent installs live outside
@@ -114,16 +96,14 @@ import { SchemaInvalidError } from "../../contract/validate.js";
 export interface ConfinementRules {
   readonly readWrite: readonly string[];
   readonly readOnly: readonly string[];
-  // Directories the confined agent may list (READ_DIR) but never read files from: exactly "/"
-  // and the parent of museConfigDir (the Agent Definition anchor directories).
-  readonly listOnly: readonly string[];
-  // Exact files the confined agent may read (READ_FILE only, never a subtree): the startup
-  // config sources enumerated by the caller under the closed home-derived shapes (see
-  // STARTUP_SKILL_ROOTS and isStartupReadSource). Sibling files under the same directories
-  // stay denied.
-  readonly readFiles: readonly string[];
   readonly connect: readonly string[];
   readonly refer: readonly string[];
+  // Directory listing only (READ_DIR | EXECUTE in the launcher): never file contents.
+  // Exactly the one Agent Definition enumeration anchor — see the header comment.
+  readonly listOnly: readonly string[];
+  // Single exact files granted READ_FILE only (the launcher's FILE_RO kind): never a
+  // directory, never a subtree. The personal rules file and the caller's startup sources.
+  readonly fileReadOnly: readonly string[];
 }
 
 // Inputs to buildConfinementRules. landlockAbi is the highest Landlock ABI the host kernel reports
@@ -137,6 +117,8 @@ export interface ConfinementInput {
   readonly stateDir: string;
   readonly controlSocket: string;
   readonly home: string;
+  // The session's private temporary directory, the only temporary space granted read-write.
+  readonly tmpDir: string;
   readonly museConfigDir?: string;
   readonly agentBinDir?: string;
   readonly agentStateDir?: string;
@@ -160,12 +142,6 @@ export interface ConfinementInput {
   // read-only, FILE_RO and LIST entries drop at build time; all closed-set validations still
   // run. Omitted/false gets exactly the narrow per-path grant set described above.
   readonly writeDenyRootRead?: boolean;
-  // Terminal device grant (muse-ssh host only; ssh-session passes true): read-write on the
-  // exact /dev/tty device file beside /dev/null, so the confined agent's teardown open of
-  // its controlling terminal answers ENXIO (tolerated) instead of Landlock EACCES (fatal).
-  // Omitted/false gets exactly the pre-terminal read-write set; the narrow shape never
-  // grants a terminal device. See the TERMINAL DEVICE note in the header.
-  readonly grantTerminalDevice?: boolean;
   readonly landlockAbi: number;
 }
 
@@ -231,15 +207,11 @@ function isStartupReadSource(home: string, path: string): boolean {
   return false;
 }
 
-// The one writable device: shell redirects to /dev/null must succeed. No other device is writable.
+// The writable devices: shell redirects to /dev/null must succeed, and the agent opens its
+// controlling terminal (/dev/tty) O_RDWR throughout the session. No other device is
+// writable. Both are non-directories, so the launcher gives them file-only rights.
 // (Same precedent as the openshell sandbox profile's SANDBOX_WRITABLE_DEVICE_PATHS.)
-const WRITABLE_DEVICE_PATHS: readonly string[] = Object.freeze(["/dev/null"]);
-
-// The controlling-terminal device, granted read-write only under grantTerminalDevice
-// (muse-ssh only): the confined agent opens /dev/tty RDWR at teardown, and Landlock EACCES
-// there is fatal where ENXIO (no controlling terminal) is tolerated. Exact path only — never
-// the /dev directory and never a /dev/pts subtree (see the header TERMINAL DEVICE note).
-const TERMINAL_DEVICE_PATH: string = "/dev/tty";
+const WRITABLE_DEVICE_PATHS: readonly string[] = Object.freeze(["/dev/null", "/dev/tty"]);
 
 // Validates and normalizes one absolute path input. Newlines and NUL are rejected because the
 // rules file is line-based: a path containing one would inject extra rules.
@@ -283,6 +255,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   const stateDir = normalizeAbsolutePath(input.stateDir, "stateDir");
   const controlSocket = normalizeAbsolutePath(input.controlSocket, "controlSocket");
   const home = normalizeAbsolutePath(input.home, "home");
+  const tmpDir = normalizeAbsolutePath(input.tmpDir, "tmpDir");
   const museConfigDir = normalizeAbsolutePath(
     input.museConfigDir ?? posix.join(home, ".config", "muse"),
     "museConfigDir",
@@ -304,7 +277,6 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     throw new SchemaInvalidError("landlockAbi must be a non-negative integer");
   }
   const writeDenyRootRead = input.writeDenyRootRead === true;
-  const grantTerminalDevice = input.grantTerminalDevice === true;
   // Startup files are never caller-named arbitrary paths: each must match a closed
   // home-derived shape (the personal rules file, or <closed skill root>/<name>/SKILL.md).
   // A sibling secret, a deeper or shallower SKILL.md, or a path outside home is malformed.
@@ -405,6 +377,15 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       reason: "the control socket is inside the writable root; refusing filesystem write to it",
     };
   }
+  if (
+    [stateDir, museConfigDir].some((path) => isWithinOrEqual(tmpDir, path) || isWithinOrEqual(path, tmpDir)) ||
+    isWithinOrEqual(tmpDir, controlSocket)
+  ) {
+    return {
+      available: false,
+      reason: "the private temporary directory overlaps a protected path; refusing filesystem write there",
+    };
+  }
   if (agentBinDir !== undefined) {
     if (isWithinOrEqual(root, agentBinDir) || isWithinOrEqual(agentBinDir, root)) {
       return {
@@ -493,9 +474,8 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   }
   const readWriteGrants = freezeDeduped([
     root,
-    "/tmp",
+    tmpDir,
     ...WRITABLE_DEVICE_PATHS,
-    ...(grantTerminalDevice ? [TERMINAL_DEVICE_PATH] : []),
     ...(agentStateDir === undefined ? [] : [agentStateDir]),
     ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
   ]);
@@ -513,45 +493,50 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   // A startup source already covered by the writable root, another deliberate writable
   // grant, or a read-only subtree needs no FILE_RO line: the wider grant wins (the
   // workspace read-write grant first), and a restated exact-file grant would add nothing.
-  // The blanket /tmp and /dev/null grants do not suppress FILE_RO lines.
+  // The temporary directory and device grants do not suppress FILE_RO lines.
   const coveringGrants = [
     root,
     ...(agentStateDir === undefined ? [] : [agentStateDir]),
     ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
     ...readOnlyGrants,
   ];
-  const readFileGrants = freezeDeduped(
-    startupSources.filter((source) => !coveringGrants.some((grant) => isWithinOrEqual(grant, source))),
+  // The personal rules file is an exact file under home, outside every other grant (home
+  // itself is never granted), so the narrow shape needs its own file-only grant; a missing
+  // file is tolerated by the launcher.
+  const fileGrants = freezeDeduped(
+    [posix.join(home, ".claude", "CLAUDE.md"), ...startupSources].filter(
+      (source) => !coveringGrants.some((grant) => isWithinOrEqual(grant, source)),
+    ),
   );
   const rules: ConfinementRules = {
     readWrite: readWriteGrants,
     readOnly: readOnlyGrants,
-    // LIST anchors derived from the normalized museConfigDir, never caller-named: "/" (the
-    // system-config probe anchor) and its parent. READ_DIR only, so file contents under either
-    // anchor stay denied unless a grant above names them. Under write-deny RO / already grants
-    // READ_DIR everywhere, so both anchors are covered and drop.
-    listOnly: writeDenyRootRead ? Object.freeze([]) : freezeDeduped(["/", posix.dirname(museConfigDir)]),
-    readFiles: readFileGrants,
     connect: connect ? Object.freeze([controlSocket]) : Object.freeze([]),
     refer: freezeDeduped([
       ...ancestorDirs(root),
       ...WRITABLE_DEVICE_PATHS.flatMap((p) => ancestorDirs(p)),
-      ...(grantTerminalDevice ? ancestorDirs(TERMINAL_DEVICE_PATH) : []),
+      ...ancestorDirs(tmpDir),
       ...ancestorDirs(museConfigDir),
       ...ancestorDirs(controlSocket),
       ...(agentBinDir === undefined ? [] : ancestorDirs(agentBinDir)),
       ...(agentStateDir === undefined ? [] : ancestorDirs(agentStateDir)),
       ...(museSshActiveDir === undefined ? [] : ancestorDirs(museSshActiveDir)),
       ...keptInstallDirs.flatMap((entry) => ancestorDirs(entry)),
-      // Traversal to each exact startup file: REFER (EXECUTE) on its ancestors, never read.
-      ...readFileGrants.flatMap((source) => ancestorDirs(source)),
+      // Traversal to each exact file: REFER (EXECUTE) on its ancestors, never read.
+      ...fileGrants.flatMap((source) => ancestorDirs(source)),
     ]),
+    // LIST is neither a read nor a write grant — it exposes directory names, never file
+    // contents — so the anchor deliberately takes no part in the overlap refusals above:
+    // "/" ancestors every path by construction and cannot swallow any protected subtree.
+    // Under write-deny RO / already grants the listing.
+    listOnly: writeDenyRootRead ? Object.freeze([]) : Object.freeze(["/"]),
+    fileReadOnly: fileGrants,
   };
   return { available: true, rules, landlockAbi: input.landlockAbi, connect };
 }
 
 // Renders rules in the line format the native launcher reads: one "KIND absolute-path" line per
-// grant, kinds RW, RO, FILE_RO, LIST, REFER and CONNECT, each line newline-terminated.
+// grant, kinds RW, RO, REFER, LIST, FILE_RO and CONNECT, each line newline-terminated.
 export function renderConfinementRulesFile(rules: ConfinementRules): string {
   const lines: string[] = [];
   for (const path of rules.readWrite) {
@@ -560,14 +545,14 @@ export function renderConfinementRulesFile(rules: ConfinementRules): string {
   for (const path of rules.readOnly) {
     lines.push(`RO ${path}`);
   }
-  for (const path of rules.readFiles) {
-    lines.push(`FILE_RO ${path}`);
+  for (const path of rules.refer) {
+    lines.push(`REFER ${path}`);
   }
   for (const path of rules.listOnly) {
     lines.push(`LIST ${path}`);
   }
-  for (const path of rules.refer) {
-    lines.push(`REFER ${path}`);
+  for (const path of rules.fileReadOnly) {
+    lines.push(`FILE_RO ${path}`);
   }
   for (const path of rules.connect) {
     lines.push(`CONNECT ${path}`);

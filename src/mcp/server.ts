@@ -36,7 +36,7 @@ import {
 // The dispatcher surface this module may touch: `call` only (P5-D11, D-88).
 export type McpDispatcher = Pick<ToolDispatcher, "call">;
 
-const TOOL_NAMES: readonly ToolName[] = ["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"];
+const TOOL_NAMES: readonly ToolName[] = ["exec", "run_code", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search", "git"];
 
 function isToolName(value: string): value is ToolName {
   return (TOOL_NAMES as readonly string[]).includes(value);
@@ -80,6 +80,19 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
       argv: { type: "array", minItems: 1, items: { type: "string" }, description: "Argv form: the program and its arguments. Do not combine with shell or script." },
       shell: { const: true, description: "Shell form: set to true, and give script. Do not combine with argv." },
       script: { type: "string", minLength: 1, description: "Shell form: the script to run." },
+    },
+  },
+  run_code: {
+    type: "object",
+    description:
+      "Run code in one language. Give exactly one of code (an inline snippet) or path (a workspace file); the dispatcher refuses both or neither.",
+    additionalProperties: false,
+    required: ["language"],
+    properties: {
+      language: { type: "string", enum: ["typescript", "python", "rust", "elixir", "php", "csharp"], description: "The language to run." },
+      code: { type: "string", minLength: 1, maxLength: 65536, description: "An inline snippet to run. Do not combine with path." },
+      path: { ...WORKSPACE_PATH, maxLength: 4096, description: "A workspace-relative file to run: no leading slash or drive, no .. segment. Do not combine with code." },
+      args: { type: "array", maxItems: 32, items: { type: "string", maxLength: 4096 }, description: "Arguments passed to the program." },
     },
   },
   read: {
@@ -189,6 +202,23 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
       query: KNOWLEDGE_QUERY,
     },
   },
+  git: {
+    type: "object",
+    description:
+      "Daemon-side git on the bound workspace. Give op and exactly that op's fields: status, diff (staged, path), log (limit), branch_list take no other fields; branch_create takes name and optional from; checkout takes name; add takes paths; commit takes message and optional paths; fetch, pull and push take none and act on origin's current branch only. No other operation exists: no merge, rebase, reset or force-push.",
+    additionalProperties: false,
+    required: ["op"],
+    properties: {
+      op: { type: "string", enum: ["status", "diff", "log", "branch_list", "branch_create", "checkout", "add", "commit", "fetch", "pull", "push"] },
+      name: { type: "string", minLength: 1, maxLength: 255, description: "Branch or ref name (branch_create, checkout)." },
+      from: { type: "string", minLength: 1, maxLength: 255, description: "Start point of a new branch (branch_create)." },
+      message: { type: "string", minLength: 1, maxLength: 4096, description: "The whole commit message (commit)." },
+      paths: { type: "array", minItems: 1, maxItems: 100, items: WORKSPACE_PATH, description: "Workspace-relative paths (add, commit)." },
+      path: { ...WORKSPACE_PATH, description: "Workspace-relative path (diff)." },
+      staged: { type: "boolean", description: "Diff the index instead of the worktree (diff)." },
+      limit: { type: "integer", minimum: 1, maximum: 50, description: "Most log entries to return (log)." },
+    },
+  },
   list: {
     type: "object",
     additionalProperties: false,
@@ -203,7 +233,9 @@ const TOOL_INPUT_SCHEMAS: Record<ToolName, Record<string, unknown>> = {
 };
 
 const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
-  exec: "Run a sandboxed workload while the realm is active.",
+  exec: "Run a sandboxed workload while the realm is active. Pass argv, or {shell: true, script} when the policy sets shellEnabled to true; argv [\"sh\", \"-c\", script] runs a shell without that setting.",
+  run_code:
+    "Run a snippet (code) or a workspace file (path) in TypeScript, Python, Rust, Elixir, PHP or C#, while the realm is active. The toolchains are baked into the sandbox image and run offline. Rust is compile-checked only: execution is unavailable in the noexec sandbox.",
   read: "Read a workspace file, capped at maxBytes.",
   write: "Atomically write a workspace file.",
   list: "List a workspace directory to the given depth.",
@@ -220,6 +252,7 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   lessons_search: "Search lessons for a literal query: host-local by default, or substrate memory with source \"substrate\".",
   lessons_read: "Read one host-local lesson by name, capped at 64 KiB.",
   kb_search: "Search the bound workspace's markdown files for a literal query.",
+  git: "Run one git operation on the bound workspace, daemon-side: status, diff, log, branch_list, branch_create, checkout, add, commit, fetch, pull (fast-forward only) or push. Network ops act on origin's current branch and require the gitCredentials allowlist.",
 };
 
 // Tool annotations (MCPA-01). These are hints for a host that chooses to use them (MCP specification: "all properties
@@ -231,6 +264,7 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
 // session); Realm's own audit and metric bookkeeping is excluded, otherwise no tool could be read-only. Basis per tool:
 //   exec:   runs an arbitrary workload with the workspace mounted read-write (it can delete or overwrite any file) and
 //           the policy may open network egress, so destructive and open world; two runs can differ, so not idempotent.
+//   run_code: exec through the in-image language launcher: the same workspace and egress reach, so the same hints.
 //   read:   returns a workspace file, changes nothing; closed domain (the bound workspace).
 //   write:  replaces the whole content of the target (overwrite is destructive); the same path and content again leaves
 //           the same file, so idempotent; closed domain.
@@ -250,11 +284,20 @@ const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
 //           head, so not idempotent. The dryRun form only plans, but the broader value asks once for both.
 //   heal:   mutates Realm state (directory modes, private roots, daemon/session seams), so destructive;
 //           a repeat on a healthy realm changes nothing, so idempotent; closed domain.
+//   git:   spans read-only ops (status, diff, log, branch_list) and ops that rewrite the workspace's git state
+//           or reach the network (push), so the broader hints: destructive and open world; a repeat can differ.
 //   skills_list, skills_read, lessons_search, lessons_read, kb_search: the host-local knowledge tools
 //           (Phase 96): each only reads pinned host files and returns capped content, so as read.
 const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
   exec: Object.freeze({
     title: "Run command",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
+  }),
+  run_code: Object.freeze({
+    title: "Run code",
     readOnlyHint: false,
     destructiveHint: true,
     idempotentHint: false,
@@ -371,6 +414,13 @@ const TOOL_ANNOTATIONS: Record<ToolName, McpToolAnnotations> = {
     destructiveHint: false,
     idempotentHint: true,
     openWorldHint: false,
+  }),
+  git: Object.freeze({
+    title: "Git operation",
+    readOnlyHint: false,
+    destructiveHint: true,
+    idempotentHint: false,
+    openWorldHint: true,
   }),
 };
 

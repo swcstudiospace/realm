@@ -35,9 +35,10 @@ const STUB_KEY = Symbol.for("realm.test.omp-stub");
 
 // A stub of dist/src/omp/extension.js: records the object it was given, then parks on a gate the test opens, so a shim that does
 // not await the extension is visible.
-const STUB_EXTENSION = `export default async function stubExtension(pi) {
+const STUB_EXTENSION = `export default async function stubExtension(pi, installed) {
   const state = globalThis[Symbol.for("realm.test.omp-stub")];
   state.received.push(pi);
+  state.installed.push(installed);
   state.markEntered();
   await state.gate;
   state.settled += 1;
@@ -55,6 +56,8 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
 
 interface StubState {
   readonly received: unknown[];
+  // The second argument the shim handed the extension on each call: the boot setting the install persisted.
+  readonly installed: unknown[];
   settled: number;
   readonly entered: Promise<void>;
   readonly markEntered: () => void;
@@ -67,6 +70,7 @@ function installStub(t: TestContext): StubState {
   const gate = deferred();
   const state: StubState = {
     received: [],
+    installed: [],
     settled: 0,
     entered: entered.promise,
     markEntered: entered.resolve,
@@ -95,6 +99,7 @@ async function runShim(shimPath: string, state: StubState, pi: unknown, label: s
   });
   assert.equal(state.received.length, 1, label);
   assert.equal(state.received[0], pi, label);
+  assert.deepEqual(state.installed, [{ enabled: true }], `${label}: install persists boot.enabled true and hands it to the extension`);
   assert.equal(done, false, `${label}: the shim waits for the extension`);
   state.release();
   await pending;

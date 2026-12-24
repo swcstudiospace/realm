@@ -353,3 +353,29 @@ void test("without /proc/self/fd the atomic write fails closed with PATH_ESCAPE 
   assert.equal(readFileSync(target, "utf8"), ORIGINAL);
   assert.deepEqual(tempFiles(dir), []);
 });
+
+void test("a created file takes the caller's createMode when one is given (FS-05)", (t) => {
+  const { dir } = setup(t);
+  const fresh = join(dir, "fresh.txt");
+  atomicWriteFile(fresh, "created", { expectedPriorSha256: null, createMode: 0o644 });
+  assert.equal(readFileSync(fresh, "utf8"), "created");
+  assert.equal(statSync(fresh).mode & 0o777, 0o644);
+  assert.deepEqual(tempFiles(dir), []);
+});
+
+void test("a created file without a createMode keeps the fail-closed 0600 default (FS-05)", (t) => {
+  const { dir } = setup(t);
+  const fresh = join(dir, "fresh.txt");
+  atomicWriteFile(fresh, "created", { expectedPriorSha256: null });
+  assert.equal(readFileSync(fresh, "utf8"), "created");
+  assert.equal(statSync(fresh).mode & 0o777, 0o600);
+  assert.deepEqual(tempFiles(dir), []);
+});
+
+void test("createMode is ignored when the target exists: the prior bits carry over (FS-05)", (t) => {
+  const { target } = setup(t);
+  chmodSync(target, 0o640);
+  atomicWriteFile(target, "replacement", { expectedPriorSha256: sha256Hex(ORIGINAL), createMode: 0o644 });
+  assert.equal(readFileSync(target, "utf8"), "replacement");
+  assert.equal(statSync(target).mode & 0o777, 0o640);
+});

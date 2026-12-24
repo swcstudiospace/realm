@@ -4,6 +4,279 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.56] - 2026-12-20
+
+### Maintenance
+- test: judge driver readiness from the journal after the unit's latest start (SPE-52840) (#460) (1f88b9aa)
+
+## [0.18.55] - 2026-12-20
+
+### Maintenance
+- test: wait for the restarted driver's post-adoption readiness in live scenario 10 (SPE-52840) (#459) (d0e562ad)
+
+## [0.18.54] - 2026-12-20
+
+### Fixed
+- fix(runtime): concurrent AgentOS stops must not cancel each other and a session's ends run one at a time (SPE-52840) (#458) (9fef849f)
+
+## [0.18.53] - 2026-12-20
+
+### Fixed
+- fix(driver): serialise create and delete of one sandbox name (SPE-52841) (#457) (5af28944)
+- fix(runtime): mount the scratch volume with Podman's U option, not a create-time UID/GID (SPE-52839) (#456) (f3a04898)
+
+## [0.18.52] - 2026-12-20
+
+### Fixed
+- fix(test): restore the driver with the gateway in live scenario 10 (SPE-52840) (#455) (4cb7fbca)
+- fix(runtime): create the scratch volume owned by the sandbox workload uid and gid (SPE-52839) (#454) (fef301a9)
+- fix(daemon): the reconcile never creates while an operation holds the session lock (SPE-52838) (#453) (68f1bf8d)
+
+## [0.18.51] - 2026-12-20
+
+### Fixed
+- fix(health): the monitor never heals a session while an operation is in flight or one that never reached active (Realm 20 FF-H-5 regression) (#452) (80b9fa28)
+
+## [0.18.50] - 2026-12-20
+
+### Fixed
+- fix(core): per-phase confinement scopes for paths, tools and brokers with retirement receipts (Realm 20 FF-C-5) (#448) (7aae3d5f)
+
+## [0.18.49] - 2026-12-20
+
+### Fixed
+- fix(test): re-pin the Omp extension closure for the host lease session (Realm 20 FF-L-5) (#451) (8ac2cd3e)
+- fix(daemon): the credential broker hands the sandbox single-use scope-bound credentials, never the host token (Realm 20 FF-C-7) (#450) (a93453fa)
+- fix(host): host boot driver acquires, heartbeats and releases a session lease (Realm 20 FF-L-5) (#449) (e33b2967)
+- fix(session): seal the lease record and register receipt issuance on a monotonic clock (Realm 20 FF-L-10, FF-R-11) (#447) (0d740471)
+
+## [0.18.48] - 2026-12-19
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.47] - 2026-12-19
+
+### Fixed
+- fix(session): reset lock, actual image digest, lease fence on restore and reset, verified rollback replay (Realm 20 FF-S-8,9,10,11) (#444) (95ee0bc0)
+
+## [0.18.46] - 2026-12-19
+
+### Fixed
+- fix(health): complete the partially fixed Realm 20 findings — chained egress phase, reset receipt verifier, receipt-gated switch, drift toolchain probe (FF-C-2, FF-R-5, FF-C-3, FF-H-10) (#445) (c473a89b)
+
+## [0.18.45] - 2026-12-19
+
+### Fixed
+- fix(session): snapshot and lineage hardening — stop-free boundary, anchored lineage, durable trees (Realm 20 FF-S-2,4,5,6,7,12,13,14) (#433) (a23a726e)
+
+## [0.18.44] - 2026-12-19
+
+### Fixed
+- fix(health): drift sentinel — stale reports fail, authenticated reports, warm-pool coverage, parity inventory consumed (Realm 20 FF-H-8,9,10, FF-C-5) (#443) (e8146ab8)
+
+## [0.18.43] - 2026-12-19
+
+### Fixed
+- fix(events): bounded events spool seq state, lock ownership token, durable seq high-water, missing lifecycle events (Realm 20 FF-R-6,7,8) (#442) (eddc4d19)
+- fix(session): lease hardening — held leases refuse re-acquire, fence on control methods, audited lease ops, reap journal, recoverable records (Realm 20 FF-L-2,4,5,7,8,9,10, FF-R-5, FF-C-3) (#439) (fe674265)
+
+## [0.18.42] - 2026-12-19
+
+### Fixed
+- fix(daemon): broker credential handling — no reusable bearer to the sandbox, resolver child kill, tokenFile location refusal, monotonic rate windows (Realm 20 FF-C-7,8,9,10) (#440) (5b4bb847)
+- fix(session): warm pool honesty and validation — future-dated and excess slots, disabled pool listing (Realm 20 FF-K-5,8,9) (#438) (c91fa9bb)
+
+## [0.18.41] - 2026-12-19
+
+### Fixed
+- fix(session): clean-room hardening — policy isolation, gated verify-clean, receipt provenance, staging safety (Realm 20 FF-K-2,3,4,7,10) (#441) (1e8d3585)
+
+## [0.18.40] - 2026-12-19
+
+### Fixed
+- fix(health): monitor heal wired to restart seams, monotonic SLI windows, durable budgets, wedge/broker/start SLIs (Realm 20 FF-H-5,6,7,11) (#434) (4bfd8eb3)
+- fix(budgets): disk budget bounds the footprint and every snapshot path; per-loop budgets (Realm 20 FF-H-1,2,3,4) (#437) (ea3e5745)
+
+## [0.18.39] - 2026-12-19
+
+### Fixed
+- fix(runtime): apply and persist per-phase egress; refuse unsafe confinement overlays (Realm 20 FF-C-1,2,4,6) (#436) (84b59a31)
+- fix(core): authenticated, epoch-bound binding receipts with audited seam verdicts (Realm 20 FF-R-1,2,3,4,9,10,11) (#435) (a49e75d1)
+
+## [0.18.38] - 2026-12-19
+
+### Fixed
+- fix(session): lease fencing hardening — acquire never un-fences, rollback fence presentable, monotonic lease age (Realm 20 FF-L-1, FF-L-3, FF-L-6) (#430) (d96f53ec)
+- fix(session): reset rollback never wedges and retention never evicts reset or boundary snapshots (Realm 20 FF-S-1, FF-S-3) (#431) (ec263603)
+
+## [0.18.37] - 2026-12-19
+
+### Added
+- feat(session): multi-sandbox loop crews with fenced checkpoint handoff (Realm 20 E13, SPE-52108) (#428) (b12b7bb8)
+
+### Fixed
+- fix(session): clean rooms stay hermetic under overlays and late stages are disposed (Realm 20 FF-K-1, FF-K-6) (#432) (a9101eb6)
+
+## [0.18.36] - 2026-12-19
+
+### Added
+- feat(core): confinement proof on demand and time-boxed break-glass (Realm 20 E16+E20, SPE-51395, SPE-51397) (#427) (971af31b)
+
+## [0.18.35] - 2026-12-19
+
+### Added
+- feat(daemon): Realm 20 phases 112-115 — leases, confinement overlay, reset, drift/health, warm pools, clean rooms (E4,E5,E7,E10,E11,E12,E14,E18) (#425) (86d17b6b)
+
+### Maintenance
+- ci(review): add Claude and DeepSeek legs to the review hierarchy (#426) (3c0fb062)
+
+## [0.18.34] - 2026-12-19
+
+### Added
+- feat(events): versioned event spool and per-sandbox resource budgets (Realm 20 E19+E15, SPE-51416, SPE-51414) (#419) (82ca3c46)
+
+## [0.18.33] - 2026-12-19
+
+### Added
+- feat(daemon): one broker registry for every host-side credential (Realm 20 E9, SPE-52106) (#418) (edbe567f)
+
+## [0.18.32] - 2026-12-19
+
+### Added
+- feat(session): phase-boundary snapshots and checkpoint lineage graph (Realm 20 E2+E8, SPE-51398, SPE-51399) (#417) (5114b1d5)
+
+### Maintenance
+- build(sandbox): deterministic image manifests and determinism verifier (Realm 20 E17, SPE-51400) (#416) (27acac6d)
+
+## [0.18.31] - 2026-12-19
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.30] - 2026-12-19
+
+### Added
+- feat(core): binding receipts as loop credentials + pre-flight as a fabric service (Realm 20 E1+E6, Phase 111) (#414) (c777ced5)
+
+## [0.18.29] - 2026-12-18
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.28] - 2026-12-18
+
+### Added
+- feat(core): FSM lifecycle contract — published contract, versioned snapshots, rejection events (Realm 20 E3, SPE-51388) (#412) (ae2a0f4d)
+
+## [0.18.27] - 2026-12-17
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.26] - 2026-12-17
+
+### Fixed
+- fix(daemon): SPE-51270 seed handover — kept records reach their flight (#410) (312f1c1b)
+
+## [0.18.25] - 2026-12-17
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.24] - 2026-12-17
+
+### Added
+- feat(sandbox): bake bun 1.4.0 into the sandbox image (SPE-48101) (#407) (41c86aa8)
+
+## [0.18.23] - 2026-12-17
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.22] - 2026-12-17
+
+### Added
+- feat(daemon): startup reconcile for stranded sessions + status-latency fix (SPE-51270) (#405) (a600b5fb)
+
+## [0.18.21] - 2026-12-17
+
+### Fixed
+- fix(runtime): give container start a 30-second libpod bound (SPE-48101) (#402) (259f454b)
+
+## [0.18.20] - 2026-12-17
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.19] - 2026-12-17
+
+### Fixed
+- fix(capability): recognise the git tool at the gate and the stdio boot guard (SPE-51174) (#400) (57e10667)
+
+## [0.18.18] - 2026-12-16
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.17] - 2026-12-16
+
+### Added
+- feat(tools): daemon-side git tool on the bound workspace (P-SPE-26, ruling B) (#398) (eb15e499)
+
+## [0.18.16] - 2026-12-16
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.15] - 2026-12-16
+
+### Fixed
+- fix(fs): opt-in createMode on the atomic write path; workspace writes create new files 0644 (#396) (29acf624)
+
+## [0.18.14] - 2026-12-16
+
+### Maintenance
+- ci(sandbox): smoke the polyglot image in CI and name Muse as the review gate (#394) (c9cf7d33)
+
+## [0.18.13] - 2026-12-16
+
+### Added
+- feat(sandbox): polyglot toolchains in the image and run_code tool (#393) (b9ff3282)
+
+### Fixed
+- fix(muse-ssh): grant muse-bin 1.5.0 its startup enumeration, rules file and /dev/tty (#395) (c5b466a7)
+
+## [0.18.12] - 2026-12-16
+
+### Added
+- feat(omp): keep MCP and operator-listed plugin tools callable in fail-closed mode (#392) (6f5734e0)
+
+## [0.18.11] - 2026-12-16
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.10] - 2026-12-16
+
+### Added
+- feat(git-broker): opt-in host-side git credential broker for sandbox pushes (#389) (27675869)
+
+## [0.18.9] - 2026-12-16
+
+### Added
+- feat(omp): persist plugin enablement and add sandbox-off commands (#388) (6d88cc18)
+
+## [0.18.8] - 2026-12-16
+
+### Added
+- feat(init): enable shell in the init policy template and name the fix in SHELL_NOT_ALLOWED (#387) (4584b8ff)
+
+## [0.18.7] - 2026-12-15
+
+### Fixed
+- fix(muse-ssh): grant /dev/null in Landlock confinement rules (#385) (6151f11e)
+
 ## [0.18.6] - 2026-12-15
 
 ### Fixed

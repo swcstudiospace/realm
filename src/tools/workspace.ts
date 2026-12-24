@@ -99,6 +99,12 @@ export interface WorkspaceDeps {
   readonly mutationGate: () => GateOutcome;
   // Runs before the write executes, when present. A throwing hook never fails the call.
   readonly preWrite?: PreWriteHook;
+  // The write-rate budget (policy key budgets, E15): asked with the byte count of a write before it is admitted. It throws
+  // BUDGET_EXCEEDED when the write would pass writeBytesPerMin, so the refusal leaves no admission line and no write.
+  readonly checkWrite?: (bytes: number) => void;
+  // The confinement phase's path scope (Realm 20, FF-C-5): asked with the call's workspace-relative path before the call runs, and throws
+  // POLICY_DENIED when the phase in force does not admit the target. A refusal leaves no audit line, like the mutation gate's.
+  readonly admitPath?: (relPath: string) => void;
 }
 
 // D-98: the byte count and sha256 of the write, and the advisory warning when the gate allowed
@@ -114,13 +120,26 @@ interface AuditFacts {
   readonly sha256?: string;
 }
 
+// Permission bits for a file the workspace write surface creates new. The broker runs
+// host-side as root while the sandbox workload runs as uid 1001, so the atomic layer's
+// 0600 default would leave a created file unreadable to the workload that must build and
+// test it. 0644 matches the bound checkouts themselves (root-owned 0644/0755), and the
+// credential-path check (write.ts step 2) refuses credential paths before any write, so
+// readability never widens secret access. Internal stores never pass through here and
+// keep the 0600 default. Edits are unaffected: editWorkspaceFile requires an existing
+// target, so the existing-mode branch always applies on that path.
+const WORKSPACE_CREATE_MODE = 0o644;
+
 export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): WriteOutcome {
   const gate = deps.mutationGate();
   if (gate.outcome === "refused") {
     throw makeRealmError(gate.code);
   }
+  deps.admitPath?.(params.path);
   const target = writeTargetOf(deps, params.path);
   precheckLock(deps.locks, target, deps.sessionId);
+  const bytes = Buffer.byteLength(params.content, "utf8");
+  deps.checkWrite?.(bytes);
   const pre = readPreWrite(target);
   if (pre !== null) {
     try {
@@ -130,7 +149,6 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
       // unrestorable (no pre-image) instead of blocking the write.
     }
   }
-  const bytes = Buffer.byteLength(params.content, "utf8");
   // The digest of the input is known before the write, so the admission line names the same bytes as the result line.
   const sha256 = createHash("sha256").update(params.content, "utf8").digest("hex");
   const written = audited(
@@ -142,6 +160,7 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
         owner: deps.sessionId,
         locks: deps.locks,
         credentialAllow: deps.credentialAllow,
+        createMode: WORKSPACE_CREATE_MODE,
         ...(params.ifMatchSha256 === undefined ? {} : { ifMatchSha256: params.ifMatchSha256 }),
       }),
     (result) => ({ bytes, sha256: result.sha256 }),
@@ -155,6 +174,7 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
 }
 
 export function readWorkspaceFile(deps: WorkspaceDeps, params: ReadParams): ReadResult {
+  deps.admitPath?.(params.path);
   return audited(
     deps,
     "read",
@@ -170,6 +190,7 @@ export function readWorkspaceFile(deps: WorkspaceDeps, params: ReadParams): Read
 }
 
 export function listWorkspaceDir(deps: WorkspaceDeps, params: Pick<ListParams, "path">): ListResult {
+  deps.admitPath?.(params.path);
   return audited(
     deps,
     "list",
@@ -196,6 +217,7 @@ export function editWorkspaceFile(deps: WorkspaceDeps, params: EditParams): Writ
   if (gate.outcome === "refused") {
     throw makeRealmError(gate.code);
   }
+  deps.admitPath?.(params.path);
   const read = readFileCapped(deps.boundRoot, params.path, {
     maxBytes: EDIT_MAX_BYTES,
     credentialAllow: deps.credentialAllow,

@@ -2,6 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -9,6 +10,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -430,4 +432,38 @@ void test("TOOL-03: a list of a credential directory is CREDENTIAL_PATH_DENIED a
 void test("TOOL-03: a list of an escaping path is PATH_ESCAPE (D-36, FS-01)", (t) => {
   const f = makeFixture(t);
   assertRejectsWith(() => listWorkspaceDir(depsFor(f), { path: "../" }), "PATH_ESCAPE");
+});
+
+void test("a new file created through the write surface lands 0644 so the sandbox workload can read it (D-88)", (t) => {
+  const f = makeFixture(t);
+  writeWorkspaceFile(depsFor(f), { path: "fresh.txt", content: "new" });
+  assert.equal(readFileSync(join(f.ws, "fresh.txt"), "utf8"), "new");
+  assert.equal(statSync(join(f.ws, "fresh.txt")).mode & 0o777, 0o644);
+});
+
+void test("an edit preserves the existing file's mode: createMode never applies to a replace (D-88)", (t) => {
+  const f = makeFixture(t);
+  chmodSync(join(f.ws, "doc.txt"), 0o640);
+  editWorkspaceFile(depsFor(f), { path: "doc.txt", find: "original", replace: "updated" });
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "updated");
+  assert.equal(statSync(join(f.ws, "doc.txt")).mode & 0o777, 0o640);
+});
+
+void test("FF-C-5: a call the confinement phase's path scope refuses is POLICY_DENIED before any audit line, and no file changes", (t) => {
+  const f = makeFixture(t);
+  const scoped: WorkspaceDeps = {
+    ...depsFor(f),
+    admitPath: (relPath) => {
+      if (!relPath.startsWith("sub/")) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+    },
+  };
+  assertRejectsWith(() => readWorkspaceFile(scoped, { path: "doc.txt", maxBytes: 64 }), "POLICY_DENIED");
+  assertRejectsWith(() => listWorkspaceDir(scoped, { path: "." }), "POLICY_DENIED");
+  assertRejectsWith(() => writeWorkspaceFile(scoped, { path: "doc.txt", content: "changed" }), "POLICY_DENIED");
+  assertRejectsWith(() => editWorkspaceFile(scoped, { path: "doc.txt", find: "original", replace: "changed" }), "POLICY_DENIED");
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "original");
+  assert.equal(auditText(f), "", "a refusal before admission leaves no audit line");
+  assert.equal(writeWorkspaceFile(scoped, { path: "sub/in.txt", content: "ok" }).bytes, 2);
 });

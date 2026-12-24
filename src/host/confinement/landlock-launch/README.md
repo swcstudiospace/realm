@@ -33,10 +33,12 @@ RULES_FILE holds one rule per line: a kind token, one space, then an absolute pa
 
 - RW PATH — read, write, execute, create and remove inside PATH.
 - RO PATH — read, list and execute PATH; nothing written there.
-- FILE_RO PATH — read the one exact file at PATH only (READ_FILE): no directory rights, and PATH must not be a directory.
-- LIST PATH — list PATH only (READ_DIR): the directory opens and lists, file contents stay denied unless separately granted.
 - REFER PATH — traverse PATH and link or rename files into or out of it; no read or write.
 - CONNECT PATH — connect to the unix socket at PATH (needs Landlock ABI 5 or later).
+- LIST PATH — list and traverse the directory at PATH (READ_DIR + EXECUTE only); file
+  contents under it are never granted by this kind.
+- FILE_RO PATH — read the one exact file at PATH (READ_FILE only); no directory rights,
+  so the kernel accepts it on a regular file where RO's READ_DIR would be refused.
 
 Blank lines are skipped. Any other line shape is a hard error.
 
@@ -44,9 +46,9 @@ Blank lines are skipped. Any other line shape is a hard error.
 
 The muse-ssh session (`realm ssh-session`) uses one shape from this vocabulary: a single
 `RO /` line (READ_FILE | READ_DIR | EXECUTE on the whole filesystem), with `RW` lines only on
-the workspace root, `/tmp`, `/dev/null` (exact file), `/dev/tty` (exact file, muse-ssh
-only; the rule is skipped at launch when no terminal device can be opened — see the failure
-contract), the agent state dir and the `hosts/muse-ssh-active` marker dir. Per-path read grants (system dirs, `/proc`, install trees,
+the workspace root, the session's private temporary directory, `/dev/null` (exact file),
+`/dev/tty` (exact file; the rule is skipped at launch when no terminal device can be opened —
+see the failure contract), the agent state dir and the `hosts/muse-ssh-active` marker dir. Per-path read grants (system dirs, `/proc`, install trees,
 startup files) are covered by `RO /` and dropped by the rules builder. Overlapping rules union
 in Landlock, so writes under the `RW` subtrees still succeed beneath `RO /` (probe-verified
 with this launcher; the C source is unchanged — the existing `RO` kind carries the grant).
@@ -68,6 +70,10 @@ path (for example /opt on a minimal host) is safe. One RW exception: an RW rule 
 `/dev/tty` is skipped when the device cannot be opened at launch (ENOENT, or ENXIO with no
 controlling terminal); the wrapped process then gets ENXIO from its own open, which its caller
 tolerates. Every other missing RW path still exits 97.
+
+With `--rules-fd FD` the rules are read from an inherited descriptor instead of a file, which is
+closed before exec; a line without its terminating newline is a hard error. `realm ssh-session`
+uses this form, so no rules file exists that another process could change.
 
 ## Limits
 

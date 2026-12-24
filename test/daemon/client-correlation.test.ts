@@ -11,11 +11,12 @@ import { join } from "node:path";
 import type { StatusValue, ToolOutcome } from "../../src/tools/dispatch.js";
 import { connectDaemon, selectionOf } from "../../src/daemon/client.js";
 import { decodeRequest, encodeReply, isRecord, type ControlRequest, type ControlSelection } from "../../src/daemon/channel.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const TS = "2026-10-22T00:00:00.000Z";
 
 const STATUS_VALUE: StatusValue = {
-  snapshot: { state: "active", reason: "realm active", lastTransitionAt: TS },
+  snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "realm active", lastTransitionAt: TS },
   display: { label: "realm active", reason: "realm active", lastTransitionAt: TS },
 };
 

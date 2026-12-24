@@ -22,6 +22,7 @@ import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import { FakeTimers } from "./fake-host-daemon.js";
 import { capture, FakeSignals, untilReplyOn, type Capture } from "./stdio-host-harness.js";
 import { boundedWait, pollUntil } from "./timing.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const AT = "2026-10-22T00:00:00.000Z";
 
@@ -74,7 +75,7 @@ export const newWorld = (): World => ({
 
 function statusOf(world: World, selection: ControlSelection): DaemonStatus {
   return {
-    snapshot: { state: world.state, reason: world.reason, lastTransitionAt: AT },
+    snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: world.state, reason: world.reason, lastTransitionAt: AT },
     display: { label: "realm active", reason: world.reason, lastTransitionAt: AT },
     mode: "advisory",
     boundRoot: world.readbackOther ? "/ws/other" : selection.workspaceRoot,

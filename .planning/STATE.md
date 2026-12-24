@@ -2,19 +2,21 @@
 gsd_state_version: "1.0"
 milestone: v18.0
 milestone_name: Remote Muse connector (SSH+Tailscale, per-folder activation)
-current_phase: 102
+current_phase: 116
 status: in_progress
-stopped_at: v18.0 phases 101-102 shipped 2026-12-15 (PRs #379/#380/#381/#382; releases 0.18.2/0.18.3); milestone audit pending
-last_updated: "2026-12-15T19:30:00.000Z"
-last_activity: 2026-12-15
-last_activity_desc: v18.0 Remote Muse connector phases 101-102 shipped (byte-proxy broker #379, agent-path #381, folder pin #382); live SSH forced-command proof as realmdev recorded (ABI4 launcher refusal by design); milestone audit pending
-state_head: e6bc94d5
+milestone_status: not_completed_awaiting_owner_approval
+# progress counts roadmap phases 101-111 as shipped (with accepted limitations); Phases 112-116 are not counted complete: their code is merged but reviewed partial (15 High fix-forward findings open), not deployed and not live-proven. v18.0 is not completed or archived (see milestone_status and .planning/v18.0-MILESTONE-AUDIT-DRAFT.md)
+stopped_at: "Realm 20 fix-forward (Phase 116) merged on main: all 66 Deliverable B findings addressed in PRs #430-#445, nine still partial with reasons (see 116-SUMMARY.md); deploy of the resident daemon and live proofs owed; v18.0 milestone audit remains a DRAFT, milestone NOT completed or archived (completion awaits owner approval)"
+last_updated: "2026-12-19T12:00:00.000Z"
+last_activity: 2026-12-19
+last_activity_desc: "Realm 20 fix-forward write-back: all 66 Deliverable B findings addressed on main in PRs #430-#445 (every PR merged on green CI, Muse Code Review waived by the owner); nine remain partial with reasons; deploy and live proof owed; v18.0 audit still a DRAFT awaiting owner approval"
+state_head: b12b7bb8
 progress:
-  total_phases: 2
-  completed_phases: 2
+  total_phases: 16
+  completed_phases: 11
   total_plans: 0
   completed_plans: 0
-  percent: 100
+  percent: 69
 ---
 
 # Project State
@@ -24,14 +26,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-11-20)
 
 **Core value:** Every file mutation by an agent either lands inside the realm under policy or fails closed, and the user can always see whether the realm is active or disconnected.
-**Current focus:** Milestone v14.0 phases 90-93 shipped 2026-12-11 with accepted limitations (PRs #342/#343/#344/#345 merged; audit `.planning/v14.0-MILESTONE-AUDIT.md`). Next: fund devnet anchor + live publish proof, wire doctor/principal/equivocation cadence sources.
+**Current focus:** Realm 20 fix-forward is merged: all 66 Deliverable B findings are addressed on main in fix-forward PRs #430-#445 (every PR merged on green CI; Muse Code Review waived by the owner, a waiver not recorded in this repository); nine findings stay partial with their reasons in 116-SUMMARY.md (FF-C-1, FF-C-5, FF-C-7, FF-K-5, FF-K-10, FF-L-4, FF-L-5, FF-L-10, FF-R-11 and their reasons are listed there) and remain In Progress in Linear; deploy and live proof still owed (owner operation); the v18.0 audit stays a DRAFT awaiting owner approval. Before it: Realm 20 Phases 112-116 code is merged on main (PR #425: E4, E5, E7, E10, E11, E12, E14, E18; #418: E9; #416: E17; #417: E2, E8; #419: E15, E19; #427: E16, E20; #428: E13; each reported CI-green by the merging sessions (unverified here: no check-run link is cited); no Muse Code Review 5/5 was reached, and the owner waiver the merging sessions reported is not recorded in this repository, so it is unverified here and not relied on). Nothing is deployed and no enhancement is live-proven: the resident daemon serves the new code only after the live checkout is ff'd to main, rebuilt and the daemon restarted (an owner operation). Phase 116's whole-Realm review (Deliverable B, `.planning/phases/116-realm20-review-fix-forward/116-DELIVERABLE-B.md`) accounts for the enhancements as 1 landed / 16 partial / 0 not-landed per its section 3 (E13, E16 and E20 were not on the reviewed tree; E16+E20 merged in #427 afterwards, E13 merged afterwards in #428, squash `b12b7bb8`) and proposed 66 fix-forward findings (15 High; reported filed as SPE-52462..SPE-52527, not verifiable from this repository). The v18.0 milestone audit is written (`.planning/v18.0-MILESTONE-AUDIT-DRAFT.md`); the milestone is NOT completed or archived (owner decision). Earlier focus (to 2026-12-17): Milestone v18.0 phases 101-106 shipped 2026-12-15/16; 0.18.x follow-ons landing through the review gate (latest: Phase 109 bun bake-in, #407, merged 2026-12-17). Combined deploy executed 2026-12-17: #405/#406/#407/#408 live (daemon+driver on eba62cae); status-latency fix proven live (ultrathink statusLatency slow 0, maxMs 352); reconcile event path proven live, startup-seed proof still owed (SPE-51270 In Progress). Phase 109 image deploy REVERTED: creates on the bun image fail OPENSHELL_START_FAILED in the start phase on identical code (A/B-proven); bun stays absent in-sandbox until the start-path failure is diagnosed and fixed. Next: diagnose the bun-image start failure (in-sandbox mechanism undetermined; logs die with the sandbox); demonstrate the reconcile startup seed on a controlled restart; sandbox image rebuild + live OpenShell check for the Phase 106 git credential broker; v18.0 milestone audit.
 
 ## Current Position
 
-Phase: 93
-Plan: Complete
-Status: Milestone v14.0 complete with accepted limitations
-Last activity: 2026-12-11 — v14.0 closeout audit recorded
+Plan: Phase 116 review delivered and fix-forward merged on main (PRs #430-#445); nine findings partial, deploy and live proof owed (not complete)
+Plan: Phase 116 review delivered; fix-forward not started (not complete)
+Status: Milestone v18.0 phases 101-111 shipped with accepted limitations; Realm 20 Phases 112-116 code merged on main (#416-#419, #425, #427, #428) and the 66 review findings addressed by fix-forward PRs #430-#445 (nine still partial, see 116-SUMMARY.md); deploy and live proofs owed; audit remains a DRAFT, completion/archival awaits owner approval
+Last activity: 2026-12-19 — Realm 20 fix-forward write-back (planning records only): all 66 Deliverable B findings are addressed on main in fix-forward PRs #430-#445 (every PR merged on green CI; Muse Code Review waived by the owner, a waiver not recorded in this repository); nine findings stay partial with their reasons in 116-SUMMARY.md (FF-C-1, FF-C-5, FF-C-7, FF-K-5, FF-K-10, FF-L-4, FF-L-5, FF-L-10, FF-R-11 and their reasons are listed there) and remain In Progress in Linear; deploy and live proof still owed (owner operation); the v18.0 audit stays a DRAFT awaiting owner approval. Earlier: Realm 20 Phases 112-116 write-back: per-phase summaries (112-SUMMARY to 116-SUMMARY), ROADMAP lines and the v18.0 milestone audit recorded. Accounting per Deliverable B section 3: 1 landed (E3) / 16 partial / 0 not-landed, with E13, E16 and E20 not on the reviewed tree (E16+E20 merged in #427 afterwards, code with live proof owed; E13 merged in #428 (squash b12b7bb8), no crash-recovery journal in v1). 15 High fix-forward findings are open debt. Earlier: 2026-12-19 — Phase 111 binding receipts and pre-flight as a service (#414) merged (squash c777ced5): the binding-receipt contract (realm-binding-receipt v1.0) and the realm preflight issue/verify service, live-proven on the final head against the live daemon (issue → verify accepted; a 30-second receipt refused as expired at the seam). Merge basis as reported by the merging session: an owner ruling of 2026-12-19 (Code Review score skipped where CI is fully green), said to be recorded on the PR; no record of it is in this repository, so it is unverified here; the review hierarchy produced no score for the final head (quota), and the last computed score (4/5, its one major F-1 fixed and regression-tested) stands un-re-scored. NOT yet live: the resident daemon serves the new CLI only after the live checkout is ff'd to main, rebuilt and the daemon restarted — that deploy is a separate commission.
 
 ## Current Recovery Boundaries
 

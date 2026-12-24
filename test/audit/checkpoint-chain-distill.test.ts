@@ -1,4 +1,4 @@
-// Distillation of the sixteen distilled tools into checkpoint records (heal pairs are not distilled; Phase 91 tools + Phase 92
+// Distillation of the seventeen distilled tools into checkpoint records (heal pairs are not distilled; Phase 91 tools + Phase 92
 // distillation): checkpoint_create/restore/list, rollback and edit pairs now enter the chain,
 // and an edit's inner write pair is distilled exactly once (no double-count).
 
@@ -43,6 +43,19 @@ void test("checkpoint_create/restore/list, rollback and the knowledge pairs dist
     assert.equal(draft.auditSeq, 2);
     assert.equal(draft.sessionId, SID);
   }
+});
+
+void test("a run_code pair distils like exec, from its audit summary, and without one does not distil", () => {
+  const { admission, result } = pair("run_code", { execSummary: { language: "python", codeBytes: 8, sha256: DIGEST } });
+  const draft = distillCheckpointDraft(admission, result);
+  assert.ok(draft !== undefined);
+  assert.equal(draft.tool, "run_code");
+  const other = pair("run_code", { execSummary: { language: "python", codeBytes: 8, sha256: "f".repeat(64) } });
+  const otherDraft = distillCheckpointDraft(other.admission, other.result);
+  assert.ok(otherDraft !== undefined);
+  assert.notEqual(draft.call, otherDraft.call, "the distilled call commits to the code digest");
+  const bare = pair("run_code");
+  assert.equal(distillCheckpointDraft(bare.admission, bare.result), undefined);
 });
 
 void test("heal pairs are not distilled", () => {

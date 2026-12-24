@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import type { AuditEntryInput, AuditOutcome } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
 import { ERROR_CODES, type ErrorCode, makeRealmError, RealmError } from "../core/errors.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../core/lifecycle-contract.js";
 import { INITIAL_REASON, type StateSnapshot } from "../core/state-machine.js";
 import { bindWorkspaceUnderPolicy, isInsideRoot, type PinnedRoot, verifyPinnedAt } from "../fs/root.js";
 import { classifyProbeFailure, IDENTITY_DENIED, type ClassifyProbeFailureInput, type DenialCode } from "../lifecycle/refresh-classify.js";
@@ -204,7 +205,7 @@ export function settleFailedCreate(
 
 // The snapshot of a session with no entry: unbound, with the daemon's initial reason and the clock's time.
 export function unboundSnapshot(clock: () => Date): StateSnapshot {
-  return { state: "unbound", reason: INITIAL_REASON, lastTransitionAt: clock().toISOString() };
+  return { state: "unbound", reason: INITIAL_REASON, lastTransitionAt: clock().toISOString(), contractVersion: LIFECYCLE_CONTRACT_VERSION };
 }
 
 // The catalogue code of an error, or SCHEMA_INVALID for an error that is not a RealmError.
@@ -257,6 +258,9 @@ export interface SessionHealthOptions {
   // revive correlation id as the refresh pair does. Absent, a revive writes no audit lines (the pre-contract
   // reattach behavior); its metrics and log lines still record it.
   readonly appendAudit?: ((entry: AuditEntryInput) => void) | undefined;
+  // Observer of each liveness probe result of this session (Realm 20 E12): true for a healthy probe, false for one that failed or
+  // threw. It feeds the probe-success health SLI. It must not throw.
+  readonly onProbe?: ((ok: boolean) => void) | undefined;
 }
 
 // The session-refresh dispatch of one session's health loop (session-refresh contract). The typed knob gates the entire
@@ -321,6 +325,9 @@ export class SessionHealth {
   constructor(options: SessionHealthOptions) {
     this.#options = options;
     this.#unsubscribe = options.handle.controller.events.subscribe((event) => {
+      if (event.type !== "state.transition") {
+        return;
+      }
       this.#options.metrics.recordTransition(event.from, event.to);
       // The reason is free text, so only a catalogue code is taken from it.
       const code = catalogueCode(event.reason);
@@ -380,6 +387,7 @@ export class SessionHealth {
       const snapshot = await handle.controller.probe();
       if (snapshot.state === "error") {
         this.#healthyProbes = 0;
+        this.#options.onProbe?.(false);
         const code = catalogueCode(snapshot.reason);
         if (code !== undefined) {
           metrics.recordHealthProbeFailure(code);
@@ -396,10 +404,12 @@ export class SessionHealth {
           await this.#revive(code);
         }
       } else {
+        this.#options.onProbe?.(true);
         this.#heartbeat(snapshot);
       }
     } catch (error: unknown) {
       this.#healthyProbes = 0;
+      this.#options.onProbe?.(false);
       const code = codeOf(error);
       const causeCode = catalogueCauseOf(error);
       metrics.recordHealthProbeFailure(code);

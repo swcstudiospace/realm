@@ -257,6 +257,7 @@ void test("RT-02: the three runtime items follow the three Phase 2 items, and th
       "host-binaries",
       "kernel-hardening",
       "runtime-roots",
+      "confinement",
       "host-plugins",
       "capability-tokens",
       "omp-plugin",
@@ -268,7 +269,10 @@ void test("RT-02: the three runtime items follow the three Phase 2 items, and th
       "muse-ssh",
       "anchor",
       "workspace-traversable",
+      "env-drift",
       "dev-tools",
+      "session-leases",
+      "warm-pool",
     ],
   );
 });

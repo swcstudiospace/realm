@@ -10,14 +10,16 @@ import type { ControlSelection } from "../../src/daemon/channel.js";
 import type { ConnectDaemonOptions, DaemonClient, DaemonStatus } from "../../src/daemon/client.js";
 import { daemonLogPath } from "../../src/daemon/ensure.js";
 import { createDaemonAttach, type RefusalRetention } from "../../src/host/attach.js";
+import { isLeasedClient, type HostLeaseOptions } from "../../src/host/host-lease.js";
 import type { HostId } from "../../src/host/types.js";
 import { sessionIdOfWorkspace } from "../../src/session/paths.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 const STAMP = "2026-01-01T00:00:00.000Z";
 
 function statusFor(root: string, over: Partial<{ boundRoot: string | null; sessionId: string }> = {}): DaemonStatus {
-  const snapshot: StateSnapshot = { state: "active", reason: "stub", lastTransitionAt: STAMP };
+  const snapshot: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "stub", lastTransitionAt: STAMP };
   const base = { snapshot, display: displayStatus(snapshot), mode: "fail-closed" as const, sessionId: over.sessionId ?? sessionIdOfWorkspace(root) };
   const boundRoot = over.boundRoot === undefined ? root : over.boundRoot;
   return boundRoot === null ? base : { ...base, boundRoot };
@@ -71,7 +73,7 @@ interface Rig {
   readonly diagnostics: string[];
   // Queues the clients connect() hands out, in order. A drained queue hands out absent probes.
   readonly queue: Stub[];
-  attach: (retention: RefusalRetention, extra?: { onUp?: (status: DaemonStatus) => void; upBoundMs?: number; pollMs?: number; host?: HostId }) => (root: string) => Promise<{ client: DaemonClient; refusal: RealmError | null }>;
+  attach: (retention: RefusalRetention, extra?: { onUp?: (status: DaemonStatus) => void; upBoundMs?: number; pollMs?: number; host?: HostId; lease?: HostLeaseOptions }) => (root: string) => Promise<{ client: DaemonClient; refusal: RealmError | null }>;
 }
 
 function rig(t: TestContext): Rig {
@@ -117,6 +119,7 @@ function rig(t: TestContext): Rig {
         refusalRetention: retention,
         onSelection: (sessionId) => { events.push(`selection:${sessionId}`); },
         ...(extra.onUp === undefined ? {} : { onUp: extra.onUp }),
+        ...(extra.lease === undefined ? {} : { lease: extra.lease }),
       }),
   };
 }
@@ -137,6 +140,22 @@ void test("a successful up returns the client with no refusal, calls onUp once w
   assert.equal(r.spawns.count, 0);
   assert.equal(client.closeCalls, 0);
   assert.equal(client.statusCalls, 0, "a successful up reads no status");
+});
+
+void test("FF-L-5: an entry that passes lease gets a lease-aware client after a successful up, and one that does not gets the connect's client", async (t) => {
+  const r = rig(t);
+  const timers = { setTimeout: () => 0, setInterval: () => 0, clear: () => undefined };
+  const client = new Stub(() => Promise.resolve(statusFor(r.root)), () => Promise.resolve(statusFor(r.root)));
+  r.queue.push(answering(r.root), client);
+  const leased = await r.attach("verified", { lease: { holder: () => "omp-test", timers, diagnostics: { write: () => undefined } } })(r.root);
+  assert.ok(isLeasedClient(leased.client));
+  assert.notEqual(leased.client, client);
+  assert.equal(leased.refusal, null);
+  leased.client.close();
+  const refused = new Stub(() => Promise.resolve(statusFor(r.root)), upRefused("POLICY_DENIED"));
+  r.queue.push(answering(r.root), refused);
+  const result = await r.attach("always", { lease: { holder: () => "omp-test", timers, diagnostics: { write: () => undefined } } })(r.root);
+  assert.equal(result.client, refused, "a refused up is not wrapped: there is no running session to lease");
 });
 
 void test("onSelection fires before the first probe", async (t) => {

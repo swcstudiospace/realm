@@ -13,5 +13,41 @@
   "agentosProbe": {
     "path": "/usr/local/lib/realm/agentos-probe.js",
     "sha256": "524dcf1cc6a44088fc4d171276c177b03dad6436df1faaad1449f0d31e15aaed"
+  },
+  "runCode": {
+    "path": "/usr/local/lib/realm/run-code",
+    "sha256": "b566532ccf3f793b79af56c32a534be1b67d239dab590f6b03764b6b53495ea0"
+  },
+  "determinism": {
+    "sourceDateEpoch": 1797638400,
+    "debianSnapshot": "20261216T000000Z",
+    "acceptedUnpinned": []
+  },
+  "toolchains": {
+    "typescript": {
+      "version": "5.9.3",
+      "integrity": "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw=="
+    },
+    "python": {
+      "version": "3.11.2"
+    },
+    "rust": {
+      "version": "1.98.1",
+      "sha256": "5326b36c53de11d148c8f8dab6553a3d1006c2cfd32123683073fad3c302605b"
+    },
+    "elixir": {
+      "version": "1.14.0"
+    },
+    "php": {
+      "version": "8.2.36"
+    },
+    "csharp": {
+      "version": "10.0.405",
+      "sha512": "04194d97c08e371b9a91fa0617ad23dc6b228d3f7c776201c01af1433d569f95f3f30c88c6617c3bbc70f54eb8b4c4333a8b02bdb3ec80fb684dce54e2a37da5"
+    },
+    "bun": {
+      "version": "1.4.0",
+      "integrity": "sha512-Du44zebtPXJujvMLmtIxEQ6ykOhYt7L/Q+YIGVm+Yy+Pj/fpOnq60ggwIpKp/pGAFbYHNiTrA3JTjuZ9MTbZIg=="
+    }
   }
 }

@@ -15,13 +15,15 @@
 // the one detector of a lost link; with re-attach off it never arms a wait. Every timer goes through deps.timers and is cleared
 // at shutdown. A late attach that settles after shutdown, supersession or the budget has its client closed.
 //
-// Shutdown closes the client and nothing else: the sandbox outlives every host, so no `down` is ever sent from here.
+// Shutdown closes the client and nothing else: the sandbox outlives every host, so no `down` is ever sent from here. A session
+// lease the host took (host-lease.ts, opt-in by policy) is released first, within a short bound.
 
 import { ERROR_CODES, ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { PolicyMode, ToolName } from "../contract/validate.js";
 import type { State } from "../core/states.js";
 import type { DaemonClient, DaemonStatus } from "../daemon/client.js";
 import { sessionIdOfWorkspace } from "../session/paths.js";
+import { isLeasedClient } from "./host-lease.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import {
   attachFailureDisposition,
@@ -45,8 +47,8 @@ import type {
   HostTimers,
 } from "./types.js";
 
-// The seventeen Realm tools. The guard passes these on the link state alone; any other name is classified by the daemon's mode.
-export const STDIO_TOOLS: readonly ToolName[] = Object.freeze(["exec", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"] as const);
+// The nineteen Realm tools. The guard passes these on the link state alone; any other name is classified by the daemon's mode.
+export const STDIO_TOOLS: readonly ToolName[] = Object.freeze(["exec", "run_code", "read", "write", "edit", "list", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search", "git"] as const);
 
 // What an entry point decides exit and exposure on.
 export interface BootDriverOutcome {
@@ -613,15 +615,20 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     status: (): HostLinkStatus => (lastCode === undefined ? { state, mode, link } : { state, mode, link, code: lastCode }),
     guard,
     retry,
-    shutdown() {
+    async shutdown() {
       if (!shut) {
         shut = true;
         live = false;
+        // A lease this host took is released first, within its own bound (host-lease.ts): endAll closes the client, and a closed
+        // client can no longer ask the daemon. An unreleased lease would expire at its ttl.
+        const held = client;
+        if (held !== null && isLeasedClient(held)) {
+          await held.end();
+        }
         endAll();
         link = "off";
         emit("closed", streak + 1, sessionStart, undefined, readbackState());
       }
-      return Promise.resolve();
     },
     call,
     outcome(): BootDriverOutcome {

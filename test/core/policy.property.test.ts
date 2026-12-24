@@ -6,7 +6,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import fc from "fast-check";
 import type { TokenCapability } from "../../src/capability/token.js";
-import { SchemaInvalidError, type CapabilityAttachAuth, type CapabilityTokenFormat, type CapabilityTokenMode, type ExecParams, type Policy, type PolicyMode } from "../../src/contract/validate.js";
+import { SchemaInvalidError, type CapabilityAttachAuth, type CapabilityTokenFormat, type CapabilityTokenMode, type BrokerCapabilityPolicy, type ExecParams, type Policy, type PolicyMode } from "../../src/contract/validate.js";
 import { RealmError } from "../../src/core/errors.js";
 import { checkExecPolicy, decideMutation, loadPolicyFile } from "../../src/core/policy.js";
 import { STATES } from "../../src/core/states.js";
@@ -41,10 +41,20 @@ const POLICY_KEYS = [
   "credentialAllow",
   "egressAllow",
   "shellEnabled",
+  "allowUnrestrictedUnixSockets",
   "sessionRefresh",
   "startupBudgetMs",
   "toolQueueMs",
   "capabilityTokens",
+  "gitCredentials",
+  "brokers",
+  "budgets",
+  "confinement",
+  "leases",
+  "health",
+  "warmPool",
+  "breakGlass",
+  "crews",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -54,9 +64,23 @@ function defaultOf(property: SchemaProperty): unknown {
   if (property.properties === undefined) {
     return property.default;
   }
-  return Object.fromEntries(Object.entries(property.properties).map(([key, member]) => [key, defaultOf(member)]));
+  // A member with no default of its own (leases.maxLifeMs: absent means the contract default) is absent, not undefined.
+  return Object.fromEntries(
+    Object.entries(property.properties)
+      .map(([key, member]) => [key, defaultOf(member)] as const)
+      .filter(([, value]) => value !== undefined),
+  );
 }
-const DEFAULTS = Object.fromEntries(Object.entries(schema.properties).map(([key, property]) => [key, defaultOf(property)]));
+// A top-level key with no default of its own (brokers: absent means none declared; budgets: absent means no budgets) is
+// absent from a loaded policy that does not name it, not undefined and not filled from its members' defaults.
+const DEFAULTS = Object.fromEntries(
+  Object.entries(schema.properties)
+    .filter(([, property]) => property.default !== undefined)
+    .map(([key, property]) => [key, defaultOf(property)]),
+);
+const BUDGET_SCHEMA = schema.properties["budgets"]?.properties ?? {};
+const budgetDimensionArb = (name: string): fc.Arbitrary<number> =>
+  fc.integer({ min: BUDGET_SCHEMA[name]?.minimum ?? 1, max: BUDGET_SCHEMA[name]?.maximum ?? MAX_BUDGET });
 const TOKEN_SCHEMA = schema.properties["capabilityTokens"]?.properties ?? {};
 const TOKEN_MODES = TOKEN_SCHEMA["mode"]?.enum as readonly CapabilityTokenMode[];
 const TOKEN_FORMATS = TOKEN_SCHEMA["format"]?.enum as readonly CapabilityTokenFormat[];
@@ -100,6 +124,37 @@ const egressRuleArb = fc.record(
   },
   PLAIN,
 );
+const brokerHostsArb = fc.uniqueArray(fc.constantFrom("registry.example.org", "api.example.com", "github.com"), { maxLength: 3 });
+const brokerCommonArb = {
+  hosts: brokerHostsArb,
+  ttlSeconds: fc.integer({ min: 30, max: 300 }),
+  rate: fc.record({ requests: fc.integer({ min: 1, max: 1000 }), windowSeconds: fc.integer({ min: 1, max: 3600 }) }, PLAIN),
+};
+const brokerCapabilityArb: fc.Arbitrary<BrokerCapabilityPolicy> = fc.oneof(
+  fc.record(
+    {
+      kind: fc.constant("git-credential" as const),
+      source: fc.constantFrom("git-helper" as const, "gh" as const),
+      paths: fc.uniqueArray(fc.constantFrom("acme/widgets", "acme/gadgets"), { maxLength: 2 }),
+      ...brokerCommonArb,
+    },
+    PLAIN,
+  ),
+  fc.record(
+    {
+      kind: fc.constant("file-token" as const),
+      tokenFile: fc.constantFrom("/run/secrets/npm-token", "/home/u/.tokens/api"),
+      username: fc.constantFrom("token", "ci-bot"),
+      paths: fc.uniqueArray(fc.constantFrom("/", "/v1/", "/@acme/pkg"), { maxLength: 3 }),
+      ...brokerCommonArb,
+    },
+    PLAIN,
+  ),
+).chain((capability) =>
+  fc.constantFrom("npm", "api-token", "mirror").map((id): BrokerCapabilityPolicy => ({ id, ...capability })),
+);
+// Ids are unique within one declaration list, and "git" is reserved for the legacy gitCredentials key.
+const brokersArb = fc.uniqueArray(brokerCapabilityArb, { maxLength: 3, selector: (capability) => capability.id });
 const policyArb: fc.Arbitrary<Policy> = fc.record(
   {
     mode: fc.constantFrom(...MODES),
@@ -107,6 +162,7 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
     credentialAllow: fc.array(textArb(8), { maxLength: 4 }),
     egressAllow: fc.array(egressRuleArb, { maxLength: 3 }),
     shellEnabled: fc.boolean(),
+    allowUnrestrictedUnixSockets: fc.boolean(),
     sessionRefresh: fc.constantFrom(...REFRESH_MODES),
     startupBudgetMs: fc.integer({
       min: schema.properties["startupBudgetMs"]?.minimum ?? 1,
@@ -123,6 +179,87 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
           maxKeys: 4,
           noNullPrototype: true,
         }),
+      },
+      PLAIN,
+    ),
+    gitCredentials: fc.record(
+      {
+        enabled: fc.boolean(),
+        source: fc.constantFrom("git-helper" as const, "gh" as const),
+        hosts: fc.uniqueArray(fc.constantFrom("github.com", "git.example.org"), { maxLength: 2 }),
+        repos: fc.uniqueArray(fc.constantFrom("acme/widgets", "acme/gadgets"), { maxLength: 2 }),
+        ttlSeconds: fc.integer({ min: 30, max: 300 }),
+      },
+      PLAIN,
+    ),
+    brokers: brokersArb,
+    budgets: fc.record(
+      {
+        cpu: budgetDimensionArb("cpu"),
+        memoryMb: budgetDimensionArb("memoryMb"),
+        pids: budgetDimensionArb("pids"),
+        diskMb: budgetDimensionArb("diskMb"),
+        execWallMs: budgetDimensionArb("execWallMs"),
+        writeBytesPerMin: budgetDimensionArb("writeBytesPerMin"),
+        // exclusiveMinimum 0 in the schema, so the smallest generated ratio is above zero.
+        softRatio: fc.double({ min: 0.001, max: BUDGET_SCHEMA["softRatio"]?.maximum ?? 1, noNaN: true }),
+      },
+      { ...PLAIN, requiredKeys: ["softRatio"] },
+    ),
+    // overlayPath is not generated: a path that names an overlay file makes loadPolicyFile read, verify and merge that
+    // file (it fails closed when the file is absent), so the overlay round trip is covered by the confinement tests.
+    confinement: fc.constant({}),
+    // The loader requires heartbeatMs < ttlMs <= wedgeAfterMs, so the members are built in that order, never independently.
+    leases: fc
+      .tuple(fc.constantFrom("off" as const, "enforce" as const), fc.integer({ min: 100, max: 999 }), fc.integer({ min: 0, max: 5000 }), fc.integer({ min: 0, max: 60000 }))
+      .map(([mode, heartbeatMs, ttlExtra, wedgeExtra]) => ({ mode, ttlMs: 1000 + ttlExtra, heartbeatMs, wedgeAfterMs: 1000 + ttlExtra + wedgeExtra })),
+    health: fc.record(
+      {
+        windowMs: fc.integer({ min: 60_000, max: 86_400_000 }),
+        burnThreshold: fc.constantFrom(1.5, 2, 4.25, 1000),
+        targets: fc.record(
+          {
+            statusP95Ms: fc.integer({ min: 1, max: 60_000 }),
+            execSuccessRatio: fc.constantFrom(0, 0.5, 0.99, 1),
+            probeSuccessRatio: fc.constantFrom(0, 0.5, 0.99, 1),
+            maxRecoveries: fc.integer({ min: 0, max: 1000 }),
+            startP95Ms: fc.integer({ min: 1, max: 3_600_000 }),
+            maxWedges: fc.integer({ min: 0, max: 1000 }),
+            brokerSuccessRatio: fc.constantFrom(0, 0.5, 0.99, 1),
+          },
+          PLAIN,
+        ),
+        heal: fc.record(
+          {
+            enabled: fc.boolean(),
+            sustainedEvaluations: fc.integer({ min: 1, max: 1000 }),
+            maxAttemptsPerWindow: fc.integer({ min: 1, max: 100 }),
+            cooldownMs: fc.integer({ min: 1000, max: 86_400_000 }),
+          },
+          PLAIN,
+        ),
+      },
+      PLAIN,
+    ),
+    warmPool: fc.record(
+      {
+        size: fc.integer({ min: 0, max: 10 }),
+        maxAgeMs: fc.integer({ min: 1000, max: 3600000 }),
+      },
+      PLAIN,
+    ),
+    breakGlass: fc.record(
+      {
+        enabled: fc.boolean(),
+        maxTtlSeconds: fc.integer({ min: 1, max: 86_400 }),
+        ceiling: fc.uniqueArray(fc.constantFrom("registry.npmjs.org:443", "github.com:443", "/srv/shared", "/srv/data"), { maxLength: 3 }),
+      },
+      PLAIN,
+    ),
+    crews: fc.record(
+      {
+        enabled: fc.boolean(),
+        maxMembers: fc.integer({ min: 2, max: 10 }),
       },
       PLAIN,
     ),

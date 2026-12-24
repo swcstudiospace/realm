@@ -89,7 +89,8 @@ void test("every disallowed pair, including all five self-transitions, throws RE
         `${from} to ${to} should be rejected`,
       );
       assert.deepEqual(machine.snapshot(), before, `${from} to ${to} must leave state, reason, and time unchanged`);
-      assert.equal(events.length, 0, `${from} to ${to} must publish nothing`);
+      assert.equal(events.length, 1, `${from} to ${to} must publish exactly the rejection event`);
+      assert.equal(events[0]?.type, "state.transition.rejected", `${from} to ${to} must publish a rejection`);
     }
   }
 });
@@ -100,6 +101,7 @@ void test("a machine starts in unbound with reason no workspace and an ISO 8601 
     state: "unbound",
     reason: "no workspace",
     lastTransitionAt: FIXED_TIME,
+    contractVersion: "1.0",
   });
 });
 
@@ -110,6 +112,7 @@ void test("a committed transition records its reason and an ISO 8601 UTC time (C
     state: "connecting",
     reason: "creating container",
     lastTransitionAt: FIXED_TIME,
+    contractVersion: "1.0",
   });
   assert.match(snapshot.lastTransitionAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
 });

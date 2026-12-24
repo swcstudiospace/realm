@@ -16,6 +16,7 @@ import type { ControlSelection } from "../../src/daemon/channel.js";
 import { makeRealmError } from "../../src/core/errors.js";
 import { controlSocketPath, type EnvironmentLike } from "../../src/session/paths.js";
 import { pollUntil } from "../support/timing.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 
 /** A promise with its resolver exposed; Promise.withResolvers is not in this target lib (ES2023). */
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -61,7 +62,7 @@ const AT = "2026-10-22T00:00:00.000Z";
 // its session. The boot readback after up reads it.
 function statusFor(selection: ControlSelection): DaemonStatus {
   return {
-    snapshot: { state: "active", reason: "realm active", lastTransitionAt: AT },
+    snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "realm active", lastTransitionAt: AT },
     display: { label: "realm active", reason: "realm active", lastTransitionAt: AT },
     mode: "advisory",
     boundRoot: selection.workspaceRoot,

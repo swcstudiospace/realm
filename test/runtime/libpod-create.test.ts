@@ -26,6 +26,8 @@ interface FakeOptions {
   readonly createBody?: string;
   // When set, the create route refuses a tmpfs option whose key Podman 5.7.1's create route does not accept, as the real route does.
   readonly podmanTmpfsRule?: boolean;
+  // Delay before the start route replies, modelling Podman's copy-up and conmon work inside a real start request.
+  readonly startDelayMs?: number;
 }
 
 // A minimal in-process libpod stand-in on a Unix socket. It answers /_ping, the versioned create route, and the
@@ -94,8 +96,17 @@ function answer(req: IncomingMessage, res: ServerResponse, options: FakeOptions,
     return;
   }
   if (req.method === "POST" && path === `/v${PINNED_VERSION}/libpod/containers/${CREATED_ID}/start`) {
-    res.writeHead(204);
-    res.end();
+    const reply = (): void => {
+      if (!res.destroyed) {
+        res.writeHead(204);
+        res.end();
+      }
+    };
+    if (options.startDelayMs === undefined) {
+      reply();
+    } else {
+      setTimeout(reply, options.startDelayMs);
+    }
     return;
   }
   res.writeHead(404, { "content-type": "application/json" });
@@ -188,7 +199,7 @@ const EXPECTED_BODY = {
   },
   use_image_resolve_conf: true,
   tty: false,
-  volumes: [{ name: "realm-scratch-sess-1", dest: "/scratch", options: ["rw", "noexec", "nosuid", "nodev"] }],
+  volumes: [{ name: "realm-scratch-sess-1", dest: "/scratch", options: ["rw", "noexec", "nosuid", "nodev", "U"] }],
   mounts: [
     { type: "tmpfs", destination: "/tmp", options: ["noexec", "nosuid", "nodev", "size=256m"] },
     { type: "tmpfs", destination: "/run", options: ["noexec", "nosuid", "nodev", "size=16m"] },
@@ -354,6 +365,14 @@ void test("PRD-CTR-01: startContainer posts to the pinned 5.7.1 start route of t
     callsOf(seen).map((request) => [request.method, request.target]),
     [["POST", `/v5.7.1/libpod/containers/${CREATED_ID}/start`]],
   );
+});
+
+void test("PRD-CTR-01: startContainer uses its own bound, so a start reply past the request bound succeeds", async (t) => {
+  const { socketPath } = await startFake(t, { startDelayMs: 1000 });
+  const client = new LibpodClient(socketPath, { requestTimeoutMs: 200, startTimeoutMs: 3000 });
+  const started = Date.now();
+  await client.startContainer(CREATED_ID);
+  assert.ok(Date.now() - started >= 900, "the delayed start reply must be awaited past the 200 ms request bound");
 });
 
 void test("PRD-CTR-01: createContainer refuses a create reply that is not 201 or carries no well-formed id", async (t) => {

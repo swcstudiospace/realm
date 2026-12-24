@@ -48,9 +48,9 @@ import { buildSiwsMessage, nonceFromBytes, verifySiwsSignature, type SiwsFields 
 import { mintToken, verifyToken, type RefusalClass, type TokenPrincipal, type VerifyResult } from "./token.js";
 import { issuerSignerFromKeyringKey, mintRootToken, verifyUcanToken } from "./token-v2.js";
 
-// What a refused call is recorded under: its tool name when it names one of the seventeen tools, `unknown` otherwise. A raw key
+// What a refused call is recorded under: its tool name when it names one of the nineteen tools, `unknown` otherwise. A raw key
 // from the wire is never echoed into the audit file, the log or the metrics.
-const TOOL_NAMES: readonly string[] = ["read", "list", "write", "edit", "exec", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"];
+export const TOOL_NAMES: readonly string[] = ["read", "list", "write", "edit", "exec", "run_code", "status", "retry", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "heal", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search", "git"];
 const UNKNOWN_TOOL = "unknown";
 
 export interface CapabilityGateOptions {
@@ -67,6 +67,10 @@ export interface CapabilityGateOptions {
   readonly randomBytes?: (size: number) => Uint8Array;
   // Host-identity registry test seams (siws auth). The registry clock defaults to the gate clock in whole seconds.
   readonly registry?: HostIdentityRegistryOptions;
+  // The capabilities the session's confinement phase in force is limited to (Realm 20, FF-C-5), or undefined when the session has no
+  // overlay or its phase does not scope tools. Asked on every check, so a phase switch applies to the next call. A call that needs a
+  // capability outside the list is refused like one the token does not carry; a call that needs none (status) is unaffected.
+  readonly phaseTools?: (sessionId: string) => readonly string[] | undefined;
 }
 
 // The verified attribution of a call: the root token's host and kid, plus the final token's audience did when the
@@ -191,7 +195,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
   const refuse = (
     sessionId: string,
     tool: string,
-    refusal: RefusalClass | "keyring" | "session",
+    refusal: RefusalClass | "keyring" | "session" | "phase",
     principal: CapabilityPrincipal | undefined,
   ): CapabilityVerdict => {
     logger.warn("capability.refused", { refusal, tool, sessionId });
@@ -361,6 +365,10 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
         const fingerprint = lineageFingerprintOfToken(token as string);
         const consult = sessions.consult(sessionId, principal.host, fingerprint, nowSeconds);
         if (consult.state === "current") {
+          const phaseTools = options.phaseTools?.(sessionId);
+          if (neededCap !== null && phaseTools !== undefined && !phaseTools.includes(neededCap)) {
+            return refuse(sessionId, name, "phase", principal);
+          }
           return { ok: true, principal };
         }
         return refuse(sessionId, name, "session", principal);

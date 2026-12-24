@@ -13,12 +13,15 @@
 import { createServer, type Server, type Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 import { appendAudit } from "../audit/log.js";
-import { createCapabilityGate, type SiwsAttachStep } from "../capability/gate.js";
+import { createCapabilityGate } from "../capability/gate.js";
+import { leasePolicyOf } from "../core/lease-contract.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { nullLogger, type Logger } from "../observe/logger.js";
-import { createMetrics } from "../observe/metrics.js";
+import { createMetrics, type Metrics } from "../observe/metrics.js";
+import { startDaemonHealth, type DaemonHealthOptions } from "./health-wiring.js";
 import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
+import type { Policy } from "../contract/validate.js";
 import { loadPolicyFile } from "../core/policy.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { sleep } from "../core/timeout.js";
@@ -27,9 +30,8 @@ import { bindRoot, type PinnedRoot } from "../fs/root.js";
 import { TEARDOWN_TIMEOUT_MS } from "../lifecycle/bounds.js";
 import { isLiveState, storedPinOf } from "../lifecycle/session-state.js";
 import { createRealmHandle, type RealmHandle } from "../realm/compose.js";
-import { executeRollback, planRollback } from "../rollback/replay.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
-import { runDesktopAttachRoute } from "../runtime/desktop-transport.js";
+import { phaseEgressFor } from "../runtime/egress-contract.js";
 import { MAX_CONCURRENT_SESSIONS } from "../runtime/hardening.js";
 import { readHostProcStatus } from "../runtime/kernel-caps.js";
 import { productionOpenShellRunner } from "../runtime/session-execution.js";
@@ -42,11 +44,13 @@ import {
   type PodmanProbeResult,
   type RunCommand,
 } from "../runtime/podman-probe.js";
+import type { MonotonicSource } from "../session/lease.js";
 import { controlSocketPath, sessionIdOfWorkspace } from "../session/paths.js";
 import { SessionStore } from "../session/store.js";
 import { writeWorkspacePin } from "../session/workspace-pin.js";
 import { readWorkspaceEntry, removeWorkspaceEntry, writeWorkspaceEntry } from "../session/workspace-registry.js";
 import { AdmissionLedger } from "./admission.js";
+import { EMPTY_BROKER_STATUS } from "./broker-core.js";
 import {
   chmodSocket,
   CONTROL_TIMEOUT_MS,
@@ -69,20 +73,44 @@ import {
   type SocketDirDeps,
   type Tenancy,
 } from "./channel.js";
+import { runSnapshotBoundary } from "./boundary.js";
+import { startDaemonBudgetMonitor, type DaemonBudgetOptions } from "./budget-wiring.js";
+import { runSessionBudgets } from "./session-budgets.js";
+import { desktopAttachReply } from "./desktop-attach-control.js";
+import { createEventFabric, emitReapCompleted } from "../events/fabric.js";
+import { startBreakGlass, type BreakGlassOptions } from "./break-glass.js";
+import { breakGlassSessionOf, runBreakGlass, runBreakGlassApprove } from "./break-glass-control.js";
+import { runConfinementProof, sandboxEvidenceOver, type ConfinementProofDeps } from "./confinement-proof.js";
+import type { CallLease } from "../tools/dispatch.js";
+import { createControlAdmission } from "./control-fence.js";
+import { egressStatusFragment, runEgressPhase } from "./egress-phase.js";
+import { switchReceiptCheckFor } from "./switch-receipt.js";
 import { createHostBootRecorder } from "./host-boot.js";
+import { siwsStepOf } from "./siws-step.js";
+import { createLeaseService } from "./lease-service.js";
+import { createDaemonCrews, runCrewRequest } from "./crew-host.js";
+import { CrewStore } from "../session/crew-store.js";
+import { resolveQuotaLimits } from "../quotas/quotas.js";
+import { logToolResult } from "./tool-log.js";
+import { cleanRoomSeamsOver, runVerifyClean, type CleanRoomHostDeps } from "./clean-room-host.js";
+import { createCleanRoomGuard } from "./clean-room-guard.js";
+import { runHostGitArchive, runHostGitResolve } from "./git-broker-host.js";
+import { rollbackExecuteReply, rollbackPlanReply, type RollbackMethodContext } from "./rollback-methods.js";
+import { createDaemonWarmPool, warmPoolPolicyOf } from "./warm-pool-host.js";
 import {
   defaultConnectSocket,
   defaultExec,
+  egressWidener,
   libpodOf,
   probeSocketAlive,
   refusalReply,
   removeSocketFile,
   requireSelection,
+  rootsWidened,
   runtimeInputAt,
   sessionQuotaUsage,
   statusResult,
   supervisorsOver,
-  enqueueRollbackReceiptDigest,
   startAnchorCadence,
   workspaceRootOf,
   type BuildDaemonHandleOptions,
@@ -115,15 +143,22 @@ import {
   startupNoticeOf,
   startupReapSeamsOver,
   STARTUP_MAINTENANCE_BUDGET_MS,
+  type AdoptionVerdictDeps,
   type StartupReapSeams,
   type StartupReport,
 } from "./startup.js";
+import { SessionReconciler, runReconcileSeeds } from "./reconcile.js";
 import type { ClassifyProbeFailureInput } from "../lifecycle/refresh-classify.js";
 
 // How the start gate settles: open for serving, or failed with the start error.
 type GateOutcome = { readonly ok: true } | { readonly ok: false; readonly error: unknown };
 
-export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sessionId"> {
+export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sessionId" | "breakGlass" | "onBrokerOutcome"> {
+  // The monotonic source lease expiry and wedge age are measured on (src/session/lease-monotonic.ts). The entry passes the
+  // production one; absent, the lease clock is the wall clock (tests that drive an injected clock).
+  readonly leaseMonotonic?: MonotonicSource;
+  // Test seams of the break-glass service: the uid it records, its expiry timer and its request id source.
+  readonly breakGlassSeams?: Partial<Pick<BreakGlassOptions, "uid" | "timer" | "newId">>;
   // Probe seam for up (P6-D5). Defaults to the real probePodman over the
   // injected command/socket seams; tests inject a scripted result.
   readonly probe?: () => Promise<PodmanProbeResult>;
@@ -141,6 +176,10 @@ export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sess
   // Absent, a probe failure is terminal until an explicit retry. The daemon process enables it (daemon/main.ts), so a driver restart,
   // which restarts the sandbox's container and ends its runner, does not leave the project disconnected.
   readonly healthReattach?: { readonly attempts: number; readonly delayMs: number };
+  // The startup reconcile each session carries (SPE-51270): the backoff waits of one flight, in milliseconds.
+  // Absent, reconcilers are built inert and no startup seed is driven. The daemon process enables it (daemon/main.ts),
+  // so a restart that strands a bound session in error with no container is recovered by the daemon itself.
+  readonly reconcile?: { readonly delaysMs: readonly number[] };
   // Observer for the startup maintenance report (CRASH-04). It runs once per start, after the reap, the sweep, the reconciliation and
   // the hydrations, which run while the daemon serves. It must not throw; a throw aborts the start.
   readonly onStartup?: (report: StartupReport) => void;
@@ -181,6 +220,12 @@ export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sess
     readonly pseudonymOf?: (sessionId: string) => string | undefined;
     readonly sources?: AnchorCadenceSources;
   };
+  // The health monitor (Realm 20 E11, E12): SLO verdicts, bounded self-healing and the drift sentinel. Absent, no timer runs and no
+  // session is judged. The daemon process enables it (daemon/main.ts).
+  readonly health?: DaemonHealthOptions;
+  // The disk-budget monitor (Realm 20, E15): observes each active session's footprint against its diskMb on a timer. Absent, no timer
+  // runs. The daemon process enables it (daemon/main.ts).
+  readonly budgetMonitor?: DaemonBudgetOptions;
 }
 
 export interface StartedDaemon {
@@ -202,39 +247,22 @@ export interface StartedDaemon {
 // createRealmHandle path the realm mcp surface uses, so no second tool path can
 // bypass the dispatcher. Production adapters are built only for the seams the
 // caller leaves open; every supplied fake flows through untouched.
-// The SIWS members of a capability-attach, lifted from the params when the client sent them. The channel
-// (parseControlSelection) has already checked their shapes, so this only lifts the three strings; a member
-// that is absent or not a string stays absent, and the gate decides what an incomplete step means.
-function siwsStepOf(params: unknown): SiwsAttachStep | undefined {
-  if (!isRecord(params)) {
-    return undefined;
-  }
-  const address = params["address"];
-  if (typeof address !== "string") {
-    return undefined;
-  }
-  const requestId = params["requestId"];
-  const signature = params["signature"];
-  return {
-    address,
-    ...(typeof requestId === "string" ? { requestId } : {}),
-    ...(typeof signature === "string" ? { signature } : {}),
-  };
-}
-
 export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandle {
   const config = loadRuntimeConfig(options.runtimeInput);
-  const policy = options.policy ?? loadPolicyFile(options.policyPath);
+  // A live break-glass path grant lets this session's workspace bind under it (compose binds once, at build).
+  const policy = rootsWidened(options.breakGlass, options.sessionId, options.policy ?? loadPolicyFile(options.policyPath));
   const clock = options.clock ?? (() => new Date());
   const runOpenShell =
     options.runOpenShell ?? productionOpenShellRunner(options.env ?? {});
-  const exec = options.exec ?? defaultExec(config, policy, options, runOpenShell);
+  const egress = phaseEgressFor(policy, options.sessionId, config.stateDir, egressWidener(options.breakGlass, options.sessionId));
+  const exec = options.exec ?? defaultExec(config, policy, options, runOpenShell, egress);
   return createRealmHandle({
     runtimeInput: options.runtimeInput,
     policyPath: options.policyPath,
     policy,
     sessionId: options.sessionId,
     exec,
+    ...(egress === undefined ? {} : { egress }),
     clock,
     runOpenShell,
     env: options.env ?? {},
@@ -244,6 +272,10 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     ...(options.anchorPseudonymOf !== undefined ? { anchorPseudonymOf: options.anchorPseudonymOf } : {}),
     ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
+    ...(options.events !== undefined ? { events: options.events } : {}),
+    // The daemon's session-budgets control method tightens a running session's budgets through its gate.
+    adjustableBudgets: true,
+    ...(options.onBrokerOutcome !== undefined ? { onBrokerOutcome: options.onBrokerOutcome } : {}),
   });
 }
 
@@ -287,14 +319,21 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const upWaitMs = upLockWaitMs(clientBoundMs("up"), probeTimeoutMs, replyAllowanceMs);
   const downWaitMs = downLockWaitMs(clientBoundMs("down"), replyAllowanceMs);
   // The one admission ledger of the daemon: the count of admitted sessions is the daemon's, never the driver's (C7).
+  const maxSessions = options.maxSessions ?? MAX_CONCURRENT_SESSIONS;
+  // Warm sandbox slots (Realm 20, E7) count in the same ledger beside the session records, so warm and bound sandboxes share
+  // the one bound; a request at the bound evicts a warm slot before it is refused.
   const ledger = new AdmissionLedger({
-    maxSessions: options.maxSessions ?? MAX_CONCURRENT_SESSIONS,
-    recordedIds: () => store.list(),
+    maxSessions,
+    recordedIds: () => [...store.list(), ...warm.slotIds()],
+    evictWarm: (claimantId) => warm.evictFor(claimantId),
   });
   const registry = new SessionRegistry();
   // The correlation id of the up that last reached the create of each session. Its tool calls and its lifecycle transitions
   // name it; the transitions of a create fire before the create settles, so the id is set before create runs.
   const upIds = new Map<string, string>();
+  // The reconcile driver of each session (SPE-51270), keyed as upIds is: built with the session's entry in
+  // newEntry, disposed with it in releaseSession.
+  const reconcilers = new Map<string, SessionReconciler>();
   // The graph binding of the up that last reached the create of each session, mirroring upIds: its tool calls stamp
   // every audit line with it, and a session admitted without one stamps nothing.
   const graphIds = new Map<string, string>();
@@ -302,10 +341,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // and destroy audit lines stamp it, and a session admitted without one stamps nothing.
   const tenancies = new Map<string, Tenancy>();
   const buildHandle = options.buildHandle ?? buildDaemonHandle;
+  // The break-glass service (Realm 20, E20): the one writer of the break-glass store, whose live grants widen the egress rules
+  // and the workspace roots every session reads and expire on their own timers.
+  const breakGlass = startBreakGlass({ stateDir, policy, policyPath: options.policyPath, clock, logger: options.logger ?? nullLogger, seams: options.breakGlassSeams });
   // The options every session's handle is built from. The runtime input and the session id are per session.
   const handleBase = {
     ...options,
     policy,
+    breakGlass,
     libpod,
     // The cross-process workspace binding reuses the up lock wait as its wait budget (CBIND, D-53-H3).
     bindingWaitMs: upWaitMs,
@@ -364,6 +407,32 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // status. Unset until the startup maintenance has run, and unset when nothing was destroyed or adopted.
   let startupNotice: string | undefined;
   const metrics = createMetrics({ now: () => new Date(), monotonicMs: () => performance.now() });
+  // The events fabric (E19): the spool under the state directory, counted into the metrics. An emit never fails a call.
+  const events = createEventFabric({ stateDir, clock, counters: metrics, logger });
+  const warm = createDaemonWarmPool({
+    stateDir,
+    image: config.image,
+    policy,
+    maxSessions,
+    committed: () => ledger.committedCount(),
+    probe: async () => {
+      const ready = await probe();
+      return ready.ok ? undefined : ready.code;
+    },
+    now: () => clock().getTime(),
+    metrics,
+    logger,
+  });
+  const rollbackContext: RollbackMethodContext = {
+    stateDir,
+    logger,
+    policy,
+    pseudonymOf: options.anchorCadence?.pseudonymOf ?? options.anchorPseudonymOf,
+    // The lease fence (E5): a rollback replay is a mutating call, checked against the session's lease before anything is replayed.
+    fenceGuard: (sessionId, fence, correlationId) => {
+      leases.guard({ sessionId, tool: { rollback: {} }, fence, correlationId });
+    },
+  };
   // The one writer of the host-boot audit chain and the host.boot log lines (BOOT-06, BOOT-07).
   const hostBoot = createHostBootRecorder({
     logger,
@@ -386,23 +455,50 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           entriesOf: () => registry.values(),
           ...(options.anchorCadence.sources === undefined ? {} : { sources: options.anchorCadence.sources }),
         });
+  const budgetMonitor = startDaemonBudgetMonitor({ options, stateDir, registry, logger, isStopping: () => downRequested });
+  const healthMonitor = startDaemonHealth({ options, policy, config, stateDir, metrics, logger, clock, registry, store, libpod, events, runOpenShell: options.runOpenShell ?? productionOpenShellRunner(options.env ?? {}), isStopping: () => downRequested });
+  // The registry the call sites of one session record into: with the monitor on, also that session's SLI events.
+  const metricsOf = (sessionId: string): Metrics => healthMonitor?.metricsOf(sessionId) ?? metrics;
   // The capability gate (CAPT-06): built only when the policy mode is enforce. enforce is the default (D34-1), so a policy
   // without capabilityTokens still mints and checks tokens; only mode off leaves no gate, and an incoming token member is ignored then.
-  const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger });
+  const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger, phaseTools: (sessionId) => registry.get(sessionId)?.handle.egress?.scope().tools });
   const completed = new Set<Socket>();
+  // The loop-crew records (E13): the lease service keeps the lease of a member of an active crew across the member's stop and start.
+  const crewStore = new CrewStore(stateDir);
+  // The session lease service (E5): the fence on mutating calls, the lease control method and the wedge detector. Its reap is
+  // the daemon's own destroy of the session under the session lock, never a second teardown path.
+  const leases = createLeaseService({
+    stateDir,
+    policy: leasePolicyOf(policy),
+    retainsLease: (sessionId) => crewStore.activeMembers().has(sessionId),
+    clock,
+    ...(options.leaseMonotonic === undefined ? {} : { monotonic: options.leaseMonotonic }),
+    logger,
+    metrics, events,
+    sessions: () => registry.values(),
+    reap: (sessionId) => withSessionLock(sessionId, async () => { const entry = registry.get(sessionId); if (entry !== undefined) { await destroyEntry(entry, sessionId); } }, downWaitMs),
+    isStopping: isDownRequested,
+    onWedge: (sessionId) => { healthMonitor?.recordWedge(sessionId); },
+  });
+
+  // The lease fence and the capability token on the control methods that mutate a session besides tool calls (FF-L-4, FF-C-3).
+  const controlAdmission = createControlAdmission({ stateDir, leases, gate: capabilityGate, bindingReceipt: switchReceiptCheckFor(policy, stateDir, registry) });
 
   // The reply of status, up and down for a selection: the snapshot, the bound root and the session id the selection names.
   const selectedResult = (snapshot: StateSnapshot, pinned: PinnedRoot, sessionId: string): StatusResult => ({
     ...statusResult(snapshot, policy.mode, startupNotice),
     boundRoot: pinned.realPath,
     sessionId,
+    ...leases.statusFragment(sessionId),
+    ...egressStatusFragment(registry.get(sessionId)?.handle.egress),
   });
   // The per-project quota line of a status, up or down reply (Phase 62). Every method
   // reports it the same way for the same session state: best-effort, an unreadable
   // inventory omits the line and never fails the reply, on every surface alike.
   const withUsage = async (base: StatusResult, sessionId: string): Promise<StatusResult> => {
     const usage = await sessionQuotaUsage(stateDir, config, sessionId, Date.now());
-    return usage === undefined ? base : { ...base, usage };
+    const withQuota = usage === undefined ? base : { ...base, usage };
+    return healthMonitor === undefined ? withQuota : { ...withQuota, ...healthMonitor.summaryOf(sessionId) };
   };
   // Adopted sessions not yet hydrated: a request for one is refused at once with REALM_NOT_ACTIVE (retryable).
   const pendingHydration = new Set<string>();
@@ -410,27 +506,56 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     if (pendingHydration.has(selection.sessionId)) {
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
-    return resolveSelection({ selection, policy, ceiling, registry });
+    return resolveSelection({ selection, policy: breakGlass.widenPolicy(selection.sessionId, policy), ceiling, registry });
   };
 
+  // The adoption verdict's inputs: the startup reap judges each record by it, and the confinement proof judges the live container.
+  const adoptionDeps: AdoptionVerdictDeps = {
+    libpod,
+    stateDir,
+    logger,
+    image: config.image,
+    secretRoot: options.secretRoot,
+    sandboxStateRoot: options.sandboxStateRoot,
+    ...(options.allowRootfulPodman !== undefined ? { allowRootfulPodman: options.allowRootfulPodman } : {}),
+    readOciConfig: options.readOciConfig ?? readHostOciConfig,
+    readProcStatus: options.readProcStatus ?? readHostProcStatus,
+    resolve: resolveTarget,
+  };
+  const proofDeps: ConfinementProofDeps = {
+    policy,
+    policyPath: options.policyPath,
+    image: config.image,
+    clock,
+    breakGlass,
+    sandbox: sandboxEvidenceOver({ store, libpod, verdict: adoptionVerdictOver(adoptionDeps) }),
+  };
+
+  const crews = createDaemonCrews({ stateDir, policy, clock, ...(options.leaseMonotonic === undefined ? {} : { leaseMonotonic: options.leaseMonotonic }), logger, events, quota: resolveQuotaLimits(config), registry, ledger, store: crewStore, resolveTarget });
   // Builds the entry of a new session: its pin, its handle, its workspace entry and its health loop. The pin is written
   // first: up binds the current directory identity at the path into the pin before the handle exists. Nothing is created
   // yet, so a failure here leaves no container.
-  const newEntry = (sessionId: string, pinned: PinnedRoot): SessionEntry => {
+  const newEntry = (sessionId: string, pinned: PinnedRoot, handlePolicy: Policy = policy): SessionEntry => {
     writeWorkspacePin(stateDir, pinned, sessionId);
     const handle = buildHandle({
       ...handleBase,
+      events,
+      policy: handlePolicy,
       sessionId,
       runtimeInput: runtimeInputAt(options.runtimeInput, pinned.realPath),
+      onBrokerOutcome: (ok) => { healthMonitor?.recordBroker(sessionId, ok); },
     });
     writeWorkspaceEntry(stateDir, pinned, sessionId);
     const health = new SessionHealth({
       sessionId,
       handle,
-      metrics,
+      metrics: metricsOf(sessionId),
       logger,
       isStopping: () => downRequested,
       onProbeFailure: options.onHealthProbeFailure,
+      onProbe: (ok) => {
+        healthMonitor?.recordProbe(sessionId, ok);
+      },
       // The revive audit seam (liveness contract, n2-1): revive.begin / revive.end land in the
       // session's audit file, as the refresh pair does through the controller.
       appendAudit: (entry) => {
@@ -462,6 +587,26 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       },
       upIdOf: (sessionId) => upIds.get(sessionId),
     });
+    // The session's reconcile driver (SPE-51270): subscribed to the controller's event bus for the session's
+    // life, it drives controller.create when the session lands in error with a containerless record, and it
+    // serves the startup seed below. The audit seam is the same one health writes its revive pair through.
+    reconcilers.set(
+      sessionId,
+      new SessionReconciler({
+        sessionId,
+        handle,
+        metrics: metricsOf(sessionId),
+        logger,
+        events,
+        isStopping: () => downRequested,
+        operationInFlight: isSessionLockHeld,
+        loadRecord: () => store.load(sessionId),
+        appendAudit: (entry) => {
+          appendAudit(stateDir, entry);
+        },
+        policy: options.reconcile === undefined ? undefined : { delaysMs: options.reconcile.delaysMs },
+      }),
+    );
     return { sessionId, pinned, handle, health };
   };
 
@@ -523,6 +668,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         throw makeRealmError("STARTUP_BUDGET_EXCEEDED");
       }
     }
+    // A new session claims one warm slot first (E7): its cap slot and its proven platform readiness pass to this bind.
+    const claimed = entry === null && !ledger.isCommitted(sessionId) ? warm.claimFor(sessionId) : undefined;
     const fresh = reserveAdmission(ledger, sessionId);
     // A reservation this request created is released when no container can exist for the id.
     const releaseFresh = (): void => {
@@ -531,7 +678,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       }
     };
     try {
-      const probeResult = await probe();
+      const probeResult = claimed === undefined ? await probe() : { ok: true as const };
       if (!probeResult.ok) {
         throw makeRealmError(probeResult.code);
       }
@@ -552,6 +699,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         throw error;
       }
       registry.set(sessionId, current);
+      leases.sessionEnded(sessionId);
     }
     const wasLive = isLiveState(current.handle.controller.snapshot().state);
     let snapshot: StateSnapshot;
@@ -588,9 +736,58 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     return withUsage(selectedResult(snapshot, pinned, sessionId), sessionId);
   };
 
+  // The bookkeeping that follows a proven destroy: the session's workspace entry, admission slot, registry entry, health loop,
+  // reconciler, verified session and audit head. A down and a clean room's teardown (E14) both end a session this way.
+  const discardSession = (sessionId: string, entry: SessionEntry): void => {
+    // The pin is not removed here: it survives down by design, and the next up verifies it again.
+    removeWorkspaceEntry(stateDir, sessionId);
+    ledger.release(sessionId);
+    registry.delete(sessionId);
+    entry.health.dispose();
+    reconcilers.get(sessionId)?.dispose();
+    reconcilers.delete(sessionId);
+    upIds.delete(sessionId);
+    graphIds.delete(sessionId);
+    const sessionTenancy = tenancies.get(sessionId);
+    tenancies.delete(sessionId);
+    leases.sessionEnded(sessionId);
+    // The verified session ends with the session (n2-2): its records are dropped and its session_end line lands
+    // in the same audit file, before the destroy line below.
+    capabilityGate?.close(sessionId);
+    // The destroy of the session is one line in its own audit file, written before the head of that file is read.
+    appendAudit(stateDir, { sessionId, tool: "session.destroy", outcome: "ok", ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }) });
+    options.onAuditHead?.(sessionId);
+  };
+
+  // Clean-room verification sandboxes (E14): a room is admitted, run and torn down as a session, under its own narrowed policy.
+  const cleanRoomDeps: Omit<CleanRoomHostDeps, "workspace" | "workspaceSessionId"> = {
+    stateDir,
+    policy,
+    ceiling,
+    archive: (ref, workspaceDir) => runHostGitArchive(ref, workspaceDir, options.env ?? {}),
+    resolve: (ref, workspaceDir) => runHostGitResolve(ref, workspaceDir, options.env ?? {}),
+    clock,
+    monotonicMs: () => performance.now(),
+    logger, events,
+    seams: cleanRoomSeamsOver({ stateDir, ledger, registry, probe, newEntry, discardSession }),
+  };
+  // The call is exec-equivalent: token-gated as exec, and limited per caller (FF-K-3).
+  const cleanRoomGuard = createCleanRoomGuard(capabilityGate);
+
+  // The end of one session's entry: its container is destroyed, then its record, registry entry, admission slot and lease are
+  // removed. A failed destroy keeps all of them and holds the slot as unproven. A down and a wedge reap both end a session here.
+  const destroyEntry = async (entry: SessionEntry, sessionId: string): Promise<void> => {
+    try {
+      await entry.handle.controller.destroy();
+    } catch (error: unknown) {
+      ledger.markUnproven(sessionId);
+      throw error;
+    }
+    discardSession(sessionId, entry);
+  };
+
   // The release of a session, run under the lock of its id. A down of an id with no entry replies the unbound snapshot and
-  // destroys nothing. A down of an entry destroys its container, then removes its record, registry entry and admission slot. A
-  // failed destroy keeps all three and holds the slot as unproven. After a successful destroy, or for a down that names no live
+  // destroys nothing. A down of an entry ends it (destroyEntry). After a successful destroy, or for a down that names no live
   // session, the daemon stops once its reply is written when no session is live and no admission is in flight.
   const releaseSession = async (selection: ControlSelection, waiter: boolean, dispatchedAt: number): Promise<StatusResult> => {
     const resolved = resolveTarget(selection);
@@ -602,27 +799,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           throw makeRealmError("TOOL_TIMEOUT");
         }
       }
-      try {
-        await entry.handle.controller.destroy();
-      } catch (error: unknown) {
-        ledger.markUnproven(sessionId);
-        throw error;
-      }
-      // The pin is not removed here: it survives down by design, and the next up verifies it again.
-      removeWorkspaceEntry(stateDir, sessionId);
-      ledger.release(sessionId);
-      registry.delete(sessionId);
-      entry.health.dispose();
-      upIds.delete(sessionId);
-      graphIds.delete(sessionId);
-      const sessionTenancy = tenancies.get(sessionId);
-      tenancies.delete(sessionId);
-      // The verified session ends with the session (n2-2): its records are dropped and its session_end line lands
-      // in the same audit file, before the destroy line below.
-      capabilityGate?.close(sessionId);
-      // The destroy of the session is one line in its own audit file, written before the head of that file is read.
-      appendAudit(stateDir, { sessionId, tool: "session.destroy", outcome: "ok", ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }) });
-      options.onAuditHead?.(sessionId);
+      await destroyEntry(entry, sessionId);
     }
     if (!downRequested && registry.size === 0 && ledger.reservedCount() === 0) {
       // Set under the lock, so an up queued behind this down is refused with REALM_STOPPING when it is granted.
@@ -673,6 +850,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const closeEverything = async (reason: ErrorCode | undefined): Promise<ErrorCode | undefined> => {
     logger.info("daemon.stopping");
     stopAnchorCadence?.();
+    leases.stop();
+    healthMonitor?.stop();
+    budgetMonitor?.stop();
+    warm.pool.stop();
+    breakGlass.dispose();
     downRequested = true;
     draining = true;
     await drainOthers();
@@ -680,6 +862,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     // Written after the teardown attempt, whether it finished or was refused, and before the socket is removed.
     logger.info("daemon.stopped", { ...(failure === undefined ? {} : { code: failure }), ...(causeCode === undefined ? {} : { causeCode }), failedTeardowns });
     server.close();
+    events.close();
     // A socket file that cannot be removed is the stop's refusal, never a silent loss. The daemon stops either way.
     const removal = removeSocketFile(socketPath);
     if (reason !== undefined) {
@@ -709,20 +892,26 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     callerCorrelationId?: string,
     graphId?: string,
     tenancy?: Tenancy,
-    rollback?: { readonly toSeq: number; readonly planDigest?: string },
+    rollback?: { readonly toSeq: number; readonly planDigest?: string; readonly fence?: number },
   ): Promise<ControlReply> => {
     switch (method) {
       case "status": {
+        const startedAt = performance.now();
         const resolved = resolveTarget(requireSelection(selection));
         const snapshot = resolved.entry === null ? unboundSnapshot(clock) : resolved.entry.handle.controller.snapshot();
         const base = selectedResult(snapshot, resolved.pinned, resolved.sessionId);
-        return { id, result: await withUsage(base, resolved.sessionId) };
+        const result = await withUsage(base, resolved.sessionId);
+        // Per-session status latency (SPE-51270): a session whose status reply reaches the
+        // client's bound is a named row in the metrics snapshot, not a silent wedge.
+        metricsOf(resolved.sessionId).recordStatusLatency(resolved.sessionId, performance.now() - startedAt);
+        return { id, result };
       }
       case "up": {
         const realPath = bindRoot(workspaceRootOf(params)).realPath;
         const sessionId = sessionIdOfWorkspace(realPath);
         const correlationId = newCorrelationId();
         const startedAt = performance.now();
+        const wasActive = registry.get(sessionId)?.handle.controller.snapshot().state === "active";
         // A request that finds the lock held is a waiter: only a waiter applies the post-grant checks.
         const waiter = isSessionLockHeld(sessionId);
         logger.info("up.begin", { correlationId, upId: correlationId, sessionId });
@@ -739,6 +928,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         }
         const code = result.snapshot.state === "error" ? catalogueCode(result.snapshot.reason) : undefined;
         finishUp(correlationId, startedAt, result.snapshot.state, code, registry.get(sessionId)?.handle.controller.bindingIdentity() ?? undefined);
+        if (!wasActive && result.snapshot.state === "active") { healthMonitor?.recordStart(sessionId, performance.now() - startedAt); void healthMonitor?.observeNow(sessionId); }
         return { id, result };
       }
       case "tool": {
@@ -756,24 +946,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const { sessionId } = resolved;
         // Token AND policy: the token is verified before the correlation id is minted and before any dispatcher stage.
         const verdict = capabilityGate?.check({ tool, token: frame["token"], sessionId });
-        const upId = upIds.get(sessionId);
-        const sessionGraphId = graphIds.get(sessionId);
         const sessionTenancy = tenancies.get(sessionId);
+        const scope = { sessionId, upId: upIds.get(sessionId), graphId: graphIds.get(sessionId), tenancyKind: sessionTenancy?.kind };
         if (verdict?.ok === false) {
           // The denial still joins on one id: the caller's valid id verbatim, else one mint for this request.
           const denialId = callerCorrelationId ?? newCorrelationId();
           metrics.recordTool(verdict.tool, "refused", 0, "POLICY_DENIED");
-          logger.info("tool.result", {
-            correlationId: denialId,
-            sessionId,
-            ...(upId === undefined ? {} : { upId }),
-            ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
-            ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
-            tool: verdict.tool,
-            outcome: "refused",
-            code: "POLICY_DENIED",
-            durationMs: 0,
-          });
+          logToolResult(logger, scope, { correlationId: denialId, tool: verdict.tool, outcome: "refused", code: "POLICY_DENIED", durationMs: 0 });
           return { id, error: { code: "POLICY_DENIED" } };
         }
         if (!isRecord(tool)) {
@@ -783,31 +962,31 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         // dispatcher audit lines with the tool.result line below. An absent upId stays absent.
         const correlationId = callerCorrelationId ?? newCorrelationId();
         const startedAt = performance.now();
+        let lease: CallLease | undefined;
+        try {
+          // The fence (E5): a mutating call runs only under the session's current lease token, or on a session with no lease.
+          lease = leases.guard({ sessionId, tool, fence: typeof frame["fence"] === "number" ? frame["fence"] : undefined, correlationId, ...(verdict?.ok === true ? { principal: verdict.principal } : {}) });
+        } catch (error: unknown) {
+          const attempted = Object.keys(tool)[0] ?? "unknown";
+          metrics.recordTool(attempted, "refused", 0, codeOf(error));
+          logToolResult(logger, scope, { correlationId, tool: attempted, outcome: "refused", code: codeOf(error), durationMs: 0 });
+          return refusalReply(id, error);
+        }
         try {
           const outcome = await resolved.entry.handle.dispatcher.call(tool, {
             correlationId,
-            ...(upId === undefined ? {} : { upId }),
-            ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
+            ...(scope.upId === undefined ? {} : { upId: scope.upId }),
+            ...(scope.graphId === undefined ? {} : { graphId: scope.graphId }),
             ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }),
             ...(verdict?.ok === true ? { principal: verdict.principal } : {}),
+            ...(lease === undefined ? {} : { lease }),
           });
           const elapsed = Math.round(performance.now() - startedAt);
           const toolName = outcome.tool ?? "unknown";
           if (outcome.outcome === "refused") {
             const refusedCause = outcome.causeCode === undefined ? undefined : catalogueCode(outcome.causeCode);
-            metrics.recordTool(toolName, "refused", elapsed, outcome.code);
-            logger.info("tool.result", {
-              correlationId,
-              sessionId,
-              ...(upId === undefined ? {} : { upId }),
-              ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
-              ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
-              tool: toolName,
-              outcome: "refused",
-              code: outcome.code,
-              ...(refusedCause === undefined ? {} : { causeCode: refusedCause }),
-              durationMs: elapsed,
-            });
+            metricsOf(sessionId).recordTool(toolName, "refused", elapsed, outcome.code);
+            logToolResult(logger, scope, { correlationId, tool: toolName, outcome: "refused", code: outcome.code, ...(refusedCause === undefined ? {} : { causeCode: refusedCause }), durationMs: elapsed });
             return {
               id,
               error:
@@ -816,119 +995,48 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
                   : { code: outcome.code, causeCode: outcome.causeCode },
             };
           }
-          metrics.recordTool(toolName, "done", elapsed);
-          logger.info("tool.result", {
-            correlationId,
-            sessionId,
-            ...(upId === undefined ? {} : { upId }),
-            ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
-            ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
-            tool: toolName,
-            outcome: "done",
-            durationMs: elapsed,
-          });
+          metricsOf(sessionId).recordTool(toolName, "done", elapsed);
+          logToolResult(logger, scope, { correlationId, tool: toolName, outcome: "done", durationMs: elapsed });
           return { id, result: outcome };
         } catch (error: unknown) {
           const elapsed = Math.round(performance.now() - startedAt);
           const errorCause = catalogueCauseOf(error);
-          metrics.recordTool("unknown", "failed", elapsed, codeOf(error));
-          logger.info("tool.result", {
-            correlationId,
-            sessionId,
-            ...(upId === undefined ? {} : { upId }),
-            ...(sessionGraphId === undefined ? {} : { graphId: sessionGraphId }),
-            ...(sessionTenancy === undefined ? {} : { tenancyKind: sessionTenancy.kind }),
-            tool: "unknown",
-            outcome: "error",
-            code: codeOf(error),
-            ...(errorCause === undefined ? {} : { causeCode: errorCause }),
-            durationMs: elapsed,
-          });
+          metricsOf(sessionId).recordTool("unknown", "failed", elapsed, codeOf(error));
+          logToolResult(logger, scope, { correlationId, tool: "unknown", outcome: "error", code: codeOf(error), ...(errorCause === undefined ? {} : { causeCode: errorCause }), durationMs: elapsed });
           return refusalReply(id, error);
         }
       }
-      case "rollback-plan": {
+      case "lease": {
         const resolved = resolveTarget(requireSelection(selection));
-        if (resolved.entry === null) {
-          throw makeRealmError("REALM_NOT_ACTIVE");
-        }
-        try {
-          // parseControlSelection validated the frame; the dispatch carries the
-          // values, so the case lifts them without re-reading params.
-          const toSeq = rollback?.toSeq;
-          if (toSeq === undefined) {
-            throw makeRealmError("SCHEMA_INVALID");
-          }
-          const plan = planRollback({
-            stateDir,
-            sessionId: resolved.sessionId,
-            toSeq,
-          });
-          logger.info("rollback.plan", {
-            sessionId: resolved.sessionId,
-            toSeq: plan.toSeq,
-            headSeq: plan.headSeq,
-            steps: plan.steps.length,
-          });
-          return { id, result: plan };
-        } catch (error: unknown) {
-          return refusalReply(id, error);
-        }
+        return { id, result: leases.control({ sessionId: resolved.sessionId, live: resolved.entry !== null, params }) };
       }
-      case "rollback-execute": {
-        const resolved = resolveTarget(requireSelection(selection));
-        const entry = resolved.entry;
-        if (entry === null) {
-          throw makeRealmError("REALM_NOT_ACTIVE");
-        }
-        const toSeq = rollback?.toSeq;
-        const planDigest = rollback?.planDigest;
-        if (toSeq === undefined || planDigest === undefined) {
-          throw makeRealmError("SCHEMA_INVALID");
-        }
-        const correlationId = newCorrelationId();
-        try {
-          const receipt = await executeRollback({
-            stateDir,
-            sessionId: resolved.sessionId,
-            toSeq,
-            planDigest,
-            deps: {
-              pinned: resolved.pinned,
-              locks: entry.handle.locks,
-              credentialAllow: policy.credentialAllow,
-              audit: (entry) => {
-                appendAudit(stateDir, entry);
-              },
-              mutationGate: () => entry.handle.controller.mutationGate(),
-              dispatcherCall: (tool, callId) => entry.handle.dispatcher.call(tool, { correlationId: callId }),
-            },
-          });
-          // Feature 9 (event-driven, not cadence-polled): a returned receipt
-          // enqueues its digest on this session's ledger. Enqueue failure never
-          // fails the rollback: the receipt still returns and the failure logs
-          // one warn line. Without a pseudonym resolver the enqueue is skipped
-          // fail-closed (a sessionId-bearing cadence record is never minted).
-          const rollbackEnqueue = enqueueRollbackReceiptDigest({
-            ledger: entry.handle.ledger,
-            sessionId: resolved.sessionId,
-            receipt,
-            pseudonymOf: options.anchorCadence?.pseudonymOf ?? options.anchorPseudonymOf,
-          });
-          if (rollbackEnqueue.outcome === "failed") {
-            logger.warn("rollback.anchor-enqueue-failed", { code: rollbackEnqueue.code, sessionId: resolved.sessionId });
-          }
-          logger.info("rollback.result", {
-            correlationId,
-            sessionId: resolved.sessionId,
-            toSeq,
-            done: receipt.done.length,
-            blockedAt: receipt.blockedAt?.seq ?? null,
-          });
-          return { id, result: receipt };
-        } catch (error: unknown) {
-          return refusalReply(id, error);
-        }
+      case "rollback-plan":
+        return rollbackPlanReply(rollbackContext, id, resolveTarget(requireSelection(selection)), rollback);
+      case "rollback-execute":
+        return rollbackExecuteReply(rollbackContext, id, resolveTarget(requireSelection(selection)), rollback);
+      case "verify-clean": {
+        const bound = resolveTarget(requireSelection(selection));
+        // The fence first (a stale driver is refused before anything else), then the clean room's own capability gate and
+        // per-caller concurrency limit.
+        controlAdmission.admit({ method: "verify-clean", sessionId: bound.sessionId, params });
+        return {
+          id,
+          result: await cleanRoomGuard.run(bound.sessionId, params, () => runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params)),
+        };
+      }
+      case "crew":
+        return { id, result: await runCrewRequest(crews, params) };
+      case "snapshot-boundary": {
+        const target = resolveTarget(requireSelection(selection));
+        controlAdmission.admit({ method: "snapshot-boundary", sessionId: target.sessionId, params });
+        return {
+          id,
+          result: await runSnapshotBoundary(
+            { stateDir, quota: config, logger, policyBudgets: policy.budgets, events },
+            target,
+            parseControlSelection(method, params).boundary,
+          ),
+        };
       }
       case "capability-attach": {
         const resolved = resolveTarget(requireSelection(selection));
@@ -952,46 +1060,18 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         }
       }
       case "desktop-attach": {
-        // Phase 71 U2 (WS2 allow path): the admitted attach. The gate checks
-        // the attach capability first (without it the refusal path, 0 session
-        // bytes); the transport then probes the controller seam thrice under
-        // its own bound and decides by the pure rules. No input path, no
-        // viewer, no transport beyond this single attach.
         const entry = resolveTarget(requireSelection(selection)).entry;
         if (entry === null) {
           throw makeRealmError("REALM_NOT_ACTIVE");
         }
-        const { sessionId } = entry;
-        const frame = isRecord(params) ? params : {};
-        // The caller's valid id flows verbatim; absent or malformed mints once
-        // here, then joins the refusal or the receipt (dispatcher #audited
-        // pattern: one id on every line of the call).
-        const correlationId = callerCorrelationId ?? newCorrelationId();
-        const startedAt = performance.now();
-        const outcome = await runDesktopAttachRoute({
-          gate: capabilityGate,
-          sessionId,
-          correlationId,
-          token: frame["token"],
-          admitted: true,
-          machinePresent: false,
-          readActive: () => isLiveState(entry.handle.controller.snapshot().state),
-        });
-        const durationMs = Math.round(performance.now() - startedAt);
-        if (!outcome.ok) {
-          logger.info("desktop.attach", { correlationId, sessionId, outcome: "refused", code: outcome.refusal.code, durationMs });
-          return { id, error: { code: outcome.refusal.code } };
+        return desktopAttachReply({ id, entry, gate: capabilityGate, params, callerCorrelationId, logger });
+      }
+      case "broker": {
+        const entry = resolveTarget(requireSelection(selection)).entry;
+        if (entry === null) {
+          throw makeRealmError("REALM_NOT_ACTIVE");
         }
-        logger.info("desktop.attach", {
-          correlationId,
-          sessionId,
-          outcome: "done",
-          policyDecision: outcome.response.policyDecision,
-          capabilityTokenHash: outcome.record.capabilityTokenHash,
-          timeoutMs: outcome.response.timeoutMs,
-          durationMs,
-        });
-        return { id, result: outcome.response };
+        return { id, result: entry.handle.broker?.describe() ?? EMPTY_BROKER_STATUS };
       }
       case "down": {
         const target = requireSelection(selection);
@@ -1013,6 +1093,22 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       }
       case "host-boot":
         return { id, result: hostBoot.record(params) };
+      case "break-glass":
+        return runBreakGlass(id, breakGlass, breakGlassSessionOf(requireSelection(selection)), params);
+      case "break-glass-approve":
+        return runBreakGlassApprove(id, breakGlass, breakGlassSessionOf(requireSelection(selection)), params);
+      case "confinement-proof":
+        return runConfinementProof(id, proofDeps, resolveTarget(requireSelection(selection)));
+      case "session-budgets": {
+        const resolved = resolveTarget(requireSelection(selection));
+        return runSessionBudgets(id, { stateDir }, resolved.sessionId, resolved.entry?.handle, params);
+      }
+      case "egress-phase": {
+        const resolved = resolveTarget(requireSelection(selection));
+        if (resolved.entry === null) { throw makeRealmError("REALM_NOT_ACTIVE"); }
+        controlAdmission.admit({ method: "egress-phase", sessionId: resolved.sessionId, params });
+        return runEgressPhase(id, resolved.entry.handle, params);
+      }
       case "doctor": {
         try {
           const resolved = selection === null ? null : resolveTarget(selection);
@@ -1067,11 +1163,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
 
   // Methods a pipelined frame may run without waiting for the frames ahead of it on the same
   // connection: tool (the dispatcher bounds each call; per-path locks and the synchronous audit
-  // append keep concurrent calls safe) and the read-only status, metrics and doctor. Every other
+  // append keep concurrent calls safe), lease (one synchronous store operation, so a heartbeat never waits behind an up) and
+  // the read-only status, metrics, doctor and broker. Every other
   // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
-  // rollback-execute) is an ordering barrier: it waits for every connection's in-flight dispatches
+  // rollback-execute, snapshot-boundary, break-glass, break-glass-approve, confinement-proof, crew, session-budgets) is an ordering barrier: it waits for every connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
-  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor"];
+  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker", "lease"];
   // The most concurrent-method dispatches the daemon may have in flight at once,
   // counted across every connection: a frame read past the bound waits for a
   // slot before it is fired, so opening more connections (sendRequest dials a
@@ -1289,18 +1386,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   const gatewayRunner = productionOpenShellRunner(options.env ?? {});
   const reapSeams: StartupReapSeams = startupReapSeamsOver(
     libpod,
-    adoptionVerdictOver({
-      libpod,
-      stateDir,
-      logger,
-      image: config.image,
-      secretRoot: options.secretRoot,
-      sandboxStateRoot: options.sandboxStateRoot,
-      ...(options.allowRootfulPodman !== undefined ? { allowRootfulPodman: options.allowRootfulPodman } : {}),
-      readOciConfig: options.readOciConfig ?? readHostOciConfig,
-      readProcStatus: options.readProcStatus ?? readHostProcStatus,
-      resolve: resolveTarget,
-    }),
+    adoptionVerdictOver(adoptionDeps),
     (sandboxName: string) => deleteSandbox(gatewayRunner, sandboxName, SANDBOX_DELETE_DEADLINE_MS),
   );
 
@@ -1322,6 +1408,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   }
 
   try {
+    warm.pool.adopt();
     await runStartupMaintenance({
       store,
       reap: reapSeams,
@@ -1330,16 +1417,37 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       pending: pendingHydration,
       policy,
       stateDir,
+      workspaceRoot: config.workspaceRoot,
       now: () => Date.now(),
       monotonicNow: options.monotonicNow ?? (() => performance.now()),
       budgetMs: options.startupMaintenanceBudgetMs ?? STARTUP_MAINTENANCE_BUDGET_MS,
       onReport: (report) => {
         startupNotice = startupNoticeOf(report);
+        emitReapCompleted(events, report);
         options.onStartup?.(report);
       },
+      // The startup reconcile seed (SPE-51270): kept records and failed hydrations, driven through each
+      // session's reconciler. An entry is built on demand for a seeded session that has none, exactly as
+      // hydrateSurvivor builds one; with no reconcile policy the reconcilers are inert and every seed
+      // resolves unrecovered, which the report names.
+      reconcileSeed: (sessionIds) =>
+        runReconcileSeeds(sessionIds, (sessionId) => {
+          if (registry.get(sessionId) === undefined) {
+            const record = store.load(sessionId);
+            if (record === null) {
+              return undefined;
+            }
+            registry.set(sessionId, newEntry(sessionId, storedPinOf(stateDir, sessionId, record.workspaceRoot)));
+          }
+          return reconcilers.get(sessionId);
+        }),
     });
   } catch (error: unknown) {
     abortStart(error);
+  }
+  leases.start();
+  if (warmPoolPolicyOf(policy).size > 0) {
+    warm.pool.start();
   }
   return {
     socketPath,

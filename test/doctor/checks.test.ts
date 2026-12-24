@@ -18,6 +18,7 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "host-binaries",
   "kernel-hardening",
   "runtime-roots",
+  "confinement",
   "host-plugins",
   "capability-tokens",
   "omp-plugin",
@@ -29,7 +30,10 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "muse-ssh",
   "anchor",
   "workspace-traversable",
+  "env-drift",
   "dev-tools",
+  "session-leases",
+  "warm-pool",
 ];
 
 // The explicit host environment each doctor run receives in these tests. The doctor reads no process environment. PATH names an

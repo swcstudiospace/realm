@@ -116,7 +116,9 @@ type Repair =
   | { readonly kind: "reap-stale-claims" };
 
 // dev-tools (Phase 99) is intentionally absent: it is a warn whose only repair would edit the
-// policy file egressAllow, and heal never edits the policy file; its fix text stays manual.
+// policy file egressAllow, and heal never edits the policy file; its fix text stays manual. session-leases (Realm 20 E5) is
+// intentionally absent too: an overdue lease is the wedge detector's to fence and reap, and an unreadable lease record carries the
+// fencing counter, so no typed seam may rewrite or delete it.
 const CHECK_REPAIRS: Readonly<Partial<Record<CheckId, Repair>>> = {
   "state-dir": { kind: "safe-fixes" },
   "session-store": { kind: "safe-fixes" },
@@ -136,7 +138,7 @@ const FINDING_REPAIRS: Readonly<Record<HealFindingId, Repair>> = {
 // realpath, and the registry entry for it either exists (bound) or does not. A workspace
 // that cannot be read, or a registry entry that refuses to parse, fails the finding with
 // the catalogue code, so the attach repair's own refusal is what the report carries.
-function workspaceBindingFinding(stateDir: string, workspace: string): HealFinding {
+export function workspaceBindingFinding(stateDir: string, workspace: string): HealFinding {
   try {
     const entry = readWorkspaceEntry(stateDir, sessionIdOfWorkspace(realpathSync(workspace)));
     return entry === null

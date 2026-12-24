@@ -11,6 +11,7 @@ import { performance } from "node:perf_hooks";
 import { loadPolicyFile } from "../../src/core/policy.js";
 import { makeRealmError } from "../../src/core/errors.js";
 import { runStartupMaintenance, type StartupReport } from "../../src/daemon/startup.js";
+import { CLEAN_ROOM_STAGE_DIR } from "../../src/session/workspace-scan-rules.js";
 import { SessionStore } from "../../src/session/store.js";
 
 const SESSION = "5a1c0c3e-7d2b-4f10-9a77-0b8e1c2d3e4f";
@@ -137,4 +138,45 @@ void test("D-1409: a sweep that throws leaves the maintenance incomplete, lists 
   assert.deepEqual(report.failureCodes, ["CLEANUP_FAILED"], "the sweep's failure carries its code");
   assert.equal(report.failures, 1);
   assert.equal(report.tempFilesRemoved, 0);
+});
+
+void test("FF-K-6: the startup removes the clean-room staging copies of crashed or late rooms before the gate opens", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-stages-")));
+  scratchDirs.push(base);
+  const ws = join(base, "ws");
+  const stateDir = join(base, "state");
+  const staging = join(ws, CLEAN_ROOM_STAGE_DIR);
+  mkdirSync(join(staging, "c0000000000a"), { recursive: true });
+  mkdirSync(join(staging, "c0000000000b", "src"), { recursive: true });
+  writeFileSync(join(staging, "c0000000000b", "src", "index.ts"), "x\n");
+  mkdirSync(stateDir, { recursive: true });
+  const policyPath = join(base, "policy.json");
+  writeFileSync(policyPath, JSON.stringify({ mode: "advisory", workspaceRoots: [ws] }));
+
+  const reports: StartupReport[] = [];
+  await runStartupMaintenance({
+    store: new SessionStore(stateDir),
+    reap: {
+      listCandidates: () => Promise.resolve([]),
+      verdict: () => ({ ok: true }),
+      remove: () => Promise.resolve(),
+      listSurvivors: () => Promise.resolve([]),
+    },
+    hydrate: () => Promise.reject(new Error("no session is adopted, so nothing is hydrated")),
+    serve: () => undefined,
+    pending: new Set<string>(),
+    policy: loadPolicyFile(policyPath),
+    stateDir,
+    workspaceRoot: ws,
+    now: () => Date.now(),
+    monotonicNow: () => performance.now(),
+    budgetMs: 60_000,
+    onReport: (report) => {
+      reports.push(report);
+    },
+  });
+
+  assert.equal(existsSync(join(staging, "c0000000000a")), false, "residue of a room no session owns is removed");
+  assert.equal(existsSync(join(staging, "c0000000000b")), false, "a copy with files is removed whole");
+  assert.equal(reports[0]?.failures, 0);
 });

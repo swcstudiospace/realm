@@ -136,6 +136,9 @@ function isExecSummary(value: unknown): value is ExecSummary {
   if (argv !== undefined) {
     return Array.isArray(argv) && argv.every((arg: unknown) => typeof arg === "string");
   }
+  if (typeof value["language"] === "string") {
+    return typeof value["path"] === "string" || (typeof value["codeBytes"] === "number" && typeof value["sha256"] === "string");
+  }
   return value["shell"] === true && typeof value["scriptBytes"] === "number" && typeof value["sha256"] === "string";
 }
 

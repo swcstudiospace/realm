@@ -98,6 +98,9 @@ export type InstallRecipe =
   | {
       readonly kind: "ssh-forced-command";
       readonly file: string;
+      // The absolute path of the realm CLI the forced command runs: sshd's PATH rarely holds
+      // a per-user install. The installer resolves it.
+      readonly command: string;
       // The absolute project folder the forced command binds.
       readonly workspace: string;
       // The agent argv after the separator; the first word is the agent binary.
@@ -105,16 +108,15 @@ export type InstallRecipe =
       // The public key line whose key the forced command binds.
       readonly keyLine: string;
       readonly homeRole?: HostHomeSpec["role"];
-      // Optional companion json-merge entry the same install writes (muse-ssh: the
-      // mcpServers.realm settings entry labelling the session --host muse-ssh), planned
-      // and owned through the json-merge machinery but receipted under this recipe's
-      // kind. `file` is relative to the same install home as `file` above.
-      readonly settings?: {
+      // A companion settings entry earlier releases wrote under this recipe's receipt
+      // (muse-ssh: mcpServers.realm in the account's Muse settings). Install and uninstall
+      // take it out again; `value` is what goes back when it had replaced a local entry.
+      // `file` is relative to the same install home as `file` above.
+      readonly retiredSettings?: {
         readonly file: string;
         readonly keyPath: readonly string[];
         readonly value: unknown;
         readonly seed?: Readonly<Record<string, unknown>>;
-        readonly refuseIfPresent?: readonly string[];
       };
     };
 
@@ -218,9 +220,6 @@ export interface HostOperationOptions {
   // such an install; ignored by every other recipe.
   readonly workspace?: string;
   readonly keyLine?: string;
-  // The broker runtime dir (XDG_RUNTIME_DIR) an ssh-forced-command install threads into its
-  // settings companion env (see HostOperationRequest.runtimeDir). Ignored by every other recipe.
-  readonly runtimeDir?: string;
 }
 
 export interface HostOperationResult {

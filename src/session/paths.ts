@@ -33,6 +33,12 @@ export function recordFileName(sessionId: string): string {
   return `${sessionId}.json`;
 }
 
+// The warm sandbox pool's slot records (Realm 20, E7): one `w<12 hex>.json` file per cap-counted warm slot, outside every
+// workspace root and apart from the session records, so a slot is never mistaken for a session.
+export function warmPoolDirOf(stateDir: string): string {
+  return join(stateDir, "warm");
+}
+
 // Workspace bindings (CBIND, D-v9-6). One lock file per session id under the state directory's bindings
 // directory, outside every workspace root. The session id gate matches checkpointSessionDirOf.
 export function bindingsDirOf(stateDir: string): string {
@@ -44,6 +50,36 @@ export function bindingLockPathOf(stateDir: string, sessionId: string): string {
     throw makeRealmError("SCHEMA_INVALID");
   }
   return join(bindingsDirOf(stateDir), `${sessionId}.lock`);
+}
+
+// Great-Reset journals (Realm 20, E18): one file per session id under the state directory's resets directory, outside every
+// workspace root. The session id gate matches checkpointSessionDirOf.
+export function resetsDirOf(stateDir: string): string {
+  return join(stateDir, "resets");
+}
+
+export function resetJournalPathOf(stateDir: string, sessionId: string): string {
+  return join(resetsDirOf(stateDir), recordFileName(sessionId));
+}
+
+// The directory of one session's reset lock (FF-S-8): the lock file of src/session/reset-lock.ts lives in it, outside every
+// workspace root and apart from the journal directory, so the journal listing never sees it. The session id gate matches
+// resetJournalPathOf.
+export function resetLockDirOf(stateDir: string, sessionId: string): string {
+  if (!isSessionId(sessionId)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return join(stateDir, "reset-locks", sessionId);
+}
+
+// Break-glass (Realm 20, E20): one store file per session under the state directory's break-glass directory, outside every
+// workspace root. The session id gate matches bindingLockPathOf.
+export function breakGlassDirOf(stateDir: string): string {
+  return join(stateDir, "break-glass");
+}
+
+export function breakGlassFileOf(stateDir: string, sessionId: string): string {
+  return join(breakGlassDirOf(stateDir), recordFileName(sessionId));
 }
 
 // Checkpoints (RES-04) live under the state directory, outside every workspace root. Each session has one

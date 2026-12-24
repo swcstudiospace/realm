@@ -31,6 +31,7 @@ import { validateEgressAllow } from "./egress.js";
 import {
   HARDENING_PROFILE,
   verifyInspect,
+  type ContainerResources,
   type HardeningBinding,
   type HardeningProperty,
 } from "./hardening.js";
@@ -40,6 +41,7 @@ import { liveCapabilityFailures, readHostProcStatus, type LiveProperty } from ".
 import { readHostOciConfig } from "./seccomp-evidence.js";
 import { sandboxBindingOf } from "./driver/sandbox-binding.js";
 import { watchdogWorkload } from "./exec-watchdog.js";
+import { SandboxSerial } from "./driver/sandbox-serial.js";
 import {
   AGENTOS_STOP_DEADLINE_MS,
   CONTAINER_CONFIRM_POLL_MS,
@@ -74,6 +76,14 @@ const GATEWAY_IDENTITY_TIMEOUT_MS = 10_000;
 // The sandbox limits come from the frozen profile, so they cannot drift from the verifier.
 const SANDBOX_CPUS = HARDENING_PROFILE.nanoCpus / 1_000_000_000;
 const SANDBOX_MEMORY = `${String(HARDENING_PROFILE.memoryBytes / 1024 ** 3)}Gi`;
+// The OpenShell memory quantity of a byte count: whole GiB as Gi, whole MiB as Mi, else plain bytes (the create's pattern and the
+// driver's parser both accept all three).
+function memoryQuantityOf(bytes: number): string {
+  if (bytes % 1024 ** 3 === 0) {
+    return `${String(bytes / 1024 ** 3)}Gi`;
+  }
+  return bytes % 1024 ** 2 === 0 ? `${String(bytes / 1024 ** 2)}Mi` : String(bytes);
+}
 // The workload binary the policy document names: the node binary in the AgentOS image, which runs the runner child.
 export const AGENTOS_WORKLOAD_BINARY = "/usr/local/bin/node";
 
@@ -108,6 +118,10 @@ export interface SessionExecutionOptions {
   // The session's egress allowlist, fixed for the session (D-106, OQ-P4-10). It arrives untrusted and is
   // validated by the constructor, so an invalid list throws SCHEMA_INVALID before any create.
   readonly egressAllow: unknown;
+  // The egress list of the current confinement phase (Realm 20, E10). When present, each create reads it and renders
+  // that list instead of the fixed one, so a sandbox created after a phase switch carries the phase's contract. It is
+  // validated again at every create. Absent, the list fixed at construction applies for the whole session.
+  readonly egressAllowSource?: () => readonly EgressRule[];
   // Reads the text of a host process's status file. The create-time check reads the container's init process
   // through it, to prove its capability sets are empty (D-51). Defaults to the host's /proc.
   readonly readProcStatus?: (pid: number) => string;
@@ -121,6 +135,9 @@ export interface SessionExecutionOptions {
   // Explicit operator opt-in (REALM_ALLOW_ROOTFUL_PODMAN="1"): the create binding reports rootless even when libpod info
   // reports a rootful Podman. Absent, the binding carries the libpod flag unchanged and the verifier fails closed on rootful.
   readonly allowRootfulPodman?: boolean;
+  // The tightened cpu and memory limits the create asks the driver for, and the ceiling the verifier holds the created container
+  // to for pids, memory and cpu (policy key budgets, E15). Absent, the profile's limits are requested and no ceiling is checked.
+  readonly resources?: ContainerResources;
 }
 
 // A container whose hardening check failed. It carries the first failed property of the D-51 list,
@@ -171,13 +188,19 @@ export class SessionExecution implements ExecutionService {
   private readonly secretRoot: string | undefined;
   private readonly sandboxStateRoot: string | undefined;
   private readonly egressAllow: readonly EgressRule[];
+  private readonly egressAllowSource: (() => readonly EgressRule[]) | undefined;
   private readonly readProcStatus: (pid: number) => string;
   private readonly readOciConfig: (path: string) => string;
   private readonly stopDeadlineMs: number;
   private readonly gatewayIdentityTimeoutMs: number;
   private readonly allowRootfulPodman: boolean | undefined;
+  private readonly resources: ContainerResources | undefined;
   // Sandbox names this instance has deleted with no create since, so a repeated stop makes no second delete call.
   private readonly deletedSandboxes = new Set<string>();
+  // Runs the stops and destroys of one sandbox name one at a time. Two concurrent ends (the lifecycle teardown stops once for the
+  // container and once per pending start) would otherwise run two container stops and two sandbox deletes, and the second delete
+  // of an already gone sandbox exits non-zero, a false AGENTOS_STOP_FAILED. Queued, the second sees the recorded delete.
+  private readonly endSerial = new SandboxSerial();
   // The sandbox name known for each container id, recorded when a create or a stop names it and cleared by a successful delete.
   // It is a cache only: a stop or destroy deletes the sandbox its caller names, and no lookup reads this map. In memory only.
   private readonly pendingDeletes = new Map<string, string>();
@@ -188,6 +211,7 @@ export class SessionExecution implements ExecutionService {
   // no OpenShell or libpod call has been made by then.
   constructor(options: SessionExecutionOptions) {
     this.egressAllow = validateEgressAllow(options.egressAllow);
+    this.egressAllowSource = options.egressAllowSource;
     this.libpod = options.libpod;
     this.runner = options.runner;
     this.readProcStatus = options.readProcStatus ?? readHostProcStatus;
@@ -197,6 +221,7 @@ export class SessionExecution implements ExecutionService {
     this.secretRoot = options.secretRoot;
     this.sandboxStateRoot = options.sandboxStateRoot;
     this.allowRootfulPodman = options.allowRootfulPodman;
+    this.resources = options.resources;
     this.stopDeadlineMs = options.stopDeadlineMs ?? AGENTOS_STOP_DEADLINE_MS;
     if (!(this.stopDeadlineMs > 0) || !Number.isFinite(this.stopDeadlineMs)) {
       throw new RangeError("the AgentOS stop deadline must be a positive finite number");
@@ -241,8 +266,14 @@ export class SessionExecution implements ExecutionService {
         rootless: info.rootless || this.allowRootfulPodman === true,
         sessionId,
         ...sandboxBindingOf({ workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandbox),
+        ...(this.resources === undefined ? {} : { resourceCeiling: this.resources }),
       };
-      const policyPath = writePolicyDocument(runtime.stateDir, sessionId, this.egressAllow, AGENTOS_WORKLOAD_BINARY);
+      const policyPath = writePolicyDocument(
+        runtime.stateDir,
+        sessionId,
+        this.egressAllowSource?.() ?? this.egressAllow,
+        AGENTOS_WORKLOAD_BINARY,
+      );
       let containerId: string;
       try {
         containerId = await runOpenShellCreate(
@@ -250,8 +281,8 @@ export class SessionExecution implements ExecutionService {
           {
             sessionId,
             policyPath,
-            cpus: SANDBOX_CPUS,
-            memory: SANDBOX_MEMORY,
+            cpus: this.resources === undefined ? SANDBOX_CPUS : this.resources.nanoCpus / 1_000_000_000,
+            memory: this.resources === undefined ? SANDBOX_MEMORY : memoryQuantityOf(this.resources.memoryBytes),
             imageRef: runtime.image,
           },
           OPENSHELL_CREATE_DEADLINE_MS,
@@ -367,6 +398,13 @@ export class SessionExecution implements ExecutionService {
 
   // The shared body of stop and destroy. The name is checked first, so a refused call reaches no later step.
   private async endSession(containerId: string, sandbox: string, mode: "stop" | "remove"): Promise<void> {
+    const { name } = requireSandbox(sandbox);
+    // Every step of an end is bounded, so the wait for the ends queued before it is bounded by their sum.
+    const waitMs = 3 * this.stopDeadlineMs + SANDBOX_DELETE_DEADLINE_MS;
+    await this.endSerial.run(name, waitMs, () => this.endSessionSerial(containerId, sandbox, mode));
+  }
+
+  private async endSessionSerial(containerId: string, sandbox: string, mode: "stop" | "remove"): Promise<void> {
     const { name, sessionId } = requireSandbox(sandbox);
     const waited = await this.settleCreatesFor(containerId, name);
     const agentosStop = await this.stopAgentOs(sessionId);
@@ -671,7 +709,7 @@ function hasLabel(inspect: LibpodInspect, key: string, value: string): boolean {
 
 // The create-time conformance: every hardening property, then the live capability sets, in report order. The first entry names
 // the refusal. The host evidence is attached first, so a property whose evidence cannot be read fails closed.
-function conformanceFailures(
+export function conformanceFailures(
   inspect: LibpodInspect,
   binding: HardeningBinding,
   readers: ConformanceReaders,

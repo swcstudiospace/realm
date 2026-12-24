@@ -16,6 +16,11 @@ export const STATES = Object.freeze([
 // One lifecycle state, a member of STATES.
 export type State = (typeof STATES)[number];
 
+// The initial lifecycle state: the first member of STATES. The state
+// machine and the lifecycle contract derive from this single source so
+// they cannot drift from the table.
+export const INITIAL_STATE: State = STATES[0];
+
 // One allowed transition, as a from and to pair.
 export type Edge = readonly [from: State, to: State];
 

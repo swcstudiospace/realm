@@ -6,7 +6,10 @@
 // request's socket is destroyed. withTimeout only rejects and cannot cancel, so it is not
 // used here (F-P3-05). A transport failure or a timeout gives PODMAN_MACHINE_DOWN, the
 // code D-53 gives a socket timeout. The bound is requestTimeoutMs (5 s), except for info, which has
-// infoTimeoutMs (30 s).
+// infoTimeoutMs (30 s), and container start, which has startTimeoutMs (30 s). Podman's start request performs
+// the scratch-volume copy-up and launches conmon before it replies; on the live host that work measured 8 to
+// 11 s under load, so the 5 s request bound aborted healthy starts and the lifecycle then removed the
+// just-started container.
 // A malformed body or an unexpected status gives
 // SCHEMA_INVALID, and the response body is never echoed into an error.
 //
@@ -18,7 +21,18 @@ import { request as httpRequest } from "node:http";
 import { basename, isAbsolute } from "node:path";
 import { performance } from "node:perf_hooks";
 import { makeRealmError } from "../core/errors.js";
-import { CHANNEL_MOUNT_OPTIONS, HARDENING_PROFILE, RUNTIME_ARGV, scratchVolumeNameOf, tmpfsOptionsOf } from "./hardening.js";
+import {
+  CHANNEL_MOUNT_OPTIONS,
+  encodeResources,
+  HARDENING_PROFILE,
+  profileResources,
+  RESOURCES_LABEL_KEY,
+  resourcesWithinProfile,
+  RUNTIME_ARGV,
+  scratchVolumeNameOf,
+  tmpfsOptionsOf,
+  type ContainerResources,
+} from "./hardening.js";
 import { SECCOMP_PROFILE_FILE_NAME } from "./driver/seccomp-profile.js";
 import {
   isRealmSandboxName,
@@ -49,6 +63,9 @@ import {
 // A 5 s bound therefore cut info off about half the time, so info has its own, longer bound.
 export const DEFAULT_REQUEST_TIMEOUT_MS = 5000;
 export const DEFAULT_INFO_TIMEOUT_MS = 30000;
+// Container start has the info bound, not the request bound: the engine does the scratch-volume copy-up and
+// conmon launch inside the start request, and that work can legitimately outlast the 5 s request bound.
+export const DEFAULT_START_TIMEOUT_MS = 30000;
 // How long a successful info reply is reused. Every create asks for it, and on the target host it takes 4 to 6 s, so a burst of
 // creates shares one request. The value is the engine's rootless flag and version, which change only when Podman is reinstalled.
 export const DEFAULT_INFO_TTL_MS = 60000;
@@ -67,8 +84,10 @@ export interface LibpodClientOptions {
   readonly seccompProfilePath?: string;
   // Bound for one request, in addition to any grace period the request itself asks for.
   readonly requestTimeoutMs?: number;
-  // Bound for the info request alone. Every other route keeps requestTimeoutMs.
+  // Bound for the info request alone. Every route other than info and container start keeps requestTimeoutMs.
   readonly infoTimeoutMs?: number;
+  // Bound for the container-start request alone, whose engine-side work includes the scratch-volume copy-up.
+  readonly startTimeoutMs?: number;
   // How long a successful info reply is reused, in milliseconds. A failure is never reused, and concurrent calls share one request.
   readonly infoTtlMs?: number;
   // Explicit operator opt-in to accept a rootful Podman (REALM_ALLOW_ROOTFUL_PODMAN="1"). When set, creates omit the keep-id
@@ -106,12 +125,16 @@ export interface ContainerSpec {
   readonly stateDir: string;
   // Absolute host path, bound read-write at the channel destination. It holds the runtime's bootstrap, TLS files and socket.
   readonly channelDir: string;
+  // The tightened pids, memory and cpu limits of this sandbox (policy key budgets, E15). Absent, the profile's limits apply. Each
+  // value must be a positive integer at or under the profile's, or the spec is refused (the budget can only tighten).
+  readonly resources?: ContainerResources;
 }
 
 interface Transport {
   readonly socketPath: string;
   readonly timeoutMs: number;
   readonly infoTimeoutMs: number;
+  readonly startTimeoutMs: number;
 }
 
 interface HttpReply {
@@ -159,6 +182,10 @@ export class LibpodClient {
     if (!Number.isInteger(infoTimeoutMs) || infoTimeoutMs <= 0) {
       throw makeRealmError("SCHEMA_INVALID");
     }
+    const startTimeoutMs = options.startTimeoutMs ?? DEFAULT_START_TIMEOUT_MS;
+    if (!Number.isInteger(startTimeoutMs) || startTimeoutMs <= 0) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
     const infoTtlMs = options.infoTtlMs ?? DEFAULT_INFO_TTL_MS;
     if (!Number.isInteger(infoTtlMs) || infoTtlMs <= 0) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -176,7 +203,7 @@ export class LibpodClient {
     this.allowRootfulPodman = options.allowRootfulPodman === true;
     this.infoTtlMs = infoTtlMs;
     this.infoCache = { now: options.now ?? (() => performance.now()), value: undefined, expiresAt: 0, pending: undefined };
-    this.transport = Object.freeze({ socketPath, timeoutMs, infoTimeoutMs });
+    this.transport = Object.freeze({ socketPath, timeoutMs, infoTimeoutMs, startTimeoutMs });
   }
 
   // The engine's rootless flag and version. A fresh reply is reused for the info TTL, and concurrent calls share one request. A
@@ -295,7 +322,10 @@ export class LibpodClient {
   // Starts a created container. Podman answers 304 when it is already running; that counts as started, as
   // stopContainer counts an already-stopped container. The lifecycle reads the state afterwards.
   async startContainer(id: string): Promise<void> {
-    const reply = await exchangeRoute(this.transport, LIBPOD_ROUTES.startContainer, { id });
+    const reply = await exchangeRoute(this.transport, LIBPOD_ROUTES.startContainer, {
+      id,
+      timeoutMs: this.transport.startTimeoutMs,
+    });
     expectStatus(reply, [204, 304]);
   }
 
@@ -551,6 +581,7 @@ export function validateContainerSpec(spec: ContainerSpec): void {
     sessionOfRealmSandbox(spec.sandboxName) !== undefined &&
     CONTAINER_ID_PATTERN.test(spec.sandboxName) &&
     DIGEST_PINNED_IMAGE.test(spec.image) &&
+    (spec.resources === undefined || resourcesWithinProfile(spec.resources)) &&
     hostPaths.every(
       (path) =>
         isAbsolute(path) && !path.includes("\0") && !path.split("/").some((segment) => socketNames.includes(segment)),
@@ -585,6 +616,7 @@ function containerCreateBody(
   allowRootfulPodman: boolean,
 ): Readonly<Record<string, unknown>> {
   const profile = HARDENING_PROFILE;
+  const resources = spec.resources ?? profileResources();
   // The sandbox container carries the profile's scratch paths and the runtime's CA directory.
   const scratch = [...profile.tmpfs, profile.supervisorCaDestination];
   return {
@@ -597,6 +629,8 @@ function containerCreateBody(
       [OPENSHELL_MANAGED_LABEL_KEY]: OPENSHELL_MANAGED_LABEL_VALUE,
       [OPENSHELL_SANDBOX_NAME_LABEL_KEY]: spec.sandboxName,
       [OPENSHELL_ISOLATION_ROLE_LABEL_KEY]: OPENSHELL_SANDBOX_ROLE_VALUE,
+      // Recorded only for a tightened sandbox, so the verifier knows what this container was created with (hardening.ts).
+      ...(spec.resources === undefined ? {} : { [RESOURCES_LABEL_KEY]: encodeResources(spec.resources) }),
     },
     privileged: profile.privileged,
     cap_drop: ["ALL"],
@@ -605,9 +639,9 @@ function containerCreateBody(
     seccomp_profile_path: seccompProfilePath,
     read_only_filesystem: profile.readonlyRootfs,
     resource_limits: {
-      pids: { limit: profile.pidsLimit },
-      memory: { limit: profile.memoryBytes, swap: profile.memoryBytes },
-      cpu: { quota: (profile.nanoCpus * CPU_PERIOD_MICROS) / 1_000_000_000, period: CPU_PERIOD_MICROS },
+      pids: { limit: resources.pidsLimit },
+      memory: { limit: resources.memoryBytes, swap: resources.memoryBytes },
+      cpu: { quota: (resources.nanoCpus * CPU_PERIOD_MICROS) / 1_000_000_000, period: CPU_PERIOD_MICROS },
     },
     r_limits: profile.rlimits.map(({ type, limit }) => ({ type: restRlimitType(type), hard: limit, soft: limit })),
     netns: { nsmode: profile.networkMode },
@@ -615,8 +649,10 @@ function containerCreateBody(
     use_image_resolve_conf: true,
     tty: false,
     // The session's scratch volume, a named volume mounted read-write at the scratch destination (R2). Podman's named-volume field
-    // carries it beside the bind and tmpfs mounts.
-    volumes: [{ name: scratchVolumeOfSandbox(spec.sandboxName), dest: profile.scratchDestination, options: ["rw", "noexec", "nosuid", "nodev"] }],
+    // carries it beside the bind and tmpfs mounts. The U option chowns the volume to the container user when the container is created:
+    // the image's /scratch is root-owned and the volume-create UID and GID fields are ignored by the supported Podman (5.4.2), so
+    // without U the workload cannot write under /scratch.
+    volumes: [{ name: scratchVolumeOfSandbox(spec.sandboxName), dest: profile.scratchDestination, options: ["rw", "noexec", "nosuid", "nodev", "U"] }],
     mounts: [
       ...scratch.map((destination) => ({ type: "tmpfs", destination, options: [...tmpfsOptionsOf(destination)] })),
       { type: "bind", source: spec.workspaceDir, destination: profile.workspaceDestination, options: WORKSPACE_OPTIONS },

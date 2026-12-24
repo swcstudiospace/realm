@@ -16,6 +16,7 @@ export interface AnnotationPin {
 
 export const ANNOTATION_PINS: Readonly<Record<string, AnnotationPin>> = {
   exec: { title: "Run command", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
+  run_code: { title: "Run code", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
   read: { title: "Read file", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   write: { title: "Write file", readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
   edit: { title: "Edit file", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
@@ -38,6 +39,7 @@ export const ANNOTATION_PINS: Readonly<Record<string, AnnotationPin>> = {
   lessons_search: { title: "Search lessons", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
   lessons_read: { title: "Read lesson", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   kb_search: { title: "Search workspace knowledge", readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  git: { title: "Git operation", readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
 };
 
 export const HINT_KEYS = ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"] as const;
@@ -187,7 +189,10 @@ function derivedViolations(name: string, annotations: JsonRecord, frozen: Readon
   }
   // edit takes a path and no content, but it mutates through the write path: the anchored replace is named
   // by find/replace, not content, so the path-alone rule would misclassify it as read-only.
-  if (has("path") && !has("content") && name !== "edit" && annotations["readOnlyHint"] !== true) {
+  // run_code takes a path too, but it runs that file as a program through exec.
+  // git takes a path (diff) and no content, but its op set rewrites the workspace's git state
+  // and reaches the network, so the path-alone rule would misclassify it too.
+  if (has("path") && !has("content") && name !== "edit" && name !== "run_code" && name !== "git" && annotations["readOnlyHint"] !== true) {
     violations.push(`${name}: readOnlyHint must be true because the frozen definition takes a path and no content`);
   }
   if (has("argv")) {
@@ -208,8 +213,8 @@ function derivedViolations(name: string, annotations: JsonRecord, frozen: Readon
       violations.push(`${name}: a read-only tool must have idempotentHint true`);
     }
   }
-  if (annotations["openWorldHint"] === true && name !== "exec" && name !== "lessons_search") {
-    violations.push(`${name}: only exec and lessons_search may be open world`);
+  if (annotations["openWorldHint"] === true && name !== "exec" && name !== "run_code" && name !== "lessons_search" && name !== "git") {
+    violations.push(`${name}: only exec, run_code, lessons_search and git may be open world`);
   }
   return violations;
 }

@@ -237,3 +237,69 @@ void test("liveness: revive counters and heartbeats count in the closed shapes a
   Reflect.deleteProperty(bare, "heartbeats");
   assert.equal(isMetricsSnapshot(bare), true, "an older daemon emits neither liveness key");
 });
+
+void test("SPE-51270: status latency rows count calls, slow replies and the slowest reply per session", () => {
+  const registry = metrics();
+  registry.recordStatusLatency("sess-a", 120);
+  registry.recordStatusLatency("sess-a", 6_000);
+  registry.recordStatusLatency("sess-a", 250);
+  registry.recordStatusLatency("sess-b", 40);
+  const snap = registry.snapshot();
+  assert.deepEqual(snap.statusLatency, [
+    { sessionId: "sess-a", calls: 3, slow: 1, maxMs: 6_000 },
+    { sessionId: "sess-b", calls: 1, slow: 0, maxMs: 40 },
+  ]);
+  assert.equal(isMetricsSnapshot(snap), true, "a snapshot carrying statusLatency rows validates");
+  assert.equal(
+    isMetricsSnapshot({ ...snap, statusLatency: [{ sessionId: "sess-a", calls: 1, slow: 0 }] }),
+    false,
+    "a row missing maxMs is refused",
+  );
+  registry.recordStatusLatency("", 10);
+  registry.recordStatusLatency("sess-c", Number.NaN);
+  assert.equal(registry.snapshot().statusLatency?.length, 2, "invalid observations are ignored");
+});
+
+void test("E5: lease counters count in the closed shape, ignore an unknown event and validate", () => {
+  const registry = metrics();
+  assert.deepEqual(
+    registry.snapshot().leases,
+    { acquired: 0, renewed: 0, released: 0, rejected: 0, fenced: 0, reaped: 0, reapFailures: 0 },
+    "a daemon that knows the contract emits zeroed lease counters",
+  );
+  for (const event of ["acquired", "renewed", "renewed", "released", "rejected", "fenced", "reaped", "reapFailed", "reapFailed", "bogus"]) {
+    registry.recordLease(event);
+  }
+  const snap = registry.snapshot();
+  assert.deepEqual(snap.leases, { acquired: 1, renewed: 2, released: 1, rejected: 1, fenced: 1, reaped: 1, reapFailures: 2 });
+  assert.equal(isMetricsSnapshot(snap), true);
+  assert.equal(isMetricsSnapshot({ ...snap, leases: { acquired: 1 } }), false, "a partial lease record is refused");
+  assert.equal(isMetricsSnapshot({ ...snap, leases: { ...snap.leases, extra: 1 } }), false, "an open lease record is refused");
+  assert.equal(isMetricsSnapshot({ ...snap, leases: { ...snap.leases, reaped: Number.NaN } }), false);
+  const bare: Record<string, unknown> = { ...snap };
+  Reflect.deleteProperty(bare, "leases");
+  assert.equal(isMetricsSnapshot(bare), true, "an older daemon emits no leases key");
+});
+
+void test("E7: warm pool counters count in the closed shape, ignore a non-positive or fractional increment, and validate", () => {
+  const registry = metrics();
+  assert.deepEqual(registry.snapshot().warmPool, { fills: 0, fillFailures: 0, claims: 0, evictions: 0, adopted: 0, reaped: 0 });
+  registry.recordWarmPool("fills");
+  registry.recordWarmPool("fills");
+  registry.recordWarmPool("fillFailures");
+  registry.recordWarmPool("claims");
+  registry.recordWarmPool("evictions");
+  registry.recordWarmPool("adopted", 3);
+  registry.recordWarmPool("reaped", 2);
+  registry.recordWarmPool("reaped", 0);
+  registry.recordWarmPool("reaped", -1);
+  registry.recordWarmPool("reaped", 1.5);
+  const snap = registry.snapshot();
+  assert.deepEqual(snap.warmPool, { fills: 2, fillFailures: 1, claims: 1, evictions: 1, adopted: 3, reaped: 2 });
+  assert.equal(isMetricsSnapshot(snap), true);
+  assert.equal(isMetricsSnapshot({ ...snap, warmPool: { ...snap.warmPool, extra: 1 } }), false);
+  assert.equal(isMetricsSnapshot({ ...snap, warmPool: { fills: "1" } }), false);
+  // A daemon older than the pool emits no warmPool key: that still validates.
+  const older = Object.fromEntries(Object.entries(snap).filter(([key]) => key !== "warmPool"));
+  assert.equal(isMetricsSnapshot(older), true);
+});

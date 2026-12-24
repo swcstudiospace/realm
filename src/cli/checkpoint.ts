@@ -30,8 +30,11 @@
 //
 // A cleanup that fails after the commit is one `warning:` line on stderr; the exit code stays 0.
 
+import type { AuditEntryInput } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
 import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
+import { isFencingToken } from "../core/lease-contract.js";
+import { snapshotAdmissionFromPolicyFile, type SnapshotAdmission } from "../budgets/snapshot-admission.js";
 import { loadPolicyFile } from "../core/policy.js";
 import { withTimeout } from "../core/timeout.js";
 import { DaemonAbsentError, type ControlSelection } from "../daemon/channel.js";
@@ -42,26 +45,42 @@ import { readRuntimeConfigFile } from "../runtime/config-file.js";
 import { defaultPolicyPath, podmanSocketPath, resolveConfigPath } from "../runtime/host-paths.js";
 import { LibpodClient, type LibpodContainerSummary } from "../runtime/libpod-client.js";
 import { OPENSHELL_SANDBOX_NAME_LABEL_KEY, realmSandboxName } from "../runtime/openshell.js";
+import { type CheckpointResult, type CheckpointScope, type SandboxRunning } from "../session/checkpoint.js";
+import { restoreRecorded, snapshotRecorded, takeBoundarySnapshot, type BoundaryResult } from "../session/checkpoint-lineage.js";
+import { requestBoundarySnapshot } from "../daemon/boundary.js";
 import {
-  restoreWorkspace,
-  snapshotWorkspace,
-  type CheckpointResult,
-  type CheckpointScope,
-  type SandboxRunning,
-} from "../session/checkpoint.js";
+  boundaryOutput,
+  parseBoundaryArgs,
+  parseLineageArgs,
+  readReceiptDigest,
+  runLineageCommand,
+  type BoundaryArgs,
+  type LineageArgs,
+} from "./checkpoint-lineage.js";
 import { duBytes, listCheckpointRecords, nodeFsSeams } from "../quotas/inventory.js";
 import {
   checkQuotaFit,
   resolveQuotaLimits,
   type QuotaLimits,
 } from "../quotas/quotas.js";
+import { checkLocalLeaseFence, type LocalFenceInput } from "../session/lease-fence.js";
 import { controlSocketPath, isSessionId, type EnvironmentLike } from "../session/paths.js";
 import type { CliResult } from "./main.js";
+import type { ReceiptAuthoritySource } from "./receipt-authority.js";
+import { withSeamEvents } from "./receipt-seam.js";
+import type { EventEmitter } from "../events/emitter.js";
+import { emitCheckpointBoundary } from "../events/lifecycle-events.js";
+import { parseRewindArgs, rewindCheckpointId } from "./checkpoint-rewind.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import { lookupPairs, recordPair, type CheckpointPairInput } from "../session/pairs.js";
 
 export const CHECKPOINT_USAGE =
-  "realm checkpoint: usage: realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>" +
+  "realm checkpoint: usage: realm checkpoint create --workspace <absolute path> --id <checkpointId>" +
+  " | realm checkpoint restore --workspace <absolute path> --id <checkpointId> [--fence <fencing token>]" +
+  " | realm checkpoint boundary --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>] [--receipt <absolute file>] [--fence <fencing token>]" +
+  " | realm checkpoint restore --workspace <absolute path> --phase <phase> [--label <label>] [--iteration <iteration>] [--fence <fencing token>]" +
+  " | realm checkpoint lineage (--workspace <absolute path> | --session <sessionId>) [--json]" +
+  " | realm checkpoint verify (--workspace <absolute path> | --session <sessionId>) [--head <hash>]" +
   " | realm checkpoint pairs --graph <graphId>" +
   " | realm checkpoint record-pair --session <sessionId> --realm <snapshotId> --substrate <substrateId> [--graph <graphId>]";
 
@@ -81,52 +100,62 @@ export interface CheckpointDeps {
   readonly inspectContainer?: (containerName: string) => Promise<unknown>;
   // The filtered libpod listing, including stopped containers (default: the host Podman socket).
   readonly listContainersByLabel?: LibpodClient["listContainersByLabel"];
+  // Asks the daemon for a boundary snapshot (default requestBoundarySnapshot). A daemon that is not there rejects with
+  // DaemonAbsentError, and the command then runs the snapshot in this process, under the same stopped-sandbox proof.
+  readonly requestBoundary?: typeof requestBoundarySnapshot;
+  // The lease store, audit writer and clock of the session fence a restore and an in-process boundary snapshot pass (defaults:
+  // the state directory's own). Test seams.
+  readonly fence?: Pick<LocalFenceInput, "store" | "audit" | "clock">;
+  // The clock, the receipt authority, the audit writer and the events sink of the boundary receipt check (default: the wall
+  // clock and the state directory's own). Test seams.
+  readonly now?: () => Date;
+  readonly receiptAuthority?: ReceiptAuthoritySource;
+  readonly receiptAudit?: (entry: AuditEntryInput) => void;
+  readonly receiptEvents?: EventEmitter;
 }
 
 interface CheckpointArgs {
   readonly command: "create" | "restore";
   readonly workspace: string;
   readonly checkpointId: string;
+  // The fencing token of the session's lease holder (E5, FF-S-10): a restore on a session with a live lease runs only under it.
+  // Accepted for restore only.
+  readonly fence?: number;
 }
 
-// The words after `checkpoint`: create or restore, then exactly two flags, --workspace and --id, each given once, in
-// either order. A missing, duplicate or unknown flag, a relative workspace, or an id outside the library's safe set is
-// a usage error.
+// The words after `checkpoint`: create or restore, then --workspace and --id, each given once, in either order, and for restore
+// an optional --fence. A missing, duplicate or unknown flag, a relative workspace, an id outside the library's safe set or a
+// fence that is not a positive integer is a usage error.
 function parseCheckpointArgs(words: readonly string[]): CheckpointArgs | undefined {
   const [command, ...flags] = words;
   if (command !== "create" && command !== "restore") {
     return undefined;
   }
-  if (flags.length !== 4) {
+  if (flags.length % 2 !== 0 || flags.length < 4 || flags.length > (command === "restore" ? 6 : 4)) {
     return undefined;
   }
-  const [firstFlag, firstValue, secondFlag, secondValue] = flags;
-  const pairs: readonly (readonly [string | undefined, string | undefined])[] = [
-    [firstFlag, firstValue],
-    [secondFlag, secondValue],
-  ];
-  let workspace: string | undefined;
-  let checkpointId: string | undefined;
-  for (const [flag, value] of pairs) {
-    if (value === undefined) {
+  const values = new Map<string, string>();
+  for (let index = 0; index < flags.length; index += 2) {
+    const flag = flags[index];
+    const value = flags[index + 1];
+    const known = flag === "--workspace" || flag === "--id" || (flag === "--fence" && command === "restore");
+    if (flag === undefined || value === undefined || !known || values.has(flag)) {
       return undefined;
     }
-    if (flag === "--workspace" && workspace === undefined) {
-      workspace = value;
-    } else if (flag === "--id" && checkpointId === undefined) {
-      checkpointId = value;
-    } else {
-      return undefined;
-    }
+    values.set(flag, value);
   }
+  const workspace = values.get("--workspace");
+  const checkpointId = values.get("--id");
+  const fenceText = values.get("--fence");
+  const fence = fenceText === undefined ? undefined : Number(fenceText);
   if (workspace === undefined || checkpointId === undefined) {
     return undefined;
   }
   // Absolute POSIX path by string operations, as the up, mcp and acp commands check it.
-  if (!workspace.startsWith("/") || !isSessionId(checkpointId)) {
+  if (!workspace.startsWith("/") || !isSessionId(checkpointId) || (fence !== undefined && !isFencingToken(fence))) {
     return undefined;
   }
-  return { command, workspace, checkpointId };
+  return { command, workspace, checkpointId, ...(fence === undefined ? {} : { fence }) };
 }
 
 // The checkpoint pair surfaces (R5): a graph lookup printing the pair set, and an
@@ -241,16 +270,55 @@ async function listThroughPodman(env: EnvironmentLike, key: string, value: strin
   }
   return new LibpodClient(socketPath).listContainersByLabel(key, value);
 }
+// The refusal when no state directory can be resolved: usage, exit 2, with the loader's catalogue code.
+function configRefusal(code: ErrorCode): CliResult {
+  return {
+    exitCode: 2,
+    stdout: "",
+    stderr: `realm checkpoint: cannot resolve a state directory (the realm config file under an absolute XDG_CONFIG_HOME or HOME must be present and valid) (${code})\n`,
+  };
+}
+
+// lineage and verify read the lineage file under the state directory: no daemon, no sandbox.
+function runLineage(args: LineageArgs, deps: CheckpointDeps): CliResult {
+  const resolved = configOf(deps);
+  if (!("config" in resolved)) {
+    return configRefusal(resolved.code);
+  }
+  try {
+    return runLineageCommand(args, resolved.config.stateDir);
+  } catch (error) {
+    return refusal(error);
+  }
+}
+
+// The boundary snapshot through a daemon that answers. Undefined when no daemon is there, so the caller runs it in this
+// process; every other outcome, a refusal included, is the command's result.
+async function boundaryViaDaemon(
+  deps: CheckpointDeps,
+  stateRoot: string,
+  selection: ControlSelection,
+  args: BoundaryArgs,
+): Promise<CliResult | undefined> {
+  try {
+    const result = await (deps.requestBoundary ?? requestBoundarySnapshot)(controlSocketPath(stateRoot), selection, {
+      phase: args.phase,
+      ...(args.label === undefined ? {} : { label: args.label }),
+      ...(args.iteration === undefined ? {} : { iteration: args.iteration }),
+      ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
+    }, args.fence);
+    return boundaryOutput(result);
+  } catch (error) {
+    return error instanceof DaemonAbsentError ? undefined : refusal(error);
+  }
+}
+
 // The checkpoint pair surfaces (R5): a lookup prints the pair set for a graph as JSON; record-pair writes one
 // realm-first pair and prints it back. Both need only the state directory, never the daemon.
 function runPairsCommand(args: PairsArgs | RecordPairArgs, deps: CheckpointDeps): CliResult {
   const resolved = configOf(deps);
   if (!("config" in resolved)) {
-    return {
-      exitCode: 2,
-      stdout: "",
-      stderr: `realm checkpoint: cannot resolve a state directory (the realm config file under an absolute XDG_CONFIG_HOME or HOME must be present and valid) (${resolved.code})\n`,
-    };
+    return configRefusal(resolved.code);
   }
   const { stateDir } = resolved.config;
   try {
@@ -276,26 +344,64 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
   if (pairsArgs !== undefined) {
     return runPairsCommand(pairsArgs, deps);
   }
-  const args = parseCheckpointArgs(words);
-  if (args === undefined) {
+  const lineageArgs = parseLineageArgs(words);
+  if (lineageArgs !== undefined) {
+    return runLineage(lineageArgs, deps);
+  }
+  const rewind = parseRewindArgs(words);
+  const direct = rewind === undefined ? (parseBoundaryArgs(words) ?? parseCheckpointArgs(words)) : undefined;
+  const workspace = rewind?.workspace ?? direct?.workspace;
+  if (workspace === undefined) {
     return { exitCode: 2, stdout: "", stderr: `${CHECKPOINT_USAGE}\n` };
   }
   const resolved = configOf(deps);
   if (!("config" in resolved)) {
-    return {
-      exitCode: 2,
-      stdout: "",
-      stderr: `realm checkpoint: cannot resolve a state directory (the realm config file under an absolute XDG_CONFIG_HOME or HOME must be present and valid) (${resolved.code})\n`,
-    };
+    return configRefusal(resolved.code);
   }
   const { config } = resolved;
   const stateRoot = config.stateDir;
   // The same selection realm status --workspace makes: the canonical root and the session it maps to.
   let selection: ControlSelection;
   try {
-    selection = selectionOf(args.workspace);
+    selection = selectionOf(workspace);
   } catch (error) {
     return refusal(error);
+  }
+  // A rewind by phase is a restore of the checkpoint its boundary names.
+  let parsed: CheckpointArgs | BoundaryArgs;
+  if (rewind !== undefined) {
+    try {
+      parsed = {
+        command: "restore",
+        workspace: rewind.workspace,
+        checkpointId: rewindCheckpointId(stateRoot, selection.sessionId, rewind),
+        ...(rewind.fence === undefined ? {} : { fence: rewind.fence }),
+      };
+    } catch (error) {
+      return refusal(error);
+    }
+  } else if (direct !== undefined) {
+    parsed = direct;
+  } else {
+    return { exitCode: 2, stdout: "", stderr: `${CHECKPOINT_USAGE}\n` };
+  }
+  // A receipt is read and checked against the selected project before anything else happens.
+  let args: CheckpointArgs | BoundaryArgs = parsed;
+  if (parsed.command === "boundary" && parsed.receiptFile !== undefined) {
+    try {
+      args = {
+        ...parsed,
+        receiptDigest: readReceiptDigest(parsed.receiptFile, selection, {
+          stateDir: stateRoot,
+          now: deps.now ?? (() => new Date()),
+          authority: deps.receiptAuthority,
+          audit: deps.receiptAudit,
+          events: deps.receiptEvents,
+        }),
+      };
+    } catch (error) {
+      return refusal(error);
+    }
   }
   // A registered project uses its entry as it is. An unregistered one (the usual state after realm down) is pinned in
   // memory under the policy and the workspace root, before the daemon is touched; nothing is written either way.
@@ -313,6 +419,29 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
   } catch (error) {
     return refusal(error);
   }
+  if (args.command === "boundary") {
+    const answered = await boundaryViaDaemon(deps, stateRoot, selection, args);
+    if (answered !== undefined) {
+      return answered;
+    }
+  }
+  // The lease fence (E5, FF-S-10): a restore, and a boundary snapshot taken in this process (no daemon answered), change the
+  // session's workspace or checkpoint tree, so a live lease admits them only under the holder's fencing token.
+  if (args.command !== "create") {
+    try {
+      checkLocalLeaseFence({
+        ...deps.fence,
+        stateDir: stateRoot,
+        sessionId: selection.sessionId,
+        fence: args.fence,
+        operation: args.command === "restore" ? "checkpoint-restore" : "checkpoint-boundary",
+        policyPath: defaultPolicyPath(stateRoot),
+        ...(deps.readPolicy === undefined ? {} : { readPolicy: deps.readPolicy }),
+      });
+    } catch (error) {
+      return refusal(error);
+    }
+  }
   let client: DaemonClient;
   try {
     client = (deps.connect ?? connectDaemon)(controlSocketPath(stateRoot), selection);
@@ -326,7 +455,29 @@ export async function runCheckpointCommand(words: readonly string[], deps: Check
           deps.listContainersByLabel ?? ((key, value) => listThroughPodman(deps.env, key, value)),
       }
     : undefined;
-  return runAgainstDaemon(client, args, entry, stateRoot, podman, resolveQuotaLimits(config));
+  // The create and boundary snapshots are held to the policy's diskMb (E15); restore copies back what a checkpoint holds and is not.
+  let admit: SnapshotAdmission | undefined;
+  try {
+    admit =
+      args.command === "restore"
+        ? undefined
+        : snapshotAdmissionFromPolicyFile({
+            stateDir: stateRoot,
+            sessionId: entry.sessionId,
+            workspaceRoot: entry.workspaceRoot,
+            policyPath: defaultPolicyPath(stateRoot),
+            ...(deps.readPolicy === undefined ? {} : { readPolicy: deps.readPolicy }),
+          });
+  } catch (error) {
+    client.close();
+    return refusal(error);
+  }
+  const reportBoundary = (result: BoundaryResult): void => {
+    withSeamEvents({ stateDir: stateRoot, events: deps.receiptEvents, now: deps.now ?? ((): Date => new Date()) }, (events) => {
+      emitCheckpointBoundary(events, selection.sessionId, result);
+    });
+  };
+  return runAgainstDaemon(client, args, entry, stateRoot, podman, resolveQuotaLimits(config), admit, reportBoundary);
 }
 
 // The Podman calls of the daemonless proof. They exist only for an entry pinned in memory.
@@ -366,11 +517,13 @@ async function labelledContainersOf(
 // Anything else refuses.
 async function runAgainstDaemon(
   client: DaemonClient,
-  args: CheckpointArgs,
+  args: CheckpointArgs | BoundaryArgs,
   entry: WorkspaceEntry,
   stateRoot: string,
   podman: PodmanProof | undefined,
   quota: QuotaLimits,
+  admit: SnapshotAdmission | undefined,
+  onBoundary: (result: BoundaryResult) => void,
 ): Promise<CliResult> {
   // A property, not a let: the closure below sets it, and a narrowed local would read as constant at the catch.
   const state = { proofFailed: false };
@@ -397,7 +550,7 @@ async function runAgainstDaemon(
   try {
     // Pre-flight: the proof must finish before the library writes anything, so an unproven sandbox refuses here.
     await sandboxRunning(entry.sessionId);
-    return await runLibrary(args, { entry, stateRoot, sandboxRunning }, quota);
+    return await runLibrary(args, { entry, stateRoot, sandboxRunning }, quota, admit, onBoundary);
   } catch (error) {
     // The library maps a throwing predicate to REALM_NOT_ACTIVE. Here the proof is the thing that could not finish,
     // so the refusal is the not-active code whatever the library reported.
@@ -454,12 +607,14 @@ async function quotaRefusal(
 // Runs the library operation for the scope and formats its result. A refusal is thrown for the caller to map,
 // except a quota refusal on create, which carries its advice.
 async function runLibrary(
-  args: CheckpointArgs,
+  args: CheckpointArgs | BoundaryArgs,
   scope: CheckpointScope,
   quota: QuotaLimits,
+  admit: SnapshotAdmission | undefined,
+  onBoundary: (result: BoundaryResult) => void,
 ): Promise<CliResult> {
   if (args.command === "restore") {
-    const result: CheckpointResult = await restoreWorkspace({ ...scope, checkpointId: args.checkpointId });
+    const result: CheckpointResult = await restoreRecorded({ ...scope, checkpointId: args.checkpointId });
     return {
       exitCode: 0,
       stdout: `${JSON.stringify({ command: args.command, checkpointId: args.checkpointId, entries: result.manifest.entries.length })}\n`,
@@ -468,10 +623,25 @@ async function runLibrary(
     };
   }
   try {
-    const result: CheckpointResult = await snapshotWorkspace({
+    if (args.command === "boundary") {
+      const taken = await takeBoundarySnapshot({
+        ...scope,
+        quota,
+        ...(admit === undefined ? {} : { admit }),
+        phase: args.phase,
+        ...(args.label === undefined ? {} : { label: args.label }),
+        ...(args.iteration === undefined ? {} : { iteration: args.iteration }),
+        ...(args.receiptDigest === undefined ? {} : { receiptDigest: args.receiptDigest }),
+      });
+      // This process took the snapshot, so it reports it (the daemon reports the ones it takes).
+      onBoundary(taken);
+      return boundaryOutput(taken);
+    }
+    const result: CheckpointResult = await snapshotRecorded({
       ...scope,
       checkpointId: args.checkpointId,
       quota,
+      ...(admit === undefined ? {} : { admit }),
     });
     return {
       exitCode: 0,

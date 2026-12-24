@@ -9,3 +9,6 @@
 !src/runtime/agentos-probe.ts
 !sandbox/resolv.conf
 !sandbox/Dockerfile.desktop
+!sandbox/git-credential-realm.cjs
+!sandbox/gitconfig
+!sandbox/run-code

@@ -260,10 +260,22 @@ for (const [name, text] of [
 }
 
 void test("token shape: the pattern is the last of the table, so the existing order is unchanged (CAPT-05)", () => {
-  assert.equal(SECRET_VALUE_PATTERNS.length, 6);
+  assert.equal(SECRET_VALUE_PATTERNS.length, 7);
   const last = SECRET_VALUE_PATTERNS.at(-1);
   assert.ok(last?.global === true && last.source.startsWith("rcap1"));
   assert.match(SECRET_VALUE_PATTERNS[0]?.source ?? "", /Bearer/);
+});
+
+void test("GitHub token shapes: fine-grained, OAuth, user, server and refresh tokens are redacted wherever they appear", () => {
+  const tokens = [
+    "github_pat_" + "11ABCDEFG0123456789" + "_abcdefghijklmnopqrstuvwxyz0123456789",
+    "gho_" + "SECRETOAUTHTOKEN" + "0123456789",
+    "ghs_" + "SECRETSERVERTOKEN" + "0123456789",
+  ];
+  for (const token of tokens) {
+    assert.equal(redactString(`remote: ${token} rejected`).includes(token.slice(8)), false);
+    assert.equal(serialized({ argv: ["git", "push", `https://x:${token}@github.com/o/r`] }).includes(token.slice(8)), false);
+  }
 });
 
 void test("token shape: the word rcap1 alone, a short tail and ordinary text are unchanged (CAPT-05)", () => {

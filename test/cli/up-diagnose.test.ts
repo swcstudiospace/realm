@@ -14,6 +14,7 @@ import { runCli, type ConnectDaemon, type SendControlRequest } from "../../src/c
 import type { SpawnDaemon } from "../../src/daemon/launch.js";
 import type { EnvironmentLike } from "../../src/session/paths.js";
 import { RealmError } from "../../src/core/errors.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 // The AC-34 remedy wording, asserted by literal (the contract text, not an implementation symbol).
 const REMEDY = "Point workspaceRoot at an existing directory owned by the account, or remove the stale config.";
 
@@ -129,14 +130,14 @@ void test("realm up with an existing configured workspaceRoot and a healthy daem
     const connect: ConnectDaemon = (_socketPath, selection) => ({
       status: () =>
         Promise.resolve({
-          snapshot: { state: "active", reason: "realm active", lastTransitionAt: "2026-11-21T00:00:00.000Z" },
+          snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "realm active", lastTransitionAt: "2026-11-21T00:00:00.000Z" },
           display: { label: "realm active", reason: "realm active", lastTransitionAt: "2026-11-21T00:00:00.000Z" },
           mode: "advisory",
           sessionId: selection.sessionId,
         }),
       up: () =>
         Promise.resolve({
-          snapshot: { state: "active", reason: "realm active", lastTransitionAt: "2026-11-21T00:00:00.000Z" },
+          snapshot: { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "realm active", lastTransitionAt: "2026-11-21T00:00:00.000Z" },
           display: { label: "realm active", reason: "realm active", lastTransitionAt: "2026-11-21T00:00:00.000Z" },
           mode: "advisory",
           sessionId: selection.sessionId,

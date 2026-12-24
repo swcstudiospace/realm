@@ -21,11 +21,21 @@ export const CONTROL_METHODS = [
   "doctor",
   "tool",
   "metrics",
+  "broker",
   "host-boot",
+  "egress-phase",
   "capability-attach",
   "desktop-attach",
   "rollback-plan",
   "rollback-execute",
+  "snapshot-boundary",
+  "lease",
+  "verify-clean",
+  "break-glass",
+  "break-glass-approve",
+  "confinement-proof",
+  "crew",
+  "session-budgets",
 ] as const;
 export type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -70,7 +80,10 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   doctor: 60_000,
   tool: TOOL_CALL_BOUND_MS + 10_000,
   metrics: 5_000,
+  // broker reads one session's declared capabilities and decision counts from memory: the 5 s of status and metrics.
+  broker: 5_000,
   "host-boot": 5_000,
+  "egress-phase": 5_000,
   "capability-attach": 5_000,
   // Phase 71 U2 (WS2): the attach probe runs inside the daemon under the
   // transport bound, so the client bound only covers the socket round trip.
@@ -82,6 +95,28 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // allowlist (P6-D10). The channel test pins this bound above their product.
   "rollback-plan": 30_000,
   "rollback-execute": 6_300_000,
+  // Phase-boundary snapshot (Realm 20 E2): the checkpoint library runs three bounded steps (scan, copy, scan) of
+  // CHECKPOINT_OP_TIMEOUT_MS (300 s) each, then one lineage write. The bound is those three steps plus 120 s for the quota
+  // gate, the lineage write and the reply. The step bound is mirrored, not imported (the five-import allowlist); the
+  // boundary test pins this value above three steps.
+  "snapshot-boundary": 3 * 300_000 + 120_000,
+  lease: 5_000, // E5: one lease record read or written, as status and metrics.
+  // Clean-room verification (Realm 20, E14): one request stages a copy (120 s), starts the room under the policy startup
+  // budget (230 s), runs one command (30 s, the dispatcher's call bound) and tears the room down (75 s). The bound is the
+  // sum of those phases plus the reply margin; the channel test pins it above the sum.
+  "verify-clean": 480_000,
+  // Break-glass (Realm 20 E20) reads and writes one small store file and at most two audit lines: the 5 s of status. The
+  // confinement proof (E16) adds one bounded libpod inspect and info call and a policy read, so it gets 30 s.
+  "break-glass": 5_000,
+  "break-glass-approve": 5_000,
+  "confinement-proof": 30_000,
+  // Loop crews (Realm 20, E13): create, status and dissolve are a few record reads and writes; a handoff runs two boundary
+  // snapshots (1_020_000 each), an import (two 300 s steps), a restore (4 steps), a verification scan (300 s) and, on a failure
+  // after the restore, a restore of the prior state. The bound is the worst case of those with margin, the same as rollback-execute;
+  // the channel test pins it above their sum. The step bounds are mirrored, not imported (the five-import allowlist).
+  crew: 6_300_000,
+  // session-budgets (Realm 20, E15) reads or tightens an in-memory budget gate and appends at most one audit line: the 5 s of status.
+  "session-budgets": 5_000,
 });
 
 // The socket is chmod to this mode after listen (P6-D3).
@@ -157,6 +192,16 @@ function isWorkspaceRoot(value: unknown): value is string {
 const CORRELATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 // The graph id shape (R1): the same safe file-name set as src/session/graph-events.ts.
 const GRAPH_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+
+// The arguments of a phase-boundary snapshot (E2): the phase marker the loop declares, an optional label that tells
+// two boundaries of one phase apart, and the digest of the binding receipt the loop held, when it has one. Declared here,
+// structurally identical to the checkpoint boundary request, so this module keeps its five-import allowlist (P6-D10).
+export interface BoundaryParams {
+  readonly phase: string;
+  readonly label?: string;
+  readonly iteration?: string;
+  readonly receiptDigest?: string;
+}
 
 // The tenancy kind set (R3).
 export type TenancyKind = "swarm-lane" | "gsd-phase" | "autonogrammer-machine" | "human" | "other";
@@ -255,6 +300,23 @@ function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]):
   return own.length === keys.length && keys.every((key) => own.includes(key));
 }
 
+// True when the record has every required key and no key beyond the required and optional ones.
+function hasKeysWithin(record: Record<string, unknown>, required: readonly string[], optional: readonly string[]): boolean {
+  const own = Object.keys(record);
+  return required.every((key) => own.includes(key)) && own.every((key) => required.includes(key) || optional.includes(key));
+}
+
+// A fencing token (E5): a positive safe integer.
+const isFenceToken = (value: unknown): boolean => typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+
+// The optional guard members of a mutating control frame that is not a tool call (FF-L-4): a fencing token and a capability token.
+// This checks their shapes; the daemon checks them against the lease and the gate (src/daemon/control-fence.ts).
+const guardMembersOk = (params: Record<string, unknown>): boolean =>
+  (!Object.hasOwn(params, "fence") || isFenceToken(params["fence"])) && (!Object.hasOwn(params, "token") || isTokenText(params["token"]));
+
+// The key set of each lease op (E5). recover is the owner's recovery of an unreadable lease record (FF-L-10).
+const LEASE_FRAME_KEYS = new Map<string, readonly string[]>([["recover", ["selection", "op"]], ["status", ["selection", "op"]], ["acquire", ["selection", "op", "holder"]], ["renew", ["selection", "op", "holder", "token"]], ["release", ["selection", "op", "holder", "token"]]]);
+
 function selectionOfRecord(value: unknown): ControlSelection | undefined {
   if (!isRecord(value) || !hasExactKeys(value, ["workspaceRoot", "sessionId"])) {
     return undefined;
@@ -280,7 +342,8 @@ export function parseControlSelection(
   readonly correlationId?: string;
   readonly graphId?: string;
   readonly tenancy?: Tenancy;
-  readonly rollback?: { readonly toSeq: number; readonly planDigest?: string };
+  readonly rollback?: { readonly toSeq: number; readonly planDigest?: string; readonly fence?: number };
+  readonly boundary?: BoundaryParams;
 } {
   if (method === "up") {
     if (!isRecord(params) || !isWorkspaceRoot(params["workspaceRoot"])) {
@@ -317,6 +380,14 @@ export function parseControlSelection(
     }
     return { selection: null };
   }
+  // crew (Realm 20, E13) carries no selection: an op, and the closed key set of that op is the crew host's check
+  // (src/daemon/crew-host.ts parseCrewRequest).
+  if (method === "crew") {
+    if (!isRecord(params) || typeof params["op"] !== "string") {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection: null };
+  }
   if (!isRecord(params)) {
     throw makeRealmError("SCHEMA_INVALID");
   }
@@ -345,27 +416,34 @@ export function parseControlSelection(
     return { selection };
   }
   // tool carries its ToolCall under `tool` beside the selection, optionally the capability token the client holds
-  // (CAPT-06), and optionally the caller's correlation id (Phase 64). Any other key, a host or a principal included, is
+  // (CAPT-06), optionally the caller's correlation id (Phase 64) and optionally the fencing token of a lease holder (E5: a
+  // positive integer, whose check against the session's lease is the daemon's). Any other key, a host or a principal included, is
   // refused here, so a request cannot name the identity the audit records. The token is a string of bounded length: the
   // channel checks the shape, the gate checks the secret. A valid correlation id is copied through beside the selection;
   // an absent or malformed one stays absent here (never refused for, never minted here) and the daemon mints over it.
   if (method === "tool") {
-    const plain = hasExactKeys(params, ["selection", "tool"]);
-    const withToken = hasExactKeys(params, ["selection", "tool", "token"]);
-    const withCorrelation = hasExactKeys(params, ["selection", "tool", "correlationId"]);
-    const withBoth = hasExactKeys(params, ["selection", "tool", "token", "correlationId"]);
-    if (!plain && !withToken && !withCorrelation && !withBoth) {
+    if (
+      !hasKeysWithin(params, ["selection", "tool"], ["token", "correlationId", "fence"]) ||
+      (Object.hasOwn(params, "token") && !isTokenText(params["token"])) ||
+      (Object.hasOwn(params, "fence") && !isFenceToken(params["fence"]))
+    ) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    if ((withToken || withBoth) && !isTokenText(params["token"])) {
-      throw makeRealmError("SCHEMA_INVALID");
-    }
-    const caller = withCorrelation || withBoth ? params["correlationId"] : undefined;
+    const caller = params["correlationId"];
     if (typeof caller !== "string" || !CORRELATION_ID_PATTERN.test(caller)) {
       return { selection };
     }
     return { selection, correlationId: caller };
-}
+  }
+  // lease (E5): the selection and an op, with the members of that op (LEASE_FRAME_KEYS); their shapes are the lease service's check.
+  if (method === "lease") {
+    const op = params["op"];
+    const keys = typeof op === "string" ? LEASE_FRAME_KEYS.get(op) : undefined;
+    if (keys === undefined || !hasExactKeys(params, keys)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection };
+  }
 
   // desktop-attach (Phase 71 U2, WS2) carries the selection and the
   // capability token the attach presents, plus optionally the caller's
@@ -401,20 +479,100 @@ export function parseControlSelection(
     return { selection, rollback: { toSeq: rollbackToSeq(params["toSeq"]) } };
   }
   if (method === "rollback-execute") {
-    if (!isRecord(params) || !hasExactKeys(params, ["selection", "toSeq", "planDigest"])) {
+    // The optional fence (E5) is the fencing token of the session's lease holder, the credential a replay on a leased session runs
+    // under; its check against the lease is the daemon's, as for a tool frame.
+    if (!isRecord(params) || !hasKeysWithin(params, ["selection", "toSeq", "planDigest"], ["fence"])) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const digest = params["planDigest"];
     if (typeof digest !== "string" || !/^[0-9a-f]{64}$/.test(digest)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    return { selection, rollback: { toSeq: rollbackToSeq(params["toSeq"]), planDigest: digest } };
+    const fence = params["fence"];
+    if (Object.hasOwn(params, "fence") && !isFenceToken(fence)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return {
+      selection,
+      rollback: { toSeq: rollbackToSeq(params["toSeq"]), planDigest: digest, ...(typeof fence === "number" ? { fence } : {}) },
+    };
+  }
+  // snapshot-boundary (E2) carries selection + phase, and optionally a label, an iteration and a receipt digest.
+  if (method === "snapshot-boundary") {
+    if (!Object.keys(params).every((key) => ["selection", "phase", "label", "iteration", "receiptDigest", "fence", "token"].includes(key)) || !guardMembersOk(params)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const phase = optionalText(params["phase"], isSafeId);
+    const label = optionalText(params["label"], isSafeId);
+    const iteration = optionalText(params["iteration"], isSafeId);
+    const receiptDigest = optionalText(params["receiptDigest"], (text) => /^[0-9a-f]{64}$/.test(text));
+    if (phase === undefined) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return {
+      selection,
+      boundary: {
+        phase,
+        ...(label === undefined ? {} : { label }),
+        ...(iteration === undefined ? {} : { iteration }),
+        ...(receiptDigest === undefined ? {} : { receiptDigest }),
+      },
+    };
+  }
+  // egress-phase (Realm 20, E10) carries the selection and optionally the phase to switch to: a phase id of the
+  // confinement graph (lowercase, at most 63 characters). Without it the request only reads the phase in force.
+  if (method === "egress-phase") {
+    if (!isRecord(params) || !hasKeysWithin(params, ["selection"], ["phase", "fence", "token", "bindingReceipt"]) || !guardMembersOk(params)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const phase = params["phase"];
+    if (phase !== undefined && (typeof phase !== "string" || !/^[a-z0-9][a-z0-9._-]{0,62}$/.test(phase))) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection };
+  }
+  // Clean-room verification (Realm 20, E14): the bound workspace's selection, the source (a checkpoint id or a git ref), the
+  // verification argv and optionally its bound, the ref-only `gate` flag, a `builder` claim, a fencing token and the capability token the
+  // caller holds (the call is exec-equivalent, so the daemon fences it, then gates it like an exec). The daemon checks the values; this checks the frame.
+  if (method === "verify-clean") {
+    if (
+      !hasKeysWithin(params, ["selection", "source", "argv"], ["timeoutMs", "gate", "builder", "fence", "token"]) ||
+      !guardMembersOk(params) ||
+      !isRecord(params["source"]) ||
+      !Array.isArray(params["argv"]) ||
+      (Object.hasOwn(params, "builder") && !isRecord(params["builder"]))
+    ) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection };
+  }
+  // break-glass and break-glass-approve carry the selection and their own members, which src/daemon/break-glass-control.ts checks.
+  if (method === "break-glass" || method === "break-glass-approve") {
+    return { selection };
+  }
+  // session-budgets (Realm 20, E15) carries the selection and optionally the budgets to tighten, which src/daemon/session-budgets.ts checks.
+  if (method === "session-budgets") {
+    if (!isRecord(params) || !hasKeysWithin(params, ["selection"], ["budgets"])) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection };
   }
   // Every other method carries the selection alone.
   if (!hasExactKeys(params, ["selection"])) {
     throw makeRealmError("SCHEMA_INVALID");
   }
   return { selection };
+}
+
+// An optional text field: absent reads as undefined; present, it must be a string the check accepts.
+function optionalText(value: unknown, accepts: (text: string) => boolean): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (typeof value !== "string" || !accepts(value)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return value;
 }
 
 // The rollback toSeq: a non-negative integer; anything else is SCHEMA_INVALID.

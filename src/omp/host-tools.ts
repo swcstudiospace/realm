@@ -5,7 +5,7 @@ import { makeRealmError } from "../core/errors.js";
 import { sleep, withTimeout } from "../core/timeout.js";
 import type { PolicyMode } from "../contract/validate.js";
 import type { DaemonStatus } from "../daemon/client.js";
-import { planHostTools, sameToolNames } from "./tools.js";
+import { DEFAULT_PLUGIN_TOOL_PATTERNS, planHostTools, sameToolNames } from "./tools.js";
 
 // The Omp tool surface the host tool set reads and changes. Only these three members are used.
 interface HostToolsApi {
@@ -21,6 +21,8 @@ export interface HostToolSet {
   // The built-ins this plugin removed in fail-closed mode and has not put back, as the last change read them back from Omp. An
   // advisory plan gives back the ones Omp still registers.
   removed: string[];
+  // Plugin tool patterns kept in fail-closed mode (P107).
+  readonly plugins: readonly string[];
   // Changes accepted and not yet settled: one running and at most one waiting (MAX_HOST_CHANGES).
   inFlight: number;
   // Changes run one at a time, so a setter already in flight finishes before the next one starts.
@@ -40,8 +42,8 @@ export const HOST_TOOL_SET_BUDGET_MS = 5_000;
 const HOST_TOOL_SETTLE_MS = 250;
 
 // A fresh host tool set for one registration: nothing is removed yet and no change is in flight.
-export function hostToolSetOf(pi: HostToolsApi): HostToolSet {
-  return { pi, removed: [], inFlight: 0, queue: Promise.resolve() };
+export function hostToolSetOf(pi: HostToolsApi, plugins: readonly string[] = DEFAULT_PLUGIN_TOOL_PATTERNS): HostToolSet {
+  return { pi, removed: [], plugins, inFlight: 0, queue: Promise.resolve() };
 }
 
 // The policy mode a status reports. A mode that cannot be read is refused, so the status changes no host tool (P16 e).
@@ -82,7 +84,7 @@ async function applyHostMode(tools: HostToolSet, mode: PolicyMode, isCurrent: ()
     return;
   }
   const { pi } = tools;
-  const plan = planHostTools(mode, pi.getAllTools().map((tool) => tool.name), pi.getActiveTools(), tools.removed);
+  const plan = planHostTools(mode, pi.getAllTools().map((tool) => tool.name), pi.getActiveTools(), tools.removed, tools.plugins);
   // Owed going into the change, so a removal that only partly holds is still owed a restore.
   const owedIn = [...new Set([...tools.removed, ...plan.owed])];
   const readBack = (): void => {

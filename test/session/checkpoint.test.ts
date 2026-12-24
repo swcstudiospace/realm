@@ -283,16 +283,26 @@ void test("a running sandbox makes both snapshot and restore refused", async (t)
   assert.equal(readFileSync(join(f.ws, "a.txt"), "utf8"), "current");
 });
 
-void test("a symlink whose target escapes the root makes the snapshot refused", async (t) => {
+void test("a symlink whose target escapes the root is recorded as a link with a warning, never followed", async (t) => {
   const f = fixture(t);
   const outside = join(f.base, "outside.txt");
   writeFileSync(outside, "outside the workspace");
   writeFileSync(join(f.ws, "a.txt"), "inside");
   symlinkSync(outside, join(f.ws, "escape"));
 
-  await assert.rejects(snapshotWorkspace({ ...scope(f), checkpointId: "c1" }), codeIs("PATH_ESCAPE"));
-  assert.equal(existsSync(checkpointPath(f, "c1")), false);
+  const result = await snapshotWorkspace({ ...scope(f), checkpointId: "c1" });
+  const link = result.manifest.entries.find((entry) => entry.path === "escape");
+  assert.equal(link?.type, "symlink");
+  assert.equal(link.linkTarget, outside);
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0] ?? "", /^PATH_ESCAPE: escape /);
+  assert.equal(readlinkSync(join(checkpointPath(f, "c1"), "tree", "escape")), outside, "the link text is stored, not the target");
   assert.equal(readFileSync(outside, "utf8"), "outside the workspace");
+
+  // The restore puts the link back as the link it was.
+  rmSync(join(f.ws, "escape"));
+  await restoreWorkspace({ ...scope(f), checkpointId: "c1" });
+  assert.equal(readlinkSync(join(f.ws, "escape")), outside);
 });
 
 void test("a pin that does not match during a snapshot or restore is refused", async (t) => {

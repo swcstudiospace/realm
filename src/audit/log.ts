@@ -20,9 +20,20 @@ export type AuditOutcome = "ok" | ErrorCode;
 
 // An exec entry records argv after redaction. The shell form records only the
 // script's UTF-8 byte length and its sha256, never the script text (D-42).
+// A run_code entry records the language, then for an inline snippet its UTF-8 byte length and sha256 (never the
+// code text), or for a workspace file its path.
 export type ExecSummary =
   | { readonly argv: readonly string[] }
-  | { readonly shell: true; readonly scriptBytes: number; readonly sha256: string };
+  | { readonly shell: true; readonly scriptBytes: number; readonly sha256: string }
+  | { readonly language: string; readonly codeBytes: number; readonly sha256: string }
+  | { readonly language: string; readonly path: string };
+
+// The run_code input shape, declared structurally for the same reason as ExecShape.
+export interface RunCodeShape {
+  readonly language: string;
+  readonly code?: string;
+  readonly path?: string;
+}
 
 // The exec input shape, declared structurally so this module does not import the
 // contract layer (D-20).
@@ -68,9 +79,16 @@ export type AuditRefreshEvent = "refresh.begin" | "refresh.end";
 // container; unlike a refresh it never creates or replaces a container.
 export type AuditReviveEvent = "revive.begin" | "revive.end";
 
+// Reconcile lifecycle events (SPE-51270): written as the tool name of the audit line, so a
+// reconcile flight opens with reconcile.begin and closes with reconcile.end. The catalogue
+// outcome on the reconcile.end line names the result (ok, or the failure code the flight's
+// attempts ended on). A reconcile drives the controller's create for a session whose record
+// names no live container; unlike a revive it may create the container.
+export type AuditReconcileEvent = "reconcile.begin" | "reconcile.end";
+
 // The tool name of an audit line: any tool call name, including the refresh and revive
 // lifecycle events above. Kept open as a string so new tools stay additive.
-export type AuditTool = AuditRefreshEvent | AuditReviveEvent | (string & {});
+export type AuditTool = AuditRefreshEvent | AuditReviveEvent | AuditReconcileEvent | (string & {});
 
 export interface AuditEntryInput {
   readonly sessionId: string;
@@ -118,6 +136,17 @@ export function summarizeExec(exec: ExecShape): ExecSummary {
     shell: true,
     scriptBytes: Buffer.byteLength(exec.script, "utf8"),
     sha256: createHash("sha256").update(exec.script, "utf8").digest("hex"),
+  };
+}
+
+export function summarizeRunCode(run: RunCodeShape): ExecSummary {
+  if (run.code === undefined) {
+    return { language: run.language, path: redactString(run.path ?? "") };
+  }
+  return {
+    language: run.language,
+    codeBytes: Buffer.byteLength(run.code, "utf8"),
+    sha256: createHash("sha256").update(run.code, "utf8").digest("hex"),
   };
 }
 

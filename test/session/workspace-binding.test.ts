@@ -3,13 +3,14 @@
 // bounded FIFO wait's TOOL_TIMEOUT on expiry, LOCK_CONFLICT with no wait budget, malformed locks refused.
 
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { RealmError } from "../../src/core/errors.js";
 import { bindingLockPathOf } from "../../src/session/paths.js";
+import { currentBootId, startTicksOf } from "../../src/session/proc-identity.js";
 import { acquireBinding, bindingRemoval } from "../../src/session/workspace-binding.js";
 import { testTimeout } from "../support/timing.js";
 
@@ -161,6 +162,40 @@ void test(
     } finally {
       bindingRemoval.unlink = real;
     }
+  },
+);
+
+void test(
+  "SPE-51270: a holder that dies mid-wait, its lock file unchanged, is taken over within the wait, not at its expiry",
+  testTimeout(30_000),
+  async (t) => {
+    const stateDir = makeState(t);
+    // The holder is a separate short-lived process; its lock file is never touched again after publication.
+    const holder = spawn("sleep", ["1"], { stdio: "ignore" });
+    t.after(() => {
+      holder.kill("SIGKILL");
+    });
+    const holderPid = holder.pid;
+    assert.ok(holderPid !== undefined, "the holder process started");
+    const lockPath = bindingLockPathOf(stateDir, SESSION_ID);
+    mkdirSync(dirname(lockPath), { recursive: true });
+    writeFileSync(
+      lockPath,
+      `${JSON.stringify({
+        schema: 1,
+        pid: holderPid,
+        startTicks: String(startTicksOf(holderPid) ?? 0),
+        bootId: currentBootId() ?? "",
+        sessionId: SESSION_ID,
+        dev: OPTIONS.dev,
+        ino: OPTIONS.ino,
+      })}\n`,
+    );
+    const started = Date.now();
+    const handle = await acquireBinding(stateDir, SESSION_ID, { ...OPTIONS, waitMs: 10_000 });
+    const waitedMs = Date.now() - started;
+    assert.ok(waitedMs < 8_000, `the takeover lands promptly after the holder's death, not at the budget's expiry (waited ${String(waitedMs)} ms of 10,000)`);
+    handle.release();
   },
 );
 

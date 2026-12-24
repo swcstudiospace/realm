@@ -135,13 +135,12 @@ export function brokerTmpRootFor(tmpRoot?: string, env?: EnvironmentLike): strin
 
 // The XDG_RUNTIME_DIR the broker root derives from, when the XDG branch of
 // privateRootFor is the one taken for this env; otherwise undefined (the HOME
-// branch, which every process with the same HOME derives identically). The
-// muse-ssh host install threads this value into the settings companion's
-// mcpServers.realm env: Muse drops the inherited XDG_RUNTIME_DIR before
-// spawning its MCP children, so without it the confined child derives the HOME
-// broker root while the broker listens under the XDG root and the child fails
-// closed (SCHEMA_INVALID) before initialize. Never throws: an install-time
-// derivation failure simply omits the env entry, matching the HOME branch.
+// branch, which every process with the same HOME derives identically).
+// ssh-session puts this value into the session's mcpServers.realm env: Muse
+// drops the inherited XDG_RUNTIME_DIR before spawning its MCP children, so
+// without it the confined child derives the HOME broker root while the broker
+// listens under the XDG root and the child fails closed (SCHEMA_INVALID)
+// before initialize. Never throws: a derivation failure omits the env entry.
 export function brokerRuntimeDirFor(env?: EnvironmentLike): string | undefined {
   const runtimeDir = env?.["XDG_RUNTIME_DIR"];
   if (runtimeDir === undefined || !runtimeDir.startsWith("/")) {

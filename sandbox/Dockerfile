@@ -15,8 +15,12 @@
 # https://github.com/NVIDIA/OpenShell at one commit, and downloads the crates named by
 # that source's Cargo.lock from crates.io. The agentos-builder and runtime stages' npm ci
 # download npm packages. The runtime stage also installs its pinned dev tools from the
-# same bookworm archive with apt and fetches pnpm at PNPM_VERSION with corepack prepare,
-# so both work offline at run time. No stage copies compiled output, secrets or other
+# same bookworm archive with apt and fetches pnpm at PNPM_VERSION (checked against PNPM_SHA512) with corepack prepare,
+# so both work offline at run time. The toolchain stages download the rust archive from
+# static.rust-lang.org, the .NET SDK from builds.dotnet.microsoft.com, typescript from
+# the npm registry and the bun binary from the npm registry (@oven/bun-linux-x64), each
+# checked against a pinned checksum, and the runtime stage installs
+# python3, php8.2-cli and elixir with apt. No stage copies compiled output, secrets or other
 # host files: .dockerignore admits only the manifests, tsconfig files, the two AgentOS
 # source files and sandbox/resolv.conf.
 #
@@ -37,7 +41,24 @@
 #                     the ssh client and pnpm via corepack) and the /sandbox
 #                     symlink to the baked home on the scratch volume. Runs as the unprivileged
 #                     sandbox user (uid and gid 1001). Fails unless the four
-#                     digest build arguments below match its contents.
+#                     digest build arguments below match its contents. Also carries the
+#                     polyglot toolchains of the run_code tool (typescript, python, rust,
+#                     elixir, php, csharp) and its launcher /usr/local/lib/realm/run-code,
+#                     plus the bun binary under /opt/bun (a baked dev tool, not a
+#                     run_code language).
+#   toolchain-fetch   Node on bookworm slim with curl and xz-utils: the download base of
+#   rust-toolchain    the next two stages. They fetch rust and the .NET SDK, verify the
+#   dotnet-toolchain  sha256 and sha512 build arguments and unpack to /opt/rust and
+#                     /opt/dotnet.
+#   typescript-toolchain
+#                     npm pack of typescript, verified against TYPESCRIPT_INTEGRITY, then
+#                     installed to /opt/typescript.
+#   bun-toolchain     npm pack of @oven/bun-linux-x64, verified against BUN_INTEGRITY,
+#                     then the bun binary installed to /opt/bun/bin/bun. Bun is a baked
+#                     dev tool, not a run_code language: bound projects declare it as
+#                     their runtime (engines / packageManager), so a sandbox exec finds
+#                     it on PATH through the /usr/local/bin/bun symlink in the runtime
+#                     stage.
 #
 # Build arguments:
 #   RUNTIME_SHA256                 required. sha256 of the openshell-sandbox binary. The
@@ -49,8 +70,26 @@
 #   AGENTOS_RUNNER_SHA256          required. sha256 of the compiled agentos-runner.js,
 #   AGENTOS_PROBE_SHA256           required. and of agentos-probe.js, printed by the
 #                                  agentos-builder stage (--target agentos-builder).
+#   RUN_CODE_SHA256                required. sha256 of sandbox/run-code.
+#   RUST_SHA256                    required. sha256 of the rust standalone installer
+#                                  archive of RUST_VERSION.
+#   DOTNET_SDK_SHA512              required. sha512 of the .NET SDK tarball of
+#                                  DOTNET_SDK_VERSION.
+#   TYPESCRIPT_INTEGRITY           required. npm dist.integrity of TYPESCRIPT_VERSION.
+#   BUN_INTEGRITY                  required. npm dist.integrity of the
+#                                  @oven/bun-linux-x64 tarball of BUN_VERSION.
+#   RUST_VERSION, DOTNET_SDK_VERSION, TYPESCRIPT_VERSION, PYTHON_VERSION, PHP_VERSION,
+#   ELIXIR_VERSION, BUN_VERSION    optional. Default to the pinned versions; they form
+#                                  the io.realm.toolchains label, and the runtime stage
+#                                  fails unless each toolchain reports its version.
 #   OPENSHELL_REVISION             optional. Defaults to the pinned commit. It must be a full
 #                                  40-character commit id; every stage takes the same value.
+#   SOURCE_DATE_EPOCH              optional. Defaults to the pinned build time, the value of
+#                                  determinism.sourceDateEpoch in the digests file. It labels
+#                                  the image (io.realm.source-date-epoch).
+#   DEBIAN_SNAPSHOT                optional. Defaults to the pinned snapshot.debian.org date, the value of
+#                                  determinism.debianSnapshot in the digests file. Every apt-get
+#                                  update reads that snapshot of bookworm and bookworm-security.
 #   OPENSHELL_TAG                  optional. Only labels the image (io.realm.openshell.tag).
 #                                  Defaults to the tag of the pinned commit.
 #
@@ -71,6 +110,40 @@ ARG OPENSHELL_TAG=v0.1.5
 # the host pnpm (`pnpm --version` on the build host, 2026-12-14: 11.8.0) so
 # a lockfile written inside the realm and one on the host agree.
 ARG PNPM_VERSION=11.8.0
+# The sha512 of that exact pnpm tarball as the npm registry publishes it (`npm view pnpm@11.8.0 dist.integrity`, base64
+# decoded to hex, 2026-12-19). corepack prepare checks the downloaded tarball against it, so the pnpm a build installs is
+# content-addressed, not just version-pinned. Bump it together with PNPM_VERSION.
+ARG PNPM_SHA512=c1f5e7c4cb241c8f174b743851d82f42b802324afc8b0f116b96adb15aa06664948dde36960a3ba1079ba5b4b29dd0140135b94b5b5f5263592249d68e555f26
+# The pinned build time, in epoch seconds (2026-12-19T00:00:00Z). scripts/image/build-image.mjs
+# passes it to podman as --timestamp and as this build argument, from the determinism section
+# of sandbox/expected-digests.json; npm run check:image-determinism fails when the two differ.
+# No step reads the clock for anything that reaches the image.
+ARG SOURCE_DATE_EPOCH=1797638400
+# The Debian snapshot archive date every apt-get update reads (suites bookworm and
+# bookworm-security). apt sources are replaced by the two snapshot.debian.org lines in each RUN that
+# updates, so every exact apt version pin below stays resolvable and the packages' own
+# dependencies resolve as of that date. scripts/image/build-image.mjs passes it from
+# determinism.debianSnapshot in sandbox/expected-digests.json; npm run check:image-determinism
+# fails when the two differ.
+ARG DEBIAN_SNAPSHOT=20261216T000000Z
+# Polyglot toolchains for the run_code tool (query-verified 2026-12-16). Versions have
+# defaults; the checksum arguments below have none and are required (they come from
+# sandbox/expected-digests.json through scripts/image/build-image.mjs).
+# RUST_VERSION is the user-facing rustc (compile-check only), not the RUST_BASE image
+# that builds the OpenShell runtime above. PYTHON_VERSION, PHP_VERSION and
+# ELIXIR_VERSION name the upstream version of the pinned bookworm apt packages in the
+# runtime stage; the runtime stage fails unless the installed program reports it.
+ARG RUST_VERSION=1.98.1
+ARG DOTNET_SDK_VERSION=10.0.405
+ARG TYPESCRIPT_VERSION=5.9.3
+ARG PYTHON_VERSION=3.11.2
+ARG PHP_VERSION=8.2.36
+ARG ELIXIR_VERSION=1.14.0
+# Bun, baked as a dev tool (not a run_code language). Pinned to the host bun
+# (`bun --version` on the build host, 2026-12-17: 1.4.0) so a lockfile written
+# inside the realm and one on the host agree; claude-ultrathink declares
+# engines bun >=1.2 and agent-substrate pins packageManager bun@1.4.0.
+ARG BUN_VERSION=1.4.0
 
 # runtime-builder: the OpenShell sandbox runtime (package openshell-sandbox, from
 # workspace crate crates/openshell-sandbox).
@@ -84,16 +157,21 @@ ARG PNPM_VERSION=11.8.0
 # The base is bookworm, glibc 2.36, so a binary that needs a newer glibc cannot link here.
 FROM ${RUST_BASE} AS runtime-builder
 ARG OPENSHELL_REVISION
+ARG DEBIAN_SNAPSHOT
 # Select the installed 1.95.0 toolchain by name. rustup then ignores the upstream
 # rust-toolchain.toml, so it does not download the components that file lists
 # (rustfmt, rust-src, rust-analyzer). The build needs only rustc, cargo and std.
 ENV RUSTUP_TOOLCHAIN=1.95.0
 # git and ca-certificates come from the pinned base image (git 1:2.39.5-0+deb12u3,
 # ca-certificates 20230311+deb12u1), so only cmake is installed. cmake is pinned to the
-# version the base's bookworm archive offers; its own dependencies still float inside
-# that archive. Pinning them fully needs a snapshot.debian.org URL for the apt sources.
+# version the DEBIAN_SNAPSHOT archive offers; its dependencies resolve from that same snapshot.
 RUN set -eu; \
-    apt-get update; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
+    printf '%s\n' \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ bookworm-security main" \
+        > /etc/apt/sources.list; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
     apt-get install -y --no-install-recommends cmake=3.25.1-1; \
     rm -rf /var/lib/apt/lists/*
 # Revision gate: fetch exactly one commit at depth 1, check it out detached, and fail
@@ -214,7 +292,138 @@ RUN set -eu; \
     ./node_modules/.bin/tsc -p tsconfig.agentos.json; \
     sha256sum dist/src/runtime/agentos-runner.js dist/src/runtime/agentos-probe.js
 
+# toolchain-fetch: the download tools of the three toolchain builder stages. Only the
+# finished toolchain directories are copied into the runtime stage, so none of these
+# packages, archives or caches reaches the image. Versions are the bookworm candidates
+# the pinned base's archive offered on 2026-12-16.
+FROM ${NODE_BASE} AS toolchain-fetch
+ARG DEBIAN_SNAPSHOT
+RUN set -eu; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
+    printf '%s\n' \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ bookworm-security main" \
+        > /etc/apt/sources.list; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
+    apt-get install -y --no-install-recommends \
+        curl=7.88.1-10+deb12u15 \
+        ca-certificates=20250419~deb12u2 \
+        xz-utils=5.4.1-1+deb12u2; \
+    rm -rf /var/lib/apt/lists/*
+
+# rust-toolchain: rustc, the x86_64 standard library and cargo from the standalone
+# installer, under /opt/rust (Landlock grants execute under /opt only). The archive is
+# verified against RUST_SHA256 before it is unpacked; a mismatch or a missing checksum
+# fails the build. The sandbox runs rustc as a compile check only: it cannot execute a
+# binary built in a writable mount, and no linker is installed.
+FROM toolchain-fetch AS rust-toolchain
+ARG RUST_VERSION
+ARG RUST_SHA256
+RUN set -eu; \
+    if ! printf '%s' "${RUST_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then \
+        echo "rust-toolchain: RUST_VERSION must be a release version such as 1.98.1" >&2; \
+        exit 1; \
+    fi; \
+    if ! printf '%s' "${RUST_SHA256}" | grep -Eq '^[0-9a-f]{64}$'; then \
+        echo "rust-toolchain: RUST_SHA256 build arg is required and must be a sha256 hex digest" >&2; \
+        exit 1; \
+    fi; \
+    archive="rust-${RUST_VERSION}-x86_64-unknown-linux-gnu"; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "/tmp/${archive}.tar.xz" \
+        "https://static.rust-lang.org/dist/${archive}.tar.xz"; \
+    printf '%s  %s\n' "${RUST_SHA256}" "/tmp/${archive}.tar.xz" | sha256sum -c -; \
+    tar -xJf "/tmp/${archive}.tar.xz" -C /tmp --no-same-owner; \
+    "/tmp/${archive}/install.sh" --prefix=/opt/rust \
+        --components=rustc,rust-std-x86_64-unknown-linux-gnu,cargo --disable-ldconfig; \
+    chown -R 0:0 /opt/rust; \
+    chmod -R go-w /opt/rust; \
+    rm -rf "/tmp/${archive}" "/tmp/${archive}.tar.xz"
+
+# dotnet-toolchain: the .NET SDK under /opt/dotnet, verified against DOTNET_SDK_SHA512
+# before it is unpacked.
+FROM toolchain-fetch AS dotnet-toolchain
+ARG DOTNET_SDK_VERSION
+ARG DOTNET_SDK_SHA512
+RUN set -eu; \
+    if ! printf '%s' "${DOTNET_SDK_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then \
+        echo "dotnet-toolchain: DOTNET_SDK_VERSION must be a release version such as 10.0.405" >&2; \
+        exit 1; \
+    fi; \
+    if ! printf '%s' "${DOTNET_SDK_SHA512}" | grep -Eq '^[0-9a-f]{128}$'; then \
+        echo "dotnet-toolchain: DOTNET_SDK_SHA512 build arg is required and must be a sha512 hex digest" >&2; \
+        exit 1; \
+    fi; \
+    archive="dotnet-sdk-${DOTNET_SDK_VERSION}-linux-x64.tar.gz"; \
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "/tmp/${archive}" \
+        "https://builds.dotnet.microsoft.com/dotnet/Sdk/${DOTNET_SDK_VERSION}/${archive}"; \
+    printf '%s  %s\n' "${DOTNET_SDK_SHA512}" "/tmp/${archive}" | sha512sum -c -; \
+    mkdir -p /opt/dotnet; \
+    tar -xzf "/tmp/${archive}" -C /opt/dotnet --no-same-owner; \
+    chown -R 0:0 /opt/dotnet; \
+    chmod -R go-w /opt/dotnet; \
+    rm -f "/tmp/${archive}"
+
+# typescript-toolchain: the tsc compiler under /opt/typescript. The tarball is fetched
+# with npm pack, its sha512 is checked against TYPESCRIPT_INTEGRITY (the registry's
+# dist.integrity of that version), and only then installed from the local file with no
+# lifecycle script. run_code runs .ts files with node's own type stripping, so tsc is
+# there for the user, not for the launcher.
+FROM ${NODE_BASE} AS typescript-toolchain
+ARG TYPESCRIPT_VERSION
+ARG TYPESCRIPT_INTEGRITY
+RUN set -eu; \
+    if ! printf '%s' "${TYPESCRIPT_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then \
+        echo "typescript-toolchain: TYPESCRIPT_VERSION must be a release version such as 5.9.3" >&2; \
+        exit 1; \
+    fi; \
+    if ! printf '%s' "${TYPESCRIPT_INTEGRITY}" | grep -Eq '^sha512-[A-Za-z0-9+/]{86}==$'; then \
+        echo "typescript-toolchain: TYPESCRIPT_INTEGRITY build arg is required and must be an npm sha512 integrity" >&2; \
+        exit 1; \
+    fi; \
+    cd /tmp; \
+    npm pack "typescript@${TYPESCRIPT_VERSION}" --silent --no-audit --no-fund; \
+    node -e 'const c=require("node:crypto"),fs=require("node:fs");const got="sha512-"+c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64");if(got!==process.argv[2]){console.error("typescript-toolchain: tarball integrity mismatch");process.exit(1)}' \
+        "/tmp/typescript-${TYPESCRIPT_VERSION}.tgz" "${TYPESCRIPT_INTEGRITY}"; \
+    npm install -g --prefix /opt/typescript --ignore-scripts --no-audit --no-fund \
+        "/tmp/typescript-${TYPESCRIPT_VERSION}.tgz"; \
+    npm cache clean --force; \
+    chown -R 0:0 /opt/typescript; \
+    chmod -R go-w /opt/typescript; \
+    rm -f "/tmp/typescript-${TYPESCRIPT_VERSION}.tgz"
+
+# bun-toolchain: the bun binary under /opt/bun/bin. The tarball is the official
+# @oven/bun-linux-x64 npm package of BUN_VERSION (the glibc linux/x64 build), fetched
+# with npm pack and checked against BUN_INTEGRITY (the registry's dist.integrity of
+# that version) before anything is unpacked, in the typescript-toolchain pattern.
+# The package holds exactly one payload file, bin/bun; only it is installed, root-owned
+# and not writable by others, and no lifecycle script runs.
+FROM ${NODE_BASE} AS bun-toolchain
+ARG BUN_VERSION
+ARG BUN_INTEGRITY
+RUN set -eu; \
+    if ! printf '%s' "${BUN_VERSION}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then \
+        echo "bun-toolchain: BUN_VERSION must be a release version such as 1.4.0" >&2; \
+        exit 1; \
+    fi; \
+    if ! printf '%s' "${BUN_INTEGRITY}" | grep -Eq '^sha512-[A-Za-z0-9+/]{86}==$'; then \
+        echo "bun-toolchain: BUN_INTEGRITY build arg is required and must be an npm sha512 integrity" >&2; \
+        exit 1; \
+    fi; \
+    cd /tmp; \
+    npm pack "@oven/bun-linux-x64@${BUN_VERSION}" --silent --no-audit --no-fund; \
+    node -e 'const c=require("node:crypto"),fs=require("node:fs");const got="sha512-"+c.createHash("sha512").update(fs.readFileSync(process.argv[1])).digest("base64");if(got!==process.argv[2]){console.error("bun-toolchain: tarball integrity mismatch");process.exit(1)}' \
+        "/tmp/oven-bun-linux-x64-${BUN_VERSION}.tgz" "${BUN_INTEGRITY}"; \
+    mkdir -p /opt/bun/bin; \
+    tar -xzf "/tmp/oven-bun-linux-x64-${BUN_VERSION}.tgz" -C /tmp "package/bin/bun"; \
+    install -m 0555 -o 0 -g 0 "/tmp/package/bin/bun" /opt/bun/bin/bun; \
+    if [ "$(/opt/bun/bin/bun --version)" != "${BUN_VERSION}" ]; then \
+        echo "bun-toolchain: bun reports a version other than ${BUN_VERSION}" >&2; \
+        exit 1; \
+    fi; \
+    rm -rf "/tmp/package" "/tmp/oven-bun-linux-x64-${BUN_VERSION}.tgz"
+
 FROM ${NODE_BASE} AS runtime
+ARG DEBIAN_SNAPSHOT
 ARG RUNTIME_SHA256
 ARG CARGO_LOCK_SHA256
 ARG AGENTOS_RUNNER_SHA256
@@ -222,6 +431,16 @@ ARG AGENTOS_PROBE_SHA256
 ARG OPENSHELL_REVISION
 ARG OPENSHELL_TAG
 ARG PNPM_VERSION
+ARG PNPM_SHA512
+ARG RUN_CODE_SHA256
+ARG RUST_VERSION
+ARG DOTNET_SDK_VERSION
+ARG TYPESCRIPT_VERSION
+ARG PYTHON_VERSION
+ARG PHP_VERSION
+ARG ELIXIR_VERSION
+ARG BUN_VERSION
+ARG SOURCE_DATE_EPOCH
 # Provenance labels. The image is built by this repository from the upstream OpenShell
 # source, so the org.opencontainers.image labels describe the realm repository only
 # (title and source). The upstream commit and tag are the io.realm.openshell labels,
@@ -239,12 +458,22 @@ LABEL org.opencontainers.image.title="realm-sandbox-runtime" \
       io.realm.runtime.revision="${OPENSHELL_REVISION}" \
       io.realm.cargo-lock.sha256="${CARGO_LOCK_SHA256}" \
       io.realm.agentos.runner.sha256="${AGENTOS_RUNNER_SHA256}" \
-      io.realm.agentos.probe.sha256="${AGENTOS_PROBE_SHA256}"
+      io.realm.agentos.probe.sha256="${AGENTOS_PROBE_SHA256}" \
+      io.realm.run-code.sha256="${RUN_CODE_SHA256}" \
+      io.realm.source-date-epoch="${SOURCE_DATE_EPOCH}" \
+      io.realm.toolchains="typescript=${TYPESCRIPT_VERSION},python=${PYTHON_VERSION},rust=${RUST_VERSION},elixir=${ELIXIR_VERSION},php=${PHP_VERSION},csharp=${DOTNET_SDK_VERSION},bun=${BUN_VERSION}"
+# The two apt RUNs of this stage also remove the apt and dpkg logs and the ldconfig cache: they
+# record the build time and are not needed at run time, so two builds do not differ by them.
 # Dev tools baked in (Phase 99) so a realm exec finds them with no install
 # step at run time. Each version is the bookworm candidate the pinned base's
 # archive offered when queried on 2026-12-14, in the runtime-builder style.
 RUN set -eu; \
-    apt-get update; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
+    printf '%s\n' \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ bookworm-security main" \
+        > /etc/apt/sources.list; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
     apt-get install -y --no-install-recommends \
         git=1:2.39.5-0+deb12u3 \
         curl=7.88.1-10+deb12u15 \
@@ -252,7 +481,8 @@ RUN set -eu; \
         ripgrep=13.0.0-4+b2 \
         openssh-client=1:9.2p1-2+deb12u10 \
         ca-certificates=20250419~deb12u2; \
-    rm -rf /var/lib/apt/lists/*
+    rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log \
+        /var/cache/ldconfig/aux-cache
 # Unprivileged user for the workload. Its working root is /workspace, the
 # writable bound root. The runtime forces HOME=/sandbox (boundary exec env
 # is cleared to an allowlist; image ENV does not reach workloads), and the
@@ -282,12 +512,82 @@ RUN corepack enable
 USER sandbox
 RUN set -eu; \
     export HOME=/scratch/home; \
-    corepack prepare "pnpm@${PNPM_VERSION}" --activate; \
+    corepack prepare "pnpm@${PNPM_VERSION}+sha512.${PNPM_SHA512}" --activate; \
     git config --global --add safe.directory /workspace; \
     git config --global --add safe.directory '*'; \
     pnpm --version >/dev/null; \
     corepack pnpm --version >/dev/null
 USER root
+# Polyglot toolchains for the run_code tool. Every writable mount of the sandbox is
+# noexec and Landlock grants execute only under /usr, /bin, /lib, /lib64, /etc and /opt,
+# so the interpreters come from apt (under /usr) and the Rust, .NET and TypeScript
+# toolchains sit under /opt, root-owned and not writable by others. The boundary exec
+# environment is an allowlist, so image ENV does not reach workloads: the launcher
+# /usr/local/lib/realm/run-code sets PATH and the toolchain variables itself. One layer
+# with the apt lists removed. Versions are the bookworm candidates of the pinned base's
+# archive on 2026-12-16. No compiler or linker is installed: rust is compile-checked
+# only (rustc --emit=metadata). elixir pulls the erlang runtime it needs through its own
+# dependencies, and the explicit erlang pins keep that runtime at one version. libicu72,
+# libssl3, zlib1g and libstdc++6 are the shared libraries .NET and rustc load.
+RUN set -eu; \
+    rm -f /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; \
+    printf '%s\n' \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT}/ bookworm main" \
+        "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/${DEBIAN_SNAPSHOT}/ bookworm-security main" \
+        > /etc/apt/sources.list; \
+    apt-get -o Acquire::Check-Valid-Until=false update; \
+    apt-get install -y --no-install-recommends \
+        python3=3.11.2-1+b1 \
+        php8.2-cli=8.2.36-1~deb12u1 \
+        elixir=1.14.0.dfsg-2 \
+        erlang-base=1:25.2.3+dfsg-1+deb12u4 \
+        erlang-crypto=1:25.2.3+dfsg-1+deb12u4 \
+        libicu72=72.1-3+deb12u1 \
+        libssl3=3.0.22-1~deb12u2 \
+        zlib1g=1:1.2.13.dfsg-1+deb12u1 \
+        libstdc++6=12.2.0-14+deb12u1; \
+    rm -rf /var/lib/apt/lists/* /var/log/apt /var/log/dpkg.log /var/log/alternatives.log \
+        /var/cache/ldconfig/aux-cache
+COPY --from=rust-toolchain /opt/rust /opt/rust
+COPY --from=dotnet-toolchain /opt/dotnet /opt/dotnet
+COPY --from=typescript-toolchain /opt/typescript /opt/typescript
+COPY --from=bun-toolchain /opt/bun /opt/bun
+# Bun on the default PATH: /opt is Landlock-executable but not on the PATH a workload
+# starts with, so the symlink in /usr/local/bin (where node and npm live) is how a
+# sandbox exec finds `bun` with no install step.
+RUN ln -s /opt/bun/bin/bun /usr/local/bin/bun
+# The launcher is root-owned and read-only, so the image digest covers it.
+COPY --chown=0:0 --chmod=0555 sandbox/run-code /usr/local/lib/realm/run-code
+# Fail closed: RUN_CODE_SHA256 must be supplied and must match the launcher, and every
+# toolchain must report the version that the io.realm.toolchains label names. rustc
+# compiles one file to metadata, which proves it runs with no linker. HOME and the .NET
+# state stay under one scratch directory that is removed again.
+RUN set -eu; \
+    if ! printf '%s' "${RUN_CODE_SHA256}" | grep -Eq '^[0-9a-f]{64}$'; then \
+        echo "run-code: RUN_CODE_SHA256 build arg is required and must be a sha256 hex digest" >&2; \
+        exit 1; \
+    fi; \
+    printf '%s  %s\n' "${RUN_CODE_SHA256}" /usr/local/lib/realm/run-code | sha256sum -c -; \
+    gate="$(mktemp -d)"; \
+    export HOME="$gate" DOTNET_CLI_HOME="$gate/dotnet" DOTNET_NOLOGO=1 DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+        DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false; \
+    check() { \
+        if [ "$2" != "$3" ]; then \
+            echo "toolchains: $1 reports '$3', expected '$2'" >&2; \
+            exit 1; \
+        fi; \
+    }; \
+    check python "Python ${PYTHON_VERSION}" "$(/usr/bin/python3 --version)"; \
+    check php "${PHP_VERSION}" "$(/usr/bin/php -r 'echo PHP_VERSION;')"; \
+    check elixir "${ELIXIR_VERSION}" "$(/usr/bin/elixir -e 'IO.write(System.version())')"; \
+    check rust "rustc ${RUST_VERSION}" "$(/opt/rust/bin/rustc --version | cut -d' ' -f1,2)"; \
+    check csharp "${DOTNET_SDK_VERSION}" "$(/opt/dotnet/dotnet --version)"; \
+    check typescript "Version ${TYPESCRIPT_VERSION}" "$(/opt/typescript/bin/tsc --version)"; \
+    check bun "${BUN_VERSION}" "$(/opt/bun/bin/bun --version)"; \
+    check bun-path "${BUN_VERSION}" "$(/usr/local/bin/bun --version)"; \
+    printf 'fn main() { let x: u32 = 1; println!("{x}"); }\n' > "$gate/main.rs"; \
+    /opt/rust/bin/rustc --edition 2021 --crate-type bin --emit=metadata --out-dir "$gate" "$gate/main.rs"; \
+    rm -rf "$gate"
 # The baked home under /scratch/home reaches the session's scratch volume
 # by podman volume copy-up on first mount (verified 2026-12-15); the
 # /sandbox symlink (above) makes the runtime-forced HOME land there.
@@ -353,6 +653,12 @@ RUN --mount=type=bind,from=runtime-builder,source=/src/openshell/Cargo.lock,targ
 # and it is root-owned and read-only, so the image digest covers it. The libpod create
 # request sets use_image_resolve_conf so the container uses this file in every network mode.
 COPY --chown=0:0 --chmod=0444 sandbox/resolv.conf /etc/resolv.conf
+# Host-side git credential broker, the in-sandbox end (policy key gitCredentials, off by default). The helper is a
+# dependency-free node script: `git-credential-realm get` asks the relay the daemon starts for a credential for one
+# allowlisted host and repository, `store` and `erase` do nothing, and nothing is written to disk. The system gitconfig
+# names it as the credential helper. Both files are root-owned and read-only, so the image digest covers them.
+COPY --chown=0:0 --chmod=0555 sandbox/git-credential-realm.cjs /usr/local/bin/git-credential-realm
+COPY --chown=0:0 --chmod=0444 sandbox/gitconfig /etc/gitconfig
 # No HOME/GIT_CONFIG_GLOBAL/COREPACK_HOME env: the sandbox runtime clears
 # the workload environment to an allowlist and forces HOME=/sandbox,
 # which symlinks to /scratch/home (above) — git and corepack find their

@@ -2,6 +2,7 @@
 // sink and deterministic fake timers. Nothing here opens a socket, spawns a process or arms a real timer.
 
 import { makeRealmError, type ErrorCode, type RealmError } from "../../src/core/errors.js";
+import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
 import type { StateSnapshot } from "../../src/core/state-machine.js";
 import type { State } from "../../src/core/states.js";
 import { displayStatus } from "../../src/core/status.js";
@@ -73,7 +74,7 @@ export class FakeDaemon implements DaemonClient {
   }
 
   private reply(): DaemonStatus {
-    const snapshot: StateSnapshot = { state: this.state, reason: "fake", lastTransitionAt: TRANSITION_STAMP };
+    const snapshot: StateSnapshot = { state: this.state, reason: "fake", lastTransitionAt: TRANSITION_STAMP, contractVersion: LIFECYCLE_CONTRACT_VERSION };
     const base = { snapshot, display: displayStatus(snapshot), mode: this.mode, sessionId: this.sessionId };
     return this.boundRoot === null ? base : { ...base, boundRoot: this.boundRoot };
   }

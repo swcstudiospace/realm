@@ -36,6 +36,15 @@ const DEFAULTS = {
   startupBudgetMs: 200000,
   toolQueueMs: 2000,
   capabilityTokens: { mode: "enforce", format: "rcap1", auth: "label", ttlSeconds: 3600, profiles: {} },
+  gitCredentials: { enabled: false, source: "git-helper", hosts: [], repos: [], ttlSeconds: 300 },
+  leases: { mode: "enforce", ttlMs: 30000, heartbeatMs: 10000, wedgeAfterMs: 60000 },
+  health: {
+    windowMs: 3600000,
+    burnThreshold: 2,
+    targets: { statusP95Ms: 2000, execSuccessRatio: 0.99, probeSuccessRatio: 0.99, maxRecoveries: 3, startP95Ms: 60_000, maxWedges: 1, brokerSuccessRatio: 0.99 },
+    heal: { enabled: false, sustainedEvaluations: 3, maxAttemptsPerWindow: 2, cooldownMs: 600000 },
+  },
+  warmPool: { size: 0, maxAgeMs: 300000 },
 };
 
 void test("an empty object resolves to the D-15 defaults", () => {
@@ -291,4 +300,124 @@ void test("every host id of the schema is accepted with every capability of the 
     const profiles = { [host]: [...integrationCeiling("mcp-config")] };
     assert.deepEqual(value(validate("policy", { capabilityTokens: { profiles } })).capabilityTokens?.profiles, profiles);
   }
+});
+
+void test("E7: warmPool is off by default (size 0), keeps its other member's default, and refuses a size above 10 (the session cap), a size below 0, a maxAgeMs outside 1000..3600000, an unknown key and a wrong type", () => {
+  assert.deepEqual(value(validate("policy", {})).warmPool, { size: 0, maxAgeMs: 300000 });
+  assert.deepEqual(value(validate("policy", { warmPool: { size: 3 } })).warmPool, { size: 3, maxAgeMs: 300000 });
+  assert.deepEqual(value(validate("policy", { warmPool: { size: 10, maxAgeMs: 1000 } })).warmPool, { size: 10, maxAgeMs: 1000 });
+  const refused: readonly unknown[] = [
+    { size: 11 },
+    { size: -1 },
+    { size: 1.5 },
+    { size: "2" },
+    { maxAgeMs: 999 },
+    { maxAgeMs: 3600001 },
+    { size: 1, extra: true },
+    [],
+    "on",
+  ];
+  for (const warmPool of refused) {
+    assert.equal(validate("policy", { warmPool }).ok, false, JSON.stringify(warmPool));
+  }
+});
+
+void test("gitCredentials: absent loads as off, and a named broker keeps its lists with the schema defaults for the rest", () => {
+  assert.deepEqual(value(validate("policy", {})).gitCredentials, { enabled: false, source: "git-helper", hosts: [], repos: [], ttlSeconds: 300 });
+  const named = value(validate("policy", { gitCredentials: { enabled: true, hosts: ["github.com"], repos: ["acme/widgets"] } }));
+  assert.deepEqual(named.gitCredentials, { enabled: true, source: "git-helper", hosts: ["github.com"], repos: ["acme/widgets"], ttlSeconds: 300 });
+  assert.equal(value(validate("policy", { gitCredentials: { source: "gh", ttlSeconds: 30 } })).gitCredentials?.source, "gh");
+});
+
+void test("gitCredentials: an unknown key, a wrong type, a mixed-case or wildcard host or repository, a bad source and a ttl outside 30..300 are refused", () => {
+  const refused: unknown[] = [
+    { extra: true },
+    { enabled: "yes" },
+    { source: "netrc" },
+    { hosts: ["GitHub.com"] },
+    { hosts: ["*.github.com"] },
+    { hosts: ["github.com", "github.com"] },
+    { hosts: [""] },
+    { repos: ["acme"] },
+    { repos: ["Acme/Widgets"] },
+    { repos: ["acme/*"] },
+    { repos: ["acme/widgets/extra"] },
+    { ttlSeconds: 29 },
+    { ttlSeconds: 301 },
+    { ttlSeconds: 60.5 },
+  ];
+  for (const gitCredentials of refused) {
+    assert.equal(validate("policy", { gitCredentials }).ok, false, JSON.stringify(gitCredentials));
+  }
+  assert.equal(validate("policy", { gitCredentials: [] }).ok, false);
+});
+
+void test("E5 leases: absent loads as enforce with the documented cadence, and members fill one by one", () => {
+  assert.deepEqual(value(validate("policy", {})).leases, { mode: "enforce", ttlMs: 30000, heartbeatMs: 10000, wedgeAfterMs: 60000 });
+  assert.deepEqual(value(validate("policy", { leases: {} })).leases, { mode: "enforce", ttlMs: 30000, heartbeatMs: 10000, wedgeAfterMs: 60000 });
+  assert.deepEqual(value(validate("policy", { leases: { mode: "off" } })).leases, { mode: "off", ttlMs: 30000, heartbeatMs: 10000, wedgeAfterMs: 60000 });
+  assert.deepEqual(value(validate("policy", { leases: { ttlMs: 5000, heartbeatMs: 1000, wedgeAfterMs: 9000 } })).leases, {
+    mode: "enforce",
+    ttlMs: 5000,
+    heartbeatMs: 1000,
+    wedgeAfterMs: 9000,
+  });
+  assert.equal(value(validate("policy", { leases: { maxLifeMs: 3_600_000 } })).leases?.maxLifeMs, 3_600_000);
+  assert.equal(Object.hasOwn(value(validate("policy", {})).leases ?? {}, "maxLifeMs"), false, "no schema default: absent means the contract default");
+  assert.equal(value(validate("policy", { leases: { hostAcquire: true } })).leases?.hostAcquire, true);
+  assert.equal(Object.hasOwn(value(validate("policy", {})).leases ?? {}, "hostAcquire"), false, "no schema default: hosts take no lease unless the policy asks");
+});
+
+void test("E5 leases: an unknown key, a wrong type, a bad mode and a member outside its range are refused, and the refusal never echoes the value", () => {
+  const refused: unknown[] = [
+    { extra: true },
+    { mode: "on" },
+    { mode: null },
+    { ttlMs: 999 },
+    { ttlMs: 3_600_001 },
+    { ttlMs: 1500.5 },
+    { ttlMs: "30000" },
+    { heartbeatMs: 99 },
+    { heartbeatMs: 600_001 },
+    { wedgeAfterMs: 999 },
+    { wedgeAfterMs: 86_400_001 },
+    { maxLifeMs: 999 },
+    { maxLifeMs: 604_800_001 },
+    { maxLifeMs: "4h" },
+    { hostAcquire: "yes" },
+    { hostAcquire: 1 },
+  ];
+  for (const leases of refused) {
+    const error = rejection(validate("policy", { leases }));
+    assert.equal(error.code, "SCHEMA_INVALID", JSON.stringify(leases));
+    assert.ok(error.detail.startsWith("/leases"), error.detail);
+  }
+});
+
+void test("E13 crews: the key has no default, so a policy that omits it loads without one, and members fill one by one", () => {
+  assert.equal(Object.hasOwn(value(validate("policy", {})), "crews"), false, "crews are off by omission");
+  assert.deepEqual(value(validate("policy", { crews: {} })).crews, { enabled: false, maxMembers: 3 });
+  assert.deepEqual(value(validate("policy", { crews: { enabled: true } })).crews, { enabled: true, maxMembers: 3 });
+  assert.deepEqual(value(validate("policy", { crews: { maxMembers: 10 } })).crews, { enabled: false, maxMembers: 10 });
+  assert.deepEqual(value(validate("policy", { crews: { enabled: true, maxMembers: 2 } })).crews, { enabled: true, maxMembers: 2 });
+});
+
+void test("E13 crews: an unknown key, a wrong type and a maxMembers outside 2 to 10 are refused, and the refusal never echoes the value", () => {
+  const refused: unknown[] = [
+    { extra: true },
+    { enabled: "yes" },
+    { enabled: 1 },
+    { enabled: null },
+    { maxMembers: 1 },
+    { maxMembers: 11 },
+    { maxMembers: 2.5 },
+    { maxMembers: "3" },
+    { maxMembers: 0 },
+  ];
+  for (const crews of refused) {
+    const error = rejection(validate("policy", { crews }));
+    assert.equal(error.code, "SCHEMA_INVALID", JSON.stringify(crews));
+    assert.ok(error.detail.startsWith("/crews"), error.detail);
+  }
+  assert.equal(rejection(validate("policy", { crews: [] })).code, "SCHEMA_INVALID");
 });

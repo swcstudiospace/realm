@@ -40,6 +40,11 @@ import type { HostIdentity } from "../capability/host-identity.js";
 import type { BlockedStep, RollbackPlan, RollbackReceipt, ReplayDone } from "../rollback/replay.js";
 import { isSessionId, sessionIdOfWorkspace } from "../session/paths.js";
 import type { SessionQuotaUsage } from "../quotas/quotas.js";
+import type { LeaseView } from "../core/lease-contract.js";
+import type { LeaseClientReply, LeaseClientRequest } from "../core/lease-contract.js";
+import { leaseReplyOf } from "./lease-reply.js";
+import type { DriftSummary } from "../health/drift.js";
+import type { HealthSummary } from "../health/slo.js";
 // The status value plus the policy mode the daemon reports (src/contract/validate.ts PolicyMode).
 // notice is present only when the daemon's startup reap destroyed a previous sandbox; it is user-facing text.
 export interface DaemonStatus extends StatusValue {
@@ -53,6 +58,13 @@ export interface DaemonStatus extends StatusValue {
   // The per-project quota line (Phase 62). Present on status replies whose inventory read finished
   // inside the bound; older daemons omit it.
   readonly usage?: SessionQuotaUsage;
+  // The session lease (E5): present when the daemon enforces leases and the session has a lease or a wedge reap receipt. Older
+  // daemons omit it. The fencing token is never reported.
+  readonly lease?: LeaseView;
+  // The health verdict (Realm 20 E12) and drift summary (Realm 20 E11) the daemon's monitor reports for the session. Absent from a
+  // daemon that predates them, runs no monitor, or has not judged the session yet.
+  readonly health?: HealthSummary;
+  readonly drift?: DriftSummary;
 }
 
 export interface DaemonClient {
@@ -63,17 +75,22 @@ export interface DaemonClient {
   // Dispatches one raw ToolCall. A refusal is a resolved ToolOutcome, not a throw. Same signature
   // as Pick<ToolDispatcher, "call">, so the MCP server and ACP adapter accept the client unchanged.
   // The optional context carries the caller's correlation id (Phase 64): a valid id is sent as the
-  // channel field, anything else (absent or malformed) sends no field and the daemon mints over it.
-  call(tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome>;
+  // channel field, anything else (absent or malformed) sends no field and the daemon mints over it. The optional fence (E5) is the
+  // fencing token of the lease the caller holds: a mutating call on a leased session runs only under its current token.
+  call(tool: unknown, context?: { readonly correlationId?: string; readonly fence?: number }): Promise<ToolOutcome>;
   // Derives a rollback plan for the session: the replayable prefix of the chain
   // above toSeq, the first unrestorable step, and the plan digest. Refuses with
   // ROLLBACK_REFUSED when the chain is broken or the range is empty.
   rollbackPlan(toSeq: number): Promise<RollbackPlan>;
   // Executes a confirmed plan: the digest must match the re-derived plan or the
   // call refuses. Returns the stop-with-receipt outcome, never a partial throw.
-  rollbackExecute(toSeq: number, planDigest: string): Promise<RollbackReceipt>;
+  rollbackExecute(toSeq: number, planDigest: string, context?: { readonly fence?: number }): Promise<RollbackReceipt>;
   // Reads the in-memory counters. Absent daemon is REALM_NOT_ACTIVE; there is no local report.
   metrics(): Promise<MetricsSnapshot>;
+  // The session lease of this client's workspace (E5): read the policy cadence, acquire, renew or release. A refusal is the
+  // daemon's catalogue code (LEASE_HELD, LEASE_STALE_TOKEN, SESSION_FENCED, POLICY_DENIED while leases are off). Optional because
+  // only a host that takes a lease (src/host/host-lease.ts) uses it: a fake client that never leases need not implement it.
+  lease?(request: LeaseClientRequest): Promise<LeaseClientReply>;
   // Ends the client. Idempotent. Later requests refuse with REALM_NOT_ACTIVE.
   close(): void;
 }
@@ -97,6 +114,7 @@ function isStateSnapshot(value: unknown): value is StateSnapshot {
     typeof value["state"] === "string" &&
     KNOWN_STATES.includes(value["state"]) &&
     typeof value["reason"] === "string" &&
+    typeof value["contractVersion"] === "string" &&
     typeof value["lastTransitionAt"] === "string"
   );
 }
@@ -234,6 +252,19 @@ export function selectionOf(workspaceRoot: string): ControlSelection {
     throw makeRealmError("POLICY_DENIED");
   }
   return { workspaceRoot: real, sessionId: sessionIdOfWorkspace(real) };
+}
+
+// The control-channel `down` for one workspace, as the CLI sends it. A daemon refusal rethrows as its catalogue code. A host
+// boot path never calls it; the Omp /realm-down command does, on the user's explicit action.
+export async function sendDown(socketPath: string, workspaceRoot: string): Promise<void> {
+  const reply = await sendRequest(
+    socketPath,
+    { id: 1, method: "down", params: { selection: selectionOf(workspaceRoot) } },
+    { timeoutMs: CONTROL_TIMEOUT_MS.down },
+  );
+  if (reply.error !== undefined) {
+    throw makeRealmError(reply.error.code);
+  }
 }
 
 // What a host client adds to the plain one (CAPT-06, D-32-08). Without a host the client never attaches and never sends a
@@ -462,19 +493,26 @@ export function connectDaemon(
       }
       return result;
     },
-    async call(tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome> {
+    async call(tool: unknown, context?: { readonly correlationId?: string; readonly fence?: number }): Promise<ToolOutcome> {
       const token = await tokenForCall();
       const correlationId = context?.correlationId;
+      const fence = context?.fence;
       const result = await request("tool", {
         tool,
         ...selected,
         ...(token === undefined ? {} : { token }),
+        ...(fence === undefined ? {} : { fence }),
         ...(correlationId !== undefined && isCorrelationId(correlationId) ? { correlationId } : {}),
       });
       if (!isToolOutcome(result)) {
         throw makeRealmError("SCHEMA_INVALID");
       }
       return result;
+    },
+    async lease(leaseRequest: LeaseClientRequest): Promise<LeaseClientReply> {
+      const params = { ...selected, ...leaseRequest };
+      parseControlSelection("lease", params);
+      return leaseReplyOf(leaseRequest, await request("lease", params));
     },
     async metrics(): Promise<MetricsSnapshot> {
       const result = await request("metrics", selected);
@@ -492,8 +530,9 @@ export function connectDaemon(
       }
       return result;
     },
-    async rollbackExecute(toSeq: number, planDigest: string): Promise<RollbackReceipt> {
-      const params = { selection: selected.selection, toSeq, planDigest };
+    async rollbackExecute(toSeq: number, planDigest: string, context?: { readonly fence?: number }): Promise<RollbackReceipt> {
+      const fence = context?.fence;
+      const params = { selection: selected.selection, toSeq, planDigest, ...(fence === undefined ? {} : { fence }) };
       parseControlSelection("rollback-execute", params);
       const result = await request("rollback-execute", params);
       if (!isRollbackReceipt(result)) {

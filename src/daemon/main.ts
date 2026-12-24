@@ -28,6 +28,7 @@ import { createOpenShellAgentOsDriver } from "../runtime/agentos-driver.js";
 import { productionRunnerChild } from "../runtime/agentos-workload.js";
 import type { AgentOsDriver } from "../runtime/agentos.js";
 import { productionOpenShellRunner } from "../runtime/session-execution.js";
+import { productionLeaseMonotonic } from "../session/lease-monotonic.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { createLogger, parseLogLevel, type Logger } from "../observe/logger.js";
 import { hostBinaryDigests, HOST_BINARY_HASH_TIMEOUT_MS } from "../doctor/checks-host.js";
@@ -79,6 +80,11 @@ const AGENTOS_CALL_TIMEOUT_MS = 30_000;
 // driver restart restarts each adopted sandbox's container, which ends the AgentOS runner, and the re-attach starts it again.
 const HEALTH_REATTACH = { attempts: 3, delayMs: 10_000 } as const;
 
+// The startup reconcile backoff (SPE-51270): the waits before each retry of a flight that is
+// driving a stranded session's create, so one flight makes six attempts over about seven and
+// a half minutes. The class it retries is the transient start-failure class only.
+const RECONCILE_DELAYS_MS: readonly number[] = [10_000, 30_000, 60_000, 120_000, 240_000];
+
 // The default anchor RPC endpoint: the devnet API the anchor CLI uses
 // (src/cli/anchor.ts holds the same literal). REALM_ANCHOR_RPC_URL overrides it.
 const DEFAULT_ANCHOR_RPC_URL = "https://api.devnet.solana.com";
@@ -87,6 +93,13 @@ const DEFAULT_ANCHOR_RPC_URL = "https://api.devnet.solana.com";
 // digests on the Phase 92 queue through startAnchorCadence (seams.ts); publishing
 // itself stays on each ledger's drain, so a tick never blocks a tool call.
 export const ANCHOR_CADENCE_INTERVAL_MS = 300_000;
+// The health monitor's cadences (Realm 20 E11, E12): the SLO evaluation every 30 seconds, and the drift sentinel every 5 minutes.
+// Both are read-only until a sustained burn, which only the policy's health.heal.enabled lets heal (off by default).
+const HEALTH_EVALUATE_INTERVAL_MS = 30_000;
+const DRIFT_OBSERVE_INTERVAL_MS = 300_000;
+// The disk-budget monitor's cadence (Realm 20, E15): each active session's workspace and checkpoint footprint is observed against its
+// diskMb every minute. A session with no diskMb budget is not walked.
+const BUDGET_OBSERVE_INTERVAL_MS = 60_000;
 
 // The async anchor publisher of the tool-call checkpoint ledger (n2-3; Phase 92 keypair). The
 // operator opts in with the anchor key file (REALM_ANCHOR_KEY_FILE, exactly as
@@ -279,7 +292,11 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
         ...(skillDirs.length === 0 ? {} : { skillDirs }),
         ...(substrate === undefined ? {} : { substrate }),
         agentosDriver,
+        leaseMonotonic: productionLeaseMonotonic(),
         healthReattach: HEALTH_REATTACH,
+        health: { intervalMs: HEALTH_EVALUATE_INTERVAL_MS, driftIntervalMs: DRIFT_OBSERVE_INTERVAL_MS },
+        budgetMonitor: { intervalMs: BUDGET_OBSERVE_INTERVAL_MS },
+        reconcile: { delaysMs: RECONCILE_DELAYS_MS },
         secretRoot: roots.secretRoot,
         sandboxStateRoot: roots.sandboxStateRoot,
         onStartup: (report) => {
@@ -356,6 +373,10 @@ function emitStartup(writeStderr: (line: string) => void, report: StartupReport)
     auditListingTruncated: report.auditListingTruncated,
     ...(report.reapFailure === undefined ? {} : { code: report.reapFailure, reapFailure: report.reapFailure }),
     failures: report.failures,
+    reconciled: report.reconciled,
+    reconcileFailed: report.reconcileFailed,
+    reconcileFailureCodes: report.reconcileFailureCodes,
+    reconcileFailures: report.reconcileFailures,
   });
 }
 

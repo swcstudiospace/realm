@@ -9,6 +9,7 @@ import {
   AGENTOS_MAX_CONSECUTIVE_FAILURES,
   AGENTOS_STABLE_WINDOW_MS,
   AgentOsSupervisor,
+  type AgentOsDriver,
 } from "../../src/runtime/agentos.js";
 import { FakeAgentOsDriver } from "../support/fake-agentos.js";
 
@@ -467,6 +468,69 @@ void test("B2: a driver stop that fails makes the supervisor stop reject with AG
   await assert.rejects(
     supervisor.stop(),
     (error: unknown) => error instanceof RealmError && error.code === "AGENTOS_STOP_FAILED",
+  );
+});
+
+// A driver whose stop settles after a short delay, or rejects with a typed cause, to overlap two stops.
+function slowStopDriver(fake: FakeAgentOsDriver, stop: () => Promise<void>): AgentOsDriver {
+  return {
+    create: (request, timeoutMs) => fake.create(request, timeoutMs),
+    start: () => fake.start(),
+    alive: () => fake.alive(),
+    stop,
+    gatewayAnswers: () => fake.gatewayAnswers(),
+    driverAnswers: () => fake.driverAnswers(),
+    runnerExited: () => fake.runnerExited(),
+  };
+}
+
+void test("SPE-52840: two concurrent stops both resolve and neither cancels the other's driver stop", async () => {
+  const fake = new FakeAgentOsDriver();
+  let stops = 0;
+  const supervisor = new AgentOsSupervisor({
+    driver: slowStopDriver(fake, async () => {
+      stops += 1;
+      await new Promise<void>((resolve) => setTimeout(resolve, 10));
+      await fake.stop();
+    }),
+    sessionId: "sess-supervisor",
+    callTimeoutMs: CALL_TIMEOUT_MS,
+    random: () => 1,
+    sleep: () => Promise.resolve(),
+    now: () => 0,
+  });
+  await supervisor.start();
+  const results = await Promise.allSettled([supervisor.stop(), supervisor.stop()]);
+  assert.deepEqual(results.map((result) => result.status), ["fulfilled", "fulfilled"]);
+  assert.equal(stops, 2, "each stop ran its own driver stop");
+  assert.equal(fake.isRunning(), false);
+});
+
+void test("SPE-52840: concurrent stops still cancel an in-flight probe", async () => {
+  const { driver, supervisor } = harness();
+  await supervisor.start();
+  driver.script("alive", "hang");
+  const probe = supervisor.check();
+  await Promise.all([supervisor.stop(), supervisor.stop()]);
+  assert.equal(await probe, false, "the hung probe was cancelled, not timed out");
+  assert.equal(driver.callCount("start"), 1, "no start follows the stops");
+});
+
+void test("SPE-52840: a driver stop that fails with CLEANUP_FAILED still rejects with AGENTOS_STOP_FAILED and that cause", async () => {
+  const fake = new FakeAgentOsDriver();
+  const supervisor = new AgentOsSupervisor({
+    driver: slowStopDriver(fake, () => Promise.reject(makeRealmError("AGENTOS_STOP_FAILED", "CLEANUP_FAILED"))),
+    sessionId: "sess-supervisor",
+    callTimeoutMs: CALL_TIMEOUT_MS,
+    random: () => 1,
+    sleep: () => Promise.resolve(),
+    now: () => 0,
+  });
+  await supervisor.start();
+  await assert.rejects(
+    supervisor.stop(),
+    (error: unknown) =>
+      error instanceof RealmError && error.code === "AGENTOS_STOP_FAILED" && error.causeCode === "CLEANUP_FAILED",
   );
 });
 

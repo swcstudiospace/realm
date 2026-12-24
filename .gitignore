@@ -34,3 +34,6 @@ coverage/
 .gsd/
 .qwen/
 .runs/
+
+# Generated review state of the Muse review flow, never source.
+.muse-review-artifacts/

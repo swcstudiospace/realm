@@ -4,10 +4,11 @@
 // on down. The directory is mode 0700, each file mode 0600, and every write is atomic (the record
 // store's primitive).
 //
-// This module never removes a pin. When a pin is removed (on down, on startup, or at teardown) is a
-// removal policy decision and is left to its owner.
+// A session's pin is kept by design (on down, on startup and at teardown it stays), so this module never removes one on its
+// own. The one removal is removeWorkspacePin, which a clean-room verification sandbox's teardown calls for its own one-shot id
+// (Realm 20, E14): that id is never bound again, so its pin would only accumulate.
 
-import { closeSync, existsSync, lstatSync, mkdirSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { atomicWriteFile, observeSha256 } from "../fs/atomic-write.js";
@@ -60,6 +61,11 @@ export function writeWorkspacePin(stateDir: string, pinned: PinnedRoot, sessionI
   };
   atomicWriteFile(target, `${JSON.stringify(pin, null, 2)}\n`, { expectedPriorSha256: priorSha256 });
   return pin;
+}
+
+// Removes the stored pin of a one-shot session id. A pin that is absent is a no-op.
+export function removeWorkspacePin(stateDir: string, sessionId: string): void {
+  rmSync(join(workspacePinDirOf(stateDir), recordFileName(sessionId)), { force: true });
 }
 
 // The stored pin for a session id, or null when there is none. A record that names another id, whose

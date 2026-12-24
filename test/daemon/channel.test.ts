@@ -17,6 +17,7 @@ import {
   oversizedLineReply,
   createControlLineReader,
   CONTROL_TIMEOUT_MS,
+  type ControlMethod,
   SOCKET_TIMEOUT_MS,
   chmodSocket,
   decodeReply,
@@ -122,10 +123,10 @@ void test("RT-06: requests and replies round-trip over a live socket with matchi
   }
 });
 
-void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, host-boot, capability-attach, desktop-attach, rollback-plan and rollback-execute, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
+void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, broker, host-boot, egress-phase, capability-attach, desktop-attach, rollback-plan, rollback-execute, snapshot-boundary, lease, verify-clean, break-glass, break-glass-approve, confinement-proof, crew and session-budgets, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
   assert.deepEqual(
     [...CONTROL_METHODS].sort(),
-    ["capability-attach", "desktop-attach", "doctor", "down", "host-boot", "metrics", "rollback-execute", "rollback-plan", "status", "tool", "up"],
+    ["break-glass", "break-glass-approve", "broker", "capability-attach", "confinement-proof", "crew", "desktop-attach", "doctor", "down", "egress-phase", "host-boot", "lease", "metrics", "rollback-execute", "rollback-plan", "session-budgets", "snapshot-boundary", "status", "tool", "up", "verify-clean"],
   );
   assert.ok(
     CONTROL_TIMEOUT_MS.tool > TOOL_CALL_TIMEOUT_MS,
@@ -149,6 +150,7 @@ void test("RT-06: the up request outlasts the policy startup budget by a positiv
   assert.equal(CONTROL_TIMEOUT_MS.tool, TOOL_CALL_TIMEOUT_MS + 10_000);
   assert.equal(CONTROL_TIMEOUT_MS["host-boot"], 5_000);
   assert.equal(CONTROL_TIMEOUT_MS["capability-attach"], 5_000);
+  assert.equal(CONTROL_TIMEOUT_MS.broker, 5_000);
 });
 
 void test("RT-06: the schema maximum of startupBudgetMs equals its default and the channel's mirrored default, and the up request outlasts it plus the reply margin", () => {
@@ -840,6 +842,14 @@ void test("Phase 71 U2: desktop-attach timeout is the socket round-trip bound", 
   assert.equal(CONTROL_TIMEOUT_MS["desktop-attach"], SOCKET_TIMEOUT_MS);
 });
 
+void test("broker carries the selection alone: any other key, no selection or no params is SCHEMA_INVALID (Realm 20, E9)", () => {
+  assert.deepEqual(parseControlSelection("broker", { selection: SELECTION }), { selection: SELECTION });
+  assertRefusesSchemaInvalid(() => parseControlSelection("broker", { selection: SELECTION, capability: "npm" }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("broker", { selection: SELECTION, token: "x" }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("broker", {}));
+  assertRefusesSchemaInvalid(() => parseControlSelection("broker", undefined));
+});
+
 // Rollback (n2-4 SPE-45731) pins: rollback-plan carries exactly selection +
 // toSeq; rollback-execute adds the 64-hex plan digest. Anything else is refused,
 // so a replay cannot be scoped or confirmed by an unexpected shape.
@@ -854,6 +864,18 @@ void test("Rollback: rollback-plan accepts selection plus toSeq", () => {
   assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", { selection: SELECTION, toSeq: "3" }));
   assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", { selection: SELECTION, toSeq: 3, extra: 1 }));
   assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", undefined));
+});
+
+void test("FF-L-3: rollback-execute carries an optional fencing token, a positive integer, and nothing else extra", () => {
+  const digest = "a".repeat(64);
+  assert.deepEqual(parseControlSelection("rollback-execute", { selection: SELECTION, toSeq: 3, planDigest: digest, fence: 7 }), {
+    selection: SELECTION,
+    rollback: { toSeq: 3, planDigest: digest, fence: 7 },
+  });
+  for (const fence of [0, -1, 1.5, "7", null]) {
+    assertRefusesSchemaInvalid(() => parseControlSelection("rollback-execute", { selection: SELECTION, toSeq: 3, planDigest: digest, fence }));
+  }
+  assertRefusesSchemaInvalid(() => parseControlSelection("rollback-plan", { selection: SELECTION, toSeq: 3, fence: 7 }));
 });
 
 void test("Rollback: rollback-execute accepts selection plus toSeq plus digest", () => {
@@ -880,4 +902,106 @@ void test("Rollback: rollback-execute accepts selection plus toSeq plus digest",
 void test("Rollback: timeout bounds cover a fast plan and a bounded replay", () => {
   assert.equal(CONTROL_TIMEOUT_MS["rollback-plan"], 30_000);
   assert.equal(CONTROL_TIMEOUT_MS["rollback-execute"], 6_300_000);
+});
+
+void test("E5: tool optionally carries a fencing token, a positive safe integer, beside the token and the correlation id", () => {
+  const call = { write: { path: "a.txt", content: "x" } };
+  assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, fence: 1 }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, fence: Number.MAX_SAFE_INTEGER, token: "rcap1.a.b" }), {
+    selection: SELECTION,
+  });
+  assert.deepEqual(parseControlSelection("tool", { selection: SELECTION, tool: call, fence: 4, correlationId: "call-1" }), {
+    selection: SELECTION,
+    correlationId: "call-1",
+  });
+  for (const fence of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN, "1", null, [], {}]) {
+    assertRefusesSchemaInvalid(() => parseControlSelection("tool", { selection: SELECTION, tool: call, fence }));
+  }
+});
+
+void test("E5: lease carries the selection and an op with exactly that op's members", () => {
+  assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "status" }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "acquire", holder: "driver-a" }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "renew", holder: "driver-a", token: 3 }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "release", holder: "driver-a", token: 3 }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("lease", { selection: SELECTION, op: "recover" }), { selection: SELECTION });
+  for (const params of [
+    { selection: SELECTION },
+    { selection: SELECTION, op: "teleport" },
+    { selection: SELECTION, op: 1 },
+    { selection: SELECTION, op: "status", holder: "driver-a" },
+    { selection: SELECTION, op: "acquire" },
+    { selection: SELECTION, op: "acquire", holder: "driver-a", token: 1 },
+    { selection: SELECTION, op: "renew", holder: "driver-a" },
+    { selection: SELECTION, op: "release", token: 3 },
+    { selection: SELECTION, op: "constructor" },
+    { selection: SELECTION, op: "recover", holder: "driver-a" },
+    { op: "status" },
+  ]) {
+    assertRefusesSchemaInvalid(() => parseControlSelection("lease", params));
+  }
+  assertRefusesSchemaInvalid(() => parseControlSelection("lease", undefined));
+  assert.equal(CONTROL_TIMEOUT_MS.lease, 5_000);
+});
+
+// Clean-room verification (Realm 20, E14) pins: the frame is exactly selection, source, argv and an optional timeoutMs, and the
+// request outlasts the sum of the phases the daemon bounds one room by.
+void test("E14: verify-clean accepts selection, source and argv with an optional timeoutMs, and refuses any other frame", () => {
+  const source = { kind: "ref", ref: "main" };
+  assert.deepEqual(parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["npm", "test"] }), { selection: SELECTION });
+  assert.deepEqual(parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], timeoutMs: 5000 }), { selection: SELECTION });
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, argv: ["true"] }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source: "main", argv: ["true"] }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: "true" }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], extra: 1 }));
+  // The ref-only gate, a builder claim and the capability token the call is gated by (FF-K-3, FF-K-4).
+  assert.deepEqual(parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], gate: true, builder: { exitCode: 0 }, token: "rcap1.abc" }), { selection: SELECTION });
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], token: 5 }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", { selection: SELECTION, source, argv: ["true"], builder: "ok" }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("verify-clean", undefined));
+});
+
+void test("FF-L-4: the mutating control methods that are not tool frames accept an optional fence and capability token, and refuse a malformed one", () => {
+  const source = { kind: "ref", ref: "main" };
+  const frames: ReadonlyArray<readonly [ControlMethod, Record<string, unknown>]> = [
+    ["egress-phase", { selection: SELECTION, phase: "build" }],
+    ["snapshot-boundary", { selection: SELECTION, phase: "p1" }],
+    ["verify-clean", { selection: SELECTION, source, argv: ["true"] }],
+    ["verify-clean", { selection: SELECTION, source, argv: ["true"], timeoutMs: 5000 }],
+  ];
+  for (const [method, frame] of frames) {
+    assert.deepEqual(parseControlSelection(method, { ...frame, fence: 4 }).selection, SELECTION, method);
+    assert.deepEqual(parseControlSelection(method, { ...frame, fence: 4, token: "rcap1.abc" }).selection, SELECTION, method);
+    for (const bad of [{ fence: 0 }, { fence: "4" }, { fence: 1.5 }, { token: 7 }, { token: "x".repeat(100_000) }, { host: "omp" }]) {
+      assertRefusesSchemaInvalid(() => parseControlSelection(method, { ...frame, ...bad }));
+    }
+  }
+});
+
+void test("E14: the verify-clean bound covers staging, the startup budget, one command and the teardown", () => {
+  // The phase bounds of src/session/clean-room.ts (not exported there): stage 120 s, open 230 s, one command 30 s, teardown 75 s.
+  const phases = 120_000 + 230_000 + 30_000 + 75_000;
+  assert.ok(CONTROL_TIMEOUT_MS["verify-clean"] > phases);
+});
+
+// Loop crews (Realm 20, E13) pins: the frame is an op and no selection (the key set of each op is the crew host's check), and the
+// request outlasts the worst handoff the daemon bounds.
+void test("E13: crew carries an op and no selection, and any other frame is refused", () => {
+  assert.deepEqual(parseControlSelection("crew", { op: "status" }), { selection: null });
+  assert.deepEqual(parseControlSelection("crew", { op: "handoff", crewId: "crew-0123456789ab", token: 3 }), { selection: null });
+  assertRefusesSchemaInvalid(() => parseControlSelection("crew", undefined));
+  assertRefusesSchemaInvalid(() => parseControlSelection("crew", []));
+  assertRefusesSchemaInvalid(() => parseControlSelection("crew", {}));
+  assertRefusesSchemaInvalid(() => parseControlSelection("crew", { op: 1 }));
+  assertRefusesSchemaInvalid(() => parseControlSelection("crew", { selection: SELECTION }));
+});
+
+void test("E13: the crew bound covers two boundary snapshots, an import, a restore, a verification scan and the undo restore", () => {
+  // The step bound of the checkpoint library and of the crew service (src/session/crew.ts, not exported there): 300 s.
+  const step = 300_000;
+  const snapshot = 3 * step + 120_000;
+  const restore = 4 * step + 120_000;
+  const worst = 2 * snapshot + 2 * step + restore + step + restore;
+  assert.ok(CONTROL_TIMEOUT_MS.crew > worst, `${String(CONTROL_TIMEOUT_MS.crew)} must exceed ${String(worst)}`);
 });

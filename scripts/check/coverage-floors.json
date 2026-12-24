@@ -69,6 +69,11 @@
       "owner": "SPE-47110",
       "expires": "2027-06-30"
     },
+    "src/budgets": {
+      "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
+      "owner": "SPE-47110",
+      "expires": "2027-06-30"
+    },
     "src/capability": {
       "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
       "owner": "SPE-47110",
@@ -94,7 +99,17 @@
       "owner": "SPE-47110",
       "expires": "2027-06-30"
     },
+    "src/events": {
+      "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
+      "owner": "SPE-47110",
+      "expires": "2027-06-30"
+    },
     "src/harden": {
+      "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
+      "owner": "SPE-47110",
+      "expires": "2027-06-30"
+    },
+    "src/health": {
       "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
       "owner": "SPE-47110",
       "expires": "2027-06-30"
