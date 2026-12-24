@@ -425,7 +425,9 @@ export class SessionStore {
           if (destFd !== undefined) { try { closeSync(destFd); } catch { /* keep dest */ } }
         }
       }
-      if (!stamped) throw makeRealmError("CLEANUP_FAILED");
+      // A persistent stamp failure after the source unlink leaves the durable trace in
+      // place unstamped; the move is complete, so it must not throw here and be counted
+      // upstream as a failed delete/quarantine for a record already in quarantine/.
       try { fsyncSync(quarantineFd); } catch { /* trace already durable from earlier sync */ }
     } finally {
       closeSync(quarantineFd);
@@ -518,9 +520,12 @@ export class SessionStore {
       const opened = fstatSync(fd);
       if (opened.dev !== stats.dev || opened.ino !== stats.ino) throw makeRealmError("PATH_ESCAPE");
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
-    } catch (error: unknown) {
+    } catch {
+      // Best-effort: a pin/bind failure after the lstat passed (deleted/replaced or
+      // otherwise unpinnable in the race window) unlinked nothing, so return 0 like
+      // listQuarantined's [] instead of surfacing a counted startup failure.
       if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
-      throw error instanceof RealmError ? error : makeRealmError("PATH_ESCAPE");
+      return 0;
     }
     let removed = 0;
     try {

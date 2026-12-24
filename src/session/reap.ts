@@ -137,8 +137,21 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         deleted.push(entry);
       }
     } catch (error: unknown) {
-      const code = causeOf(error);
-      entryFailures.push(code === undefined ? { sessionId: entry.sessionId } : { sessionId: entry.sessionId, code });
+      const wasQuarantine = deps.quarantine !== undefined && entry.cause === "no-container";
+      let moved = false;
+      if (wasQuarantine) {
+        try {
+          moved = !deps.store.list().includes(entry.sessionId);
+        } catch {
+          moved = false;
+        }
+      }
+      if (moved) {
+        quarantined.push(entry);
+      } else {
+        const code = causeOf(error);
+        entryFailures.push(code === undefined ? { sessionId: entry.sessionId } : { sessionId: entry.sessionId, code });
+      }
     }
   }
   return {

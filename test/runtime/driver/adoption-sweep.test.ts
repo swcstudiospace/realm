@@ -531,6 +531,7 @@ void test("an explicitly stopped survivor whose attached capability proof is an 
   const made = madeSandbox(h, "project-stopped-empty-caps");
   const containerId = addContainer(h, made, (inspect) => {
     inspect.State = { Status: "exited", Running: false, Pid: PID };
+    inspect.KernelCaps = { CapInh: "0000000000000000", CapPrm: "0000000000000000", CapEff: "0000000000000000", CapBnd: "0000000000000000", CapAmb: "0000000000000000" };
   });
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
   assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }], "an empty placeholder from a stopped container's stale pid is unevidenced, not proof (F-65)");
