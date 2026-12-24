@@ -79,14 +79,19 @@ void test("git argv construction: diff, log, branch_create, checkout, add, commi
   await h.dispatcher.call({ git: { op: "commit", message: "a change", paths: ["./doc.txt"] } });
   await h.dispatcher.call({ git: { op: "commit", message: "all of it" } });
   const flags = ["--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", "--cached"];
+  const staged = ["--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "-z", "--"];
   assert.deepEqual(h.gitRuns, [
     ["--literal-pathspecs", "diff", ...flags, "--name-only", "-z", "--", "doc.txt"],
     ["--literal-pathspecs", "diff", ...flags, "--", "doc.txt"],
     ["log", "--oneline", "-3"],
     ["branch", "feat/x", "main"],
     ["checkout", "feat/x"],
+    ["--literal-pathspecs", "ls-files", "-z", "--modified", "--deleted", "--others", "--exclude-standard", "--", "doc.txt", "sub"],
     ["--literal-pathspecs", "add", "--", "doc.txt", "sub"],
+    [...staged, "doc.txt"],
+    ["--literal-pathspecs", "ls-files", "-z", "--modified", "--deleted", "--", "doc.txt"],
     ["--literal-pathspecs", "commit", "-m", "a change", "--", "doc.txt"],
+    staged,
     ["--literal-pathspecs", "commit", "-m", "all of it"],
   ]);
 });
@@ -119,6 +124,31 @@ void test("git refuses a named credential path and pathspec magic", async (t) =>
   }
   assert.deepEqual(await h.dispatcher.call({ git: { op: "add", paths: [":(top).env"] } }), refusal("git", "SCHEMA_INVALID", false));
   assert.deepEqual(h.gitRuns, []);
+});
+
+void test("git add and commit refuse a credential file the named paths expand to", async (t) => {
+  const h: Harness = makeHarness(t, {
+    gitRunner: (argv, cwd) => runHostGit(argv, cwd, process.env, h.stateDir),
+  });
+  const git = (args: string[]): string => {
+    const run = spawnSync("git", args, { cwd: h.ws, encoding: "utf8" });
+    assert.equal(run.status, 0, `git ${args.join(" ")}: ${run.stderr}`);
+    return run.stdout;
+  };
+  git(["init", "-b", "main"]);
+  git(["config", "user.email", "realm-test@example.invalid"]);
+  git(["config", "user.name", "Realm Test"]);
+  writeFileSync(join(h.ws, "doc.txt"), "original");
+  writeFileSync(join(h.ws, ".env"), "SECRET=1");
+  const denied = refusal("git", "CREDENTIAL_PATH_DENIED", false);
+
+  assert.deepEqual(await h.dispatcher.call({ git: { op: "add", paths: ["."] } }), denied);
+  assert.equal(git(["diff", "--cached", "--name-only"]), "", "nothing was staged");
+
+  git(["add", "."]);
+  assert.deepEqual(await h.dispatcher.call({ git: { op: "commit", message: "all of it" } }), denied);
+  assert.deepEqual(await h.dispatcher.call({ git: { op: "commit", message: "by directory", paths: ["."] } }), denied);
+  assert.equal(git(["rev-list", "--all"]), "", "nothing was committed");
 });
 
 void test("git refuses flag-shaped and malformed shapes by construction", async (t) => {
@@ -194,6 +224,22 @@ void test("git push reports success when only the tracking-ref update fails (F-1
       "remote get-url --push --all origin": { exitCode: 0, stdout: `${url}\n` },
       "update-ref refs/remotes/origin/feat/x aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": { exitCode: 1, stdout: "", stderr: "cannot lock ref\n" },
     }),
+  });
+  const outcome = await h.dispatcher.call({ git: { op: "push" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "git") {
+    assert.fail("expected a done git outcome");
+  }
+  assert.equal(outcome.value.exitCode, 0, "the push itself succeeded remotely");
+});
+
+void test("git push reports success when the tracking-ref update is refused", async (t) => {
+  const inner = fakeRunner({
+    "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
+    "remote get-url --push --all origin": { exitCode: 0, stdout: "https://github.com/swcstudiospace/agent-realm.git\n" },
+  });
+  const h = makeHarness(t, {
+    policy: NETWORK_POLICY,
+    gitRunner: (argv, cwd) => (argv[0] === "update-ref" ? Promise.reject(new Error("runner failed")) : inner(argv, cwd)),
   });
   const outcome = await h.dispatcher.call({ git: { op: "push" } });
   if (outcome.outcome !== "done" || outcome.tool !== "git") {

@@ -279,6 +279,29 @@ async function runDiff(deps: GitToolDeps, params: GitParams, run: (argv: readonl
   return { exitCode: 0, stdout, stderr: "" };
 }
 
+// add and commit record more than the paths they name: a directory expands, and a commit takes what is staged. So the
+// files git would record are listed first and each is held to assertPath; one it refuses refuses the whole call. add
+// would stage the modified, deleted and untracked unignored files under its paths; commit takes the staged ones and,
+// for named paths, the modified tracked ones under them. A listing git fails is returned as the call's outcome.
+async function assertRecordable(deps: GitToolDeps, params: GitParams, run: (argv: readonly string[]) => Promise<GitRunOutcome>): Promise<GitRunOutcome | undefined> {
+  const paths = (params.paths ?? []).map((path) => assertPath(deps, path));
+  const unstaged = ["--literal-pathspecs", "ls-files", "-z", "--modified", "--deleted"];
+  const staged = ["--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "-z", "--", ...paths];
+  const listings = params.op === "add" ? [[...unstaged, "--others", "--exclude-standard", "--", ...paths]] : [staged, ...(paths.length === 0 ? [] : [[...unstaged, "--", ...paths]])];
+  for (const argv of listings) {
+    const listed = await run(argv);
+    if (listed.exitCode !== 0) {
+      return listed;
+    }
+    for (const name of listed.stdout.split("\0")) {
+      if (name !== "") {
+        assertPath(deps, name);
+      }
+    }
+  }
+  return undefined;
+}
+
 // Executes one git call between the dispatcher's audit pair. The pre-admission stage resolves
 // what the audit summary and the network gate need (current branch, origin URL) with read-only
 // git invocations; the admitted stage runs exactly one op argv.
@@ -330,7 +353,10 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
       return deps.audited(path, async () => valueOf(params.op, undefined, await runDiff(deps, params, run)));
     }
     const argv = localArgv(params, deps);
-    return deps.audited(path, async () => valueOf(params.op, undefined, await run(argv)));
+    return deps.audited(path, async () => {
+      const failed = params.op === "add" || params.op === "commit" ? await assertRecordable(deps, params, run) : undefined;
+      return valueOf(params.op, undefined, failed ?? (await run(argv)));
+    });
   }
 
   // Network ops: the gitCredentials allowlist decides before the op runs. The policy check
@@ -378,8 +404,8 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
     const pushed = await run(["push", "--no-recurse-submodules", url, `${commit}:refs/heads/${branch}`]);
     if (pushed.exitCode === 0) {
       // Best-effort only (F-12): the push already succeeded remotely, so a
-      // failed tracking-ref update must not report the push as failed.
-      await run(["update-ref", tracking, commit]);
+      // failed or refused tracking-ref update must not report the push as failed.
+      await run(["update-ref", tracking, commit]).catch(() => undefined);
     }
     return pushed;
   };
