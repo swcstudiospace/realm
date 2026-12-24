@@ -17,10 +17,12 @@
 // pending); a usage error exits 2. The module reads no process environment.
 
 import { isBreakGlassRequestId } from "../core/break-glass.js";
-import { RealmError, makeRealmError } from "../core/errors.js";
+import { makeRealmError } from "../core/errors.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { selectionOf } from "../daemon/client.js";
 import { flagsOf } from "./flags.js";
+import { isAbsoluteWorkspace } from "./argv.js";
+import { refusalCodeOf } from "./outcome.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 export interface BreakGlassCliDeps {
@@ -82,7 +84,7 @@ function parseWords(words: readonly string[]): Parsed | undefined {
 const NOT_INTERACTIVE_HINT = "approve needs an interactive terminal: stdin is not a TTY, so the owner must run it at a terminal";
 
 function refusal(error: unknown, hint?: string): CliResult {
-  const code = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+  const code = refusalCodeOf(error);
   return { exitCode: 1, stdout: `${code}\n`, stderr: `realm break-glass: ${code}${hint === undefined ? "" : ` (${hint})`}\n` };
 }
 
@@ -92,7 +94,7 @@ export async function runBreakGlassCommand(words: readonly string[], deps: Break
     return { exitCode: 2, stdout: "", stderr: `${USAGE}\n` };
   }
   // An empty or relative --workspace would resolve against the working directory.
-  if (parsed.workspace !== undefined && !parsed.workspace.startsWith("/")) {
+  if (parsed.workspace !== undefined && !isAbsoluteWorkspace(parsed.workspace)) {
     return { exitCode: 2, stdout: "", stderr: `${USAGE}\n` };
   }
   const approve = parsed.op === "approve";

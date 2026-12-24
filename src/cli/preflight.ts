@@ -53,6 +53,7 @@ import {
 import { dialWithin } from "../core/timeout.js";
 import { readPresence } from "../host/presence.js";
 import { HOST_IDS, type HostId } from "../host/types.js";
+import { HOST_RUNTIMES } from "../host/runtimes.js";
 import type { EventEmitter } from "../events/emitter.js";
 import { emitReceiptIssued } from "../events/fabric.js";
 import { selectionOf } from "../daemon/client.js";
@@ -96,7 +97,7 @@ export interface PreflightDeps {
   readonly statusOf?: (workspace: string) => Promise<SessionReading | undefined>;
   readonly brokerLive?: (sessionId: string) => Promise<boolean>;
   // Whether a live Realm session of the host exists (every host but muse-ssh), instead of the presence markers under stateDir.
-  readonly hostLive?: (host: HostId) => Promise<boolean>;
+  readonly hostLive?: (host: HostId, sessionId: string) => Promise<boolean>;
   readonly readReceiptFile?: (path: string) => string;
   // The state directory whose events spool a successful issuance is reported to (E19). Absent, and with no `events` emitter,
   // nothing is emitted. The CLI passes its resolved state directory; the report never fails the issuance.
@@ -135,7 +136,7 @@ function parsePreflightArgs(words: readonly string[]): PreflightArgs | undefined
     if (word === "--host") {
       const named = words[index + 1];
       index += 1;
-      const known = HOST_IDS.find((id) => id === named);
+      const known = HOST_IDS.find((id) => id === named && HOST_RUNTIMES[id].integration === "mcp-config" && HOST_RUNTIMES[id].recipe !== null);
       if (host !== undefined || known === undefined) {
         return undefined;
       }
@@ -230,8 +231,8 @@ async function defaultBrokerLive(deps: PreflightDeps, sessionId: string): Promis
 
 // The production host probe: a live presence marker of a `realm mcp|acp --host <id>` session. No state directory, or a marker
 // directory that cannot be read, is not live (fail-closed).
-async function defaultHostLive(deps: PreflightDeps, host: HostId): Promise<boolean> {
-  return deps.stateDir !== undefined && (await readPresence(deps.stateDir, host)).live > 0;
+async function defaultHostLive(deps: PreflightDeps, host: HostId, sessionId: string): Promise<boolean> {
+  return deps.stateDir !== undefined && (await readPresence(deps.stateDir, host, { sessionId })).live > 0;
 }
 
 // The second fact of a host's binding (bindingCheckIdsFor): the designated broker for muse-ssh, a live session of the host
@@ -241,7 +242,7 @@ async function bindingProbe(deps: PreflightDeps, host: HostId, sessionId: string
     if (host === BINDING_RECEIPT_DEFAULT_HOST) {
       return await (deps.brokerLive ?? ((id) => defaultBrokerLive(deps, id)))(sessionId);
     }
-    return await (deps.hostLive ?? ((named) => defaultHostLive(deps, named)))(host);
+    return await (deps.hostLive ?? ((named, id) => defaultHostLive(deps, named, id)))(host, sessionId);
   } catch {
     return false;
   }

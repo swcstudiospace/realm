@@ -9,6 +9,7 @@ import { BINDING_RECEIPT_DEFAULT_HOST, type BindingReceipt } from "../core/bindi
 import type { EventEmitter } from "../events/emitter.js";
 import { createEventFabric, emitReceiptVerdict, type ReceiptVerdictReport } from "../events/fabric.js";
 import { newCorrelationId } from "../observe/ids.js";
+import { HOST_IDS } from "../host/types.js";
 
 // Where the seam's records go. stateDir selects the production audit chain and events spool; audit and events replace them (test
 // seams). With none of the three there is nothing to record to, and the seam records nothing.
@@ -101,7 +102,7 @@ export function presentedHostOf(value: unknown): string | undefined {
     return undefined;
   }
   const host = (value as Partial<BindingReceipt>).host;
-  return typeof host === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(host) ? host : undefined;
+  return typeof host === "string" && (HOST_IDS as readonly string[]).includes(host) ? host : undefined;
 }
 
 // The digest a presented value carries when it has one, for the audit line: any 64-hex digest member, never the body.

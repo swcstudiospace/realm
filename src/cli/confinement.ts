@@ -44,13 +44,15 @@ import {
   parseConfinementGraph,
   renderConfinementOverlay,
 } from "../core/confinement-graph.js";
-import { makeRealmError, RealmError } from "../core/errors.js";
+import { makeRealmError } from "../core/errors.js";
 import { loadBasePolicyFile, loadPolicyFile, readConfinementParity } from "../core/policy.js";
 import type { Policy } from "../contract/validate.js";
 import { CONTROL_TIMEOUT_MS, DaemonAbsentError } from "../daemon/channel.js";
 import { buildConfinementProof } from "../daemon/confinement-proof.js";
 import { selectionOf } from "../daemon/client.js";
 import { parsePhaseVerifyArgs, runPhaseVerify } from "./confinement-verify.js";
+import { isAbsoluteWorkspace } from "./argv.js";
+import { isDaemonAbsentSocket, refusalCodeOf } from "./outcome.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 const CONFINEMENT_USAGE =
@@ -104,7 +106,7 @@ function parseWords(words: readonly string[]): Parsed | undefined {
     for (let index = 0; index < rest.length; index += 1) {
       const word = rest[index];
       const value = rest[index + 1];
-      if (word === "--workspace" && workspace === undefined && value?.startsWith("/") === true) {
+      if (word === "--workspace" && workspace === undefined && value !== undefined && isAbsoluteWorkspace(value)) {
         workspace = value;
       } else if (word === "--receipt" && receipt === undefined && value !== undefined) {
         receipt = value;
@@ -129,7 +131,7 @@ function parseWords(words: readonly string[]): Parsed | undefined {
       const value = rest[index + 1];
       if (word === "--json" && !json) {
         json = true;
-      } else if (word === "--workspace" && workspace === undefined && value?.startsWith("/") === true) {
+      } else if (word === "--workspace" && workspace === undefined && value !== undefined && isAbsoluteWorkspace(value)) {
         workspace = value;
         index += 1;
       } else if (word === "--verify" && verify === undefined && value !== undefined) {
@@ -145,7 +147,7 @@ function parseWords(words: readonly string[]): Parsed | undefined {
 }
 
 function refusal(error: unknown): CliResult {
-  const code = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+  const code = refusalCodeOf(error);
   return { exitCode: 1, stdout: `${code}\n`, stderr: `realm confinement: ${code}\n` };
 }
 
@@ -265,7 +267,7 @@ async function runProve(parsed: Extract<Parsed, { command: "prove" }>, deps: Con
       }
       proof = reply.result;
     } catch (error: unknown) {
-      if (!(error instanceof DaemonAbsentError)) {
+      if (!(error instanceof DaemonAbsentError) && !isDaemonAbsentSocket(error)) {
         throw error;
       }
       proof = await buildConfinementProof(
