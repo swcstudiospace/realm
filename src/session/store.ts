@@ -26,7 +26,7 @@ const DIRECTORY_MODE = 0o700;
 const RECORD_SUFFIX = ".json";
 
 // How long a quarantined record is kept before startup prunes it (F8), in milliseconds.
-export const QUARANTINE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const QUARANTINE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 // A stored record paired with the hash of the exact bytes it was read from. The hash
 // is the expected prior content for the next save: if another writer lands first, the
@@ -167,7 +167,7 @@ export class SessionStore {
       // session lands beside the earlier trace (<id>-1.json, <id>-2.json, ...), never over it.
       const stem = fileName.slice(0, -RECORD_SUFFIX.length);
       for (let attempt = 0; ; attempt += 1) {
-        const destName = attempt === 0 ? fileName : `${stem}-${attempt}${RECORD_SUFFIX}`;
+        const destName = attempt === 0 ? fileName : `${stem}-${String(attempt)}${RECORD_SUFFIX}`;
         const destVia = join(PROC_FD_DIR, String(quarantineFd), destName);
         try {
           linkSync(sourceVia, destVia);
