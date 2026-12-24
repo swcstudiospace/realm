@@ -1,13 +1,19 @@
-// Byte-proxy broker for a designated (session-wide) Muse SSH session (Phase 101 revised,
+// Filtering broker for a designated (session-wide) Muse SSH session (Phase 101 revised,
 // V18-FDPASS pivot). The trusted ssh-session process listens on a per-session socket under
-// /tmp and, for every accepted connection, dials the daemon control socket and pipes the
-// bytes both ways. Nothing is parsed: the daemon's per-frame capability gate stays the only
-// protocol check, unchanged. Where the kernel can restrict unix-socket connect (Landlock ABI
-// 9) the confined agent holds a unix CONNECT grant for this broker path only, never for the
-// daemon socket, so the broker process, outside the confined tree, is the sole dialer of the
-// daemon. Without that right there is no CONNECT leg and the broker is advisory only
-// (documented residual, audited by the caller).
-// This module imports node builtins and core only, so it adds nothing to the Omp closure.
+// /tmp and, for every accepted connection, dials the daemon control socket. The daemon trusts
+// same-user clients for methods that are not tool calls, so the broker fails closed on the
+// agent-to-daemon stream: it reads it as the control channel's newline-delimited frames and
+// forwards, byte for byte, only the frames the confined `realm mcp` / `realm acp` child sends
+// for its own workspace (see frameAllowed). Any other frame is never forwarded: it is answered
+// POLICY_DENIED under its id when one is readable, after the replies still owed by the daemon,
+// and the connection ends; with no readable id, or past the line cap, the connection is
+// destroyed. Daemon-to-agent bytes pass unchanged. Where the kernel can restrict unix-socket
+// connect (Landlock ABI 9) the confined agent holds a unix CONNECT grant for this broker path
+// only, never for the daemon socket, so the broker process, outside the confined tree, is the
+// sole dialer of the daemon. Without that right there is no CONNECT leg and the broker is
+// advisory only (documented residual, audited by the caller).
+// This module imports node builtins, core, the control wire format (src/daemon/channel.ts) and
+// the session paths it already depends on, so both ends read a frame by one set of rules.
 
 import { chmodSync, lstatSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -15,23 +21,29 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import { dialWithin } from "../core/timeout.js";
-import type { EnvironmentLike } from "../session/paths.js";
-
-// Mirrors isSessionId in src/session/paths.ts without importing it, so this module keeps its
-// node-plus-core import closure. A session id names the broker directory, so only this safe
-// file-name set may pass: no slash, dot or traversal segment can reach the path join.
-const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+import {
+  decodeRequest,
+  encodeReply,
+  isRecord,
+  MAX_CONTROL_LINE_BYTES,
+  parseControlSelection,
+  replyForMalformedLine,
+  type ControlId,
+  type ControlRequest,
+  type ControlSelection,
+} from "../daemon/channel.js";
+import { isSessionId, type EnvironmentLike } from "../session/paths.js";
 
 const BROKER_DIR_MODE = 0o700;
 const BROKER_SOCKET_MODE = 0o600;
-// Bound for one upstream dial and for the stale-dir liveness probe (mirrors the daemon
-// channel's socket bound without importing that module: the broker stays byte-transparent
-// and must not import framing).
+// Bound for one upstream dial and for the stale-dir liveness probe.
 const DIAL_TIMEOUT_MS = 5_000;
 const PROBE_TIMEOUT_MS = 1_000;
 
 export interface StartBrokerOptions {
   readonly sessionId: string;
+  // The canonical workspace root of the session: the only root a forwarded frame may name.
+  readonly workspaceRoot: string;
   readonly upstreamSocketPath: string;
   readonly tmpRoot?: string;
   readonly env?: EnvironmentLike;
@@ -167,7 +179,7 @@ export function brokerRuntimeDirFor(env?: EnvironmentLike): string | undefined {
 // root, is SCHEMA_INVALID.
 export function brokerSocketPathFor(sessionId: string, tmpRoot?: string, env?: EnvironmentLike): string {
   const root = resolveTmpRoot(tmpRoot, env);
-  if (!SESSION_ID_PATTERN.test(sessionId) || !root.startsWith("/")) {
+  if (!isSessionId(sessionId) || !root.startsWith("/")) {
     throw makeRealmError("SCHEMA_INVALID");
   }
   return join(root, `realm-broker-${sessionId}`, "broker.sock");
@@ -267,10 +279,114 @@ function closeServerQuietly(server: Server): Promise<void> {
   });
 }
 
+// The lease ops a host takes for itself (src/host/host-lease.ts). recover is the owner's, so it never passes.
+const CHILD_LEASE_OPS: readonly unknown[] = ["status", "acquire", "renew", "release"];
+
+// True for exactly the requests the confined stdio host sends (src/daemon/client.ts and the boot
+// path in src/cli/stdio-host.ts): status, up, tool, capability-attach, host-boot and lease, each
+// well-formed by the daemon's own frame check and naming no other workspace. A method not listed
+// here, including one added to the daemon later, is refused.
+function frameAllowed(request: ControlRequest, own: ControlSelection): boolean {
+  const { method, params } = request;
+  switch (method) {
+    case "status":
+    case "up":
+    case "tool":
+    case "capability-attach":
+    case "host-boot":
+    case "lease":
+      break;
+    default:
+      return false;
+  }
+  let selection: ControlSelection | null;
+  try {
+    selection = parseControlSelection(method, params).selection;
+  } catch {
+    return false;
+  }
+  if (!isRecord(params)) {
+    return false;
+  }
+  if (method === "up") {
+    // The child's up names its root and nothing else: no graph id or tenancy of its choosing.
+    return params["workspaceRoot"] === own.workspaceRoot && Object.keys(params).length === 1;
+  }
+  if (method === "host-boot") {
+    return true;
+  }
+  return (
+    selection !== null &&
+    selection.workspaceRoot === own.workspaceRoot &&
+    selection.sessionId === own.sessionId &&
+    // Another host label would attach under that host's grants.
+    (method !== "capability-attach" || params["host"] === "muse-ssh") &&
+    (method !== "lease" || CHILD_LEASE_OPS.includes(params["op"]))
+  );
+}
+
+// Judges one line (without its newline) as the daemon would read it. undefined forwards it; otherwise
+// the line is refused, under the returned id, or with no answer when the id is null.
+function refusalOf(line: Buffer, own: ControlSelection): { readonly id: ControlId | null } | undefined {
+  const text = line.toString("utf8");
+  let request: ControlRequest;
+  try {
+    request = decodeRequest(text);
+  } catch {
+    return { id: replyForMalformedLine(text)?.id ?? null };
+  }
+  return frameAllowed(request, own) ? undefined : { id: request.id };
+}
+
+// Splits the downstream stream into frames under the channel's line cap. Each allowed frame goes to
+// forward with its newline; the first refused one goes to refuse and everything after it is dropped.
+// An unterminated tail is never forwarded (the daemon would not dispatch it either).
+function frameFilter(
+  own: ControlSelection,
+  forward: (frame: Buffer) => void,
+  refuse: (id: ControlId | null) => void,
+): (chunk: Buffer) => void {
+  let parts: Buffer[] = [];
+  let size = 0;
+  let refused = false;
+  const stop = (id: ControlId | null): void => {
+    refused = true;
+    parts = [];
+    refuse(id);
+  };
+  return (chunk: Buffer): void => {
+    let start = 0;
+    while (!refused && start < chunk.length) {
+      const newline = chunk.indexOf(0x0a, start);
+      const end = newline === -1 ? chunk.length : newline;
+      size += end - start;
+      if (size > MAX_CONTROL_LINE_BYTES) {
+        stop(null);
+        return;
+      }
+      if (newline === -1) {
+        parts.push(chunk.subarray(start));
+        return;
+      }
+      const tail = chunk.subarray(start, newline + 1);
+      const frame = parts.length === 0 ? tail : Buffer.concat([...parts, tail]);
+      parts = [];
+      size = 0;
+      start = newline + 1;
+      const refusal = refusalOf(frame.subarray(0, -1), own);
+      if (refusal === undefined) {
+        forward(frame);
+      } else {
+        stop(refusal.id);
+      }
+    }
+  };
+}
+
 // Starts the broker for one session. The session directory is created at 0700 (stale
 // contents recovered, a live listener refused), the socket is bound at 0600, and every
-// accepted connection dials the upstream daemon socket within the dial bound and pipes
-// bytes both ways with half-close propagation. An upstream dial failure destroys the
+// accepted connection dials the upstream daemon socket within the dial bound, forwards
+// the allowed frames up and pipes the replies down, with half-close propagation. An upstream dial failure destroys the
 // downstream connection at once. close() destroys every active socket, closes the
 // listener and removes the socket and its directory; it is idempotent and never throws:
 // a cleanup failure must not mask the agent exit code (F-7).
@@ -285,7 +401,13 @@ export async function startBroker(options: StartBrokerOptions): Promise<BrokerHa
   const tmpRoot = resolveTmpRoot(options.tmpRoot, options.env);
   const socketPath = brokerSocketPathFor(options.sessionId, tmpRoot);
   const dialTimeoutMs = options.dialTimeoutMs ?? DIAL_TIMEOUT_MS;
-  if (!options.upstreamSocketPath.startsWith("/") || !(dialTimeoutMs > 0) || !Number.isFinite(dialTimeoutMs)) {
+  const own: ControlSelection = { workspaceRoot: options.workspaceRoot, sessionId: options.sessionId };
+  if (
+    !own.workspaceRoot.startsWith("/") ||
+    !options.upstreamSocketPath.startsWith("/") ||
+    !(dialTimeoutMs > 0) ||
+    !Number.isFinite(dialTimeoutMs)
+  ) {
     throw makeRealmError("SCHEMA_INVALID");
   }
   const dir = brokerDirFor(options.sessionId, tmpRoot);
@@ -312,6 +434,8 @@ export async function startBroker(options: StartBrokerOptions): Promise<BrokerHa
     let upstream: Socket | undefined;
     let downstreamEnded = false;
     let upstreamEnded = false;
+    // The POLICY_DENIED line owed to the client once the daemon's replies are through.
+    let denial = "";
     downstream.on("end", () => {
       if (!downstreamEnded) {
         downstreamEnded = true;
@@ -338,7 +462,7 @@ export async function startBroker(options: StartBrokerOptions): Promise<BrokerHa
         connected.on("end", () => {
           if (!upstreamEnded) {
             upstreamEnded = true;
-            downstream.end();
+            downstream.end(denial);
           }
         });
         connected.on("error", () => {
@@ -350,8 +474,30 @@ export async function startBroker(options: StartBrokerOptions): Promise<BrokerHa
             downstream.destroy();
           }
         });
-        downstream.pipe(connected, { end: true });
-        connected.pipe(downstream, { end: true });
+        connected.pipe(downstream, { end: false });
+        downstream.on(
+          "data",
+          frameFilter(
+            own,
+            (frame) => {
+              if (!connected.write(frame)) {
+                downstream.pause();
+                connected.once("drain", () => {
+                  downstream.resume();
+                });
+              }
+            },
+            (id) => {
+              if (id === null) {
+                downstream.destroy();
+                connected.destroy();
+                return;
+              }
+              denial = encodeReply({ id, error: { code: "POLICY_DENIED" } });
+              connected.end();
+            },
+          ),
+        );
         if (downstreamEnded) {
           connected.end();
         }

@@ -700,7 +700,7 @@ void test("ssh-session grants CONNECT to the broker path when the broker starts,
   );
   assert.equal(result.exitCode, 0);
   assert.equal(rec.calls.length, 1);
-  assert.deepEqual(brokerStarts, [{ sessionId: fx.sessionId, upstreamSocketPath: fx.socketPath, env: { HOME: fx.home, PATH: "/usr/bin", REALM_STATE_DIR: "/evil" } }]);
+  assert.deepEqual(brokerStarts, [{ sessionId: fx.sessionId, workspaceRoot: fx.workspace, upstreamSocketPath: fx.socketPath, env: { HOME: fx.home, PATH: "/usr/bin", REALM_STATE_DIR: "/evil" } }]);
   assert.deepEqual(
     rulesInputs.map((input: ConfinementInput) => input.controlSocket),
     [brokerSocketPathFor(fx.sessionId)],

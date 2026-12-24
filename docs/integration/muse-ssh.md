@@ -66,12 +66,25 @@ confinement for the session. The flag exists only on this confined
 muse-ssh path: the install recipe rendering and every unconfined host
 launch are unchanged.
 
-The broker is the byte proxy between the confined agent and the daemon
+The broker relays between the confined agent and the daemon
 (Phase 101 revised, `src/cli/ssh-broker.ts`). The trusted `ssh-session`
 process listens on a per-session socket and, for every accepted
-connection, dials the daemon control socket and pipes the bytes both
-ways. Nothing is parsed: the daemon's per-frame capability gate stays
-the only protocol check. Where the kernel can restrict unix-socket connect
+connection, dials the daemon control socket. It fails closed on requests:
+it reads them as control frames (one JSON object per line, at most 1 MiB)
+and forwards unchanged only what the agent's `realm mcp` or `realm acp`
+child sends for the session's own workspace:
+
+- `status`, `tool` and `capability-attach` (as host `muse-ssh`);
+- `up`, naming the workspace root only;
+- `lease` with `status`, `acquire`, `renew` or `release` (not `recover`);
+- `host-boot`, which names no workspace.
+
+Every other request, including `down`, `break-glass-approve`, any other
+control method and any request naming another workspace, never reaches the
+daemon. It is answered `POLICY_DENIED` when its id can be read, after the
+replies already owed, and the connection is closed; an unreadable or
+oversize line closes the connection without a reply. Daemon replies pass
+unchanged, and the daemon's per-frame capability gate still applies. Where the kernel can restrict unix-socket connect
 (Landlock ABI 9, Linux 7.1 or later, confirmed by a probe of the right
 itself) the confined agent holds a CONNECT grant for the broker path only,
 never for the daemon socket, so the broker process, outside the confined

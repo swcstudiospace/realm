@@ -100,7 +100,7 @@ export interface SshSessionOptions {
   // The CONNECT-right probe seam (tests only): replaces the launcher
   // --probe-connect-unix call.
   readonly probeLandlockConnectUnix?: ProbeLandlockConnectUnix;
-  // The byte-proxy broker seam (Phase 101 revised): starts the per-session broker between
+  // The filtering broker seam (Phase 101 revised): starts the per-session broker between
   // the confined agent and the daemon control socket. Absent: the real broker. Any start
   // failure (LOCK_CONFLICT from a live broker or squatter, or any setup error) fails the
   // session closed: it never degrades to a direct daemon CONNECT grant, keeping the broker
@@ -514,7 +514,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
     } finally {
       adopted.client.close();
     }
-    // The byte-proxy broker (Phase 101 revised): started only after the ACTIVE readback
+    // The filtering broker (Phase 101 revised): started only after the ACTIVE readback
     // passes, with the daemon control socket as its upstream. Any start failure fails
     // the session closed (outer catch) and never degrades to a direct daemon CONNECT
     // grant; the broker is the sole dialer. The admission line below therefore always
@@ -523,6 +523,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
     // environment variable is added for the child: it derives the broker path from its session id.
     const broker = await (options.startBroker ?? startBroker)({
       sessionId: selection.sessionId,
+      workspaceRoot: selection.workspaceRoot,
       upstreamSocketPath: input.socketPath,
       env: input.env,
     });

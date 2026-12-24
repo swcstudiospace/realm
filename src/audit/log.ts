@@ -124,7 +124,7 @@ export interface AuditEntryInput {
   // the policy accepted without unix-socket confinement: the agent can reach the user's
   // sockets, so that session is not a host boundary.
   readonly hostBoundary?: false;
-  // Optional byte-proxy broker state of a designated ssh-session admission (Phase 101
+  // Optional broker state of a designated ssh-session admission (Phase 101
   // revised): whether a running broker grants the CONNECT leg its socket. Written only on
   // that admission line beside the Landlock profile, so a degraded launch is on the record.
   readonly broker?: boolean;
