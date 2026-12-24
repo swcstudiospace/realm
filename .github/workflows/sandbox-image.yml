@@ -20,7 +20,8 @@ jobs:
   build-smoke:
     # Fork pull requests are skipped, as in ci.yml: this repository's own code is the only code that runs.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON(startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || toJSON(vars.CI_RUNNER || 'ubuntu-24.04')) }}
+    # Pinned: the normalised build flags (--timestamp with the SOURCE_DATE_EPOCH argument) are verified against this image's Podman.
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - name: Checkout
