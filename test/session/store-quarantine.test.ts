@@ -54,3 +54,18 @@ void test("quarantine: retention runs from quarantine time, not the record's ori
   assert.equal(store.pruneQuarantine(Date.now(), 1_000), 0, "a freshly quarantined long-lived record is retained");
   assert.deepEqual(store.listQuarantined(), ["session-old"]);
 });
+
+void test("quarantine: a session id ending in -<digits> is listed whole, and its re-quarantine still dedupes", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-digits-")));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const record = join(sessions, "session-123.json");
+  writeFileSync(record, "first\n");
+  store.quarantine("session-123");
+  assert.deepEqual(store.listQuarantined(), ["session-123"]);
+  writeFileSync(record, "second\n");
+  store.quarantine("session-123");
+  assert.deepEqual(store.listQuarantined(), ["session-123"]);
+});

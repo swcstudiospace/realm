@@ -180,3 +180,43 @@ void test("FF-K-6: the startup removes the clean-room staging copies of crashed 
   assert.equal(existsSync(join(staging, "c0000000000b")), false, "a copy with files is removed whole");
   assert.equal(reports[0]?.failures, 0);
 });
+
+void test("startup: a real SessionStore's quarantine prune runs bound and removes stale traces", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-prune-")));
+  scratchDirs.push(base);
+  const ws = join(base, "ws");
+  const stateDir = join(base, "state");
+  mkdirSync(ws, { recursive: true });
+  const quarantineDir = join(stateDir, "sessions", "quarantine");
+  mkdirSync(quarantineDir, { recursive: true });
+  const stale = join(quarantineDir, "stale.json");
+  writeFileSync(stale, "stale\n");
+  const old = new Date(Date.now() - 31 * 24 * HOUR_MS);
+  utimesSync(stale, old, old);
+  const policyPath = join(base, "policy.json");
+  writeFileSync(policyPath, JSON.stringify({ mode: "advisory", workspaceRoots: [ws] }));
+  const reports: StartupReport[] = [];
+  await runStartupMaintenance({
+    store: new SessionStore(stateDir),
+    reap: {
+      listCandidates: () => Promise.resolve([]),
+      verdict: () => ({ ok: true }),
+      remove: () => Promise.resolve(),
+      listSurvivors: () => Promise.resolve([]),
+    },
+    hydrate: () => Promise.reject(new Error("no session is adopted, so nothing is hydrated")),
+    serve: () => undefined,
+    pending: new Set<string>(),
+    policy: loadPolicyFile(policyPath),
+    stateDir,
+    now: () => Date.now(),
+    monotonicNow: () => performance.now(),
+    budgetMs: 60_000,
+    onReport: (report) => {
+      reports.push(report);
+    },
+  });
+  assert.equal(reports[0]?.quarantinePruned, 1, "the bound prune removed the stale trace");
+  assert.equal(reports[0]?.failures, 0);
+  assert.equal(existsSync(stale), false);
+});

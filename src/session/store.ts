@@ -221,7 +221,10 @@ export class SessionStore {
                 closeSync(destFd);
               }
             } catch (copyError: unknown) {
-              if (errnoOf(copyError) === "EEXIST") continue;
+              if (errnoOf(copyError) === "EEXIST") {
+                if (attempt === MAX_QUARANTINE_ATTEMPTS - 1) throw makeRealmError("CLEANUP_FAILED");
+                continue;
+              }
               // A partially written copy must not survive as a valid-looking record,
               // but unlink it only while it is still the inode this attempt made.
               if (created !== undefined) {
@@ -301,10 +304,26 @@ export class SessionStore {
     try {
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
       const via = join(PROC_FD_DIR, String(fd));
-      const ids = new Set<string>();
+      const stems: string[] = [];
       for (const entry of readdirSync(via, { withFileTypes: true })) {
         if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
-        const sessionId = entry.name.slice(0, -RECORD_SUFFIX.length).replace(/-\d+$/, "");
+        stems.push(entry.name.slice(0, -RECORD_SUFFIX.length));
+      }
+      // A retry suffix (-1..-99) is stripped only when the preceding trace is
+      // also present; otherwise -<digits> belongs to the session id itself.
+      const stemSet = new Set(stems);
+      const ids = new Set<string>();
+      for (const stem of stems) {
+        let sessionId = stem;
+        for (;;) {
+          const digits = /-(\d+)$/.exec(sessionId)?.[1];
+          if (digits === undefined) break;
+          const attemptNumber = Number(digits);
+          if (String(attemptNumber) !== digits || attemptNumber < 1 || attemptNumber > 99) break;
+          const base = sessionId.slice(0, sessionId.length - digits.length - 1);
+          if (!stemSet.has(base)) break;
+          sessionId = base;
+        }
         if (isSessionId(sessionId)) ids.add(sessionId);
       }
       return [...ids].sort();
