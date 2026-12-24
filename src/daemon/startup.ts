@@ -4,7 +4,7 @@
 // and the report they produce (CRASH-01, CRASH-02, CRASH-04).
 
 import { lstatSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { reconcileAuditLogs } from "../audit/reconcile.js";
 import type { Policy, SessionRecord } from "../contract/validate.js";
@@ -220,6 +220,16 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // The deadline counts from the end of the reap, as the sweep and the reconciliation have always been bounded. The hydration
   // below has its own bound (the controller's startup budget), so it is not counted against this one.
   const deadline = deps.monotonicNow() + deps.budgetMs;
+  // F-9: reserve the second half of the shared budget for the sweep/audit:
+  // the quarantine prune gets only the first half, so housekeeping cannot
+  // consume the whole deadline and starve the essential sweep.
+  let pruneDeadline = deadline;
+  try {
+    const pruneNow = deps.monotonicNow();
+    pruneDeadline = pruneNow + Math.max(0, Math.floor((deadline - pruneNow) / 2));
+  } catch {
+    pruneDeadline = deadline;
+  }
   let quarantinePruned = 0;
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
@@ -230,7 +240,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     let clockThrew = false;
     let beforeDeadline = false;
     try {
-      beforeDeadline = deps.monotonicNow() < deadline;
+      beforeDeadline = deps.monotonicNow() < pruneDeadline;
     } catch {
       clockThrew = true;
     }
@@ -252,7 +262,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           isPastDeadline: () => {
             let past: boolean;
             try {
-              past = deps.monotonicNow() >= deadline;
+              past = deps.monotonicNow() >= pruneDeadline;
             } catch (error: unknown) {
               // F-3: a throwing clock spent the deadline lookup itself; flag it
               // before rethrowing so the catch below counts STARTUP_BUDGET_EXCEEDED,
@@ -407,9 +417,19 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     };
     const boundedRoots = ceilingRoots.roots.filter((root) => !coveredByFull(root));
     const boundedCanon = boundedRoots.map((root) => canonicalOr(root));
-    const boundedExcludeDirs = fullCanon.filter((full) =>
+    const boundedExcludeCanon = fullCanon.filter((full) =>
       boundedCanon.some((bounded) => containsPath(bounded, full) && sameDevice(bounded, full)),
     );
+    // F-7: exclude by both the canonical spelling and the full root's own
+    // spelling, so a bounded walk whose child paths descend from a
+    // symlink-spelled root still matches an exclusion named canonically
+    // (and vice versa) instead of silently re-walking the full subtree.
+    const boundedExcludeDirs = [
+      ...new Set([
+        ...boundedExcludeCanon,
+        ...fullRoots.roots.filter((root) => boundedExcludeCanon.includes(canonicalOr(root))),
+      ]),
+    ];
     sweepRootList = [...fullRoots.roots, ...boundedRoots];
     // A root present in both scopes fails to bind only once: count a ceiling failureCode
     // only for a root the full scope does not already carry.
@@ -434,11 +454,12 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // unfinished instead of silently receiving no time.
       const seenOkPaths = new Set<string>();
       const audit = (entry: TempSweepAuditEntry): void => {
-        if (entry.outcome === "ok") {
-          const key = canonicalOr(entry.path);
-          if (seenOkPaths.has(key)) return;
-          seenOkPaths.add(key);
-        }
+        // F-16: dedupe every outcome by path across scopes, not only "ok":
+        // a path attempted in both scopes (exclusion mismatch) must not
+        // double-count unattributed files or audit lines.
+        const key = `${entry.outcome}:${canonicalOr(entry.path)}`;
+        if (seenOkPaths.has(key)) return;
+        seenOkPaths.add(key);
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
           unattributedTempFiles += 1;
@@ -847,7 +868,15 @@ function canonicalOr(candidate: string): string {
   try {
     return realpathSync(candidate);
   } catch {
-    return candidate;
+    // F-8: an unresolvable candidate still dedupes by its resolvable parent:
+    // spelling the same place through a symlinked parent and through the
+    // real parent share one key (parent realpath + basename), instead of
+    // each counting a separate bind failure.
+    try {
+      return join(realpathSync(dirname(candidate)), basename(candidate));
+    } catch {
+      return candidate;
+    }
   }
 }
 

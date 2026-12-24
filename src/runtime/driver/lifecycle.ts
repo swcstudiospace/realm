@@ -683,18 +683,21 @@ export class DriverLifecycle {
         // like any other non-record value below, never unevidenced.
         if (Array.isArray(value)) return true;
         if (isRecord(value)) {
-          // F-5: any field carrying a non-empty/non-null value is evidenced
-          // proof, under the five Cap* spellings or any other: capability
-          // proof under a different spelling (or an unrelated non-empty
-          // field) is still present evidence that liveCapabilityFailures
-          // counted as a failure, so treating only the Cap* names as proof
-          // waived a cap-drop failure on Running===false alone. Only a
-          // record whose every field is empty/whitespace/null/absent -- the
-          // placeholder synthesized when no Cap line was read -- is
-          // unevidenced.
-          return Object.values(value).some((entry) =>
-            typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null,
-          );
+          // F-5: only a capability field carrying a FAILING value is evidenced:
+          // a Cap* spelling (any case) whose mask is malformed or sets a bit.
+          // An unrelated non-empty field, or a Cap* mask that is all zeros,
+          // proves nothing liveCapabilityFailures counted as a failure, so it
+          // must not block the stopped-container deferral. A record with no
+          // such field -- the placeholder synthesized when no Cap line was
+          // read -- is unevidenced.
+          return Object.entries(value).some(([name, entry]) => {
+            if (!/^cap(?:inh|prm|eff|bnd|amb)$/i.test(name)) return false;
+            if (typeof entry === "string") {
+              const mask = entry.trim();
+              return mask !== "" && !/^0+$/.test(mask);
+            }
+            return entry !== undefined && entry !== null;
+          });
         }
         // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not
         // an absent proof: liveCapabilityFailures counts it as a failure, so
@@ -766,7 +769,14 @@ export class DriverLifecycle {
       const addEntry = (property: LifecycleProperty, live: boolean): void => {
         const prev = byProperty.get(property);
         const upgraded = live || prev?.live === true;
-        byProperty.set(property, { property, live: property === "cap-drop" && prev !== undefined && !prev.live ? false : upgraded });
+        // F-6: keep a verifyInspect cap-drop static only when it is actually
+        // evidenced; a placeholder-missing-caps cap-drop from verifyInspect
+        // alone upgrades to the live entry and can be deferred, instead of
+        // being misclassified static purely by insertion order.
+        byProperty.set(property, {
+          property,
+          live: property === "cap-drop" && prev !== undefined && !prev.live && evidenced(property) ? false : upgraded,
+        });
       };
       for (const property of verifyInspect(binding, attached)) addEntry(property, LIVE_VERIFY_PROPERTIES.has(property));
       for (const property of liveCapabilityFailures(attached)) addEntry(property as LifecycleProperty, true);

@@ -232,7 +232,10 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // fixed-width hex fields): a continuation fragment of a path containing a newline that
   // merely resembles a record (short address, variable-width fields) is joined to the
   // previous path instead of splitting it into a truncated fake record.
-  const RECORD_START = /^\s*[0-9a-fA-F]{16}:\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
+  // F-2: the address width is not guaranteed (32-bit kernels and %pK printing
+  // pad differently), so accept 1-16 hex digits; requiring exactly 16 made
+  // every real record a continuation of the header and collapsed resolution.
+  const RECORD_START = /^\s*[0-9a-fA-F]{1,16}:\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -241,8 +244,12 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   const records: string[] = [];
   const lines = text.split("\n");
   for (const [index, line] of lines.entries()) {
-    if (RECORD_START.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
+    if (RECORD_START.test(line) || /^\s*Num\s/.test(line)) {
       records.push(line);
+    } else if (records.length === 0) {
+      // F-2: leading garbage before the first header/record is not a record;
+      // seeding a fake record with it let its field 7 be taken as an inode.
+      continue;
     } else if (line !== "" || index < lines.length - 1) {
       // F-3: an empty continuation line is still part of the path (a path with
       // consecutive newlines, or one ending in a newline before the next
@@ -377,6 +384,11 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
     });
     return { storeOnly: hasStore && !hasSocket, socketOnly: hasSocket && !hasStore, complete: hasStore && hasSocket, store, socket };
   };
+  // F-3: a group that already bridged by directory in this phase never bridges
+  // again: pair order must not let a store-only group absorb a second
+  // socket-only stack (or a newly complete group bridge to a second complete
+  // stack) reusing the same directory.
+  const bridgedRoots = new Set<number>();
   processes.forEach((_process, index) => {
     for (let other = index + 1; other < processes.length; other += 1) {
       const aStore = storeDirs[index];
@@ -388,7 +400,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       }
       const ra = find(index);
       const rb = find(other);
-      if (ra === rb) continue;
+      if (ra === rb || bridgedRoots.has(ra) || bridgedRoots.has(rb)) continue;
       const a = currentFlags(ra);
       const b = currentFlags(rb);
       const crossOnly = (a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly);
@@ -426,6 +438,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
         // F-10: union by the roots resolved for this pair, not by raw indices
         // whose root may have changed during earlier inner-loop unions.
         union(ra, rb);
+        bridgedRoots.add(find(index));
       }
     }
   });
@@ -464,7 +477,9 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
     const path = key.slice(key.indexOf(":") + 1);
     if (kind === "driver" || kind === "control" || kind === "socket") {
       const name = basename(path);
-      if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME || name === "realm.sock") {
+      // F-4: generic realm.sock never bridges by directory; only the canonical
+      // driver/control sockets do (realm.sock still groups by exact key).
+      if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME) {
         const dir = dirname(path);
         if (dir !== path) dirs.add(dir);
       }

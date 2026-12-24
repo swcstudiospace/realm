@@ -209,7 +209,19 @@ export class SessionStore {
         destIdentity = undefined;
         try {
           linkSync(sourceVia, destVia);
-          destIdentity = { dev: sourceStat.dev, ino: sourceStat.ino };
+          // F-12: bind dest identity to the inode actually linked, opened
+          // through destVia, never assumed from sourceStat: a swapped final
+          // component must be the inode cleanup can unlink, and the source
+          // recheck below then fails closed on the swap.
+          try {
+            const destFdNow = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+            try {
+              const destNow = fstatSync(destFdNow);
+              destIdentity = { dev: destNow.dev, ino: destNow.ino };
+            } finally { closeSync(destFdNow); }
+          } catch {
+            destIdentity = { dev: sourceStat.dev, ino: sourceStat.ino };
+          }
           break;
         } catch (error: unknown) {
           const code = errnoOf(error);
@@ -308,9 +320,21 @@ export class SessionStore {
       }
       if (destVia === "") throw makeRealmError("CLEANUP_FAILED");
       // Unlink destVia only while it is still the copy this attempt created.
-      const unlinkDestIfOurs = (): void => {
-        if (destIdentity === undefined) return;
-        unlinkIfIdentity(destVia, destIdentity.dev, destIdentity.ino);
+      const unlinkDestIfOurs = (): boolean => {
+        if (destIdentity === undefined) return true;
+        if (unlinkIfIdentity(destVia, destIdentity.dev, destIdentity.ino)) return true;
+        // F-11: a swallowed unlinkIfIdentity failure must not leave our dest
+        // copy listed as a quarantined trace beside the live record. If the
+        // entry at destVia is still our inode, unlink it directly; if it is
+        // gone or a different inode, there is nothing of ours to drop.
+        const nowNamed = lstatIfPresent(destVia);
+        if (nowNamed === null || nowNamed.dev !== destIdentity.dev || nowNamed.ino !== destIdentity.ino) return true;
+        try {
+          unlinkSync(destVia);
+          return true;
+        } catch {
+          return false;
+        }
       };
       if (copiedBytes !== undefined) {
         // The copy is not atomic like the link: prove it holds exactly the source bytes
@@ -500,9 +524,12 @@ export class SessionStore {
       try {
         let exhausted = false;
         for (;;) {
-          if (examined >= maxEntries || isPastDeadline()) break;
+          if (isPastDeadline()) break;
           const entry = dirHandle.readSync();
           if (entry === null) { exhausted = true; break; }
+          // F-13: truncation only when a further entry exists beyond the bound;
+          // exactly maxEntries entries ends on null above, not spurious.
+          if (examined >= maxEntries) break;
           examined += 1;
           if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
           const via = join(viaDir, entry.name);

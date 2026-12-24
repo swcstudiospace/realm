@@ -27,6 +27,7 @@ import {
   lstatSync,
   openSync,
   opendirSync,
+  realpathSync,
   type Stats,
   unlinkSync,
 } from "node:fs";
@@ -140,7 +141,17 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     procFdDir: options.procFdDir ?? PROC_FD_DIR,
     maxEntries: options.maxEntries ?? DEFAULT_SWEEP_MAX_ENTRIES,
     maxDepth: options.maxDepth ?? Number.POSITIVE_INFINITY,
-    excludeDirs: new Set(options.excludeDirs ?? []),
+    // F-7: canonicalize exclusions so a symlink-spelled excluded directory
+    // matches child paths built from a bounded root's pinned real path.
+    excludeDirs: new Set(
+      (options.excludeDirs ?? []).flatMap((dir) => {
+        try {
+          return [dir, realpathSync(dir)];
+        } catch {
+          return [dir];
+        }
+      }),
+    ),
     deadlineMs: options.deadlineMs ?? DEFAULT_SWEEP_DEADLINE_MS,
     startedAt: performance.now(),
     removed: [],
