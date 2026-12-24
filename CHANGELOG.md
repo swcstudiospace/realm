@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.61] - 2026-12-24
+
+### Fixed
+- fix(confinement): probe the Landlock unix CONNECT right instead of inferring it from the ABI (#462) (e55d4880)
+
 ## [0.18.60] - 2026-12-24
 
 ### Maintenance
