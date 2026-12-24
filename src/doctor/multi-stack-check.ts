@@ -270,7 +270,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // Directory bridge, cross-kind only: a store beside a socket in the same directory joins
   // its gateway to that socket's holder. Two sockets merely sharing a directory (two stacks
   // reusing one run directory under different socket names) never merge on directory alone.
-  processes.forEach((process, index) => {
+  processes.forEach((_process, index) => {
     for (let other = index + 1; other < processes.length; other += 1) {
       const a = processes[index];
       const b = processes[other];
