@@ -448,7 +448,10 @@ export function connectDaemon(
       held.token = undefined;
       held.offUntilMs = at + MODE_OFF_MEMORY_MS;
     };
-    const unknownShape = (error: unknown): boolean => error instanceof RealmError && error.code === "SCHEMA_INVALID";
+    // A transport failure (no daemon reply received) is not an old-daemon shape refusal: retrying bare would
+    // send a second minting attach after a reply whose loss proves nothing about whether a token was minted.
+    const unknownShape = (error: unknown): boolean =>
+      error instanceof RealmError && error.code === "SCHEMA_INVALID" && !transportFailures.has(error);
     let answer: unknown;
     try {
       answer = await sendMinting(opening);
@@ -571,14 +574,19 @@ export function connectDaemon(
           held.token = undefined;
         }
         let fresh: string | undefined;
+        const attempt = tokenForCall();
         try {
-          fresh = await tokenForCall();
+          fresh = await attempt;
         } catch {
           // A concurrent attach that predated this refusal failed: attach afresh rather than failing this call.
           if (held.token === token) {
             held.token = undefined;
           }
-          held.pending = undefined;
+          // Clear pending only when it still holds the failed attempt: a concurrent call may already have
+          // started a replacement attach, which a blind clear would orphan into a second concurrent attach.
+          if (held.pending === attempt) {
+            held.pending = undefined;
+          }
           fresh = await tokenForCall();
         }
         if (fresh !== undefined && fresh === token) {
@@ -587,7 +595,9 @@ export function connectDaemon(
           if (held.token === fresh) {
             held.token = undefined;
           }
-          held.pending = undefined;
+          if (held.pending === attempt) {
+            held.pending = undefined;
+          }
           fresh = await tokenForCall();
         }
         result = await send(fresh);

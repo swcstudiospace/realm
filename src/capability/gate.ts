@@ -304,8 +304,10 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
       if (step.signature !== undefined) {
         deny("siws-challenge");
       }
+      // Purge expired challenges before counting, so abandoned entries from dead client instances cannot
+      // permanently exhaust the caps for this pair once their TTL has passed.
       for (const [staleKey, stale] of pending) {
-        if (stale.fields.expirationSeconds < nowSeconds) {
+        if (stale.fields.expirationSeconds <= nowSeconds) {
           pending.delete(staleKey);
         }
       }

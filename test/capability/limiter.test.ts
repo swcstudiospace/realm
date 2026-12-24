@@ -80,7 +80,7 @@ void test("keyed buckets are bounded: the least recently used bucket is evicted 
   for (let index = 0; index < 1024; index += 1) {
     keyed.take(`k${index}`);
   }
-  assert.equal(drain({ take: () => keyed.take("old") }), 60, "the evicted bucket starts full again");
+  assert.equal(drain({ take: () => keyed.take("old") }), 0, "an evicted spent bucket stays spent: flooding distinct keys cannot refill it");
   assert.equal(drain({ take: () => keyed.take("k1023") }), 59, "a recent bucket keeps its spent credit");
 });
 
