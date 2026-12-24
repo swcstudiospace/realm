@@ -4,7 +4,8 @@
 // (a `file:` workspace or path dependency) or declare a dependency on a `file:`, `link:` or git source. Re-hashing a
 // tarball against its integrity value is deliberately out of scope here; `npm ci` does that on every install.
 // A pnpm-lock.yaml beside it (the Bazel npm translation installs from that file, see docs/bazel.md) must lock exactly
-// the same name@version set with the same integrity values, and may resolve a package by integrity only.
+// the same name@version set with the same integrity values, may resolve a package by integrity only, and may link only
+// the dependency edges package-lock.json has.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,49 +92,137 @@ function lockedPackages(lock) {
   return locked;
 }
 
-// Returns the violations of a pnpm-lock.yaml text against a parsed package-lock.json. It reads only the shape
-// `pnpm import` writes and rejects every other line of the `packages` section, so no YAML spelling passes unread.
-export function checkPnpmLock(lock, text) {
-  const violations = [];
-  const lines = text.split(/\r?\n/);
-  const start = lines.indexOf("packages:");
-  if (start === -1 || lines.lastIndexOf("packages:") !== start || lines.some((line) => line.startsWith("---"))) {
-    return [{ entry: "", reason: "pnpm-lock.yaml must be one document with exactly one packages section" }];
-  }
-  const locked = lockedPackages(lock);
-  const seen = new Map();
-  let key;
-  for (const line of lines.slice(start + 1)) {
+const PNPM_SECTIONS = ["lockfileVersion", "settings", "importers", "packages", "snapshots"];
+const PNPM_DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies"];
+// The YAML subset `pnpm import` writes: two-space block mappings and lists, plain or single-quoted keys, and one-line
+// values. Comments, anchors, tags, double quotes and multi-line scalars do not match.
+const PNPM_LINE =
+  /^((?: {2})*)(?:- ('[^']*'|[^\s'"#&*!|>%?{}[\]][^\s#]*)|('[^']*'|[^\s'"#&*!|>%?{}[\],<-][^\s'"#{}[\]]*):(?: ('[^']*'|\{(?:[^{}[\]'"#]|'[^']*')*\}|\[[^{}[\]'"#]*\]|[^\s'"#&*!|>%?{}[\]][^#]*))?)$/;
+
+const unquote = (word) => (word.startsWith("'") ? word.slice(1, -1) : word);
+
+// Parses pnpm-lock.yaml into nested Maps (a list is a Map keyed by its items). Every line must be in the subset, so
+// that no YAML spelling reaches the Bazel translation unread; the first line outside it is returned as `error`.
+function parsePnpm(text) {
+  const root = new Map();
+  const stack = [root];
+  for (const line of text.split(/\r?\n/)) {
     if (line === "") {
       continue;
     }
-    if (!line.startsWith(" ")) {
-      break;
+    const match = /[\t\r\u0085\u2028\u2029]/.test(line) ? null : PNPM_LINE.exec(line);
+    const depth = match ? match[1].length / 2 : -1;
+    // The stack holds the open maps, so only a key with no value may be followed by a line one level deeper.
+    if (!match || depth >= stack.length) {
+      return { error: `unsupported pnpm-lock.yaml line: ${line.trim()}` };
     }
-    const header = /^ {2}(?:'([^']+)'|([^\s'"{}&*?][^\s{}]*)):$/.exec(line);
-    if (header) {
-      key = header[1] ?? header[2];
-      if (seen.has(key)) {
-        violations.push({ entry: key, reason: "listed twice in pnpm-lock.yaml" });
-      }
-      seen.set(key, false);
-      continue;
+    stack.length = depth + 1;
+    const node = stack[depth];
+    const key = unquote(match[2] ?? match[3]);
+    if (node.has(key)) {
+      return { error: `${key} is listed twice in pnpm-lock.yaml` };
     }
-    const resolution = /^ {4}resolution: \{integrity: (sha512-[A-Za-z0-9+/]{86}==)\}$/.exec(line);
-    if (resolution && key !== undefined) {
-      seen.set(key, true);
-      if (!locked.has(key)) {
-        violations.push({ entry: key, reason: "in pnpm-lock.yaml but not in package-lock.json" });
-      } else if (locked.get(key) !== resolution[1]) {
-        violations.push({ entry: key, reason: "integrity differs between pnpm-lock.yaml and package-lock.json" });
-      }
-    } else if (!/^ {4}/.test(line) || /resolution|<</.test(line)) {
-      violations.push({ entry: key ?? "", reason: `unsupported pnpm-lock.yaml line: ${line.trim()}` });
+    const opened = match[2] === undefined && match[4] === undefined;
+    const value = opened ? new Map() : (match[4] ?? true);
+    node.set(key, value);
+    if (opened) {
+      stack.push(value);
     }
   }
-  for (const [name, resolved] of seen) {
-    if (!resolved) {
-      violations.push({ entry: name, reason: "pnpm-lock.yaml entry has no integrity-only resolution" });
+  return { root };
+}
+
+const asMap = (value) => (value instanceof Map ? value : new Map());
+// A snapshot key or reference without its peer suffix: `a@1.0.0(b@2.0.0)` names a@1.0.0.
+const withoutPeers = (ref) => ref.split("(", 1)[0];
+
+// The package-lock.json version that `name` resolves to from the package at `path`, by Node's resolution order.
+function resolvedVersion(packages, path, name) {
+  for (let base = path; ; base = base.slice(0, Math.max(0, base.lastIndexOf("/node_modules/")))) {
+    const found = packages[base === "" ? `node_modules/${name}` : `${base}/node_modules/${name}`];
+    if (found !== undefined || base === "") {
+      return found?.version;
+    }
+  }
+}
+
+// The importer and snapshot sections decide what the translation links into node_modules.
+function checkPnpmGraph(lock, importers, snapshots) {
+  const violations = [];
+  const packages = isRecord(lock) && isRecord(lock.packages) ? lock.packages : {};
+  const direct = new Set(PNPM_DEPENDENCY_FIELDS.flatMap((field) => Object.keys(packages[""]?.[field] ?? {})));
+  for (const [importer, sections] of importers) {
+    if (importer !== ".") {
+      violations.push({ entry: importer, reason: "pnpm-lock.yaml may only have the root importer" });
+      continue;
+    }
+    for (const [field, deps] of asMap(sections)) {
+      if (!PNPM_DEPENDENCY_FIELDS.includes(field)) {
+        violations.push({ entry: field, reason: "unsupported pnpm-lock.yaml importer field" });
+        continue;
+      }
+      for (const [name, dep] of asMap(deps)) {
+        const version = asMap(dep).get("version");
+        if (!direct.delete(name) || typeof version !== "string" || withoutPeers(unquote(version)) !== resolvedVersion(packages, "", name)) {
+          violations.push({ entry: name, reason: "pnpm-lock.yaml importer differs from package-lock.json" });
+        }
+      }
+    }
+  }
+  for (const name of direct) {
+    violations.push({ entry: name, reason: "root dependency missing from the pnpm-lock.yaml importer" });
+  }
+  const paths = new Map();
+  for (const [path, meta] of Object.entries(packages)) {
+    if (path !== "" && isRecord(meta)) {
+      const name = meta.name ?? path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
+      const id = `${name}@${String(meta.version)}`;
+      paths.set(id, [...(paths.get(id) ?? []), path]);
+    }
+  }
+  for (const [key, snapshot] of snapshots) {
+    const from = paths.get(withoutPeers(key));
+    if (from === undefined) {
+      violations.push({ entry: key, reason: "pnpm-lock.yaml snapshot of a package that package-lock.json does not lock" });
+      continue;
+    }
+    for (const field of ["dependencies", "optionalDependencies"]) {
+      for (const [name, ref] of asMap(asMap(snapshot).get(field))) {
+        const version = typeof ref === "string" ? withoutPeers(unquote(ref)) : undefined;
+        if (version === undefined || !from.some((path) => resolvedVersion(packages, path, name) === version)) {
+          violations.push({ entry: key, reason: `pnpm-lock.yaml links ${name} to a version package-lock.json does not` });
+        }
+      }
+    }
+  }
+  return violations;
+}
+
+// Returns the violations of a pnpm-lock.yaml text against a parsed package-lock.json.
+export function checkPnpmLock(lock, text) {
+  const { root, error } = parsePnpm(text);
+  if (error !== undefined) {
+    return [{ entry: "", reason: error }];
+  }
+  if (!root.has("packages")) {
+    return [{ entry: "", reason: "pnpm-lock.yaml has no packages section" }];
+  }
+  const violations = [];
+  for (const section of root.keys()) {
+    if (!PNPM_SECTIONS.includes(section)) {
+      violations.push({ entry: section, reason: "unsupported pnpm-lock.yaml section" });
+    }
+  }
+  const locked = lockedPackages(lock);
+  const seen = asMap(root.get("packages"));
+  for (const [key, meta] of seen) {
+    const resolution = /^\{integrity: (sha512-[A-Za-z0-9+/]{86}==)\}$/.exec(String(asMap(meta).get("resolution")));
+    if (!resolution) {
+      violations.push({ entry: key, reason: "pnpm-lock.yaml entry has no integrity-only resolution" });
+    } else if (!locked.has(key)) {
+      violations.push({ entry: key, reason: "in pnpm-lock.yaml but not in package-lock.json" });
+    } else if (locked.get(key) !== resolution[1]) {
+      violations.push({ entry: key, reason: "integrity differs between pnpm-lock.yaml and package-lock.json" });
     }
   }
   for (const name of locked.keys()) {
@@ -141,6 +230,7 @@ export function checkPnpmLock(lock, text) {
       violations.push({ entry: name, reason: "in package-lock.json but not in pnpm-lock.yaml (run `pnpm import`)" });
     }
   }
+  violations.push(...checkPnpmGraph(lock, asMap(root.get("importers")), asMap(root.get("snapshots"))));
   return violations;
 }
 

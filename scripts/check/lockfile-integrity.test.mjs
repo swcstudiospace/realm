@@ -201,3 +201,25 @@ test("a pnpm lock must lock the same packages and integrity values, by integrity
   assert.deepEqual(reasons(pnpm(b)), ["a@1.0.0"]);
   assert.notDeepEqual(reasons("lockfileVersion: '9.0'\n"), []);
 });
+
+test("a pnpm lock may link only the edges package-lock.json has, and no line it cannot read", () => {
+  const at = (name, version, extra = {}) => ({ version, resolved: registry(name, version), integrity: INTEGRITY, ...extra });
+  const lock = lockOf({
+    "node_modules/a": at("a", "1.0.0", { dependencies: { b: "^2.0.0" } }),
+    "node_modules/a/node_modules/b": at("b", "2.0.0"),
+    "node_modules/b": at("b", "1.0.0"),
+  });
+  lock.packages[""].dependencies = { a: "1.0.0", b: "1.0.0" };
+  const entry = (key) => `  ${key}:\n    resolution: {integrity: ${INTEGRITY}}\n`;
+  const pnpm = ({ direct = "1.0.0", edge = "2.0.0", extra = "" } = {}) =>
+    `importers:\n  .:\n    dependencies:\n      a:\n        version: 1.0.0\n      b:\n        version: ${direct}\n` +
+    `packages:\n${entry("a@1.0.0")}${entry("b@1.0.0")}${entry("b@2.0.0")}${extra}` +
+    `snapshots:\n  a@1.0.0:\n    dependencies:\n      b: ${edge}\n`;
+  const reasons = (text) => checkPnpmLock(lock, text).map(({ entry: name }) => name);
+
+  assert.deepEqual(reasons(pnpm()), []);
+  assert.deepEqual(reasons(pnpm({ direct: "2.0.0" })), ["b"]);
+  assert.deepEqual(reasons(pnpm({ edge: "1.0.0" })), ["a@1.0.0"]);
+  assert.notDeepEqual(reasons(pnpm({ extra: `# hidden\n${entry("c@1.0.0")}` })), []);
+  assert.notDeepEqual(reasons(`${pnpm()}patchedDependencies:\n  a@1.0.0: x\n`), []);
+});

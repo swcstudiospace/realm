@@ -64,8 +64,9 @@ pnpm import   # writes pnpm-lock.yaml from package-lock.json
 ```
 
 `scripts/check/lockfile-integrity.mjs` (part of `npm run check:gates`) fails when the two lockfiles differ in
-their `name@version` set or integrity values, or when a `pnpm-lock.yaml` entry resolves by anything but
-integrity.
+their `name@version` set or integrity values, when a `pnpm-lock.yaml` entry resolves by anything but
+integrity, or when its `importers` or `snapshots` link a version that `package-lock.json` does not. It reads
+only the YAML subset `pnpm import` writes, so comments and other sections fail too.
 
 `pnpm-workspace.yaml` carries the one lifecycle-script approval the translation verifies
 (`allowBuilds: { protobufjs: true }` — protobufjs is the only lockfile package with an install script).
