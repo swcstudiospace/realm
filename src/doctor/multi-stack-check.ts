@@ -177,10 +177,12 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   }
   const paths = new Map<string, string>();
   for (const line of text.split("\n")) {
-    const fields = line.trim().split(/\s+/);
-    const inode = fields[6];
-    const path = fields[7];
-    if (inode === undefined || path === undefined || !/^\d+$/.test(inode)) {
+    // The bound path is the remainder of the line after the inode field, so a path
+    // containing a space is kept whole instead of truncating at the first space.
+    const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+)\s+(\S[\s\S]*?)\s*$/.exec(line);
+    const inode = match?.[1];
+    const path = match?.[2];
+    if (inode === undefined || path === undefined) {
       continue;
     }
     const name = basename(path);

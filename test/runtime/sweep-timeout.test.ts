@@ -337,3 +337,73 @@ void test("RT-08: a removal that outlasts the sweep bound leaves its container l
   await assertCode(sweep, "REALM_STOPPING");
   assert.equal(present.size, 1, "the container survived the bound");
 });
+
+void test("temp-sweep maxDepth: files at POLICY_SWEEP_MAX_DEPTH are removed, beyond are kept, walk not truncated", async (t) => {
+  const fs = await import("node:fs");
+  const { sweepOrphanTempFiles } = await import("../../src/fs/temp-sweep.js");
+  const { POLICY_SWEEP_MAX_DEPTH } = await import("../../src/daemon/startup.js");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-sweep-depth-")));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const aged = (dir: string): string => {
+    fs.mkdirSync(dir, { recursive: true });
+    const file = join(dir, ".x.realm-tmp-0123456789abcdef");
+    fs.writeFileSync(file, "partial");
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(file, hourAgo, hourAgo);
+    return file;
+  };
+  const atBound = aged(join(root, "a", "b"));
+  const beyond = aged(join(root, "a", "b", "c"));
+  const result = sweepOrphanTempFiles([root], {
+    now: Date.now(), minAgeMs: 60_000, ownerUid: process.getuid?.() ?? 0, audit: () => {},
+    maxDepth: POLICY_SWEEP_MAX_DEPTH,
+  });
+  assert.equal(fs.existsSync(atBound), false);
+  assert.equal(fs.existsSync(beyond), true);
+  assert.equal(result.truncated, false);
+  assert.deepEqual(result.unfinishedRoots, []);
+});
+
+void test("startup maintenanceComplete: bounded ceiling walk reaching its depth bound is complete", async (t) => {
+  const fs = await import("node:fs");
+  const { performance } = await import("node:perf_hooks");
+  const { runStartupMaintenance, type StartupReport } = await import("../../src/daemon/startup.js");
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-depth-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const stateDir = join(base, "state");
+  const ceiling = join(base, "ceiling");
+  for (const dir of [join(stateDir, "sessions"), join(stateDir, "runtime"), join(stateDir, "audit"), ceiling]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const aged = (dir: string): string => {
+    fs.mkdirSync(dir, { recursive: true });
+    const file = join(dir, ".x.realm-tmp-0123456789abcdef");
+    fs.writeFileSync(file, "partial");
+    const hourAgo = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(file, hourAgo, hourAgo);
+    return file;
+  };
+  const atBound = aged(join(ceiling, "a", "b"));
+  const beyond = aged(join(ceiling, "a", "b", "c", "d"));
+  let report: StartupReport | undefined;
+  const deps = {
+    store: { list: () => [], load: () => null, delete: () => {}, quarantine: () => {} },
+    reap: { listCandidates: async () => [], verdict: async () => ({}), remove: async () => {}, listSurvivors: async () => [] },
+    hydrate: async () => { throw new Error("no adopted sessions"); },
+    serve: () => {},
+    pending: new Set<string>(),
+    policy: { workspaceRoots: [ceiling], startupBudgetMs: 1_000 },
+    stateDir,
+    now: () => Date.now(),
+    monotonicNow: () => performance.now(),
+    budgetMs: 10_000,
+    onReport: (value: StartupReport) => { report = value; },
+  } as unknown as Parameters<typeof runStartupMaintenance>[0];
+  await runStartupMaintenance(deps);
+  assert.ok(report);
+  assert.equal(report.maintenanceComplete, true);
+  assert.equal(report.truncated, false);
+  assert.deepEqual(report.unfinishedSweepRoots, []);
+  assert.equal(fs.existsSync(atBound), false);
+  assert.equal(fs.existsSync(beyond), true);
+});

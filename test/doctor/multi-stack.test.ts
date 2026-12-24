@@ -295,3 +295,28 @@ void test("multi-stack: a scratch stack beside a real-shaped stack under one acc
   assert.equal(result.status, "fail");
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
+
+void test("multi-stack: a bound socket path containing a space is resolved whole from net/unix and groups one stack", async (t) => {
+  const { root, procDir } = fixture(t);
+  const state = join(root, "state dir");
+  const store = join(state, "gateway", "openshell.db");
+  const driverSock = join(state, "gateway", "driver.sock");
+  const controlSock = join(state, "run", "control.sock");
+  addProcess(procDir, "101", GATEWAY_ARGV, [store]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  addProcess(procDir, "103", DAEMON_ARGV, ["socket:[42514]", "socket:[47690]"]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    [
+      "Num       RefCount Protocol Flags    Type St Inode Path",
+      `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${driverSock}`,
+      `0000000000000000: 00000003 00000000 00000000 0001 03 42514 ${driverSock}`,
+      `0000000000000000: 00000002 00000000 00010000 0001 01 47690 ${controlSock}`,
+      "",
+    ].join("\n"),
+  );
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});

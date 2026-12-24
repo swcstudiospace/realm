@@ -17,7 +17,7 @@ import { withTimeout } from "../../core/timeout.js";
 import { bindRoot, isInsideRoot } from "../../fs/root.js";
 import { readWorkspaceEntry, verifyWorkspaceEntry } from "../../session/workspace-registry.js";
 import { attachRuntimeEvidence } from "../create-evidence.js";
-import { LIVE_PROPERTIES, liveCapabilityFailures, readHostProcStatus, type LiveProperty } from "../kernel-caps.js";
+import { KERNEL_STATUS_FIELD, LIVE_PROPERTIES, liveCapabilityFailures, readHostProcStatus, type LiveProperty } from "../kernel-caps.js";
 import { readHostOciConfig } from "../seccomp-evidence.js";
 import {
   channelOptionFailures,
@@ -665,21 +665,28 @@ export class DriverLifecycle {
   private verificationFailure(inspect: LibpodInspect, binding: HardeningBinding): AdoptionCause | undefined {
     try {
       const attached = attachRuntimeEvidence(inspect, this.readOciConfig, this.readProcStatus);
-      const all: readonly LifecycleProperty[] = [
-        ...verifyInspect(binding, attached),
-        ...liveCapabilityFailures(attached),
-        ...postCreateFailures(inspect),
+      // The live-process properties read the init process's /proc status. Only an explicitly
+      // present State with Running===false defers the live failures that rest on missing
+      // evidence (no process to read after a host reboot stops every container); an unknown
+      // run state (missing/malformed State, Running not exactly true/false) fails closed, and
+      // a live failure proved by attached evidence (a read status with a bad Seccomp/
+      // NoNewPrivs field, or attached capability sets with a bit set) is never waived. The
+      // deferral is not a waiver: an adopted stopped container is restarted through
+      // restartAdopted, whose startAndVerify runs the full check set on the running container.
+      const explicitlyStopped = isExplicitlyStoppedInspect(inspect);
+      const kernelStatus: unknown = attached[KERNEL_STATUS_FIELD];
+      const evidenced = (property: LifecycleProperty): boolean =>
+        property === "cap-drop"
+          ? isRecord(attached["KernelCaps"])
+          : isRecord(kernelStatus) && typeof kernelStatus[property === "live-seccomp" ? "Seccomp" : "NoNewPrivs"] === "string";
+      const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [
+        ...verifyInspect(binding, attached).map((property) => ({ property, live: LIVE_VERIFY_PROPERTIES.has(property) })),
+        ...liveCapabilityFailures(attached).map((property) => ({ property: property as LifecycleProperty, live: true })),
+        ...postCreateFailures(inspect).map((property) => ({ property, live: false })),
       ];
-      // The live-process properties (live-seccomp, live-no-new-privs, cap-drop) read the container init
-      // process's /proc status. A container that is not running — every sandbox container after a host
-      // reboot, which stops them all — has no init process to read (State.Pid is 0), so those properties
-      // can never hold at adoption time and every survivor was removed with cause=live-seccomp
-      // (2026-12-24 boot: 7 of 9 removals). They are not waived: an adopted stopped container is never
-      // registered or used until rebuildRegistry restarts it through restartAdopted, whose
-      // startAndVerify runs the full check set — live properties included — against the running
-      // container and removes it on any failure. A container that IS running at adoption keeps the
-      // live checks here, exactly as before.
-      const failed = isRunningInspect(inspect) ? all : all.filter((property) => !LIVE_PROCESS_PROPERTIES.has(property));
+      const failed = entries
+        .filter((entry) => !(explicitlyStopped && entry.live && !evidenced(entry.property)))
+        .map((entry) => entry.property);
       return failed[0];
     } catch (error: unknown) {
       return asRealmError(error).code;
@@ -711,16 +718,17 @@ export class DriverLifecycle {
   }
 }
 
-// The hardening properties that read the live init process of a container (its /proc status):
-// the seccomp mode, the no_new_privs flag and the capability sets. They can only be proven
-// against a running container; see verificationFailure.
-const LIVE_PROCESS_PROPERTIES: ReadonlySet<LifecycleProperty> = new Set(["live-seccomp", "live-no-new-privs", "cap-drop"]);
+// The verifier properties that read the live init process of a container (its /proc status):
+// the seccomp mode and the no_new_privs flag. cap-drop (the live capability proof) is likewise
+// live-only and is added as a live entry in verificationFailure; see there.
+const LIVE_VERIFY_PROPERTIES: ReadonlySet<LifecycleProperty> = new Set(["live-seccomp", "live-no-new-privs"]);
 
-// True when the inspect reports a running container. Anything else (a missing or malformed
-// State, Running not exactly true) is not running, as session-execution's isRunning judges it.
-function isRunningInspect(inspect: LibpodInspect): boolean {
+// True only when the inspect explicitly reports a stopped container: a present State record
+// whose Running is exactly false. A missing or malformed State, or any other Running value,
+// is unknown and fails closed in verificationFailure.
+function isExplicitlyStoppedInspect(inspect: LibpodInspect): boolean {
   const state: unknown = inspect["State"];
-  return isRecord(state) && state["Running"] === true;
+  return isRecord(state) && state["Running"] === false;
 }
 
 // The catalogue code of a RealmError, or undefined for any other error.

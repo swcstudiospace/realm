@@ -292,8 +292,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const ceilingRoots = sweepRootsOf(deps.policy.workspaceRoots, deps.stateDir, undefined, false);
     const boundedRoots = ceilingRoots.roots.filter((root) => !fullRoots.roots.includes(root));
     sweepRootList = [...fullRoots.roots, ...boundedRoots];
-    failures += fullRoots.failureCodes.length + ceilingRoots.failureCodes.length;
-    failureCodes.push(...fullRoots.failureCodes, ...ceilingRoots.failureCodes);
+    // A root present in both scopes fails to bind only once: count a ceiling failureCode
+    // only for a root the full scope does not already carry.
+    const ceilingFailureCodes = ceilingRoots.failureByRoot
+      .filter((failure) => !fullRoots.roots.includes(failure.root))
+      .map((failure) => failure.code);
+    failures += fullRoots.failureCodes.length + ceilingFailureCodes.length;
+    failureCodes.push(...fullRoots.failureCodes, ...ceilingFailureCodes);
     if (ownerUid === undefined) {
       // Without a uid the owner rule cannot be applied, so nothing is removed; the report counts the gap and every root is unwalked.
       failures += 1;
@@ -557,6 +562,7 @@ export function sweepRootsOf(
   const bound: PinnedRoot[] = [];
   const roots: string[] = [];
   const failureCodes: ErrorCode[] = [];
+  const failureByRoot: { readonly root: string; readonly code: ErrorCode }[] = [];
   for (const candidate of candidates) {
     if (isAbsent(candidate)) {
       continue;
@@ -566,6 +572,7 @@ export function sweepRootsOf(
       pinned = bindRoot(candidate);
     } catch (error: unknown) {
       failureCodes.push(codeOf(error));
+      failureByRoot.push({ root: candidate, code: codeOf(error) });
       roots.push(candidate);
       continue;
     }
@@ -577,6 +584,7 @@ export function sweepRootsOf(
       const relation = deviceRelation(deviceOf, earlier.realPath, pinned.realPath);
       if (!relation.known) {
         failureCodes.push(relation.failure);
+        failureByRoot.push({ root: pinned.realPath, code: relation.failure });
       } else if (relation.same) {
         covered = true;
         break;
@@ -588,7 +596,7 @@ export function sweepRootsOf(
     bound.push(pinned);
     roots.push(pinned.realPath);
   }
-  return { roots, failureCodes };
+  return { roots, failureCodes, failureByRoot };
 }
 
 // Whether nothing is at the path. Only ENOENT counts: any other stat failure is left to bindRoot, which counts it as before.
@@ -605,6 +613,9 @@ function isAbsent(path: string): boolean {
 export interface SweepRoots {
   readonly roots: readonly string[];
   readonly failureCodes: readonly ErrorCode[];
+  // Each failureCode with the root it belongs to, so a caller walking overlapping root
+  // scopes can count a shared root's failure only once.
+  readonly failureByRoot: readonly { readonly root: string; readonly code: ErrorCode }[];
 }
 
 // Whether two roots lie on one device. A device that cannot be read gives an unknown relation, carrying the code of the failed stat.
