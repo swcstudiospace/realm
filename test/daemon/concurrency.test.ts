@@ -291,3 +291,48 @@ void test("V15-CONC: the in-flight bound is daemon-wide, so many connections can
   await sendRequest(daemon.socketPath, { id: "d1", method: "down", params: selection });
   await boundedWait(daemon.done, "daemon done");
 });
+
+void test("a control method of one project does not wait for another project's tool call", async (t) => {
+  const fixture = makeDirs();
+  const daemon = await startDaemon(daemonOptions(fixture));
+  t.after(() => cleanupDaemon(daemon));
+  await sendRequest(daemon.socketPath, { id: "up-1", method: "up", params: { workspaceRoot: fixture.ws } });
+  const other = join(fixture.ws, "other-project");
+  mkdirSync(other, { recursive: true });
+
+  let openGate: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    openGate = resolve;
+  });
+  let announce: (() => void) | undefined;
+  const entered = new Promise<void>((resolve) => {
+    announce = resolve;
+  });
+  entryOf(daemon, fixture).handle.dispatcher.call = async (): Promise<ToolOutcome> => {
+    announce?.();
+    await gate;
+    return { outcome: "done", tool: "exec", value: { exitCode: 0, stdout: "", stderr: "", truncated: false } };
+  };
+  const held = sendRequest(daemon.socketPath, {
+    id: "t1",
+    method: "tool",
+    params: { selection: selectionOf(fixture.ws), tool: { exec: { argv: ["a"] } } },
+  });
+  await boundedWait(entered, "the tool call is held");
+
+  const up = await boundedWait(
+    sendRequest(daemon.socketPath, { id: "up-2", method: "up", params: { workspaceRoot: other } }),
+    "the other project's up",
+  );
+  assert.equal(up.error, undefined);
+  const down = await boundedWait(
+    sendRequest(daemon.socketPath, { id: "d-other", method: "down", params: { selection: selectionOf(other) } }),
+    "the other project's down",
+  );
+  assert.equal(down.error, undefined);
+
+  openGate?.();
+  assert.equal((await boundedWait(held, "the held tool reply")).error, undefined);
+  await sendRequest(daemon.socketPath, { id: "d1", method: "down", params: { selection: selectionOf(fixture.ws) } });
+  await boundedWait(daemon.done, "daemon done");
+});

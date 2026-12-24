@@ -125,8 +125,8 @@ crew's to end), keeps the record, the history and **every snapshot**, and is rep
 another crew. All but `verify` need the daemon (`REALM_NOT_ACTIVE` when it is not there). Exit codes: 0 success
 (`verify`: accepted), 1 a catalogue refusal (the code on stdout) or a refused receipt, 2 a usage error.
 
-The control method is `crew` (`src/daemon/crew-host.ts`; no selection, a closed key set per op; an ordering barrier like
-`snapshot-boundary`). It has no public tool: the tool contract stays at 19.
+The control method is `crew` (`src/daemon/crew-host.ts`; no selection, a closed key set per op; an ordered method like
+`snapshot-boundary`: later frames of its connection wait for its reply). It has no public tool: the tool contract stays at 19.
 
 ## Errors
 

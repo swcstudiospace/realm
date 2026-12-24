@@ -143,6 +143,12 @@ writes are approved, and when it exits every file-mutation syscall fails with
 `ENOSYS` and the sessions drop. The launcher and the daemon entry both refuse
 this with `DAEMON_CONFINED` (added 2026-12-10 after a live incident).
 
+A failure inside Realm that no other error code describes, such as a reply the
+daemon cannot encode, is answered `INTERNAL_ERROR`. The request was not refused
+as malformed; the daemon log's `control.internal_error` line names where it
+failed. A file you configured that cannot be read stays a configuration error
+(`SCHEMA_INVALID` for a confinement overlay).
+
 ### Captured lifecycle transcript
 
 Actual capture, 2026-11-13: Realm **0.3.29** built from `origin/main` at

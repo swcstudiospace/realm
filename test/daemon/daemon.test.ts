@@ -882,7 +882,7 @@ void test("D-1401: the sweep roots return the code of a root that does not bind 
     }
     return 7;
   });
-  assert.deepEqual(result.failureCodes, ["POLICY_DENIED", "SCHEMA_INVALID"], "a root that does not bind, then a device that cannot be read");
+  assert.deepEqual(result.failureCodes, ["POLICY_DENIED", "INTERNAL_ERROR"], "a root that does not bind, then a device that cannot be read");
   assert.deepEqual(result.roots, [fixture.ws, refused, child, sessions, runtime, audit], "every failed root is kept and walked");
 });
 
@@ -1729,7 +1729,7 @@ void test("QUAL-01: a failed start whose socket file cannot be removed keeps its
   );
 });
 
-void test("QUAL-01: a reply that cannot be encoded is answered SCHEMA_INVALID, not a silent close", async (t) => {
+void test("QUAL-01: a reply that cannot be encoded is answered INTERNAL_ERROR, not a silent close", async (t) => {
   const fixture = makeDirs();
   const { options } = daemonParts(fixture);
   const daemon = await startDaemon(options);
@@ -1739,7 +1739,7 @@ void test("QUAL-01: a reply that cannot be encoded is answered SCHEMA_INVALID, n
   await sendRequest(daemon.socketPath, { id: "up-1", method: "up", params: { workspaceRoot: fixture.ws } });
   recordDispatcherCalls(entryOf(daemon, fixture), () => Promise.resolve(unencodable as ToolOutcome));
   const reply = await sendRequest(daemon.socketPath, { id: "big-1", method: "tool", params: { ...selectedBy(fixture.ws), tool: { status: {} } } });
-  assert.deepEqual(reply, { id: "big-1", error: { code: "SCHEMA_INVALID" } });
+  assert.deepEqual(reply, { id: "big-1", error: { code: "INTERNAL_ERROR" } });
 });
 
 void test("QUAL-01: a listening server that fails stops the daemon, and done rejects with that error's code", async (t) => {

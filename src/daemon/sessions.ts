@@ -179,8 +179,8 @@ export function reserveAdmission(ledger: AdmissionLedger, sessionId: string): bo
 
 // Settles a create that failed after the handle existed. A reservation this request holds stays as unproven when a container may
 // exist (the handle is not unbound) or a record names the id; the entry stays registered. Otherwise no container exists, so the
-// reservation is released and the entry and its workspace entry are removed. A reservation this request did not create is left
-// as it is.
+// reservation is released and the entry and its workspace entry are removed, and the result is true: the caller releases what
+// else it holds for the session. A reservation this request did not create is left as it is.
 export function settleFailedCreate(
   ledger: AdmissionLedger,
   registry: SessionRegistry,
@@ -188,19 +188,20 @@ export function settleFailedCreate(
   sessionId: string,
   handle: RealmHandle,
   fresh: boolean,
-): void {
+): boolean {
   if (!fresh) {
-    return;
+    return false;
   }
   const containerMayExist = handle.controller.snapshot().state !== "unbound";
   if (containerMayExist || new SessionStore(stateDir).load(sessionId) !== null) {
     ledger.markUnproven(sessionId);
-    return;
+    return false;
   }
   ledger.release(sessionId);
   registry.get(sessionId)?.health.dispose();
   registry.delete(sessionId);
   removeWorkspaceEntry(stateDir, sessionId);
+  return true;
 }
 
 // The snapshot of a session with no entry: unbound, with the daemon's initial reason and the clock's time.
@@ -208,9 +209,9 @@ export function unboundSnapshot(clock: () => Date): StateSnapshot {
   return { state: "unbound", reason: INITIAL_REASON, lastTransitionAt: clock().toISOString(), contractVersion: LIFECYCLE_CONTRACT_VERSION };
 }
 
-// The catalogue code of an error, or SCHEMA_INVALID for an error that is not a RealmError.
+// The catalogue code of an error, or INTERNAL_ERROR for an error that is not a RealmError.
 export function codeOf(error: unknown): ErrorCode {
-  return error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+  return error instanceof RealmError ? error.code : "INTERNAL_ERROR";
 }
 // The catalogue cause code of an error, when it carried one. A non-catalogue cause (the identity-denial
 // literal) is omitted, so no free string can reach a log line: only catalogue codes are logged.
@@ -244,7 +245,8 @@ export interface SessionHealthOptions {
   // The correlation id of the up that last reached this session's create, or undefined before any up. Read at each transition.
   readonly upIdOf: (sessionId: string) => string | undefined;
   // When set, a probe that moves the session to error is followed by a bounded number of restart attempts, which start the AgentOS
-  // runner again against the session's recorded container (the hydration path, which never creates or replaces a container). A driver
+  // runner again against the session's recorded container (the hydration path); once a failed attempt has removed that container,
+  // the next one starts the session again, which creates it. A driver
   // restart restarts each adopted sandbox's container and ends its runner, so a healthy daemon re-launches the runner instead of leaving
   // the project disconnected until a retry. Absent, a probe failure is terminal until an explicit retry (owner ruling N1).
   readonly reattach: SessionReattachPolicy | undefined;
@@ -489,8 +491,8 @@ export class SessionHealth {
 
   // Revives the session after a probe moved it to error (liveness contract, n2-1): the bounded
   // reattach, promoted to a named lifecycle. restart() starts the runner against the recorded
-  // container and never replaces it, so a revive reuses the project container and re-establishes
-  // the connection; only a refresh verdict swaps the container. Concurrent revives share one
+  // container, so a revive reuses the project container and re-establishes the connection; a new
+  // container is created only when a failed attempt removed the recorded one. Concurrent revives share one
   // flight, as concurrent refreshes do. While the session is in error a tool call refuses
   // REALM_NOT_ACTIVE (retryable), so a revive never runs concurrently with an exec: the state
   // itself serializes them. initialCode is the probe failure's catalogue code, when it has one;

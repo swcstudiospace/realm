@@ -10,7 +10,8 @@
 // bound, a handle still builds and up refuses with AGENTOS_NOT_CONFIGURED. This module parses no argv,
 // spawns no daemon process, and reads no process environment: every host value arrives through its options.
 
-import { createServer, type Server, type Socket } from "node:net";
+import type { Server } from "node:net";
+import { dirname } from "node:path";
 import { performance } from "node:perf_hooks";
 import { appendAudit } from "../audit/log.js";
 import { createCapabilityGate } from "../capability/gate.js";
@@ -19,7 +20,7 @@ import { newCorrelationId } from "../observe/ids.js";
 import { nullLogger, type Logger } from "../observe/logger.js";
 import { createMetrics, type Metrics } from "../observe/metrics.js";
 import { startDaemonHealth, type DaemonHealthOptions } from "./health-wiring.js";
-import { makeRealmError, type ErrorCode } from "../core/errors.js";
+import { makeRealmError, RealmError, stackFramesOf, type ErrorCode } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
 import type { Policy } from "../contract/validate.js";
 import { loadPolicyFile } from "../core/policy.js";
@@ -45,6 +46,7 @@ import {
   type RunCommand,
 } from "../runtime/podman-probe.js";
 import type { MonotonicSource } from "../session/lease.js";
+import { acquireSessionLock, releaseSessionLock } from "../session/checkpoint-lock.js";
 import { controlSocketPath, sessionIdOfWorkspace } from "../session/paths.js";
 import { SessionStore } from "../session/store.js";
 import { writeWorkspacePin } from "../session/workspace-pin.js";
@@ -54,26 +56,21 @@ import { EMPTY_BROKER_STATUS } from "./broker-core.js";
 import {
   chmodSocket,
   CONTROL_TIMEOUT_MS,
-  decodeRequest,
-  encodeReply,
   ensureSocketDir,
-  isControlMethod,
   isRecord,
-  oversizedLineReply,
   parseControlSelection,
-  createControlLineReader,
-  replyForMalformedLine,
   SOCKET_TIMEOUT_MS,
-  unknownMethodReply,
   type ControlId,
   type ControlMethod,
   type ControlReply,
-  type ControlRequest,
   type ControlSelection,
   type SocketDirDeps,
   type Tenancy,
 } from "./channel.js";
+import { startAnchorDrain } from "./anchor-drain.js";
 import { runSnapshotBoundary } from "./boundary.js";
+import { createControlServer, type KnownControlRequest } from "./control-server.js";
+import { METHOD_RULES, SessionAccessLocks } from "./method-locks.js";
 import { startDaemonBudgetMonitor, type DaemonBudgetOptions } from "./budget-wiring.js";
 import { runSessionBudgets } from "./session-budgets.js";
 import { desktopAttachReply } from "./desktop-attach-control.js";
@@ -150,10 +147,7 @@ import {
 import { SessionReconciler, runReconcileSeeds } from "./reconcile.js";
 import type { ClassifyProbeFailureInput } from "../lifecycle/refresh-classify.js";
 
-// How the start gate settles: open for serving, or failed with the start error.
-type GateOutcome = { readonly ok: true } | { readonly ok: false; readonly error: unknown };
-
-export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sessionId" | "breakGlass" | "onBrokerOutcome"> {
+export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sessionId" | "breakGlass" | "onBrokerOutcome" | "onRelayHeld"> {
   // The monotonic source lease expiry and wedge age are measured on (src/session/lease-monotonic.ts). The entry passes the
   // production one; absent, the lease clock is the wall clock (tests that drive an injected clock).
   readonly leaseMonotonic?: MonotonicSource;
@@ -226,6 +220,11 @@ export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sess
   // The disk-budget monitor (Realm 20, E15): observes each active session's footprint against its diskMb on a timer. Absent, no timer
   // runs. The daemon process enables it (daemon/main.ts).
   readonly budgetMonitor?: DaemonBudgetOptions;
+  // Given the daemon's stop as soon as it is listening, before the startup maintenance has finished, so a signal can stop a
+  // daemon that is still starting.
+  readonly onStoppable?: (stop: () => Promise<void>) => void;
+  // The period of the drain of anchor queues with no live session, which runs only with an anchorPublisher.
+  readonly anchorDrainIntervalMs?: number;
 }
 
 export interface StartedDaemon {
@@ -276,14 +275,42 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     // The daemon's session-budgets control method tightens a running session's budgets through its gate.
     adjustableBudgets: true,
     ...(options.onBrokerOutcome !== undefined ? { onBrokerOutcome: options.onBrokerOutcome } : {}),
+    ...(options.onRelayHeld !== undefined ? { onRelayHeld: options.onRelayHeld } : {}),
   });
 }
 
 // Starts the daemon: single-owner bind, reap-before-serve, then dispatch until
-// stopped (P6-D1, P6-D4). A rival owner bound to the same socket refuses with
+// stopped (P6-D1, P6-D4). A rival owner of the state directory refuses with
 // LOCK_CONFLICT; a failed reap rejects before any record is deleted and before
-// anything is served.
+// anything is served. The owner holds the lock of the run directory for its whole
+// life, taken before any state is read or written, so two starts cannot both probe,
+// unlink and listen.
 export async function startDaemon(options: StartDaemonOptions): Promise<StartedDaemon> {
+  const config = loadRuntimeConfig(options.runtimeInput);
+  ensureSocketDir(config.stateDir, options.socketDirDeps);
+  const lockPath = acquireSessionLock(dirname(controlSocketPath(config.stateDir)));
+  let held = true;
+  // Once only: after a release the path may hold the next owner's lock.
+  const releaseOwnership = (): RealmError | undefined => {
+    if (!held) {
+      return undefined;
+    }
+    held = false;
+    const released = releaseSessionLock(lockPath);
+    return released.ok ? undefined : released.error;
+  };
+  try {
+    return await startOwnedDaemon(options, releaseOwnership);
+  } catch (error: unknown) {
+    const failed = releaseOwnership();
+    if (failed === undefined) {
+      throw error;
+    }
+    throw makeRealmError(codeOf(error), failed.code);
+  }
+}
+
+async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: () => RealmError | undefined): Promise<StartedDaemon> {
   const timeoutMs = options.timeoutMs ?? SOCKET_TIMEOUT_MS;
   const teardownBoundMs = options.teardownTimeoutMs ?? TEARDOWN_TIMEOUT_MS;
   const libpod = libpodOf(options);
@@ -334,13 +361,27 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // The reconcile driver of each session (SPE-51270), keyed as upIds is: built with the session's entry in
   // newEntry, disposed with it in releaseSession.
   const reconcilers = new Map<string, SessionReconciler>();
-  // The graph binding of the up that last reached the create of each session, mirroring upIds: its tool calls stamp
-  // every audit line with it, and a session admitted without one stamps nothing.
+  // The graph binding of each session: the one of the up that last reached its create, else the one its record holds, so an
+  // adopted session keeps it across a daemon restart. Its tool calls stamp every audit line with it, and a session with
+  // neither stamps nothing.
   const graphIds = new Map<string, string>();
-  // The tenancy of the up that last reached the create of each session, mirroring graphIds (R3): the session-create
-  // and destroy audit lines stamp it, and a session admitted without one stamps nothing.
+  // The tenancy of each session, kept as graphIds is (R3): the session-create and destroy audit lines stamp it.
   const tenancies = new Map<string, Tenancy>();
   const buildHandle = options.buildHandle ?? buildDaemonHandle;
+  const bindStamps = (sessionId: string, graphId: string | undefined, tenancy: Tenancy | undefined): void => {
+    if (graphId === undefined) {
+      graphIds.delete(sessionId);
+    } else {
+      graphIds.set(sessionId, graphId);
+    }
+    if (tenancy === undefined) {
+      tenancies.delete(sessionId);
+    } else {
+      tenancies.set(sessionId, tenancy);
+    }
+  };
+  // The reader/writer lock of each session, held per control method (method-locks.ts).
+  const access = new SessionAccessLocks();
   // The break-glass service (Realm 20, E20): the one writer of the break-glass store, whose live grants widen the egress rules
   // and the workspace roots every session reads and expire on their own timers.
   const breakGlass = startBreakGlass({ stateDir, policy, policyPath: options.policyPath, clock, logger: options.logger ?? nullLogger, seams: options.breakGlassSeams });
@@ -372,7 +413,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   // Lifecycle and control lines go through the caller's logger: requests.log in production (D-1704).
   const logger = options.logger ?? nullLogger;
   logger.info("daemon.starting");
-  ensureSocketDir(stateDir, options.socketDirDeps);
+  // An error outside the catalogue is a fault of this daemon: the reply carries only INTERNAL_ERROR, so the log says where.
+  const reportInternal = (method: string, error: unknown): void => {
+    if (!(error instanceof RealmError)) {
+      logger.error("control.internal_error", { method, code: "INTERNAL_ERROR", frames: stackFramesOf(error) });
+    }
+  };
   const socketPath = controlSocketPath(stateDir);
   // OQ-P6-03: only a refused connection or a missing path proves that no owner holds the socket, so only those remove it.
   // A dial that times out, or fails any other way (EAGAIN from a full accept backlog, for one), may still have a live owner
@@ -393,14 +439,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     throw stale;
   }
 
-  let inFlight = 0;
-  let draining = false;
   // Set once a stop has begun: by a down that leaves no live session, by a signal, or by a failed server. Admission refuses
   // from then on, and the health loops probe nothing.
   let downRequested = false;
   // The flag changes across awaits, which control-flow narrowing does not track.
   const isDownRequested = (): boolean => downRequested;
-  // Set by a down that leaves no live session. The stop runs after that down's reply is written (serveOne).
+  // Set by a down that leaves no live session. The stop runs after that down's reply is written (afterOrdered).
   let stopAfterReply = false;
   // The notice every status, up and down reply carries for the daemon's lifetime once the startup maintenance destroyed a
   // container or a record, or adopted a session (D-1404). It is not consumed on read: Omp attaches with up before it asks for
@@ -456,13 +500,23 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           ...(options.anchorCadence.sources === undefined ? {} : { sources: options.anchorCadence.sources }),
         });
   const budgetMonitor = startDaemonBudgetMonitor({ options, stateDir, registry, logger, isStopping: () => downRequested });
+  const stopAnchorDrain =
+    options.anchorPublisher === undefined
+      ? undefined
+      : startAnchorDrain({
+          stateDir,
+          publisher: options.anchorPublisher,
+          clock,
+          isLive: (sessionId) => registry.get(sessionId) !== undefined,
+          logger,
+          ...(options.anchorDrainIntervalMs === undefined ? {} : { intervalMs: options.anchorDrainIntervalMs }),
+        });
   const healthMonitor = startDaemonHealth({ options, policy, config, stateDir, metrics, logger, clock, registry, store, libpod, events, runOpenShell: options.runOpenShell ?? productionOpenShellRunner(options.env ?? {}), isStopping: () => downRequested });
   // The registry the call sites of one session record into: with the monitor on, also that session's SLI events.
   const metricsOf = (sessionId: string): Metrics => healthMonitor?.metricsOf(sessionId) ?? metrics;
   // The capability gate (CAPT-06): built only when the policy mode is enforce. enforce is the default (D34-1), so a policy
   // without capabilityTokens still mints and checks tokens; only mode off leaves no gate, and an incoming token member is ignored then.
   const capabilityGate = createCapabilityGate({ stateDir, policy, now: () => clock().getTime(), logger, phaseTools: (sessionId) => registry.get(sessionId)?.handle.egress?.scope().tools });
-  const completed = new Set<Socket>();
   // The loop-crew records (E13): the lease service keeps the lease of a member of an active crew across the member's stop and start.
   const crewStore = new CrewStore(stateDir);
   // The session lease service (E5): the fence on mutating calls, the lease control method and the wedge detector. Its reap is
@@ -490,6 +544,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     boundRoot: pinned.realPath,
     sessionId,
     ...leases.statusFragment(sessionId),
+    ...heldRelayFragment(registry.get(sessionId)?.handle),
     ...egressStatusFragment(registry.get(sessionId)?.handle.egress),
   });
   // The per-project quota line of a status, up or down reply (Phase 62). Every method
@@ -532,10 +587,27 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   };
 
   const crews = createDaemonCrews({ stateDir, policy, clock, ...(options.leaseMonotonic === undefined ? {} : { leaseMonotonic: options.leaseMonotonic }), logger, events, quota: resolveQuotaLimits(config), registry, ledger, store: crewStore, resolveTarget });
+  // The reconcile backoffs in progress. A stop ends them all, so no flight outlives the daemon asleep.
+  const backoffs = new Set<() => void>();
+  const backoff = (ms: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const wake = (): void => {
+        clearTimeout(timer);
+        backoffs.delete(wake);
+        resolve();
+      };
+      const timer = setTimeout(wake, ms);
+      timer.unref();
+      backoffs.add(wake);
+    });
+
   // Builds the entry of a new session: its pin, its handle, its workspace entry and its health loop. The pin is written
   // first: up binds the current directory identity at the path into the pin before the handle exists. Nothing is created
   // yet, so a failure here leaves no container.
-  const newEntry = (sessionId: string, pinned: PinnedRoot, handlePolicy: Policy = policy): SessionEntry => {
+  // A clean room is ephemeral: nothing restarts, replaces or re-creates it.
+  const newEntry = (sessionId: string, pinned: PinnedRoot, handlePolicy: Policy = policy, ephemeral = false): SessionEntry => {
+    const recorded = store.load(sessionId);
+    bindStamps(sessionId, recorded?.graphId, recorded?.tenancy);
     writeWorkspacePin(stateDir, pinned, sessionId);
     const handle = buildHandle({
       ...handleBase,
@@ -544,6 +616,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       sessionId,
       runtimeInput: runtimeInputAt(options.runtimeInput, pinned.realPath),
       onBrokerOutcome: (ok) => { healthMonitor?.recordBroker(sessionId, ok); },
+      onRelayHeld: (restarts) => { logger.warn("git_relay.held", { sessionId, restarts }); },
     });
     writeWorkspaceEntry(stateDir, pinned, sessionId);
     const health = new SessionHealth({
@@ -562,7 +635,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         appendAudit(stateDir, entry);
       },
       reattach:
-        options.healthReattach === undefined
+        options.healthReattach === undefined || ephemeral
           ? undefined
           : {
               ...options.healthReattach,
@@ -570,43 +643,45 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
                 new Promise<void>((resolve) => {
                   setTimeout(resolve, ms);
                 }),
+              // The recorded container is hydrated. A failed hydration removes it, so the next attempt creates one.
               restart: () => {
-                const recorded = store.load(sessionId)?.containerId;
-                if (recorded === undefined || recorded === null) {
-                  return Promise.reject(makeRealmError("SCHEMA_INVALID"));
-                }
-                return handle.controller.hydrate(recorded);
+                const containerId = store.load(sessionId)?.containerId;
+                return containerId === undefined || containerId === null ? handle.controller.start() : handle.controller.hydrate(containerId);
               },
             },
       // The session-refresh dispatch (session-refresh contract): the knob travels from the loaded policy, and the
       // dispatch swaps the container through the session's own controller. SessionHealth gates the entire dispatch on
       // sessionRefresh === "on"; off or absent keeps the existing reattach path only.
-      refresh: {
-        sessionRefresh: policy.sessionRefresh,
-        refresh: (input: ClassifyProbeFailureInput) => handle.controller.refresh(input),
-      },
+      refresh: ephemeral
+        ? undefined
+        : {
+            sessionRefresh: policy.sessionRefresh,
+            refresh: (input: ClassifyProbeFailureInput) => handle.controller.refresh(input),
+          },
       upIdOf: (sessionId) => upIds.get(sessionId),
     });
     // The session's reconcile driver (SPE-51270): subscribed to the controller's event bus for the session's
     // life, it drives controller.create when the session lands in error with a containerless record, and it
     // serves the startup seed below. The audit seam is the same one health writes its revive pair through.
-    reconcilers.set(
-      sessionId,
-      new SessionReconciler({
+    if (!ephemeral) {
+      reconcilers.set(
         sessionId,
-        handle,
-        metrics: metricsOf(sessionId),
-        logger,
-        events,
-        isStopping: () => downRequested,
-        operationInFlight: isSessionLockHeld,
-        loadRecord: () => store.load(sessionId),
-        appendAudit: (entry) => {
-          appendAudit(stateDir, entry);
-        },
-        policy: options.reconcile === undefined ? undefined : { delaysMs: options.reconcile.delaysMs },
-      }),
-    );
+        new SessionReconciler({
+          sessionId,
+          handle,
+          metrics: metricsOf(sessionId),
+          logger,
+          events,
+          isStopping: () => downRequested,
+          operationInFlight: isSessionLockHeld,
+          loadRecord: () => store.load(sessionId),
+          appendAudit: (entry) => {
+            appendAudit(stateDir, entry);
+          },
+          policy: options.reconcile === undefined ? undefined : { delaysMs: options.reconcile.delaysMs, sleep: backoff },
+        }),
+      );
+    }
     return { sessionId, pinned, handle, health };
   };
 
@@ -704,31 +779,23 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     const wasLive = isLiveState(current.handle.controller.snapshot().state);
     let snapshot: StateSnapshot;
     upIds.set(sessionId, correlationId);
-    if (graphId === undefined) {
-      graphIds.delete(sessionId);
-    } else {
-      graphIds.set(sessionId, graphId);
-    }
-    if (tenancy === undefined) {
-      tenancies.delete(sessionId);
-    } else {
-      tenancies.set(sessionId, tenancy);
-    }
     try {
+      const recorded = store.load(sessionId);
+      bindStamps(sessionId, graphId ?? recorded?.graphId, tenancy ?? recorded?.tenancy);
       const createOpts = {
         ...(graphId === undefined ? {} : { graphId }),
         ...(tenancy === undefined ? {} : { tenancy }),
       };
       snapshot = await current.handle.controller.create(pinned.realPath, graphId === undefined && tenancy === undefined ? undefined : createOpts);
     } catch (error: unknown) {
-      settleFailedCreate(ledger, registry, stateDir, sessionId, current.handle, fresh);
+      settleFailed(sessionId, current, fresh);
       throw error;
     }
     // An error snapshot other than a teardown's keeps its slot as the create settles it (the enterError rule of the controller).
     // The cross-process binding is released before the entry is removed (CBIND, S4 ordering).
     if (snapshot.state === "error" && snapshot.reason !== "REALM_STOPPING") {
       current.handle.controller.releaseBinding();
-      settleFailedCreate(ledger, registry, stateDir, sessionId, current.handle, fresh);
+      settleFailed(sessionId, current, fresh);
     }
     if (!wasLive && snapshot.state !== "error") {
       options.onAuditHead?.(sessionId);
@@ -736,26 +803,39 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     return withUsage(selectedResult(snapshot, pinned, sessionId), sessionId);
   };
 
-  // The bookkeeping that follows a proven destroy: the session's workspace entry, admission slot, registry entry, health loop,
-  // reconciler, verified session and audit head. A down and a clean room's teardown (E14) both end a session this way.
-  const discardSession = (sessionId: string, entry: SessionEntry): void => {
-    // The pin is not removed here: it survives down by design, and the next up verifies it again.
-    removeWorkspaceEntry(stateDir, sessionId);
-    ledger.release(sessionId);
-    registry.delete(sessionId);
+  // Ends what the daemon runs for a session whose entry is gone: its health loop, its reconciler, its stamps and its handle.
+  const disposeEntry = (sessionId: string, entry: SessionEntry): void => {
     entry.health.dispose();
     reconcilers.get(sessionId)?.dispose();
     reconcilers.delete(sessionId);
     upIds.delete(sessionId);
     graphIds.delete(sessionId);
-    const sessionTenancy = tenancies.get(sessionId);
     tenancies.delete(sessionId);
+    entry.handle.release();
+  };
+
+  const settleFailed = (sessionId: string, entry: SessionEntry, fresh: boolean): void => {
+    if (settleFailedCreate(ledger, registry, stateDir, sessionId, entry.handle, fresh)) {
+      disposeEntry(sessionId, entry);
+    }
+  };
+
+  // The bookkeeping that follows a proven destroy: the session's workspace entry, admission slot, registry entry, verified
+  // session and audit head, and the disposal of its entry. A down and a clean room's teardown (E14) both end a session this way.
+  const discardSession = (sessionId: string, entry: SessionEntry): void => {
+    // The pin is not removed here: it survives down by design, and the next up verifies it again.
+    removeWorkspaceEntry(stateDir, sessionId);
+    ledger.release(sessionId);
+    registry.delete(sessionId);
+    const sessionTenancy = tenancies.get(sessionId);
     leases.sessionEnded(sessionId);
     // The verified session ends with the session (n2-2): its records are dropped and its session_end line lands
     // in the same audit file, before the destroy line below.
     capabilityGate?.close(sessionId);
     // The destroy of the session is one line in its own audit file, written before the head of that file is read.
     appendAudit(stateDir, { sessionId, tool: "session.destroy", outcome: "ok", ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }) });
+    // After the audit lines, so the handle's ledger has derived from all of them before it ends.
+    disposeEntry(sessionId, entry);
     options.onAuditHead?.(sessionId);
   };
 
@@ -769,7 +849,14 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     clock,
     monotonicMs: () => performance.now(),
     logger, events,
-    seams: cleanRoomSeamsOver({ stateDir, ledger, registry, probe, newEntry, discardSession }),
+    seams: cleanRoomSeamsOver({
+      stateDir,
+      ledger,
+      registry,
+      probe,
+      newEntry: (sessionId, pinned, roomPolicy) => newEntry(sessionId, pinned, roomPolicy, true),
+      discardSession,
+    }),
   };
   // The call is exec-equivalent: token-gated as exec, and limited per caller (FF-K-3).
   const cleanRoomGuard = createCleanRoomGuard(capabilityGate);
@@ -809,39 +896,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     return withUsage(selectedResult(unboundSnapshot(clock), pinned, sessionId), sessionId);
   };
 
-  const endSocket = (socket: Socket, reply: ControlReply): void => {
-    if (completed.has(socket)) {
-      return;
-    }
-    completed.add(socket);
-    // A reply that cannot be encoded is replaced by its refusal under the same id, so the peer always gets a
-    // catalogue answer it can match to its request.
-    let line: string;
-    try {
-      line = encodeReply(reply);
-    } catch (error: unknown) {
-      line = encodeReply(refusalReply(reply.id, error));
-    }
-    socket.end(line);
-  };
-
-  const dropSocket = (socket: Socket): void => {
-    if (completed.has(socket)) {
-      return;
-    }
-    completed.add(socket);
-    socket.destroy();
-  };
-
-  const drainOthers = async (): Promise<void> => {
-    // A down keeps its own in-flight count until its request is answered, so the drain
-    // waits only for the other requests (inFlight above one).
-    const deadline = Date.now() + timeoutMs;
-    while (inFlight > 1 && Date.now() < deadline) {
-      await sleep(5);
-    }
-  };
-
   // The one stop path: a signal, a failed listening server, or the stop a down arms once no session remains. Every admitted
   // session is stopped (controller.stop keeps its record, so the next start's reap clears it), its health loop is disposed,
   // the server closes and the socket file is removed. Nothing is written to a socket. Resolves with the teardown's failure
@@ -853,18 +907,29 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     leases.stop();
     healthMonitor?.stop();
     budgetMonitor?.stop();
+    stopAnchorDrain?.();
     warm.pool.stop();
     breakGlass.dispose();
     downRequested = true;
-    draining = true;
-    await drainOthers();
+    for (const wake of backoffs) {
+      wake();
+    }
+    await control.drain();
     const { failure, causeCode, failedTeardowns } = await stopSessions(registry.values(), teardownBoundMs);
+    // The startup report of a start still settling its reconcile seeds is written before the logs close.
+    const reportDeadline = Date.now() + timeoutMs;
+    while (maintaining && Date.now() < reportDeadline) {
+      await sleep(5);
+    }
+    for (const entry of registry.values()) {
+      entry.handle.release();
+    }
     // Written after the teardown attempt, whether it finished or was refused, and before the socket is removed.
     logger.info("daemon.stopped", { ...(failure === undefined ? {} : { code: failure }), ...(causeCode === undefined ? {} : { causeCode }), failedTeardowns });
     server.close();
     events.close();
     // A socket file that cannot be removed is the stop's refusal, never a silent loss. The daemon stops either way.
-    const removal = removeSocketFile(socketPath);
+    const removal = removeSocketFile(socketPath) ?? releaseOwnership();
     if (reason !== undefined) {
       rejectDone(makeRealmError(reason, removal?.code));
     } else if (removal !== undefined) {
@@ -876,6 +941,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     return failure;
   };
 
+  // Whether the startup maintenance is still running.
+  let maintaining = false;
   let stopping: Promise<ErrorCode | undefined> | undefined;
   const stopDaemon = (reason?: ErrorCode): Promise<ErrorCode | undefined> => {
     if (stopping === undefined) {
@@ -999,6 +1066,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           logToolResult(logger, scope, { correlationId, tool: toolName, outcome: "done", durationMs: elapsed });
           return { id, result: outcome };
         } catch (error: unknown) {
+          reportInternal("tool", error);
           const elapsed = Math.round(performance.now() - startedAt);
           const errorCause = catalogueCauseOf(error);
           metricsOf(sessionId).recordTool("unknown", "failed", elapsed, codeOf(error));
@@ -1076,12 +1144,11 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       case "down": {
         const target = requireSelection(selection);
         // A request that finds the lock held is a waiter: only a waiter applies the post-grant checks.
-        const waiter = isSessionLockHeld(target.sessionId);
+        const waiter = isSessionLockHeld(target.sessionId) || access.isHeld(target.sessionId);
         const dispatchedAt = performance.now();
-        const result = await withSessionLock(
-          target.sessionId,
-          () => releaseSession(target, waiter, dispatchedAt),
-          downWaitMs,
+        // The session's calls in flight finish first, and those that arrive meanwhile wait for the down.
+        const result = await access.run(target.sessionId, "exclusive", downWaitMs, () =>
+          withSessionLock(target.sessionId, () => releaseSession(target, waiter, dispatchedAt), downWaitMs),
         );
         return { id, result };
       }
@@ -1121,29 +1188,27 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     }
   };
 
-  // A line that names no known method, or does not decode as a request, is refused without its text: the method is client text,
-  // so the log says "unrecognized". Each such line is still one request, so it gets one control.request debug line (OBS-02).
-  const refuseUnrecognized = (reply: ControlReply | null): ControlReply | null => {
-    logger.debug("control.request", { method: "unrecognized" });
-    const refused = reply?.error;
-    if (refused !== undefined) {
-      logger.warn("control.refused", { method: "unrecognized", code: refused.code });
-    }
-    return reply;
-  };
-
   // Runs one decoded request. The selection is validated first (parseControlSelection), and any refusal, from the validator or
   // from the dispatch, becomes the reply under the request's id.
   const dispatchRequest = async (method: ControlMethod, id: ControlId, params: unknown): Promise<ControlReply> => {
     try {
       const parsed = parseControlSelection(method, params);
-      return await dispatch(method, id, parsed.selection, params, parsed.correlationId, parsed.graphId, parsed.tenancy, parsed.rollback);
+      const run = (): Promise<ControlReply> =>
+        dispatch(method, id, parsed.selection, params, parsed.correlationId, parsed.graphId, parsed.tenancy, parsed.rollback);
+      const lock = METHOD_RULES[method].session;
+      // down takes its own lock, so that the wait counts against its client bound.
+      if (lock === "none" || method === "down" || parsed.selection === null) {
+        return await run();
+      }
+      const waitMs = Math.max(CONTROL_TIMEOUT_MS[method] - replyAllowanceMs, CONTROL_TIMEOUT_MS[method] / 2);
+      return await access.run(parsed.selection.sessionId, lock, waitMs, run);
     } catch (error: unknown) {
+      reportInternal(method, error);
       return refusalReply(id, error);
     }
   };
 
-  const handleRequest = async (request: ControlRequest & { readonly method: ControlMethod }): Promise<ControlReply> => {
+  const handleRequest = async (request: KnownControlRequest): Promise<ControlReply> => {
     // A control line names only the method. Params, ids and payloads are never logged (requests.log, D-1704).
     logger.debug("control.request", { method: request.method });
     const reply = await dispatchRequest(request.method, request.id, request.params);
@@ -1161,137 +1226,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     return reply;
   };
 
-  // Methods a pipelined frame may run without waiting for the frames ahead of it on the same
-  // connection: tool (the dispatcher bounds each call; per-path locks and the synchronous audit
-  // append keep concurrent calls safe), lease (one synchronous store operation, so a heartbeat never waits behind an up) and
-  // the read-only status, metrics, doctor and broker. Every other
-  // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
-  // rollback-execute, snapshot-boundary, break-glass, break-glass-approve, confinement-proof, crew, session-budgets) is an ordering barrier: it waits for every connection's in-flight dispatches
-  // to settle, runs alone, and no later frame is read until its reply is written.
-  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker", "lease"];
-  // The most concurrent-method dispatches the daemon may have in flight at once,
-  // counted across every connection: a frame read past the bound waits for a
-  // slot before it is fired, so opening more connections (sendRequest dials a
-  // fresh one per request) cannot multiply the bound. The slot is taken when
-  // the frame is fired and released when any dispatch settles, waking one
-  // queued reader per release.
-  const MAX_IN_FLIGHT_FRAMES = 64;
-  const globalPending = new Set<Promise<void>>();
-  const globalWaiters: Array<() => void> = [];
-  const acquireGlobalSlot = async (): Promise<void> => {
-    while (globalPending.size >= MAX_IN_FLIGHT_FRAMES) {
-      await new Promise<void>((resolve) => {
-        globalWaiters.push(resolve);
-      });
-    }
-  };
-
-  // Writes one reply line without ending the socket, so concurrent dispatches on one connection
-  // can each answer under their request id. A socket already completed (ended, dropped after a
-  // peer error) takes no reply: the work still finishes, nobody is left to answer.
-  const writeReply = (socket: Socket, reply: ControlReply): void => {
-    if (completed.has(socket)) {
-      return;
-    }
-    let line: string;
-    try {
-      line = encodeReply(reply);
-    } catch (error: unknown) {
-      line = encodeReply(refusalReply(reply.id, error));
-    }
-    socket.write(line);
-  };
-
-  // Serves every frame one connection carries. The connection stays open across frames: a client
-  // that sends one request and closes (sendRequest) is the degenerate case, and a client that
-  // pipelines tool frames sees them execute concurrently, each replied by id on completion.
-  const serveOne = async (socket: Socket): Promise<void> => {
-    if (draining) {
-      dropSocket(socket);
-      return;
-    }
-    inFlight += 1;
-    const pending = new Set<Promise<void>>();
-    const fire = (request: ControlRequest & { readonly method: ControlMethod }): void => {
-      const task = (async (): Promise<void> => {
-        try {
-          writeReply(socket, await handleRequest(request));
-        } catch (error: unknown) {
-          // handleRequest turns refusals into replies; a throw here can only come from writing
-          // to a socket the peer abandoned, which the socket error handler already drops.
-          writeReply(socket, refusalReply(request.id, error));
-        }
-      })();
-      pending.add(task);
-      globalPending.add(task);
-      void task.finally(() => {
-        pending.delete(task);
-        globalPending.delete(task);
-        globalWaiters.shift()?.();
-      });
-    };
-    try {
-      const reader = createControlLineReader(socket);
-      for (;;) {
-        const read = await reader.next(timeoutMs);
-        if (!read.ok) {
-          if (read.reason === "oversized") {
-            // An oversized line is never dispatched: refuse it with a null-id reply, then close.
-            endSocket(socket, oversizedLineReply());
-          }
-          break;
-        }
-        let request: ControlRequest;
-        try {
-          request = decodeRequest(read.line);
-        } catch {
-          const reply = refuseUnrecognized(replyForMalformedLine(read.line));
-          if (reply === null) {
-            dropSocket(socket);
-            break;
-          }
-          writeReply(socket, reply);
-          continue;
-        }
-        if (!isControlMethod(request.method)) {
-          const reply = refuseUnrecognized(unknownMethodReply(request.id));
-          if (reply === null) {
-            dropSocket(socket);
-            break;
-          }
-          writeReply(socket, reply);
-          continue;
-        }
-        const known: ControlRequest & { readonly method: ControlMethod } = { ...request, method: request.method };
-        if (CONCURRENT_METHODS.includes(known.method)) {
-          await acquireGlobalSlot();
-          fire(known);
-        } else {
-          await Promise.allSettled([...globalPending]);
-          writeReply(socket, await handleRequest(known));
-          if (stopAfterReply) {
-            stopAfterReply = false;
-            void stopDaemon();
-            break;
-          }
-        }
-      }
-    } catch (error: unknown) {
-      // A read timeout (or any read failure) must not end the socket while
-      // pipelined dispatches are still in flight: drain them first so their
-      // replies are written, as the closed path does in finally.
-      await Promise.allSettled([...pending]);
-      endSocket(socket, refusalReply(null, error));
-    } finally {
-      await Promise.allSettled([...pending]);
-      if (!completed.has(socket)) {
-        completed.add(socket);
-        socket.end();
-      }
-      inFlight -= 1;
-    }
-  };
-
   let resolveDone!: () => void;
   let rejectDone!: (cause: unknown) => void;
   const done = new Promise<void>((resolve, reject) => {
@@ -1300,48 +1234,29 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   });
   // A stop that rejects here is reported to whoever awaits done. A stop that nobody awaits yet is not an unhandled rejection.
   done.catch(() => undefined);
-  // The gate settles with a result and never rejects: a failed start reaches each connection waiting on it
-  // as a typed refusal, so no connection needs a rejection handler.
-  let openGate!: () => void;
-  let failGate!: (cause: unknown) => void;
-  const gate = new Promise<GateOutcome>((resolve) => {
-    openGate = () => {
-      resolve({ ok: true });
-    };
-    failGate = (error: unknown) => {
-      resolve({ ok: false, error });
-    };
+  const control = createControlServer({
+    timeoutMs,
+    logger,
+    handle: handleRequest,
+    afterOrdered: () => {
+      if (!stopAfterReply) {
+        return false;
+      }
+      stopAfterReply = false;
+      void stopDaemon();
+      return true;
+    },
   });
-
-  const track = async (socket: Socket): Promise<void> => {
-    const outcome = await gate;
-    if (!outcome.ok) {
-      endSocket(socket, refusalReply(null, outcome.error));
-      return;
-    }
-    await serveOne(socket);
-  };
-
-  const server: Server = createServer((socket: Socket) => {
-    socket.once("close", () => {
-      completed.delete(socket);
-    });
-    // An error on a served socket (a client killed in the middle of its request, a reset or a broken pipe while the reply is
-    // written) belongs to that one connection. The read helper removes its own error listener once the request line is read, so
-    // without this one Node rethrows the error as an uncaught exception and the daemon, with its sandboxes, dies because a peer
-    // went away. Nobody is left to answer, so the socket is dropped, which also stops a pending reply from being written to it;
-    // the work the request started continues. Failures of the listening server are handled on the server, below.
-    socket.on("error", () => {
-      dropSocket(socket);
-    });
-    // track answers every path itself; this catch only turns an unexpected rejection into a refusal.
-    void track(socket).catch((error: unknown) => {
-      endSocket(socket, refusalReply(null, error));
-    });
-  });
+  const { server } = control;
 
   const abortStart = (cause: unknown): never => {
-    failGate(cause);
+    control.fail(cause);
+    stopAnchorCadence?.();
+    stopAnchorDrain?.();
+    healthMonitor?.stop();
+    budgetMonitor?.stop();
+    warm.pool.stop();
+    breakGlass.dispose();
     server.close();
     const removal = removeSocketFile(socketPath);
     if (removal === undefined) {
@@ -1363,7 +1278,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   } catch (cause: unknown) {
     // A rival won the bind race between the stale probe and this listen; any
     // other listen failure is a bare refusal with no secret attached.
-    failGate(cause);
+    control.fail(cause);
     if (typeof cause === "object" && cause !== null && "code" in cause && cause.code === "EADDRINUSE") {
       throw makeRealmError("LOCK_CONFLICT");
     }
@@ -1378,6 +1293,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     void stopDaemon(codeOf(error));
   });
   options.onServer?.(server);
+  const stop = async (): Promise<void> => {
+    const failure = await stopDaemon();
+    if (failure !== undefined) {
+      throw makeRealmError(failure);
+    }
+  };
 
   // The reap's container seams over the libpod client, and the adoption verdict each session record is judged by (startup.ts,
   // D-1409). The verdict resolves a record's workspace by the rules of a selection, so it is given resolveTarget.
@@ -1392,6 +1313,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
 
   // Hydrates one adopted session on the pin its workspace entry recorded at create, so a replaced directory is refused.
   const hydrateSurvivor = async (sessionId: string, containerId: string): Promise<StateSnapshot> => {
+    if (downRequested) {
+      throw makeRealmError("REALM_STOPPING");
+    }
     const record = store.load(sessionId);
     if (record === null) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -1406,14 +1330,27 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   } catch (error: unknown) {
     abortStart(error);
   }
+  // From here a signal can stop the daemon. Nothing below awaits before the maintenance is running.
+  options.onStoppable?.(stop);
 
+  // A reconcile flight with backoffs can take minutes, so the start does not wait for seeds that have one.
+  const seedsBackOff = (options.reconcile?.delaysMs.length ?? 0) > 0;
+  let detach!: () => void;
+  const detached = new Promise<"detached">((resolve) => {
+    detach = () => {
+      resolve("detached");
+    };
+  });
   try {
     warm.pool.adopt();
-    await runStartupMaintenance({
+    const maintenance = runStartupMaintenance({
       store,
       reap: reapSeams,
       hydrate: hydrateSurvivor,
-      serve: openGate,
+      serve: (notice) => {
+        startupNotice = notice;
+        control.open();
+      },
       pending: pendingHydration,
       policy,
       stateDir,
@@ -1432,6 +1369,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       // resolves unrecovered, which the report names.
       reconcileSeed: (sessionIds) =>
         runReconcileSeeds(sessionIds, (sessionId) => {
+          if (seedsBackOff) {
+            detach();
+          }
+          if (downRequested) {
+            return undefined;
+          }
           if (registry.get(sessionId) === undefined) {
             const record = store.load(sessionId);
             if (record === null) {
@@ -1442,24 +1385,38 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           return reconcilers.get(sessionId);
         }),
     });
+    maintaining = true;
+    const settled = maintenance.finally(() => {
+      maintaining = false;
+    });
+    if ((await Promise.race([settled, detached])) === "detached") {
+      // The report is still to come; a failure to take it stops the daemon, as it would have failed the start.
+      void settled.catch((error: unknown) => {
+        logger.error("startup.report_failed", { code: codeOf(error) });
+        void stopDaemon(codeOf(error));
+      });
+    }
   } catch (error: unknown) {
     abortStart(error);
   }
-  leases.start();
-  if (warmPoolPolicyOf(policy).size > 0) {
-    warm.pool.start();
+  if (!isDownRequested()) {
+    leases.start();
+    if (warmPoolPolicyOf(policy).size > 0) {
+      warm.pool.start();
+    }
   }
   return {
     socketPath,
     done,
-    stop: async (): Promise<void> => {
-      const failure = await stopDaemon();
-      if (failure !== undefined) {
-        throw makeRealmError(failure);
-      }
-    },
+    stop,
     session: (sessionId: string): SessionEntry | undefined => registry.get(sessionId),
     committedCount: (): number => ledger.committedCount(),
     isCommitted: (sessionId: string): boolean => ledger.isCommitted(sessionId),
   };
+}
+
+// The status fragment of a held credential relay; nothing while the relay runs or nothing is brokered.
+function heldRelayFragment(handle: RealmHandle | undefined): Pick<StatusResult, "gitRelay"> {
+  const relay = handle?.relayStatus?.();
+  return relay?.held === true ? { gitRelay: { state: "held", restarts: relay.restarts } } : {};
 }

@@ -1653,9 +1653,9 @@
       "reason": "Realm Native Graph Programme n2-3 test-only seam: the deterministic anchor receipt id, pinned by tests; the ledger composes it in-module"
     },
     {
-      "file": "src/audit/checkpoint-chain.ts",
+      "file": "src/audit/anchor-publish.ts",
       "name": "anchorRetryDelayMs",
-      "reason": "Realm Native Graph Programme n2-3 test-only seam: the anchor publish backoff schedule, pinned by tests; the ledger composes it in-module"
+      "reason": "Realm Native Graph Programme n2-3 test-only seam: the anchor publish backoff schedule, pinned by tests; the publish pass composes it in-module"
     },
     {
       "file": "src/cli/rollback.ts",

@@ -32,6 +32,11 @@ const MAX_REQUEST_ID = 2_147_483_647;
 const MAX_IN_FLIGHT = 4;
 const DEFAULT_RESTART_DELAY_MS = 2000;
 const DEFAULT_MAX_RESTARTS = 5;
+// Past maxRestarts the relay is held: it is still restarted, after a delay that doubles from this up to the cap.
+const DEFAULT_HELD_DELAY_MS = 30_000;
+const MAX_HELD_DELAY_MS = 300_000;
+// A held relay whose child stays up this long is running again.
+const DEFAULT_STABLE_MS = 30_000;
 
 // The part of the relay child this module uses. The production spawner wraps a ChildProcess; a test supplies a fake.
 interface RelayProcess {
@@ -53,6 +58,16 @@ export interface GitBrokerRelayOptions {
   readonly startRelay: RelaySpawner;
   readonly restartDelayMs?: number;
   readonly maxRestarts?: number;
+  readonly heldDelayMs?: number;
+  readonly stableMs?: number;
+  // Told once each time the relay becomes held. It must not throw.
+  readonly onHeld?: (restarts: number) => void;
+}
+
+// Whether the relay is held, that is, it has exited or failed to start more often than maxRestarts in a row, and how often.
+export interface GitBrokerRelayStatus {
+  readonly held: boolean;
+  readonly restarts: number;
 }
 
 export interface GitBrokerRelay {
@@ -60,6 +75,7 @@ export interface GitBrokerRelay {
   start(): void;
   // Ends the relay child and any pending restart. A later start begins again.
   stop(): void;
+  status(): GitBrokerRelayStatus;
 }
 
 // A request frame: an integer id, a host and a path, and optionally a capability id and a ticket; no other key.
@@ -111,11 +127,14 @@ export function createGitBrokerRelay(options: GitBrokerRelayOptions): GitBrokerR
   const { sessionId, broker } = options;
   const restartDelayMs = options.restartDelayMs ?? DEFAULT_RESTART_DELAY_MS;
   const maxRestarts = options.maxRestarts ?? DEFAULT_MAX_RESTARTS;
+  const heldDelayMs = options.heldDelayMs ?? DEFAULT_HELD_DELAY_MS;
+  const stableMs = options.stableMs ?? DEFAULT_STABLE_MS;
   const argv = buildGitBrokerRelayArgv(sessionId);
   let child: RelayProcess | undefined;
   let timer: NodeJS.Timeout | undefined;
   let wanted = false;
   let restarts = 0;
+  let stableTimer: NodeJS.Timeout | undefined;
   let inFlight = 0;
 
   const answer = async (current: RelayProcess, line: string): Promise<void> => {
@@ -160,6 +179,12 @@ export function createGitBrokerRelay(options: GitBrokerRelayOptions): GitBrokerR
       return;
     }
     child = started;
+    if (restarts > maxRestarts) {
+      stableTimer = setTimeout(() => {
+        restarts = 0;
+      }, stableMs);
+      stableTimer.unref();
+    }
     started.onLine((line) => {
       if (child === started) {
         void answer(started, line);
@@ -170,16 +195,21 @@ export function createGitBrokerRelay(options: GitBrokerRelayOptions): GitBrokerR
         return;
       }
       child = undefined;
+      clearTimeout(stableTimer);
       scheduleRestart();
     });
   };
 
   function scheduleRestart(): void {
-    if (!wanted || timer !== undefined || restarts >= maxRestarts) {
+    if (!wanted || timer !== undefined) {
       return;
     }
     restarts += 1;
-    timer = setTimeout(launch, restartDelayMs);
+    if (restarts === maxRestarts + 1) {
+      options.onHeld?.(restarts);
+    }
+    const delayMs = restarts <= maxRestarts ? restartDelayMs : Math.min(heldDelayMs * 2 ** (restarts - maxRestarts - 1), MAX_HELD_DELAY_MS);
+    timer = setTimeout(launch, delayMs);
     timer.unref();
   }
 
@@ -198,9 +228,12 @@ export function createGitBrokerRelay(options: GitBrokerRelayOptions): GitBrokerR
         clearTimeout(timer);
         timer = undefined;
       }
+      clearTimeout(stableTimer);
+      restarts = 0;
       const current = child;
       child = undefined;
       current?.kill();
     },
+    status: () => ({ held: restarts > maxRestarts, restarts }),
   };
 }

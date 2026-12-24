@@ -32,7 +32,7 @@ import { createFileTokenResolver } from "../daemon/file-token-source.js";
 import type { GitCredentialResolver } from "../daemon/git-broker.js";
 import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
 import { runHostGit, spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
-import { createGitBrokerRelay, type RelaySpawner } from "../daemon/git-broker-relay.js";
+import { createGitBrokerRelay, type GitBrokerRelayStatus, type RelaySpawner } from "../daemon/git-broker-relay.js";
 import { createHostCredentialResolver } from "../daemon/git-credential-source.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { LeaseStore } from "../session/lease.js";
@@ -59,6 +59,12 @@ export interface RealmHandle {
   // The session's per-phase egress contracts (Realm 20, E10), present only when the policy merged a confinement
   // overlay. The daemon's egress-phase control method switches phases through it.
   readonly egress?: PhaseEgressContracts;
+  // The state of the session's credential relay, present only when something is brokered.
+  readonly relayStatus?: () => GitBrokerRelayStatus;
+  // Ends what the handle itself runs (the relay, resolver commands, event subscriptions, the ledger's timer) without stopping
+  // the controller: for a session that is discarded after its destroy. The ledger derives what the audit log still holds, so
+  // the pending anchor jobs are on disk; publishing them is left to whoever drains the queue.
+  release(): void;
   close(): Promise<StateSnapshot>;
 }
 
@@ -120,6 +126,8 @@ export interface CreateRealmHandleOptions {
   // Told, for every brokered request that policy admitted, whether the credential source answered (the health monitor's broker
   // SLI). It must not throw.
   readonly onBrokerOutcome?: (ok: boolean) => void;
+  // Told when the credential relay becomes held. It must not throw.
+  readonly onRelayHeld?: (restarts: number) => void;
 }
 
 // Builds the controller and the dispatcher from the runtime input with one
@@ -228,6 +236,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
   const registry = compileBrokerRegistry(policy);
   const leaseStore = new LeaseStore(config.stateDir, options.clock);
   let stopRelay: (() => void) | undefined;
+  let relayStatus: (() => GitBrokerRelayStatus) | undefined;
   let cancelResolvers: (() => void) | undefined;
   let broker: Broker | undefined;
   if (registry.length > 0) {
@@ -287,7 +296,9 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       sessionId: options.sessionId,
       broker: tickets,
       startRelay: options.gitBroker?.startRelay ?? spawnGitBrokerRelay(options.env ?? {}),
+      ...(options.onRelayHeld === undefined ? {} : { onHeld: options.onRelayHeld }),
     });
+    relayStatus = () => relay.status();
     const unsubscribe = controller.events.subscribe((event) => {
       if (event.type !== "state.transition") {
         return;
@@ -305,6 +316,12 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       tickets.revokeAll();
     };
   }
+  const release = (): void => {
+    stopRelay?.();
+    cancelResolvers?.();
+    detachEvents?.();
+    ledger.stop();
+  };
   return {
     controller,
     dispatcher,
@@ -318,11 +335,13 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     // controller settles every in-flight call. Close never publishes: the
     // anchor publish pass stays on the ledger's worker/flush path so shutdown
     // cannot block on network RPC/backoff.
+    ...(relayStatus === undefined ? {} : { relayStatus }),
+    release: () => {
+      release();
+      ledger.syncNow();
+    },
     close: async () => {
-      stopRelay?.();
-      cancelResolvers?.();
-      detachEvents?.();
-      ledger.stop();
+      release();
       return controller.stop();
     },
   };
