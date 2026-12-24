@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { atomicWriteFile, observeSha256 } from "../fs/atomic-write.js";
 import { bindRoot } from "../fs/root.js";
+import { makeRealmError } from "../core/errors.js";
 import { recordFileName } from "../session/paths.js";
 import { HARDENING_PROFILE } from "./hardening.js";
 import type { LibpodInspect } from "./libpod-client.js";
@@ -42,7 +43,7 @@ export function readScratchDir(stateDir: string, sessionId: string): string | un
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
       return undefined;
     }
-    throw error;
+    throw makeRealmError("SCHEMA_INVALID");
   }
   const hostDir = text.trimEnd();
   return isAbsolute(hostDir) ? hostDir : undefined;

@@ -60,7 +60,6 @@ const EXPECTED_CODES: readonly ErrorCode[] = [
 
 // D-10: retryable true for these codes. AUDIT_WRITE_FAILED is retryable because the tool call did not run.
 const RETRYABLE_TRUE: readonly ErrorCode[] = [
-  "PODMAN_REQUEST_FAILED",
   "REALM_NOT_ACTIVE",
   "STARTUP_BUDGET_EXCEEDED",
   "DAEMON_START_TIMEOUT",

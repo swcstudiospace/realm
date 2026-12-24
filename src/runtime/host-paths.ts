@@ -47,7 +47,10 @@ export function readHostRuntime(
 // Otherwise there is no socket path to report (OQ-P3-13). The probe (podman-probe.ts) dials the same path.
 export function podmanSocketPath(env: EnvironmentLike): string | undefined {
   const override = env["REALM_PODMAN_SOCKET"];
-  if (override !== undefined && override.startsWith("/")) {
+  if (override !== undefined) {
+    if (!isAbsolute(override)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
     return override;
   }
   const runtimeDir = env["XDG_RUNTIME_DIR"];
@@ -57,14 +60,16 @@ export function podmanSocketPath(env: EnvironmentLike): string | undefined {
   return env["REALM_ALLOW_ROOTFUL_PODMAN"] === "1" ? "/run/podman/podman.sock" : undefined;
 }
 
-// A process entry whose host scrubbed XDG_RUNTIME_DIR gets the account's /run/user/<uid> back when that directory exists,
-// so the socket path, Podman and OpenShell agree on it. Any other environment is returned unchanged.
+// A process entry whose host scrubbed XDG_RUNTIME_DIR (absent, empty, or relative) gets the account's
+// /run/user/<uid> back when that directory exists, so the socket path, Podman and OpenShell agree on it. Any
+// other environment is returned unchanged.
 export function withRuntimeDirFallback(
   env: EnvironmentLike,
   uid: number | undefined = process.getuid?.(),
   isDirectory: (path: string) => boolean = existsSync,
 ): EnvironmentLike {
-  if (env["XDG_RUNTIME_DIR"] !== undefined || uid === undefined) {
+  const current = env["XDG_RUNTIME_DIR"];
+  if ((current !== undefined && isAbsolute(current)) || uid === undefined) {
     return env;
   }
   const runtimeDir = `/run/user/${String(uid)}`;
