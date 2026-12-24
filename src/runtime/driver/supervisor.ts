@@ -106,15 +106,13 @@ function emptyIfOversize(fd: number): void {
 
 // Empties the log at logPath when it has outgrown its bound. It never follows a symbolic link, and a log that cannot be
 // opened is logged on one line.
-function capSupervisorLog(logPath: string, sandboxName?: string): boolean {
+function capSupervisorLog(logPath: string, sandboxName?: string): void {
   let fd: number | undefined;
   try {
     fd = openSync(logPath, constants.O_WRONLY | constants.O_NOFOLLOW);
     emptyIfOversize(fd);
-    return true;
   } catch (error: unknown) {
     logSupervisorLogUnavailable(sandboxName, systemCodeOf(error));
-    return false;
   } finally {
     if (fd !== undefined) {
       closeSync(fd);
@@ -159,15 +157,12 @@ export function spawnSupervisor(options: SupervisorSpawn): Promise<SupervisorHan
     }
     let exitedNow = false;
     const { logPath } = options;
-    let logCheck: NodeJS.Timeout | undefined;
-    if (logPath !== undefined && output !== "ignore") {
-      logCheck = setInterval(() => {
-        // Drop the interval after the first open failure so a rotated-away log is logged once, not every tick.
-        if (!capSupervisorLog(logPath, options.sandboxName)) {
-          clearInterval(logCheck);
-        }
-      }, LOG_CHECK_INTERVAL_MS).unref();
-    }
+    const logCheck =
+      logPath === undefined || output === "ignore"
+        ? undefined
+        : setInterval(() => {
+            capSupervisorLog(logPath, options.sandboxName);
+          }, LOG_CHECK_INTERVAL_MS).unref();
     const exited = new Promise<void>((resolveExit) => {
       child.once("exit", (code, signal) => {
         exitedNow = true;

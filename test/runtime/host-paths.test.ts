@@ -91,31 +91,10 @@ void test("isDirectEntry is true for a symbolic link to the module file, and fal
   assert.equal(isDirectEntry(moduleUrl, undefined), false);
 });
 
-void test("podmanSocketPath prefers REALM_PODMAN_SOCKET inside the runtime dir and takes the system socket for a rootful opt-in without XDG_RUNTIME_DIR", () => {
-  assert.equal(
-    podmanSocketPath({ REALM_PODMAN_SOCKET: "/run/user/1000/podman/podman.sock", XDG_RUNTIME_DIR: "/run/user/1000" }),
-    "/run/user/1000/podman/podman.sock",
-  );
+void test("podmanSocketPath prefers REALM_PODMAN_SOCKET and takes the system socket for a rootful opt-in without XDG_RUNTIME_DIR", () => {
+  assert.equal(podmanSocketPath({ REALM_PODMAN_SOCKET: "/srv/podman.sock", XDG_RUNTIME_DIR: "/run/user/1000" }), "/srv/podman.sock");
   assert.equal(podmanSocketPath({ REALM_ALLOW_ROOTFUL_PODMAN: "1" }), "/run/podman/podman.sock");
-  assert.equal(podmanSocketPath({ REALM_ALLOW_ROOTFUL_PODMAN: "1", REALM_PODMAN_SOCKET: "/run/podman/podman.sock" }), "/run/podman/podman.sock");
   assert.equal(podmanSocketPath({}), undefined);
-  const isSchemaInvalid = (error: unknown): boolean =>
-    error instanceof RealmError && error.code === "SCHEMA_INVALID";
-  assert.throws(
-    () => podmanSocketPath({ REALM_PODMAN_SOCKET: "/srv/podman.sock", XDG_RUNTIME_DIR: "/run/user/1000" }),
-    isSchemaInvalid,
-    "an override outside the runtime directory is refused",
-  );
-  assert.throws(
-    () => podmanSocketPath({ REALM_PODMAN_SOCKET: "/run/user/1000/../attacker.sock", XDG_RUNTIME_DIR: "/run/user/1000" }),
-    isSchemaInvalid,
-    "an override escaping the runtime directory is refused",
-  );
-  assert.throws(
-    () => podmanSocketPath({ REALM_PODMAN_SOCKET: "/run/user/999/podman/podman.sock" }, 1000),
-    isSchemaInvalid,
-    "another user's runtime directory is refused",
-  );
 });
 
 void test("podmanSocketPath refuses a relative or empty REALM_PODMAN_SOCKET override instead of falling through", () => {

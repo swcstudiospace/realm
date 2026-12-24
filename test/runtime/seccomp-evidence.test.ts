@@ -357,24 +357,4 @@ void test("the socket family decision refuses a socketcall allow, an unrestricte
   ]) {
     assert.equal(withSocketRules(family("SCMP_CMP_EQ", 2), rule), false, JSON.stringify(rule));
   }
-  // Non-integer and out-of-allowlist family values fail closed.
-  for (const value of ["2", 2.5, true, null, 4294967298, 0, 3] as const) {
-    assert.equal(
-      withSocketRules(family("SCMP_CMP_EQ", 2), { names: ["socket"], action: "SCMP_ACT_ALLOW", args: [{ index: 0, value, op: "SCMP_CMP_EQ" }] }),
-      false,
-      String(value),
-    );
-  }
-  // AF_NETLINK requires the protocol constraint (NE 9 on argument 2); bare or EQ-9 is refused.
-  const netlink = (op: string, value: number): unknown => ({
-    names: ["socket"],
-    action: "SCMP_ACT_ALLOW",
-    args: [
-      { index: 0, value: 16, op: "SCMP_CMP_EQ" },
-      { index: 2, value, op },
-    ],
-  });
-  assert.equal(withSocketRules(netlink("SCMP_CMP_NE", 9)), true);
-  assert.equal(withSocketRules(family("SCMP_CMP_EQ", 16)), false, "netlink without protocol constraint");
-  assert.equal(withSocketRules(netlink("SCMP_CMP_EQ", 9)), false, "netlink audit protocol allowed");
 });

@@ -455,46 +455,17 @@ export function policyDocumentChanged(
 // document was written, so a sandbox whose created policy is unknown fails closed; a document that does not parse
 // is SCHEMA_INVALID.
 export function holdsEgressBeyond(stateDir: string, sessionId: string, allowed: readonly EgressRule[]): boolean {
+  const written = readPolicyDocumentText(stateDir, sessionId);
+  if (written === undefined) {
+    return true;
+  }
   const keyOf = (rule: EgressRule): string => `${rule.host.toLowerCase()}:${String(rule.port)}`;
   const permitted = new Set(allowed.map(keyOf));
   try {
-    const written = readPolicyDocumentText(stateDir, sessionId);
-    if (written === undefined) {
-      return true;
-    }
-    const document = JSON.parse(written) as { readonly network_policies?: unknown };
-    const policies: unknown = document.network_policies;
-    if (typeof policies !== "object" || policies === null || Array.isArray(policies)) {
-      return true;
-    }
-    for (const entry of Object.values(policies as Record<string, unknown>)) {
-      if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-        return true;
-      }
-      const endpoints: unknown = (entry as Record<string, unknown>)["endpoints"];
-      if (!Array.isArray(endpoints)) {
-        return true;
-      }
-      for (const end of endpoints as readonly unknown[]) {
-        if (
-          typeof end !== "object" ||
-          end === null ||
-          Array.isArray(end) ||
-          typeof (end as Record<string, unknown>)["host"] !== "string" ||
-          typeof (end as Record<string, unknown>)["port"] !== "number"
-        ) {
-          return true;
-        }
-        if (!permitted.has(keyOf(end as EgressRule))) {
-          return true;
-        }
-      }
-    }
-    return false;
+    const document = JSON.parse(written) as PolicyDocument;
+    return Object.values(document.network_policies).some((entry) => entry.endpoints.some((end) => !permitted.has(keyOf(end))));
   } catch {
-    // A document that cannot be read or understood cannot be shown to stay inside the ceiling:
-    // fail closed as beyond, so probe stops the sandbox instead of leaving it running.
-    return true;
+    throw makeRealmError("SCHEMA_INVALID");
   }
 }
 

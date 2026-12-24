@@ -64,9 +64,6 @@ const ABSENT_SUPERVISOR: SupervisorHandle = Object.freeze({
 export async function rebuildRegistry(deps: RegistryRebuildDeps, adopted: readonly AdoptedSurvivor[]): Promise<void> {
   const respawned: { sandboxName: string; started: RespawnedSandbox }[] = [];
   for (const { sandboxName, containerId } of adopted) {
-    // Capture the sandbox id before any delete attempt: a partial delete may already have
-    // removed the descriptor, and the failed registration below must not depend on re-reading it.
-    const capturedSandboxId = sandboxIdIfReadable(deps.config, sandboxName);
     try {
       respawned.push({ sandboxName, started: await respawnSupervisor(deps, sandboxName, containerId) });
     } catch (error: unknown) {
@@ -76,7 +73,7 @@ export async function rebuildRegistry(deps: RegistryRebuildDeps, adopted: readon
         logRespawnFailed(deps.config.refusalLog, sandboxName, code, true);
         deps.onDropped?.(containerId);
       } catch (removal: unknown) {
-        const failed = failedRecordOf(deps.config, sandboxName, containerId, capturedSandboxId);
+        const failed = failedRecordOf(deps.config, sandboxName, containerId);
         if (failed === undefined) {
           const stops = await Promise.allSettled(respawned.map(({ started }) => started.supervisor.stop()));
           // The cleanup's own failure is reported: a container left standing is the graver fault.
@@ -186,30 +183,19 @@ async function respawnSupervisor(
 
 // The failed registration of a survivor that could be neither respawned nor destroyed, or undefined when its sandbox id
 // cannot be read.
-function sandboxIdIfReadable(config: ComputeDriverConfig, sandboxName: string): string | undefined {
+function failedRecordOf(config: ComputeDriverConfig, sandboxName: string, containerId: string): RespawnedSandbox | undefined {
+  const sessionId = sessionOfRealmSandbox(sandboxName);
+  if (sessionId === undefined) {
+    return undefined;
+  }
+  let id: string;
   try {
-    return sandboxIdOf(channelPathsOf(secretDirOf(config.secretRoot, sandboxName)).descriptor);
+    id = sandboxIdOf(channelPathsOf(secretDirOf(config.secretRoot, sandboxName)).descriptor);
   } catch (error: unknown) {
     if (error instanceof RealmError) {
       return undefined;
     }
     throw error;
-  }
-}
-
-function failedRecordOf(
-  config: ComputeDriverConfig,
-  sandboxName: string,
-  containerId: string,
-  capturedId?: string,
-): RespawnedSandbox | undefined {
-  const sessionId = sessionOfRealmSandbox(sandboxName);
-  if (sessionId === undefined) {
-    return undefined;
-  }
-  const id = capturedId ?? sandboxIdIfReadable(config, sandboxName);
-  if (id === undefined) {
-    return undefined;
   }
   return {
     record: { id, workspace: sessionId, containerName: sandboxName, runtimeIdentity: containerId, supervisorExited: true },

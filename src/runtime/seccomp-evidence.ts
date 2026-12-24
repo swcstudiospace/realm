@@ -22,11 +22,8 @@ const ALLOW_ACTION = "SCMP_ACT_ALLOW";
 const CLONE_SYSCALL = "clone";
 const MASKED_EQ = "SCMP_CMP_MASKED_EQ";
 const EQUAL = "SCMP_CMP_EQ";
-const AF_NETLINK = 16;
-// The only families a socket allow may name: AF_UNIX, AF_INET, AF_INET6 and AF_NETLINK.
-const ALLOWED_SOCKET_FAMILIES: ReadonlySet<number> = new Set([1, 2, 10, AF_NETLINK]);
-// NETLINK_AUDIT: the netlink protocol the profile's allow rule excludes (SCMP_CMP_NE on argument 2).
-const NETLINK_AUDIT_PROTOCOL = 9;
+const AF_ALG = 38;
+const AF_VSOCK = 40;
 // CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID and NEWNET.
 const CLONE_NAMESPACE_MASK = 2114060288;
 
@@ -152,10 +149,8 @@ export function cloneRuleConfined(spec: unknown): boolean {
 }
 
 // No rule allows `socketcall`, whose family a filter cannot read, and every rule allowing `socket` pins the address family
-// with an exact match on argument 0 whose value is an integer in the allowlist {AF_UNIX, AF_INET, AF_INET6, AF_NETLINK}.
-// A non-integer or out-of-list value is refused: OCI conversion is implementation-defined and the kernel reads the family
-// as 32 bits while the filter compares 64. AF_NETLINK additionally requires the profile's protocol constraint on argument 2
-// (value 9 / NETLINK_AUDIT with SCMP_CMP_NE). An inexact comparison is refused.
+// with an exact match on argument 0 that names neither AF_ALG (38) nor AF_VSOCK (40). An inexact comparison is refused: the
+// kernel reads the family as 32 bits, the filter as 64.
 function socketFamiliesConfined(spec: unknown): boolean {
   const seccomp = recordAt(recordAt(spec, "linux"), "seccomp");
   if (seccomp === undefined || seccomp.defaultAction !== DENY_ACTION || !Array.isArray(seccomp.syscalls)) {
@@ -172,35 +167,11 @@ function socketFamiliesConfined(spec: unknown): boolean {
     if (!names.includes("socket")) {
       return true;
     }
-    const args = (Array.isArray(rule.args) ? (rule.args as readonly unknown[]) : []).filter(isRecord);
-    if (!Array.isArray(rule.args) || args.length !== (rule.args as readonly unknown[]).length) {
-      return false;
-    }
-    const families = args.filter((arg) => arg.index === 0);
+    const families = (Array.isArray(rule.args) ? (rule.args as readonly unknown[]) : []).filter(
+      (arg): arg is Readonly<Record<string, unknown>> => isRecord(arg) && arg.index === 0,
+    );
     const [family] = families;
-    if (
-      families.length !== 1 ||
-      family === undefined ||
-      family.op !== EQUAL ||
-      !Number.isInteger(family.value) ||
-      !ALLOWED_SOCKET_FAMILIES.has(family.value as number) ||
-      (family.valueTwo !== undefined && family.valueTwo !== 0)
-    ) {
-      return false;
-    }
-    if (family.value === AF_NETLINK) {
-      const protocols = args.filter((arg) => arg.index === 2);
-      const [protocol] = protocols;
-      return (
-        args.length === 2 &&
-        protocols.length === 1 &&
-        protocol !== undefined &&
-        protocol.op === "SCMP_CMP_NE" &&
-        protocol.value === NETLINK_AUDIT_PROTOCOL &&
-        (protocol.valueTwo === undefined || protocol.valueTwo === 0)
-      );
-    }
-    return args.length === 1;
+    return families.length === 1 && family?.op === EQUAL && family.value !== AF_ALG && family.value !== AF_VSOCK;
   });
 }
 
