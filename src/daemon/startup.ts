@@ -220,10 +220,12 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // below has its own bound (the controller's startup budget), so it is not counted against this one.
   const deadline = deps.monotonicNow() + deps.budgetMs;
   let quarantinePruned = 0;
+  // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
+  // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
   if (deps.store.pruneQuarantine !== undefined) {
     if (deps.monotonicNow() < deadline) {
       try {
-        quarantinePruned = deps.store.pruneQuarantine?.(deps.now()) ?? 0;
+        quarantinePruned = deps.store.pruneQuarantine?.(Date.now()) ?? 0;
       } catch (error: unknown) {
         failures += 1;
         failureCodes.push(codeOf(error));
