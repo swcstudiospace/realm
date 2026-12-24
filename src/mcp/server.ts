@@ -475,7 +475,18 @@ function parseRequest(message: unknown): ParsedRequest | null {
 // process (the versioning page's "Dual-era" section); a request that carries modern `_meta` never reads it.
 interface Session {
   legacyVersion: string | undefined;
+  // Whether the client's `initialize` declared the `roots` capability.
+  rootsCapable: boolean;
 }
+
+interface McpServerOptions {
+  // Called exactly once with the client's root URIs, or with none when the client offers no roots: it did not declare
+  // the capability, it speaks without a handshake, or its answer was an error.
+  readonly onWorkspaceRoots?: (uris: readonly string[]) => void;
+}
+
+// The id of the one request the server sends to the client.
+const ROOTS_REQUEST_ID = "realm/roots";
 
 interface Context {
   readonly dispatcher: McpDispatcher;
@@ -514,6 +525,8 @@ function handshake(session: Session, params: unknown): MethodReply {
   }
   const version = negotiateLegacyVersion(params["protocolVersion"]);
   session.legacyVersion = version;
+  const capabilities = params["capabilities"];
+  session.rootsCapable = isRecord(capabilities) && isRecord(capabilities["roots"]);
   return { result: initializeResult(version) };
 }
 
@@ -579,9 +592,24 @@ function writeReply(output: Writable, id: RpcId, reply: MethodReply): void {
   output.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n`);
 }
 
-async function handleLine(ctx: Context, line: string, output: Writable): Promise<void> {
+type Line =
+  | { readonly kind: "request"; readonly request: ParsedRequest }
+  | { readonly kind: "roots"; readonly uris: readonly string[] };
+
+function rootUris(response: Record<string, unknown>): readonly string[] {
+  const result = response["result"];
+  const roots = isRecord(result) ? result["roots"] : undefined;
+  if (!Array.isArray(roots)) {
+    return [];
+  }
+  return roots.flatMap((root: unknown) => (isRecord(root) && typeof root["uri"] === "string" ? [root["uri"]] : []));
+}
+
+// Parses one line. A line that is neither a request, a notification nor the awaited roots reply is answered or
+// reported here and yields null.
+function readLine(ctx: Context, line: string, output: Writable): Line | null {
   if (line.trim() === "") {
-    return;
+    return null;
   }
   let message: unknown;
   try {
@@ -591,7 +619,10 @@ async function handleLine(ctx: Context, line: string, output: Writable): Promise
     ctx.diagnostics.write("mcp: rejected malformed line reason=SCHEMA_INVALID\n");
     // JSON-RPC answers a line that is not JSON with a parse error whose id is null.
     writeReply(output, null, { error: { code: -32700, message: "Parse error" } });
-    return;
+    return null;
+  }
+  if (isRecord(message) && !("method" in message) && message["id"] === ROOTS_REQUEST_ID) {
+    return { kind: "roots", uris: rootUris(message) };
   }
   const request = parseRequest(message);
   if (request === null) {
@@ -600,14 +631,9 @@ async function handleLine(ctx: Context, line: string, output: Writable): Promise
     } else {
       ctx.diagnostics.write("mcp: rejected invalid request\n");
     }
-    return;
+    return null;
   }
-  if (request.id === undefined) {
-    // A notification carries no id, so it takes no reply.
-    return;
-  }
-  const reply = await dispatchMethod(ctx, request.method, request.params);
-  writeReply(output, request.id, reply);
+  return { kind: "request", request };
 }
 
 export function createMcpServer(
@@ -615,64 +641,132 @@ export function createMcpServer(
   input: Readable,
   output: Writable,
   diagnostics: Writable = process.stderr,
+  options: McpServerOptions = {},
 ): McpServer {
   const reader = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
-  const ctx: Context = { dispatcher, diagnostics, session: { legacyVersion: undefined } };
+  const ctx: Context = { dispatcher, diagnostics, session: { legacyVersion: undefined, rootsCapable: false } };
   let resolveClosed: () => void = () => undefined;
   let rejectClosed: (error: Error) => void = () => undefined;
   const closed = new Promise<void>((resolve, reject) => {
     resolveClosed = resolve;
     rejectClosed = reject;
   });
-  // One line is a tools/call when its JSON names that method. Unparseable lines are not: they
-  // take the ordered path and are refused there as before.
-  const isToolCallLine = (line: string): boolean => {
-    try {
-      const message: unknown = JSON.parse(line);
-      return isRecord(message) && message["method"] === "tools/call";
-    } catch {
-      return false;
+  // A client that closed its end of the output takes no more replies: reading stops, so `closed` resolves and the
+  // caller tears down.
+  let outputFailed = false;
+  output.on("error", () => {
+    if (outputFailed) {
+      return;
+    }
+    outputFailed = true;
+    diagnostics.write("mcp: output stream failed\n");
+    reader.close();
+  });
+
+  let rootsReported = false;
+  let rootsRequested = false;
+  const reportRoots = (uris: readonly string[]): void => {
+    if (!rootsReported) {
+      rootsReported = true;
+      options.onWorkspaceRoots?.(uris);
     }
   };
-  const run = async (): Promise<void> => {
-    // tools/call requests execute concurrently: a long call no longer holds up the requests
-    // behind it on stdin, and each reply carries its request id, so completion order may differ
-    // from arrival order. Every other request (initialize above all, whose handshake selects the
-    // session's protocol revision) is an ordering barrier: it waits for the calls ahead of it to
-    // settle and runs before any later line is read.
-    // Bounded like the daemon's MAX_IN_FLIGHT_FRAMES (src/daemon/daemon.ts, 64): a
-    // stdin peer cannot pipeline unbounded tools/call dispatches.
-    const MAX_IN_FLIGHT_FRAMES = 64;
-    const pending = new Set<Promise<void>>();
-    const fire = (line: string): void => {
-      const task = (async (): Promise<void> => {
-        try {
-          await handleLine(ctx, line, output);
-        } catch {
-          // handleLine turns failures into replies; a throw can only come from a broken output
-          // or diagnostics stream, where no further report can be written either.
-          try {
-            diagnostics.write("mcp: tool call delivery failed\n");
-          } catch {
-            // The diagnostics stream is the broken one; the reply is simply lost with it.
-          }
+
+  // tools/call requests execute concurrently: a long call does not hold up the lines behind it on stdin, and each
+  // reply carries its request id, so completion order may differ from arrival order. `initialize` alone is an
+  // ordering barrier (its handshake selects the session's protocol revision). Every other line is handled at once.
+  // Bounded like the daemon's MAX_IN_FLIGHT_FRAMES (src/daemon/daemon.ts, 64): a
+  // stdin peer cannot pipeline unbounded tools/call dispatches.
+  const MAX_IN_FLIGHT_FRAMES = 64;
+  const pending = new Set<Promise<void>>();
+  // The calls a client may still cancel. A cancelled call keeps running (the dispatcher has no abort), but its reply
+  // is not sent.
+  const cancellable = new Map<RpcId, { cancelled: boolean }>();
+  const fire = (id: RpcId, method: string, params: unknown): void => {
+    const entry = { cancelled: false };
+    cancellable.set(id, entry);
+    const task = (async (): Promise<void> => {
+      try {
+        const reply = await dispatchMethod(ctx, method, params);
+        if (!entry.cancelled) {
+          writeReply(output, id, reply);
         }
-      })();
-      pending.add(task);
-      void task.finally(() => {
-        pending.delete(task);
-      });
-    };
+      } catch {
+        // dispatchMethod turns failures into replies; a throw can only come from a broken output
+        // or diagnostics stream, where no further report can be written either.
+        try {
+          diagnostics.write("mcp: tool call delivery failed\n");
+        } catch {
+          // The diagnostics stream is the broken one; the reply is simply lost with it.
+        }
+      }
+    })();
+    pending.add(task);
+    void task.finally(() => {
+      pending.delete(task);
+      if (cancellable.get(id) === entry) {
+        cancellable.delete(id);
+      }
+    });
+  };
+
+  const notified = (method: string, params: unknown): void => {
+    if (method === "notifications/cancelled") {
+      const id = isRecord(params) ? params["requestId"] : undefined;
+      const entry = isRpcId(id) ? cancellable.get(id) : undefined;
+      if (entry !== undefined) {
+        entry.cancelled = true;
+      }
+      return;
+    }
+    if (method === "notifications/initialized" && ctx.session.rootsCapable && !rootsRequested && options.onWorkspaceRoots !== undefined) {
+      rootsRequested = true;
+      output.write(`${JSON.stringify({ jsonrpc: "2.0", id: ROOTS_REQUEST_ID, method: "roots/list" })}\n`);
+    }
+  };
+
+  const handle = async ({ id, method, params }: ParsedRequest): Promise<void> => {
+    if (id === undefined) {
+      // A notification carries no id, so it takes no reply.
+      notified(method, params);
+      return;
+    }
+    if (method === "initialize") {
+      await Promise.allSettled([...pending]);
+      writeReply(output, id, await dispatchMethod(ctx, method, params));
+      if (ctx.session.legacyVersion !== undefined && !ctx.session.rootsCapable) {
+        reportRoots([]);
+      }
+      return;
+    }
+    // A client that lists or calls tools without a handshake has no way to be asked for roots.
+    if (ctx.session.legacyVersion === undefined && method !== "ping") {
+      reportRoots([]);
+    }
+    if (method !== "tools/call") {
+      writeReply(output, id, await dispatchMethod(ctx, method, params));
+      return;
+    }
+    if (pending.size >= MAX_IN_FLIGHT_FRAMES) {
+      await Promise.race(pending);
+    }
+    fire(id, method, params);
+  };
+
+  const run = async (): Promise<void> => {
     try {
       for await (const line of reader) {
-        if (isToolCallLine(line)) {
-          if (pending.size >= MAX_IN_FLIGHT_FRAMES) {
-            await Promise.race(pending);
-          }
-          fire(line);
+        if (outputFailed) {
+          break;
+        }
+        const read = readLine(ctx, line, output);
+        if (read === null) {
+          continue;
+        }
+        if (read.kind === "roots") {
+          reportRoots(read.uris);
         } else {
-          await Promise.allSettled([...pending]);
-          await handleLine(ctx, line, output);
+          await handle(read.request);
         }
       }
     } catch {
@@ -681,7 +775,7 @@ export function createMcpServer(
       return;
     }
     // Stdin ended: the calls still in flight finish and write their replies before the close
-    // resolves, as they did when every line was awaited.
+    // resolves.
     await Promise.allSettled([...pending]);
     resolveClosed();
   };

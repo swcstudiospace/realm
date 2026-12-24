@@ -23,7 +23,7 @@
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { MutationDenyCode } from "../core/policy.js";
 import type { DaemonClient, DaemonStatus } from "../daemon/client.js";
-import { SentRequestError } from "../daemon/channel.js";
+import { isUnknownOutcome } from "../host/unknown-outcome.js";
 import type { PolicyMode } from "../contract/validate.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import {
@@ -927,13 +927,13 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
     const outcome = await client.call(call).catch((error: unknown) => {
-      // A lost link is reported to the re-attach wait while re-attach is on. A delivered-then-lost write, edit, rollback,
-      // checkpoint_create, checkpoint_restore or exec may have taken effect: it is reported as unknown and is never dispatched
+      // A lost link is reported to the re-attach wait while re-attach is on. A delivered-then-lost mutating call
+      // (host/unknown-outcome.ts) may have taken effect: it is reported as unknown and is never dispatched
       // again. A daemon refusal and a request that never reached the socket keep their code. A read keeps the code it failed with.
       if (session.onLinkLost !== null && isLinkLostCode(codeOfError(error))) {
         reportLinkLoss(session, codeOfError(error), () => live === session && session.client === client);
       }
-      if (("write" in call || "edit" in call || "rollback" in call || "heal" in call || "checkpoint_create" in call || "checkpoint_restore" in call || "exec" in call || "run_code" in call) && error instanceof SentRequestError) {
+      if (isUnknownOutcome(call, error)) {
         throw makeRealmError("AUDIT_OUTCOME_UNKNOWN");
       }
       throw error;

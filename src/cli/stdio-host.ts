@@ -15,6 +15,10 @@
 // boot that does not end ready exits 1 before any frame. The runner writes no stdout at all: boot text goes to diagnostics,
 // and stdout holds protocol frames only, in every outcome.
 //
+// An MCP session started without --workspace (resolveFromRoots) asks the client for its roots before step 2: the
+// driver starts once the client has answered or offers none, or after ROOTS_WAIT_MS with the current directory. Calls
+// before that are refused as in the not-active window.
+//
 // Teardown is one idempotent function run when stdin ends, on SIGTERM, SIGINT or SIGHUP, and on every other exit: the driver
 // shuts down (timers cleared, client closed, marker removed, a `closed` report sent) and the observer flushes within one second.
 // No code path here, or in the driver, the attach or the observer, sends `down`: the sandbox lasts until `realm down`.
@@ -41,6 +45,7 @@ import type { HostBootDeps, HostId, HostStatusSink, HostTimers } from "../host/t
 import { newCorrelationId } from "../observe/ids.js";
 import { createLogger, parseLogLevel, type LogLevel } from "../observe/logger.js";
 import { createStderrSink } from "../observe/log-file.js";
+import { workspaceFromRoots } from "../mcp/roots.js";
 import { createMcpServer } from "../mcp/server.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import { describeSettle, exitCodeAfterClose } from "./stdio-settle.js";
@@ -67,6 +72,8 @@ export interface StdioHostFormat {
 export interface StdioHostInput {
   readonly transport: "mcp" | "acp";
   readonly workspaceRoot: string;
+  // MCP only: workspaceRoot is the current directory, not a named one, so the client's roots may replace it.
+  readonly resolveFromRoots?: boolean;
   // The canonical id of an mcp-config host, or null for a session started with no --host.
   readonly hostId: HostId | null;
   // Loads the host's SIWS signing identity for the attach, when the daemon's capability auth is siws.
@@ -112,6 +119,8 @@ const SIGNALS: readonly StdioSignal[] = ["SIGTERM", "SIGINT", "SIGHUP"];
 const SIGNAL_NUMBER: Readonly<Record<StdioSignal, number>> = Object.freeze({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 });
 // The bound on the closing report and the observer flush.
 const FLUSH_MS = 1_000;
+// The longest an MCP boot waits for the client's roots.
+const ROOTS_WAIT_MS = 2_000;
 const SIGNALLED: unique symbol = Symbol("signalled");
 
 function bootBoundsOf(input: StdioHostInput): ResolvedBoot {
@@ -341,9 +350,14 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
   const orSignal = <T>(work: Promise<T>): Promise<T | typeof SIGNALLED> =>
     Promise.race<T | typeof SIGNALLED>([work, signalled.then((): typeof SIGNALLED => SIGNALLED)]);
 
+  let rootsWait: unknown = null;
   let tornDown: Promise<void> | null = null;
   const teardown = (): Promise<void> => {
     tornDown ??= (async (): Promise<void> => {
+      if (rootsWait !== null) {
+        input.timers.clear(rootsWait);
+        rootsWait = null;
+      }
       try {
         await driver.shutdown();
       } catch (error: unknown) {
@@ -368,32 +382,57 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
     if (input.transport === "mcp") {
       // 2 to 5 run behind the server: the driver starts first (it holds the connecting state before the first line is read),
       // the server is created in the same synchronous turn, and the settle runs when the boot does (D-33-01, D-33-05).
-      void driver.start(selection.workspaceRoot).then(
-        () => {
-          if (session.ending) {
-            return;
-          }
-          const settled = describeSettle({
-            outcome: driver.outcome(),
-            refusal: attachSeen.refusal,
-            reattach: input.reattach,
-            attachFailure: format.attachFailure,
-            failureText,
-          });
-          session.noClient = settled.noClient;
-          if (settled.diagnostic !== null) {
-            input.diagnostics.write(settled.diagnostic);
-          }
-        },
-        (error: unknown) => {
-          if (session.ending) {
-            return;
-          }
-          session.noClient = true;
-          input.diagnostics.write(format.attachFailure(error));
-        },
-      );
-      const server = createMcpServer({ call: observedCall }, input.mcpInput, input.mcpOutput, input.diagnostics);
+      const boot = (workspaceRoot: string): void => {
+        void driver.start(workspaceRoot).then(
+          () => {
+            if (session.ending) {
+              return;
+            }
+            const settled = describeSettle({
+              outcome: driver.outcome(),
+              refusal: attachSeen.refusal,
+              reattach: input.reattach,
+              attachFailure: format.attachFailure,
+              failureText,
+            });
+            session.noClient = settled.noClient;
+            if (settled.diagnostic !== null) {
+              input.diagnostics.write(settled.diagnostic);
+            }
+          },
+          (error: unknown) => {
+            if (session.ending) {
+              return;
+            }
+            session.noClient = true;
+            input.diagnostics.write(format.attachFailure(error));
+          },
+        );
+      };
+      // A muse-ssh session's broker is bound to the workspace it was started for, so roots never move it.
+      let booted = input.resolveFromRoots !== true || input.hostId === "muse-ssh";
+      const bootFromRoots = (uris: readonly string[]): void => {
+        if (booted || session.ending) {
+          return;
+        }
+        booted = true;
+        if (rootsWait !== null) {
+          input.timers.clear(rootsWait);
+          rootsWait = null;
+        }
+        boot(workspaceFromRoots(selection.workspaceRoot, uris));
+      };
+      if (booted) {
+        boot(selection.workspaceRoot);
+      } else {
+        rootsWait = input.timers.setTimeout(() => {
+          rootsWait = null;
+          bootFromRoots([]);
+        }, ROOTS_WAIT_MS);
+      }
+      const server = createMcpServer({ call: observedCall }, input.mcpInput, input.mcpOutput, input.diagnostics, {
+        onWorkspaceRoots: bootFromRoots,
+      });
       try {
         if ((await orSignal(server.closed)) === SIGNALLED) {
           return await signalExit();

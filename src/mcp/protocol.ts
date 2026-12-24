@@ -16,6 +16,7 @@
 import type { RealmError } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
+import { presentOutcome } from "./present.js";
 
 export const MCP_MODERN_VERSION = "2026-07-28";
 // Newest first. `initialize` answers the requested version when it is listed here, else the first entry (the
@@ -101,14 +102,16 @@ export function toolListResult(era: McpEra, tools: readonly McpToolDescriptor[])
 
 // A tool that ran. The outcome is the structured result; the same JSON is serialised into a text block because a
 // host shows `content` to the model and the specification asks for the serialised form beside `structuredContent`.
+// A found read carries its content as text (present.ts).
 // A refused outcome is a tool failure the model must be able to see, so it carries isError. The ToolOutcome itself
-// is the frozen contract and the ACP surface returns it as is; its refused variant gained an optional, additive
+// is the frozen contract and the ACP surface returns the same presented form; its refused variant gained an optional, additive
 // causeCode (present only when the refusing error carried a cause), which this result then shows in structuredContent.
 export function toolCallResult(era: McpEra, outcome: ToolOutcome): Record<string, unknown> {
+  const shown = presentOutcome(outcome);
   return stamped(era, {
-    content: [{ type: "text", text: JSON.stringify(outcome) }],
-    structuredContent: outcome,
-    isError: outcome.outcome === "refused",
+    content: [{ type: "text", text: JSON.stringify(shown) }],
+    structuredContent: shown,
+    isError: shown.outcome === "refused",
   });
 }
 

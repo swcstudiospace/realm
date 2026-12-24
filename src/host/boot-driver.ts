@@ -8,6 +8,9 @@
 // attempt, link "off", and retry() performs exactly one more. With it on, a lost link waits an equal-jitter delay and attaches
 // again, at most retryCap waits per streak, each attempt under the budget, a terminal code ends the streak.
 //
+// With re-attach off, the retry tool attaches afresh once the link was reported lost. A mutating call whose reply was
+// lost is refused AUDIT_OUTCOME_UNKNOWN, not retryable (unknown-outcome.ts).
+//
 // A call refused while an attempt is in flight is retryable, and a retry in that state does nothing: it never restarts the
 // attempt the host is waiting for.
 //
@@ -24,6 +27,7 @@ import type { State } from "../core/states.js";
 import type { DaemonClient, DaemonStatus } from "../daemon/client.js";
 import { sessionIdOfWorkspace } from "../session/paths.js";
 import { isLeasedClient } from "./host-lease.js";
+import { isUnknownOutcome } from "./unknown-outcome.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import {
   attachFailureDisposition,
@@ -362,6 +366,7 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     token.client = null;
     current = null;
     client = daemon;
+    lost = false;
     mode = status.mode;
     lastStatus = status;
     const refusalCause = attachRefusal === null ? undefined : causeOf(attachRefusal);
@@ -571,9 +576,10 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     state: "refused",
     reason: ERROR_CATALOGUE[code].reason,
   });
-  // Whether a Realm tool call should wait for a fresh attach: no client, or a link that is down.
-  const needsAttach = (): boolean => client === null || link === "failed" || link === "reconnecting";
-  const retryableNow = (): boolean => link === "reconnecting" || link === "attaching" || current !== null;
+  // Whether a retry should attach afresh: no client, or a link that is down or was reported lost.
+  const needsAttach = (): boolean => client === null || lost || link === "failed" || link === "reconnecting";
+  // A call refused before start, or while an attach is pending, is worth repeating.
+  const retryableNow = (): boolean => (!live && !shut) || link === "reconnecting" || link === "attaching" || current !== null;
 
   const call = async (tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome> => {
     const name = toolNameOf(tool);
@@ -600,6 +606,9 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
       const lostLink = isLinkLostCode(code);
       if (lostLink && client === daemon) {
         loseLink(code, causeCode);
+      }
+      if (isUnknownOutcome(tool, error)) {
+        return refused(name, "AUDIT_OUTCOME_UNKNOWN", ERROR_CATALOGUE.AUDIT_OUTCOME_UNKNOWN.retryable, code);
       }
       return refused(name, code, lostLink, causeCode);
     }
