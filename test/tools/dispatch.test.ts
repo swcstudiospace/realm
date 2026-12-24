@@ -696,3 +696,41 @@ void test("TOOL-03 heal: a dry run plans repairs without applying any", async (t
   assert.deepEqual(report.remaining, ["state-dir", "control-channel"]);
   assert.deepEqual(h.phases(), ["admission", "result"]);
 });
+
+void test("write, edit and checkpoint restore ask the call's lease again before changing anything", async (t) => {
+  const h = makeHarness(t);
+  const lease = {
+    recheck: (): void => {
+      throw makeRealmError("LEASE_STALE_TOKEN");
+    },
+    remainingMs: (): undefined => undefined,
+  };
+  for (const call of [
+    { write: { path: "doc.txt", content: "changed" } },
+    { edit: { path: "doc.txt", find: "original", replace: "changed" } },
+    { checkpoint_restore: { id: "one" } },
+  ]) {
+    const outcome = await h.dispatcher.call(call, { lease });
+    assert.equal(outcome.outcome === "refused" ? outcome.code : outcome.outcome, "LEASE_STALE_TOKEN", JSON.stringify(call));
+  }
+  assert.equal(h.doc(), "original");
+});
+
+void test("kb_search neither searches nor reports a file outside the phase path scope", async (t) => {
+  const h = makeHarness(t, {
+    admitPath: (relPath) => {
+      if (!relPath.startsWith("sub/")) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+    },
+  });
+  writeFileSync(join(h.ws, "out.md"), "needle outside");
+  writeFileSync(join(h.ws, "sub", "in.md"), "needle inside");
+  const outcome = await h.dispatcher.call({ kb_search: { query: "needle" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "kb_search") {
+    assert.fail("expected a done kb_search");
+  }
+  const text = JSON.stringify(outcome.value.hits);
+  assert.equal(text.includes("in.md"), true);
+  assert.equal(text.includes("out.md"), false);
+});

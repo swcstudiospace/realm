@@ -25,7 +25,7 @@
 // wait settles (D-105).
 
 import { join } from "node:path";
-import { appendAudit, summarizeExec, summarizeRunCode, type AuditEntryInput, type AuditTenancy, type AuditTenancyWork, type ExecSummary } from "../audit/log.js";
+import { appendAudit, summarizeExec, summarizeRunCode, type AuditEntryInput, type AuditTenancy, type ExecSummary } from "../audit/log.js";
 import { isCorrelationId, newCorrelationId } from "../observe/ids.js";
 import {
   validate,
@@ -89,6 +89,8 @@ import {
 } from "./workspace.js";
 import { executeGitCall, type GitRunner, type GitValue } from "./git.js";
 import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
+import { isPrincipal, isTenancy, SAFE_GRAPH_ID, type CallPrincipal } from "./call-context.js";
+import { admitGitCall, admitsPath } from "./phase-admit.js";
 
 // The controller members the dispatcher reads. Pick keeps the dispatcher off the controller's private
 // state, so it can be composed with any object that offers these members.
@@ -153,7 +155,8 @@ export interface ToolDispatcherDeps {
   // The daemon-side git runner (P-SPE-26, ruling B): one constructed git argv in the bound
   // workspace, run host-side. Absent, the git tool refuses POLICY_DENIED (not configured).
   readonly runGit?: GitRunner;
-  // The confinement phase's path scope (FF-C-5): asked with a file tool's workspace-relative path; throws POLICY_DENIED outside it.
+  // The confinement phase's path scope (FF-C-5): asked with the workspace-relative path of a file tool call, of a git path
+  // operand or of a kb_search hit; throws POLICY_DENIED outside it.
   readonly admitPath?: (relPath: string) => void;
 }
 
@@ -284,88 +287,6 @@ interface CallScope {
   readonly kid?: string;
   // The final rcap2 token's audience did, when the gate verified one.
   readonly did?: string;
-}
-
-// The graph id shape (src/audit/log.ts holds the same pattern for the persisted line): a refused context id is
-// rejected here before any audit line, never written and relied on to fail at the log.
-const SAFE_GRAPH_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-
-// The verified principal the daemon passes when a capability token authorised the call: exactly host and kid, plus
-// the final rcap2 token's audience did when the gate verified one.
-interface CallPrincipal {
-  readonly host: string;
-  readonly kid: string;
-  readonly did?: string;
-}
-
-const PRINCIPAL_HOST = /^[a-z][a-z0-9-]{0,31}$/;
-const PRINCIPAL_KID = /^[a-z0-9]{1,16}$/;
-const PRINCIPAL_DID = /^did:key:z[1-9A-HJ-NP-Za-km-z]{32,64}$/;
-
-// Exactly the keys host and kid (and optionally did), each a string of its shape. Anything else is malformed.
-function isPrincipal(value: unknown): value is CallPrincipal {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const names = Object.keys(value);
-  const host: unknown = Reflect.getOwnPropertyDescriptor(value, "host")?.value;
-  const kid: unknown = Reflect.getOwnPropertyDescriptor(value, "kid")?.value;
-  const did: unknown = Reflect.getOwnPropertyDescriptor(value, "did")?.value;
-  return (
-    (names.length === 2 || (names.length === 3 && names.includes("did"))) &&
-    names.includes("host") &&
-    names.includes("kid") &&
-    typeof host === "string" &&
-    typeof kid === "string" &&
-    PRINCIPAL_HOST.test(host) &&
-    PRINCIPAL_KID.test(kid) &&
-    (did === undefined || (typeof did === "string" && PRINCIPAL_DID.test(did)))
-  );
-}
-// The tenancy shape (src/audit/log.ts holds the same pattern for the persisted line): exactly
-// { kind, work }, where work is exactly one of a claim, a plan phase, or a machine, every id SAFE_ID.
-// A malformed tenancy is rejected here before any audit line, never written and relied on to fail at the log.
-const TENANCY_KINDS: readonly string[] = ["swarm-lane", "gsd-phase", "autonogrammer-machine", "human", "other"];
-
-function isSafeId(value: unknown): value is string {
-  return typeof value === "string" && SAFE_GRAPH_ID.test(value);
-}
-
-function isTenancyWork(value: unknown): value is AuditTenancyWork {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const own = Object.keys(value);
-  const exact = (keys: readonly string[]): boolean =>
-    own.length === keys.length && keys.every((key) => own.includes(key));
-  if (exact(["claimId"]) || exact(["claimId", "correlation"])) {
-    const claimId: unknown = Reflect.getOwnPropertyDescriptor(value, "claimId")?.value;
-    const correlation: unknown = Reflect.getOwnPropertyDescriptor(value, "correlation")?.value;
-    return isSafeId(claimId) && (correlation === undefined || isSafeId(correlation));
-  }
-  if (exact(["planPhase"]) || exact(["planPhase", "planStep"])) {
-    const planPhase: unknown = Reflect.getOwnPropertyDescriptor(value, "planPhase")?.value;
-    const planStep: unknown = Reflect.getOwnPropertyDescriptor(value, "planStep")?.value;
-    return isSafeId(planPhase) && (planStep === undefined || isSafeId(planStep));
-  }
-  if (exact(["machineId"])) {
-    return isSafeId(Reflect.getOwnPropertyDescriptor(value, "machineId")?.value);
-  }
-  return false;
-}
-
-// Exactly { kind, work } with a known kind and a valid work shape. Anything else is malformed.
-function isTenancy(value: unknown): value is AuditTenancy {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const own = Object.keys(value);
-  if (own.length !== 2 || !own.includes("kind") || !own.includes("work")) {
-    return false;
-  }
-  const kind: unknown = Reflect.getOwnPropertyDescriptor(value, "kind")?.value;
-  const work: unknown = Reflect.getOwnPropertyDescriptor(value, "work")?.value;
-  return typeof kind === "string" && TENANCY_KINDS.includes(kind) && isTenancyWork(work);
 }
 
 export class ToolDispatcher {
@@ -515,10 +436,10 @@ export class ToolDispatcher {
       return { outcome: "done", tool: "read", value: readWorkspaceFile(workspace, call.read) };
     }
     if ("write" in call) {
-      return this.#write(call.write, workspace);
+      return this.#write(call.write, workspace, lease);
     }
     if ("edit" in call) {
-      return this.#edit(call.edit, workspace, scope, markAudited);
+      return this.#edit(call.edit, workspace, scope, markAudited, lease);
     }
     if ("list" in call) {
       return { outcome: "done", tool: "list", value: listWorkspaceDir(workspace, call.list) };
@@ -527,22 +448,22 @@ export class ToolDispatcher {
       return this.#status(scope, markAudited);
     }
     if ("retry" in call) {
-      return this.#retry(scope, markAudited);
+      return this.#retry(scope, markAudited, lease);
     }
     if ("checkpoint_create" in call) {
-      return this.#checkpointCreate(call.checkpoint_create, scope, markAudited);
+      return this.#checkpointCreate(call.checkpoint_create, scope, markAudited, lease);
     }
     if ("checkpoint_restore" in call) {
-      return this.#checkpointRestore(call.checkpoint_restore, scope, markAudited);
+      return this.#checkpointRestore(call.checkpoint_restore, scope, markAudited, lease);
     }
     if ("checkpoint_list" in call) {
       return this.#checkpointList(scope, markAudited);
     }
     if ("rollback" in call) {
-      return this.#rollback(call.rollback, scope, markAudited);
+      return this.#rollback(call.rollback, scope, markAudited, lease);
     }
     if ("heal" in call) {
-      return this.#heal(call.heal, scope, markAudited);
+      return this.#heal(call.heal, scope, markAudited, lease);
     }
     if ("skills_list" in call) {
       return this.#skillsList(call.skills_list, scope, markAudited);
@@ -560,18 +481,20 @@ export class ToolDispatcher {
       return this.#kbSearch(call.kb_search, scope, markAudited);
     }
     if ("git" in call) {
-      return this.#git(call.git, scope, markAudited);
+      return this.#git(call.git, scope, markAudited, lease);
     }
     return refused(null, "SCHEMA_INVALID");
   }
 
   // A write in connecting waits for the state to leave it (D-91). The workspace handler then runs the
   // mutation gate, so an advisory write in a non-active state proceeds with its warning and a
-  // required-mode write is refused with the deny code.
-  async #write(params: WriteParams, workspace: WorkspaceDeps): Promise<ToolOutcome> {
+  // required-mode write is refused with the deny code. Every mutating handler asks the call's lease
+  // again after its waits, immediately before it changes anything.
+  async #write(params: WriteParams, workspace: WorkspaceDeps, lease?: CallLease): Promise<ToolOutcome> {
     if (this.deps.controller.snapshot().state === "connecting") {
       await waitLeavingConnecting(this.deps.controller.events, this.deps.policy.toolQueueMs);
     }
+    lease?.recheck();
     return { outcome: "done", tool: "write", value: writeWorkspaceFile(workspace, params) };
   }
 
@@ -579,7 +502,7 @@ export class ToolDispatcher {
   // handler's write pair inside it carries the pre-image capture, path lock and content digest, so a failed
   // precondition (absent target, find not exactly once) is recorded on the edit result line while a landed
   // edit is recorded by both pairs under the one correlation id.
-  async #edit(params: EditParams, workspace: WorkspaceDeps, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #edit(params: EditParams, workspace: WorkspaceDeps, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     if (this.deps.controller.snapshot().state === "connecting") {
       await waitLeavingConnecting(this.deps.controller.events, this.deps.policy.toolQueueMs);
     }
@@ -587,7 +510,10 @@ export class ToolDispatcher {
       "edit",
       null,
       scope,
-      () => Promise.resolve(editWorkspaceFile(workspace, params)),
+      () => {
+        lease?.recheck();
+        return Promise.resolve(editWorkspaceFile(workspace, params));
+      },
       markAudited,
       params.path,
     );
@@ -614,12 +540,13 @@ export class ToolDispatcher {
   // Neither is wrapped in TOOL_CALL_TIMEOUT_MS: the library bounds every copy and move step itself, and
   // abandoning the await here would leave its lock and work directory to recovery while the caller was
   // already told the call timed out.
-  async #checkpointCreate(params: CheckpointIdParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #checkpointCreate(params: CheckpointIdParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     const value = await this.#audited(
       "checkpoint_create",
       null,
       scope,
       async () => {
+        lease?.recheck();
         const { entry, sandboxRunning } = this.#checkpointScope();
         // The disk budget admits the snapshot inside the library, after its scan and before its copy, with the bytes it would add.
         const budgets = this.deps.budgets;
@@ -637,12 +564,13 @@ export class ToolDispatcher {
     return { outcome: "done", tool: "checkpoint_create", value };
   }
 
-  async #checkpointRestore(params: CheckpointIdParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #checkpointRestore(params: CheckpointIdParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     const value = await this.#audited(
       "checkpoint_restore",
       null,
       scope,
       async () => {
+        lease?.recheck();
         const { entry, sandboxRunning } = this.#checkpointScope();
         const result = await restoreRecorded({
           entry,
@@ -729,7 +657,11 @@ export class ToolDispatcher {
       "kb_search",
       null,
       scope,
-      () => Promise.resolve(searchKb(this.deps.boundRoot.realPath, params.query)),
+      () => {
+        const admitPath = this.deps.admitPath;
+        const admits = admitPath === undefined ? undefined : (relPath: string): boolean => admitsPath(admitPath, relPath);
+        return Promise.resolve(searchKb(this.deps.boundRoot.realPath, params.query, admits));
+      },
       markAudited,
     );
     return { outcome: "done", tool: "kb_search", value };
@@ -765,7 +697,7 @@ export class ToolDispatcher {
 
   // The replay dependencies executeRollback runs against. Restores go back through this dispatcher as fresh
   // write calls under the step's own correlation id (undo of undo), carrying this call's attribution.
-  #replayDeps(scope: CallScope, markAudited: () => void): ReplayDeps {
+  #replayDeps(scope: CallScope, markAudited: () => void, lease?: CallLease): ReplayDeps {
     const principal =
       scope.host !== undefined && scope.kid !== undefined
         ? { host: scope.host, kid: scope.kid, ...(scope.did === undefined ? {} : { did: scope.did }) }
@@ -780,7 +712,11 @@ export class ToolDispatcher {
         this.#append(entry);
         markAudited();
       },
-      mutationGate: () => this.deps.controller.mutationGate(),
+      // Replay asks the gate before each delete step, so the lease is asked there too; restore steps carry it.
+      mutationGate: () => {
+        lease?.recheck();
+        return this.deps.controller.mutationGate();
+      },
       dispatcherCall: (tool, correlationId) =>
         this.call(tool, {
           correlationId,
@@ -788,6 +724,7 @@ export class ToolDispatcher {
           ...(scope.graphId === undefined ? {} : { graphId: scope.graphId }),
           ...(scope.tenancy === undefined ? {} : { tenancy: scope.tenancy }),
           ...(principal === undefined ? {} : { principal }),
+          ...(lease === undefined ? {} : { lease }),
         }),
     };
   }
@@ -795,7 +732,7 @@ export class ToolDispatcher {
   // A dry run returns the plan and mutates nothing. An executed rollback re-derives the plan inside
   // executeRollback and refuses on a digest mismatch (ROLLBACK_REFUSED), so the plan derived here is the
   // confirmation the execution replays. A blocked replay is the returned receipt, not a refusal.
-  async #rollback(params: RollbackParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #rollback(params: RollbackParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     const value = await this.#audited(
       "rollback",
       null,
@@ -806,12 +743,13 @@ export class ToolDispatcher {
         if (params.dryRun === true) {
           return { dryRun: true, plan };
         }
+        lease?.recheck();
         const receipt = await executeRollback({
           stateDir: this.deps.stateDir,
           sessionId: this.deps.sessionId,
           toSeq,
           planDigest: plan.digest,
-          deps: this.#replayDeps(scope, markAudited),
+          deps: this.#replayDeps(scope, markAudited, lease),
         });
         return { dryRun: false, receipt };
       },
@@ -824,13 +762,16 @@ export class ToolDispatcher {
   // checkpoint tools: the loop bounds its own rounds, so it is not wrapped in TOOL_CALL_TIMEOUT_MS
   // (abandoning the await would leave a repair half-applied while the caller was told it timed out).
   // An unhealthy report is a done outcome, never a refusal: the remaining ids are the result.
-  async #heal(params: HealParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #heal(params: HealParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     const value = await this.#audited(
       "heal",
       null,
       scope,
       async (): Promise<HealReport> => {
         const dryRun = params.dryRun === true;
+        if (!dryRun) {
+          lease?.recheck();
+        }
         if (this.deps.heal !== undefined) {
           return this.deps.heal(dryRun);
         }
@@ -847,14 +788,26 @@ export class ToolDispatcher {
   }
 
   // The git tool (P-SPE-26, ruling B): its state and gate stages run inside its handler
-  // (src/tools/git.ts) with the dispatcher's audit pair supplied here.
-  async #git(params: GitParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  // (src/tools/git.ts) with the dispatcher's audit pair supplied here. The phase path scope is applied
+  // first, and the call's lease is asked before every git subprocess.
+  async #git(params: GitParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
+    if (this.deps.admitPath !== undefined) {
+      admitGitCall(this.deps.admitPath, params);
+    }
+    const runGit = this.deps.runGit;
     const value = await executeGitCall(
       {
         boundRoot: this.deps.boundRoot,
         policy: this.deps.policy,
         controller: this.deps.controller,
-        ...(this.deps.runGit === undefined ? {} : { runGit: this.deps.runGit }),
+        ...(runGit === undefined
+          ? {}
+          : {
+              runGit: (argv: readonly string[], cwd: string) => {
+                lease?.recheck();
+                return runGit(argv, cwd);
+              },
+            }),
         audited: (path, execute) => this.#audited("git", null, scope, execute, markAudited, path),
       },
       params,
@@ -917,7 +870,7 @@ export class ToolDispatcher {
   // unbound and stopping are refused before admission, so the call is not run and not audited. The
   // admission append is I/O, so the state is read again inside the admitted window and the decision
   // uses that read (M-01).
-  async #retry(scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #retry(scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     refuseRetryIn(this.deps.controller.snapshot().state);
     const value = await this.#audited("retry", null, scope, async () => {
       const current = this.deps.controller.snapshot();
@@ -925,6 +878,7 @@ export class ToolDispatcher {
       if (current.state !== "error") {
         return current;
       }
+      lease?.recheck();
       return withTimeout(
         this.deps.controller.create(this.deps.boundRoot.realPath),
         TOOL_CALL_TIMEOUT_MS,

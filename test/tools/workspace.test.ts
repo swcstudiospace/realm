@@ -12,6 +12,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -466,4 +467,40 @@ void test("FF-C-5: a call the confinement phase's path scope refuses is POLICY_D
   assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "original");
   assert.equal(auditText(f), "", "a refusal before admission leaves no audit line");
   assert.equal(writeWorkspaceFile(scoped, { path: "sub/in.txt", content: "ok" }).bytes, 2);
+});
+
+void test("write and edit refuse repository metadata, directly or through a link, and leave it unchanged", (t) => {
+  const f = makeFixture(t);
+  mkdirSync(join(f.ws, ".git"));
+  writeFileSync(join(f.ws, ".git", "config"), "[core]");
+  symlinkSync(".git", join(f.ws, "meta"));
+  const deps = depsFor(f);
+  for (const path of [".git/config", "meta/config", "sub/.git"]) {
+    assertRejectsWith(() => writeWorkspaceFile(deps, { path, content: "x" }), "POLICY_DENIED");
+  }
+  assertRejectsWith(() => editWorkspaceFile(deps, { path: ".git/config", find: "core", replace: "x" }), "POLICY_DENIED");
+  assert.equal(readFileSync(join(f.ws, ".git", "config"), "utf8"), "[core]");
+  assert.equal(existsSync(join(f.ws, "sub", ".git")), false);
+  assert.equal(auditText(f), "");
+});
+
+void test("a write over a file past the size limit is refused and leaves it unchanged", (t) => {
+  const f = makeFixture(t);
+  truncateSync(join(f.ws, "doc.txt"), 64 * 1024 * 1024 + 1);
+  assertRejectsWith(() => writeWorkspaceFile(depsFor(f), { path: "doc.txt", content: "x" }), "POLICY_DENIED");
+  assert.equal(statSync(join(f.ws, "doc.txt")).size, 64 * 1024 * 1024 + 1);
+});
+
+void test("the pre-write hook receives the bytes the write replaces", (t) => {
+  const f = makeFixture(t);
+  const seen: Array<string | undefined> = [];
+  const deps: WorkspaceDeps = {
+    ...depsFor(f),
+    preWrite: (observation) => {
+      seen.push(observation.preImage?.toString("utf8"));
+    },
+  };
+  writeWorkspaceFile(deps, { path: "doc.txt", content: "next" });
+  writeWorkspaceFile(deps, { path: "new.txt", content: "next" });
+  assert.deepEqual(seen, ["original", undefined]);
 });

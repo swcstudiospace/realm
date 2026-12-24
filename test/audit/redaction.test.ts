@@ -316,3 +316,12 @@ void test("token shape: redaction is linear in the length of the input (CAPT-05)
     assert.ok(performance.now() - started < 500, "redactString took 500 ms or more");
   }
 });
+
+void test("an rcap2 token is redacted inside a string, with or without its signature segment", () => {
+  const payload = randomBytes(48).toString("base64url");
+  const signature = randomBytes(64).toString("base64url");
+  for (const token of ["rcap2." + payload + "." + signature, "rcap2." + payload]) {
+    const out = redactString(`attach ${token} failed`);
+    assert.equal(out, `attach ${REDACTED} failed`);
+  }
+});

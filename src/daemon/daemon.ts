@@ -429,9 +429,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     policy,
     pseudonymOf: options.anchorCadence?.pseudonymOf ?? options.anchorPseudonymOf,
     // The lease fence (E5): a rollback replay is a mutating call, checked against the session's lease before anything is replayed.
-    fenceGuard: (sessionId, fence, correlationId) => {
-      leases.guard({ sessionId, tool: { rollback: {} }, fence, correlationId });
-    },
+    fenceGuard: (sessionId, fence, correlationId) => leases.guard({ sessionId, tool: { rollback: {} }, fence, correlationId }),
   };
   // The one writer of the host-boot audit chain and the host.boot log lines (BOOT-06, BOOT-07).
   const hostBoot = createHostBootRecorder({

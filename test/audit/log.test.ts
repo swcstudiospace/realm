@@ -1,8 +1,9 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
-import fs, { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { promisify } from "node:util";
+import fs, { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +13,8 @@ import {
   summarizeExec,
   type AuditEntryInput,
 } from "../../src/audit/log.js";
-import { AUDIT_LINE_MAX_BYTES } from "../../src/audit/chain.js";
+import { AUDIT_LINE_MAX_BYTES, verifyAuditFile } from "../../src/audit/chain.js";
+import { startTicksOf } from "../../src/session/proc-identity.js";
 
 const SESSION = "11111111-2222-4333-8444-555555555555";
 const HEX64 = "a".repeat(64);
@@ -527,5 +529,117 @@ void test("refresh.begin and refresh.end audit lines round-trip their tool names
     assert.equal((JSON.parse(lines[0] ?? "") as Record<string, unknown>)["tool"], "refresh.begin");
     assert.equal((JSON.parse(lines[1] ?? "") as Record<string, unknown>)["tool"], "refresh.end");
     assert.equal((JSON.parse(lines[1] ?? "") as Record<string, unknown>)["outcome"], "ok");
+  });
+});
+
+void test("appends from concurrent processes keep one verifiable chain", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "realm-audit-"));
+  try {
+    const script = `
+      const { appendAudit } = await import(${JSON.stringify(new URL("../../src/audit/log.js", import.meta.url).href)});
+      for (let i = 0; i < 40; i += 1) {
+        appendAudit(${JSON.stringify(stateDir)}, { sessionId: ${JSON.stringify(SESSION)}, tool: "status", outcome: "ok" });
+      }
+    `;
+    const writers = Array.from({ length: 4 }, () =>
+      promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], { timeout: 30_000 }),
+    );
+    await Promise.all(writers);
+    const report = verifyAuditFile(auditFile(stateDir));
+    assert.equal(report.ok, true);
+    assert.equal(report.chainedLines, 160);
+    assert.deepEqual(readdirSync(join(stateDir, "audit")), [`${SESSION}.jsonl`]);
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+void test("a lock left by a writer that is gone does not block the next append", () => {
+  withStateDir((stateDir) => {
+    mkdirSync(join(stateDir, "audit"), { recursive: true });
+    const exited = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(`${auditFile(stateDir)}.lock`, `${String(exited)}:1:0000000000000000`);
+    appendAudit(stateDir, { sessionId: SESSION, tool: "status", outcome: "ok" });
+    assert.equal(readLines(stateDir).length, 1);
+    assert.deepEqual(readdirSync(join(stateDir, "audit")), [`${SESSION}.jsonl`]);
+  });
+});
+
+void test("an old lock is kept while its owner lives and taken over once the pid names another process", () => {
+  withStateDir((stateDir) => {
+    mkdirSync(join(stateDir, "audit"), { recursive: true });
+    const lock = `${auditFile(stateDir)}.lock`;
+    const ticks = startTicksOf(process.pid) ?? 0;
+    const append = (): void => {
+      appendAudit(stateDir, { sessionId: SESSION, tool: "status", outcome: "ok" });
+    };
+    writeFileSync(lock, `${String(process.pid)}:${String(ticks)}:0000000000000000`);
+    utimesSync(lock, new Date(0), new Date(0));
+    assert.throws(append, { code: "AUDIT_WRITE_FAILED" });
+    writeFileSync(lock, `${String(process.pid)}:${String(ticks + 1)}:0000000000000000`);
+    append();
+    assert.equal(readLines(stateDir).length, 1);
+  });
+});
+
+void test("a takeover judged on a gone owner never removes the lock a live writer published meanwhile", (t) => {
+  withStateDir((stateDir) => {
+    mkdirSync(join(stateDir, "audit"), { recursive: true });
+    const lock = `${auditFile(stateDir)}.lock`;
+    const exited = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(lock, `${String(exited)}:1:0000000000000000`);
+    const successor = `${String(process.pid)}:${String(startTicksOf(process.pid) ?? 0)}:ffffffffffffffff`;
+    const kill = process.kill.bind(process);
+    const rename = fs.renameSync;
+    // Another contender takes the dead lock over and publishes its own while this one is still judging it.
+    t.mock.method(process, "kill", (pid: number, signal?: string | number) => {
+      if (pid === exited) {
+        writeFileSync(lock, successor);
+      }
+      return kill(pid, signal);
+    });
+    // A third writer publishes into the path the moment it is vacated.
+    t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+      rename(from, to);
+      if (from === lock) {
+        writeFileSync(lock, `${successor.slice(0, -1)}0`);
+      }
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => {
+          appendAudit(stateDir, { sessionId: SESSION, tool: "status", outcome: "ok" });
+        },
+        { code: "AUDIT_WRITE_FAILED" },
+      );
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.equal(readFileSync(lock, "utf8"), successor);
+  });
+});
+
+void test("a writer whose lock was taken over leaves the successor's lock in place", (t) => {
+  withStateDir((stateDir) => {
+    const lock = `${auditFile(stateDir)}.lock`;
+    const successor = `${String(process.pid)}:ffffffffffffffff`;
+    const fsync = fs.fsyncSync;
+    // The takeover happens while the first writer stalls in its fsync.
+    t.mock.method(fs, "fsyncSync", (fd: number) => {
+      if (fs.existsSync(lock)) {
+        writeFileSync(lock, successor);
+      }
+      fsync(fd);
+    });
+    syncBuiltinESMExports();
+    try {
+      appendAudit(stateDir, { sessionId: SESSION, tool: "status", outcome: "ok" });
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.equal(readFileSync(lock, "utf8"), successor);
   });
 });

@@ -1,18 +1,37 @@
 // Append-only audit log (D-42, AUD-01). Each tool call appends one JSON object per
 // line to <stateDir>/audit/<sessionId>.jsonl. The entry is redacted as a whole before
-// serialization, and the append is O_APPEND on the file itself, never a replace.
+// serialization, and the append is O_APPEND on the file itself, never a replace. The daemon and
+// CLI processes append to the same file, so reading the chain head and appending happen under a
+// per-file lock.
 //
-// This module imports core (error codes) only. It does not import the fs write
-// composition: an audit line is appended to its own file, not replaced atomically.
+// This module imports core (error codes), its own audit modules and the /proc process-identity
+// reader. It does not import the fs write composition: an audit line is appended to its own file,
+// not replaced atomically.
 //
 // Format is one-way (D-42): Phase 7 review consumes these lines. Field names and
 // meanings change only by agreement.
 
 import { Buffer } from "node:buffer";
-import { createHash } from "node:crypto";
-import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  fchmodSync,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { makeRealmError, type ErrorCode } from "../core/errors.js";
+import { readProcStat, startTicksOf } from "../session/proc-identity.js";
 import { AUDIT_GENESIS_PREV, AUDIT_LINE_MAX_BYTES, MalformedAuditTailError, readChainHead, type ChainHead } from "./chain.js";
 import { redactString, redactValue } from "./redact.js";
 
@@ -332,6 +351,14 @@ function writeAuditLine(stateDir: string, sessionId: string, fields: Record<stri
     throw new Error("audit directory is not a real directory");
   }
   const file = join(dir, `${sessionId}.jsonl`);
+  const created = withAppendLock(`${file}.lock`, () => appendChained(file, fields));
+  if (created) {
+    syncAuditDirectory(dir);
+  }
+}
+
+// Reads the head and appends one line, returning whether this call created the file.
+function appendChained(file: string, fields: Record<string, unknown>): boolean {
   const { fd, created } = openAuditFile(file);
   try {
     fchmodSync(fd, 0o600);
@@ -350,8 +377,120 @@ function writeAuditLine(stateDir: string, sessionId: string, fields: Record<stri
   } finally {
     closeSync(fd);
   }
-  if (created) {
-    syncAuditDirectory(dir);
+  return created;
+}
+
+const LOCK_WAIT_MS = 5_000;
+// The age past which a lock that names no readable owner counts as left behind.
+const LOCK_STALE_MS = 30_000;
+const LOCK_POLL_MS = 2;
+const lockSleep = new Int32Array(new SharedArrayBuffer(4));
+
+// Runs one append while holding the file's lock, which excludes every other process appending to it.
+// The lock is published whole (a private file holding the owner's pid and start time, linked into
+// place), and only a lock whose owner is gone is taken over: a live writer that stalls keeps it,
+// because a second writer would chain to the same head and fork the log. A lock not obtained within
+// LOCK_WAIT_MS throws, which the caller reports as AUDIT_WRITE_FAILED. The wait is synchronous
+// because appendAudit is.
+function withAppendLock<T>(lockPath: string, run: () => T): T {
+  const owner = `${String(process.pid)}:${String(startTicksOf(process.pid) ?? 0)}:${randomBytes(8).toString("hex")}`;
+  const candidate = `${lockPath}.${owner.replaceAll(":", "-")}`;
+  writeFileSync(candidate, owner, { mode: 0o600, flag: "wx" });
+  try {
+    const deadline = performance.now() + LOCK_WAIT_MS;
+    while (!tryLink(candidate, lockPath)) {
+      takeOverAbandoned(lockPath, candidate);
+      if (performance.now() >= deadline) {
+        throw new Error("audit append lock is held");
+      }
+      Atomics.wait(lockSleep, 0, 0, LOCK_POLL_MS);
+    }
+  } finally {
+    rmSync(candidate, { force: true });
+  }
+  try {
+    return run();
+  } finally {
+    releaseLock(lockPath, owner);
+  }
+}
+
+// Removes the lock only while it still carries this owner's token: a lock that is no longer ours must
+// keep excluding the next writer.
+function releaseLock(lockPath: string, owner: string): void {
+  try {
+    if (readFileSync(lockPath, "utf8") === owner) {
+      rmSync(lockPath, { force: true });
+    }
+  } catch (error: unknown) {
+    if (!errnoIs(error, "ENOENT")) {
+      throw error;
+    }
+  }
+}
+
+function errnoIs(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
+}
+
+// link(2): false when the destination already exists.
+function tryLink(from: string, to: string): boolean {
+  try {
+    linkSync(from, to);
+    return true;
+  } catch (error: unknown) {
+    if (errnoIs(error, "EEXIST")) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+// Gone means no such process, a zombie, or a pid since reused by a process with another start time.
+// A process whose stat cannot be read counts as alive.
+function isHolderGone(pid: number, startTicks: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch (error: unknown) {
+    return errnoIs(error, "ESRCH");
+  }
+  const stat = readProcStat(pid);
+  return stat !== null && (stat.state === "Z" || (startTicks > 0 && stat.startTicks !== startTicks));
+}
+
+// Removes a lock left behind by a writer that is gone. Only the contender holding the take-over guard named after the
+// judged owner may remove it, and only while the lock still carries that owner: a gone owner never releases, and no
+// lock can be published while its own is in place, so a live writer's lock is never removed or moved. A guard left by
+// a contender that is gone is taken over the same way.
+function takeOverAbandoned(lockPath: string, candidate: string): void {
+  try {
+    const owner = readFileSync(lockPath, "utf8");
+    const [pidText, ticksText] = owner.split(":");
+    const pid = Number(pidText);
+    const abandoned =
+      Number.isSafeInteger(pid) && pid > 0
+        ? isHolderGone(pid, Number(ticksText))
+        : Date.now() - statSync(lockPath).mtimeMs > LOCK_STALE_MS;
+    if (!abandoned) {
+      return;
+    }
+    const guard = `${lockPath}.${createHash("sha256").update(owner, "utf8").digest("hex").slice(0, 16)}`;
+    if (!tryLink(candidate, guard)) {
+      takeOverAbandoned(guard, candidate);
+      return;
+    }
+    try {
+      if (readFileSync(lockPath, "utf8") === owner) {
+        rmSync(lockPath, { force: true });
+      }
+    } finally {
+      rmSync(guard, { force: true });
+    }
+  } catch (error: unknown) {
+    // Released or taken over by someone else meanwhile: the next attempt sees the current state.
+    if (!errnoIs(error, "ENOENT")) {
+      throw error;
+    }
   }
 }
 
