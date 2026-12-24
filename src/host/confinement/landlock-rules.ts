@@ -49,9 +49,12 @@
 // TERMINAL DEVICE (user-approved waiver, 2026-12-16): read-write on the exact /dev/tty device
 // file, never the /dev directory and never a /dev/pts subtree — opening /dev/tty reaches the
 // session's own pts slave through the kernel tty layer. The native launcher skips that one
-// rule when the device cannot be opened (ENOENT/ENXIO) instead of exiting 97. Residual risk:
-// a confined agent can write arbitrary bytes (escape sequences included) to the user's
-// terminal.
+// rule when the device cannot be opened (ENOENT/ENXIO) instead of exiting 97. The grant is
+// read and write only, never device ioctl: from Landlock ABI 5 the launcher handles
+// IOCTL_DEV and grants it nowhere. Residual risk: a confined agent can write arbitrary bytes
+// (escape sequences included) to the user's terminal; and Landlock does not cover the
+// terminal descriptors inherited from the session (nor any ioctl below ABI 5), so TIOCSTI
+// there is refused only by the kernel's own policy (dev.tty.legacy_tiocsti=0).
 //
 // Two caller-supplied agent directories extend the shape without widening it. agentBinDir is
 // the directory holding the agent command the session will exec: agent installs live outside

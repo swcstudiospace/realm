@@ -42,6 +42,11 @@ RULES_FILE holds one rule per line: a kind token, one space, then an absolute pa
 
 Blank lines are skipped. Any other line shape is a hard error.
 
+No kind grants device ioctl. On Landlock ABI 5 or later the launcher handles
+`LANDLOCK_ACCESS_FS_IOCTL_DEV`, so a device file opened inside the confinement (`/dev/tty`
+included) refuses device ioctls such as `TIOCSTI`. Descriptors inherited across exec, and every
+descriptor below ABI 5, are not covered.
+
 ## Write-deny profile (muse-ssh)
 
 The muse-ssh session (`realm ssh-session`) uses one shape from this vocabulary: a single

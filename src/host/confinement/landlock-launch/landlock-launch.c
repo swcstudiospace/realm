@@ -70,6 +70,9 @@
 #ifndef LANDLOCK_ACCESS_FS_TRUNCATE
 #define LANDLOCK_ACCESS_FS_TRUNCATE 0x4000ULL
 #endif
+#ifndef LANDLOCK_ACCESS_FS_IOCTL_DEV
+#define LANDLOCK_ACCESS_FS_IOCTL_DEV 0x8000ULL
+#endif
 #ifndef LANDLOCK_ACCESS_NET_CONNECT_UNIX
 #define LANDLOCK_ACCESS_NET_CONNECT_UNIX 0x4ULL
 #endif
@@ -269,6 +272,9 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
  * Every filesystem right this kernel's ABI knows, as the handled set:
  * deny-by-default for all of them, then re-grant per path through rules.
  * REFER is omitted on ABI 1, where the kernel handles it implicitly anyway.
+ * IOCTL_DEV (ABI 5) is handled and no rule kind ever grants it: a device file
+ * opened inside the confinement, /dev/tty included, takes no device ioctl
+ * (TIOCSTI among them). Descriptors inherited across exec are not covered.
  */
 static uint64_t handled_fs_access(int abi) {
 	uint64_t handled = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE |
@@ -283,6 +289,9 @@ static uint64_t handled_fs_access(int abi) {
 	}
 	if (abi > 2) {
 		handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
+	}
+	if (abi > 4) {
+		handled |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
 	}
 	return handled;
 }
