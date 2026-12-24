@@ -474,3 +474,16 @@ void test("multi-stack F-3: a bound path with consecutive newlines (empty contin
   assert.equal(result.status, "pass");
   assert.equal(result.detail, "1 Realm stack found");
 });
+
+void test("multi-stack F-1: a deleted driver-socket holder bridges by directory to the live store holder beside it", async (t) => {
+  const { root, procDir } = fixture(t);
+  const gatewayDir = join(root, "state", "gateway");
+  mkdirSync(gatewayDir, { recursive: true });
+  // The suffixed file exists so the fd stat yields a deleted identity (dev:ino).
+  writeFileSync(`${join(gatewayDir, "driver.sock")} (deleted)`, "x");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(gatewayDir, "openshell.db")]);
+  addProcess(procDir, "102", DRIVER_ARGV, [`${join(gatewayDir, "driver.sock")} (deleted)`]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});

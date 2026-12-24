@@ -471,3 +471,19 @@ void test("F-9: with the quarantine seam, a verdict-failed (security) record is 
   assert.deepEqual(quarantinedIds, [], "a security-cause record must not remain restorable from quarantine/");
   assert.deepEqual(store.list(), []);
 });
+
+void test("F-2: a quarantine that throws after moving the record is a failure carrying its code, not a clean quarantine", async (t) => {
+  const { stateDir, store } = await startFixture(t);
+  store.save(recordFor(stateDir, "session-stamp-failed", null), null);
+  const events: string[] = [];
+  const result = await reapStartupSelective({
+    ...selectiveDeps({ store, events, candidates: [] }),
+    quarantine: (sessionId) => {
+      store.delete(sessionId);
+      throw makeRealmError("CLEANUP_FAILED");
+    },
+  });
+  assert.deepEqual(result.quarantined, []);
+  assert.deepEqual(result.failures, [{ sessionId: "session-stamp-failed", code: "CLEANUP_FAILED" }]);
+  assert.deepEqual(result.counts, { adopted: 0, removed: 0, deleted: 0, quarantined: 0, failures: 1 });
+});

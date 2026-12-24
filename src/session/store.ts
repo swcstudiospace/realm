@@ -429,7 +429,41 @@ export class SessionStore {
       // drop a just-quarantined record: throw so the failure is reported, leaving the
       // trace itself in place rather than unlinking the only copy.
       try { fsyncSync(quarantineFd); } catch { /* trace already durable from earlier sync */ }
-      if (!stamped) throw makeRealmError("CLEANUP_FAILED");
+      if (!stamped) {
+        // Restore the live record where possible, so the unstamped trace is not
+        // left in quarantine to be pruned as long-expired at the next startup
+        // and the reap counts a failure (the record is back in the live store).
+        // For a hard link, link the dest name back to the source name (same
+        // inode) and drop the dest name; for an EXDEV copy, recreate the source
+        // from the captured bytes. Any restore failure leaves the trace in place.
+        try {
+          if (copiedBytes === undefined) {
+            linkSync(destVia, sourceVia);
+            unlinkDestIfOurs();
+          } else {
+            let restoredFd: number | undefined;
+            try {
+              restoredFd = openSync(sourceVia, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+              let offset = 0;
+              while (offset < copiedBytes.length) {
+                const written = writeSync(restoredFd, copiedBytes, offset, copiedBytes.length - offset);
+                if (written <= 0) throw makeRealmError("CLEANUP_FAILED");
+                offset += written;
+              }
+              fchmodSync(restoredFd, 0o600);
+              fsyncSync(restoredFd);
+            } catch (restoreError: unknown) {
+              if (restoredFd !== undefined) { try { closeSync(restoredFd); } catch { /* keep failure */ } restoredFd = undefined; try { unlinkSync(sourceVia); } catch { /* partial source left */ } }
+              throw restoreError;
+            }
+            if (restoredFd !== undefined) closeSync(restoredFd);
+            unlinkDestIfOurs();
+          }
+          try { fsyncSync(sessionsFd); } catch { /* restored name already linked */ }
+          try { fsyncSync(quarantineFd); } catch { /* trace already durable from earlier sync */ }
+        } catch { /* leave the durable trace in place; the throw below reports it */ }
+        throw makeRealmError("CLEANUP_FAILED");
+      }
     } finally {
       closeSync(quarantineFd);
       closeSync(sessionsFd);
