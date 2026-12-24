@@ -512,6 +512,16 @@ void test("in the sandbox, harness URLs are read natively and everything else go
   assert.deepEqual(write.native, [], "the Realm write stays the daemon's to decide under advisory");
 });
 
+void test("in the sandbox, a ; list is read natively only when every entry is a harness URL", async () => {
+  const harness = await routed("read", { path: "artifact://1; local://notes.md", maxBytes: 8 }, "sandboxed");
+  assert.deepEqual(harness.native, [{ path: "artifact://1; local://notes.md" }]);
+  for (const path of ["local://;/etc/passwd", "local://a;https://example.com/", "skill://x;ssh://host/etc/passwd"]) {
+    const run = await routed("read", { path, maxBytes: 8 }, "sandboxed");
+    assert.deepEqual(run.native, [], path);
+    assert.deepEqual(run.daemon, [{ read: { path, maxBytes: 8 } }]);
+  }
+});
+
 void test("bash runs in the realm as bash -c when sandboxed, and natively under advisory", async () => {
   const sandboxed = await routed("bash", { command: "echo a && echo b" }, "sandboxed");
   assert.deepEqual(sandboxed.daemon, [{ exec: { argv: ["bash", "-c", "echo a && echo b"] } }]);

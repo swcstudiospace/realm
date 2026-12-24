@@ -220,6 +220,12 @@ interface ToolSpec {
 // URLs the Omp harness resolves itself. None names a workspace file or reaches the network, so the native read serves them.
 const HARNESS_URL = /^(?:agent|artifact|history|local|memory|omp|proc|rule|session|skill):\/\//;
 
+// Omp's read splits a ";" list into separate reads, which may name host paths or web URLs (`local://;/etc/passwd`), so every
+// entry must be a harness URL.
+function isHarnessRead(path: string): boolean {
+  return path.split(";").every((entry) => HARNESS_URL.test(entry.trim()));
+}
+
 // One member of a tool input the daemon has not validated yet.
 function memberOf(input: unknown, key: string): unknown {
   return typeof input === "object" && input !== null ? (input as Readonly<Record<string, unknown>>)[key] : undefined;
@@ -288,7 +294,7 @@ const SPECS: readonly ToolSpec[] = [
     approval: "read",
     toNative: (input, posture) => {
       const path = memberOf(input, "path");
-      return posture === "off" || (typeof path === "string" && HARNESS_URL.test(path)) ? { path } : undefined;
+      return posture === "off" || (typeof path === "string" && isHarnessRead(path)) ? { path } : undefined;
     },
     parameters: {
       type: "object",

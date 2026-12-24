@@ -155,7 +155,7 @@ The plugin registers 17 tools: the sixteen Realm tools and a Realm `bash`. `read
 
 | Tool | Sandboxed (fail-closed) | Advisory | Sandbox off |
 | --- | --- | --- | --- |
-| `read` | realm; `skill://`, `agent://`, `local://`, `artifact://`, `history://`, `memory://`, `omp://`, `proc://`, `rule://` and `session://` go to native `read` | the same | native |
+| `read` | realm; `skill://`, `agent://`, `local://`, `artifact://`, `history://`, `memory://`, `omp://`, `proc://`, `rule://` and `session://` go to native `read` (a `;` list only when every entry is one of these) | the same | native |
 | `write` | realm | realm | native; `ifMatchSha256` is refused `SCHEMA_INVALID` |
 | `edit` (native) | removed | available, guarded | native |
 | `realm_edit` | realm | realm | removed from the active set |
