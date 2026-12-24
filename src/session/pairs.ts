@@ -96,10 +96,19 @@ function appendLine(dir: string, path: string, line: string): void {
   const fd = openSync(path, "a+", 0o600);
   let created: boolean;
   try {
-    const { size } = fstatSync(fd);
-    created = size === 0;
-    const last = Buffer.alloc(1);
-    const torn = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+    // Re-check against a second stat: a concurrent append between the first stat and the read must not make the torn
+    // verdict stale, and a read past a concurrent truncation (0 bytes at size-1) counts as torn, never as clean.
+    let torn = false;
+    for (;;) {
+      const { size } = fstatSync(fd);
+      created = size === 0;
+      const last = Buffer.alloc(1);
+      const read = size > 0 ? readSync(fd, last, 0, 1, size - 1) : 0;
+      if (fstatSync(fd).size === size) {
+        torn = size > 0 && (read === 0 || last[0] !== 0x0a);
+        break;
+      }
+    }
     writeFileSync(fd, `${torn ? "\n" : ""}${line}\n`);
     fsyncSync(fd);
   } finally {

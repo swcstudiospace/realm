@@ -533,7 +533,7 @@ async function presentAt(path: string): Promise<boolean> {
     await lstat(path);
     return true;
   } catch (error) {
-    if (errnoOf(error) === "ENOENT") {
+    if (isAbsent(error)) {
       return false;
     }
     throw asRealmError(error, "WRITE_NOT_ATOMIC");
