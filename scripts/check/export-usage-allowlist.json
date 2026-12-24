@@ -1843,11 +1843,6 @@
       "reason": "Realm for AI Surfaces test-only seam: the four-way grant path classification, referenced by the directory-grant rule tests"
     },
     {
-      "file": "src/core/directory-grants.ts",
-      "name": "intersectionScope",
-      "reason": "Realm for AI Surfaces test-only seam: the fail-narrow scope composition of overlapping grants, referenced by the directory-grant rule tests"
-    },
-    {
       "file": "src/runtime/driver/sandbox-binding.ts",
       "name": "grantDestinationOf",
       "reason": "Realm for AI Surfaces test-only seam: the pure grant-destination derivation the create and both verifiers share, referenced by the grant mount tests"

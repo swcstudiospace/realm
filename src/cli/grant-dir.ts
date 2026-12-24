@@ -12,6 +12,8 @@
 //     nothing sent) unless stdin is a terminal: only an owner at an interactive terminal
 //     grants, never a script, a pipe or an agent's non-interactive shell — the break-glass
 //     approve posture. There is no session-side verb: a session cannot ask for a grant.
+//     add and revoke also send the owner key read from the state directory, which the
+//     daemon requires, so a confined session cannot grant by writing the frame itself.
 //   realm grant-dir list | status [--workspace <absolute path>]
 //     Prints the session's grants with the status that holds now, or the ceiling and counts.
 //   realm grant-dir revoke <grant-id> [--workspace <absolute path>]
@@ -27,10 +29,12 @@ import { isDirectoryGrantId } from "../core/directory-grants.js";
 import { RealmError, makeRealmError } from "../core/errors.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { selectionOf } from "../daemon/client.js";
+import { readGrantOwnerKey } from "../session/directory-grant-store.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 export interface GrantDirCliDeps {
   readonly socketPath: string;
+  readonly stateDir: string;
   readonly send: SendControlRequest;
   readonly timeoutMs: number | undefined;
   // The working directory `--workspace` defaults to.
@@ -154,9 +158,10 @@ export async function runGrantDirCommand(words: readonly string[], deps: GrantDi
   const method = parsed.admin ? "directory-grants-admin" : "directory-grants";
   try {
     const selection = selectionOf(parsed.workspace ?? deps.cwd);
+    const ownerKey = parsed.admin ? { ownerKey: readGrantOwnerKey(deps.stateDir) } : {};
     const reply = await deps.send(
       deps.socketPath,
-      { id: 1, method, params: { selection, op: parsed.op, ...parsed.params } },
+      { id: 1, method, params: { selection, op: parsed.op, ...parsed.params, ...ownerKey } },
       deps.timeoutMs ?? CONTROL_TIMEOUT_MS[method],
     );
     if (reply.error !== undefined) {

@@ -26,7 +26,7 @@
 // uid. The effective access is always derived from the live records, so an expired or
 // revoked grant leaves every enforcement exactly as it was before it.
 
-import { randomBytes } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { appendAudit, type AuditEntryInput } from "../audit/log.js";
 import { redactString } from "../audit/redact.js";
 import type { DirectoryGrant, DirectoryGrantCeilingPolicy, DirectoryGrantLifetime, Policy } from "../contract/validate.js";
@@ -45,7 +45,7 @@ import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import { bindRoot } from "../fs/root.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { Logger } from "../observe/logger.js";
-import { DirectoryGrantStore, neverGrantablePaths } from "../session/directory-grant-store.js";
+import { DirectoryGrantStore, ensureGrantOwnerKey, neverGrantablePaths, readGrantOwnerKey } from "../session/directory-grant-store.js";
 import { controlSocketPath, type EnvironmentLike } from "../session/paths.js";
 import { codeOf } from "./sessions.js";
 
@@ -144,6 +144,16 @@ export class DirectoryGrants {
       cancel();
     }
     this.#cancels.clear();
+  }
+
+  // True when the presented value is the owner key in the state directory.
+  isOwnerKey(presented: unknown): boolean {
+    if (typeof presented !== "string") {
+      return false;
+    }
+    const expected = Buffer.from(readGrantOwnerKey(this.#options.stateDir));
+    const actual = Buffer.from(presented);
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
   }
 
   // The grants that widen the session's access now. The status is derived from the clock on
@@ -446,7 +456,7 @@ export function startDirectoryGrants(input: {
   readonly policyPath: string;
   readonly clock: () => Date;
   readonly logger: Pick<Logger, "warn">;
-  readonly env?: EnvironmentLike;
+  readonly env?: EnvironmentLike | undefined;
   readonly seams?: Partial<Pick<DirectoryGrantsOptions, "uid" | "timer" | "newId">> | undefined;
 }): DirectoryGrants {
   const { stateDir, policy } = input;
@@ -472,6 +482,7 @@ export function startDirectoryGrants(input: {
     logger: input.logger,
     ...input.seams,
   });
+  ensureGrantOwnerKey(stateDir);
   service.restore();
   return service;
 }

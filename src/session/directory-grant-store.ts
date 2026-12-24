@@ -6,7 +6,8 @@
 // file. A file that cannot be parsed is SCHEMA_INVALID, so the caller fails closed instead
 // of guessing: an unreadable store widens nothing.
 
-import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, normalize } from "node:path";
 import type { DirectoryGrant, DirectoryGrantLifetime, DirectoryGrantScope } from "../contract/validate.js";
@@ -167,6 +168,31 @@ function parseState(text: string, sessionId: string): readonly DirectoryGrant[] 
   }
   const records: readonly unknown[] = parsed["records"];
   return records.map((record) => recordOf(record, sessionId));
+}
+
+// The owner key proves that a grant or revoke frame comes from a process that can read the
+// state directory, which a confined session and a sandbox cannot (both may reach the control
+// socket). <stateDir>/grants/owner.key, mode 0600; the daemon creates it once at start.
+const OWNER_KEY_FILE = "owner.key";
+const OWNER_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+export function ensureGrantOwnerKey(stateDir: string): void {
+  mkdirSync(grantsDirOf(stateDir), { recursive: true, mode: DIRECTORY_MODE });
+  try {
+    writeFileSync(join(grantsDirOf(stateDir), OWNER_KEY_FILE), randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
+  } catch (error: unknown) {
+    if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) {
+      throw error;
+    }
+  }
+}
+
+export function readGrantOwnerKey(stateDir: string): string {
+  const key = readFileSync(join(grantsDirOf(stateDir), OWNER_KEY_FILE), "utf8");
+  if (!OWNER_KEY_PATTERN.test(key)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return key;
 }
 
 export class DirectoryGrantStore {

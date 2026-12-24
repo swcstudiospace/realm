@@ -152,3 +152,21 @@ void test("git routes by the prefix, and a mutating git call against a read-only
   assert.equal(refusedCode(add), "POLICY_DENIED");
   assert.equal(cwds.length, runsBefore, "no git process ran for the refused call");
 });
+
+void test("an outer read-write prefix cannot write into a nested read-only grant, by path, symlink or git", async (t) => {
+  const { h, live, rwDir } = setup(t, () => Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }));
+  const inner = join(rwDir, "locked");
+  mkdirSync(inner);
+  writeFileSync(join(inner, "kept.txt"), "kept");
+  symlinkSync(inner, join(rwDir, "alias"));
+  live.push(grant("dg-333333333333", inner, "read-only"));
+  for (const path of ["locked/kept.txt", "alias/kept.txt"]) {
+    const write = await h.dispatcher.call({ write: { path: `${RW_PREFIX}/${path}`, content: "changed" } });
+    assert.equal(refusedCode(write), "POLICY_DENIED", path);
+  }
+  assert.equal(readFileSync(join(inner, "kept.txt"), "utf8"), "kept");
+  const add = await h.dispatcher.call({ git: { op: "add", paths: [`${RW_PREFIX}/shared.txt`] } });
+  assert.equal(refusedCode(add), "POLICY_DENIED");
+  const beside = await h.dispatcher.call({ write: { path: `${RW_PREFIX}/beside.txt`, content: "ok" } });
+  assert.equal(beside.outcome, "done", JSON.stringify(beside));
+});

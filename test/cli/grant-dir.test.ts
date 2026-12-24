@@ -8,6 +8,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGrantDirCommand } from "../../src/cli/grant-dir.js";
+import { ensureGrantOwnerKey, readGrantOwnerKey } from "../../src/session/directory-grant-store.js";
 import type { ControlReply, ControlRequest } from "../../src/daemon/channel.js";
 import { selectionOf } from "../../src/daemon/client.js";
 
@@ -38,6 +39,7 @@ function scratch(t: TestContext, reply?: (request: ControlRequest) => Promise<Co
     rmSync(dir, { recursive: true, force: true });
     rmSync(other, { recursive: true, force: true });
   });
+  ensureGrantOwnerKey(dir);
   const sent: Sent[] = [];
   return {
     dir,
@@ -45,6 +47,7 @@ function scratch(t: TestContext, reply?: (request: ControlRequest) => Promise<Co
     sent,
     deps: {
       socketPath: join(dir, "control.sock"),
+      stateDir: dir,
       send: (_socketPath, request, timeoutMs) => {
         sent.push({ request, timeoutMs });
         return (reply ?? ((req: ControlRequest) => Promise.resolve({ id: req.id, result: { id: ID } })))(request);
@@ -67,6 +70,7 @@ void test("add sends the grant over the admin method with the defaults the desig
     op: "add",
     path: s.other,
     reason: "cross-repo work",
+    ownerKey: readGrantOwnerKey(s.dir),
   });
   assert.equal(sentAt(s, 0).timeoutMs, 5_000);
   assert.deepEqual(JSON.parse(result.stdout), { id: ID });

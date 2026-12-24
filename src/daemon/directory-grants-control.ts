@@ -4,7 +4,7 @@
 //
 //   directory-grants        { selection, op: "list" } | { selection, op: "status" }
 //   directory-grants-admin  { selection, op: "add", path, reason, scope?, standing?, ttlSeconds? } |
-//                           { selection, op: "revoke", grantId }
+//                           { selection, op: "revoke", grantId }, each with ownerKey
 //
 // Reads and changes are separate methods on purpose. list and status widen nothing, so
 // they ride the ordinary read method. add and revoke are the owner's acts and are reachable
@@ -12,9 +12,11 @@
 // src/capability/admit.ts names it, and no token capability covers it), it is not a
 // dispatcher tool, and a frame that carries a `token` member is refused POLICY_DENIED
 // before anything else is read, so a host that holds a capability token cannot use its
-// token to grant. The control socket is user-only (directory 0700, socket 0600): the
-// owner's `realm grant-dir` is the one intended caller, and a process of the same user is
-// the residual limit — the break-glass approval's posture, copied.
+// token to grant. The control socket is user-only (directory 0700, socket 0600), but a
+// confined session may connect to it, so the socket alone proves nothing: the admin method
+// also requires the owner key from the state directory (POLICY_DENIED without it), which
+// only `realm grant-dir` sends, after its terminal check. An unconfined process of the same
+// user can read the key and is the residual limit.
 
 import { isDirectoryGrantId } from "../core/directory-grants.js";
 import { makeRealmError } from "../core/errors.js";
@@ -110,7 +112,7 @@ export function runDirectoryGrants(
 // capability token is refused with POLICY_DENIED before any other check.
 export function runDirectoryGrantsAdmin(
   id: ControlId,
-  service: Pick<DirectoryGrants, "add" | "revoke">,
+  service: Pick<DirectoryGrants, "add" | "revoke" | "isOwnerKey">,
   target: { readonly sessionId: string; readonly workspaceRoot: string },
   params: unknown,
 ): ControlReply {
@@ -121,9 +123,12 @@ export function runDirectoryGrantsAdmin(
     if (Object.hasOwn(params, "token")) {
       throw makeRealmError("POLICY_DENIED");
     }
+    if (!service.isOwnerKey(params["ownerKey"])) {
+      throw makeRealmError("POLICY_DENIED");
+    }
     switch (params["op"]) {
       case "add": {
-        if (!keysWithin(params, ["selection", "op", "path", "reason"], ["scope", "standing", "ttlSeconds"])) {
+        if (!keysWithin(params, ["selection", "op", "ownerKey", "path", "reason"], ["scope", "standing", "ttlSeconds"])) {
           throw makeRealmError("SCHEMA_INVALID");
         }
         const result = service.add(target.sessionId, target.workspaceRoot, {
@@ -135,7 +140,7 @@ export function runDirectoryGrantsAdmin(
         return { id, result };
       }
       case "revoke":
-        if (!exactKeys(params, ["selection", "op", "grantId"])) {
+        if (!exactKeys(params, ["selection", "op", "ownerKey", "grantId"])) {
           throw makeRealmError("SCHEMA_INVALID");
         }
         return { id, result: service.revoke(target.sessionId, grantIdOf(params)) };

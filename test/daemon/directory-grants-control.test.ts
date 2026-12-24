@@ -26,12 +26,14 @@ interface AddCall {
   readonly input: { readonly path: unknown; readonly scope?: unknown; readonly lifetime?: GrantLifetimeInput; readonly reason: unknown };
 }
 
+const OWNER_KEY = "owner-key";
+
 function fixture(t: TestContext): {
   readonly selection: ControlSelection;
   readonly workspace: string;
   readonly other: string;
   readonly calls: AddCall[];
-  readonly service: Pick<DirectoryGrants, "add" | "revoke" | "list" | "status">;
+  readonly service: Pick<DirectoryGrants, "add" | "revoke" | "list" | "status" | "isOwnerKey">;
 } {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-grants-control-")));
   t.after(() => {
@@ -61,6 +63,7 @@ function fixture(t: TestContext): {
     other,
     calls,
     service: {
+      isOwnerKey: (presented) => presented === OWNER_KEY,
       add: (sessionId, workspaceRoot, input) => {
         calls.push({ sessionId, workspaceRoot, input });
         return record;
@@ -101,6 +104,7 @@ void test("add over the admin method passes the canonical workspace and the pars
   const reply = runDirectoryGrantsAdmin(1, f.service, target, {
     selection: f.selection,
     op: "add",
+    ownerKey: OWNER_KEY,
     path: f.other,
     reason: "cross-repo",
     scope: "read-write",
@@ -110,10 +114,10 @@ void test("add over the admin method passes the canonical workspace and the pars
   assert.equal(f.calls.length, 1);
   assert.equal(callAt(f, 0).workspaceRoot, f.workspace);
   assert.deepEqual(callAt(f, 0).input, { path: f.other, reason: "cross-repo", scope: "read-write", lifetime: { kind: "ttl", ttlSeconds: 600 } });
-  const standing = runDirectoryGrantsAdmin(2, f.service, target, { selection: f.selection, op: "add", path: f.other, reason: "r", standing: true });
+  const standing = runDirectoryGrantsAdmin(2, f.service, target, { selection: f.selection, op: "add", ownerKey: OWNER_KEY, path: f.other, reason: "r", standing: true });
   assert.equal(standing.error, undefined);
   assert.deepEqual(callAt(f, 1).input.lifetime, { kind: "standing" });
-  const both = runDirectoryGrantsAdmin(3, f.service, target, { selection: f.selection, op: "add", path: f.other, reason: "r", standing: true, ttlSeconds: 5 });
+  const both = runDirectoryGrantsAdmin(3, f.service, target, { selection: f.selection, op: "add", ownerKey: OWNER_KEY, path: f.other, reason: "r", standing: true, ttlSeconds: 5 });
   assert.equal(both.error?.code, "SCHEMA_INVALID", "standing and a TTL are two lifetimes, never one grant");
 });
 
@@ -136,9 +140,19 @@ void test("a token-carrying admin frame is refused POLICY_DENIED before anything
 void test("revoke over the admin method requires the exact frame and a grant id", (t) => {
   const f = fixture(t);
   const target = directoryGrantsSessionOf(f.selection);
-  const reply = runDirectoryGrantsAdmin(1, f.service, target, { selection: f.selection, op: "revoke", grantId: "dg-0123456789ab" });
+  const reply = runDirectoryGrantsAdmin(1, f.service, target, { selection: f.selection, op: "revoke", ownerKey: OWNER_KEY, grantId: "dg-0123456789ab" });
   assert.equal(reply.error, undefined);
   assert.equal((reply.result as DirectoryGrant).state, "revoked");
-  const badId = runDirectoryGrantsAdmin(2, f.service, target, { selection: f.selection, op: "revoke", grantId: "bg-0123456789ab" });
+  const badId = runDirectoryGrantsAdmin(2, f.service, target, { selection: f.selection, op: "revoke", ownerKey: OWNER_KEY, grantId: "bg-0123456789ab" });
   assert.equal(badId.error?.code, "SCHEMA_INVALID");
+});
+
+void test("an admin frame without the owner key is refused POLICY_DENIED and reaches no service call", (t) => {
+  const f = fixture(t);
+  const target = directoryGrantsSessionOf(f.selection);
+  for (const extra of [{}, { ownerKey: "guess" }]) {
+    const reply = runDirectoryGrantsAdmin(1, f.service, target, { selection: f.selection, op: "add", path: f.other, reason: "r", ...extra });
+    assert.equal(reply.error?.code, "POLICY_DENIED");
+  }
+  assert.equal(f.calls.length, 0);
 });

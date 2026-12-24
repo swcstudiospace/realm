@@ -89,8 +89,7 @@ import {
   type WriteOutcome,
 } from "./workspace.js";
 import { executeGitCall, gitClassOf, type GitRunner, type GitValue } from "./git.js";
-import { grantIdPrefix } from "../core/directory-grants.js";
-import { bindRoot } from "../fs/root.js";
+import { grantRouteOf, type GrantRoute } from "./grant-route.js";
 import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
 
 // The controller members the dispatcher reads. Pick keeps the dispatcher off the controller's private
@@ -514,38 +513,13 @@ export class ToolDispatcher {
     };
   }
 
-  // The grant a path names, and its pinned root, or undefined when the path names no live
-  // grant of this session (Realm for AI Surfaces). The grant set is read live on every
-  // call — never a bind-time snapshot — so a revoked or expired grant stops resolving the
-  // moment the revoke lands. A grant whose directory no longer pins to the identity
-  // recorded at grant time (a different directory swapped into its place) is excluded and
-  // logged, never substituted: the caller falls back to the workspace root, where the
-  // path dies in canonicalize like any other ungranted path.
-  #grantRoute(rawPath: string): { readonly grant: DirectoryGrant; readonly root: PinnedRoot; readonly remainder: string } | undefined {
+  // The grant a path names, over the session's grants as they stand at this call (./grant-route.ts).
+  #grantRoute(rawPath: string): GrantRoute | undefined {
     const grantsForSession = this.deps.grantsForSession;
     if (grantsForSession === undefined || !rawPath.startsWith("grants/")) {
       return undefined;
     }
-    const rest = rawPath.slice("grants/".length);
-    const slash = rest.indexOf("/");
-    const token = slash === -1 ? rest : rest.slice(0, slash);
-    const matches = grantsForSession(this.deps.sessionId).filter((grant) => grantIdPrefix(grant.id) === token);
-    const grant = matches[0];
-    if (matches.length !== 1 || grant === undefined) {
-      return undefined;
-    }
-    let root: PinnedRoot;
-    try {
-      root = bindRoot(grant.path);
-    } catch {
-      this.deps.logger?.warn("tool.grant_unpinned", { sessionId: this.deps.sessionId, grantId: grant.id });
-      return undefined;
-    }
-    if (root.dev !== grant.dev || root.ino !== grant.ino) {
-      this.deps.logger?.warn("tool.grant_unpinned", { sessionId: this.deps.sessionId, grantId: grant.id });
-      return undefined;
-    }
-    return { grant, root, remainder: slash === -1 ? "." : rest.slice(slash + 1) || "." };
+    return grantRouteOf(rawPath, grantsForSession(this.deps.sessionId), this.deps.sessionId, this.deps.logger);
   }
 
   // The workspace deps one file call runs with: the bound root's, or — when the call's
@@ -571,7 +545,7 @@ export class ToolDispatcher {
       workspace: {
         ...workspace,
         boundRoot: route.root,
-        grantScope: route.grant.scope,
+        grantScopeAt: route.scopeAt,
         rootFact: route.grant.id,
         ...(admitPath === undefined
           ? {}
@@ -946,7 +920,7 @@ export class ToolDispatcher {
   // a live grant's grants/<id8>/ prefix routes the whole call to that grant's root, with
   // the prefix stripped from every pathspec (Realm for AI Surfaces): the grant roots are
   // additional allowed roots under the same routing prefix as the file tools. A mutating
-  // op against a read-only grant is refused POLICY_DENIED here, before the handler runs,
+  // op against a grant tree that any read-only grant overlaps is refused POLICY_DENIED here, before the handler runs,
   // so it writes no admission line — the file tools' scope posture.
   async #git(params: GitParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
     const pathspecs: readonly string[] = [
@@ -967,7 +941,7 @@ export class ToolDispatcher {
       throw makeRealmError("POLICY_DENIED");
     }
     const route = routedGrants[0];
-    if (route !== undefined && route.grant.scope === "read-only" && gitClassOf(params.op) !== "read") {
+    if (route !== undefined && route.treeScope === "read-only" && gitClassOf(params.op) !== "read") {
       throw makeRealmError("POLICY_DENIED");
     }
     // Each pathspec strips through its own route's remainder (F-4): the grant root

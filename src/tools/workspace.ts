@@ -106,12 +106,12 @@ export interface WorkspaceDeps {
   // POLICY_DENIED when the phase in force does not admit the target. A refusal leaves no audit line, like the mutation gate's.
   // For a call the dispatcher routed to a directory grant, the path is grant-relative and the grant's id rides along.
   readonly admitPath?: (relPath: string, grantId?: string) => void;
-  // The scope of the directory grant this call was routed to (Realm for AI Surfaces), set
-  // by the dispatcher beside the grant's pinned root. A mutating call against a read-only
-  // grant is refused POLICY_DENIED after canonicalize (so an escaping path still reports
+  // The effective scope of a canonical path in the directory grant this call was routed to
+  // (Realm for AI Surfaces), set by the dispatcher beside the grant's pinned root. A
+  // mutating call on a read-only path is refused POLICY_DENIED after canonicalize (so an escaping path still reports
   // PATH_ESCAPE first) and before the admission line, like the mutation gate's refusals.
   // Absent: the call runs against the bound workspace root, at its own scope.
-  readonly grantScope?: DirectoryGrantScope;
+  readonly grantScopeAt?: (target: string) => DirectoryGrantScope;
   // The audit root fact of this call: the grant's id when routed to a grant. Absent: the
   // call's lines carry no root fact, the pre-grant shape.
   readonly rootFact?: string;
@@ -150,7 +150,7 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   // A write to a read-only grant is refused here — after canonicalize, so an escaping path
   // reports PATH_ESCAPE before any scope question, and before the admission line, so the
   // refusal leaves no audit line (the dispatcher's refusal logger carries it instead).
-  if (deps.grantScope === "read-only") {
+  if (deps.grantScopeAt?.(target) === "read-only") {
     throw makeRealmError("POLICY_DENIED");
   }
   precheckLock(deps.locks, target, deps.sessionId);
