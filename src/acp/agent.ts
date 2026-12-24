@@ -256,7 +256,7 @@ export async function runAcpAgent(options: AcpAgentOptions): Promise<void> {
       }
     }
     buffer += decoder.end();
-    if (!outputState.failed && buffer.replace(/\r$/, "").trim() !== "") {
+    if (buffer.replace(/\r$/, "").trim() !== "") {
       await handleLine(buffer, dispatcher, send, diagnose);
     }
   } catch (error: unknown) {

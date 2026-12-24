@@ -430,10 +430,8 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
           bootFromRoots([]);
         }, ROOTS_WAIT_MS);
       }
-      // Roots resolution is pending only when the workspace was not already named (booted): with --workspace (or a
-      // muse-ssh session) no callback is handed over, so the server never solicits roots/list it would ignore.
       const server = createMcpServer({ call: observedCall }, input.mcpInput, input.mcpOutput, input.diagnostics, {
-        ...(booted ? {} : { onWorkspaceRoots: bootFromRoots }),
+        onWorkspaceRoots: bootFromRoots,
       });
       try {
         if ((await orSignal(server.closed)) === SIGNALLED) {

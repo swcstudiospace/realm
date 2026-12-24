@@ -24,95 +24,32 @@ function isByte(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 255;
 }
 
-// The largest content a read can carry (the read schema's maxBytes maximum, src/mcp/server.ts). A wire
-// {type:"Buffer",data} past it is refused before any byte is copied.
-const MAX_READ_BYTES = 1048576;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 // In process the bytes are a Uint8Array. Across the daemon connection they arrive in Node's JSON form of a Buffer,
 // { type: "Buffer", data: number[] }. Any other shape is refused.
 function bytesOf(content: unknown): Uint8Array {
   if (content instanceof Uint8Array) {
     return content;
   }
-  if (isRecord(content) && Object.keys(content).includes("type") && Object.keys(content).includes("data")) {
+  if (typeof content === "object" && content !== null && "type" in content && "data" in content) {
     const { type, data } = content;
-    if (type === "Buffer" && Array.isArray(data) && data.length <= MAX_READ_BYTES && data.every(isByte)) {
+    if (type === "Buffer" && Array.isArray(data) && data.every(isByte)) {
       return Buffer.from(data);
     }
   }
   throw makeRealmError("SCHEMA_INVALID");
 }
 
-// Whether tail is the start of a multi-byte sequence that a capped read cut short: a valid lead byte expecting more
-// bytes than are present, followed only by valid continuation bytes (with the second-byte range its lead demands).
-function isIncompleteTail(tail: Uint8Array): boolean {
-  const lead = tail[0];
-  if (lead === undefined) {
-    return false;
-  }
-  let expected: number;
-  if (lead >= 0xc2 && lead <= 0xdf) {
-    expected = 2;
-  } else if (lead >= 0xe0 && lead <= 0xef) {
-    expected = 3;
-  } else if (lead >= 0xf0 && lead <= 0xf4) {
-    expected = 4;
-  } else {
-    return false;
-  }
-  if (tail.length >= expected) {
-    return false;
-  }
-  for (let index = 1; index < tail.length; index += 1) {
-    const byte = tail[index];
-    if (byte === undefined || byte < 0x80 || byte > 0xbf) {
-      return false;
-    }
-  }
-  if (tail.length > 1) {
-    const second = tail[1];
-    if (second === undefined) {
-      return false;
-    }
-    if (lead === 0xe0 && second < 0xa0) return false;
-    if (lead === 0xed && second > 0x9f) return false;
-    if (lead === 0xf0 && second < 0x90) return false;
-    if (lead === 0xf4 && second > 0x8f) return false;
-  }
-  return true;
-}
-
 // The text of the bytes, or null when they are not UTF-8. A capped read may end inside a character: that incomplete tail
-// is left out of the text (the read already says it is truncated). Validation is a fatal non-stream pass; only when
-// that fails and the read was truncated is a trailing incomplete sequence alone stripped, so invalid bytes anywhere
-// else still refuse the text form instead of silently dropping bytes.
+// is left out of the text (the read already says it is truncated).
 function utf8Of(bytes: Uint8Array, truncated: boolean): string | null {
-  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   try {
-    return decoder.decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes, { stream: truncated });
   } catch (error: unknown) {
-    if (!(error instanceof TypeError)) {
-      throw error;
+    if (error instanceof TypeError) {
+      return null;
     }
+    throw error;
   }
-  if (!truncated) {
-    return null;
-  }
-  for (let trim = 1; trim <= 3 && trim < bytes.length; trim += 1) {
-    if (!isIncompleteTail(bytes.subarray(bytes.length - trim))) {
-      continue;
-    }
-    try {
-      return decoder.decode(bytes.subarray(0, bytes.length - trim));
-    } catch {
-      // The invalid bytes are not only the tail: keep looking for a shorter strip, then give up.
-    }
-  }
-  return null;
 }
 
 export function presentOutcome(outcome: ToolOutcome): PresentedOutcome {

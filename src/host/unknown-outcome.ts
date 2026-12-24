@@ -7,19 +7,14 @@ import { SentRequestError } from "../daemon/channel.js";
 const MUTATING_TOOLS: readonly string[] = ["exec", "run_code", "write", "edit", "rollback", "heal", "checkpoint_create", "checkpoint_restore"];
 const READ_ONLY_GIT_OPS: readonly unknown[] = ["status", "diff", "log", "branch_list"];
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function mutates(call: Record<string, unknown>): boolean {
-  const keys = Object.keys(call);
-  if (keys.includes("git")) {
-    const args = call["git"];
-    return !(isRecord(args) && Object.keys(args).includes("op") && READ_ONLY_GIT_OPS.includes(args["op"]));
+function mutates(call: object): boolean {
+  if ("git" in call) {
+    const args = call.git;
+    return !(typeof args === "object" && args !== null && "op" in args && READ_ONLY_GIT_OPS.includes(args.op));
   }
-  return MUTATING_TOOLS.some((tool) => keys.includes(tool));
+  return MUTATING_TOOLS.some((tool) => tool in call);
 }
 
 export function isUnknownOutcome(call: unknown, error: unknown): boolean {
-  return error instanceof SentRequestError && isRecord(call) && mutates(call);
+  return error instanceof SentRequestError && typeof call === "object" && call !== null && mutates(call);
 }

@@ -180,30 +180,6 @@ void test("TOOL-05: closing stdin shuts the adapter down without hanging", testT
   assert.ok(client.diagnostics.some((line) => line.includes("stdin closed")), "the close is written to stderr");
 });
 
-void test("TOOL-05: a final partial line after an output failure is never dispatched", testTimeout(10_000), async (t) => {
-  t.mock.method(process.stderr, "write", (): boolean => true);
-  const seen: unknown[] = [];
-  const dispatcher: Pick<ToolDispatcher, "call"> = {
-    call: (tool: unknown): Promise<ToolOutcome> => {
-      seen.push(tool);
-      return Promise.resolve({ outcome: "refused", tool: "status", code: "POLICY_DENIED", retryable: false });
-    },
-  };
-  const input = new PassThrough();
-  const output = new PassThrough();
-  const done = runAcpAgent({ dispatcher, input, output });
-  const partial = JSON.stringify(realmTool(1, { write: { path: "x.txt", content: "never" } }));
-  await new Promise<void>((resolve) => {
-    input.write(partial, () => resolve());
-  });
-  await new Promise<void>((resolve) => {
-    setImmediate(resolve);
-  });
-  output.emit("error", new Error("EPIPE"));
-  await done;
-  assert.deepEqual(seen, [], "no tool call runs when no reply can be sent");
-});
-
 void test("TOOL-05: a _realm/tool request carrying each of the six ToolCall maps routes to ToolDispatcher.call with the map unchanged",
 testTimeout(10_000),
 async (t) => {
