@@ -678,14 +678,23 @@ export class DriverLifecycle {
       const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
       const capProofEvidenced = (value: unknown, present: boolean): boolean => {
         if (!present) return false;
+        // F-5: an array is never a capability record (isRecord excludes
+        // arrays); a present array is malformed proof, evidenced fail-closed
+        // like any other non-record value below, never unevidenced.
+        if (Array.isArray(value)) return true;
         if (isRecord(value)) {
-          // Only the five real capability sets are proof (F-13): an unrelated
-          // non-empty field (or an empty/whitespace placeholder synthesized when
-          // no Cap line was read) is unevidenced, not proof.
-          return ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].some((name) => {
-            if (!(name in value)) return false;
-            const entry: unknown = value[name];
-            return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
+          // Only a wholly absent/empty placeholder record (no Cap* field at
+          // all, synthesized when no Cap line was read) is unevidenced. Any
+          // Cap* field actually present with a non-empty value -- even an
+          // all-zero mask in an otherwise partial/malformed record, which
+          // liveCapabilityFailures fails -- is evidenced and fails closed.
+          return Object.entries(value).some(([name, entry]) => {
+            if (!/^cap(?:inh|prm|eff|bnd|amb)$/i.test(name)) return false;
+            if (typeof entry === "string") {
+              const mask = entry.trim();
+              return mask !== "";
+            }
+            return entry !== undefined && entry !== null;
           });
         }
         // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not
@@ -754,14 +763,21 @@ export class DriverLifecycle {
       // cap-drop already reported by verifyInspect (a static inspect failure) is never
       // upgraded to live by the live proof, else it would be waived for a stopped container
       // on missing live evidence alone though the static failure is evidenced in inspect.
-      const byProperty = new Map<LifecycleProperty, { property: LifecycleProperty; live: boolean }>();
-      const addEntry = (property: LifecycleProperty, live: boolean): void => {
+      const byProperty = new Map<LifecycleProperty, { property: LifecycleProperty; live: boolean; fromVerify: boolean }>();
+      const addEntry = (property: LifecycleProperty, live: boolean, fromVerify = false): void => {
         const prev = byProperty.get(property);
-        const upgraded = live || prev?.live === true;
-        byProperty.set(property, { property, live: property === "cap-drop" && prev !== undefined && !prev.live ? false : upgraded });
+        // A cap-drop reported by verifyInspect is static by source, never by
+        // evidence: a later live entry must not upgrade it (and thereby make
+        // it waivable for a stopped container), whatever the proof shows.
+        const keepStatic = property === "cap-drop" && (fromVerify || prev?.fromVerify === true);
+        byProperty.set(property, {
+          property,
+          live: keepStatic ? false : live || prev?.live === true,
+          fromVerify: fromVerify || prev?.fromVerify === true,
+        });
       };
-      for (const property of verifyInspect(binding, attached)) addEntry(property, LIVE_VERIFY_PROPERTIES.has(property));
-      for (const property of liveCapabilityFailures(attached)) addEntry(property, true);
+      for (const property of verifyInspect(binding, attached)) addEntry(property, LIVE_VERIFY_PROPERTIES.has(property), true);
+      for (const property of liveCapabilityFailures(attached)) addEntry(property as LifecycleProperty, true);
       for (const property of postCreateFailures(inspect)) addEntry(property, false);
       const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [...byProperty.values()];
       const failed = entries

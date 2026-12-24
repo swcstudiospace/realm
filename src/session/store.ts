@@ -27,7 +27,9 @@ const DIRECTORY_MODE = 0o700;
 const RECORD_SUFFIX = ".json";
 
 // How long a quarantined record is kept before startup prunes it (F8), in milliseconds.
-const QUARANTINE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+// Exported so startup passes it explicitly (F-6) rather than relying on a
+// callee's default-parameter semantics.
+export const QUARANTINE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 // A stored record paired with the hash of the exact bytes it was read from. The hash
 // is the expected prior content for the next save: if another writer lands first, the
@@ -207,7 +209,22 @@ export class SessionStore {
         destIdentity = undefined;
         try {
           linkSync(sourceVia, destVia);
-          destIdentity = { dev: sourceStat.dev, ino: sourceStat.ino };
+          // F-12: bind dest identity to the inode actually linked, opened
+          // through destVia, never assumed from sourceStat: a swapped final
+          // component must be the inode cleanup can unlink, and the source
+          // recheck below then fails closed on the swap.
+          try {
+            const destFdNow = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+            try {
+              const destNow = fstatSync(destFdNow);
+              destIdentity = { dev: destNow.dev, ino: destNow.ino };
+              fchmodSync(destFdNow, 0o600);
+            } finally { closeSync(destFdNow); }
+          } catch {
+            const namedNow = lstatIfPresent(destVia);
+            if (namedNow !== null && namedNow.dev === sourceStat.dev && namedNow.ino === sourceStat.ino) { try { unlinkSync(destVia); } catch { /* fail closed below */ } }
+            throw makeRealmError("CLEANUP_FAILED");
+          }
           break;
         } catch (error: unknown) {
           const code = errnoOf(error);
@@ -307,9 +324,21 @@ export class SessionStore {
       }
       if (destVia === "") throw makeRealmError("CLEANUP_FAILED");
       // Unlink destVia only while it is still the copy this attempt created.
-      const unlinkDestIfOurs = (): void => {
-        if (destIdentity === undefined) return;
-        unlinkIfIdentity(destVia, destIdentity.dev, destIdentity.ino);
+      const unlinkDestIfOurs = (): boolean => {
+        if (destIdentity === undefined) return true;
+        if (unlinkIfIdentity(destVia, destIdentity.dev, destIdentity.ino)) return true;
+        // F-11: a swallowed unlinkIfIdentity failure must not leave our dest
+        // copy listed as a quarantined trace beside the live record. If the
+        // entry at destVia is still our inode, unlink it directly; if it is
+        // gone or a different inode, there is nothing of ours to drop.
+        const nowNamed = lstatIfPresent(destVia);
+        if (nowNamed === null || nowNamed.dev !== destIdentity.dev || nowNamed.ino !== destIdentity.ino) return true;
+        try {
+          unlinkSync(destVia);
+          return true;
+        } catch {
+          return false;
+        }
       };
       if (copiedBytes !== undefined) {
         // The copy is not atomic like the link: prove it holds exactly the source bytes
@@ -346,12 +375,25 @@ export class SessionStore {
           futimesSync(opened.fd, new Date(sourceStat.atimeMs), new Date(sourceStat.mtimeMs));
         } catch { /* best effort: the failure below is the reported one */ }
       };
+      // F-7: make the dest link/copy durable BEFORE stamping it. Stamping a
+      // hard link also stamps the live source inode, so if the process died
+      // between stamp and source unlink with the dest link not yet durable,
+      // the live record would keep the new mtime with no trace anywhere.
+      // With the quarantine directory synced first, a crash in that window
+      // leaves both names (the trace exists to restore from), never a lone
+      // stamped live record.
+      try {
+        fsyncSync(quarantineFd);
+      } catch {
+        unlinkDestIfOurs();
+        throw makeRealmError("CLEANUP_FAILED");
+      }
       // Retention runs from the quarantine time, not the record's original mtime
       // (a hard link carries the original mtime): stamp the retained file now.
       try {
         const stamp = new Date();
         const destFd = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-        try { futimesSync(destFd, stamp, stamp); } finally { closeSync(destFd); }
+        try { futimesSync(destFd, stamp, stamp); fsyncSync(destFd); } finally { closeSync(destFd); }
       } catch {
         // F-18: retention runs from the quarantine time; an unstamped dest would
         // silently fall back to the record's original mtime and be prunable at
@@ -447,7 +489,7 @@ export class SessionStore {
   pruneQuarantine(
     nowMs: number = Date.now(),
     maxAgeMs: number = QUARANTINE_RETENTION_MS,
-    budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean },
+    budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean; readonly onTruncated?: () => void },
   ): number {
     const dir = join(sessionsDirOf(this.stateDir), "quarantine");
     const stats = lstatIfPresent(dir);
@@ -483,11 +525,16 @@ export class SessionStore {
       const viaDir = join(PROC_FD_DIR, String(fd));
       let examined = 0;
       const dirHandle = opendirSync(viaDir, { bufferSize: 64 });
+      let exhausted = false;
+      let truncated = false;
       try {
         for (;;) {
-          if (examined >= maxEntries || isPastDeadline()) break;
+          { let pastDeadline = false; try { pastDeadline = isPastDeadline(); } catch { truncated = true; break; } if (pastDeadline && examined > 0) { truncated = true; break; } }
           const entry = dirHandle.readSync();
-          if (entry === null) break;
+          if (entry === null) { exhausted = true; break; }
+          // F-13: truncation only when a further entry exists beyond the bound;
+          // exactly maxEntries entries ends on null above, not spurious.
+          if (examined >= maxEntries) { const peek = dirHandle.readSync(); if (peek === null) exhausted = true; else truncated = true; break; }
           examined += 1;
           if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
           const via = join(viaDir, entry.name);
@@ -498,6 +545,9 @@ export class SessionStore {
           }
         }
       } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
+      // F-8: a bound-truncated prune is distinguishable from a complete one
+      // only through this callback; the removed count alone cannot say so.
+        if (!exhausted && truncated) budget?.onTruncated?.();
       return removed;
     } catch (error: unknown) {
       // F-4: a scan failure must surface as counted failure, not success with a

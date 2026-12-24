@@ -27,6 +27,7 @@ import {
   lstatSync,
   openSync,
   opendirSync,
+  realpathSync,
   type Stats,
   unlinkSync,
 } from "node:fs";
@@ -73,9 +74,11 @@ export interface TempSweepOptions {
   // Wall budget in milliseconds. Default 15 000. The walk stops with `truncated` when it is spent.
   readonly deadlineMs?: number;
   // Deepest directory level below a root the walk enters (the root itself is level 0, so 0 walks
-  // only files directly in the root). Absent, the walk is unbounded. A bounded walk that reaches
-  // the bound is NOT truncated: the bound is the caller's stated scope for those roots, so the
-  // roots still count as finished.
+  // only files directly in the root, and 2 reads files directly in a depth-2 directory but never
+  // enters a depth-3 directory: walk() enters a child only while depth < maxDepth). Absent, the
+  // walk is unbounded. A bounded walk that reaches the bound is NOT truncated: the bound is the
+  // caller's stated scope for those roots, so the roots still count as finished; residue deeper
+  // than the bound relies on another (full) scope, not this walk.
   readonly maxDepth?: number;
   // Directory real paths never entered (and roots naming one never walked): another
   // scope already walks them, so entering would re-walk and double-count. Silent:
@@ -138,7 +141,17 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     procFdDir: options.procFdDir ?? PROC_FD_DIR,
     maxEntries: options.maxEntries ?? DEFAULT_SWEEP_MAX_ENTRIES,
     maxDepth: options.maxDepth ?? Number.POSITIVE_INFINITY,
-    excludeDirs: new Set(options.excludeDirs ?? []),
+    // F-7: canonicalize exclusions so a symlink-spelled excluded directory
+    // matches child paths built from a bounded root's pinned real path.
+    excludeDirs: new Set(
+      (options.excludeDirs ?? []).flatMap((dir) => {
+        try {
+          return [dir, realpathSync(dir)];
+        } catch {
+          return [dir];
+        }
+      }),
+    ),
     deadlineMs: options.deadlineMs ?? DEFAULT_SWEEP_DEADLINE_MS,
     startedAt: performance.now(),
     removed: [],
@@ -185,7 +198,10 @@ function pastDeadline(state: SweepState): boolean {
     try {
       return state.monotonicNow() >= state.deadlineAt;
     } catch {
-      return true;
+      // F-10: one monotonic-clock hiccup must not truncate the walk outright
+      // while the performance.now budget (deadlineMs from this call's start)
+      // still remains; fall back to that budget for this check.
+      return performance.now() - state.startedAt >= state.deadlineMs;
     }
   }
   return performance.now() - state.startedAt >= state.deadlineMs;

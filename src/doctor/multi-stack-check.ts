@@ -232,17 +232,29 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // fixed-width hex fields): a continuation fragment of a path containing a newline that
   // merely resembles a record (short address, variable-width fields) is joined to the
   // previous path instead of splitting it into a truncated fake record.
-  const RECORD_START = /^\s*[0-9a-fA-F]{16}:\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
+  // F-2: the address width is not guaranteed (32-bit kernels and %pK printing
+  // pad differently), so accept 1-16 hex digits; requiring exactly 16 made
+  // every real record a continuation of the header and collapsed resolution.
+  const RECORD_START = /^\s*[0-9a-fA-F]{1,16}:\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+\d+(?:\s|$)/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
   // inode to a truncated fragment that can bridge two stacks. Only the strict
   // kernel shape (RECORD_START) starts a record.
   const records: string[] = [];
-  for (const line of text.split("\n")) {
-    if (RECORD_START.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
+  const lines = text.split("\n");
+  for (const [index, line] of lines.entries()) {
+    if (RECORD_START.test(line) || /^\s*Num\s/.test(line)) {
       records.push(line);
-    } else if (line !== "") {
+    } else if (records.length === 0) {
+      // F-2: leading garbage before the first header/record is not a record;
+      // seeding a fake record with it let its field 7 be taken as an inode.
+      continue;
+    } else if (line !== "" || index < lines.length - 1) {
+      // F-3: an empty continuation line is still part of the path (a path with
+      // consecutive newlines, or one ending in a newline before the next
+      // record); dropping it truncated the path at the first newline. Only
+      // the final empty fragment after a trailing newline is not a line.
       const last = records[records.length - 1];
       if (last !== undefined) records[records.length - 1] = `${last}\n${line}`;
     }
@@ -372,6 +384,12 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
     });
     return { storeOnly: flags.hasStore && !flags.hasSocket, socketOnly: flags.hasSocket && !flags.hasStore, complete: flags.hasStore && flags.hasSocket, store, socket };
   };
+  // F-3: a group that already bridged by directory in this phase never bridges
+  // again: pair order must not let a store-only group absorb a second
+  // socket-only stack (or a newly complete group bridge to a second complete
+  // stack) reusing the same directory.
+  const bridgedMembers = new Set<number>();
+  const isBridgedRoot = (root: number): boolean => processes.some((_p, i) => find(i) === root && bridgedMembers.has(i));
   processes.forEach((_process, index) => {
     for (let other = index + 1; other < processes.length; other += 1) {
       const aStore = storeDirs[index];
@@ -383,7 +401,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       }
       const ra = find(index);
       const rb = find(other);
-      if (ra === rb) continue;
+      if (ra === rb || isBridgedRoot(ra) || isBridgedRoot(rb)) continue;
       const a = currentFlags(ra);
       const b = currentFlags(rb);
       const crossOnly = (a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly);
@@ -403,20 +421,26 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       const completeBridge =
         a.complete && b.complete &&
         [...pairwiseDirs].some((dir) => a.store.has(dir) && a.socket.has(dir) && b.store.has(dir) && b.socket.has(dir));
-      // F-2: crossOnly needs the pairwise intersection in the crossOnly
-      // direction itself (storeOnly member's store with socketOnly member's
-      // socket, between these two processes), not any pairwise intersection:
-      // the aggregate flags can be set by other members while this pair
-      // shares only the opposite-direction directory.
+      // F-2: crossOnly bridges on the groups' aggregate directories in the
+      // crossOnly direction itself (a.storeOnly group's store directories
+      // against b.socketOnly group's socket directories, and vice versa), not
+      // the iterated pair's own directories: in a multi-process group the
+      // intersecting members need not be the pair being visited, and a
+      // pairwise-only test false-splits groups that share a directory through
+      // other members. The direction check keeps a shared directory in the
+      // opposite direction from bridging, and a storeOnly group holds no
+      // sockets (a socketOnly group no stores), so the aggregate sets cannot
+      // smuggle in the opposite direction.
       const crossBridge =
         crossOnly &&
-        ((a.storeOnly && [...aStore].some((dir) => bSocket.has(dir))) ||
-          (b.storeOnly && [...bStore].some((dir) => aSocket.has(dir))));
+        ((a.storeOnly && intersects(a.store, b.socket)) || (b.storeOnly && intersects(b.store, a.socket)));
       if (!completeBridge && !crossBridge) continue;
       if (completeBridge || crossBridge) {
         // F-10: union by the roots resolved for this pair, not by raw indices
         // whose root may have changed during earlier inner-loop unions.
         union(ra, rb);
+        const bridgedRoot = find(index);
+        processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });
       }
     }
   });
@@ -455,7 +479,9 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
     const path = key.slice(key.indexOf(":") + 1);
     if (kind === "driver" || kind === "control" || kind === "socket") {
       const name = basename(path);
-      if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME || name === "realm.sock") {
+      // F-4: generic realm.sock never bridges by directory; only the canonical
+      // driver/control sockets do (realm.sock still groups by exact key).
+      if (isRealmSocketName(name) && name !== "realm.sock") {
         const dir = dirname(path);
         if (dir !== path) dirs.add(dir);
       }

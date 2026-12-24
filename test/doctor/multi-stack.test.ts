@@ -449,3 +449,28 @@ void test("multi-stack: two complete stacks sharing only a socket directory stay
   assert.equal(result.status, "fail");
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
+
+void test("multi-stack F-2: multi-process store-only and socket-only groups bridge on aggregate directories", async (t) => {
+  const { root, procDir } = fixture(t);
+  const d1 = join(root, "state", "gateway");
+  const d2 = join(root, "state2", "gateway");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(d1, "openshell.db")]);
+  addProcess(procDir, "102", GATEWAY_ARGV, [join(d1, "openshell.db")]);
+  addProcess(procDir, "201", DAEMON_ARGV, [join(d2, "control.sock")]);
+  addProcess(procDir, "202", DAEMON_ARGV, [join(d2, "control.sock"), join(d1, "driver.sock")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});
+
+void test("multi-stack F-3: a bound path with consecutive newlines (empty continuation) resolves whole", async (t) => {
+  const { root, procDir } = fixture(t);
+  const dir = join(root, "state\n\ngateway");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(dir, "openshell.db")]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(join(procDir, "net", "unix"), `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${join(dir, "driver.sock")}\n`);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});
