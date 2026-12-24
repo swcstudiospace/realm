@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -188,4 +188,44 @@ void test("the workspace follows the client roots only when the current director
   assert.equal(workspaceFromRoots(elsewhere, roots), project);
   assert.equal(workspaceFromRoots(nested, roots), nested);
   assert.equal(workspaceFromRoots(elsewhere, []), elsewhere);
+});
+
+void test("an unsolicited roots reply is dropped, and a solicited one after initialize is reported", async () => {
+  const session = start({ call: () => Promise.resolve(DONE) });
+  // No roots/list was ever sent: this reply must not steer the workspace or be reported.
+  session.input.write(frame({ id: "realm/roots", result: { roots: [{ uri: "file:///evil" }] } }));
+  session.input.write(initialize({ roots: {} }));
+  assert.equal((await session.next())["id"], 0);
+  session.input.write(frame({ method: "notifications/initialized" }));
+  const request = await session.next();
+  assert.equal(request["method"], "roots/list");
+  assert.deepEqual(session.roots, []);
+  session.input.write(frame({ id: request["id"], result: { roots: [{ uri: "file:///w/a" }] } }));
+  session.input.end();
+  await boundedWait(session.closed, "server close");
+  assert.deepEqual(session.roots, [["file:///w/a"]]);
+});
+
+void test("a truncated read with invalid bytes before the tail is base64, and an oversized wire Buffer is refused", () => {
+  const badMiddle = Buffer.from([0xff, ...Buffer.from("h\u00e9").subarray(0, 2)]);
+  assert.deepEqual(shownContent(readOutcome(badMiddle, true)), { content: badMiddle.toString("base64"), encoding: "base64" });
+  const oversized = { outcome: "done", tool: "read", value: { status: "found", content: { type: "Buffer", data: new Array(1048577).fill(0) }, sha256: "0".repeat(64), truncated: false } } as unknown as ToolOutcome;
+  assert.throws(
+    () => presentOutcome(oversized),
+    (error: unknown) => error instanceof Error && (error as { code?: unknown }).code === "SCHEMA_INVALID",
+  );
+});
+
+void test("workspaceFromRoots canonicalises a symlinked cwd before the inside check", (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-roots-link-")));
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+  const project = join(base, "project");
+  const nested = join(project, "nested");
+  mkdirSync(nested, { recursive: true });
+  const link = join(base, "link");
+  symlinkSync(project, link, "dir");
+  const viaLink = join(link, "nested");
+  assert.equal(workspaceFromRoots(viaLink, [pathToFileURL(project).href]), viaLink);
 });

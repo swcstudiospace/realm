@@ -9,6 +9,7 @@ import { defaultManifestFor } from "../../src/host/manifest.js";
 import { HOST_RUNTIMES } from "../../src/host/runtimes.js";
 import { HOST_IDS, type HostBootDeps, type HostBootEvent, type HostPluginManifest } from "../../src/host/types.js";
 import { sessionIdOfWorkspace } from "../../src/session/paths.js";
+import { isUnknownOutcome } from "../../src/host/unknown-outcome.js";
 import {
   FakeDaemon,
   FakeTimers,
@@ -472,6 +473,30 @@ void test("a failed attempt with re-attach off still refuses with its code and r
   await driver.retry();
   assert.equal(script.roots.length, 2);
   assert.equal(driver.outcome().kind, "ready");
+  await driver.shutdown();
+});
+
+void test("isUnknownOutcome counts only own enumerable keys of a non-array record", () => {
+  const sent = new SentRequestError("REALM_NOT_ACTIVE");
+  assert.equal(isUnknownOutcome({ exec: { argv: ["true"] } }, sent), true);
+  assert.equal(isUnknownOutcome(Object.create({ exec: {} }) as object, sent), false);
+  assert.equal(isUnknownOutcome([{ exec: {} }], sent), false);
+  assert.equal(isUnknownOutcome({ git: { op: "status" } }, sent), false);
+  assert.equal(isUnknownOutcome({ git: { op: "commit", message: "x" } }, sent), true);
+  assert.equal(isUnknownOutcome({ status: {} }, sent), false);
+  assert.equal(isUnknownOutcome({ exec: {} }, new Error("lost")), false);
+});
+
+void test("a call after a terminal boot failure is not retryable, but one before the first attempt is", async () => {
+  const pre = build([ok(new FakeDaemon({ root: ROOT }))], true);
+  assert.equal((await pre.driver.call({ exec: { argv: ["true"] } })).retryable, true);
+  await pre.driver.shutdown();
+  const { driver } = build([fail("POLICY_DENIED")], true);
+  await driver.start(ROOT);
+  assert.equal(driver.status().link, "failed");
+  const outcome = await driver.call({ exec: { argv: ["true"] } });
+  assert.equal(outcome.outcome, "refused");
+  assert.equal(outcome.retryable, false);
   await driver.shutdown();
 });
 

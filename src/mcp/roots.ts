@@ -23,5 +23,11 @@ function isInside(root: string, path: string): boolean {
 
 export function workspaceFromRoots(cwd: string, uris: readonly string[]): string {
   const directories = uris.map(directoryOf).filter((path) => path !== null);
-  return directories.some((root) => isInside(root, cwd)) ? cwd : (directories[0] ?? cwd);
+  let canonicalCwd: string;
+  try {
+    canonicalCwd = realpathSync(cwd);
+  } catch {
+    canonicalCwd = cwd;
+  }
+  return directories.some((root) => isInside(root, canonicalCwd)) ? cwd : (directories[0] ?? cwd);
 }

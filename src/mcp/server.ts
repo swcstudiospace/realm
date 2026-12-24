@@ -607,7 +607,7 @@ function rootUris(response: Record<string, unknown>): readonly string[] {
 
 // Parses one line. A line that is neither a request, a notification nor the awaited roots reply is answered or
 // reported here and yields null.
-function readLine(ctx: Context, line: string, output: Writable): Line | null {
+function readLine(ctx: Context, line: string, output: Writable, rootsRequested: boolean): Line | null {
   if (line.trim() === "") {
     return null;
   }
@@ -622,7 +622,9 @@ function readLine(ctx: Context, line: string, output: Writable): Line | null {
     return null;
   }
   if (isRecord(message) && !("method" in message) && message["id"] === ROOTS_REQUEST_ID) {
-    return { kind: "roots", uris: rootUris(message) };
+    // A roots reply is honoured only when roots/list was actually sent; an unsolicited
+    // one (before initialize, or without the roots capability) is dropped, never reported.
+    return rootsRequested ? { kind: "roots", uris: rootUris(message) } : null;
   }
   const request = parseRequest(message);
   if (request === null) {
@@ -671,6 +673,9 @@ export function createMcpServer(
       options.onWorkspaceRoots?.(uris);
     }
   };
+  // Roots resolution is pending only until it has been reported once and a callback is present to report to
+  // (the stdio host hands a callback over only when no --workspace already settled the workspace).
+  const rootsPending = (): boolean => !rootsReported && options.onWorkspaceRoots !== undefined;
 
   // tools/call requests execute concurrently: a long call does not hold up the lines behind it on stdin, and each
   // reply carries its request id, so completion order may differ from arrival order. `initialize` alone is an
@@ -719,7 +724,7 @@ export function createMcpServer(
       }
       return;
     }
-    if (method === "notifications/initialized" && ctx.session.rootsCapable && !rootsRequested && options.onWorkspaceRoots !== undefined) {
+    if (method === "notifications/initialized" && ctx.session.rootsCapable && !rootsRequested && rootsPending()) {
       rootsRequested = true;
       output.write(`${JSON.stringify({ jsonrpc: "2.0", id: ROOTS_REQUEST_ID, method: "roots/list" })}\n`);
     }
@@ -739,8 +744,9 @@ export function createMcpServer(
       }
       return;
     }
-    // A client that lists or calls tools without a handshake has no way to be asked for roots.
-    if (ctx.session.legacyVersion === undefined && method !== "ping") {
+    // A client that lists or calls tools without a handshake has no way to be asked for roots, so a pending
+    // resolution settles on none; once settled it is no longer pending and nothing more is reported.
+    if (ctx.session.legacyVersion === undefined && method !== "ping" && rootsPending()) {
       reportRoots([]);
     }
     if (method !== "tools/call") {
@@ -759,7 +765,7 @@ export function createMcpServer(
         if (outputFailed) {
           break;
         }
-        const read = readLine(ctx, line, output);
+        const read = readLine(ctx, line, output, rootsRequested);
         if (read === null) {
           continue;
         }
