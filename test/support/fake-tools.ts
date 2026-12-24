@@ -89,6 +89,8 @@ export interface HarnessOptions {
   // Passed through to the dispatcher's git runner seam (P-SPE-26, ruling B). Absent, the
   // dispatcher is built with no runner and a git call refuses POLICY_DENIED (not configured).
   readonly gitRunner?: GitRunner;
+  // Passed through to the dispatcher's phase path scope seam. Absent, no phase scope applies.
+  readonly admitPath?: (relPath: string) => void;
   // Passed through to the dispatcher's heal seam, exactly as ToolDispatcherDeps declares it.
   // Absent, a heal call runs the dispatcher's own runHeal fallback over the harness stateDir.
   readonly heal?: (dryRun: boolean) => Promise<HealReport>;
@@ -239,6 +241,7 @@ export function makeHarness(t: TestContext, options: HarnessOptions = {}): Harne
     },
     ...(options.onAuditLine !== undefined ? { onAuditLine: options.onAuditLine } : {}),
     ...(options.grantsForSession !== undefined ? { grantsForSession: options.grantsForSession } : {}),
+    ...(options.admitPath !== undefined ? { admitPath: options.admitPath } : {}),
     ...(options.heal !== undefined ? { heal: options.heal } : {}),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
     ...(options.gitRunner === undefined

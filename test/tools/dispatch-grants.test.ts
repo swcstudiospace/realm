@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import type { DirectoryGrant } from "../../src/contract/validate.js";
 import type { ReadResult } from "../../src/fs/read.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
+import { makeRealmError } from "../../src/core/errors.js";
 import { makeHarness, SESSION, type Harness } from "../support/fake-tools.js";
 
 const RO_ID = "dg-111111111111";
@@ -41,7 +42,11 @@ function refusedCode(outcome: ToolOutcome): string {
   return (outcome as unknown as { code: string }).code;
 }
 
-function setup(t: TestContext, gitRunner?: (argv: readonly string[], cwd: string) => Promise<{ exitCode: number; stdout: string; stderr: string }>): {
+function setup(
+  t: TestContext,
+  gitRunner?: (argv: readonly string[], cwd: string) => Promise<{ exitCode: number; stdout: string; stderr: string }>,
+  admitPath?: (relPath: string) => void,
+): {
   readonly h: Harness;
   readonly roDir: string;
   readonly rwDir: string;
@@ -51,6 +56,7 @@ function setup(t: TestContext, gitRunner?: (argv: readonly string[], cwd: string
   const h = makeHarness(t, {
     grantsForSession: () => live,
     ...(gitRunner === undefined ? {} : { gitRunner }),
+    ...(admitPath === undefined ? {} : { admitPath }),
   });
   const roDir = join(dirname(h.ws), "other-ro");
   const rwDir = join(dirname(h.ws), "other-rw");
@@ -151,6 +157,29 @@ void test("git routes by the prefix, and a mutating git call against a read-only
   const add = await h.dispatcher.call({ git: { op: "add", paths: [`${RO_PREFIX}/shared.txt`] } });
   assert.equal(refusedCode(add), "POLICY_DENIED");
   assert.equal(cwds.length, runsBefore, "no git process ran for the refused call");
+});
+
+void test("a phase path scope is asked for every pathspec of a git call under a grant, without the grant prefix", async (t) => {
+  const argvs: string[][] = [];
+  const { h, rwDir } = setup(
+    t,
+    (argv) => {
+      argvs.push([...argv]);
+      return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+    },
+    (relPath) => {
+      if (relPath === "second.txt") {
+        throw makeRealmError("POLICY_DENIED");
+      }
+    },
+  );
+  writeFileSync(join(rwDir, "second.txt"), "second");
+  const refused = await h.dispatcher.call({ git: { op: "add", paths: [`${RW_PREFIX}/shared.txt`, `${RW_PREFIX}/second.txt`] } });
+  assert.equal(refusedCode(refused), "POLICY_DENIED");
+  assert.equal(argvs.length, 0, "no git process ran for the refused call");
+  const add = await h.dispatcher.call({ git: { op: "add", paths: [`${RW_PREFIX}/shared.txt`] } });
+  assert.equal(add.outcome, "done", JSON.stringify(add));
+  assert.ok(argvs.some((argv) => argv.includes("shared.txt")) && argvs.every((argv) => argv.every((arg) => !arg.startsWith("grants/"))));
 });
 
 void test("an outer read-write prefix cannot write into a nested read-only grant, by path, symlink or git", async (t) => {
