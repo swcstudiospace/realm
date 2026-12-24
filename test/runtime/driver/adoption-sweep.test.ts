@@ -512,7 +512,7 @@ void test("an explicitly stopped survivor with a malformed (non-string) KernelSt
   assert.deepEqual(adoption.removed, [{ containerId, cause: "live-seccomp" }]);
 });
 
-void test("an explicitly stopped survivor whose attached capability proof is an empty placeholder is adopted, not failed closed", async () => {
+void test("an explicitly stopped survivor whose attached capability proof is an empty placeholder is adopted on Running===false alone (F-53/F-65)", async () => {
   const config = driverConfig();
   const libpod = new SurvivorLibpod();
   const lifecycle = new DriverLifecycle({
@@ -533,6 +533,6 @@ void test("an explicitly stopped survivor whose attached capability proof is an 
     inspect.State = { Status: "exited", Running: false, Pid: PID };
   });
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
-  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
+  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }], "an empty placeholder from a stopped container's stale pid is unevidenced, not proof (F-65)");
   assert.deepEqual(adoption.removed, []);
 });

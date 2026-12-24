@@ -114,6 +114,8 @@ void test("quarantine: a failed source unlink drops the dest copy (F-47)", (t) =
   mkdirSync(sessions, { recursive: true });
   const record = join(sessions, "session-f47.json");
   writeFileSync(record, "trace\n");
+  const old = new Date(Date.now() - 3_600_000);
+  utimesSync(record, old, old);
   const real = fs.unlinkSync;
   let failed = false;
   const mocked = t.mock.method(fsExports, "unlinkSync", (path: fs.PathLike): void => {
@@ -127,6 +129,7 @@ void test("quarantine: a failed source unlink drops the dest copy (F-47)", (t) =
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
   assert.throws(() => store.quarantine("session-f47"));
   assert.equal(existsSync(record), true, "the live record remains");
+  assert.equal(fs.statSync(record).mtimeMs, old.getTime(), "the failed hard-link stamp does not bump the live record's mtime (F-69)");
   assert.deepEqual(readdirSync(join(sessions, "quarantine")), [], "no duplicate dest trace survives");
   assert.deepEqual(store.listQuarantined(), []);
   store.quarantine("session-f47");

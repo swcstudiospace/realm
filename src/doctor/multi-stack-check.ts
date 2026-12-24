@@ -142,8 +142,12 @@ function isRealmSocketName(name: string): boolean {
 }
 
 function keyOf(target: string): string | null {
-  // F-16: a descriptor (or resolved unix path) whose bound path was unlinked
-  // names no live identity; never key by the stale " (deleted)" spelling.
+  // F-60/F-16/F-64: a deleted target names a since-unlinked inode, and a live
+  // file may have been recreated at the same path (un-determinable from the
+  // string alone). Keying a deleted store by its path would merge its holder
+  // with a live holder of a recreated store -- a false merge hiding a second
+  // stack -- so a deleted target of any kind keys nothing and its holder
+  // falls back to a per-process key.
   if (target.endsWith(DELETED_SUFFIX)) {
     return null;
   }
@@ -206,16 +210,21 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     return new Map();
   }
   const paths = new Map<string, string>();
-  // F-44: join continuation lines first (a bound path containing a newline spans
+  // F-44/F-70: join continuation lines first (a bound path containing a newline spans
   // lines here; a line that does not start a record extends the previous path),
   // then take the path as the remainder after exactly one separator following
   // the inode, so a leading space in the path is preserved instead of failing
-  // the \S start. A continuation that itself looks like a record start ends the
-  // path there -- indistinguishable in this format, and the per-process fallback
-  // keeps that case fail-direction inside keysOf, never a false merge.
+  // the \S start. A record start is the full /proc/net/unix shape -- a hex
+  // address ending in ':' followed by the five hex fields and the decimal
+  // inode (fields 2-7) -- never merely a token ending in ': ', which a
+  // continuation line of a path containing ': ' can begin with. A loose
+  // token-colon test would split such a path at the continuation and resolve
+  // the inode to the truncated first fragment, which can keyOf to a real
+  // socket path in another tree and bridge two stacks.
+  const RECORD_START = /^\s*[0-9a-fA-F]+:\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\d+(?:\s|$)/;
   const records: string[] = [];
   for (const line of text.split("\n")) {
-    if (/^\s*\S+:\s/.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
+    if (RECORD_START.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
       records.push(line);
     } else if (line !== "") {
       records[records.length - 1] += `\n${line}`;
@@ -225,7 +234,10 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+) ([\s\S]*?)\s*$/.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
-    if (inode === undefined || path === undefined || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {
+    // F-56: a path joined from continuation lines contains a newline; matching
+    // its truncated prefix could resolve an inode to another tree's socket and
+    // bridge two stacks, so skip the record entirely (per-process fallback).
+    if (inode === undefined || path === undefined || path.includes("\n") || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {
       continue;
     }
     paths.set(inode, path);
@@ -255,18 +267,10 @@ async function keysOf(
     } catch {
       continue;
     }
-    // A deleted descriptor target names a path that no longer exists: it contributes
-    // no key, so the process falls back to a per-process key instead of grouping by
-    // a stale path.
-    if (target.endsWith(DELETED_SUFFIX)) {
-      continue;
-    }
+    // F-60: deleted targets go through keyOf, which keys a deleted store path
+    // by its directory store identity and drops deleted sockets.
     const socket = SOCKET_TARGET.exec(target);
     const resolved = socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
-    // F-16: the resolved unix path of a since-deleted bound socket is stale too.
-    if (resolved !== undefined && resolved.endsWith(DELETED_SUFFIX)) {
-      continue;
-    }
     const key = keyOf(resolved ?? target);
     if (key !== null) {
       keys.add(key);
