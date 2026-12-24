@@ -16,11 +16,16 @@
 //
 // The Landlock ABI the rules are built for is probed from the host kernel, never assumed:
 // the entry (src/cli/main.ts) probes it through the launcher's --probe-abi mode and threads
-// the value in; when no value arrives this verb probes the same way itself. On an ABI < 5
-// host the rules are built without the unix CONNECT leg. That reduced profile leaves unix
-// sockets unrestricted, so the session is refused unless the policy accepts it
+// the value in; when no value arrives this verb probes the same way itself. The unix
+// CONNECT leg needs the right that restricts unix-socket connect by path (Landlock ABI 9,
+// kernel 7.1): at ABI >= 9 the entry also probes the right itself through the launcher's
+// --probe-connect-unix mode and threads the answer in, and this verb probes it the same way
+// when no answer arrives; below ABI 9 the answer cannot change the rules. Without the right
+// the rules are built without the leg. That reduced profile leaves unix sockets unrestricted,
+// so a confined agent can reach the user's sockets (systemd-run --user among them) and the
+// session is NOT a host boundary: it is refused with POLICY_DENIED unless the policy accepts it
 // (allowUnrestrictedUnixSockets), and an accepted one is recorded on the admission line
-// (landlockConnect: false).
+// (landlockConnect: false, hostBoundary: false).
 
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
@@ -36,11 +41,17 @@ import { launchFilteredDaemon } from "../daemon/launch.js";
 import { resolveAgentPath } from "../host/agent-path.js";
 import { createDaemonAttach, type DaemonAttachResult } from "../host/attach.js";
 import { BOOT_BOUNDS, withStartupBudget } from "../host/boot.js";
-import { buildConfinementRules, STARTUP_SKILL_ROOTS } from "../host/confinement/landlock-rules.js";
+import { buildConfinementRules, LANDLOCK_ABI_UNIX_CONNECT_MIN, STARTUP_SKILL_ROOTS } from "../host/confinement/landlock-rules.js";
 import { defaultPolicyPath } from "../runtime/host-paths.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { writeSessionAgentConfig } from "./ssh-agent-config.js";
-import { defaultProbeLandlockAbi, defaultSpawnConfined, type ProbeLandlockAbi } from "./ssh-spawn.js";
+import {
+  defaultProbeLandlockAbi,
+  defaultProbeLandlockConnectUnix,
+  defaultSpawnConfined,
+  type ProbeLandlockAbi,
+  type ProbeLandlockConnectUnix,
+} from "./ssh-spawn.js";
 import { brokerRuntimeDirFor, startBroker, type StartBroker } from "./ssh-broker.js";
 
 
@@ -77,6 +88,18 @@ export interface SshSessionOptions {
   readonly landlockAbiTestOverride?: number;
   // The ABI probe seam (tests only): replaces the launcher --probe-abi call.
   readonly probeLandlockAbi?: ProbeLandlockAbi;
+  // Whether the host kernel implements the unix CONNECT right itself, threaded in by the
+  // entry alongside the ABI (it probes via probeHostLandlockConnectUnix). Deliberately no
+  // default either: when absent and the ABI could include the CONNECT leg, the verb probes
+  // the host itself through probeLandlockConnectUnix, and a failed probe refuses the
+  // session rather than guessing. Below the ABI minimum the value is never consulted.
+  // Tests inject a value here as a test override (landlockConnectUnixTestOverride is the
+  // same seam under its explicit name).
+  readonly landlockConnectUnix?: boolean;
+  readonly landlockConnectUnixTestOverride?: boolean;
+  // The CONNECT-right probe seam (tests only): replaces the launcher
+  // --probe-connect-unix call.
+  readonly probeLandlockConnectUnix?: ProbeLandlockConnectUnix;
   // The byte-proxy broker seam (Phase 101 revised): starts the per-session broker between
   // the confined agent and the daemon control socket. Absent: the real broker. Any start
   // failure (LOCK_CONFLICT from a live broker or squatter, or any setup error) fails the
@@ -100,13 +123,33 @@ function probeHostLandlockAbi(launcherPath: string = defaultLauncherPath()): num
   }
 }
 
+// Probes whether the host kernel implements the unix CONNECT right, through the launcher
+// at launcherPath (its --probe-connect-unix mode attempts the ruleset creation the right
+// gates; Node cannot make that syscall itself). Returns undefined when the probe fails,
+// with the same fallback contract as probeHostLandlockAbi.
+function probeHostLandlockConnectUnix(launcherPath: string = defaultLauncherPath()): boolean | undefined {
+  try {
+    return defaultProbeLandlockConnectUnix(launcherPath);
+  } catch {
+    return undefined;
+  }
+}
+
 // The entry point's ssh-session options: the probed host Landlock ABI, threaded into
 // runSshSession so the confinement rules are built for the ABI the host actually reports
-// (no CONNECT leg below ABI 5), never for an assumed constant. A failed probe leaves the
-// option absent; runSshSession then probes again itself and refuses on failure.
+// (no CONNECT leg below ABI 9), never for an assumed constant. A failed probe leaves the
+// option absent; runSshSession then probes again itself and refuses on failure. When the
+// ABI could include the CONNECT leg, the CONNECT right is probed and threaded the same way.
 export function sshSessionEntryOptions(): SshSessionOptions {
   const landlockAbi = probeHostLandlockAbi();
-  return landlockAbi === undefined ? {} : { landlockAbi };
+  if (landlockAbi === undefined) {
+    return {};
+  }
+  if (landlockAbi < LANDLOCK_ABI_UNIX_CONNECT_MIN) {
+    return { landlockAbi };
+  }
+  const landlockConnectUnix = probeHostLandlockConnectUnix();
+  return landlockConnectUnix === undefined ? { landlockAbi } : { landlockAbi, landlockConnectUnix };
 }
 
 const SSH_SESSION_USAGE =
@@ -499,6 +542,18 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         options.landlockAbi ??
         options.landlockAbiTestOverride ??
         (options.probeLandlockAbi ?? defaultProbeLandlockAbi)(launcherPath);
+      // The CONNECT right, resolved the same way — but probed only when the ABI could
+      // include the leg: below LANDLOCK_ABI_UNIX_CONNECT_MIN the leg is dropped on the ABI
+      // alone and the probe's answer cannot change the rules, so the value is simply
+      // false there and no probe runs. A probe failure at or above the minimum throws
+      // POLICY_DENIED (defaultProbeLandlockConnectUnix): the right is never inferred
+      // from the ABI number.
+      const landlockConnectUnix =
+        landlockAbi >= LANDLOCK_ABI_UNIX_CONNECT_MIN
+          ? (options.landlockConnectUnix ??
+            options.landlockConnectUnixTestOverride ??
+            (options.probeLandlockConnectUnix ?? defaultProbeLandlockConnectUnix)(launcherPath))
+          : false;
       const buildRules = options.buildRules ?? buildConfinementRules;
       // The agent command resolves to an absolute executable path before the rules are
       // built (a bare name through this verb's PATH, following the one wrapper hop to the
@@ -554,18 +609,20 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         installReadDirs: realmInstallReadDirs(),
         writeDenyRootRead: true,
         landlockAbi,
+        landlockConnectUnix,
       });
       if (!built.available) {
         throw makeRealmError("POLICY_DENIED");
       }
-      // Without the CONNECT leg the confined agent can dial any unix socket the user can.
+      // Without the CONNECT leg the confined agent can dial any unix socket the user can, so
+      // it can leave the confinement (systemd-run --user): not a host boundary.
       if (!built.connect && policy.allowUnrestrictedUnixSockets !== true) {
         return {
           exitCode: 1,
           stdout: "",
           stderr:
-            "POLICY_DENIED: this kernel cannot restrict unix sockets for the confined agent; " +
-            "set allowUnrestrictedUnixSockets to true in the policy to accept that reduced profile\n",
+            "POLICY_DENIED: this kernel cannot restrict unix sockets for the confined agent, so the session " +
+            "would not be a host boundary; set allowUnrestrictedUnixSockets to true in the policy to accept that\n",
         };
       }
       if (!launcherPresent(launcherPath)) {
@@ -573,9 +630,10 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       }
       // The admission line records the confinement profile the session will actually run
       // with: the probed ABI, whether the unix CONNECT leg is active, and that the
-      // CONNECT grant names a running broker (broker:true). Below ABI 5
-      // landlockConnect is false — the reduced profile is on the record, never silent;
-      // a failed broker start fails closed before this line, so broker is never false here.
+      // CONNECT grant names a running broker (broker:true). On a kernel without the
+      // CONNECT right landlockConnect is false and hostBoundary false: the accepted reduced
+      // profile is on the record, never silent; a failed broker start fails closed before this line, so broker is
+      // never false here.
       appendAudit(input.stateDir, {
         sessionId: selection.sessionId,
         tool: "status",
@@ -584,6 +642,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         host: "muse-ssh",
         landlockAbi: built.landlockAbi,
         landlockConnect: built.connect,
+        ...(built.connect ? {} : { hostBoundary: false }),
         broker: true,
       });
       const spawnConfined = options.spawnConfined ?? defaultSpawnConfined;

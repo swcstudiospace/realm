@@ -31,7 +31,7 @@
     },
     "allowUnrestrictedUnixSockets": {
       "type": "boolean",
-      "description": "Accept a muse-ssh session on a kernel whose Landlock cannot restrict unix-socket connect. The key has no default; absent or false, realm ssh-session refuses there."
+      "description": "Accept a muse-ssh session on a kernel whose Landlock cannot restrict unix-socket connect (ABI below 9). Such a session is not a host boundary: the confined agent can reach the user's sockets. The key has no default; absent or false, realm ssh-session refuses there."
     },
     "sessionRefresh": {
       "type": "string",

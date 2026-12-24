@@ -116,10 +116,14 @@ export interface AuditEntryInput {
   // Optional Landlock confinement profile of a designated ssh-session admission (P-SPE-26):
   // the host Landlock ABI probed for the session and whether the unix CONNECT leg of its
   // ruleset is active. Written only on that admission line, so every other line keeps its
-  // pre-profile shape; on an ABI < 5 host landlockConnect is false, making the reduced
+  // pre-profile shape; below ABI 9 landlockConnect is false, making the reduced
   // confinement profile visible in the audit rather than silent.
   readonly landlockAbi?: number;
   readonly landlockConnect?: boolean;
+  // Written only, and only as false, on the admission line of a designated ssh-session that
+  // the policy accepted without unix-socket confinement: the agent can reach the user's
+  // sockets, so that session is not a host boundary.
+  readonly hostBoundary?: false;
   // Optional byte-proxy broker state of a designated ssh-session admission (Phase 101
   // revised): whether a running broker grants the CONNECT leg its socket. Written only on
   // that admission line beside the Landlock profile, so a degraded launch is on the record.
@@ -233,6 +237,8 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
   }
   const correlationId = durableCorrelationId(input.correlationId);
   const upId = durableCorrelationId(input.upId);
+  // Unknown, so the runtime check holds for a caller that ignores the declared type.
+  const hostBoundary: unknown = input.hostBoundary;
   if (
     (input.host !== undefined && !AUDIT_HOST.test(input.host)) ||
     (input.kid !== undefined && !AUDIT_KID.test(input.kid)) ||
@@ -242,6 +248,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     (input.landlockConnect !== undefined && typeof input.landlockConnect !== "boolean") ||
     (input.broker !== undefined && typeof input.broker !== "boolean") ||
     (input.broker !== undefined && !(input.host === "muse-ssh" && input.phase === "admission")) ||
+    (hostBoundary !== undefined && !(hostBoundary === false && input.host === "muse-ssh" && input.phase === "admission")) ||
     (input.tenancy !== undefined && auditTenancyOf(input.tenancy) === undefined)
   ) {
     throw makeRealmError("SCHEMA_INVALID");
@@ -257,6 +264,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     ...(input.graphId === undefined ? {} : { graphId: input.graphId }),
     ...(input.landlockAbi === undefined ? {} : { landlockAbi: input.landlockAbi }),
     ...(input.landlockConnect === undefined ? {} : { landlockConnect: input.landlockConnect }),
+    ...(input.hostBoundary === undefined ? {} : { hostBoundary: input.hostBoundary }),
     ...(input.tenancy === undefined ? {} : { tenancy: input.tenancy }),
     ...(input.broker === undefined ? {} : { broker: input.broker }),
     tool: input.tool,

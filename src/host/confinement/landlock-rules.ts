@@ -11,7 +11,7 @@
 // controlling terminal O_RDWR from startup through teardown — a denial is fatal where ENXIO,
 // no controlling terminal, is tolerated; no other device is writable); read-only on the system
 // paths an agent binary needs, plus the Muse config directory; CONNECT (unix socket, Landlock
-// ABI >= 5) only to the daemon control socket; REFER on the ancestors of those paths
+// ABI >= 9) only to the daemon control socket; REFER on the ancestors of those paths
 // (traversal and cross-directory links into them), never read or write there; LIST (never
 // READ_FILE) on exactly one anchor — the filesystem root — which the agent's Agent Definition
 // filesystem source enumerates at startup; and FILE_RO (READ_FILE on exact files, never a
@@ -86,11 +86,17 @@
 // overlaps the state directory or covers the root, the Muse config directory, an
 // agent directory or the control socket.
 //
-// On a host whose kernel reports Landlock ABI < 5 the CONNECT grant cannot exist (the right
-// itself arrived with ABI 5), so the rules are built identically minus the CONNECT leg — the
-// owner-ruled adaptation for ABI 4 hosts (P-SPE-26, 2026-12-15). That reduction is never
-// silent: the available result carries the probed landlockAbi and whether CONNECT confinement
-// is active (connect), and the caller records both in the session's admission audit line.
+// The CONNECT grant needs LANDLOCK_ACCESS_FS_RESOLVE_UNIX, which mainline Landlock has from
+// ABI 9 (Linux 7.1). No network right ever covers unix sockets: the net bits are port rights,
+// and bit 0x4 is UDP bind from ABI 10. On a host whose kernel cannot restrict unix-socket
+// connect, the rules are built identically minus the CONNECT leg.
+// The caller probes the right itself (the launcher's --probe-connect-unix mode) and passes
+// the answer in as landlockConnectUnix; the leg is included only at ABI >= 9 with the probe
+// reporting the right. In the reduced profile Landlock does not restrict unix-socket connect:
+// a confined agent can reach the user's sockets (systemd-run --user, a container engine, the
+// daemon socket), so the session is NOT a host boundary. The builder still reports it, with
+// connect false; the caller (ssh-session) refuses it unless the policy sets
+// allowUnrestrictedUnixSockets to true, and audits an accepted one (hostBoundary false).
 
 import { isAbsolute, posix } from "node:path";
 import { SchemaInvalidError } from "../../contract/validate.js";
@@ -111,7 +117,8 @@ export interface ConfinementRules {
 
 // Inputs to buildConfinementRules. landlockAbi is the highest Landlock ABI the host kernel reports
 // (sys_landlock_create_ruleset with LANDLOCK_CREATE_RULESET_VERSION); unix-socket CONNECT needs
-// ABI >= 5. museConfigDir defaults to the .config/muse directory under home when omitted.
+// ABI >= 9 and the right itself, which landlockConnectUnix carries (see its field comment).
+// museConfigDir defaults to the .config/muse directory under home when omitted.
 // agentBinDir (the directory of the agent command being spawned) and agentStateDir (the agent's
 // per-user state directory) are optional: a caller that does not know them gets exactly the
 // pre-agent grant set, and the ssh-session caller always supplies both.
@@ -146,12 +153,20 @@ export interface ConfinementInput {
   // run. Omitted/false gets exactly the narrow per-path grant set described above.
   readonly writeDenyRootRead?: boolean;
   readonly landlockAbi: number;
+  // The caller's probe of the unix CONNECT right itself (the launcher's
+  // --probe-connect-unix mode): true only when a ruleset carrying
+  // LANDLOCK_ACCESS_FS_RESOLVE_UNIX can actually be created on the running kernel.
+  // Consulted only when landlockAbi >= LANDLOCK_ABI_UNIX_CONNECT_MIN — below that the leg
+  // is dropped on the ABI alone — and there an absent or false value drops the leg
+  // (connect: false on the result): the right is never inferred from the ABI number.
+  readonly landlockConnectUnix?: boolean;
 }
 
 // Whether confinement can be applied on this host, and with which rules. Unavailable is a
 // fail-closed outcome: the caller must not launch the agent unconfined. An available result
 // also surfaces the probed landlockAbi and whether the unix CONNECT leg is active (connect),
-// so a reduced profile on an ABI < 5 host is visible to every reader of the result.
+// so a reduced profile — a kernel without the CONNECT right — is visible to every reader of
+// the result.
 export type ConfinementAvailability =
   | {
       readonly available: true;
@@ -161,8 +176,9 @@ export type ConfinementAvailability =
     }
   | { readonly available: false; readonly reason: string };
 
-// The first Landlock ABI with unix-socket CONNECT (kernel 6.10).
-export const LANDLOCK_ABI_UNIX_CONNECT_MIN = 5;
+// The first Landlock ABI that can restrict unix-socket CONNECT by path
+// (LANDLOCK_ACCESS_FS_RESOLVE_UNIX, kernel 7.1).
+export const LANDLOCK_ABI_UNIX_CONNECT_MIN = 9;
 
 // System paths a confined agent binary reads and executes. Missing entries are skipped by the
 // launcher; a present one is never writable. "/proc" rides the same list: RO on the procfs
@@ -359,9 +375,15 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       };
     }
   }
-  // ABI < LANDLOCK_ABI_UNIX_CONNECT_MIN: the rules below are built without the CONNECT leg
-  // (connect: false on the result); every other grant is unchanged.
-  const connect = input.landlockAbi >= LANDLOCK_ABI_UNIX_CONNECT_MIN;
+  if (input.landlockConnectUnix !== undefined && typeof input.landlockConnectUnix !== "boolean") {
+    throw new SchemaInvalidError("landlockConnectUnix must be a boolean when supplied");
+  }
+  // The CONNECT leg needs both the ABI and the right itself: below
+  // LANDLOCK_ABI_UNIX_CONNECT_MIN the leg is dropped on the ABI alone, and at or above it
+  // the leg is dropped unless the caller's probe reports the right (landlockConnectUnix).
+  // Either way the rules below are built without the CONNECT leg (connect: false on the
+  // result) and every other grant is unchanged.
+  const connect = input.landlockAbi >= LANDLOCK_ABI_UNIX_CONNECT_MIN && input.landlockConnectUnix === true;
   if (isWithinOrEqual(root, stateDir) || isWithinOrEqual(stateDir, root)) {
     return {
       available: false,
@@ -482,6 +504,14 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     ...(agentStateDir === undefined ? [] : [agentStateDir]),
     ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
   ]);
+  // The shared temporary directory holds other sessions' and users' files (sockets included):
+  // no grant may be it or contain it.
+  if (readWriteGrants.some((grant) => isWithinOrEqual(grant, "/tmp"))) {
+    return {
+      available: false,
+      reason: "a writable grant covers the shared /tmp; only the private temporary directory beneath it may be writable",
+    };
+  }
   // Write-deny: the single RO / subtree carries every read; the per-path read-only sets
   // (system dirs, /proc, Muse config, agent binary dir, install trees) are covered by it
   // and drop here. Writes are unaffected — they live only on readWriteGrants above.

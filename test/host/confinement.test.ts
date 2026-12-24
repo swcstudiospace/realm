@@ -28,6 +28,8 @@ const BASE_INPUT: ConfinementInput = {
   tmpDir: TMP_DIR,
   museConfigDir: MUSE_CONFIG_DIR,
   landlockAbi: LANDLOCK_ABI_UNIX_CONNECT_MIN,
+  // The full-profile host: the CONNECT right probed present (see the probe cases below).
+  landlockConnectUnix: true,
 };
 
 function rulesOf(input: ConfinementInput): ConfinementRules {
@@ -127,29 +129,63 @@ function availableOf(input: ConfinementInput) {
   return result;
 }
 
-void test("confinement rules: unix CONNECT needs Landlock ABI 5 or later", () => {
-  assert.equal(LANDLOCK_ABI_UNIX_CONNECT_MIN, 5);
+void test("confinement rules: unix CONNECT needs Landlock ABI 9 or later", () => {
+  assert.equal(LANDLOCK_ABI_UNIX_CONNECT_MIN, 9);
   const atMin = availableOf(BASE_INPUT);
   assert.deepEqual(atMin.rules.connect, [CONTROL_SOCKET]);
   assert.equal(atMin.landlockAbi, LANDLOCK_ABI_UNIX_CONNECT_MIN);
   assert.equal(atMin.connect, true);
 });
 
-void test("confinement rules: ABI above 5 builds exactly the ABI 5 rules", () => {
+void test("confinement rules: ABI above 9 builds exactly the ABI 9 rules", () => {
   const atMin = rulesOf(BASE_INPUT);
-  const above = availableOf({ ...BASE_INPUT, landlockAbi: 7 });
+  // ABI 10 (kernel 7.2), where network bit 0x4 means UDP bind: the CONNECT leg is unchanged.
+  const above = availableOf({ ...BASE_INPUT, landlockAbi: 10 });
   assert.deepEqual(above.rules, atMin);
   assert.equal(renderConfinementRulesFile(above.rules), renderConfinementRulesFile(atMin));
   assert.equal(above.connect, true);
 });
 
-void test("confinement rules: ABI below 5 adapts — identical rules minus the CONNECT leg, profile surfaced", () => {
-  const result = availableOf({ ...BASE_INPUT, landlockAbi: 4 });
-  // The reduced profile is surfaced on the result, never silent.
-  assert.equal(result.landlockAbi, 4);
+void test("confinement rules: ABI below 9 adapts — identical rules minus the CONNECT leg, profile surfaced", () => {
+  const full = rulesOf(BASE_INPUT);
+  // Neither an old kernel nor kernel 7.0 (ABI 8) has the right, whatever a probe claims.
+  for (const landlockAbi of [4, 8]) {
+    const result = availableOf({ ...BASE_INPUT, landlockAbi });
+    // The reduced profile is surfaced on the result, never silent.
+    assert.equal(result.landlockAbi, landlockAbi);
+    assert.equal(result.connect, false);
+    assert.deepEqual(result.rules.connect, []);
+    // Every other grant is byte-for-byte the full grant set.
+    assert.deepEqual(result.rules.readWrite, full.readWrite);
+    assert.deepEqual(result.rules.readOnly, full.readOnly);
+    assert.deepEqual(result.rules.refer, full.refer);
+    const rendered = renderConfinementRulesFile(result.rules);
+    assert.equal(rendered.includes("CONNECT"), false);
+    assert.equal(rendered, renderConfinementRulesFile(full).replace(`CONNECT ${CONTROL_SOCKET}\n`, ""));
+  }
+});
+
+void test("confinement rules: ABI >= 9 without the CONNECT right adapts the same way", () => {
+  const result = availableOf({ ...BASE_INPUT, landlockConnectUnix: false });
+  assert.equal(result.landlockAbi, LANDLOCK_ABI_UNIX_CONNECT_MIN);
+  assert.equal(result.connect, false);
+  assert.deepEqual(result.rules, availableOf({ ...BASE_INPUT, landlockAbi: 4 }).rules);
+});
+
+void test("confinement rules: no probe result on an ABI >= 9 host drops the leg (the right is never inferred)", () => {
+  const result = availableOf({
+    root: ROOT,
+    stateDir: STATE_DIR,
+    controlSocket: CONTROL_SOCKET,
+    home: HOME,
+    tmpDir: TMP_DIR,
+    museConfigDir: MUSE_CONFIG_DIR,
+    landlockAbi: LANDLOCK_ABI_UNIX_CONNECT_MIN,
+  });
+  assert.equal(result.landlockAbi, LANDLOCK_ABI_UNIX_CONNECT_MIN);
   assert.equal(result.connect, false);
   assert.deepEqual(result.rules.connect, []);
-  // Every other grant is byte-for-byte the ABI >= 5 grant set.
+  // Every other grant is byte-for-byte the ABI >= 9 grant set.
   const full = rulesOf(BASE_INPUT);
   assert.deepEqual(result.rules.readWrite, full.readWrite);
   assert.deepEqual(result.rules.readOnly, full.readOnly);
@@ -159,6 +195,13 @@ void test("confinement rules: ABI below 5 adapts — identical rules minus the C
   const rendered = renderConfinementRulesFile(result.rules);
   assert.equal(rendered.includes("CONNECT"), false);
   assert.equal(rendered, renderConfinementRulesFile(full).replace(`CONNECT ${CONTROL_SOCKET}\n`, ""));
+});
+
+void test("confinement rules: no writable grant may be or contain the shared /tmp", () => {
+  for (const override of [{ tmpDir: "/tmp" }, { root: "/tmp" }, { agentStateDir: "/tmp" }]) {
+    const result = buildConfinementRules({ ...BASE_INPUT, writeDenyRootRead: true, ...override });
+    assert.equal(result.available, false, JSON.stringify(override));
+  }
 });
 
 void test("confinement rules: a root overlapping stateDir is unavailable, both ways", () => {
@@ -572,7 +615,7 @@ void test("confinement rules: write-deny model grants RO / and drops every cover
   assert.deepEqual(rules.fileReadOnly, []);
   assert.deepEqual(rules.listOnly, []);
   // The write set is exactly the pre-model RW set: the model widens reads only.
-  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
   assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
   assert.equal(rules.refer.includes("/"), true);
   assert.equal(rules.refer.includes(STATE_DIR), true);

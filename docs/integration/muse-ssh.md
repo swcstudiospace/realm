@@ -30,9 +30,10 @@ The conjunction, in order:
 3. The confinement ruleset builds and the Landlock launcher binary sits
    beside its module. Absent means refuse, never launch unconfined. The
    Landlock ABI is probed from the host kernel, never assumed. A kernel
-   that cannot restrict unix-socket connect (ABI below 5) is refused with
+   that cannot restrict unix-socket connect (ABI below 9) is refused with
    `POLICY_DENIED` unless the policy sets
-   `allowUnrestrictedUnixSockets` to `true`.
+   `allowUnrestrictedUnixSockets` to `true`, and the session is then not a
+   host boundary (below).
 4. One audit admission line is appended.
 
 Only then is the agent spawned, confined, with every inherited `REALM_*`
@@ -70,13 +71,34 @@ The broker is the byte proxy between the confined agent and the daemon
 process listens on a per-session socket and, for every accepted
 connection, dials the daemon control socket and pipes the bytes both
 ways. Nothing is parsed: the daemon's per-frame capability gate stays
-the only protocol check. On Landlock ABI 5 or later the confined agent
-holds a unix CONNECT grant for the broker path only, never for the
-daemon socket, so the broker process, outside the confined tree, is the
-sole dialer of the daemon. Below ABI 5 there is no CONNECT leg: the
-session is refused unless the policy sets `allowUnrestrictedUnixSockets`,
-and an accepted one is audited with the probed ABI and
-`landlockConnect: false`. A broker start failure fails the session closed.
+the only protocol check. Where the kernel can restrict unix-socket connect
+(Landlock ABI 9, Linux 7.1 or later, confirmed by a probe of the right
+itself) the confined agent holds a CONNECT grant for the broker path only,
+never for the daemon socket, so the broker process, outside the confined
+tree, is the sole dialer of the daemon; other unix sockets created outside
+the confined tree, by path, are refused. A broker start failure or a failed
+probe fails the session closed.
+
+On a kernel without that right (every kernel before 7.1) the session is
+refused with `POLICY_DENIED` unless the policy sets
+`allowUnrestrictedUnixSockets` to `true`. **A session accepted that way is
+NOT a host boundary.** There is no CONNECT leg, so the confined agent can
+reach the user's sockets, and through them run code outside the confinement
+(for example `systemd-run --user`, a container engine or the daemon
+socket). Its admission audit line records the probed ABI,
+`landlockConnect: false` and `hostBoundary: false`.
+
+On Landlock ABI 6 (Linux 6.12) or later the launcher also scopes signals
+and abstract unix sockets to the confined tree, with or without the CONNECT
+leg: the agent cannot signal a process outside it. Below ABI 6 it can, so
+every long-lived Realm host process ignores `SIGUSR1`, which would otherwise
+open the Node inspector; other Node processes of the same user are not
+protected there.
+
+The launcher sets `no_new_privs` before it applies the ruleset, which
+Landlock requires of an unprivileged process. Nothing in the session gains
+privilege through a setuid or file-capability binary, so `sudo` does not
+work inside it.
 
 ## Operator setup
 
@@ -160,8 +182,8 @@ not canonicalize refuses the session.
   default; reaching a tailnet service from inside the sandbox needs an
   exact `egressAllow` rule naming the literal tailnet address and port
   (see the `muse-ssh` snippet and `docs/policy-reference.md`). The
-  confined agent's only unix-socket CONNECT grant is the broker path on
-  ABI 5 or later. Tailnet peers, including the machine running the Muse
+  confined agent's only unix-socket CONNECT grant is the broker path,
+  where the kernel can restrict unix-socket connect. Tailnet peers, including the machine running the Muse
   app, are reachable from the host side of this flow, never from inside
   the sandbox unless an exact egress rule names them.
 - Residual, stated in the snippet and unchanged by the pin form:

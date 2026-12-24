@@ -15,26 +15,48 @@ fails loudly when no C compiler is available; there is no fallback. By hand, the
 
 Needs a C compiler and the kernel Landlock UAPI header (linux/landlock.h). Older headers are
 tolerated: missing right constants fall back to their stable ABI bit values, and unix CONNECT is
-refused at runtime when the running kernel predates Landlock ABI 5.
+refused at runtime when the running kernel predates Landlock ABI 9 (Linux 7.1).
 
 ## Use
 
     landlock-launch RULES_FILE COMMAND [ARGS...]
+    landlock-launch --rules-fd FD COMMAND [ARGS...]
     landlock-launch --probe-abi
+    landlock-launch --probe-connect-unix
 
 `--probe-abi` prints the host kernel's Landlock ABI (the
 `LANDLOCK_CREATE_RULESET_VERSION` result) as a decimal integer on stdout and exits 0,
 applying no ruleset and exec'ing nothing. `realm ssh-session` probes the ABI through this
-mode — Node has no Landlock syscall — and builds its rules for the probed ABI: on ABI 5 or
-later the CONNECT grant below is included; below ABI 5 the rules are built without it and
-the session's admission audit line records the reduced profile.
+mode — Node has no Landlock syscall — and builds its rules for the probed ABI: on ABI 9 or
+later the CONNECT grant below is included. Below ABI 9 the rules are built without it, and the
+session is refused unless the policy sets `allowUnrestrictedUnixSockets`; an accepted one is
+not a host boundary (the agent can reach the user's sockets) and its admission audit line
+records that.
+
+`--probe-connect-unix` prints `1` when the running kernel can restrict unix-socket
+CONNECT by path — a ruleset handling only `LANDLOCK_ACCESS_FS_RESOLVE_UNIX` (Linux 7.1,
+ABI 9) can be created — and `0` when the kernel refuses it with `EINVAL`, exiting 0 either
+way (absence of the right is an answer, not a failure; any other error exits 97, and
+`realm ssh-session` refuses the session). On an ABI 9-or-later host `realm ssh-session`
+probes the right through this mode as well, and builds its rules without the CONNECT leg
+when the answer is `0` — the same reduced profile as an ABI-below-9 host, recorded the
+same way in the admission line.
+
+On ABI 6 (Linux 6.12) or later every ruleset, with or without CONNECT lines, also scopes signals
+and abstract unix sockets: nothing in the confined tree can signal a process outside it, or connect
+to an abstract socket created outside it.
+
+The Landlock network rights are not used: they are port rules and never cover unix sockets
+(network bit `0x4` is UDP bind from ABI 10).
 
 RULES_FILE holds one rule per line: a kind token, one space, then an absolute path.
 
 - RW PATH — read, write, execute, create and remove inside PATH.
 - RO PATH — read, list and execute PATH; nothing written there.
 - REFER PATH — traverse PATH and link or rename files into or out of it; no read or write.
-- CONNECT PATH — connect to the unix socket at PATH (needs Landlock ABI 5 or later).
+- CONNECT PATH — connect to the unix socket at PATH (needs Landlock ABI 9 or later). PATH
+  must be a socket. A rules file with any CONNECT line denies connecting to every other
+  unix socket created outside the confined tree, by path.
 - LIST PATH — list and traverse the directory at PATH (READ_DIR + EXECUTE only); file
   contents under it are never granted by this kind.
 - FILE_RO PATH — read the one exact file at PATH (READ_FILE only); no directory rights,
@@ -67,9 +89,10 @@ read-discretion boundary. This is the user-approved design decision recorded in 
 ## Failure contract
 
 Fail-closed. Bad usage, an unreadable or malformed rules file, a missing RW or CONNECT path, a
-CONNECT rule on a kernel below Landlock ABI 5, any Landlock syscall failure, and execvp failure
-all print the reason to stderr and exit 97, as does a failed ABI probe (including in
-`--probe-abi` mode). The command is never exec'd unconfined. The single
+CONNECT path that is not a socket, a CONNECT rule on a kernel below Landlock ABI 9, any Landlock
+syscall failure, a failure to set `no_new_privs`, and execvp failure all print the reason to
+stderr and exit 97, as does a failed ABI probe (including in `--probe-abi` mode). The command is
+never exec'd unconfined. The single
 tolerated miss is an RO, FILE_RO, LIST or REFER path that does not exist: granting nothing for an absent system
 path (for example /opt on a minimal host) is safe. One RW exception: an RW rule naming exactly
 `/dev/tty` is skipped when the device cannot be opened at launch (ENOENT, or ENXIO with no
@@ -84,11 +107,13 @@ uses this form, so no rules file exists that another process could change.
 
 - Landlock restricts the wrapped process tree only. A same-user process outside the tree is not
   affected, and file descriptors opened before restrict_self are not re-checked.
-- TCP is not handled by this ruleset: raw host egress from the confined tree is a stated residual
-  of the session-wide design, not something this launcher claims to close.
-- The ABI 5 unix-connect attribute layout is mirrored locally in the C source; it still needs
-  verification on a live ABI 5 or later kernel, since the development host for this change has an
-  ABI 4 kernel and header.
+- The launcher sets `no_new_privs` before restricting itself (Landlock requires it of an
+  unprivileged caller), so nothing in the confined tree gains privilege through a setuid or
+  file-capability binary: `sudo` does not work inside a session.
+- TCP and UDP are not handled by this ruleset: raw host egress from the confined tree is a stated
+  residual of the session-wide design, not something this launcher claims to close.
+- The CONNECT leg has not run on a live kernel with ABI 9 or later; its ruleset is checked
+  against a model of the mainline syscalls (`test/host/landlock-launch.test.ts`).
 - Subtree rules reach dynamically created entries: an RO grant on /proc covers pid entries
   created after the ruleset is built (verified with a confined probe), where an exact-file
   grant can only name entries that exist at build time. The muse-ssh policy relies on the
