@@ -1,5 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PREFLIGHT_USAGE, runPreflightCommand, type PreflightDeps } from "../../src/cli/preflight.js";
 import type { AuditEntryInput } from "../../src/audit/log.js";
 import type { ReceiptAuthoritySource } from "../../src/cli/receipt-authority.js";
@@ -10,6 +13,7 @@ import {
   type BindingReceipt,
 } from "../../src/core/binding-receipt.js";
 import type { EventEmitter } from "../../src/events/emitter.js";
+import { writePresence } from "../../src/host/presence.js";
 import { TEST_AUTHORITY, TEST_AUTHORITY_SOURCE, TEST_INSTANCE, TEST_SIGNER_HEX } from "../support/receipt-keys.js";
 
 const WORKSPACE = "/root/src/repos/agent-realm";
@@ -111,6 +115,31 @@ void test("issue for another host binds its live Realm session, and --verify acc
   const unbound = await runPreflightCommand(["--workspace", WORKSPACE, "--host", "duet"], deps());
   assert.equal(unbound.exitCode, 1, "with no live session of the host and no state directory nothing is issued");
   assert.equal((await runPreflightCommand(["--workspace", WORKSPACE, "--host", "nope"], deps())).exitCode, 2);
+});
+
+void test("issue for another host counts only its live marker attached to the workspace's session", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "realm-preflight-host-"));
+  const mark = (sessionId: string, attach: "attached" | "failed"): void => {
+    writePresence(stateDir, "duet", {
+      pid: process.pid,
+      startedAt: T0.toISOString(),
+      sessionId,
+      attach,
+      code: attach === "attached" ? null : "POLICY_DENIED",
+    });
+  };
+  const issue = () => runPreflightCommand(["--workspace", WORKSPACE, "--host", "duet"], deps({ stateDir }));
+  try {
+    mark("another-session", "attached");
+    assert.equal((await issue()).exitCode, 1, "a marker of another session issues nothing");
+    mark(SESSION, "failed");
+    assert.equal((await issue()).exitCode, 1, "a marker of a failed attach issues nothing");
+    mark(SESSION, "attached");
+    const issued = await issue();
+    assert.equal(issued.exitCode, 0, issued.stderr);
+  } finally {
+    rmSync(stateDir, { recursive: true, force: true });
+  }
 });
 
 void test("issue honours an in-bounds ttl (SPE-51390)", async () => {

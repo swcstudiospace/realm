@@ -29,12 +29,14 @@
 // seams: tests inject fakes, production wires the daemon control socket, the
 // broker dial-probe and the state directory.
 //
-// The doctor's muse-ssh presence marker is deliberately not a probe here:
+// The muse-ssh presence marker is deliberately not a probe for muse-ssh:
 // it is written by the confined MCP process at attach and removed at close
 // (src/host/boot-observer.ts), so it is live only while a client call is
 // in flight — gating issuance on it would refuse exactly the standalone
 // loop-start call this service exists to serve. The binding's stable live
 // facts are the daemon's session state and the designated broker's answer.
+// Every other host has no broker: its second fact is a live presence marker
+// of that host attached to the evaluated session.
 
 import { readFileSync, realpathSync } from "node:fs";
 import type { AuditEntryInput } from "../audit/log.js";
@@ -95,8 +97,8 @@ export interface PreflightDeps {
   // daemon, socket or state directory is touched.
   readonly statusOf?: (workspace: string) => Promise<SessionReading | undefined>;
   readonly brokerLive?: (sessionId: string) => Promise<boolean>;
-  // Whether a live Realm session of the host exists (every host but muse-ssh), instead of the presence markers under stateDir.
-  readonly hostLive?: (host: HostId) => Promise<boolean>;
+  // Whether the host has a live attach to the session (every host but muse-ssh), instead of the presence markers under stateDir.
+  readonly hostLive?: (host: HostId, sessionId: string) => Promise<boolean>;
   readonly readReceiptFile?: (path: string) => string;
   // The state directory whose events spool a successful issuance is reported to (E19). Absent, and with no `events` emitter,
   // nothing is emitted. The CLI passes its resolved state directory; the report never fails the issuance.
@@ -228,20 +230,21 @@ async function defaultBrokerLive(deps: PreflightDeps, sessionId: string): Promis
   }
 }
 
-// The production host probe: a live presence marker of a `realm mcp|acp --host <id>` session. No state directory, or a marker
-// directory that cannot be read, is not live (fail-closed).
-async function defaultHostLive(deps: PreflightDeps, host: HostId): Promise<boolean> {
-  return deps.stateDir !== undefined && (await readPresence(deps.stateDir, host)).live > 0;
+// The production host probe: a presence marker of a live `realm mcp|acp --host <id>` process whose attach to this session
+// succeeded. A marker of another session, or of a refused, failed or lost attach, does not count. No state directory, or a
+// marker directory that cannot be read, is not live (fail-closed).
+async function defaultHostLive(deps: PreflightDeps, host: HostId, sessionId: string): Promise<boolean> {
+  return deps.stateDir !== undefined && (await readPresence(deps.stateDir, host, { attachedSessionId: sessionId })).live > 0;
 }
 
-// The second fact of a host's binding (bindingCheckIdsFor): the designated broker for muse-ssh, a live session of the host
-// for every other. A probe that throws is not live.
+// The second fact of a host's binding (bindingCheckIdsFor): the designated broker for muse-ssh, a live attach of the host to
+// the session for every other. A probe that throws is not live.
 async function bindingProbe(deps: PreflightDeps, host: HostId, sessionId: string): Promise<boolean> {
   try {
     if (host === BINDING_RECEIPT_DEFAULT_HOST) {
       return await (deps.brokerLive ?? ((id) => defaultBrokerLive(deps, id)))(sessionId);
     }
-    return await (deps.hostLive ?? ((named) => defaultHostLive(deps, named)))(host);
+    return await (deps.hostLive ?? ((named, id) => defaultHostLive(deps, named, id)))(host, sessionId);
   } catch {
     return false;
   }
@@ -254,7 +257,7 @@ function probeDetail(host: HostId, sessionId: string | undefined, live: boolean)
   if (host === BINDING_RECEIPT_DEFAULT_HOST) {
     return `the designated broker for session ${sessionId} ${live ? "answers" : "does not answer"} at its socket`;
   }
-  return live ? `a Realm session of host ${host} is live` : `no live Realm session of host ${host}`;
+  return live ? `host ${host} is attached to session ${sessionId}` : `no live attach of host ${host} to session ${sessionId}`;
 }
 
 interface EvaluatedCheck extends BindingCheck {

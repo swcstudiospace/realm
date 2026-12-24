@@ -37,8 +37,8 @@ const MUSE_SSH_CHECK_IDS: readonly string[] = Object.freeze(["daemon-session-act
 const MCP_HOST_CHECK_IDS: readonly string[] = Object.freeze(["daemon-session-active", "host-presence-live"]);
 
 // The exact check set a version 1 receipt of one host must carry, in order: the two live probes a pre-flight evaluates
-// (src/cli/preflight.ts). muse-ssh is bound by its designated session broker, every other host by a live Realm session of that
-// host. The digest is a self-consistency check anyone can recompute, so requiring this exact set at the verifier keeps the
+// (src/cli/preflight.ts). muse-ssh is bound by its designated session broker, every other host by a live attach of that
+// host to the session. The digest is a self-consistency check anyone can recompute, so requiring this exact set at the verifier keeps the
 // credential bound to the evaluation it claims.
 export function bindingCheckIdsFor(host: string): readonly string[] {
   return host === BINDING_RECEIPT_DEFAULT_HOST ? MUSE_SSH_CHECK_IDS : MCP_HOST_CHECK_IDS;
