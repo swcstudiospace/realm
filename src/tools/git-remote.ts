@@ -280,12 +280,14 @@ function isLoopbackHostName(host: string): boolean {
     if (numeric === 0) {
       return true;
     }
-    // A full 32-bit single-number encoding of a non-public quad is refused;
-    // a small single label (< 2^24, first octet 0) stays a hostname.
+    // A full 32-bit single-number encoding of a non-public quad is refused.
+    // A small single label (< 2^24) maps under inet_aton to 0.b.c.d, i.e.
+    // the non-public 0/8 range (F-15), so it is refused as well rather
+    // than admitted as a hostname a resolver may read as that address.
     if (numeric >= 16777216) {
       return isRefusedIpv4Octets(Math.floor(numeric / 16777216), Math.floor(numeric / 65536) % 256, Math.floor(numeric / 256) % 256);
     }
-    return false;
+    return true;
   }
   // inet_aton numeric forms (127.1, 2130706433, 0x7f000001, 0177.0.0.1) are
   // interpreted as IPv4 by getaddrinfo-based resolvers. Refuse every

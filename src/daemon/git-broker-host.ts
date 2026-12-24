@@ -33,6 +33,10 @@ export type HostCommandRunner = (
   signal?: AbortSignal,
 ) => Promise<{ readonly exitCode: number; readonly stdout: string }>;
 
+// Root cwd on POSIX; a drive-letter root on Windows, where bare "/" is not a valid cwd (F-16).
+// Deliberate trade-off: credential helpers configured with relative paths resolve against this
+// root, never against a project or the daemon dir.
+const HOST_COMMAND_CWD = process.platform === "win32" ? "C:\\" : "/";
 export const runHostCommand: HostCommandRunner = (file, args, input, env, signal) =>
   new Promise((resolve, reject) => {
     if (signal?.aborted === true) {
@@ -40,7 +44,7 @@ export const runHostCommand: HostCommandRunner = (file, args, input, env, signal
       return;
     }
     const ownGroup = process.platform !== "win32";
-    const child = spawn(file, [...args], { shell: false, cwd: "/", env: { ...env }, stdio: ["pipe", "pipe", "ignore"], detached: ownGroup });
+    const child = spawn(file, [...args], { shell: false, cwd: HOST_COMMAND_CWD, env: { ...env }, stdio: ["pipe", "pipe", "ignore"], detached: ownGroup });
     const killTree = (): void => {
       if (ownGroup && child.pid !== undefined) {
         try {
@@ -70,9 +74,9 @@ export const runHostCommand: HostCommandRunner = (file, args, input, env, signal
     child.stdin.on("error", () => {
       // A child that exits before reading its input closes the pipe; the exit code reports the outcome.
     });
-    child.on("error", (error) => {
+    child.on("error", () => {
       signal?.removeEventListener("abort", onAbort);
-      reject(error);
+      reject(makeRealmError("POLICY_DENIED"));
     });
     child.on("close", (code) => {
       signal?.removeEventListener("abort", onAbort);
@@ -175,6 +179,10 @@ export function spawnGitBrokerRelay(environment: EnvironmentLike): RelaySpawner 
 // capped at the tool's output bound; stderr is kept only as a bounded summary (the last bytes, where
 // git puts its refusal), and neither stream is ever logged here.
 const GIT_STDOUT_MAX_BYTES = 1_048_576;
+// A `-z` config listing expands the (at most 1 MiB, git-isolated-repo.ts) file
+// with a key and separators per entry, so its cap must sit well above the
+// file cap or a large-but-legal config is spuriously POLICY_DENIED (F-7).
+const GIT_CONFIG_LIST_MAX_BYTES = 8 * 1024 * 1024;
 const GIT_STDERR_MAX_CHARS = 4_096;
 const GIT_TIMEOUT_MS = 120_000;
 
@@ -249,9 +257,11 @@ function spawnGit(args: readonly string[], cwd: string, env: Readonly<Record<str
     child.stderr.on("data", (chunk: string) => {
       stderrTail = (stderrTail + chunk).slice(-GIT_STDERR_MAX_CHARS);
     });
-    child.on("error", (error) => {
+    child.on("error", () => {
       clearTimeout(timer);
-      reject(error);
+      // A spawn failure is a typed refusal (F-10), never a raw Error leaking
+      // past the dispatcher's RealmError handling.
+      reject(makeRealmError("POLICY_DENIED"));
     });
     child.on("close", (code) => {
       clearTimeout(timer);
@@ -268,7 +278,7 @@ const NOT_A_REPOSITORY: ProcessOutcome = Object.freeze({ exitCode: 128, stdout: 
 async function runOnWorkspace(argv: readonly string[], workspaceDir: string, sourceEnv: EnvironmentLike, maxBytes: number, timeoutMs: number): Promise<ProcessOutcome> {
   const env = childEnvironment(sourceEnv);
   const repository = await isolateRepository(workspaceDir, async (configPath, cwd) => {
-    const listed = await spawnGit(["config", "--file", configPath, "--no-includes", "--list", "-z"], cwd, env, GIT_STDOUT_MAX_BYTES, timeoutMs);
+    const listed = await spawnGit(["config", "--file", configPath, "--no-includes", "--list", "-z"], cwd, env, GIT_CONFIG_LIST_MAX_BYTES, timeoutMs);
     if (listed.exitCode !== 0) {
       throw makeRealmError("POLICY_DENIED");
     }

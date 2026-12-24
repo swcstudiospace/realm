@@ -115,7 +115,12 @@ void test("runHostCommand with a signal already aborted spawns nothing and rejec
 });
 
 void test("runHostCommand rejects when the command cannot start", async () => {
-  await assert.rejects(runHostCommand("/nonexistent/realm-test-binary", [], "", ENV));
+  const error: unknown = await runHostCommand("/nonexistent/realm-test-binary", [], "", ENV).then(
+    () => undefined,
+    (failure: unknown) => failure,
+  );
+  assert.ok(error instanceof RealmError, "a spawn failure is a typed refusal (F-10)");
+  assert.equal(error.code, "POLICY_DENIED");
 });
 
 // A child that answers every stdin line with {"echo": <line>} on stdout, and exits when stdin ends.
@@ -162,5 +167,5 @@ void test("spawnGitBrokerRelay kills a child whose stdout line grows past the ca
 
 void test("runHostCommand runs outside the daemon's working directory", async () => {
   const printed = await runHostCommand(process.execPath, ["-e", "process.stdout.write(process.cwd())"], "", ENV);
-  assert.equal(printed.stdout, "/");
+  assert.equal(printed.stdout, process.platform === "win32" ? "C:\\" : "/");
 });

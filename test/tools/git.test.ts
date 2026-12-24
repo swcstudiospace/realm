@@ -75,25 +75,39 @@ void test("git argv construction: diff, log, branch_create, checkout, add, commi
   await h.dispatcher.call({ git: { op: "log", limit: 3 } });
   await h.dispatcher.call({ git: { op: "branch_create", name: "feat/x", from: "main" } });
   await h.dispatcher.call({ git: { op: "checkout", name: "feat/x" } });
-  await h.dispatcher.call({ git: { op: "add", paths: ["doc.txt", "sub"] } });
-  await h.dispatcher.call({ git: { op: "commit", message: "a change", paths: ["doc.txt"] } });
+  await h.dispatcher.call({ git: { op: "add", paths: ["./doc.txt", "sub"] } });
+  await h.dispatcher.call({ git: { op: "commit", message: "a change", paths: ["./doc.txt"] } });
   await h.dispatcher.call({ git: { op: "commit", message: "all of it" } });
   const flags = ["--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", "--cached"];
   assert.deepEqual(h.gitRuns, [
-    ["diff", ...flags, "--name-only", "-z", "--", "doc.txt"],
+    ["--literal-pathspecs", "diff", ...flags, "--name-only", "-z", "--", "doc.txt"],
     ["--literal-pathspecs", "diff", ...flags, "--", "doc.txt"],
     ["log", "--oneline", "-3"],
     ["branch", "feat/x", "main"],
     ["checkout", "feat/x"],
-    ["add", "--", "doc.txt", "sub"],
-    ["commit", "-m", "a change", "--", "doc.txt"],
-    ["commit", "-m", "all of it"],
+    ["--literal-pathspecs", "add", "--", "doc.txt", "sub"],
+    ["--literal-pathspecs", "commit", "-m", "a change", "--", "doc.txt"],
+    ["--literal-pathspecs", "commit", "-m", "all of it"],
   ]);
 });
 
 void test("git diff names only the changed paths a read would admit", async (t) => {
-  const h = makeHarness(t, { gitRunner: fakeRunner({ diff: { exitCode: 0, stdout: ".env\0doc.txt\0keys/server.pem\0" } }) });
-  await h.dispatcher.call({ git: { op: "diff" } });
+  // F-18: the listing and the diff are distinguished by argv (--name-only),
+  // and the final value must be the diff output, not the listing verbatim.
+  const runner: GitRunner = (argv) =>
+    Promise.resolve(
+      argv.includes("--name-only")
+        ? { exitCode: 0, stdout: ".env\0doc.txt\0keys/server.pem\0", stderr: "" }
+        : { exitCode: 0, stdout: "diff --git a/doc.txt b/doc.txt\n+changed\n", stderr: "" },
+    );
+  const h = makeHarness(t, { gitRunner: runner });
+  const outcome = await h.dispatcher.call({ git: { op: "diff" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "git") {
+    assert.fail("expected a done git outcome");
+  }
+  assert.equal(outcome.value.output, "diff --git a/doc.txt b/doc.txt\n+changed\n");
+  const listed = h.gitRuns[0] ?? [];
+  assert.ok(listed.includes("--literal-pathspecs"), "the listing itself uses literal pathspecs (F-6)");
   const diffed = h.gitRuns.at(-1) ?? [];
   assert.deepEqual(diffed.slice(diffed.indexOf("--") + 1), ["doc.txt"]);
 });
@@ -169,6 +183,23 @@ void test("git push sends the current branch's commit to the judged URL only", a
     ["update-ref", "refs/remotes/origin/feat/x", HEAD_COMMIT],
   ]);
   assert.equal(h.auditLines()[0]?.["path"], "git push github.com/swcstudiospace/agent-realm");
+});
+
+void test("git push reports success when only the tracking-ref update fails (F-12)", async (t) => {
+  const url = "https://github.com/swcstudiospace/agent-realm.git";
+  const h = makeHarness(t, {
+    policy: NETWORK_POLICY,
+    gitRunner: fakeRunner({
+      "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
+      "remote get-url --push --all origin": { exitCode: 0, stdout: `${url}\n` },
+      "update-ref refs/remotes/origin/feat/x aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": { exitCode: 1, stdout: "", stderr: "cannot lock ref\n" },
+    }),
+  });
+  const outcome = await h.dispatcher.call({ git: { op: "push" } });
+  if (outcome.outcome !== "done" || outcome.tool !== "git") {
+    assert.fail("expected a done git outcome");
+  }
+  assert.equal(outcome.value.exitCode, 0, "the push itself succeeded remotely");
 });
 
 void test("git push refuses an origin with more than one push URL", async (t) => {
@@ -371,8 +402,13 @@ void test("git refuses non-canonical numeric loopback hosts even when allowliste
   }
   const ok = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...CREDENTIALS, hosts: ["93.184.216.34"] } }, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push --all origin": { exitCode: 0, stdout: "https://93.184.216.34/swcstudiospace/agent-realm.git\n" }, push: { exitCode: 0, stdout: "" } }) });
   assert.equal((await ok.dispatcher.call({ git: { op: "push" } })).outcome, "done", "canonical public IPv4 admitted");
-  const numericHost = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...CREDENTIALS, hosts: ["12345"] } }, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push --all origin": { exitCode: 0, stdout: "https://12345/swcstudiospace/agent-realm.git\n" }, push: { exitCode: 0, stdout: "" } }) });
-  assert.equal((await numericHost.dispatcher.call({ git: { op: "push" } })).outcome, "done", "allowlisted single-label numeric intranet hostname admitted (F-10)");
+  // F-15: a bare number below 2^24 reads under inet_aton as 0.b.c.d (the
+  // non-public 0/8 range), so it is refused even when allowlisted.
+  for (const host of ["12345", "65537"]) {
+    const numericHost = makeHarness(t, { policy: { ...NETWORK_POLICY, gitCredentials: { ...CREDENTIALS, hosts: [host] } }, gitRunner: fakeRunner({ "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" }, "remote get-url --push --all origin": { exitCode: 0, stdout: `https://${host}/swcstudiospace/agent-realm.git\n` }, push: { exitCode: 0, stdout: "" } }) });
+    assert.deepEqual(await numericHost.dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), host);
+    assert.ok(!numericHost.gitRuns.some((a) => a[0] === "push"), host);
+  }
 });
 
 void test("a non-zero git exit is a done outcome carrying the exit code and stderr summary", async (t) => {

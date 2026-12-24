@@ -168,7 +168,7 @@ function fieldsOf(params: GitParams): void {
 
 // The argv of one local op, built here and nowhere else. Network ops build theirs in
 // executeGitCall, where the current branch and the allowlisted remote are known.
-function localArgv(params: GitParams): readonly string[] {
+function localArgv(params: GitParams, deps?: GitToolDeps): readonly string[] {
   switch (params.op) {
     case "status":
       return ["status", "--porcelain=v2", "--branch", IGNORE_DIRTY_SUBMODULES];
@@ -196,18 +196,18 @@ function localArgv(params: GitParams): readonly string[] {
       if (params.paths === undefined || params.paths.length === 0) {
         throw makeRealmError("SCHEMA_INVALID");
       }
-      return ["add", "--", ...params.paths];
+      return ["--literal-pathspecs", "add", "--", ...(deps === undefined ? params.paths : params.paths.map((path) => assertPath(deps, path)))];
     }
     case "commit": {
       if (params.message === undefined || params.message.length === 0 || params.message.length > MESSAGE_MAX_CHARS) {
         throw makeRealmError("SCHEMA_INVALID");
       }
-      const argv = ["commit", "-m", params.message];
+      const argv = ["--literal-pathspecs", "commit", "-m", params.message];
       if (params.paths !== undefined) {
         if (params.paths.length === 0) {
           throw makeRealmError("SCHEMA_INVALID");
         }
-        argv.push("--", ...params.paths);
+        argv.push("--", ...(deps === undefined ? params.paths : params.paths.map((path) => assertPath(deps, path))));
       }
       return argv;
     }
@@ -223,13 +223,20 @@ const IGNORE_DIRTY_SUBMODULES = "--ignore-submodules=dirty";
 const PATHSPEC_BATCH_CHARS = 65_536;
 
 // A path the caller named: plain (no pathspec magic), and under the same credential and phase rules as the file tools.
-function assertPath(deps: GitToolDeps, path: string): void {
+function assertPath(deps: GitToolDeps, path: string): string {
   if (path.startsWith(":")) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  const relPath = posix.normalize(path);
+  // The normalized form is what argv carries (F-11): raw spellings like
+  // "a/../.env" or "sub//x" must not reach git in a different shape than
+  // the one credential/phase checks judged.
+  let relPath = posix.normalize(path);
+  if (relPath.length > 1) {
+    relPath = relPath.replace(/\/+$/, "");
+  }
   assertCredentialAccess(relPath, deps.policy.credentialAllow);
   deps.admitPath?.(relPath);
+  return relPath;
 }
 
 function isReadable(deps: GitToolDeps, relPath: string): boolean {
@@ -249,7 +256,8 @@ function isReadable(deps: GitToolDeps, relPath: string): boolean {
 // side is judged by its own name.
 async function runDiff(deps: GitToolDeps, params: GitParams, run: (argv: readonly string[]) => Promise<GitRunOutcome>): Promise<GitRunOutcome> {
   const flags = ["--no-ext-diff", "--no-textconv", "--no-renames", IGNORE_DIRTY_SUBMODULES, ...(params.staged === true ? ["--cached"] : [])];
-  const listed = await run(["diff", ...flags, "--name-only", "-z", "--", ...(params.path === undefined ? [] : [params.path])]);
+  const listedPath = params.path === undefined ? undefined : assertPath(deps, params.path);
+  const listed = await run(["--literal-pathspecs", "diff", ...flags, "--name-only", "-z", "--", ...(listedPath === undefined ? [] : [listedPath])]);
   if (listed.exitCode !== 0) {
     return listed;
   }
@@ -298,7 +306,17 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
     throw makeRealmError("POLICY_DENIED");
   }
   const cwd = deps.boundRoot.realPath;
-  const run = async (argv: readonly string[]): Promise<GitRunOutcome> => runGit(argv, cwd);
+  const run = async (argv: readonly string[]): Promise<GitRunOutcome> => {
+    try {
+      return await runGit(argv, cwd);
+    } catch (error: unknown) {
+      // A raw spawn failure (F-10) must surface as a typed refusal, never leak past the dispatcher.
+      if (error instanceof RealmError) {
+        throw error;
+      }
+      throw makeRealmError("POLICY_DENIED");
+    }
+  };
 
   if (gitClassOf(params.op) !== "network") {
     if (params.path !== undefined) {
@@ -311,7 +329,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
     if (params.op === "diff") {
       return deps.audited(path, async () => valueOf(params.op, undefined, await runDiff(deps, params, run)));
     }
-    const argv = localArgv(params);
+    const argv = localArgv(params, deps);
     return deps.audited(path, async () => valueOf(params.op, undefined, await run(argv)));
   }
 
@@ -355,10 +373,9 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
     }
     const pushed = await run(["push", url, `${commit}:refs/heads/${branch}`]);
     if (pushed.exitCode === 0) {
-      const updated = await run(["update-ref", tracking, commit]);
-      if (updated.exitCode !== 0) {
-        return { exitCode: updated.exitCode, stdout: pushed.stdout, stderr: updated.stderr };
-      }
+      // Best-effort only (F-12): the push already succeeded remotely, so a
+      // failed tracking-ref update must not report the push as failed.
+      await run(["update-ref", tracking, commit]);
     }
     return pushed;
   };

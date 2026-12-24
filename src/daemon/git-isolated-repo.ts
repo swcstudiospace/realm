@@ -114,14 +114,16 @@ async function locate(root: string): Promise<{ readonly gitDir: string; readonly
   if ((await entryOf(join(commonDir, "objects", "info", "alternates"))) !== undefined || (await entryOf(join(commonDir, "objects", "info", "http-alternates"))) !== undefined) {
     throw makeRealmError("POLICY_DENIED");
   }
-  if (inRoot) {
-    for (const name of ["HEAD", "index", "logs/HEAD"]) {
-      await assertNoSymlinks(join(gitDir, name), 0);
-    }
-    for (const name of SHARED_ENTRIES) {
-      // refs and logs are walked whole; objects only as far as its fan-out directories.
-      await assertNoSymlinks(join(commonDir, name), name === "refs" || name === "logs" ? 32 : name === "objects" ? 1 : 0);
-    }
+  // Always walked, in-root or linked worktree alike (F-8/F-13): a symlinked
+  // HEAD/index/logs in an outside worktree gitdir, or a symlinked entry in
+  // an outside common dir, would let git write outside the claimed boundary.
+  for (const name of ["HEAD", "index", "logs/HEAD"]) {
+    await assertNoSymlinks(join(gitDir, name), 0);
+  }
+  for (const name of SHARED_ENTRIES) {
+    // refs and logs are walked whole; objects, info and reftable one level
+    // in, so a symlinked child (e.g. info/attributes, F-17) is refused too.
+    await assertNoSymlinks(join(commonDir, name), name === "refs" || name === "logs" ? 32 : name === "objects" || name === "info" || name === "reftable" ? 1 : 0);
   }
   return { gitDir, commonDir };
 }
@@ -155,7 +157,7 @@ function generatedConfig(listing: string): string {
     const section = key.slice(0, first);
     const subsection = first === last ? undefined : key.slice(first + 1, last);
     const name = key.slice(last + 1);
-    if (!isDataKey(section, subsection, name) || /[\n\r]/.test(subsection ?? "") || value.includes("\r")) {
+    if (!/^[a-z][a-z0-9-]*$/i.test(section) || !/^[a-z][a-z0-9-]*$/i.test(name) || !isDataKey(section, subsection, name) || /[\n\r"]/.test(section) || /[\n\r]/.test(subsection ?? "") || value.includes("\r")) {
       continue;
     }
     const header = subsection === undefined ? section : `${section} "${quoted(subsection)}"`;

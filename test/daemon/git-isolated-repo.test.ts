@@ -102,3 +102,19 @@ void test("object alternates and linked repository files are refused", async (t)
   await assert.rejects(runHostGit(["status"], repo, ENV), denied);
   assert.equal(readFileSync(outside, "utf8"), "keep\n");
 });
+
+void test("a symlinked info/attributes and a symlinked worktree index are refused (F-17/F-8)", async (t) => {
+  const { base, repo } = scratch(t);
+  const outside = join(base, "outside-attrs");
+  writeFileSync(outside, "* filter=x\n");
+  rmSync(join(repo, ".git", "info", "attributes"), { force: true });
+  symlinkSync(outside, join(repo, ".git", "info", "attributes"));
+  await assert.rejects(runHostGit(["status"], repo, ENV), denied);
+  rmSync(join(repo, ".git", "info", "attributes"));
+  const tree = join(base, "tree2");
+  git(repo, "worktree", "add", "-q", "-b", "side2", tree);
+  const gitDir = join(repo, ".git", "worktrees", "tree2");
+  rmSync(join(gitDir, "index"), { force: true });
+  symlinkSync(outside, join(gitDir, "index"));
+  await assert.rejects(runHostGit(["status"], tree, ENV), denied);
+});
