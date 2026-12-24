@@ -181,6 +181,8 @@ export class SessionStore {
       if (!sourceStat.isFile()) {
         throw makeRealmError("PATH_ESCAPE");
       }
+      const sourceMode = sourceStat.mode & 0o777;
+      const restoreSourceMode = (): void => { try { fchmodSync(opened.fd, sourceMode); } catch { /* best effort */ } };
       const sourceVia = join(PROC_FD_DIR, String(sessionsFd), fileName);
       const named = lstatIfPresent(sourceVia);
       if (named === null || named.isSymbolicLink() || !named.isFile() || named.dev !== sourceStat.dev || named.ino !== sourceStat.ino) {
@@ -226,6 +228,7 @@ export class SessionStore {
           } catch {
             const namedNow = lstatIfPresent(destVia);
             if (namedNow !== null && namedNow.dev === sourceStat.dev && namedNow.ino === sourceStat.ino) { try { unlinkSync(destVia); } catch { /* fail closed below */ } }
+            restoreSourceMode();
             throw makeRealmError("CLEANUP_FAILED");
           }
           break;
@@ -348,6 +351,14 @@ export class SessionStore {
           unlinkDestIfOurs();
           throw makeRealmError("LOCK_CONFLICT");
         }
+        // Re-read source bytes now: catches same-size in-place rewrites that
+        // restored mtime/ctime would otherwise hide from the stat checks.
+        try {
+          const buf = Buffer.alloc(fstatSync(opened.fd).size);
+          let off = 0;
+          while (off < buf.length) { const n = readSync(opened.fd, buf, off, buf.length - off, off); if (n <= 0) break; off += n; }
+          if (sha256Hex(buf.subarray(0, off)) !== sha256Hex(copiedBytes)) { unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); }
+        } catch (e: unknown) { if (e instanceof RealmError) throw e; unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); }
         const sourceAgain = fstatSync(opened.fd);
         if (
           destBytes.length !== copiedBytes.length ||
@@ -436,7 +447,9 @@ export class SessionStore {
         try {
           if (copiedBytes === undefined) {
             linkSync(destVia, sourceVia);
-            unlinkDestIfOurs();
+            try { futimesSync(opened.fd, sourceStat.atime, sourceStat.mtime); } catch { /* times best effort */ }
+            restoreSourceMode();
+            if (!unlinkDestIfOurs()) { try { unlinkSync(destVia); } catch { /* duplicate trace left; throw below reports */ } }
           } else {
             let restoredFd: number | undefined;
             try {
@@ -480,13 +493,13 @@ export class SessionStore {
       throw makeRealmError("PATH_ESCAPE");
     }
     let fd: number;
-    try { fd = pinDirectory(dir, PROC_FD_DIR); } catch { return []; }
+    try { fd = pinDirectory(dir, PROC_FD_DIR); } catch { throw makeRealmError("PATH_ESCAPE"); }
     try {
       // Bind the pinned fd to the inode lstat named above, not only to the pathname
       // again: a directory swapped in between the lstat and the pin passes the
       // pathname check against itself, so only the initial inode closes that window.
       const opened = fstatSync(fd);
-      if (opened.dev !== stats.dev || opened.ino !== stats.ino) return [];
+      if (opened.dev !== stats.dev || opened.ino !== stats.ino) throw makeRealmError("PATH_ESCAPE");
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
       const via = join(PROC_FD_DIR, String(fd));
       const stems: string[] = [];
@@ -514,7 +527,7 @@ export class SessionStore {
         if (isSessionId(sessionId)) ids.add(sessionId);
       }
       return [...ids].sort();
-    } catch { return []; } finally { closeSync(fd); }
+    } catch (error: unknown) { if (error instanceof RealmError) throw error; throw makeRealmError("PATH_ESCAPE"); } finally { closeSync(fd); }
   }
 
   // Removes quarantined records older than the retention bound, so quarantine does not
@@ -553,11 +566,8 @@ export class SessionStore {
       if (opened.dev !== stats.dev || opened.ino !== stats.ino) throw makeRealmError("PATH_ESCAPE");
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
     } catch {
-      // Best-effort: a pin/bind failure after the lstat passed (deleted/replaced or
-      // otherwise unpinnable in the race window) unlinked nothing, so return 0 like
-      // listQuarantined's [] instead of surfacing a counted startup failure.
       if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
-      return 0;
+      throw makeRealmError("PATH_ESCAPE");
     }
     let removed = 0;
     try {
@@ -568,7 +578,7 @@ export class SessionStore {
       let truncated = false;
       try {
         for (;;) {
-          { let pastDeadline = false; try { pastDeadline = isPastDeadline(); } catch { truncated = true; break; } if (pastDeadline) { truncated = true; break; } }
+          { let pastDeadline = performance.now() - startedAt >= 2_000; try { pastDeadline = isPastDeadline() || pastDeadline; } catch { pastDeadline = true; } if (pastDeadline) { truncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) { exhausted = true; break; }
           // F-13: truncation only when a further entry exists beyond the bound;
@@ -579,14 +589,14 @@ export class SessionStore {
           const via = join(viaDir, entry.name);
           const stale = lstatIfPresent(via);
           if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
-          if (nowMs - stale.mtimeMs > maxAgeMs && unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs)) {
+          if (nowMs - stale.mtimeMs > maxAgeMs && unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs, stale.ctimeMs)) {
             removed += 1;
           }
         }
       } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
       // F-8: a bound-truncated prune is distinguishable from a complete one
       // only through this callback; the removed count alone cannot say so.
-        if (!exhausted && truncated) budget?.onTruncated?.();
+        if (truncated || examined >= maxEntries) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
       return removed;
     } catch (error: unknown) {
       // F-4: a scan failure must surface as counted failure, not success with a
@@ -625,7 +635,7 @@ export class SessionStore {
 // and the unlink can have the replacement removed while the checked inode
 // survives under its new name. Node exposes no unlinkat, so that residual
 // TOCTOU is accepted here rather than claimed closed.
-function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: number): boolean {
+function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: number, ctimeMs?: number): boolean {
   let fd: number;
   try {
     fd = openSync(via, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -634,9 +644,11 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
   }
   try {
     const opened = fstatSync(fd);
-    if (!opened.isFile() || opened.dev !== dev || opened.ino !== ino || (mtimeMs !== undefined && opened.mtimeMs !== mtimeMs)) {
+    if (!opened.isFile() || opened.dev !== dev || opened.ino !== ino || (mtimeMs !== undefined && opened.mtimeMs !== mtimeMs) || (ctimeMs !== undefined && opened.ctimeMs !== ctimeMs)) {
       return false;
     }
+    const named = lstatIfPresent(via);
+    if (named === null || named.dev !== dev || named.ino !== ino || named.mtimeMs !== opened.mtimeMs || named.ctimeMs !== opened.ctimeMs) return false;
     unlinkSync(via);
     return true;
   } catch {

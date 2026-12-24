@@ -60,9 +60,9 @@ export interface StartupReport {
   readonly recordsDeleted: number;
   // Records the reap quarantined instead of deleting (their containers were gone at startup).
   // They survive under the sessions directory's quarantine subdirectory and are recoverable.
-  readonly recordsQuarantined?: number;
-  // Quarantined records the startup prune removed past retention. Optional for seam compat.
-  readonly quarantinePruned?: number;
+  readonly recordsQuarantined: number;
+  // Quarantined records the startup prune removed past retention. Always set (0 when none).
+  readonly quarantinePruned: number;
   // The sessions the reap adopted: their containers and records were kept. Each is hydrated after the gate opens.
   readonly adopted: number;
   // One entry per container in containerIds, in no particular order: the container id and its RemovalCause, separated by one space.
@@ -262,12 +262,12 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
             let past: boolean;
             try {
               past = deps.monotonicNow() >= pruneDeadline;
-            } catch (error: unknown) {
-              // F-3: a throwing clock spent the deadline lookup itself; flag it
-              // before rethrowing so the catch below counts STARTUP_BUDGET_EXCEEDED,
-              // not the clock error's own code.
+            } catch {
+              // A throwing clock spent the deadline lookup: report past-deadline
+              // (return true) instead of rethrowing, so pruneQuarantine returns
+              // the count it removed rather than losing it to the throw.
               pruneState.hitDeadline = true;
-              throw error;
+              return true;
             }
             if (past) pruneState.hitDeadline = true;
             return past;
@@ -457,7 +457,9 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-16: dedupe every outcome by path across scopes, not only "ok":
         // a path attempted in both scopes (exclusion mismatch) must not
         // double-count unattributed files or audit lines.
-        const key = `${entry.outcome}:${canonicalOr(entry.path)}:${String(entry.bytes)}`;
+        const key = entry.dev !== undefined && entry.ino !== undefined
+          ? `${entry.outcome}:${entry.dev}:${entry.ino}:${String(entry.bytes)}`
+          : `${entry.outcome}:${entry.path}:${canonicalOr(entry.path)}:${String(entry.bytes)}`;
         if (seenOkPaths.has(key)) return;
         seenOkPaths.add(key);
         const sessionId = ownerOfPath(owners, entry.path);
@@ -482,30 +484,47 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         monotonicNow: deps.monotonicNow,
         audit,
       });
-      // F-11: dedupe only within one scope. A file recreated between scopes
-      // and removed again in the bounded scope is a distinct removal and must
-      // be counted/audited again, not suppressed by the full scope's key.
-      seenOkPaths.clear();
+      // Dedup is by inode (dev:ino) across scopes and is NOT cleared: the
+      // same inode cannot be removed twice; a recreated file has a new inode
+      // and is counted again. No clear() between scopes.
       const boundedNow = deps.monotonicNow();
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - boundedNow));
-      const boundedDeadlineMs = boundedRemainingMs === 0 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor(boundedRemainingMs / 2)));
+      // Reserve at least 1ms for audit reconciliation after the bounded sweep.
+      const boundedDeadlineMs = boundedRemainingMs < 2 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor((boundedRemainingMs - 1) / 2)));
+      const boundedDeadlineAt = boundedNow + boundedDeadlineMs;
       const sweptBounded =
-        boundedRoots.length === 0
-          ? { removed: [], truncated: false, unfinishedRoots: [] as readonly string[], errors: [] as readonly ErrorCode[] }
+        boundedRoots.length === 0 || boundedDeadlineMs === 0
+          ? { removed: [], truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: [] as readonly ErrorCode[] }
           : sweepOrphanTempFiles(boundedRoots, {
               now: deps.now(),
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
               deadlineMs: boundedDeadlineMs,
-              deadlineAt: Math.min(deadline, boundedNow + boundedDeadlineMs),
+              deadlineAt: boundedDeadlineAt < deadline ? boundedDeadlineAt : boundedNow + Math.max(0, boundedRemainingMs - 1),
               monotonicNow: deps.monotonicNow,
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               excludeDirs: boundedExcludeDirs,
               audit,
             });
-      tempFilesRemoved = sweptFull.removed.length + sweptBounded.removed.length;
+      {
+        const seenRemoved = new Set<string>();
+        let counted = 0;
+        for (const r of [...sweptFull.removed, ...sweptBounded.removed]) {
+          const rk = r.dev !== undefined && r.ino !== undefined ? `${r.dev}:${r.ino}` : r.path;
+          if (seenRemoved.has(rk)) continue;
+          seenRemoved.add(rk); counted += 1;
+        }
+        tempFilesRemoved = counted;
+      }
       truncated = sweptFull.truncated || sweptBounded.truncated;
       unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots];
+      // F-1: deep residue under a ceiling root whose recorded workspace is
+      // unreadable (or spelling/device-mismatched so coveredByFull missed it)
+      // is NOT walked by the bounded scope; report it unfinished, never complete.
+      if (unreadableRecords > 0 && boundedRoots.length > 0) {
+        truncated = true;
+        unfinishedSweepRoots = [...new Set([...unfinishedSweepRoots, ...boundedRoots])];
+      }
       sweepFinished = true;
       // Each failure the sweep counted carries its code in `errors`, and a refused audit line is one entry more.
       failures += sweptFull.errors.length + sweptBounded.errors.length;
@@ -630,7 +649,8 @@ function failedStartReport(failure: {
     containerIds: failure.containerIds,
     containersRemoved: failure.reaped?.counts.removed ?? failure.containerIds.length,
     recordsDeleted: failure.reaped?.counts.deleted ?? 0,
-    ...(failure.reaped === undefined ? {} : { recordsQuarantined: failure.reaped.counts.quarantined }),
+    recordsQuarantined: failure.reaped?.counts.quarantined ?? 0,
+    quarantinePruned: 0,
     adopted: failure.reaped?.counts.adopted ?? 0,
     removedCauses: removed.map((removal) => `${removal.containerId} ${removal.cause}`),
     adoptedContainerIds: adopted.map((session) => session.containerId),
@@ -718,10 +738,9 @@ function ownerOfPath(owners: readonly RecordOwner[], path: string): string | und
 export function sweepRootsOf(
   workspaceRoots: readonly string[],
   stateDir: string,
-  deviceOf: ((path: string) => number) | null | undefined = (path) => statSync(path).dev,
+  deviceOf: ((path: string) => number) | undefined = (path) => statSync(path).dev,
   includeStateRoots = true,
 ): SweepRoots {
-  // F-11: an explicit null from a JS caller falls back to the stat seam.
   const effectiveDeviceOf: (path: string) => number = deviceOf ?? ((path) => statSync(path).dev);
   const rawCandidates = includeStateRoots
     ? [...workspaceRoots, sessionsDirOf(stateDir), join(stateDir, "runtime"), join(stateDir, "audit")]
@@ -833,7 +852,8 @@ export function sweepRootsOf(
       const canonical = tryCanonical(failure.root);
       if (canonical === null || !isInsideRoot(pinned, canonical)) continue;
       let relation = deviceRelation(effectiveDeviceOf, pinned.realPath, canonical);
-      if (!relation.known) relation = deviceRelation(effectiveDeviceOf, pinned.realPath, dirname(canonical));
+      // No dirname fallback: a bind mount at the file itself is on a different
+      // device than its parent, so same-device(parent) must never drop this root.
       if (relation.known && relation.same) {
         const ridx = roots.indexOf(failure.root);
         if (ridx >= 0) roots.splice(ridx, 1);

@@ -57,6 +57,8 @@ export interface TempSweepAuditEntry {
   readonly outcome: "ok" | ErrorCode;
   readonly path: string;
   readonly bytes: number;
+  readonly dev?: number;
+  readonly ino?: number;
 }
 
 export interface TempSweepOptions {
@@ -96,6 +98,8 @@ export interface TempSweepOptions {
 export interface TempSweepRemoved {
   readonly path: string;
   readonly bytes: number;
+  readonly dev?: number;
+  readonly ino?: number;
 }
 
 // skipped: roots that could not be bound, subdirectories not entered (a symlink, another device, a failed open or check). These
@@ -148,7 +152,12 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
         try {
           return [dir, realpathSync(dir)];
         } catch {
-          return [dir];
+          try {
+            const { basename: bn, dirname: dn, join: jn } = { basename: (p: string) => p.split("/").pop() ?? p, dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/", join };
+            return [dir, jn(realpathSync(dn(dir)), bn(dir))];
+          } catch {
+            return [dir];
+          }
         }
       }),
     ),
@@ -194,17 +203,18 @@ function pastDeadline(state: SweepState): boolean {
   // precedence (its epoch differs from performance.now's, so enforcing both
   // truncates on the wrong clock). A throwing injected clock is past-deadline
   // (truncated), never propagated into sweepRoot's PATH_ESCAPE catch.
+  // Enforce BOTH clocks: the injected absolute deadline and the wall
+  // performance.now budget, so a fake clock that never advances cannot
+  // disable the deadlineMs safety net (and vice versa).
+  if (performance.now() - state.startedAt >= state.deadlineMs) return true;
   if (state.deadlineAt !== undefined && state.monotonicNow !== undefined) {
     try {
       return state.monotonicNow() >= state.deadlineAt;
     } catch {
-      // A throwing injected clock spent the deadline lookup: treat as past
-      // deadline (truncate), never fall back to performance.now() whose epoch
-      // differs from the absolute deadlineAt on the caller's clock.
       return true;
     }
   }
-  return performance.now() - state.startedAt >= state.deadlineMs;
+  return false;
 }
 
 // The catalogue code a caught error carries. A raw Node error carries none, so the site's fallback code is used.
@@ -386,7 +396,7 @@ function considerFile(viaDir: string, dirPath: string, name: string, state: Swee
     return;
   }
   try {
-    options.audit({ tool: "temp-sweep", outcome: "ok", path, bytes: stats.size });
+    options.audit({ tool: "temp-sweep", outcome: "ok", path, bytes: stats.size, dev: stats.dev, ino: stats.ino });
   } catch {
     // The removal is not recorded, so the file is kept. The refused line is an audit write failure: it is counted in failed
     // and recorded in errors, and the candidate is kept.
@@ -401,5 +411,5 @@ function considerFile(viaDir: string, dirPath: string, name: string, state: Swee
     countFailure(state, "CLEANUP_FAILED", path, stats.size);
     return;
   }
-  state.removed.push({ path, bytes: stats.size });
+  state.removed.push({ path, bytes: stats.size, dev: stats.dev, ino: stats.ino });
 }

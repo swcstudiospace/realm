@@ -686,7 +686,9 @@ export class DriverLifecycle {
           const hasCapField = Object.entries(value).some(
             ([name, entry]) => /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) && entry !== undefined,
           );
-          if (!hasCapField) return false;
+          // A non-empty record with no cap fields is corrupt evidence, not an
+          // absent proof: evidenced (fail-closed), like liveCapabilityFailures.
+          if (!hasCapField) return Object.keys(value).length > 0;
           // A complete all-zero record is good proof, not evidence of failure: it must
           // not block the waiver when the failure came only from the synthesized empty
           // attached placeholder. A partial/malformed/bad record is evidenced.
@@ -770,7 +772,7 @@ export class DriverLifecycle {
         // A cap-drop reported by verifyInspect is static by source, never by
         // evidence: a later live entry must not upgrade it (and thereby make
         // it waivable for a stopped container), whatever the proof shows.
-        const keepStatic = property === "cap-drop" && (fromVerify || prev?.fromVerify === true);
+        const keepStatic = property === "cap-drop" && (fromVerify || prev?.fromVerify === true) && evidenced(property);
         byProperty.set(property, {
           property,
           live: keepStatic ? false : live || prev?.live === true,

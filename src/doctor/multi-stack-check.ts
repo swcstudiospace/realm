@@ -135,7 +135,6 @@ function isRealmSocketName(name: string): boolean {
   // stack by directory and potentially hiding a second stack. Only the exact
   // realm.sock qualifies generically; driver-/control- keep the renamed-socket
   // boundary (driver-renamed.sock), which the directory bridge is for.
-  if (stem === "realm") return true;
   return ["driver", "control"].some(
     (prefix) => stem === prefix || stem.startsWith(`${prefix}-`) || stem.startsWith(`${prefix}_`) || stem.startsWith(`${prefix}.`),
   );
@@ -257,7 +256,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // F-2: the address width is not guaranteed (32-bit kernels and %pK printing
   // pad differently), so accept 1-16 hex digits; requiring exactly 16 made
   // every real record a continuation of the header and collapsed resolution.
-  const RECORD_START = /^\s*(?:[0-9a-fA-F]{16}|[0-9a-fA-F]{8}):\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
+  const RECORD_START = /^\s*[0-9a-fA-F]{16}:\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -338,7 +337,13 @@ async function keysOf(
         deletedIdentity = undefined;
       }
     }
-    const key = keyOf(resolvedTarget, deletedIdentity);
+    let key = keyOf(resolvedTarget, deletedIdentity);
+    // No inode identity: scope the deleted key per-process so two distinct
+    // deleted inodes at the same path never merge (directory bridging still
+    // works via dirname of the stripped path).
+    if (key !== null && resolvedTarget.endsWith(DELETED_SUFFIX) && deletedIdentity === undefined) {
+      key = `${key}:unscoped:${pid}`;
+    }
     if (key !== null) {
       keys.add(key);
     }
@@ -411,18 +416,12 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       if (key.startsWith("socket:")) socketKeyHolders.set(key, (socketKeyHolders.get(key) ?? 0) + 1);
     }
   }
-  const socketDirs = processes.map((process) => {
-    const dirs = new Set(socketDirsOf(process.keys));
-    for (const key of process.keys) {
-      if (!key.startsWith("socket:") || (socketKeyHolders.get(key) ?? 0) < 2) continue;
-      const path = key.slice("socket:".length);
-      const name = basename(path);
-      if (!isRealmSocketName(name) || name === "realm.sock") continue;
-      const dir = dirname(path);
-      if (dir !== path) dirs.add(dir);
-    }
-    return dirs;
-  });
+  void socketKeyHolders;
+  // Renamed sockets never bridge by directory, even when >=2 processes hold
+  // the same one: holder count does not authenticate a shared stack, and a
+  // foreign shared socket beside a store would hide a second stack. Exact
+  // socket: keys still group holders of that same socket.
+  const socketDirs = processes.map((process) => socketDirsOf(process.keys));
   // F-8/F-10: bridge only incomplete groups (store-only with socket-only, by exact-key group);
   // two already-complete stacks reusing one directory never merge on directory alone. The
   // flags are recomputed from the current union-find roots for every pair: a snapshot taken
@@ -544,7 +543,7 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
       let effectivePath = path;
       let name = basename(effectivePath);
       if (!isRealmSocketName(name)) {
-        const strippedPath = path.replace(/:\d+:\d+$/, "");
+        const strippedPath = path.replace(/:(?:\d+:\d+|unscoped:\d+)$/, "");
         if (strippedPath !== path && isRealmSocketName(basename(strippedPath))) {
           effectivePath = strippedPath;
           name = basename(effectivePath);

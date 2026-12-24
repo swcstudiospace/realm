@@ -86,7 +86,7 @@ export interface SelectiveReapResult<Property extends string = string> {
   readonly removed: readonly { readonly containerId: string; readonly cause: Property | "no-record"; readonly removalCode?: ErrorCode }[];
   // Records deleted. The cause is "unreadable" (the record could not be loaded), "no-container" (no candidate names its
   // container) or "verdict-failed" (its container failed the verdict and was removed).
-  readonly deleted: readonly { readonly sessionId: string; readonly cause: string }[];
+  readonly deleted: readonly { readonly sessionId: string; readonly cause: string; readonly containerId?: string | null }[];
   // Records kept by the binding precondition (CBIND) that no candidate names a container for: neither adopted nor
   // deleted, with the state the record was kept in. The daemon's startup reconcile (SPE-51270) is handed these, so a
   // bound session whose container did not survive is driven back instead of forgotten.
@@ -129,7 +129,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
   for (const entry of plan.deleted) {
     try {
-      if (deps.quarantine !== undefined && entry.cause === "no-container") {
+      if (deps.quarantine !== undefined && entry.cause === "no-container" && typeof entry.containerId === "string" && entry.containerId !== "") {
         deps.quarantine(entry.sessionId);
         quarantined.push(entry);
       } else {
@@ -240,7 +240,7 @@ async function judge<Property extends string>(
     }
     const candidate = typeof record.containerId === "string" ? byContainer.get(record.containerId) : undefined;
     if (candidate === undefined) {
-      deleted.push({ sessionId, cause: "no-container" });
+      deleted.push({ sessionId, cause: "no-container", containerId: record.containerId ?? null });
       continue;
     }
     named.add(candidate.containerId);
