@@ -7,10 +7,23 @@ import { SentRequestError } from "../daemon/channel.js";
 const MUTATING_TOOLS: readonly string[] = ["exec", "run_code", "write", "edit", "rollback", "heal", "checkpoint_create", "checkpoint_restore"];
 const READ_ONLY_GIT_OPS: readonly unknown[] = ["status", "diff", "log", "branch_list"];
 
+function isReadOnlyGit(args: unknown): boolean {
+  return typeof args === "object" && args !== null && "op" in args && READ_ONLY_GIT_OPS.includes((args as { readonly op: unknown }).op);
+}
+
 function mutates(call: object): boolean {
+  const record = call as Record<string, unknown>;
+  // The MCP params shape { name, arguments } reaches a host dispatcher unchanged from some surfaces, so it is
+  // recognised beside the ToolCall map { exec: {...} }.
+  if (typeof record["name"] === "string") {
+    const name = record["name"];
+    if (name === "git") {
+      return !isReadOnlyGit(record["arguments"] ?? record["args"]);
+    }
+    return MUTATING_TOOLS.includes(name);
+  }
   if ("git" in call) {
-    const args = call.git;
-    return !(typeof args === "object" && args !== null && "op" in args && READ_ONLY_GIT_OPS.includes(args.op));
+    return !isReadOnlyGit(record["git"]);
   }
   return MUTATING_TOOLS.some((tool) => tool in call);
 }

@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
@@ -168,6 +168,55 @@ void test("a client without the roots capability is reported as offering none", 
   assert.deepEqual(session.roots, [[]]);
 });
 
+void test("an unsolicited roots reply before roots/list is sent does not steer the workspace", async () => {
+  const session = start({ call: () => Promise.resolve(DONE) });
+  session.input.write(frame({ id: "realm/roots", result: { roots: [{ uri: "file:///spoofed" }] } }));
+  session.input.write(initialize({ roots: {} }));
+  await session.next();
+  assert.deepEqual(session.roots, []);
+  session.input.write(frame({ method: "notifications/initialized" }));
+  const request = await session.next();
+  assert.equal(request["method"], "roots/list");
+  session.input.write(frame({ id: request["id"], result: { roots: [{ uri: "file:///w/real" }] } }));
+  session.input.end();
+  await boundedWait(session.closed, "server close");
+  assert.deepEqual(session.roots, [["file:///w/real"]]);
+});
+
+void test("a ping-only client is reported as offering no roots", async () => {
+  const session = start({ call: () => Promise.resolve(DONE) });
+  session.input.write(frame({ id: 9, method: "ping" }));
+  await session.next();
+  assert.deepEqual(session.roots, [[]]);
+  session.input.end();
+  await boundedWait(session.closed, "server close");
+  assert.deepEqual(session.roots, [[]]);
+});
+
+void test("a notification-only client is reported as offering no roots", async () => {
+  const session = start({ call: () => Promise.resolve(DONE) });
+  session.input.write(frame({ method: "notifications/cancelled", params: { requestId: 1 } }));
+  for (let index = 0; index < 10; index += 1) {
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+  }
+  assert.deepEqual(session.roots, [[]]);
+  session.input.end();
+  await boundedWait(session.closed, "server close");
+  assert.deepEqual(session.roots, [[]]);
+});
+
+void test("a failed initialize handshake is reported as offering no roots", async () => {
+  const session = start({ call: () => Promise.resolve(DONE) });
+  session.input.write(frame({ id: 0, method: "initialize", params: {} }));
+  await session.next();
+  assert.deepEqual(session.roots, [[]]);
+  session.input.end();
+  await boundedWait(session.closed, "server close");
+  assert.deepEqual(session.roots, [[]]);
+});
+
 void test("an output error closes the server", async () => {
   const session = start({ call: () => Promise.resolve(DONE) });
   session.output.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
@@ -188,4 +237,8 @@ void test("the workspace follows the client roots only when the current director
   assert.equal(workspaceFromRoots(elsewhere, roots), project);
   assert.equal(workspaceFromRoots(nested, roots), nested);
   assert.equal(workspaceFromRoots(elsewhere, []), elsewhere);
+  const link = join(base, "link-to-project");
+  symlinkSync(project, link);
+  const throughLink = join(link, "nested");
+  assert.equal(workspaceFromRoots(throughLink, [pathToFileURL(project).href]), throughLink, "a symlinked cwd inside a root is kept");
 });

@@ -116,7 +116,9 @@ function expectedSession(root: string): string | null {
   }
 }
 
-// The tool name of a D-13 map: a plain object with exactly one own key. Anything else is null.
+// The tool name of a D-13 map: a plain object with exactly one own key. The MCP params shape
+// { name, arguments } (with an optional _meta) is also accepted and normalised to the map before
+// forwarding, so a mutating call in that shape is still recognised as a possible unknown outcome.
 function toolNameOf(tool: unknown): string | null {
   if (typeof tool !== "object" || tool === null || Array.isArray(tool)) {
     return null;
@@ -126,8 +128,27 @@ function toolNameOf(tool: unknown): string | null {
     return null;
   }
   const keys = Object.keys(tool);
+  const record = tool as Record<string, unknown>;
+  if (typeof record["name"] === "string" && record["name"] !== "" && keys.every((key) => key === "name" || key === "arguments" || key === "args" || key === "_meta")) {
+    return record["name"];
+  }
   const only = keys[0];
   return keys.length === 1 && only !== undefined ? only : null;
+}
+
+function forwardTool(tool: unknown, name: string): unknown {
+  if (typeof tool !== "object" || tool === null || Array.isArray(tool)) {
+    return tool;
+  }
+  const record = tool as Record<string, unknown>;
+  if (typeof record["name"] !== "string") {
+    return tool;
+  }
+  const args = record["arguments"] ?? record["args"];
+  if (args === undefined) {
+    return { [name]: {} };
+  }
+  return typeof args === "object" && args !== null && !Array.isArray(args) ? { [name]: args } : tool;
 }
 
 export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDriver {
@@ -598,8 +619,9 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     if (daemon === null) {
       return refused(name, lastCode ?? "REALM_NOT_ACTIVE", retryableNow());
     }
+    const forward = forwardTool(tool, name);
     try {
-      return await daemon.call(tool, context);
+      return await daemon.call(forward, context);
     } catch (error: unknown) {
       const code = codeOf(error);
       const causeCode = causeOf(error);
@@ -607,7 +629,7 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
       if (lostLink && client === daemon) {
         loseLink(code, causeCode);
       }
-      if (isUnknownOutcome(tool, error)) {
+      if (isUnknownOutcome(tool, error) || isUnknownOutcome(forward, error)) {
         return refused(name, "AUDIT_OUTCOME_UNKNOWN", ERROR_CATALOGUE.AUDIT_OUTCOME_UNKNOWN.retryable, code);
       }
       return refused(name, code, lostLink, causeCode);
