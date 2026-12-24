@@ -7,7 +7,7 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
@@ -221,7 +221,16 @@ export class SessionStore {
               try {
                 const made = fstatSync(destFd);
                 created = { dev: made.dev, ino: made.ino };
-                writeFileSync(destFd, copiedBytes);
+                // A single write may be short on a large record: loop until every byte is
+                // written, then fsync before close so the comparison below reads the
+                // durable copy and the source is never unlinked over a partial one.
+                let offset = 0;
+                while (offset < copiedBytes.length) {
+                  const written = writeSync(destFd, copiedBytes, offset, copiedBytes.length - offset);
+                  if (written <= 0) throw makeRealmError("CLEANUP_FAILED");
+                  offset += written;
+                }
+                fsyncSync(destFd);
               } finally {
                 closeSync(destFd);
               }
@@ -316,6 +325,11 @@ export class SessionStore {
     let fd: number;
     try { fd = pinDirectory(dir, PROC_FD_DIR); } catch { return []; }
     try {
+      // Bind the pinned fd to the inode lstat named above, not only to the pathname
+      // again: a directory swapped in between the lstat and the pin passes the
+      // pathname check against itself, so only the initial inode closes that window.
+      const opened = fstatSync(fd);
+      if (opened.dev !== stats.dev || opened.ino !== stats.ino) return [];
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
       const via = join(PROC_FD_DIR, String(fd));
       const stems: string[] = [];
@@ -347,28 +361,52 @@ export class SessionStore {
 
   // Removes quarantined records older than the retention bound, so quarantine does not
   // accumulate without limit across boots (F8). Returns how many were removed.
-  pruneQuarantine(nowMs: number = Date.now(), maxAgeMs: number = QUARANTINE_RETENTION_MS): number {
+  pruneQuarantine(
+    nowMs: number = Date.now(),
+    maxAgeMs: number = QUARANTINE_RETENTION_MS,
+    budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean },
+  ): number {
     const dir = join(sessionsDirOf(this.stateDir), "quarantine");
     const stats = lstatIfPresent(dir);
     if (stats === null || !stats.isDirectory() || stats.isSymbolicLink()) {
       return 0;
     }
+    // Bounded like the other sweeps (F-38): entries examined and wall time are both
+    // capped, checked between batched reads, so a stale-trace flood cannot stall
+    // startup past its budget after the single pre-check. Work past the bound is
+    // left for the next start; the count returned is what this call removed.
+    const maxEntries = budget?.maxEntries ?? 10_000;
+    const startedAt = performance.now();
+    const isPastDeadline = budget?.isPastDeadline ?? ((): boolean => performance.now() - startedAt >= 2_000);
     const fd = pinDirectory(dir, PROC_FD_DIR);
     try {
+      // Bind the pinned fd to the inode lstat named above (F-40): a swapped-in
+      // directory passes assertDirectoryPinned against the pathname (itself), so
+      // compare against the initial inode before any unlink through the fd.
+      const opened = fstatSync(fd);
+      if (opened.dev !== stats.dev || opened.ino !== stats.ino) throw makeRealmError("PATH_ESCAPE");
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
       const viaDir = join(PROC_FD_DIR, String(fd));
       let removed = 0;
-      for (const entry of readdirSync(viaDir, { withFileTypes: true })) {
-        if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
-        const via = join(viaDir, entry.name);
-        const stale = lstatIfPresent(via);
-        if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
-        if (nowMs - stale.mtimeMs > maxAgeMs) {
-          const again = lstatIfPresent(via);
-          if (again === null || again.dev !== stale.dev || again.ino !== stale.ino || again.mtimeMs !== stale.mtimeMs) continue;
-          try { unlinkSync(via); removed += 1; } catch { /* race: leave for next boot */ }
+      let examined = 0;
+      const dirHandle = opendirSync(viaDir, { bufferSize: 64 });
+      try {
+        for (;;) {
+          if (examined >= maxEntries || isPastDeadline()) break;
+          const entry = dirHandle.readSync();
+          if (entry === null) break;
+          examined += 1;
+          if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
+          const via = join(viaDir, entry.name);
+          const stale = lstatIfPresent(via);
+          if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
+          if (nowMs - stale.mtimeMs > maxAgeMs) {
+            const again = lstatIfPresent(via);
+            if (again === null || again.dev !== stale.dev || again.ino !== stale.ino || again.mtimeMs !== stale.mtimeMs) continue;
+            try { unlinkSync(via); removed += 1; } catch { /* race: leave for next boot */ }
+          }
         }
-      }
+      } finally { dirHandle.closeSync(); }
       return removed;
     } finally { closeSync(fd); }
   }
