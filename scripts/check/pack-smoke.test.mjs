@@ -360,6 +360,7 @@ test("runCheck probes the shipped host runtime table and default manifests, and 
     assert.match(probe[1], /agent-realm\/dist\/src\/host\/runtimes\.js/);
     assert.match(probe[1], /agent-realm\/dist\/src\/host\/manifest\.js/);
     assert.match(probe[1], /defaultManifestFor/);
+    assert.match(probe[1], /expected 24 hosts/);
     assert.match(out.join(""), new RegExp(`host modules: ${String(HOST_MODULE_FILES.length)} present`));
   }));
 
