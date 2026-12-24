@@ -154,6 +154,14 @@ function keyOf(target: string, deletedIdentity?: string): string | null {
     // deleted inodes stay distinct. deletedIdentity (dev:ino of the descriptor, from the
     // caller) is absent when it cannot be read, so the stripped path is the fallback scope.
     const stripped = target.slice(0, -DELETED_SUFFIX.length);
+    // Kernel shape for a deleted unix socket: `socket:[<inode>] (deleted)`.
+    // No path survives in the descriptor, so key by the socket inode itself,
+    // inode-scoped like a deleted store: holders of the same socket share a
+    // key, distinct deleted sockets stay distinct, and neither merges with a
+    // live socket recreated at the old bound path.
+    if (/^socket:\[\d+\]$/.test(stripped)) {
+      return `socket-deleted:${stripped}`;
+    }
     const deletedName = basename(stripped);
     const identity = deletedIdentity ?? stripped;
     if (STORE_NAMES.has(deletedName)) {
@@ -209,7 +217,7 @@ function ownerUidOf(options: MultiStackCheckOptions, procDir: string, pid: strin
 
 // The distinct stack keys one process holds open. A descriptor directory or link that cannot be
 // read contributes nothing; the caller then falls back to a per-process key.
-const SOCKET_TARGET = /^socket:\[(\d+)\]$/;
+const SOCKET_TARGET = /^socket:\[(\d+)\]( \(deleted\))?$/;
 
 // The bound paths of the realm socket names, by socket inode, from /proc/net/unix: one line per
 // socket, whitespace-separated fields, the inode in field 7 and the bound path (when the socket
@@ -311,8 +319,12 @@ async function keysOf(
       continue;
     }
     const socket = SOCKET_TARGET.exec(target);
+    const socketDeleted = socket?.[2] !== undefined;
     const resolved = socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
-    const resolvedTarget = resolved ?? target;
+    // A deleted socket resolved through net/unix keeps its deleted scope, so
+    // keyOf reaches the driver/control/socket-deleted branches for the real
+    // kernel shape; unresolved, keyOf keys the bare socket inode.
+    const resolvedTarget = resolved === undefined ? target : socketDeleted ? `${resolved}${DELETED_SUFFIX}` : resolved;
     let deletedIdentity: string | undefined;
     if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
       try {
@@ -502,7 +514,7 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
   for (const key of keys) {
     const kind = key.slice(0, key.indexOf(":"));
     const path = key.slice(key.indexOf(":") + 1);
-    if (kind === "driver" || kind === "control") {
+    if (kind === "driver" || kind === "control" || kind === "driver-deleted" || kind === "control-deleted") {
       const name = basename(path);
       // F-4: generic realm.sock never bridges by directory; only the canonical
       // driver/control sockets do (realm.sock still groups by exact key).
