@@ -116,7 +116,7 @@ export interface AuditEntryInput {
   // Optional Landlock confinement profile of a designated ssh-session admission (P-SPE-26):
   // the host Landlock ABI probed for the session and whether the unix CONNECT leg of its
   // ruleset is active. Written only on that admission line, so every other line keeps its
-  // pre-profile shape; on an ABI < 5 host landlockConnect is false, making the reduced
+  // pre-profile shape; below ABI 9 landlockConnect is false, making the reduced
   // confinement profile visible in the audit rather than silent.
   readonly landlockAbi?: number;
   readonly landlockConnect?: boolean;

@@ -197,7 +197,7 @@ void test("screenshot passthrough forwards the runner to the injected closure (7
     screenshot: (runner: unknown) => { seen.push(runner); return UNAVAILABLE_SCREENSHOT; },
   });
   const fakeRunner = () => { throw new Error("runner must not be invoked by the viewer"); };
-  assert.deepEqual(viewer.screenshot(fakeRunner as never), UNAVAILABLE_SCREENSHOT);
+  assert.deepEqual(viewer.screenshot(fakeRunner), UNAVAILABLE_SCREENSHOT);
   assert.deepEqual(seen, [fakeRunner]);
 });
 

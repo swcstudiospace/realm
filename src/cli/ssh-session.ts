@@ -13,16 +13,14 @@
 //
 // The Landlock ABI the rules are built for is probed from the host kernel, never assumed:
 // the entry (src/cli/main.ts) probes it through the launcher's --probe-abi mode and threads
-// the value in; when no value arrives this verb probes the same way itself. On an ABI < 5
-// host the rules are built without the unix CONNECT leg, and the admission line records the
-// probed ABI and that CONNECT confinement is inactive (landlockConnect: false), so the
-// reduced profile is visible to every reader of the audit — never a silent degradation.
-// The same holds on an ABI >= 5 host whose kernel does not implement the CONNECT right
-// itself (the right is not in mainline Landlock): there the entry also probes the right
-// through the launcher's --probe-connect-unix mode and threads the answer in, and this verb
-// probes it the same way when no answer arrives — but only when the ABI could include the
-// leg, since below ABI 5 the answer cannot change the rules. The admission line records
-// the reduced profile there identically.
+// the value in; when no value arrives this verb probes the same way itself. The unix
+// CONNECT leg needs the right that restricts unix-socket connect by path (Landlock ABI 9,
+// kernel 7.1): at ABI >= 9 the entry also probes the right itself through the launcher's
+// --probe-connect-unix mode and threads the answer in, and this verb probes it the same way
+// when no answer arrives; below ABI 9 the answer cannot change the rules. Without the right
+// the rules are built without the leg, and the admission line records the probed ABI and
+// that CONNECT confinement is inactive (landlockConnect: false), so the reduced profile is
+// visible to every reader of the audit — never a silent degradation.
 
 import { lstatSync, readFileSync, realpathSync, statSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
@@ -139,10 +137,9 @@ function probeHostLandlockConnectUnix(launcherPath: string = defaultLauncherPath
 
 // The entry point's ssh-session options: the probed host Landlock ABI, threaded into
 // runSshSession so the confinement rules are built for the ABI the host actually reports
-// (no CONNECT leg below ABI 5), never for an assumed constant. A failed probe leaves the
+// (no CONNECT leg below ABI 9), never for an assumed constant. A failed probe leaves the
 // option absent; runSshSession then probes again itself and refuses on failure. When the
-// ABI could include the CONNECT leg, the CONNECT right is probed and threaded the same
-// way — the ABI number alone does not imply the right (it is not in mainline Landlock).
+// ABI could include the CONNECT leg, the CONNECT right is probed and threaded the same way.
 export function sshSessionEntryOptions(): SshSessionOptions {
   const landlockAbi = probeHostLandlockAbi();
   if (landlockAbi === undefined) {
@@ -418,8 +415,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       // alone and the probe's answer cannot change the rules, so the value is simply
       // false there and no probe runs. A probe failure at or above the minimum throws
       // POLICY_DENIED (defaultProbeLandlockConnectUnix): the right is never inferred
-      // from the ABI number, because a kernel can report ABI >= 5 without implementing
-      // it and rules built on the inference fail ruleset creation at launch.
+      // from the ABI number.
       const landlockConnectUnix =
         landlockAbi >= LANDLOCK_ABI_UNIX_CONNECT_MIN
           ? (options.landlockConnectUnix ??
@@ -494,10 +490,10 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       }
       // The admission line records the confinement profile the session will actually run
       // with: the probed ABI, whether the unix CONNECT leg is active, and that the
-      // CONNECT grant names a running broker (broker:true). Below ABI 5 — or at or above
-      // it on a kernel without the CONNECT right — landlockConnect is false: the reduced
-      // profile is on the record, never silent; a failed broker start fails closed
-      // before this line, so broker is never false here.
+      // CONNECT grant names a running broker (broker:true). On a kernel without the
+      // CONNECT right landlockConnect is false: the reduced profile is on the record,
+      // never silent; a failed broker start fails closed before this line, so broker is
+      // never false here.
       appendAudit(input.stateDir, {
         sessionId: selection.sessionId,
         tool: "status",
