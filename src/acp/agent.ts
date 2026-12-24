@@ -227,21 +227,19 @@ export async function runAcpAgent(options: AcpAgentOptions): Promise<void> {
   };
   diagnose("realm acp agent listening: protocolVersion 1 over stdio");
   const send: Sender = (message: RpcSuccess | RpcFailure): void => {
-    output.write(`${JSON.stringify(message)}\n`);
+    try {
+      output.write(`${JSON.stringify(message)}\n`);
+    } catch {
+      // A failed write loses only this reply; a transient write error must not destroy the input.
+    }
   };
   // The adapter decodes locally, so the caller's stream keeps its encoding and mode.
   const decoder = new StringDecoder("utf8");
   let buffer = "";
-  // A client that closed its end of the output takes no more replies: reading stops, so the caller can tear down.
-  const outputState = { failed: false };
+  // Diagnose output failures only: destroying the input here would permanently tear down the session on a
+  // transient write error and discard buffered lines. The session ends when stdin closes.
   output.on("error", () => {
-    if (outputState.failed) {
-      return;
-    }
-    outputState.failed = true;
     diagnose("realm acp agent output stream failed");
-    const stream: NodeJS.ReadableStream & { destroy?: () => void } = input;
-    stream.destroy?.();
   });
   try {
     for await (const chunk of input) {
@@ -249,9 +247,6 @@ export async function runAcpAgent(options: AcpAgentOptions): Promise<void> {
       const parts = buffer.split("\n");
       buffer = parts.pop() ?? "";
       for (const part of parts) {
-        if (outputState.failed) {
-          return;
-        }
         await handleLine(part, dispatcher, send, diagnose);
       }
     }
@@ -260,10 +255,7 @@ export async function runAcpAgent(options: AcpAgentOptions): Promise<void> {
       await handleLine(buffer, dispatcher, send, diagnose);
     }
   } catch (error: unknown) {
-    // Destroying the input ends the read with an error of its own; only that one is expected here.
-    if (!outputState.failed) {
-      throw error;
-    }
+    throw error;
   } finally {
     diagnose("realm acp agent stdin closed");
   }

@@ -590,8 +590,13 @@ async function dispatchMethod(ctx: Context, method: string, params: unknown): Pr
 }
 
 function writeReply(output: Writable, id: RpcId, reply: MethodReply): void {
-  // JSON.stringify never emits a raw newline, so every reply is one line (P5-D2).
-  output.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n`);
+  // JSON.stringify never emits a raw newline, so every reply is one line (P5-D2). A failed write loses only
+  // this reply; it never tears down the session (a transient EAGAIN must not discard buffered lines).
+  try {
+    output.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n`);
+  } catch {
+    // Swallowed per-reply, as before: the output error handler only diagnoses.
+  }
 }
 
 type Line =
@@ -654,16 +659,14 @@ export function createMcpServer(
     resolveClosed = resolve;
     rejectClosed = reject;
   });
-  // A client that closed its end of the output takes no more replies: reading stops, so `closed` resolves and the
-  // caller tears down.
-  let outputFailed = false;
+  // Diagnose output failures only: a transient write error must not close the reader or discard buffered
+  // lines. writeReply swallows per-reply failures; the session ends when stdin closes.
   output.on("error", () => {
-    if (outputFailed) {
-      return;
+    try {
+      diagnostics.write("mcp: output stream failed\n");
+    } catch {
+      // The diagnostics stream is the broken one; nothing more can be reported.
     }
-    outputFailed = true;
-    diagnostics.write("mcp: output stream failed\n");
-    reader.close();
   });
 
   let rootsReported = false;
@@ -674,51 +677,14 @@ export function createMcpServer(
     }
   };
 
-  // tools/call requests execute concurrently: a long call does not hold up the lines behind it on stdin, and each
-  // reply carries its request id, so completion order may differ from arrival order. `initialize` alone is an
-  // ordering barrier (its handshake selects the session's protocol revision). Every other line is handled at once.
-  // Bounded like the daemon's MAX_IN_FLIGHT_FRAMES (src/daemon/daemon.ts, 64): a
-  // stdin peer cannot pipeline unbounded tools/call dispatches.
-  const MAX_IN_FLIGHT_FRAMES = 64;
-  const pending = new Set<Promise<void>>();
-  // The calls a client may still cancel. A cancelled call keeps running (the dispatcher has no abort), but its reply
-  // is not sent.
-  const cancellable = new Map<RpcId, { cancelled: boolean }>();
-  const fire = (id: RpcId, method: string, params: unknown): void => {
-    const entry = { cancelled: false };
-    cancellable.set(id, entry);
-    const task = (async (): Promise<void> => {
-      try {
-        const reply = await dispatchMethod(ctx, method, params);
-        if (!entry.cancelled) {
-          writeReply(output, id, reply);
-        }
-      } catch {
-        // dispatchMethod turns failures into replies; a throw can only come from a broken output
-        // or diagnostics stream, where no further report can be written either.
-        try {
-          diagnostics.write("mcp: tool call delivery failed\n");
-        } catch {
-          // The diagnostics stream is the broken one; the reply is simply lost with it.
-        }
-      }
-    })();
-    pending.add(task);
-    void task.finally(() => {
-      pending.delete(task);
-      if (cancellable.get(id) === entry) {
-        cancellable.delete(id);
-      }
-    });
-  };
-
+  // Requests are handled strictly in arrival order, one at a time: `initialize` (and any roots reply) settles
+  // before a later tools/call runs against the booted driver, and a tools/call never races a ping/tools/list
+  // against shared driver state. Sequential clients therefore observe the same results as before concurrency.
   const notified = (method: string, params: unknown): void => {
     if (method === "notifications/cancelled") {
-      const id = isRecord(params) ? params["requestId"] : undefined;
-      const entry = isRpcId(id) ? cancellable.get(id) : undefined;
-      if (entry !== undefined) {
-        entry.cancelled = true;
-      }
+      // No-op under sequential handling: the call it names has already finished (lines are read in order)
+      // or, if still running, cannot be aborted (the dispatcher has no abort) and its reply is still sent.
+      void params;
       return;
     }
     if (method === "notifications/initialized" && ctx.session.rootsCapable && !ctx.session.rootsRequested && options.onWorkspaceRoots !== undefined) {
@@ -738,7 +704,6 @@ export function createMcpServer(
       return;
     }
     if (method === "initialize") {
-      await Promise.allSettled([...pending]);
       writeReply(output, id, await dispatchMethod(ctx, method, params));
       // A failed handshake (legacyVersion still undefined) can never be asked for roots either.
       if (!ctx.session.rootsCapable) {
@@ -750,22 +715,13 @@ export function createMcpServer(
     if (ctx.session.legacyVersion === undefined) {
       reportRoots([]);
     }
-    if (method !== "tools/call") {
-      writeReply(output, id, await dispatchMethod(ctx, method, params));
-      return;
-    }
-    if (pending.size >= MAX_IN_FLIGHT_FRAMES) {
-      await Promise.race(pending);
-    }
-    fire(id, method, params);
+    // Sequential: every method, tools/call included, is awaited in arrival order.
+    writeReply(output, id, await dispatchMethod(ctx, method, params));
   };
 
   const run = async (): Promise<void> => {
     try {
       for await (const line of reader) {
-        if (outputFailed) {
-          break;
-        }
         const read = readLine(ctx, line, output);
         if (read === null) {
           continue;
@@ -782,10 +738,8 @@ export function createMcpServer(
       return;
     }
     // Stdin ended without an answer on any other path: the exactly-once report still happens, with no roots.
+    // Sequential handling means no call is in flight here, so no reply is dropped on close.
     reportRoots([]);
-    // Stdin ended: the calls still in flight finish and write their replies before the close
-    // resolves.
-    await Promise.allSettled([...pending]);
     resolveClosed();
   };
   void run();

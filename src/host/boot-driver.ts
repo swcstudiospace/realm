@@ -148,7 +148,18 @@ function forwardTool(tool: unknown, name: string): unknown {
   if (args === undefined) {
     return { [name]: {} };
   }
-  return typeof args === "object" && args !== null && !Array.isArray(args) ? { [name]: args } : tool;
+  // Every recognised MCP shape is normalised to the D-13 map, never forwarded as-is. Stringified-JSON
+  // arguments are parsed when they decode to a plain object; any other non-object arguments are forwarded
+  // inside the map so the daemon's schema validation refuses them in the intended shape.
+  if (typeof args === "string") {
+    try {
+      const parsed: unknown = JSON.parse(args);
+      return { [name]: typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : args };
+    } catch {
+      return { [name]: args };
+    }
+  }
+  return { [name]: args };
 }
 
 export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDriver {
@@ -167,6 +178,7 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
   let lastStatus: DaemonStatus | null = null;
   let daemonAnswered = false;
   let lost = false;
+  let lostAttachTried = false;
   let streak = 0;
   let poll: unknown = null;
   let wait: unknown = null;
@@ -478,6 +490,7 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
   const loseLink = (why: ErrorCode, causeCode?: ErrorCode): void => {
     if (!lost) {
       lost = true;
+      lostAttachTried = false;
       emit("link-lost", streak + 1, sessionStart, why, readbackState(), causeCode);
     }
     if (enabled && link === "linked") {
@@ -597,10 +610,15 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     state: "refused",
     reason: ERROR_CATALOGUE[code].reason,
   });
-  // Whether a retry should attach afresh: no client, or a link that is down or was reported lost.
-  const needsAttach = (): boolean => client === null || lost || link === "failed" || link === "reconnecting";
-  // A call refused before start, or while an attach is pending, is worth repeating.
-  const retryableNow = (): boolean => (!live && !shut) || link === "reconnecting" || link === "attaching" || current !== null;
+  // Whether a retry should attach afresh: no client, or a down/reconnecting link. A lost link attaches
+  // afresh once per loss (`lostAttachTried`); if that adopt never succeeds, later retry calls return the
+  // cached refusal instead of re-attaching on every call. A fresh loss or a successful poll re-arms it.
+  const needsAttach = (): boolean =>
+    client === null || (lost && !lostAttachTried) || link === "failed" || link === "reconnecting";
+  // Retryable only while boot has not started at all, or while an attach/reconnect is actually pending.
+  // A terminal boot failure (live, no attempt pending) is not retryable merely because start happened.
+  const retryableNow = (): boolean =>
+    (!live && !shut && root === null) || link === "reconnecting" || link === "attaching" || current !== null;
 
   const call = async (tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome> => {
     const name = toolNameOf(tool);
@@ -613,6 +631,9 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
       return refused(name, isErrorCode(verdict.reason) ? verdict.reason : "SCHEMA_INVALID", retryable);
     }
     if (name === "retry" && needsAttach()) {
+      if (lost) {
+        lostAttachTried = true;
+      }
       await retry();
     }
     const daemon = client;
