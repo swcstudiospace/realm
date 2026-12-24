@@ -692,7 +692,12 @@ export class DriverLifecycle {
             if (!/^cap(?:inh|prm|eff|bnd|amb)$/i.test(name)) return false;
             if (typeof entry === "string") {
               const mask = entry.trim();
-              return mask !== "";
+              if (mask === "") return false;
+              // An all-zero mask is conforming proof, not evidence of a
+              // held capability: real libpod inspect reports all-zero
+              // KernelCaps statically for a stopped container, so it must
+              // not block the stopped waiver (restart re-verifies live).
+              return !/^0x0+$/i.test(mask) && !/^0+$/.test(mask);
             }
             return entry !== undefined && entry !== null;
           });

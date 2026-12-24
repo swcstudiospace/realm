@@ -458,8 +458,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-16: dedupe every outcome by path across scopes, not only "ok":
         // a path attempted in both scopes (exclusion mismatch) must not
         // double-count unattributed files or audit lines.
-        const canonPath = tryCanonical(entry.path);
-        const key = canonPath !== null ? `${entry.outcome}:${canonPath}` : `${entry.outcome}:${entry.path}:${entry.bytes}`;
+        const key = `${entry.outcome}:${canonicalOr(entry.path)}:${entry.bytes}`;
         if (seenOkPaths.has(key)) return;
         seenOkPaths.add(key);
         const sessionId = ownerOfPath(owners, entry.path);
@@ -583,7 +582,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   deps.onReport({
     containerIds,
     containersRemoved: reaped.counts.removed,
-    recordsDeleted: reaped.counts.deleted,
+    recordsDeleted: reaped.counts.deleted + reaped.counts.quarantined,
     recordsQuarantined: reaped.counts.quarantined,
     quarantinePruned,
     adopted: reaped.counts.adopted,
@@ -626,7 +625,7 @@ function failedStartReport(failure: {
   return {
     containerIds: failure.containerIds,
     containersRemoved: failure.reaped?.counts.removed ?? failure.containerIds.length,
-    recordsDeleted: failure.reaped?.counts.deleted ?? 0,
+    recordsDeleted: (failure.reaped?.counts.deleted ?? 0) + (failure.reaped?.counts.quarantined ?? 0),
     recordsQuarantined: failure.reaped?.counts.quarantined ?? 0,
     quarantinePruned: 0,
     adopted: failure.reaped?.counts.adopted ?? 0,
@@ -804,8 +803,9 @@ export function sweepRootsOf(
           // spelling may lexically fall inside the dropped root without
           // naming the same place.
           const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
-          if (entryCanon !== null && isInsideRoot(earlier, entryCanon)) {
-            failureByRoot.splice(i, 1);
+          if (entryCanon !== null && isInsideRoot(earlier, entryCanon) && !bound.some((b) => b.realPath === entryCanon)) {
+            const rel = deviceRelation(effectiveDeviceOf, pinned.realPath, entryCanon);
+            if (rel.known && rel.same) failureByRoot.splice(i, 1);
           }
         }
         // failureCodes stays 1:1 with failureByRoot, in order: rebuild it from the
@@ -853,7 +853,7 @@ export function sweepRootsOf(
     // subtree, so counting the unknown relation against pinned over-counts a
     // failure for a subtree the walk may device-filter, marking maintenance
     // incomplete spuriously. The kept covering root is still walked on its own.
-    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering))) {
+    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering) && !isInsideRoot(pinned, entry.covering))) {
       if (recordedCodes.has(failure.code)) continue;
       recordedCodes.add(failure.code);
       failureCodes.push(failure.code);

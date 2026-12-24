@@ -209,12 +209,16 @@ const SOCKET_TARGET = /^socket:\[(\d+)\]$/;
 // is bound to a filesystem path) in field 8. Abstract sockets (path starting with @) and unnamed
 // sockets name no stack identity and are skipped. An unreadable table gives an empty map: the
 // probe then groups by descriptor paths alone, exactly as it did before this resolution existed.
-async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string, readTimeoutMs: number): Promise<ReadonlyMap<string, string>> {
+async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string, pid: string, readTimeoutMs: number): Promise<ReadonlyMap<string, string>> {
   let text: string;
   try {
-    text = await withTimeout(readFileOf(options)(join(procDir, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
+    text = await withTimeout(readFileOf(options)(join(procDir, pid, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
   } catch {
-    return new Map();
+    try {
+      text = await withTimeout(readFileOf(options)(join(procDir, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
+    } catch {
+      return new Map();
+    }
   }
   const paths = new Map<string, string>();
   // F-44/F-70: join continuation lines first (a bound path containing a newline spans
@@ -418,9 +422,9 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       const pairwiseDirs = new Set<string>();
       for (const dir of aStore) if (bSocket.has(dir)) pairwiseDirs.add(dir);
       for (const dir of bStore) if (aSocket.has(dir)) pairwiseDirs.add(dir);
-      const completeBridge =
-        a.complete && b.complete &&
-        [...pairwiseDirs].some((dir) => a.store.has(dir) && a.socket.has(dir) && b.store.has(dir) && b.socket.has(dir));
+      // Two already-complete groups are two distinct stacks even when they
+      // cross-share one directory by store/socket: never bridge them.
+      const completeBridge = false;
       // F-2: crossOnly bridges on the groups' aggregate directories in the
       // crossOnly direction itself (a.storeOnly group's store directories
       // against b.socketOnly group's socket directories, and vice versa), not
@@ -519,7 +523,6 @@ function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 // no readable descriptor key (typical across accounts) is its own stack by a (ownerUid, pid) key.
 async function defaultProbe(options: MultiStackCheckOptions, procDir: string, readTimeoutMs: number): Promise<MultiStackReading> {
   const pids = await listPidNames(options, procDir, readTimeoutMs);
-  const unixPaths = await unixSocketPaths(options, procDir, readTimeoutMs);
   const processes: MultiStackObservation[] = [];
   for (const pid of pids) {
     let cmdline: string;
@@ -536,6 +539,7 @@ async function defaultProbe(options: MultiStackCheckOptions, procDir: string, re
     if (ownerUid === null) {
       continue;
     }
+    const unixPaths = await unixSocketPaths(options, procDir, pid, readTimeoutMs);
     const keys = await keysOf(options, procDir, pid, readTimeoutMs, unixPaths);
     processes.push({ ownerUid, keys: keys.length > 0 ? keys : [`pid:${String(ownerUid)}:${pid}`] });
   }

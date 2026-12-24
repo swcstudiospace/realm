@@ -344,7 +344,18 @@ export class SessionStore {
         // captured above, and that the source itself did not change under the copy,
         // before the source is unlinked below. On any mismatch drop the copy and fail,
         // leaving the original (the only recoverable trace) in place.
-        const destBytes = readFileSync(destVia);
+        let destBytes: Buffer;
+        try {
+          const destFd = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          try {
+            const destStat = fstatSync(destFd);
+            if (destIdentity !== undefined && (destStat.dev !== destIdentity.dev || destStat.ino !== destIdentity.ino)) throw makeRealmError("LOCK_CONFLICT");
+            destBytes = readFileSync(destFd);
+          } finally { closeSync(destFd); }
+        } catch {
+          unlinkDestIfOurs();
+          throw makeRealmError("LOCK_CONFLICT");
+        }
         const sourceAgain = fstatSync(opened.fd);
         if (
           destBytes.length !== copiedBytes.length ||
@@ -528,12 +539,12 @@ export class SessionStore {
       let truncated = false;
       try {
         for (;;) {
-          { let pastDeadline = false; try { pastDeadline = isPastDeadline(); } catch { truncated = true; break; } if (pastDeadline && examined > 0) { truncated = true; break; } }
+          { let pastDeadline = false; try { pastDeadline = isPastDeadline(); } catch { truncated = true; break; } if (pastDeadline) { truncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) { exhausted = true; break; }
           // F-13: truncation only when a further entry exists beyond the bound;
           // exactly maxEntries entries ends on null above, not spurious.
-          if (examined >= maxEntries) { const peek = dirHandle.readSync(); if (peek === null) exhausted = true; else truncated = true; break; }
+          if (examined >= maxEntries) { truncated = true; break; }
           examined += 1;
           if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
           const via = join(viaDir, entry.name);
