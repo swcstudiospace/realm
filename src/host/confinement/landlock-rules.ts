@@ -128,9 +128,7 @@ export interface ConfinementInput {
   readonly controlSocket: string;
   readonly home: string;
   // The session's private temporary directory, the only temporary space granted read-write.
-  // Optional for backward compatibility: omitted gets exactly the pre-tmpDir grant set (no
-  // temporary-directory grant, and no overlap refusal for it); ssh-session always supplies it.
-  readonly tmpDir?: string;
+  readonly tmpDir: string;
   readonly museConfigDir?: string;
   readonly agentBinDir?: string;
   readonly agentStateDir?: string;
@@ -276,7 +274,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   const stateDir = normalizeAbsolutePath(input.stateDir, "stateDir");
   const controlSocket = normalizeAbsolutePath(input.controlSocket, "controlSocket");
   const home = normalizeAbsolutePath(input.home, "home");
-  const tmpDir = input.tmpDir === undefined ? undefined : normalizeAbsolutePath(input.tmpDir, "tmpDir");
+  const tmpDir = normalizeAbsolutePath(input.tmpDir, "tmpDir");
   const museConfigDir = normalizeAbsolutePath(
     input.museConfigDir ?? posix.join(home, ".config", "muse"),
     "museConfigDir",
@@ -405,9 +403,8 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     };
   }
   if (
-    tmpDir !== undefined &&
-    ([stateDir, museConfigDir].some((path) => isWithinOrEqual(tmpDir, path) || isWithinOrEqual(path, tmpDir)) ||
-      isWithinOrEqual(tmpDir, controlSocket))
+    [stateDir, museConfigDir].some((path) => isWithinOrEqual(tmpDir, path) || isWithinOrEqual(path, tmpDir)) ||
+    isWithinOrEqual(tmpDir, controlSocket)
   ) {
     return {
       available: false,
@@ -502,7 +499,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   }
   const readWriteGrants = freezeDeduped([
     root,
-    ...(tmpDir === undefined ? [] : [tmpDir]),
+    tmpDir,
     ...WRITABLE_DEVICE_PATHS,
     ...(agentStateDir === undefined ? [] : [agentStateDir]),
     ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
@@ -551,7 +548,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     refer: freezeDeduped([
       ...ancestorDirs(root),
       ...WRITABLE_DEVICE_PATHS.flatMap((p) => ancestorDirs(p)),
-      ...(tmpDir === undefined ? [] : ancestorDirs(tmpDir)),
+      ...ancestorDirs(tmpDir),
       ...ancestorDirs(museConfigDir),
       ...ancestorDirs(controlSocket),
       ...(agentBinDir === undefined ? [] : ancestorDirs(agentBinDir)),

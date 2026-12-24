@@ -443,9 +443,9 @@ int main(int argc, char **argv) {
 		if (end == argv[2] || *end != '\0' || 3 > fd || fd > 1024) {
 			fail("--rules-fd needs a descriptor number above stderr");
 		}
-		stream = fdopen((int)fd, "re");
+		stream = fdopen((int)fd, "r");
 	} else {
-		stream = fopen(argv[1], "re");
+		stream = fopen(argv[1], "r");
 	}
 	struct realm_rule *rules = read_rules(stream, from_fd, &count);
 	bool has_connect = false;

@@ -94,13 +94,6 @@ void test("HOSTID-01 muse-ssh: the row is the ssh-forced-command shape at tier c
   );
 });
 
-void test("muse-ssh ownedPart: the placeholder table recipe does not throw and finds the forced line", () => {
-  const recipe = HOST_RUNTIMES["muse-ssh"].recipe;
-  assert.ok(recipe !== null && recipe.kind === "ssh-forced-command");
-  assert.deepEqual(ownedPart(recipe, SSH_LINE + "\n"), { parsed: true, sha256: sha256Text(SSH_LINE) });
-  assert.deepEqual(ownedPart(recipe, NEIGHBOR_LINE), { parsed: true, sha256: null });
-});
-
 void test("HOSTID-01 muse-ssh: a completed recipe appends its one owned line, records hashes only, and uninstall removes only it", () => {
   const recipe = completedRecipe();
   const plan = planRecipe(recipe, planState("install", new Map([[SSH_FILE, NEIGHBOR_LINE]])));

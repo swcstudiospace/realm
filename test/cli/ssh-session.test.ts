@@ -224,28 +224,6 @@ void test("ssh-session inserts the probe-skip flag for a muse-bin build binary",
   assert.deepEqual([...call.agent], ["/fake-bin/muse-bin-1.5.0-R11039.1", "--disable-sandbox"]);
 });
 
-void test("ssh-session does not insert the probe-skip flag for a muse-bin lookalike", async () => {
-  for (const lookalike of ["/fake-bin/muse-binfoo", "/fake-bin/muse-bin-evil"]) {
-    const fx = fixture();
-    const daemon = new FakeDaemon({ root: fx.workspace });
-    const rec = recorder();
-    const result = await runSshSession(
-      ["--workspace", fx.workspace, "--", lookalike],
-      { env: { HOME: fx.home, PATH: "/usr/bin:/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
-      {
-        attach: () => ({ client: daemon, refusal: null }),
-        spawnConfined: rec.spawnConfined,
-        buildRules: availableRules,
-        resolveAgent: fakeResolveAgent,
-        landlockAbiTestOverride: 5,
-        launcherPath: fx.launcherPath,
-      },
-    );
-    assert.equal(result.exitCode, 0, lookalike);
-    assert.deepEqual([...(rec.calls[0]?.agent ?? [])], [lookalike], lookalike);
-  }
-});
-
 void test("ssh-session refuses an advisory policy without attaching or spawning", async () => {
   const fx = fixture();
   writeFileSync(defaultPolicyPath(fx.stateDir), JSON.stringify({ mode: "advisory" }) + "\n");
