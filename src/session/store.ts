@@ -379,59 +379,25 @@ export class SessionStore {
       // quarantine then fails and drops the dest link, restore the source's
       // original times so it does not look freshly written. An EXDEV copy is a
       // separate inode and never touches the source times.
-      const restoreSourceTimes = (): void => {
-        if (copiedBytes !== undefined) return;
-        try {
-          futimesSync(opened.fd, new Date(sourceStat.atimeMs), new Date(sourceStat.mtimeMs));
-        } catch { /* best effort: the failure below is the reported one */ }
-      };
-      // F-7: make the dest link/copy durable BEFORE stamping it. Stamping a
-      // hard link also stamps the live source inode, so if the process died
-      // between stamp and source unlink with the dest link not yet durable,
-      // the live record would keep the new mtime with no trace anywhere.
-      // With the quarantine directory synced first, a crash in that window
-      // leaves both names (the trace exists to restore from), never a lone
-      // stamped live record.
+      // F-7: make the dest link/copy durable BEFORE unlinking the source, and
+      // stamp AFTER unlinking the source. For a hard link dest and source share
+      // an inode, so stamping before the unlink would rewrite the live record's
+      // times; if a later step then failed (and a persistent futimesSync
+      // failure made restoring them impossible) the live record would keep the
+      // stamp. Stamping after the unlink cannot corrupt a live record: the
+      // source name is already gone and the dest (synced) holds the trace.
       try {
         fsyncSync(quarantineFd);
       } catch {
         unlinkDestIfOurs();
         throw makeRealmError("CLEANUP_FAILED");
       }
-      // Retention runs from the quarantine time, not the record's original mtime
-      // (a hard link carries the original mtime): stamp the retained file now.
-      try {
-        const stamp = new Date();
-        const destFd = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-        try { futimesSync(destFd, stamp, stamp); fsyncSync(destFd); } finally { closeSync(destFd); }
-      } catch {
-        // F-18: retention runs from the quarantine time; an unstamped dest would
-        // silently fall back to the record's original mtime and be prunable at
-        // once. Fail the quarantine (source stays in place) instead.
-        // F-4: restore source times before unlinking the dest link: a crash
-        // after unlink but before restore would leave the live record's
-        // mtime permanently stamped.
-        restoreSourceTimes();
-        unlinkDestIfOurs();
-        throw makeRealmError("CLEANUP_FAILED");
-      }
-      // F-8: fsync the quarantine directory BEFORE unlinking the source, so
-      // the dest link/copy is durable before the only other name goes; a
-      // failure here fails the quarantine with the source still in place.
-      try {
-        fsyncSync(quarantineFd);
-      } catch {
-        restoreSourceTimes();
-        unlinkDestIfOurs();
-        throw makeRealmError("CLEANUP_FAILED");
-      }
-      // F-47: if the source unlink fails after the link/copy and stamp, drop
-      // this attempt's dest copy before failing, so no duplicate trace is
-      // listed/restored as quarantined while the live record also remains.
+      // F-47: if the source unlink fails, drop this attempt's dest copy before
+      // failing, so no duplicate trace survives beside the live record. The
+      // source was never stamped, so its times are intact.
       try {
         unlinkSync(sourceVia);
       } catch {
-        restoreSourceTimes();
         unlinkDestIfOurs();
         throw makeRealmError("CLEANUP_FAILED");
       }
@@ -439,8 +405,28 @@ export class SessionStore {
         fsyncSync(sessionsFd);
         fsyncSync(quarantineFd);
       } catch {
-        // The move itself is complete; a failed directory sync is not a reason to lose the record.
+        // The move itself is complete; stamp below still attempts retention times.
       }
+      // Retention runs from the quarantine time, not the record's original
+      // mtime (a hard link carries the original mtime): stamp the retained
+      // file now, retrying a transient futimesSync failure. A persistent
+      // failure leaves the (durable, synced) trace in place unstamped rather
+      // than unlinking it and losing the only trace; the throw reports it.
+      let stamped = false;
+      for (let attempt = 0; attempt < 3 && !stamped; attempt += 1) {
+        let destFd: number | undefined;
+        try {
+          const stamp = new Date();
+          destFd = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          futimesSync(destFd, stamp, stamp);
+          fsyncSync(destFd);
+          stamped = true;
+        } catch { /* retry; persistent failure handled below */ } finally {
+          if (destFd !== undefined) { try { closeSync(destFd); } catch { /* keep dest */ } }
+        }
+      }
+      if (!stamped) throw makeRealmError("CLEANUP_FAILED");
+      try { fsyncSync(quarantineFd); } catch { /* trace already durable from earlier sync */ }
     } finally {
       closeSync(quarantineFd);
       closeSync(sessionsFd);
@@ -453,8 +439,11 @@ export class SessionStore {
   listQuarantined(): string[] {
     const dir = join(sessionsDirOf(this.stateDir), "quarantine");
     const stats = lstatIfPresent(dir);
-    if (stats === null || !stats.isDirectory() || stats.isSymbolicLink()) {
+    if (stats === null) {
       return [];
+    }
+    if (!stats.isDirectory() || stats.isSymbolicLink()) {
+      throw makeRealmError("PATH_ESCAPE");
     }
     let fd: number;
     try { fd = pinDirectory(dir, PROC_FD_DIR); } catch { return []; }
@@ -503,8 +492,11 @@ export class SessionStore {
   ): number {
     const dir = join(sessionsDirOf(this.stateDir), "quarantine");
     const stats = lstatIfPresent(dir);
-    if (stats === null || !stats.isDirectory() || stats.isSymbolicLink()) {
+    if (stats === null) {
       return 0;
+    }
+    if (!stats.isDirectory() || stats.isSymbolicLink()) {
+      throw makeRealmError("PATH_ESCAPE");
     }
     // Bounded like the other sweeps (F-38): entries examined and wall time are both
     // capped, checked between batched reads, so a stale-trace flood cannot stall
@@ -526,9 +518,9 @@ export class SessionStore {
       const opened = fstatSync(fd);
       if (opened.dev !== stats.dev || opened.ino !== stats.ino) throw makeRealmError("PATH_ESCAPE");
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
-    } catch {
+    } catch (error: unknown) {
       if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
-      return 0;
+      throw error instanceof RealmError ? error : makeRealmError("PATH_ESCAPE");
     }
     let removed = 0;
     try {

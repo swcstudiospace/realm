@@ -690,16 +690,11 @@ export class DriverLifecycle {
           // liveCapabilityFailures fails -- is evidenced and fails closed.
           return Object.entries(value).some(([name, entry]) => {
             if (!/^cap(?:inh|prm|eff|bnd|amb)$/i.test(name)) return false;
-            if (typeof entry === "string") {
-              const mask = entry.trim();
-              if (mask === "") return false;
-              // An all-zero mask is conforming proof, not evidence of a
-              // held capability: real libpod inspect reports all-zero
-              // KernelCaps statically for a stopped container, so it must
-              // not block the stopped waiver (restart re-verifies live).
-              return !/^0x0+$/i.test(mask) && !/^0+$/.test(mask);
-            }
-            return entry !== undefined && entry !== null;
+            // Any present Cap* field is evidenced proof, even all-zero or
+            // empty: liveCapabilityFailures fails a partial record missing
+            // other sets, so waiving it would silently adopt that failure.
+            // A complete all-zero record needs no waiver (it does not fail).
+            return entry !== undefined;
           });
         }
         // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not

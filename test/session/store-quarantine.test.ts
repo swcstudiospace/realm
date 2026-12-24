@@ -136,7 +136,7 @@ void test("quarantine: a failed source unlink drops the dest copy (F-47)", (t) =
   assert.deepEqual(readdirSync(join(sessions, "quarantine")), ["session-f47.json"], "the retry reuses the first trace name");
 });
 
-void test("pruneQuarantine: a lost pin race returns 0 instead of throwing (F-49)", (t) => {
+void test("pruneQuarantine: a lost pin race throws PATH_ESCAPE instead of silently returning 0 (F-8)", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f49-")));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   const store = new SessionStore(stateDir);
@@ -153,10 +153,10 @@ void test("pruneQuarantine: a lost pin race returns 0 instead of throwing (F-49)
   }) as typeof fs.openSync);
   syncBuiltinESMExports();
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
-  assert.equal(store.pruneQuarantine(), 0);
+  assert.throws(() => store.pruneQuarantine(), (error: unknown) => error instanceof Error && (error as { code?: string }).code === "PATH_ESCAPE");
 });
 
-void test("quarantine: a failed hard-link dest stamp drops the dest and restores the source mtime (F-69)", (t) => {
+void test("quarantine: a transient hard-link dest stamp failure is retried after source unlink and does not corrupt a live record (F-7/F-69)", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f69-")));
   t.after(() => rmSync(stateDir, { recursive: true, force: true }));
   const store = new SessionStore(stateDir);
@@ -177,12 +177,10 @@ void test("quarantine: a failed hard-link dest stamp drops the dest and restores
   });
   syncBuiltinESMExports();
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
-  assert.throws(() => store.quarantine("session-f69"));
-  assert.equal(existsSync(record), true, "the live record remains");
-  assert.equal(fs.statSync(record).mtimeMs, old.getTime(), "the failed hard-link stamp does not bump the live record's mtime (F-69)");
-  assert.deepEqual(readdirSync(join(sessions, "quarantine")), [], "no dest trace survives a failed stamp");
   store.quarantine("session-f69");
-  assert.deepEqual(readdirSync(join(sessions, "quarantine")), ["session-f69.json"], "the retry reuses the first trace name");
+  assert.equal(existsSync(record), false, "the live record was moved only after the dest was durable");
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")), ["session-f69.json"], "the retried stamp keeps the single dest trace");
+  assert.notEqual(fs.statSync(join(sessions, "quarantine", "session-f69.json")).mtimeMs, old.getTime(), "the dest is stamped at quarantine time, not the record's old mtime");
 });
 
 void test("pruneQuarantine F-8: a deadline-truncated prune reports truncation via onTruncated", (t) => {

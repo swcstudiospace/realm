@@ -239,7 +239,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // F-2: the address width is not guaranteed (32-bit kernels and %pK printing
   // pad differently), so accept 1-16 hex digits; requiring exactly 16 made
   // every real record a continuation of the header and collapsed resolution.
-  const RECORD_START = /^\s*[0-9a-fA-F]{1,16}:\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+\d+(?:\s|$)/;
+  const RECORD_START = /^\s*(?:[0-9a-fA-F]{16}|[0-9a-fA-F]{8}):\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -435,9 +435,14 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // opposite direction from bridging, and a storeOnly group holds no
       // sockets (a socketOnly group no stores), so the aggregate sets cannot
       // smuggle in the opposite direction.
+      const subsetOf = (small: ReadonlySet<string>, big: ReadonlySet<string>): boolean => [...small].every((d) => big.has(d));
+      const pairBridge =
+        intersects(aStore, bSocket) || intersects(bStore, aSocket);
       const crossBridge =
         crossOnly &&
-        ((a.storeOnly && intersects(a.store, b.socket)) || (b.storeOnly && intersects(b.store, a.socket)));
+        pairBridge &&
+        ((a.storeOnly && intersects(a.store, b.socket) && subsetOf(b.socket, a.store)) ||
+          (b.storeOnly && intersects(b.store, a.socket) && subsetOf(a.socket, b.store)));
       if (!completeBridge && !crossBridge) continue;
       if (completeBridge || crossBridge) {
         // F-10: union by the roots resolved for this pair, not by raw indices
@@ -481,7 +486,7 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
   for (const key of keys) {
     const kind = key.slice(0, key.indexOf(":"));
     const path = key.slice(key.indexOf(":") + 1);
-    if (kind === "driver" || kind === "control" || kind === "socket") {
+    if (kind === "driver" || kind === "control") {
       const name = basename(path);
       // F-4: generic realm.sock never bridges by directory; only the canonical
       // driver/control sockets do (realm.sock still groups by exact key).

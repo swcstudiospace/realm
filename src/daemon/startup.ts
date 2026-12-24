@@ -483,6 +483,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         monotonicNow: deps.monotonicNow,
         audit,
       });
+      // F-11: dedupe only within one scope. A file recreated between scopes
+      // and removed again in the bounded scope is a distinct removal and must
+      // be counted/audited again, not suppressed by the full scope's key.
+      seenOkPaths.clear();
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - deps.monotonicNow()));
       const boundedDeadlineMs = boundedRemainingMs === 0 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor(boundedRemainingMs / 2)));
       const sweptBounded =
@@ -499,7 +503,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               excludeDirs: boundedExcludeDirs,
               audit,
             });
-      tempFilesRemoved = new Set([...sweptFull.removed, ...sweptBounded.removed].map((entry) => canonicalOr(entry.path))).size;
+      tempFilesRemoved = sweptFull.removed.length + sweptBounded.removed.length;
       truncated = sweptFull.truncated || sweptBounded.truncated;
       unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots];
       sweepFinished = true;
@@ -582,7 +586,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   deps.onReport({
     containerIds,
     containersRemoved: reaped.counts.removed,
-    recordsDeleted: reaped.counts.deleted + reaped.counts.quarantined,
+    recordsDeleted: reaped.counts.deleted,
     recordsQuarantined: reaped.counts.quarantined,
     quarantinePruned,
     adopted: reaped.counts.adopted,
@@ -625,7 +629,7 @@ function failedStartReport(failure: {
   return {
     containerIds: failure.containerIds,
     containersRemoved: failure.reaped?.counts.removed ?? failure.containerIds.length,
-    recordsDeleted: (failure.reaped?.counts.deleted ?? 0) + (failure.reaped?.counts.quarantined ?? 0),
+    recordsDeleted: failure.reaped?.counts.deleted ?? 0,
     recordsQuarantined: failure.reaped?.counts.quarantined ?? 0,
     quarantinePruned: 0,
     adopted: failure.reaped?.counts.adopted ?? 0,
@@ -862,7 +866,7 @@ export function sweepRootsOf(
     bound.push(pinned);
     roots.push(pinned.realPath);
   }
-  return { roots, failureCodes, failureByRoot };
+  return { roots, failureCodes: failureByRoot.map((failure) => failure.code), failureByRoot };
 }
 
 // The canonical spelling of a root that did not bind, so the same root names the same failure in every scope.
