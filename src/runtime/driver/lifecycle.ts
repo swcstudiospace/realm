@@ -683,18 +683,16 @@ export class DriverLifecycle {
         // like any other non-record value below, never unevidenced.
         if (Array.isArray(value)) return true;
         if (isRecord(value)) {
-          // F-5: only a capability field carrying a FAILING value is evidenced:
-          // a Cap* spelling (any case) whose mask is malformed or sets a bit.
-          // An unrelated non-empty field, or a Cap* mask that is all zeros,
-          // proves nothing liveCapabilityFailures counted as a failure, so it
-          // must not block the stopped-container deferral. A record with no
-          // such field -- the placeholder synthesized when no Cap line was
-          // read -- is unevidenced.
+          // Only a wholly absent/empty placeholder record (no Cap* field at
+          // all, synthesized when no Cap line was read) is unevidenced. Any
+          // Cap* field actually present with a non-empty value -- even an
+          // all-zero mask in an otherwise partial/malformed record, which
+          // liveCapabilityFailures fails -- is evidenced and fails closed.
           return Object.entries(value).some(([name, entry]) => {
             if (!/^cap(?:inh|prm|eff|bnd|amb)$/i.test(name)) return false;
             if (typeof entry === "string") {
               const mask = entry.trim();
-              return mask !== "" && !/^0+$/.test(mask);
+              return mask !== "";
             }
             return entry !== undefined && entry !== null;
           });

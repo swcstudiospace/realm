@@ -803,7 +803,7 @@ export function sweepRootsOf(
           // here, matching the failed-root branch below: its fallback
           // spelling may lexically fall inside the dropped root without
           // naming the same place.
-          const entryCanon = entryRoot === undefined ? null : (tryCanonical(entryRoot) ?? canonicalOr(entryRoot));
+          const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
           if (entryCanon !== null && isInsideRoot(earlier, entryCanon)) {
             failureByRoot.splice(i, 1);
           }
@@ -827,8 +827,8 @@ export function sweepRootsOf(
       // spelling (canonicalOr would fall back to its candidate spelling, whose
       // lexical containment and device stats need not name the same place),
       // so it is never retroactively dropped as covered.
-      const canonical = tryCanonical(failure.root) ?? canonicalOr(failure.root);
-      if (!isInsideRoot(pinned, canonical)) continue;
+      const canonical = tryCanonical(failure.root);
+      if (canonical === null || !isInsideRoot(pinned, canonical)) continue;
       let relation = deviceRelation(effectiveDeviceOf, pinned.realPath, canonical);
       if (!relation.known) relation = deviceRelation(effectiveDeviceOf, pinned.realPath, dirname(canonical));
       if (relation.known && relation.same) {

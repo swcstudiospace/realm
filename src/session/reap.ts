@@ -129,10 +129,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
   for (const entry of plan.deleted) {
     try {
-      // Verdict-failed records (a refused container, security causes included)
-      // are hard-deleted: quarantine must not preserve a refused session record
-      // where an operator restore would re-expose it as a live record.
-      if (deps.quarantine !== undefined && entry.cause !== "verdict-failed") {
+      if (deps.quarantine !== undefined) {
         deps.quarantine(entry.sessionId);
         quarantined.push(entry);
       } else {

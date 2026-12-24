@@ -524,9 +524,9 @@ export class SessionStore {
       const viaDir = join(PROC_FD_DIR, String(fd));
       let examined = 0;
       const dirHandle = opendirSync(viaDir, { bufferSize: 64 });
+      let exhausted = false;
+      let truncated = false;
       try {
-        let exhausted = false;
-        let truncated = false;
         for (;;) {
           { let pastDeadline = false; try { pastDeadline = isPastDeadline(); } catch { truncated = true; break; } if (pastDeadline && examined > 0) { truncated = true; break; } }
           const entry = dirHandle.readSync();
