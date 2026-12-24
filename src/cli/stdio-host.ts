@@ -354,8 +354,6 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
   let tornDown: Promise<void> | null = null;
   const teardown = (): Promise<void> => {
     tornDown ??= (async (): Promise<void> => {
-      // No late roots reply may boot the driver once teardown began.
-      session.ending = true;
       if (rootsWait !== null) {
         input.timers.clear(rootsWait);
         rootsWait = null;

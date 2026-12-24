@@ -116,7 +116,6 @@ async function handleLine(
   dispatcher: Pick<ToolDispatcher, "call">,
   send: Sender,
   diagnose: Diagnose,
-  isOutputFailed?: () => boolean,
 ): Promise<void> {
   const text = line.replace(/\r$/, "");
   if (text.trim() === "") {
@@ -204,11 +203,6 @@ async function handleLine(
       send(failure(id, INTERNAL_ERROR, "tool dispatch failed"));
       return;
     }
-    // The output failed while the call was in flight: the effect has happened, but no reply is written
-    // to a broken stream (the write would error again and add noise, not a delivery).
-    if (isOutputFailed?.() === true) {
-      return;
-    }
     send(success(id, outcome));
     return;
   }
@@ -258,12 +252,12 @@ export async function runAcpAgent(options: AcpAgentOptions): Promise<void> {
         if (outputState.failed) {
           return;
         }
-        await handleLine(part, dispatcher, send, diagnose, () => outputState.failed);
+        await handleLine(part, dispatcher, send, diagnose);
       }
     }
     buffer += decoder.end();
     if (!outputState.failed && buffer.replace(/\r$/, "").trim() !== "") {
-      await handleLine(buffer, dispatcher, send, diagnose, () => outputState.failed);
+      await handleLine(buffer, dispatcher, send, diagnose);
     }
   } catch (error: unknown) {
     // Destroying the input ends the read with an error of its own; only that one is expected here.

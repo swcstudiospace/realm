@@ -3,7 +3,7 @@
 // UTF-8 is emitted as it is (`encoding: "utf8"`); any other content is emitted as base64 (`encoding: "base64"`).
 
 import { Buffer } from "node:buffer";
-import { ERROR_CATALOGUE, makeRealmError, RealmError } from "../core/errors.js";
+import { makeRealmError } from "../core/errors.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 
 interface PresentedRead {
@@ -36,9 +36,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 // { type: "Buffer", data: number[] }. Any other shape is refused.
 function bytesOf(content: unknown): Uint8Array {
   if (content instanceof Uint8Array) {
-    if (content.length > MAX_READ_BYTES) {
-      throw makeRealmError("SCHEMA_INVALID");
-    }
     return content;
   }
   if (isRecord(content) && Object.keys(content).includes("type") && Object.keys(content).includes("data")) {
@@ -105,7 +102,7 @@ function utf8Of(bytes: Uint8Array, truncated: boolean): string | null {
   if (!truncated) {
     return null;
   }
-  for (let trim = 1; trim <= 3 && trim <= bytes.length; trim += 1) {
+  for (let trim = 1; trim <= 3 && trim < bytes.length; trim += 1) {
     if (!isIncompleteTail(bytes.subarray(bytes.length - trim))) {
       continue;
     }
@@ -123,25 +120,7 @@ export function presentOutcome(outcome: ToolOutcome): PresentedOutcome {
     return outcome;
   }
   const { content, sha256, truncated } = outcome.value;
-  let bytes: Uint8Array;
-  try {
-    bytes = bytesOf(content);
-  } catch (error: unknown) {
-    // A malformed or oversized wire Buffer is a structured refusal, never a throw out of a surface
-    // (MCP toolCallResult, ACP handleLine): both callers turn this into a reply carrying the catalogue code.
-    if (!(error instanceof RealmError)) {
-      throw error;
-    }
-    const entry = ERROR_CATALOGUE[error.code];
-    return {
-      outcome: "refused",
-      tool: "read",
-      code: error.code,
-      retryable: entry.retryable,
-      state: "refused",
-      reason: entry.reason,
-    };
-  }
+  const bytes = bytesOf(content);
   const text = utf8Of(bytes, truncated);
   return {
     outcome: "done",

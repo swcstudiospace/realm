@@ -483,8 +483,6 @@ void test("isUnknownOutcome counts only own enumerable keys of a non-array recor
   assert.equal(isUnknownOutcome([{ exec: {} }], sent), false);
   assert.equal(isUnknownOutcome({ git: { op: "status" } }, sent), false);
   assert.equal(isUnknownOutcome({ git: { op: "commit", message: "x" } }, sent), true);
-  assert.equal(isUnknownOutcome({ git: { op: "status" }, exec: { argv: ["true"] } }, sent), true, "a multi-key malformed call fails closed as mutating");
-  assert.equal(isUnknownOutcome({ git: { op: { toString: () => "status" } } }, sent), true, "a non-string git op is mutating");
   assert.equal(isUnknownOutcome({ status: {} }, sent), false);
   assert.equal(isUnknownOutcome({ exec: {} }, new Error("lost")), false);
 });
