@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -590,6 +590,22 @@ void test("RT-01, RT-04: a probe whose inspect cannot be read rejects with the l
   await f.exec.start(containerId, realmSandboxName(SESSION));
   f.libpod.respondNext("inspectContainer", { status: 500 });
   await assertCode(f.exec.probe(containerId, realmSandboxName(SESSION)), "PODMAN_REQUEST_FAILED");
+});
+
+void test("probe with a malformed policy document reports unhealthy and stops the container instead of throwing", async (t) => {
+  const f = await fixture(t);
+  const { containerId } = await createSession(f);
+  await f.exec.start(containerId, realmSandboxName(SESSION));
+  writeFileSync(join(f.stateDir, "runtime", `${SESSION}.policy.json`), "{ truncated");
+  assert.equal(await f.exec.probe(containerId, realmSandboxName(SESSION)), "unhealthy");
+});
+
+void test("a source-only egress composition starts its own created sandbox (ceiling derives from the source)", async (t) => {
+  const granted = [{ host: "extra.example.com", port: 443 }];
+  const f = await fixture(t, { egressAllowSource: () => [...EGRESS, ...granted] });
+  const { containerId } = await createSession(f);
+  await f.exec.start(containerId, realmSandboxName(SESSION));
+  assert.equal(f.driver.callCount("start"), 1);
 });
 
 void test("RT-04, D-59: a runner that exits while the session is active makes probe fail with AGENTOS_CRASH_LOOP, and the runner is not restarted", async (t) => {

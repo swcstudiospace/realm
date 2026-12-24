@@ -73,6 +73,7 @@ const RETRYABLE_TRUE: readonly ErrorCode[] = [
   "AUDIT_WRITE_FAILED",
   "OPENSHELL_GATEWAY_LOST",
   "LEASE_HELD",
+  "PODMAN_REQUEST_FAILED",
 ];
 
 // D-10, amended by plan 01-06, the 2026-10-22 closure and phase 14 (AUDIT_OUTCOME_UNKNOWN: it only labels a

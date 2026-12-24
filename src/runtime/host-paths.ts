@@ -1,7 +1,7 @@
 // Host path rules shared by the CLI and the runtime. Every function takes its environment
 // or inputs as parameters; this module reads no host environment of its own.
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeRealmError } from "../core/errors.js";
@@ -45,10 +45,23 @@ export function readHostRuntime(
 // The Podman API socket to dial: an absolute REALM_PODMAN_SOCKET, else the rootless socket under an absolute
 // XDG_RUNTIME_DIR, else the system socket when the operator opted into a rootful engine (REALM_ALLOW_ROOTFUL_PODMAN=1).
 // Otherwise there is no socket path to report (OQ-P3-13). The probe (podman-probe.ts) dials the same path.
-export function podmanSocketPath(env: EnvironmentLike): string | undefined {
+export function podmanSocketPath(
+  env: EnvironmentLike,
+  uid: number | undefined = process.getuid?.(),
+): string | undefined {
   const override = env["REALM_PODMAN_SOCKET"];
   if (override !== undefined) {
-    if (!isAbsolute(override)) {
+    // The override must stay inside the user's own runtime directory (or be the rootful system
+    // socket under its explicit opt-in): an attacker-controlled socket elsewhere in the
+    // filesystem would otherwise be dialled as the privileged Podman engine.
+    const xdg = env["XDG_RUNTIME_DIR"];
+    const runtimeDir =
+      xdg !== undefined && isAbsolute(xdg) ? xdg : uid === undefined ? undefined : `/run/user/${String(uid)}`;
+    const prefix = runtimeDir === undefined ? undefined : runtimeDir === "/" ? "/" : `${runtimeDir}/`;
+    const confined =
+      prefix !== undefined && override.startsWith(prefix) && !override.split("/").includes("..") && !override.includes("\0");
+    const rootfulSystem = env["REALM_ALLOW_ROOTFUL_PODMAN"] === "1" && override === "/run/podman/podman.sock";
+    if (!isAbsolute(override) || (!confined && !rootfulSystem)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     return override;
@@ -66,7 +79,13 @@ export function podmanSocketPath(env: EnvironmentLike): string | undefined {
 export function withRuntimeDirFallback(
   env: EnvironmentLike,
   uid: number | undefined = process.getuid?.(),
-  isDirectory: (path: string) => boolean = existsSync,
+  isDirectory: (path: string) => boolean = (path) => {
+    try {
+      return lstatSync(path).isDirectory();
+    } catch {
+      return false;
+    }
+  },
 ): EnvironmentLike {
   const current = env["XDG_RUNTIME_DIR"];
   if ((current !== undefined && isAbsolute(current)) || uid === undefined) {

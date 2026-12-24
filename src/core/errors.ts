@@ -283,7 +283,7 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
     },
     PODMAN_REQUEST_FAILED: {
       reason: "The Podman engine answered but failed the request with a server error.",
-      retryable: false,
+      retryable: true,
     },
   });
 

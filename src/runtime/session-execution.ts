@@ -223,7 +223,7 @@ export class SessionExecution implements ExecutionService {
   constructor(options: SessionExecutionOptions) {
     this.egressAllow = validateEgressAllow(options.egressAllow);
     this.egressAllowSource = options.egressAllowSource;
-    this.egressCeiling = options.egressCeiling ?? (() => this.egressAllow);
+    this.egressCeiling = options.egressCeiling ?? (() => this.egressAllowSource?.() ?? this.egressAllow);
     this.libpod = options.libpod;
     this.runner = options.runner;
     this.readProcStatus = options.readProcStatus ?? readHostProcStatus;
@@ -347,13 +347,22 @@ export class SessionExecution implements ExecutionService {
     if (outdated.length === 0) {
       return;
     }
-    if (!(await this.deleteNamedSandbox(sandbox))) {
-      throw makeRealmError("AGENTOS_STOP_FAILED");
-    }
+    // Remove the labelled containers first: the gateway delete force-removes them itself, so
+    // removing afterwards would 404 on already-gone ids, and a not-found gateway delete must
+    // not strand orphaned labelled containers. A removal failure is reported after both steps.
+    let removeCause: ErrorCode | undefined;
     for (const { id } of outdated) {
-      await this.libpod.removeContainer(id, { force: true });
+      try {
+        await this.libpod.removeContainer(id, { force: true });
+      } catch (error) {
+        removeCause ??= catalogueCodeOf(error);
+      }
     }
+    await this.deleteNamedSandbox(sandbox);
     this.deletedSandboxes.delete(sandbox);
+    if (removeCause !== undefined) {
+      throw makeRealmError("AGENTOS_STOP_FAILED", removeCause);
+    }
   }
 
   // Healthy only when the container runs and AgentOS reports alive. An unhealthy answer is a false result. A
@@ -381,10 +390,20 @@ export class SessionExecution implements ExecutionService {
     if (!isRunning(inspect)) {
       return "unhealthy";
     }
-    if (holdsEgressBeyond(this.config.stateDir, sessionId, this.egressCeiling())) {
+    let beyond = false;
+    try {
+      beyond = holdsEgressBeyond(this.config.stateDir, sessionId, this.egressCeiling());
+    } catch {
+      beyond = true;
+    }
+    if (beyond) {
       // A grant ended or the policy tightened under a running sandbox. Stopping it ends the egress now; a stop that fails
       // still reports unhealthy, so the session leaves service either way.
-      await this.containerStep(containerId, "stop");
+      try {
+        await this.containerStep(containerId, "stop");
+      } catch {
+        // Best effort: unhealthy either way.
+      }
       return "unhealthy";
     }
     return (await agentos.check()) ? "healthy" : "unhealthy";
@@ -631,14 +650,19 @@ export class SessionExecution implements ExecutionService {
         inspect === null
           ? null
           : conformanceFailures(inspect, binding, { readOciConfig: this.readOciConfig, readProcStatus: this.readProcStatus });
-      if (failed?.length === 0 && inspect !== null) {
-        recordScratchDir(this.config.stateDir, binding.sessionId, inspect);
-      }
     } catch (error) {
       failed = null;
       inspectCause = catalogueCodeOf(error);
     }
     if (failed?.length === 0) {
+      // Scratch bookkeeping for the disk budget is best-effort: it must not veto a conforming container.
+      try {
+        if (inspect !== null) {
+          recordScratchDir(this.config.stateDir, binding.sessionId, inspect);
+        }
+      } catch {
+        // Logged nowhere and fatal nowhere: the budget reads a missing record as zero.
+      }
       return;
     }
     let removeCause: ErrorCode | undefined;
