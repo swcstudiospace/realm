@@ -50,15 +50,17 @@
 //
 // On a host whose kernel reports Landlock ABI < 5 the CONNECT grant cannot exist (the right
 // itself arrived with ABI 5), so the rules are built identically minus the CONNECT leg — the
-// owner-ruled adaptation for ABI 4 hosts (P-SPE-26, 2026-12-15). The same reduction applies
-// on a kernel that reports ABI >= 5 without implementing the right: the right is not in
-// mainline Landlock (net rights there are TCP bind/connect only), so an ABI >= 5 kernel can
-// still refuse a ruleset carrying it with EINVAL — Texas's kernel 7.0 (ABI 8) is exactly
-// that case. There the caller probes the right itself (the launcher's --probe-connect-unix
+// owner-ruled adaptation for ABI 4 hosts (P-SPE-26, 2026-12-15). The owner extended it
+// (2026-12-23) to a kernel that reports ABI >= 5 without implementing the right: the right
+// is not in mainline Landlock (net rights there are TCP bind/connect only), so such a kernel
+// refuses a ruleset carrying it with EINVAL, and failing closed would refuse every session
+// on it. There the caller probes the right itself (the launcher's --probe-connect-unix
 // mode) and passes the answer in as landlockConnectUnix; the leg is included only when the
-// probe reports the right. Either reduction is never silent: the available result carries
-// the probed landlockAbi and whether CONNECT confinement is active (connect), and the
-// caller records both in the session's admission audit line.
+// probe reports the right. In either reduced profile Landlock does not restrict unix-socket
+// connect, so the broker path is not the only dialable route to the daemon and the daemon's
+// per-frame capability gate is the control. The reduction is never silent: the available
+// result carries the probed landlockAbi and whether CONNECT confinement is active
+// (connect), and the caller records both in the session's admission audit line.
 
 import { isAbsolute, posix } from "node:path";
 import { SchemaInvalidError } from "../../contract/validate.js";

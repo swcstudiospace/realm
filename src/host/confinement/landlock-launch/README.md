@@ -32,8 +32,9 @@ the session's admission audit line records the reduced profile.
 
 `--probe-connect-unix` prints `1` when the running kernel implements the unix-socket
 CONNECT right — a ruleset handling only `LANDLOCK_ACCESS_NET_CONNECT_UNIX` can be
-created — and `0` when it does not, exiting 0 either way (absence of the right is an
-answer, not a failure). The ABI number alone does not imply the right: it is not in
+created — and `0` when the kernel refuses it with `EINVAL`, exiting 0 either way (absence
+of the right is an answer, not a failure; any other error exits 97, and `realm ssh-session`
+refuses the session). The ABI number alone does not imply the right: it is not in
 mainline Landlock, so a kernel can report ABI 5 or later while refusing that ruleset
 with EINVAL. On an ABI 5-or-later host `realm ssh-session` probes the right through this
 mode as well, and builds its rules without the CONNECT leg when the answer is `0` — the

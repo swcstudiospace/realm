@@ -343,10 +343,11 @@ static int probe_abi(void) {
  * accepted it. The ABI number alone does not imply the right: it is not in
  * mainline Landlock (net rights there are TCP bind/connect only), so a kernel
  * can report ABI >= 5 while refusing this ruleset with EINVAL. Returns 1 when
- * creation succeeds, 0 when it fails for any reason — an unimplementable
- * right is simply absent, and the caller drops the CONNECT leg (visibly, on
- * its own record) instead of building rules whose ruleset creation would
- * fail closed at launch time.
+ * creation succeeds and 0 when the kernel refuses it with EINVAL, its answer
+ * for an unknown access right: the caller then drops the CONNECT leg (visibly,
+ * on its own record) instead of building rules whose ruleset creation would
+ * fail closed at launch time. Any other error says nothing about the right,
+ * so it fails the probe and no reduced profile is chosen on it.
  */
 static int probe_connect_unix(void) {
 	struct landlock_ruleset_attr attr = {
@@ -354,6 +355,9 @@ static int probe_connect_unix(void) {
 	};
 	int ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0);
 	if (ruleset_fd == -1) {
+		if (errno != EINVAL) {
+			fail_with_errno("unix CONNECT probe failed");
+		}
 		return 0;
 	}
 	close(ruleset_fd);
