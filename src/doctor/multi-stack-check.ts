@@ -247,13 +247,17 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     }
   }
   for (const line of records) {
-    const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+) ([\s\S]*?)\s*$/.exec(line);
+    // Greedy remainder after exactly one separator: trailing spaces in the
+    // path are preserved, and a path joined from continuation lines is used
+    // whole (exact inode match), not truncated to its first fragment.
+    const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+) ([\s\S]*)$/.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
-    // F-56: a path joined from continuation lines contains a newline; matching
-    // its truncated prefix could resolve an inode to another tree's socket and
-    // bridge two stacks, so skip the record entirely (per-process fallback).
-    if (inode === undefined || path === undefined || path.includes("\n") || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {
+    // F-3: a newline-joined path resolves by its exact inode to the whole
+    // joined path; skipping it split one stack into per-process fallbacks.
+    // Truncated-fragment bridging is prevented by the strict RECORD_START
+    // joining above, not by dropping newline paths.
+    if (inode === undefined || path === undefined || path === "" || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {
       continue;
     }
     paths.set(inode, path);
@@ -399,8 +403,17 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       const completeBridge =
         a.complete && b.complete &&
         [...pairwiseDirs].some((dir) => a.store.has(dir) && a.socket.has(dir) && b.store.has(dir) && b.socket.has(dir));
-      if (!crossOnly && !completeBridge) continue;
-      if (pairwiseDirs.size > 0) {
+      // F-2: crossOnly needs the pairwise intersection in the crossOnly
+      // direction itself (storeOnly member's store with socketOnly member's
+      // socket, between these two processes), not any pairwise intersection:
+      // the aggregate flags can be set by other members while this pair
+      // shares only the opposite-direction directory.
+      const crossBridge =
+        crossOnly &&
+        ((a.storeOnly && [...aStore].some((dir) => bSocket.has(dir))) ||
+          (b.storeOnly && [...bStore].some((dir) => aSocket.has(dir))));
+      if (!completeBridge && !crossBridge) continue;
+      if (completeBridge || crossBridge) {
         // F-10: union by the roots resolved for this pair, not by raw indices
         // whose root may have changed during earlier inner-loop unions.
         union(ra, rb);

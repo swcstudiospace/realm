@@ -260,8 +260,11 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
             return past;
           },
         });
-        if (typeof pruned !== "number" || !Number.isFinite(pruned) || pruned < 0) throw makeRealmError("SCHEMA_INVALID");
-        quarantinePruned = pruned;
+        // F-7: a void-returning pruneQuarantine double (Partial store seam,
+        // JS caller) pruned nothing we can count; treat undefined as 0
+        // instead of failing maintenance where an absent prune counts none.
+        if (pruned !== undefined && (typeof pruned !== "number" || !Number.isFinite(pruned) || pruned < 0)) throw makeRealmError("SCHEMA_INVALID");
+        quarantinePruned = pruned ?? 0;
         if (pruneHitDeadline) {
           failures += 1;
           failureCodes.push("STARTUP_BUDGET_EXCEEDED");
@@ -743,17 +746,12 @@ export function sweepRootsOf(
       } else if (relation.same) { covered = true; break; }
     }
     if (covered) {
-      // F-2: a covered root whose device relation to another earlier root was
-      // unreadable still counts that unknown relation once per code: same-device
-      // coverage by one root does not prove the other relation, so the failure
-      // must not be silently dropped with the covered root.
-      const coveredCodes = new Set<string>();
-      for (const failure of pendingFailures) {
-        if (coveredCodes.has(failure.code)) continue;
-        coveredCodes.add(failure.code);
-        failureCodes.push(failure.code);
-        failureByRoot.push({ root: pinned.realPath, code: failure.code });
-      }
+      // F-1: same-device coverage by another bound root already reaches this
+      // root, so a pending unreadable relation to a different earlier root
+      // adds no failure for the covered child: where that earlier root also
+      // contains the covering root, its own unreadable relation was already
+      // counted against the covering root (D-1401). Recording it again under
+      // the child's realPath would count one unreadable relation twice.
       continue;
     }
     // Retroactively drop earlier roots this root covers on same device, with their failures.
@@ -770,7 +768,11 @@ export function sweepRootsOf(
           // symlink spelling canonicalizes to earlier.realPath even when its
           // stored spelling differs, so it is dropped with its covered root.
           const entryRoot = failureByRoot[i]?.root;
-          if (entryRoot !== undefined && canonicalOr(entryRoot) === earlier.realPath) {
+          // F-6: drop entries nested inside the covered earlier root too, not
+          // only entries spelled exactly at it: a covered child's entry is
+          // recorded under the child's realPath, and equality alone left its
+          // code behind after the earlier root was dropped.
+          if (entryRoot !== undefined && isInsideRoot(earlier, canonicalOr(entryRoot))) {
             failureByRoot.splice(i, 1);
           }
         }

@@ -355,8 +355,11 @@ export class SessionStore {
         // F-18: retention runs from the quarantine time; an unstamped dest would
         // silently fall back to the record's original mtime and be prunable at
         // once. Fail the quarantine (source stays in place) instead.
-        unlinkDestIfOurs();
+        // F-4: restore source times before unlinking the dest link: a crash
+        // after unlink but before restore would leave the live record's
+        // mtime permanently stamped.
         restoreSourceTimes();
+        unlinkDestIfOurs();
         throw makeRealmError("CLEANUP_FAILED");
       }
       // F-8: fsync the quarantine directory BEFORE unlinking the source, so
@@ -365,8 +368,8 @@ export class SessionStore {
       try {
         fsyncSync(quarantineFd);
       } catch {
-        unlinkDestIfOurs();
         restoreSourceTimes();
+        unlinkDestIfOurs();
         throw makeRealmError("CLEANUP_FAILED");
       }
       // F-47: if the source unlink fails after the link/copy and stamp, drop
@@ -375,8 +378,8 @@ export class SessionStore {
       try {
         unlinkSync(sourceVia);
       } catch {
-        unlinkDestIfOurs();
         restoreSourceTimes();
+        unlinkDestIfOurs();
         throw makeRealmError("CLEANUP_FAILED");
       }
       try {
