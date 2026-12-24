@@ -185,7 +185,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const quarantineFn = deps.store.quarantine;
     reaped = await reapStartupSelective({
       store: deps.store,
-      ...(quarantineFn === undefined ? {} : { quarantine: (sessionId: string): void => { if (typeof quarantineFn !== "function") throw makeRealmError("SCHEMA_INVALID"); quarantineFn(sessionId); } }),
+      ...(quarantineFn === undefined ? {} : { quarantine: (sessionId: string): void => { if (typeof quarantineFn !== "function") throw makeRealmError("SCHEMA_INVALID"); quarantineFn.call(deps.store, sessionId); } }),
       stateDir: deps.stateDir,
       listCandidates: deps.reap.listCandidates,
       verdict: deps.reap.verdict,
