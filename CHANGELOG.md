@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.58] - 2026-12-24
+
+### Fixed
+- fix(security): the review step ignores PR-supplied Bun config (#472) (75afe5ec)
+
 ## [0.18.57] - 2026-12-24
 
 ### Maintenance
