@@ -777,6 +777,33 @@ void test("a renewal that fails keeps the unexpired token in use; once it has ex
   assert.equal(framesOf(stub, "tool").length, 2);
 });
 
+void test("a renewal whose reply is lost does not resurrect the superseded token; the next call attaches afresh", async (t) => {
+  const selection = projectSelection(t);
+  let attaches = 0;
+  const stub = await startStub(t, (request) => {
+    if (request.method === "capability-attach") {
+      attaches += 1;
+      if (attaches === 2) {
+        return "garbage\n";
+      }
+      return encodeReply({
+        id: request.id,
+        result: { mode: "enforce", token: attaches === 1 ? TOKEN_ONE : TOKEN_TWO, expiresAt: NOW_MS / 1000 + 3600 },
+      });
+    }
+    return encodeReply({ id: request.id, result: DONE });
+  });
+  const clock = { ms: NOW_MS };
+  const client = connectDaemon(stub.socketPath, selection, { host: "claude", now: () => clock.ms });
+  await client.call({ status: {} });
+  clock.ms = NOW_MS + (3600 - 60) * 1000;
+  await assert.rejects(client.call({ status: {} }), assertRealmError("SCHEMA_INVALID"));
+  assert.equal(framesOf(stub, "tool").length, 1, "the superseded token is not presented after the lost renewal reply");
+  await client.call({ status: {} });
+  assert.deepEqual(framesOf(stub, "tool").map(tokenMember), [TOKEN_ONE, TOKEN_TWO]);
+  assert.equal(framesOf(stub, "capability-attach").length, 3);
+});
+
 void test("a stale session refusal attaches again and resends the call once", async (t) => {
   const selection = projectSelection(t);
   const stale = JSON.stringify({ id: 0, error: { code: "POLICY_DENIED", causeCode: "CAPABILITY_SESSION_STALE" } });

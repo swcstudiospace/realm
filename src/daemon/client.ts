@@ -356,6 +356,11 @@ export function connectDaemon(
     offUntilMs: 0,
     pending: undefined,
   };
+  // Errors that never received a daemon reply (transport failures from sendRequest). A reply error is proof the
+  // daemon answered, so an attach that failed that way demonstrably did not establish a new token; a transport
+  // failure after a minting send is not proof, and the renewal fallback must not treat the held token as live.
+  const transportFailures = new WeakSet<object>();
+  let mintUncertain = false;
 
   // One request over the channel. sendRequest dials a fresh connection per request, so concurrent
   // calls from one client are in flight at the daemon at the same time; nothing here single-flights
@@ -375,10 +380,9 @@ export function connectDaemon(
     try {
       reply = await sendRequest(socketPath, message, { timeoutMs: CONTROL_TIMEOUT_MS[method] });
     } catch (error: unknown) {
-      if (error instanceof RealmError) {
-        throw error;
-      }
-      throw makeRealmError("SCHEMA_INVALID");
+      const failure = error instanceof RealmError ? error : makeRealmError("SCHEMA_INVALID");
+      transportFailures.add(failure);
+      throw failure;
     }
     if (reply.error !== undefined) {
       const { code, causeCode, detail } = reply.error;
@@ -406,6 +410,7 @@ export function connectDaemon(
   // expiry, attaches. Concurrent callers share one attach. The held token is replaced only by an answer from the daemon; a
   // failed attach is thrown as its RealmError unless the held token has not expired yet, which is then used.
   const attach = async (attachAs: HostId): Promise<string | undefined> => {
+    mintUncertain = false;
     const at = now();
     // The SIWS identity, loaded only when the entry injected a loader. Under siws auth the first request
     // carries the address and the daemon answers with a challenge to sign; under label auth the address
@@ -424,22 +429,36 @@ export function connectDaemon(
     let named = true;
     const send = (members: Readonly<Record<string, string>>): Promise<unknown> =>
       request("capability-attach", { ...selected, host: attachAs, ...(named ? { client: clientId } : {}), ...members });
+    // A send that can mint: uncertainty is set before it and cleared only by a received daemon refusal (or by a
+    // reply classifying as off/challenge below), never by a lost or malformed reply.
+    const sendMinting = async (members: Readonly<Record<string, string>>): Promise<unknown> => {
+      mintUncertain = true;
+      try {
+        return await send(members);
+      } catch (error: unknown) {
+        if (!transportFailures.has(error as object)) {
+          mintUncertain = false;
+        }
+        throw error;
+      }
+    };
     const opening = identity === undefined ? {} : { address: identity.address };
     const off = (): void => {
+      mintUncertain = false;
       held.token = undefined;
       held.offUntilMs = at + MODE_OFF_MEMORY_MS;
     };
     const unknownShape = (error: unknown): boolean => error instanceof RealmError && error.code === "SCHEMA_INVALID";
     let answer: unknown;
     try {
-      answer = await send(opening);
+      answer = await sendMinting(opening);
     } catch (error: unknown) {
       if (!unknownShape(error)) {
         throw error;
       }
       named = false;
       try {
-        answer = await send(opening);
+        answer = await sendMinting(opening);
       } catch (bare: unknown) {
         if (!unknownShape(bare)) {
           throw bare;
@@ -451,13 +470,14 @@ export function connectDaemon(
     // A reply that is none of the shapes is SCHEMA_INVALID and is thrown: only the daemon's own refusal means an older daemon.
     let reply = attachReplyOf(answer);
     if (reply.mode === "enforce" && "challenge" in reply) {
+      mintUncertain = false;
       // The confirm step: sign the challenge's exact message bytes and send the signature back. A second
       // challenge, or a challenge with no identity to sign it, is a protocol violation (SCHEMA_INVALID).
       if (identity === undefined) {
         throw makeRealmError("SCHEMA_INVALID");
       }
       const signature = Buffer.from(identity.sign(new TextEncoder().encode(reply.challenge.message))).toString("base64url");
-      const confirmed = await send({
+      const confirmed = await sendMinting({
         address: identity.address,
         requestId: reply.challenge.requestId,
         signature,
@@ -488,9 +508,14 @@ export function connectDaemon(
     }
     held.pending ??= attach(host)
       .catch((error: unknown) => {
-        // A renewal that fails leaves the held token in use for as long as it is valid; the next call asks again.
-        if (held.token !== undefined && now() < held.expiresAtMs) {
+        // Fall back to the held token only when the attach demonstrably did not mint: a received daemon refusal
+        // proves no new token was established. On a lost/malformed reply the mint may have superseded the held
+        // token server-side, so drop it instead of resurrecting it; the next call attaches afresh.
+        if (!mintUncertain && held.token !== undefined && now() < held.expiresAtMs) {
           return held.token;
+        }
+        if (mintUncertain) {
+          held.token = undefined;
         }
         throw error;
       })
@@ -545,7 +570,27 @@ export function connectDaemon(
         if (held.token === token) {
           held.token = undefined;
         }
-        result = await send(await tokenForCall());
+        let fresh: string | undefined;
+        try {
+          fresh = await tokenForCall();
+        } catch {
+          // A concurrent attach that predated this refusal failed: attach afresh rather than failing this call.
+          if (held.token === token) {
+            held.token = undefined;
+          }
+          held.pending = undefined;
+          fresh = await tokenForCall();
+        }
+        if (fresh !== undefined && fresh === token) {
+          // The pending attach resolved to the very token just refused as stale (its fallback): ignore that
+          // result and attach afresh, so the resend never replays a stale token.
+          if (held.token === fresh) {
+            held.token = undefined;
+          }
+          held.pending = undefined;
+          fresh = await tokenForCall();
+        }
+        result = await send(fresh);
       }
       if (!isToolOutcome(result)) {
         throw makeRealmError("SCHEMA_INVALID");

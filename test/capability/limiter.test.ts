@@ -73,3 +73,23 @@ void test("keyed buckets are independent: spending one key's credit leaves anoth
   assert.equal(limiter.take("a"), false);
   assert.equal(limiter.take("b"), true);
 });
+
+void test("keyed buckets are bounded: the least recently used bucket is evicted past the cap", () => {
+  const keyed = createKeyedLimiter(() => 0);
+  assert.equal(drain({ take: () => keyed.take("old") }), 60);
+  for (let index = 0; index < 1024; index += 1) {
+    keyed.take(`k${index}`);
+  }
+  assert.equal(drain({ take: () => keyed.take("old") }), 60, "the evicted bucket starts full again");
+  assert.equal(drain({ take: () => keyed.take("k1023") }), 59, "a recent bucket keeps its spent credit");
+});
+
+void test("forgetPrefix drops one session's buckets and leaves another's untouched", () => {
+  const keyed = createKeyedLimiter(() => 0);
+  const take = (key: string): boolean => keyed.take(key);
+  assert.equal(drain({ take: () => take("attach\u0000s1\u0000claude") }), 60);
+  assert.equal(drain({ take: () => take("attach\u0000s2\u0000claude") }), 60);
+  keyed.forgetPrefix("attach\u0000s1\u0000");
+  assert.equal(drain({ take: () => take("attach\u0000s1\u0000claude") }), 60, "the forgotten bucket starts full again");
+  assert.equal(drain({ take: () => take("attach\u0000s2\u0000claude") }), 0, "the other session's bucket is untouched");
+});
