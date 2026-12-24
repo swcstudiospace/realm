@@ -121,7 +121,7 @@ full-run exit code with that re-run recorded.
    `load("@aspect_rules_js//js:defs.bzl", "js_test")`.
 2. If the rules need a new module, add `bazel_dep(name = ..., version = ...)` with an exact version to
    `MODULE.bazel`.
-3. Run `bazel mod deps` and commit `MODULE.bazel.lock` with the change.
+3. Run `bazel mod deps --lockfile_mode=update` (the committed `.bazelrc` otherwise refuses to rewrite it) and commit `MODULE.bazel.lock` with the change.
 4. Run `bazel test //...` before you push.
 
 ## Lockfile policy
