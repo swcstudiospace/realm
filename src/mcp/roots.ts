@@ -23,12 +23,5 @@ function isInside(root: string, path: string): boolean {
 
 export function workspaceFromRoots(cwd: string, uris: readonly string[]): string {
   const directories = uris.map(directoryOf).filter((path) => path !== null);
-  // Roots are realpaths, so cwd must be realpathed too: a symlinked component in cwd would otherwise read as outside.
-  let realCwd = cwd;
-  try {
-    realCwd = realpathSync(cwd);
-  } catch {
-    // An unresolvable cwd cannot lie inside a realpathed root; the fallbacks below keep it.
-  }
-  return directories.some((root) => isInside(root, realCwd)) ? cwd : (directories[0] ?? cwd);
+  return directories.some((root) => isInside(root, cwd)) ? cwd : (directories[0] ?? cwd);
 }

@@ -477,8 +477,6 @@ interface Session {
   legacyVersion: string | undefined;
   // Whether the client's `initialize` declared the `roots` capability.
   rootsCapable: boolean;
-  // Whether the server has sent its one `roots/list` request; only then is a reply with its id honoured.
-  rootsRequested: boolean;
 }
 
 interface McpServerOptions {
@@ -624,8 +622,7 @@ function readLine(ctx: Context, line: string, output: Writable): Line | null {
     return null;
   }
   if (isRecord(message) && !("method" in message) && message["id"] === ROOTS_REQUEST_ID) {
-    // Only the reply to the server's own roots/list request is honoured; an unsolicited or spoofed frame is dropped.
-    return ctx.session.rootsCapable && ctx.session.rootsRequested ? { kind: "roots", uris: rootUris(message) } : null;
+    return { kind: "roots", uris: rootUris(message) };
   }
   const request = parseRequest(message);
   if (request === null) {
@@ -647,7 +644,7 @@ export function createMcpServer(
   options: McpServerOptions = {},
 ): McpServer {
   const reader = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
-  const ctx: Context = { dispatcher, diagnostics, session: { legacyVersion: undefined, rootsCapable: false, rootsRequested: false } };
+  const ctx: Context = { dispatcher, diagnostics, session: { legacyVersion: undefined, rootsCapable: false } };
   let resolveClosed: () => void = () => undefined;
   let rejectClosed: (error: Error) => void = () => undefined;
   const closed = new Promise<void>((resolve, reject) => {
@@ -667,6 +664,7 @@ export function createMcpServer(
   });
 
   let rootsReported = false;
+  let rootsRequested = false;
   const reportRoots = (uris: readonly string[]): void => {
     if (!rootsReported) {
       rootsReported = true;
@@ -721,33 +719,28 @@ export function createMcpServer(
       }
       return;
     }
-    if (method === "notifications/initialized" && ctx.session.rootsCapable && !ctx.session.rootsRequested && options.onWorkspaceRoots !== undefined) {
-      ctx.session.rootsRequested = true;
+    if (method === "notifications/initialized" && ctx.session.rootsCapable && !rootsRequested && options.onWorkspaceRoots !== undefined) {
+      rootsRequested = true;
       output.write(`${JSON.stringify({ jsonrpc: "2.0", id: ROOTS_REQUEST_ID, method: "roots/list" })}\n`);
     }
   };
 
   const handle = async ({ id, method, params }: ParsedRequest): Promise<void> => {
     if (id === undefined) {
-      // A notification carries no id, so it takes no reply. A notification-only client never handshakes, so it can
-      // offer no roots: report none unless this notification just asked for them.
+      // A notification carries no id, so it takes no reply.
       notified(method, params);
-      if (!ctx.session.rootsRequested && ctx.session.legacyVersion === undefined) {
-        reportRoots([]);
-      }
       return;
     }
     if (method === "initialize") {
       await Promise.allSettled([...pending]);
       writeReply(output, id, await dispatchMethod(ctx, method, params));
-      // A failed handshake (legacyVersion still undefined) can never be asked for roots either.
-      if (!ctx.session.rootsCapable) {
+      if (ctx.session.legacyVersion !== undefined && !ctx.session.rootsCapable) {
         reportRoots([]);
       }
       return;
     }
-    // A client that lists or calls tools without a handshake has no way to be asked for roots; ping included.
-    if (ctx.session.legacyVersion === undefined) {
+    // A client that lists or calls tools without a handshake has no way to be asked for roots.
+    if (ctx.session.legacyVersion === undefined && method !== "ping") {
       reportRoots([]);
     }
     if (method !== "tools/call") {
@@ -781,8 +774,6 @@ export function createMcpServer(
       rejectClosed(makeRealmError("MCP_INPUT_FAILED"));
       return;
     }
-    // Stdin ended without an answer on any other path: the exactly-once report still happens, with no roots.
-    reportRoots([]);
     // Stdin ended: the calls still in flight finish and write their replies before the close
     // resolves.
     await Promise.allSettled([...pending]);

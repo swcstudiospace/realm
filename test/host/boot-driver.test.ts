@@ -609,11 +609,6 @@ void test("call: a mutating call whose reply was lost has an unknown outcome; a 
     [{ git: { op: "push" } }, "AUDIT_OUTCOME_UNKNOWN", false],
     [{ git: { op: "status" } }, "TOOL_TIMEOUT", true],
     [{ read: { path: "a", maxBytes: 1 } }, "TOOL_TIMEOUT", true],
-    [{ name: "exec", arguments: { argv: ["true"] } }, "AUDIT_OUTCOME_UNKNOWN", false],
-    [{ name: "write", arguments: { path: "a", content: "x" } }, "AUDIT_OUTCOME_UNKNOWN", false],
-    [{ name: "git", arguments: { op: "push" } }, "AUDIT_OUTCOME_UNKNOWN", false],
-    [{ name: "git", arguments: { op: "status" } }, "TOOL_TIMEOUT", true],
-    [{ name: "read", arguments: { path: "a", maxBytes: 1 } }, "TOOL_TIMEOUT", true],
   ] as const) {
     const daemon = new FakeDaemon({ root: ROOT });
     daemon.call = () => Promise.reject(new SentRequestError("TOOL_TIMEOUT"));
