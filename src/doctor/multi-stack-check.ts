@@ -142,12 +142,15 @@ function isRealmSocketName(name: string): boolean {
 }
 
 function keyOf(target: string): string | null {
-  // F-16: a descriptor (or resolved unix path) whose bound path was unlinked
-  // names no live identity; never key by the stale " (deleted)" spelling.
-  if (target.endsWith(DELETED_SUFFIX)) {
+  // F-60/F-16: a deleted target names a since-unlinked inode, but a live file
+  // may have been recreated at the same path (un-determinable from the string
+  // alone). A deleted store path still keys by its directory's store identity
+  // so its holder bridges to the stack's sockets instead of falling back to a
+  // per-process key and counting as an extra stack; deleted sockets key nothing.
+  const path = target.endsWith(DELETED_SUFFIX) ? target.slice(0, -DELETED_SUFFIX.length) : target;
+  if (target.endsWith(DELETED_SUFFIX) && !STORE_NAMES.has(basename(path))) {
     return null;
   }
-  const path = target;
   const name = basename(path);
   if (STORE_NAMES.has(name)) {
     return `store:${join(dirname(path), STORE_NAME)}`;
@@ -225,7 +228,10 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+) ([\s\S]*?)\s*$/.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
-    if (inode === undefined || path === undefined || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {
+    // F-56: a path joined from continuation lines contains a newline; matching
+    // its truncated prefix could resolve an inode to another tree's socket and
+    // bridge two stacks, so skip the record entirely (per-process fallback).
+    if (inode === undefined || path === undefined || path.includes("\n") || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {
       continue;
     }
     paths.set(inode, path);
@@ -255,18 +261,10 @@ async function keysOf(
     } catch {
       continue;
     }
-    // A deleted descriptor target names a path that no longer exists: it contributes
-    // no key, so the process falls back to a per-process key instead of grouping by
-    // a stale path.
-    if (target.endsWith(DELETED_SUFFIX)) {
-      continue;
-    }
+    // F-60: deleted targets go through keyOf, which keys a deleted store path
+    // by its directory store identity and drops deleted sockets.
     const socket = SOCKET_TARGET.exec(target);
     const resolved = socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
-    // F-16: the resolved unix path of a since-deleted bound socket is stale too.
-    if (resolved !== undefined && resolved.endsWith(DELETED_SUFFIX)) {
-      continue;
-    }
     const key = keyOf(resolved ?? target);
     if (key !== null) {
       keys.add(key);

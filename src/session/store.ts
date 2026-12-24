@@ -243,12 +243,7 @@ export class SessionStore {
               }
               // A partially written copy must not survive as a valid-looking record,
               // but unlink it only while it is still the inode this attempt made.
-              if (created !== undefined) {
-                try {
-                  const now = lstatIfPresent(destVia);
-                  if (now !== null && now.dev === created.dev && now.ino === created.ino) unlinkSync(destVia);
-                } catch { /* best-effort cleanup of the partial copy */ }
-              }
+              if (created !== undefined) unlinkIfIdentity(destVia, created.dev, created.ino);
               throw copyError;
             }
             if (created !== undefined) destIdentity = created;
@@ -261,10 +256,7 @@ export class SessionStore {
       // Unlink destVia only while it is still the copy this attempt created.
       const unlinkDestIfOurs = (): void => {
         if (destIdentity === undefined) return;
-        try {
-          const now = lstatIfPresent(destVia);
-          if (now !== null && now.dev === destIdentity.dev && now.ino === destIdentity.ino) unlinkSync(destVia);
-        } catch { /* best-effort cleanup of this attempt's copy */ }
+        unlinkIfIdentity(destVia, destIdentity.dev, destIdentity.ino);
       };
       if (copiedBytes !== undefined) {
         // The copy is not atomic like the link: prove it holds exactly the source bytes
@@ -406,9 +398,9 @@ export class SessionStore {
       if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
       return 0;
     }
+    let removed = 0;
     try {
       const viaDir = join(PROC_FD_DIR, String(fd));
-      let removed = 0;
       let examined = 0;
       const dirHandle = opendirSync(viaDir, { bufferSize: 64 });
       try {
@@ -421,13 +413,16 @@ export class SessionStore {
           const via = join(viaDir, entry.name);
           const stale = lstatIfPresent(via);
           if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
-          if (nowMs - stale.mtimeMs > maxAgeMs) {
-            const again = lstatIfPresent(via);
-            if (again === null || again.dev !== stale.dev || again.ino !== stale.ino || again.mtimeMs !== stale.mtimeMs) continue;
-            try { unlinkSync(via); removed += 1; } catch { /* race: leave for next boot */ }
+          if (nowMs - stale.mtimeMs > maxAgeMs && unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs)) {
+            removed += 1;
           }
         }
       } finally { dirHandle.closeSync(); }
+      return removed;
+    } catch {
+      // F-59: a scan failure (directory replaced/vanished mid-prune) is a lost
+      // race under the best-effort contract, not a startup failure; keep the
+      // count removed so far.
       return removed;
     } finally { closeSync(fd); }
   }
@@ -449,6 +444,30 @@ export class SessionStore {
       }
       throw new WriteNotAtomicError(true);
     }
+  }
+}
+
+// F-54: unlinks `via` only after opening the entry O_NOFOLLOW and proving the
+// opened descriptor is the expected inode (and mtime, when given); the unlink
+// runs while that fd-based identity check holds, never on a bare lstat check.
+function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: number): boolean {
+  let fd: number;
+  try {
+    fd = openSync(via, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return false;
+  }
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.dev !== dev || opened.ino !== ino || (mtimeMs !== undefined && opened.mtimeMs !== mtimeMs)) {
+      return false;
+    }
+    unlinkSync(via);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try { closeSync(fd); } catch { /* best-effort close */ }
   }
 }
 

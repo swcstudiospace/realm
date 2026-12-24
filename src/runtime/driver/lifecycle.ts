@@ -692,10 +692,15 @@ export class DriverLifecycle {
       };
       const evidenced = (property: LifecycleProperty): boolean => {
         if (property === "cap-drop") {
-          // A real capability proof (any non-empty Cap value), or a malformed
-          // non-record raw proof, fails closed; a wholly absent or empty
-          // placeholder proof is unevidenced.
-          return capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) || capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect);
+          // F-53: a KernelCaps record the host attach produced at all (even an
+          // empty/incomplete placeholder from a pid read that yielded no Cap
+          // lines) means the cap check was evaluated and found unproven, so it
+          // fails closed; only a wholly absent attached record (no pid to read,
+          // e.g. Pid 0 on a stopped container) leaves the proof unevidenced and
+          // waivable pending restartAdopted's re-verification. A real proof (any
+          // non-empty Cap value) or a malformed non-record raw proof also fails
+          // closed.
+          return "KernelCaps" in attached || capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect);
         }
         const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;
         if (field === undefined) {

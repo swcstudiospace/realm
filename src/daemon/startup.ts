@@ -348,7 +348,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     };
     const coveredByFull = (root: string): boolean => {
       const canon = canonOf(root);
-      return fullCanon.some((full) => full === canon || (containsPath(full, canon) && sameDevice(full, canon)));
+      // F-57: string equality alone is not coverage; the fallback spelling of an
+      // unresolvable path can collide across devices, so equality needs the
+      // same-device check too.
+      return fullCanon.some((full) => (full === canon || containsPath(full, canon)) && sameDevice(full, canon));
     };
     const boundedRoots = ceilingRoots.roots.filter((root) => !coveredByFull(root));
     const boundedCanon = boundedRoots.map((root) => canonicalOr(root));
@@ -373,6 +376,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // scopes, so the bounded sweep cannot re-spend the full remaining budget
       // after the full sweep and starve the audit reconciliation that follows.
       const sweepDeadline = deps.monotonicNow() + Math.max(0, Math.floor((deadline - deps.monotonicNow()) / 2));
+      // F-55: the bounded scope gets its own guaranteed slice of what remains
+      // after the full sweep (half the rest, at least 1ms while any remains),
+      // never the spent shared deadline's 0, so its roots are walked or named
+      // unfinished instead of silently receiving no time.
       const audit = (entry: TempSweepAuditEntry): void => {
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
@@ -394,6 +401,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(sweepDeadline - deps.monotonicNow()))),
         audit,
       });
+      const boundedRemainingMs = Math.max(0, Math.floor(deadline - deps.monotonicNow()));
+      const boundedDeadlineMs = boundedRemainingMs === 0 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor(boundedRemainingMs / 2)));
       const sweptBounded =
         boundedRoots.length === 0
           ? { removed: [], truncated: false, unfinishedRoots: [] as readonly string[], errors: [] as readonly ErrorCode[] }
@@ -401,7 +410,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               now: deps.now(),
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
-              deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(sweepDeadline - deps.monotonicNow()))),
+              deadlineMs: boundedDeadlineMs,
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               excludeDirs: boundedExcludeDirs,
               audit,
@@ -649,8 +658,10 @@ export function sweepRootsOf(
       }
       if (coveredByBound) continue;
       failureCodes.push(codeOf(error));
-      failureByRoot.push({ root: canonical, code: codeOf(error) });
-      roots.push(canonical);
+      // F-58: report/sweep the configured candidate spelling, not its resolved
+      // target (canonical is only for the containment/device checks above).
+      failureByRoot.push({ root: candidate, code: codeOf(error) });
+      roots.push(candidate);
       continue;
     }
     let covered = false;
