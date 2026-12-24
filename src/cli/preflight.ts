@@ -136,7 +136,7 @@ function parsePreflightArgs(words: readonly string[]): PreflightArgs | undefined
     if (word === "--host") {
       const named = words[index + 1];
       index += 1;
-      const known = HOST_IDS.find((id) => id === named && HOST_RUNTIMES[id].integration === "mcp-config");
+      const known = HOST_IDS.find((id) => id === named && HOST_RUNTIMES[id].integration === "mcp-config" && HOST_RUNTIMES[id].recipe !== null);
       if (host !== undefined || known === undefined) {
         return undefined;
       }
