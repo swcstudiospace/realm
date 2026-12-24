@@ -3,7 +3,7 @@
 // supplies the container seams, the store and the hydration; this module owns the order of the steps, their shared budget
 // and the report they produce (CRASH-01, CRASH-02, CRASH-04).
 
-import { lstatSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { reconcileAuditLogs } from "../audit/reconcile.js";
@@ -294,8 +294,9 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     sweepRootList = [...fullRoots.roots, ...boundedRoots];
     // A root present in both scopes fails to bind only once: count a ceiling failureCode
     // only for a root the full scope does not already carry.
+    const fullFailureRoots = new Set(fullRoots.failureByRoot.map((failure) => failure.root));
     const ceilingFailureCodes = ceilingRoots.failureByRoot
-      .filter((failure) => !fullRoots.roots.includes(failure.root))
+      .filter((failure) => !fullRoots.roots.includes(failure.root) && !fullFailureRoots.has(failure.root))
       .map((failure) => failure.code);
     failures += fullRoots.failureCodes.length + ceilingFailureCodes.length;
     failureCodes.push(...fullRoots.failureCodes, ...ceilingFailureCodes);
@@ -572,19 +573,19 @@ export function sweepRootsOf(
       pinned = bindRoot(candidate);
     } catch (error: unknown) {
       failureCodes.push(codeOf(error));
-      failureByRoot.push({ root: candidate, code: codeOf(error) });
+      failureByRoot.push({ root: canonicalOr(candidate), code: codeOf(error) });
       roots.push(candidate);
       continue;
     }
     let covered = false;
+    const pendingFailures: ErrorCode[] = [];
     for (const earlier of bound) {
       if (!isInsideRoot(earlier, pinned.realPath)) {
         continue;
       }
       const relation = deviceRelation(deviceOf, earlier.realPath, pinned.realPath);
       if (!relation.known) {
-        failureCodes.push(relation.failure);
-        failureByRoot.push({ root: pinned.realPath, code: relation.failure });
+        pendingFailures.push(relation.failure);
       } else if (relation.same) {
         covered = true;
         break;
@@ -593,10 +594,23 @@ export function sweepRootsOf(
     if (covered) {
       continue;
     }
+    for (const failure of pendingFailures) {
+      failureCodes.push(failure);
+      failureByRoot.push({ root: pinned.realPath, code: failure });
+    }
     bound.push(pinned);
     roots.push(pinned.realPath);
   }
   return { roots, failureCodes, failureByRoot };
+}
+
+// The canonical spelling of a root that did not bind, so the same root names the same failure in every scope.
+function canonicalOr(candidate: string): string {
+  try {
+    return realpathSync(candidate);
+  } catch {
+    return candidate;
+  }
 }
 
 // Whether nothing is at the path. Only ENOENT counts: any other stat failure is left to bindRoot, which counts it as before.

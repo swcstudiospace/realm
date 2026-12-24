@@ -182,7 +182,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+)\s+(\S[\s\S]*?)\s*$/.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
-    if (inode === undefined || path === undefined) {
+    if (inode === undefined || path === undefined || path.startsWith("@")) {
       continue;
     }
     const name = basename(path);

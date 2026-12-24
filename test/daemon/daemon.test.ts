@@ -888,6 +888,32 @@ void test("D-1401: the sweep roots return the code of a root that does not bind 
   assert.deepEqual(result.roots, [fixture.ws, refused, child, sessions, runtime, audit], "every failed root is kept and walked");
 });
 
+void test("D-1401: a device failure for a root a later bound root covers is not recorded", () => {
+  const fixture = makeDirs();
+  const mid = join(fixture.ws, "mid");
+  const child = join(mid, "deep");
+  mkdirSync(child, { recursive: true });
+  for (const dir of ["sessions", "runtime", "audit"]) {
+    mkdirSync(join(fixture.stateDir, dir), { recursive: true });
+  }
+  // child is inside both ws and mid. Its device relation to ws cannot be read (pending
+  // failure), but mid covers it on the same device, so child never enters roots and
+  // must contribute no failureByRoot entry. Only mid's own unreadable relation to ws counts.
+  const result = sweepRootsOf([fixture.ws, mid, child], fixture.stateDir, (path) => {
+    if (path === fixture.ws) {
+      throw new Error("stat failed");
+    }
+    return 7;
+  });
+  assert.deepEqual(result.failureCodes, ["SCHEMA_INVALID"], "only mid's unreadable device relation counts");
+  assert.deepEqual(
+    result.failureByRoot.map((failure) => failure.root),
+    [mid],
+    "the covered child's failure is not recorded under its real path",
+  );
+  assert.equal(result.roots.includes(child), false, "the covered child is not a sweep root");
+});
+
 void test("D-1401: a state directory whose runtime root is absent sweeps the other roots with no failure code, and omits that root", () => {
   const fixture = makeDirs();
   const sessions = join(fixture.stateDir, "sessions");

@@ -320,3 +320,19 @@ void test("multi-stack: a bound socket path containing a space is resolved whole
   assert.equal(result.status, "pass");
   assert.equal(result.detail, "1 Realm stack found");
 });
+
+void test("multi-stack: an abstract socket named like the driver socket names no stack identity", async (t) => {
+  const { procDir } = fixture(t);
+  // Both drivers hold the same abstract-socket inode (@/x/driver.sock). Abstract sockets
+  // are skipped, so each falls back to its own per-process key: two stacks, one account.
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42599]"]);
+  addProcess(procDir, "202", DRIVER_ARGV, ["socket:[42599]"]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    "0000000000000000: 00000002 00000000 00010000 0001 01 42599 @/x/driver.sock\n",
+  );
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
