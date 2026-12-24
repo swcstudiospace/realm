@@ -202,6 +202,9 @@ export class SessionStore {
         // trace can never be mistaken for a legitimate id ending in -<digits>.
         const destName = attempt === 0 ? fileName : `${stem}~${String(attempt)}${RECORD_SUFFIX}`;
         destVia = join(PROC_FD_DIR, String(quarantineFd), destName);
+        // A retry (after an EEXIST) must never inherit the previous attempt's
+        // dest identity: cleanup for this attempt unlinks only its own copy.
+        destIdentity = undefined;
         try {
           linkSync(sourceVia, destVia);
           destIdentity = { dev: sourceStat.dev, ino: sourceStat.ino };
@@ -217,14 +220,19 @@ export class SessionStore {
             // partial-copy cleanup below can unlink only the file this attempt
             // created -- never a concurrent quarantine's trace at the same name.
             let created: { readonly dev: number; readonly ino: number } | undefined;
+            let destOpened = false;
             try {
               if (copiedBytes === undefined) {
                 copiedBytes = readFileSync(opened.fd);
               }
               const destFd = openSync(destVia, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+              destOpened = true;
               try {
                 const made = fstatSync(destFd);
                 created = { dev: made.dev, ino: made.ino };
+                // Pin the dest identity as soon as it is known, not after the
+                // write loop, so cleanup can never act on a stale identity.
+                destIdentity = created;
                 // A single write may be short on a large record: loop until every byte is
                 // written, then fsync before close so the comparison below reads the
                 // durable copy and the source is never unlinked over a partial one.
@@ -249,14 +257,16 @@ export class SessionStore {
               // was assigned -- recover the identity from the just-created name so
               // the empty/partial file this attempt made is still dropped, never
               // left listed as a recoverable trace.
-              if (created === undefined) {
+              // Only a dest this attempt actually opened can be ours to drop:
+              // if openSync itself failed, a file now at destVia is a concurrent
+              // quarantine's trace and must survive.
+              if (created === undefined && destOpened) {
                 const named = lstatIfPresent(destVia);
                 if (named !== null && named.isFile() && !named.isSymbolicLink()) created = { dev: named.dev, ino: named.ino };
               }
               if (created !== undefined) unlinkIfIdentity(destVia, created.dev, created.ino);
               throw copyError;
             }
-            if (created !== undefined) destIdentity = created;
             break;
           }
           throw error;
