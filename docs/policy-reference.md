@@ -804,7 +804,7 @@ overlay has no phases: `egress-phase` is refused with `POLICY_DENIED` and egress
 
 A running sandbox is held to the session's egress ceiling (`egressAllow` plus the live break-glass egress grants). One
 created with a destination outside it (a grant that ended, or a policy tightened before a daemon restart) is stopped at
-its next health probe, is refused on re-attach, and is replaced by the next create. A create also replaces a labelled
+its next health probe (removed with its sandbox if the stop fails), is refused on re-attach, and is replaced by the next create. A sandbox whose written policy document does not parse is treated the same way. A create also replaces a labelled
 sandbox that was built from different rules.
 
 Limit: OpenShell 0.1.5 has no verb that Realm uses to change the network policy of a running sandbox (OQ-P4-10:

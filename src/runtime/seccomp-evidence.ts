@@ -22,8 +22,8 @@ const ALLOW_ACTION = "SCMP_ACT_ALLOW";
 const CLONE_SYSCALL = "clone";
 const MASKED_EQ = "SCMP_CMP_MASKED_EQ";
 const EQUAL = "SCMP_CMP_EQ";
-const AF_ALG = 38;
-const AF_VSOCK = 40;
+// AF_UNIX, AF_INET, AF_INET6 and AF_NETLINK, the families the vendored profile allows.
+const SOCKET_FAMILIES: readonly unknown[] = [1, 2, 10, 16];
 // CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID and NEWNET.
 const CLONE_NAMESPACE_MASK = 2114060288;
 
@@ -149,7 +149,7 @@ export function cloneRuleConfined(spec: unknown): boolean {
 }
 
 // No rule allows `socketcall`, whose family a filter cannot read, and every rule allowing `socket` pins the address family
-// with an exact match on argument 0 that names neither AF_ALG (38) nor AF_VSOCK (40). An inexact comparison is refused: the
+// with an exact match on argument 0 that names one of SOCKET_FAMILIES. An inexact comparison is refused: the
 // kernel reads the family as 32 bits, the filter as 64.
 function socketFamiliesConfined(spec: unknown): boolean {
   const seccomp = recordAt(recordAt(spec, "linux"), "seccomp");
@@ -157,7 +157,7 @@ function socketFamiliesConfined(spec: unknown): boolean {
     return false;
   }
   return (seccomp.syscalls as readonly unknown[]).every((rule) => {
-    if (!isRecord(rule) || rule.action !== ALLOW_ACTION || !Array.isArray(rule.names)) {
+    if (!isRecord(rule) || rule.action === DENY_ACTION || !Array.isArray(rule.names)) {
       return true;
     }
     const names = rule.names as readonly unknown[];
@@ -171,7 +171,7 @@ function socketFamiliesConfined(spec: unknown): boolean {
       (arg): arg is Readonly<Record<string, unknown>> => isRecord(arg) && arg.index === 0,
     );
     const [family] = families;
-    return families.length === 1 && family?.op === EQUAL && family.value !== AF_ALG && family.value !== AF_VSOCK;
+    return families.length === 1 && family?.op === EQUAL && SOCKET_FAMILIES.includes(family.value);
   });
 }
 

@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -2010,6 +2010,32 @@ function sleepingRunner(t: TestContext): RunnerChild {
   };
 }
 
+void test("a sandbox outside the egress ceiling whose stop fails is removed and deleted by the probe", async (t) => {
+  let granted = [{ host: "granted.example.com", port: 443 }];
+  const f = await fixture(t);
+  const armed = armableLibpod(f);
+  const exec = new SessionExecution({
+    libpod: armed.libpod,
+    runner: f.openshell.runner,
+    agentosFor: () => f.supervisor,
+    config: { image: IMAGE, stateDir: f.stateDir },
+    secretRoot: f.secretRoot,
+    sandboxStateRoot: f.sandboxStateRoot,
+    egressAllow: EGRESS,
+    egressAllowSource: () => [...EGRESS, ...granted],
+    egressCeiling: () => [...EGRESS, ...granted],
+    readProcStatus: () => f.procStatus.text,
+    readOciConfig: f.readOciConfig,
+  });
+  const { containerId } = await createWith(f, exec);
+
+  granted = [];
+  armed.arm("stopContainer");
+  assert.equal(await exec.probe(containerId, realmSandboxName(SESSION)), "unhealthy");
+  assert.equal(f.store.list().length, 0, "the probe removed the container it could not stop");
+  assert.deepEqual(sandboxDeletes(f), [[OPENSHELL_BINARY, "sandbox", "delete", realmSandboxName(SESSION)]]);
+});
+
 void test("a running sandbox created with an egress destination outside the ceiling is refused at start, stopped by the probe, and replaced by the next create", async (t) => {
   let granted = [{ host: "granted.example.com", port: 443 }];
   const f = await fixture(t);
@@ -2038,4 +2064,36 @@ void test("a running sandbox created with an egress destination outside the ceil
   const replaced = await createWith(f, exec);
   assert.notEqual(replaced.containerId, containerId);
   assert.equal(f.store.list().length, 1);
+});
+
+void test("a running sandbox whose policy document does not parse is refused at start, stopped by the probe, and replaced by the next create", async (t) => {
+  const f = await fixture(t);
+  const { containerId } = await createSession(f);
+  writeFileSync(join(f.stateDir, "runtime", `${SESSION}.policy.json`), "{");
+
+  await assertCode(f.exec.start(containerId, realmSandboxName(SESSION)), "OPENSHELL_START_FAILED");
+  assert.equal(await f.exec.probe(containerId, realmSandboxName(SESSION)), "unhealthy");
+  assert.equal(f.store.get(containerId)?.running, false, "the probe stopped the container");
+
+  const replaced = await createSession(f);
+  assert.notEqual(replaced.containerId, containerId);
+  assert.equal(f.store.list().length, 1);
+});
+
+void test("an outdated sandbox whose delete fails is replaced only when the gateway no longer holds it", async (t) => {
+  let extra: { host: string; port: number }[] = [];
+  const f = await fixture(t, { egressAllowSource: () => [...EGRESS, ...extra] });
+  const { containerId } = await createSession(f);
+  extra = [{ host: "added.example.com", port: 443 }];
+
+  f.openshell.next("exit-1");
+  await assertCode(createSession(f), "AGENTOS_STOP_FAILED");
+  assert.notEqual(f.store.get(containerId), undefined, "the container stays while the gateway holds the sandbox");
+
+  // The gateway drops the name and the container is left behind, as after a partial earlier failure.
+  await f.openshell.runner(["openshell", "sandbox", "delete", realmSandboxName(SESSION)], { timeoutMs: 1000 });
+  f.openshell.next("exit-1");
+  const replaced = await createSession(f);
+  assert.notEqual(replaced.containerId, containerId);
+  assert.equal(f.store.get(containerId), undefined, "the leftover container is removed");
 });

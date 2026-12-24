@@ -140,7 +140,7 @@ export interface SessionExecutionOptions {
   // Bound on the AgentOS stop in stop() and destroy(). Defaults to AGENTOS_STOP_DEADLINE_MS.
   readonly stopDeadlineMs?: number;
   // Bound on the failure-path gateway identity read in probe(): the `openshell sandbox list --names` run and the wait
-  // around it. Defaults to GATEWAY_IDENTITY_TIMEOUT_MS. Asked only after libpod reports no such container.
+  // around it. Defaults to GATEWAY_IDENTITY_TIMEOUT_MS. Asked only after libpod reports no such container or a sandbox delete fails.
   readonly gatewayIdentityTimeoutMs?: number;
   // Explicit operator opt-in (REALM_ALLOW_ROOTFUL_PODMAN="1"): the create binding reports rootless even when libpod info
   // reports a rootful Podman. Absent, the binding carries the libpod flag unchanged and the verifier fails closed on rootful.
@@ -340,14 +340,15 @@ export class SessionExecution implements ExecutionService {
     await agentos.start();
   }
 
-  // Deletes the session's sandbox and removes its labelled containers. No sandbox, no calls beyond the lookup.
+  // Deletes the session's sandbox and removes its labelled containers. No sandbox, no calls beyond the lookup. A failed
+  // delete is AGENTOS_STOP_FAILED unless the gateway answers that it no longer holds the sandbox.
   private async removeOutdatedSandbox(sessionId: string, sandbox: string): Promise<void> {
     const listed = await this.libpod.listContainersByLabel(OPENSHELL_ISOLATION_ROLE_LABEL_KEY, OPENSHELL_SANDBOX_ROLE_VALUE);
     const outdated = sessionWorkloads(listed, sessionId);
     if (outdated.length === 0) {
       return;
     }
-    if (!(await this.deleteNamedSandbox(sandbox))) {
+    if (!(await this.deleteNamedSandbox(sandbox)) && (await this.gatewayHoldsSandbox(sandbox)) !== false) {
       throw makeRealmError("AGENTOS_STOP_FAILED");
     }
     for (const { id } of outdated) {
@@ -382,9 +383,12 @@ export class SessionExecution implements ExecutionService {
       return "unhealthy";
     }
     if (holdsEgressBeyond(this.config.stateDir, sessionId, this.egressCeiling())) {
-      // A grant ended or the policy tightened under a running sandbox. Stopping it ends the egress now; a stop that fails
-      // still reports unhealthy, so the session leaves service either way.
-      await this.containerStep(containerId, "stop");
+      // A grant ended or the policy tightened under a running sandbox. Stopping it ends the egress now. An unhealthy
+      // session is not probed again, so a failed stop removes the container and deletes the sandbox here, and a removal
+      // that fails too is thrown.
+      if (!(await this.containerStep(containerId, "stop")).ok) {
+        throwIfStopFailed(await this.endContainer(containerId, sandbox, "remove"));
+      }
       return "unhealthy";
     }
     return (await agentos.check()) ? "healthy" : "unhealthy";
@@ -393,7 +397,7 @@ export class SessionExecution implements ExecutionService {
   // Whether the gateway still holds the session's sandbox identity, read from the gateway's own sandbox list. True
   // when listed, false when the listing answers without the name, null when the listing cannot be read: a rejection,
   // a missed bound, a non-zero exit, or unreadable stdout. Only the names are read; nothing is logged, so no gateway
-  // text leaves the probe. Asked only after libpod reports no such container.
+  // text leaves this method. Asked only after libpod reports no such container or a sandbox delete fails.
   private async gatewayHoldsSandbox(sandbox: string): Promise<boolean | null> {
     let outcome: OpenShellRunOutcome;
     try {
