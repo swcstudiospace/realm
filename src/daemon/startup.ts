@@ -220,6 +220,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // below has its own bound (the controller's startup budget), so it is not counted against this one.
   const deadline = deps.monotonicNow() + deps.budgetMs;
   let quarantinePruned = 0;
+<<<<<<< HEAD
   const pruneQuarantine = deps.store.pruneQuarantine;
   if (pruneQuarantine !== undefined) {
     if (deps.monotonicNow() < deadline) {
@@ -230,6 +231,12 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         failureCodes.push(codeOf(error));
       }
     } else {
+=======
+  if (deps.monotonicNow() < deadline) {
+    try {
+      quarantinePruned = deps.store.pruneQuarantine(Date.now());
+    } catch (error: unknown) {
+>>>>>>> abcca50b (fix(startup): prune quarantine on the wall clock and pin quarantinePruned in the startup-line tests)
       failures += 1;
       failureCodes.push("STARTUP_BUDGET_EXCEEDED");
     }
@@ -631,6 +638,7 @@ export function sweepRootsOf(
         failureCodes.splice(0, failureCodes.length, ...failureByRoot.map((failure) => failure.code));
       }
     }
+<<<<<<< HEAD
     // Retroactively drop failed roots (never bound, so never in `bound`) this root covers
     // on the same device, with their failures: the covering walk reaches their subtree.
     for (const failure of [...failureByRoot]) {
@@ -642,9 +650,22 @@ export function sweepRootsOf(
         if (ridx >= 0) roots.splice(ridx, 1);
         for (let i = failureByRoot.length - 1; i >= 0; i -= 1) {
           if (failureByRoot[i]?.root === failure.root) failureByRoot.splice(i, 1);
+=======
+    const seenFailure = new Set(failureByRoot.map((f) => `${f.root}|${f.code}`));
+    for (const failure of pendingFailures) {
+      const key = `${pinned.realPath}|${failure.code}`;
+      if (seenFailure.has(key)) continue;
+      // Dedup same covering-device failure already counted for another kept root.
+      if (failureByRoot.some((f) => f.code === failure.code && f.root !== pinned.realPath) && failureByRoot.some((f) => f.code === failure.code)) {
+        const already = failureByRoot.filter((f) => f.code === failure.code);
+        if (already.length > 0 && pendingFailures.some((p) => p.covering === failure.covering)) {
+          // Only skip if an earlier pending failure for same covering root was recorded.
+          if (already.some((f) => f.root === pinned.realPath)) continue;
+>>>>>>> abcca50b (fix(startup): prune quarantine on the wall clock and pin quarantinePruned in the startup-line tests)
         }
         failureCodes.splice(0, failureCodes.length, ...failureByRoot.map((entry) => entry.code));
       }
+<<<<<<< HEAD
     }
     // One failure per kept root per code, however many earlier roots cover it with an
     // unreadable device relation: the covering root is not part of the identity, so a
@@ -653,6 +674,8 @@ export function sweepRootsOf(
     for (const failure of pendingFailures) {
       if (recordedCodes.has(failure.code)) continue;
       recordedCodes.add(failure.code);
+=======
+>>>>>>> abcca50b (fix(startup): prune quarantine on the wall clock and pin quarantinePruned in the startup-line tests)
       failureCodes.push(failure.code);
       failureByRoot.push({ root: pinned.realPath, code: failure.code });
     }
