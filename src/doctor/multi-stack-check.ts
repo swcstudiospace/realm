@@ -318,7 +318,7 @@ async function keysOf(
     if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
       try {
         const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
-        deletedIdentity = `${descriptorStat.dev}:${descriptorStat.ino}`;
+        deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;
       } catch {
         deletedIdentity = undefined;
       }
@@ -384,7 +384,30 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // its gateway to that socket's holder. Two sockets merely sharing a directory (two stacks
   // reusing one run directory under different socket names) never merge on directory alone.
   const storeDirs = processes.map((process) => storeDirsOf(process.keys));
-  const socketDirs = processes.map((process) => socketDirsOf(process.keys));
+  // A renamed socket (a `socket:` key, never a canonical driver/control name)
+  // bridges by directory only when the same socket is held by more than one
+  // process: a lone renamed socket beside a store may be foreign (F-3), but a
+  // socket shared by a stack's own driver and daemon is that stack's socket,
+  // and its directory bridges to the store beside it. The generic realm.sock
+  // never bridges by directory (F-4), shared or not.
+  const socketKeyHolders = new Map<string, number>();
+  for (const process of processes) {
+    for (const key of new Set(process.keys)) {
+      if (key.startsWith("socket:")) socketKeyHolders.set(key, (socketKeyHolders.get(key) ?? 0) + 1);
+    }
+  }
+  const socketDirs = processes.map((process) => {
+    const dirs = new Set(socketDirsOf(process.keys));
+    for (const key of process.keys) {
+      if (!key.startsWith("socket:") || (socketKeyHolders.get(key) ?? 0) < 2) continue;
+      const path = key.slice("socket:".length);
+      const name = basename(path);
+      if (!isRealmSocketName(name) || name === "realm.sock") continue;
+      const dir = dirname(path);
+      if (dir !== path) dirs.add(dir);
+    }
+    return dirs;
+  });
   // F-8/F-10: bridge only incomplete groups (store-only with socket-only, by exact-key group);
   // two already-complete stacks reusing one directory never merge on directory alone. The
   // flags are recomputed from the current union-find roots for every pair: a snapshot taken
@@ -438,8 +461,8 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       for (const dir of aStore) if (bSocket.has(dir)) pairwiseDirs.add(dir);
       for (const dir of bStore) if (aSocket.has(dir)) pairwiseDirs.add(dir);
       // Two already-complete groups are two distinct stacks even when they
-      // cross-share one directory by store/socket: never bridge them.
-      const completeBridge = false;
+      // cross-share one directory by store/socket: never bridge them, so only
+      // a cross bridge can union a pair here.
       // F-2: crossOnly bridges on the groups' aggregate directories in the
       // crossOnly direction itself (a.storeOnly group's store directories
       // against b.socketOnly group's socket directories, and vice versa), not
@@ -457,14 +480,12 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
         pairBridge &&
         ((a.storeOnly && intersects(a.store, b.socket)) ||
           (b.storeOnly && intersects(b.store, a.socket)));
-      if (!completeBridge && !crossBridge) continue;
-      if (completeBridge || crossBridge) {
-        // F-10: union by the roots resolved for this pair, not by raw indices
-        // whose root may have changed during earlier inner-loop unions.
-        union(ra, rb);
-        const bridgedRoot = find(index);
-        processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });
-      }
+      if (!crossBridge) continue;
+      // F-10: union by the roots resolved for this pair, not by raw indices
+      // whose root may have changed during earlier inner-loop unions.
+      union(ra, rb);
+      const bridgedRoot = find(index);
+      processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });
     }
   });
   const groups = new Map<number, MultiStackObservation[]>();
@@ -550,7 +571,7 @@ async function defaultProbe(options: MultiStackCheckOptions, procDir: string, re
   const unixCache = new Map<string, Promise<ReadonlyMap<string, string>>>();
   const unixPathsForPid = (pid: string): Promise<ReadonlyMap<string, string>> => {
     const load = async (): Promise<ReadonlyMap<string, string>> => {
-      let namespaceKey = "";
+      let namespaceKey: string;
       try {
         namespaceKey = await withTimeout(readLinkOf(options)(join(procDir, pid, "net")), readTimeoutMs, "TOOL_TIMEOUT");
       } catch {

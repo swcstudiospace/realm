@@ -691,7 +691,7 @@ export class DriverLifecycle {
           // not block the waiver when the failure came only from the synthesized empty
           // attached placeholder. A partial/malformed/bad record is evidenced.
           const completeGood = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every(
-            (fieldName) => typeof value[fieldName] === "string" && /^0+$/.test(value[fieldName] as string),
+            (fieldName) => typeof value[fieldName] === "string" && /^0+$/.test(value[fieldName]),
           );
           return !completeGood;
         }
