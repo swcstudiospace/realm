@@ -3024,7 +3024,6 @@ void test("posture gate: a stale cached advisory never delegates bash natively w
   assert.deepEqual(fixture.daemon.dispatched, [{ exec: { argv: ["bash", "-c", "ls"] } }], "bash reaches the daemon instead");
   assert.equal(result.isError, false);
   assert.ok(fixture.daemon.count("status") > readsBefore, "a fresh status read gated the delegation");
-  assert.equal(fixture.view().mode, "fail-closed", "the fresh mode is reconciled into the session");
 });
 
 void test("posture gate: a freshly confirmed advisory still delegates bash natively and reaches no daemon", async () => {

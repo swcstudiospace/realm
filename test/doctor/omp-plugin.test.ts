@@ -98,6 +98,13 @@ void test("omp-plugin: a release line with no live run warns, naming the version
   assert.match(fixOf(result), /docs\/integration\/omp\.md/);
 });
 
+void test("omp-plugin: an unloaded install on an unverified line reports that it is not loaded (HEALTH-01)", async (t) => {
+  const result = await ompResult(t, () => Promise.resolve({ ...healthy, version: "19.8.14", liveSessions: 0 }));
+  assert.equal(result.status, "warn");
+  assert.match(result.detail, /installed but not loaded/);
+  assert.match(fixOf(result), /Start an Omp session/);
+});
+
 void test("omp-plugin: not installed warns with the install fix (HEALTH-01)", async (t) => {
   const result = await ompResult(t, () => Promise.resolve({ installed: false }));
   assert.equal(result.status, "warn");

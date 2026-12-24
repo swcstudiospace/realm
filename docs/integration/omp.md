@@ -153,6 +153,8 @@ Fail-closed is an Omp host-tool allowlist plus the `tool_call` guard as a backst
 
 The plugin registers 17 tools: the sixteen Realm tools and a Realm `bash`. `read`, `write` and `bash` take a built-in's name, and hand a call to that built-in (`ctx.invokeTool`) when the realm is not to decide it. The Realm edit is `realm_edit`: the native `edit` keeps its own name and input.
 
+The Realm file tools (`read`, `write`, `realm_edit`, `list`, `run_code`) take a `path` inside the workspace, relative or absolute. An absolute path under the session's directory is made relative before it reaches the daemon, and so is one under `/workspace` (where the sandbox mounts it) unless the session directory is `/` or lies under `/workspace`; any other absolute path reaches the daemon unchanged and is refused there.
+
 | Tool | Sandboxed (fail-closed) | Advisory | Sandbox off |
 | --- | --- | --- | --- |
 | `read` | realm; `skill://`, `agent://`, `local://`, `artifact://`, `history://`, `memory://`, `omp://`, `proc://`, `rule://` and `session://` go to native `read` (a `;` list only when every entry is one of these) | the same | native |
@@ -161,7 +163,7 @@ The plugin registers 17 tools: the sixteen Realm tools and a Realm `bash`. `read
 | `realm_edit` | realm | realm | removed from the active set |
 | `bash` | realm, as `exec` with `bash -c`; a line that only runs mounted tool commands is served by native `bash` | native | native |
 
-The gated Realm tools (`realm_edit`, `exec`, `run_code`, `rollback`, `checkpoint_create`, `checkpoint_restore`) register with `defaultInactive`. The plugin switches them on only in a session that holds `edit` (or, for `exec` and `run_code`, `eval` or `edit`), so an agent given only reading tools is not handed them. `read`, `write` and `bash` cannot be gated this way: Omp adds an extension tool to a session whatever the agent's tool list says, and a use of a built-in's name cannot be told apart from the replacement. In such a session they still go through the realm and its policy.
+The gated Realm tools (`realm_edit`, `exec`, `run_code`, `rollback`, `checkpoint_create`, `checkpoint_restore`) register with `defaultInactive`. The plugin switches them on only in a session that holds `edit` (or, for `exec` and `run_code`, `eval` or `edit`), so an agent given only reading tools is not handed them. `read`, `write` and `bash` cannot be gated this way: Omp adds an extension tool to a session whatever the agent's tool list says. Omp does build only the built-ins that list names, so in a session not given `write` or `bash` the Realm tool of that name has no built-in behind it and refuses with `POLICY_DENIED`, without calling the daemon. The same applies to a built-in switched off in Omp's settings. An agent Omp revives from a saved session is rebuilt from its enabled tool names, which include the Realm `bash`, so there `bash` has a built-in behind it again; it still runs in the realm under its policy, and `write` stays refused.
 
 A native call made through `ctx.invokeTool` does not pass Omp's `tool_call` hooks or the built-in's own approval rules; Omp applies the Realm tool's declared approval tier. While the sandbox is off the model still sees the Realm schemas of `read`, `write` and `bash`, so it cannot pass native-only parameters.
 

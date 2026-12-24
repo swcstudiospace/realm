@@ -916,35 +916,26 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     return outcome;
   };
   // Which calls the Realm read, write and bash hand to the native built-in they replace.
-  const posture = async (): Promise<HostPosture> => {
+  const posture = async (advisoryMatters: boolean): Promise<HostPosture> => {
     if (isOff()) {
       return "off";
     }
     const session = live;
-    // Native delegation under advisory needs a mode confirmed now, at execute time: the cached live.mode may be stale (or
-    // published by another session sharing the switch), so a fail-closed daemon must not see a native bash. Anything but a
-    // freshly reconciled advisory falls through to the daemon's own decision.
-    if (session === null || session.client === null || session.mode !== "advisory") {
+    // Native delegation under advisory needs a mode confirmed now, at execute time: an approval prompt can sit between the
+    // guard's read and this call. Anything but a fresh advisory falls through to the daemon's own decision. The tool set is
+    // left to the guard and the poll, so parallel calls never queue host tool changes here.
+    if (!advisoryMatters || session === null || session.client === null || session.mode !== "advisory") {
       return "sandboxed";
     }
     const client = session.client;
-    const isCurrent = (): boolean => live === session && session.client === client;
     try {
       const status = await readStatus(session, bounds.guardStatusBudgetMs);
-      if (!isCurrent()) {
-        return "sandboxed";
-      }
-      await setHostMode(session.tools, modeOf(status), isCurrent);
-      if (!isCurrent()) {
-        return "sandboxed";
-      }
-      session.mode = status.mode;
-      return status.mode === "advisory" ? "advisory" : "sandboxed";
+      return live === session && session.client === client && status.mode === "advisory" ? "advisory" : "sandboxed";
     } catch {
       return "sandboxed";
     }
   };
-  for (const tool of realmToolDefinitions(callDaemon, posture)) {
+  for (const tool of realmToolDefinitions(callDaemon, posture, () => live?.attachedCwd ?? null)) {
     pi.registerTool(tool);
   }
 

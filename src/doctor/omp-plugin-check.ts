@@ -121,6 +121,9 @@ export async function ompPluginCheck(options: OmpPluginCheckOptions): Promise<Ch
       fix: FIX_OMP_MARKERS,
     };
   }
+  if (reading.liveSessions === 0) {
+    return { id, status: "warn", detail: `omp ${reading.version} installed but not loaded, no live plugin session`, fix: FIX_OMP_LOAD };
+  }
   if (version[0] > VERIFIED_OMP_MAJOR) {
     return {
       id,
@@ -128,9 +131,6 @@ export async function ompPluginCheck(options: OmpPluginCheckOptions): Promise<Ch
       detail: `omp ${reading.version} is newer than the live-verified ${String(VERIFIED_OMP_MAJOR)}.x release line, ${String(reading.liveSessions)} live plugin session(s), extension target present`,
       fix: FIX_OMP_UNVERIFIED,
     };
-  }
-  if (reading.liveSessions === 0) {
-    return { id, status: "warn", detail: `omp ${reading.version} installed but not loaded, no live plugin session`, fix: FIX_OMP_LOAD };
   }
   return {
     id,

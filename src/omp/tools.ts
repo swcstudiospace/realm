@@ -51,7 +51,8 @@ const FAIL_CLOSED_KEEP: readonly string[] = Object.freeze([...READ_ONLY_HOST_TOO
 
 // Realm tools that register inactive (Omp's defaultInactive), so a session that was given no way to change anything is not handed
 // one. Each is switched on only while the session holds one of the named built-ins, or this plugin removed it. The Realm read,
-// write and bash are not listed: they take a built-in's name, and a session's use of that name cannot be told apart from theirs.
+// write and bash are not listed: they take a built-in's name, so Omp adds them to every session; write and bash refuse at
+// execute time in a session that was not given that built-in.
 const GATED_REALM_TOOLS: ReadonlyMap<string, readonly string[]> = new Map([
   ["realm_edit", ["edit"]],
   ["exec", ["eval", "edit"]],
@@ -228,10 +229,27 @@ function memberOf(input: unknown, key: string): unknown {
   return typeof input === "object" && input !== null ? (input as Readonly<Record<string, unknown>>)[key] : undefined;
 }
 
+// Where the sandbox mounts the workspace (HARDENING_PROFILE.workspaceDestination), so a path copied from a Realm bash works too.
+const SANDBOX_WORKSPACE = "/workspace";
+
+// An input whose absolute `path` inside the workspace, on the host or in the sandbox, is made workspace-relative. Models often
+// pass absolute paths; every other input, a path outside the workspace included, goes to the daemon unchanged.
+function inWorkspace(input: unknown, root: string | null): unknown {
+  const path = memberOf(input, "path");
+  if (typeof path !== "string" || root === null) {
+    return input;
+  }
+  const host = root.replace(/\/+$/, "");
+  // The mount alias only when it cannot name another host file: not when the session runs at "/" or under /workspace itself.
+  const aliased = host !== "" && !`${host}/`.startsWith(`${SANDBOX_WORKSPACE}/`);
+  const base = (aliased ? [host, SANDBOX_WORKSPACE] : [host]).find((entry) => path === entry || path.startsWith(`${entry}/`));
+  return base === undefined ? input : { ...(input as Readonly<Record<string, unknown>>), path: path.slice(base.length + 1) || "." };
+}
+
 const WORKSPACE_PATH: JsonSchema = {
   type: "string",
   minLength: 1,
-  description: "Workspace-relative path: no leading slash, no drive letter, no '..' segment.",
+  description: "Path inside the workspace, relative to it or absolute: no drive letter, no '..' segment.",
 };
 
 const KNOWLEDGE_NAME: JsonSchema = {
@@ -278,7 +296,7 @@ const SPECS: readonly ToolSpec[] = [
       properties: {
         language: { type: "string", enum: ["typescript", "python", "rust", "elixir", "php", "csharp"] },
         code: { type: "string", minLength: 1, maxLength: 65536, description: "An inline snippet. Do not combine with path." },
-        path: { ...WORKSPACE_PATH, maxLength: 4096, description: "Workspace-relative file to run: no leading slash, no drive letter, no '..' segment. Do not combine with code." },
+        path: { ...WORKSPACE_PATH, maxLength: 4096, description: "File to run, inside the workspace (relative or absolute): no '..' segment. Do not combine with code." },
         args: { type: "array", maxItems: 32, items: { type: "string", maxLength: 4096 }, description: "Arguments passed to the program." },
       },
     },
@@ -518,11 +536,18 @@ const SPECS: readonly ToolSpec[] = [
 
 // The Realm tools, bound to one daemon call. The plugin registers each with pi.registerTool. posture says, at the time of a
 // call, whether a tool that replaces a built-in hands it to that built-in.
-export function realmToolDefinitions(call: DaemonCall, posture: () => HostPosture | Promise<HostPosture> = () => "sandboxed"): readonly HostToolDefinition[] {
-  return SPECS.map((spec) => definitionOf(spec, call, posture));
+export function realmToolDefinitions(
+  call: DaemonCall,
+  posture: Posture = () => "sandboxed",
+  workspaceRoot: () => string | null = () => null,
+): readonly HostToolDefinition[] {
+  return SPECS.map((spec) => definitionOf(spec, call, posture, workspaceRoot));
 }
 
-function definitionOf(spec: ToolSpec, call: DaemonCall, posture: () => HostPosture | Promise<HostPosture>): HostToolDefinition {
+// advisoryMatters is true for the one tool (bash) that advisory hands to the built-in, so only its calls pay for confirming it.
+type Posture = (advisoryMatters: boolean) => HostPosture | Promise<HostPosture>;
+
+function definitionOf(spec: ToolSpec, call: DaemonCall, posture: Posture, workspaceRoot: () => string | null): HostToolDefinition {
   const name = spec.hostName ?? (spec.name as HostToolDefinition["name"]);
   return {
     name,
@@ -534,9 +559,14 @@ function definitionOf(spec: ToolSpec, call: DaemonCall, posture: () => HostPostu
     ...(GATED_REALM_TOOLS.has(name) ? { defaultInactive: true as const } : {}),
     async execute(_toolCallId, params, _signal, _onUpdate, context): Promise<HostToolResult> {
       const invokeNative = context?.invokeTool;
+      // Omp builds only the built-ins a session's tool list names, but adds this replacement to every session. A write or bash
+      // with no built-in behind it is one the session was never given (a read-only subagent), so it changes nothing.
+      if (context !== undefined && invokeNative === undefined && (name === REALM_WRITE_NAME || name === REALM_BASH_NAME)) {
+        return resultOf(refusalOf(spec.name, makeRealmError("POLICY_DENIED")));
+      }
       let native: unknown;
       try {
-        native = invokeNative === undefined ? undefined : spec.toNative?.(params, await posture());
+        native = invokeNative === undefined ? undefined : spec.toNative?.(params, await posture(name === REALM_BASH_NAME));
       } catch (error: unknown) {
         return resultOf(refusalOf(spec.name, error));
       }
@@ -545,7 +575,7 @@ function definitionOf(spec: ToolSpec, call: DaemonCall, posture: () => HostPostu
         return invokeNative(native);
       }
       const outcome = await Promise.resolve()
-        .then(() => call(spec.toCall(params)))
+        .then(() => call(spec.toCall(inWorkspace(params, workspaceRoot()))))
         .catch((error: unknown) => refusalOf(spec.name, error));
       return resultOf(outcome);
     },

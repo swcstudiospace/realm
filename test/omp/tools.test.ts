@@ -144,6 +144,31 @@ void test("OMPX-02: each Realm tool sends its input under its own key as one fro
   }
 });
 
+void test("OMPX-02: an absolute path inside the workspace reaches the daemon relative, and a path outside it unchanged", async () => {
+  const sent: ToolCall[] = [];
+  const record = (call: ToolCall): Promise<ToolOutcome> => {
+    sent.push(call);
+    return Promise.resolve(REFUSAL);
+  };
+  const defs = realmToolDefinitions(record, undefined, () => "/home/u/project/");
+  await definitionNamed(defs, "read").execute("call-1", { path: "/home/u/project/src/a.ts", maxBytes: 4 });
+  await definitionNamed(defs, "write").execute("call-2", { path: "/workspace/out.txt", content: "x" });
+  await definitionNamed(defs, "list").execute("call-3", { path: "/home/u/project", depth: 0 });
+  await definitionNamed(defs, "realm_edit").execute("call-4", { path: "/home/u/project-two/a.ts", find: "a", replace: "b" });
+  // A session under /workspace takes no mount alias: it would retarget a host path outside the session into it.
+  const nested = realmToolDefinitions(record, undefined, () => "/workspace/proj");
+  await definitionNamed(nested, "read").execute("call-5", { path: "/workspace/proj-two/a.ts", maxBytes: 4 });
+  await definitionNamed(nested, "read").execute("call-6", { path: "/workspace/proj/a.ts", maxBytes: 4 });
+  assert.deepEqual(sent, [
+    { read: { path: "src/a.ts", maxBytes: 4 } },
+    { write: { path: "out.txt", content: "x" } },
+    { list: { path: ".", depth: 0 } },
+    { edit: { path: "/home/u/project-two/a.ts", find: "a", replace: "b" } },
+    { read: { path: "/workspace/proj-two/a.ts", maxBytes: 4 } },
+    { read: { path: "a.ts", maxBytes: 4 } },
+  ]);
+});
+
 void test("OMPX-02: a done outcome is a success result, and a refusal is an error result; both carry the outcome as JSON text", async () => {
   const done: ToolOutcome = { outcome: "done", tool: "retry", value: ACTIVE_SNAPSHOT };
   const ok = await definitionNamed(realmToolDefinitions(() => Promise.resolve(done)), "status").execute("call-1", {});
@@ -507,6 +532,21 @@ void test("a conditional write with the sandbox off is refused, never run withou
   assert.deepEqual(run.native, []);
   assert.deepEqual(run.daemon, []);
   assert.equal(run.result.isError, true);
+});
+
+void test("write and bash in a session given neither built-in are refused and reach no daemon", async () => {
+  const daemon: ToolCall[] = [];
+  const defs = realmToolDefinitions((call) => {
+    daemon.push(call);
+    return Promise.reject(new Error("the daemon must not be called"));
+  });
+  for (const [name, input] of [["write", { path: "a.txt", content: "x" }], ["bash", { command: "ls" }]] as const) {
+    // Omp hands a replacement no invokeTool when the session was not built with the native tool.
+    const result = await definitionNamed(defs, name).execute("call-1", input, undefined, undefined, {});
+    assert.equal(result.isError, true, name);
+    assert.match(result.content[0]?.text ?? "", /POLICY_DENIED/, name);
+  }
+  assert.deepEqual(daemon, []);
 });
 
 void test("in the sandbox, harness URLs are read natively and everything else goes to the daemon", async () => {
