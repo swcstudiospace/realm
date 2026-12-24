@@ -337,7 +337,7 @@ void test("OMPX-03: fail-closed keeps the Realm bash and switches the Realm edit
 void test("a session holding no mutating built-in is handed no gated Realm tool in any mode", () => {
   const registered = ["read", "grep", "edit", "eval", "exec", "run_code", "realm_edit", "rollback", "checkpoint_create", "checkpoint_restore"];
   for (const mode of ["start", "fail-closed", "advisory", "off"] as const) {
-    assert.deepEqual(sortedOf(planHostTools(mode, registered, ["read", "grep"], []).wanted), ["grep", "read"], mode);
+    assert.deepEqual(sortedOf(planHostTools(mode, registered, ["read", "grep", "exec", "run_code", "realm_edit", "rollback", "checkpoint_create", "checkpoint_restore"], []).wanted), ["grep", "read"], mode);
   }
 });
 
@@ -516,7 +516,7 @@ void test("bash runs in the realm as bash -c when sandboxed, and natively under 
   const sandboxed = await routed("bash", { command: "echo a && echo b" }, "sandboxed");
   assert.deepEqual(sandboxed.daemon, [{ exec: { argv: ["bash", "-c", "echo a && echo b"] } }]);
   assert.deepEqual(sandboxed.native, []);
-  const advisory = await routed("bash", { command: "ls" }, "advisory");
+  const advisory = await routed("bash", { command: "ls", cwd: "/tmp", timeout: 5 }, "advisory");
   assert.deepEqual(advisory.native, [{ command: "ls" }]);
   assert.deepEqual(advisory.daemon, []);
 });

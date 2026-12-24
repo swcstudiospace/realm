@@ -134,16 +134,16 @@ export function planHostTools(
   const entitled = (name: string): boolean => GATED_REALM_TOOLS.get(name)?.some((builtin) => held.includes(builtin)) ?? true;
   if (mode === "fail-closed") {
     const wanted = failClosedToolNames(registered, plugins).filter(
-      (name) => active.includes(name) || (REALM_TOOL_NAMES.some((tool) => tool === name) && entitled(name)),
+      (name) => entitled(name) && (active.includes(name) || REALM_TOOL_NAMES.some((tool) => tool === name)),
     );
     const owedNow = unionOf(owed, active).filter((name) => registered.includes(name) && !wanted.includes(name));
     return { wanted, owed: owedNow };
   }
   const gated = registered.filter((name) => GATED_REALM_TOOLS.has(name) && entitled(name));
   if (mode === "start") {
-    return { wanted: unionOf(active, gated), owed: [...owed] };
+    return { wanted: unionOf(active.filter((name) => entitled(name)), gated), owed: [...owed] };
   }
-  const restored = unionOf(active, owed.filter((name) => registered.includes(name)));
+  const restored = unionOf(active, owed.filter((name) => registered.includes(name))).filter((name) => entitled(name));
   if (mode === "off") {
     return { wanted: restored.filter((name) => !GATED_REALM_TOOLS.has(name)), owed: [] };
   }
@@ -504,17 +504,17 @@ const SPECS: readonly ToolSpec[] = [
       // Anything but a command string goes on unchanged for the daemon to refuse.
       return callOf("exec", typeof command === "string" ? { argv: ["bash", "-c", command] } : input);
     },
-    toNative: (input, posture) => (posture === "sandboxed" ? undefined : input),
+    toNative: (input, posture) => (posture === "sandboxed" ? undefined : { command: memberOf(input, "command") }),
   },
 ];
 
 // The Realm tools, bound to one daemon call. The plugin registers each with pi.registerTool. posture says, at the time of a
 // call, whether a tool that replaces a built-in hands it to that built-in.
-export function realmToolDefinitions(call: DaemonCall, posture: () => HostPosture = () => "sandboxed"): readonly HostToolDefinition[] {
+export function realmToolDefinitions(call: DaemonCall, posture: () => HostPosture | Promise<HostPosture> = () => "sandboxed"): readonly HostToolDefinition[] {
   return SPECS.map((spec) => definitionOf(spec, call, posture));
 }
 
-function definitionOf(spec: ToolSpec, call: DaemonCall, posture: () => HostPosture): HostToolDefinition {
+function definitionOf(spec: ToolSpec, call: DaemonCall, posture: () => HostPosture | Promise<HostPosture>): HostToolDefinition {
   const name = spec.hostName ?? (spec.name as HostToolDefinition["name"]);
   return {
     name,
@@ -528,7 +528,7 @@ function definitionOf(spec: ToolSpec, call: DaemonCall, posture: () => HostPostu
       const invokeNative = context?.invokeTool;
       let native: unknown;
       try {
-        native = invokeNative === undefined ? undefined : spec.toNative?.(params, posture());
+        native = invokeNative === undefined ? undefined : spec.toNative?.(params, await posture());
       } catch (error: unknown) {
         return resultOf(refusalOf(spec.name, error));
       }

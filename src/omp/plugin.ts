@@ -695,7 +695,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (session === null) {
       return "realm not started";
     }
-    if (session.sandboxOff) {
+    if (isOff()) {
       return "realm sandbox is OFF; run /realm-on to use the realm";
     }
     return rebind(session, "retry");
@@ -769,7 +769,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (session === null) {
       return "realm not started";
     }
-    if (session.sandboxOff) {
+    if (isOff()) {
       return "realm sandbox is already OFF; run /realm-on to use the realm";
     }
     const bringDown = options.bringDown;
@@ -796,7 +796,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (session === null) {
       return "realm not started";
     }
-    if (!session.sandboxOff) {
+    if (!isOff()) {
       return "realm sandbox is already ON";
     }
     leaveOff(session);
@@ -808,7 +808,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (session === null) {
       return "realm not started";
     }
-    if (session.sandboxOff) {
+    if (isOff()) {
       leaveOff(session);
     }
     return rebind(session, "up");
@@ -916,11 +916,33 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     return outcome;
   };
   // Which calls the Realm read, write and bash hand to the native built-in they replace.
-  const posture = (): HostPosture => {
+  const posture = async (): Promise<HostPosture> => {
     if (isOff()) {
       return "off";
     }
-    return live?.mode === "advisory" ? "advisory" : "sandboxed";
+    const session = live;
+    // Native delegation under advisory needs a mode confirmed now, at execute time: the cached live.mode may be stale (or
+    // published by another session sharing the switch), so a fail-closed daemon must not see a native bash. Anything but a
+    // freshly reconciled advisory falls through to the daemon's own decision.
+    if (session === null || session.client === null || session.mode !== "advisory") {
+      return "sandboxed";
+    }
+    const client = session.client;
+    const isCurrent = (): boolean => live === session && session.client === client;
+    try {
+      const status = await readStatus(session, bounds.guardStatusBudgetMs);
+      if (!isCurrent()) {
+        return "sandboxed";
+      }
+      await setHostMode(session.tools, modeOf(status), isCurrent);
+      if (!isCurrent()) {
+        return "sandboxed";
+      }
+      session.mode = status.mode;
+      return status.mode === "advisory" ? "advisory" : "sandboxed";
+    } catch {
+      return "sandboxed";
+    }
   };
   for (const tool of realmToolDefinitions(callDaemon, posture)) {
     pi.registerTool(tool);
