@@ -8,12 +8,19 @@
 // stderr; only the git runner returns a bounded tail of it to its caller.
 
 import { spawn } from "node:child_process";
+import { writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { makeRealmError } from "../core/errors.js";
 import { selectOpenShellEnvironment } from "../runtime/session-execution.js";
 import { childEnvironment } from "./git-credential-source.js";
-import { isolateRepository } from "./git-isolated-repo.js";
+import { gitConfinementRules, type GitGrants } from "./git-confinement.js";
+import { hostConfig, isolateRepository } from "./git-isolated-repo.js";
+import { renderConfinementRulesFile } from "../host/confinement/landlock-rules.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import type { RelaySpawner } from "./git-broker-relay.js";
+import { hasControlCharacter } from "../tools/git-remote.js";
 
 const MAX_STDOUT_BYTES = 16 * 1024;
 // The longest relay stdout line kept while waiting for its newline. A child that overruns it is killed.
@@ -198,6 +205,9 @@ const SAFE_GIT_CONFIG: readonly string[] = Object.freeze([
   "-c", "core.pager=cat",
   "-c", "diff.external=",
   "-c", "diff.ignoreSubmodules=dirty",
+  "-c", "status.submoduleSummary=false",
+  "-c", "merge.autoStash=false",
+  "-c", "log.showSignature=false",
   "-c", "commit.gpgsign=false",
   "-c", "gpg.program=gpg",
   "-c", "gpg.ssh.program=ssh-keygen",
@@ -216,12 +226,16 @@ interface ProcessOutcome {
   readonly stderr: string;
 }
 
-// Runs git in its own process group. Passing the stdout cap or the time bound kills the whole group
+// Built by `npm run build:launcher`. Missing or failing, no git runs (POLICY_DENIED).
+const LAUNCHER = fileURLToPath(new URL("../host/confinement/landlock-launch", import.meta.url));
+const LAUNCHER_FAILURE_EXIT = 97;
+
+// Runs one process in its own process group. Passing the stdout cap or the time bound kills the whole group
 // (ssh and credential helpers included) and settles at once, without waiting for inherited pipes.
-function spawnGit(args: readonly string[], cwd: string, env: Readonly<Record<string, string>>, maxBytes: number, timeoutMs: number): Promise<ProcessOutcome> {
+function spawnBounded(command: string, args: readonly string[], cwd: string, env: Readonly<Record<string, string>>, maxBytes: number, timeoutMs: number): Promise<ProcessOutcome> {
   return new Promise((resolve, reject) => {
     const ownGroup = process.platform !== "win32";
-    const child = spawn("git", [...args], { shell: false, cwd, env: { ...env }, stdio: ["ignore", "pipe", "pipe"], detached: ownGroup });
+    const child = spawn(command, [...args], { shell: false, cwd, env: { ...env }, stdio: ["ignore", "pipe", "pipe"], detached: ownGroup });
     const chunks: Buffer[] = [];
     let bytes = 0;
     let stderrTail = "";
@@ -270,15 +284,33 @@ function spawnGit(args: readonly string[], cwd: string, env: Readonly<Record<str
   });
 }
 
+// Runs git under the launcher's Landlock ruleset, written into the view. Without the network grant it also runs no
+// other program: no filter, hook or submodule `git status`, whatever the repository holds by the time git reads it.
+async function spawnConfinedGit(args: readonly string[], cwd: string, env: Readonly<Record<string, string>>, grants: GitGrants, view: string, maxBytes: number, timeoutMs: number): Promise<ProcessOutcome> {
+  const rulesFile = join(view, "landlock-rules");
+  const rules = gitConfinementRules(grants, env);
+  if ([...rules.readWrite, ...rules.readOnly, ...rules.fileReadOnly].some((path) => hasControlCharacter(path))) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  await writeFile(rulesFile, renderConfinementRulesFile(rules), { mode: 0o600 });
+  const launch = [...(grants.network ? [] : ["--no-exec"]), rulesFile, "git", ...args];
+  const outcome = await spawnBounded(LAUNCHER, launch, cwd, { ...env, TMPDIR: view }, maxBytes, timeoutMs);
+  if (outcome.exitCode === LAUNCHER_FAILURE_EXIT && outcome.stderr.startsWith("landlock-launch:")) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  return outcome;
+}
+
 const NOT_A_REPOSITORY: ProcessOutcome = Object.freeze({ exitCode: 128, stdout: Buffer.alloc(0), stderr: "fatal: not a git repository\n" });
 
-// Runs one git argv on the workspace's repository under the daemon's own configuration. The work tree and
-// the repository are named through the environment, so git never discovers one; a workspace with no .git
+// Runs one git argv on the workspace's repository under the daemon's own configuration and confinement. The work
+// tree and the repository are named through the environment, so git never discovers one; a workspace with no .git
 // entry gets git's own "not a repository" outcome without a spawn.
 async function runOnWorkspace(argv: readonly string[], workspaceDir: string, sourceEnv: EnvironmentLike, maxBytes: number, timeoutMs: number): Promise<ProcessOutcome> {
-  const env = childEnvironment(sourceEnv);
-  const repository = await isolateRepository(workspaceDir, async (configPath, cwd) => {
-    const listed = await spawnGit(["config", "--file", configPath, "--no-includes", "--list", "-z"], cwd, env, GIT_CONFIG_LIST_MAX_BYTES, timeoutMs);
+  const base = childEnvironment(sourceEnv);
+  const repository = await isolateRepository(workspaceDir, async (configPath, view, writable) => {
+    const env = { ...base, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CEILING_DIRECTORIES: tmpdir() };
+    const listed = await spawnConfinedGit(["config", "--file", configPath, "--no-includes", "--list", "-z"], view, env, { network: false, writable, hostFiles: [] }, view, GIT_CONFIG_LIST_MAX_BYTES, timeoutMs);
     if (listed.exitCode !== 0) {
       throw makeRealmError("POLICY_DENIED");
     }
@@ -288,8 +320,18 @@ async function runOnWorkspace(argv: readonly string[], workspaceDir: string, sou
     return NOT_A_REPOSITORY;
   }
   try {
-    const gitEnv = { ...env, GIT_DIR: repository.gitDir, GIT_COMMON_DIR: repository.commonDir, GIT_WORK_TREE: workspaceDir, GIT_NO_LAZY_FETCH: "1" };
-    return await spawnGit([...SAFE_GIT_CONFIG, ...argv], workspaceDir, gitEnv, maxBytes, timeoutMs);
+    const repositoryEnv = { ...base, GIT_DIR: repository.gitDir, GIT_COMMON_DIR: repository.commonDir, GIT_WORK_TREE: workspaceDir };
+    // The host's configuration is read here, unconfined, so includes and includeIf conditions work; it runs nothing.
+    const listed = await spawnBounded("git", ["config", "--list", "--show-scope", "--includes", "-z"], repository.commonDir, repositoryEnv, GIT_CONFIG_LIST_MAX_BYTES, timeoutMs);
+    if (listed.exitCode !== 0) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    const host = hostConfig(listed.stdout.toString("utf8"), base["HOME"]);
+    const hostConfigPath = join(repository.commonDir, "host-config");
+    await writeFile(hostConfigPath, host.text, { mode: 0o600 });
+    const gitEnv = { ...repositoryEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: hostConfigPath, GIT_NO_LAZY_FETCH: "1" };
+    const grants = { network: argv[0] === "fetch" || argv[0] === "push", writable: repository.writable, hostFiles: host.files };
+    return await spawnConfinedGit([...SAFE_GIT_CONFIG, ...argv], workspaceDir, gitEnv, grants, repository.commonDir, maxBytes, timeoutMs);
   } finally {
     await repository.dispose();
   }

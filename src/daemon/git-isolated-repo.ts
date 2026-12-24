@@ -1,15 +1,17 @@
 // The repository view host git runs on. A workspace's .git is writable from the sandbox, so its configuration is data to
 // filter, never configuration to obey. Each call gets a daemon-owned common directory holding a generated config with only
 // the data keys below, and links to the workspace's objects and refs: GIT_DIR stays the workspace's gitdir (HEAD, index),
-// GIT_COMMON_DIR is the generated directory. Attribute files still apply, but can only select drivers the host defines.
+// GIT_COMMON_DIR is the generated directory. Attribute files still apply, but can only select drivers the host
+// defines, and only fetch and push may execute a program at all (git-confinement.ts).
 //
 // Refused (POLICY_DENIED): a repository outside the bound root other than a linked worktree whose main repository records
-// this root, object alternates, and symlinks among the workspace-held repository files git reads or writes.
+// this root, a symlinked .git, object alternates, and symlinks among the workspace-held repository files git reads or writes.
+// These checks are early refusals. What holds at the time git uses a path is its Landlock confinement (git-confinement.ts).
 
-import type { Stats } from "node:fs";
-import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { constants, type Stats } from "node:fs";
+import { lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { hasControlCharacter } from "../tools/git-remote.js";
@@ -33,11 +35,13 @@ const BRANCH_KEYS: ReadonlySet<string> = new Set(["remote", "merge"]);
 export interface IsolatedRepository {
   readonly gitDir: string;
   readonly commonDir: string;
+  // The directories git may write: the root, the view and, for a linked worktree, the repository outside the root.
+  readonly writable: readonly string[];
   dispose(): Promise<void>;
 }
 
-// Lists one config file without following includes, in `git config --list -z` form.
-export type ConfigLister = (configPath: string, cwd: string) => Promise<string>;
+// Lists one config file without following includes, in `git config --list -z` form, confined to the writable directories.
+export type ConfigLister = (configPath: string, view: string, writable: readonly string[]) => Promise<string>;
 
 async function entryOf(path: string): Promise<Stats | undefined> {
   try {
@@ -50,19 +54,34 @@ async function entryOf(path: string): Promise<Stats | undefined> {
   }
 }
 
-// The single path a gitdir, commondir or .git pointer file holds, resolved against base.
-async function pointerTarget(file: string, prefix: string, base: string): Promise<string> {
-  const info = await entryOf(file);
-  if (info === undefined || !info.isFile() || info.size > POINTER_MAX_BYTES) {
+// The single path a gitdir, commondir or .git pointer file holds, resolved against base. The file is read through one
+// descriptor that follows no symlink.
+async function pointerValue(file: string, prefix: string, base: string): Promise<string> {
+  let text: string;
+  try {
+    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > POINTER_MAX_BYTES) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+      text = (await handle.readFile("utf8")).replace(/\r?\n$/, "");
+    } finally {
+      await handle.close();
+    }
+  } catch {
     throw makeRealmError("POLICY_DENIED");
   }
-  const text = (await readFile(file, "utf8")).replace(/\r?\n$/, "");
   const target = text.slice(prefix.length).trim();
   if (!text.startsWith(prefix) || target === "" || hasControlCharacter(target)) {
     throw makeRealmError("POLICY_DENIED");
   }
+  return resolve(base, target);
+}
+
+async function resolved(path: string): Promise<string> {
   try {
-    return await realpath(resolve(base, target));
+    return await realpath(path);
   } catch {
     throw makeRealmError("POLICY_DENIED");
   }
@@ -88,26 +107,29 @@ async function assertNoSymlinks(path: string, depth: number): Promise<void> {
   }
 }
 
+const inside = (root: string, path: string): boolean => path === root || path.startsWith(`${root}${sep}`);
+
 // The gitdir and common directory of the bound root, or undefined when it has no .git entry.
 async function locate(root: string): Promise<{ readonly gitDir: string; readonly commonDir: string } | undefined> {
   const dotGit = join(root, ".git");
-  if ((await entryOf(dotGit)) === undefined) {
+  const entry = await entryOf(dotGit);
+  if (entry === undefined) {
     return undefined;
   }
-  let gitDir: string;
-  try {
-    gitDir = (await stat(dotGit)).isDirectory() ? await realpath(dotGit) : await pointerTarget(dotGit, "gitdir:", root);
-  } catch {
+  if (entry.isSymbolicLink()) {
     throw makeRealmError("POLICY_DENIED");
   }
+  const gitDir = await resolved(entry.isDirectory() ? dotGit : await pointerValue(dotGit, "gitdir:", root));
   const commonPointer = join(gitDir, "commondir");
-  const commonDir = (await entryOf(commonPointer)) === undefined ? gitDir : await pointerTarget(commonPointer, "", gitDir);
-  const inside = (path: string): boolean => path === root || path.startsWith(`${root}${sep}`);
-  const inRoot = inside(gitDir) && inside(commonDir);
-  if (!inRoot) {
+  const commonDir = (await entryOf(commonPointer)) === undefined ? gitDir : await resolved(await pointerValue(commonPointer, "", gitDir));
+  if (!(inside(root, gitDir) && inside(root, commonDir))) {
     // Outside the root only git's own linked-worktree registration is admitted: <common>/worktrees/<name> whose
-    // gitdir file names this root's .git. The sandbox cannot write either side of it.
-    if (dirname(gitDir) !== join(commonDir, "worktrees") || (await pointerTarget(join(gitDir, "gitdir"), "", gitDir)) !== (await realpath(dotGit))) {
+    // gitdir file names this root's .git, compared without following it. The sandbox cannot write either side.
+    if (dirname(gitDir) !== join(commonDir, "worktrees")) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    const registered = await pointerValue(join(gitDir, "gitdir"), "", gitDir);
+    if (join(await resolved(dirname(registered)), basename(registered)) !== dotGit) {
       throw makeRealmError("POLICY_DENIED");
     }
   }
@@ -142,55 +164,113 @@ function isDataKey(section: string, subsection: string | undefined, name: string
   return section === "branch" && BRANCH_KEYS.has(name);
 }
 
+// One key of a `--list -z` entry, split into its section, subsection and name.
+function keyOf(entry: string): { readonly section: string; readonly subsection: string | undefined; readonly name: string; readonly value: string } | undefined {
+  const newline = entry.indexOf("\n");
+  const key = newline === -1 ? entry : entry.slice(0, newline);
+  const value = newline === -1 ? "true" : entry.slice(newline + 1);
+  const first = key.indexOf(".");
+  const last = key.lastIndexOf(".");
+  const section = key.slice(0, first);
+  const subsection = first === last ? undefined : key.slice(first + 1, last);
+  const name = key.slice(last + 1);
+  if (!/^[a-z][a-z0-9-]*$/i.test(section) || !/^[a-z][a-z0-9-]*$/i.test(name) || /[\n\r]/.test(subsection ?? "") || value.includes("\r")) {
+    return undefined;
+  }
+  return { section, subsection, name, value };
+}
+
+function rendered(section: string, subsection: string | undefined, name: string, value: string): string {
+  const header = subsection === undefined ? section : `${section} "${quoted(subsection)}"`;
+  return `[${header}]\n\t${name} = "${quoted(value)}"\n`;
+}
+
 // The generated config for a `--list -z` listing: each admitted entry under its own section header, then core.bare off.
 function generatedConfig(listing: string): string {
   let out = "";
   for (const entry of listing.split("\0")) {
-    if (entry === "") {
-      continue;
+    const key = keyOf(entry);
+    if (key !== undefined && isDataKey(key.section, key.subsection, key.name)) {
+      out += rendered(key.section, key.subsection, key.name, key.value);
     }
-    const newline = entry.indexOf("\n");
-    const key = newline === -1 ? entry : entry.slice(0, newline);
-    const value = newline === -1 ? "true" : entry.slice(newline + 1);
-    const first = key.indexOf(".");
-    const last = key.lastIndexOf(".");
-    const section = key.slice(0, first);
-    const subsection = first === last ? undefined : key.slice(first + 1, last);
-    const name = key.slice(last + 1);
-    if (!/^[a-z][a-z0-9-]*$/i.test(section) || !/^[a-z][a-z0-9-]*$/i.test(name) || !isDataKey(section, subsection, name) || /[\n\r"]/.test(section) || /[\n\r]/.test(subsection ?? "") || value.includes("\r")) {
-      continue;
-    }
-    const header = subsection === undefined ? section : `${section} "${quoted(subsection)}"`;
-    out += `[${header}]\n\t${name} = "${quoted(value)}"\n`;
   }
   return `${out}[core]\n\tbare = false\n`;
 }
 
+// The host's own system and global configuration, flattened from a `--list --show-scope --includes -z` listing into one
+// file, so confined git needs no access to the files it came from. Also returns the files it names that git reads.
+export function hostConfig(listing: string, home: string | undefined): { readonly text: string; readonly files: readonly string[] } {
+  const fields = listing.split("\0");
+  let text = "";
+  const files: string[] = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const scope = fields[index];
+    const key = scope === "system" || scope === "global" ? keyOf(fields[index + 1] ?? "") : undefined;
+    if (key === undefined || key.section === "include" || key.section === "includeif") {
+      continue;
+    }
+    text += rendered(key.section, key.subsection, key.name, key.value);
+    if (key.section === "core" && key.subsection === undefined && (key.name === "excludesfile" || key.name === "attributesfile")) {
+      const file = key.value.startsWith("~/") && home !== undefined ? join(home, key.value.slice(2)) : key.value;
+      if (isAbsolute(file)) {
+        files.push(file);
+      }
+    }
+  }
+  return { text, files };
+}
+
+// git cannot create a directory through a dangling link, and reflogs must land in the repository. The directory is made
+// relative to a descriptor verified to be the judged common directory, so a path swapped since cannot move the write.
+async function ensureLogs(commonDir: string): Promise<void> {
+  const handle = await open(commonDir, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(() => {
+    throw makeRealmError("POLICY_DENIED");
+  });
+  try {
+    const pinned = `/proc/self/fd/${String(handle.fd)}`;
+    if ((await readlink(pinned)) !== commonDir) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    await mkdir(`${pinned}/logs`).catch((error: unknown) => {
+      if (errnoOf(error) !== "EEXIST") {
+        throw makeRealmError("POLICY_DENIED");
+      }
+    });
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function isolateRepository(workspaceDir: string, listConfig: ConfigLister): Promise<IsolatedRepository | undefined> {
-  const found = await locate(await realpath(workspaceDir));
+  const root = await realpath(workspaceDir);
+  const found = await locate(root);
   if (found === undefined) {
     return undefined;
   }
   const { gitDir, commonDir } = found;
-  const view = await mkdtemp(join(tmpdir(), "realm-git-"));
+  const view = await realpath(await mkdtemp(join(tmpdir(), "realm-git-")));
   const dispose = (): Promise<void> => rm(view, { recursive: true, force: true });
   try {
+    // A view inside the root would be the sandbox's to rewrite.
+    if (inside(root, view)) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    const writable = [root, view, ...(inside(root, commonDir) ? [] : [commonDir])];
     const configPath = join(commonDir, "config");
     const info = await entryOf(configPath);
     if (info !== undefined && (!info.isFile() || info.size > CONFIG_MAX_BYTES)) {
       throw makeRealmError("POLICY_DENIED");
     }
-    const listing = info === undefined ? "" : await listConfig(configPath, view);
+    const listing = info === undefined ? "" : await listConfig(configPath, view, writable);
     await writeFile(join(view, "config"), generatedConfig(listing), { mode: 0o600 });
-    // git cannot create a directory through a dangling link, and reflogs must land in the repository.
-    await mkdir(join(commonDir, "logs"), { recursive: true });
+    await ensureLogs(commonDir);
     // A linked worktree also needs the main worktree's HEAD, so git still knows which branch is checked out there.
     for (const name of gitDir === commonDir ? SHARED_ENTRIES : [...SHARED_ENTRIES, "HEAD"]) {
       await symlink(join(commonDir, name), join(view, name));
     }
+    return { gitDir, commonDir: view, writable, dispose };
   } catch (error: unknown) {
     await dispose();
     throw error;
   }
-  return { gitDir, commonDir: view, dispose };
 }

@@ -70,7 +70,7 @@ void test("git refuses POLICY_DENIED with no runner configured, before any audit
 });
 
 void test("git argv construction: diff, log, branch_create, checkout, add, commit", async (t) => {
-  const h = makeHarness(t, { gitRunner: fakeRunner({ diff: { exitCode: 0, stdout: "doc.txt\0" } }) });
+  const h = makeHarness(t, { gitRunner: fakeRunner({ "--literal-pathspecs": { exitCode: 0, stdout: "doc.txt\0" } }) });
   await h.dispatcher.call({ git: { op: "diff", staged: true, path: "doc.txt" } });
   await h.dispatcher.call({ git: { op: "log", limit: 3 } });
   await h.dispatcher.call({ git: { op: "branch_create", name: "feat/x", from: "main" } });
@@ -179,7 +179,7 @@ void test("git push sends the current branch's commit to the judged URL only", a
     ["symbolic-ref", "--short", "HEAD"],
     ["remote", "get-url", "--push", "--all", "origin"],
     HEAD_QUERY.split(" "),
-    ["push", url, `${HEAD_COMMIT}:refs/heads/feat/x`],
+    ["push", "--no-recurse-submodules", url, `${HEAD_COMMIT}:refs/heads/feat/x`],
     ["update-ref", "refs/remotes/origin/feat/x", HEAD_COMMIT],
   ]);
   assert.equal(h.auditLines()[0]?.["path"], "git push github.com/swcstudiospace/agent-realm");
@@ -224,14 +224,14 @@ void test("git push refuses an unlisted repository and never runs the push argv"
   ]);
 });
 
-void test("git fetch and pull run their ff-only argv after the allowlist passes", async (t) => {
+void test("git fetch never recurses, and pull is that fetch and a local fast-forward", async (t) => {
   const h = makeHarness(t, {
     policy: NETWORK_POLICY,
     gitRunner: fakeRunner({
       "symbolic-ref --short HEAD": { exitCode: 0, stdout: "feat/x\n" },
       "remote get-url --all origin": { exitCode: 0, stdout: "https://github.com/swcstudiospace/agent-realm.git\n" },
       fetch: { exitCode: 0, stdout: "" },
-      pull: { exitCode: 0, stdout: "" },
+      merge: { exitCode: 0, stdout: "" },
     }),
   });
   const fetched = await h.dispatcher.call({ git: { op: "fetch" } });
@@ -243,10 +243,8 @@ void test("git fetch and pull run their ff-only argv after the allowlist passes"
   if (pulled.outcome !== "done" || pulled.tool !== "git") {
     assert.fail("expected a done pull");
   }
-  assert.deepEqual(h.gitRuns.filter((argv) => argv[0] === "fetch" || argv[0] === "pull"), [
-    ["fetch", "https://github.com/swcstudiospace/agent-realm.git", "+refs/heads/feat/x:refs/remotes/origin/feat/x"],
-    ["pull", "--ff-only", "https://github.com/swcstudiospace/agent-realm.git", "+refs/heads/feat/x:refs/remotes/origin/feat/x"],
-  ]);
+  const fetch = ["fetch", "--no-recurse-submodules", "https://github.com/swcstudiospace/agent-realm.git", "+refs/heads/feat/x:refs/remotes/origin/feat/x"];
+  assert.deepEqual(h.gitRuns.filter((argv) => argv[0] === "fetch" || argv[0] === "merge"), [fetch, fetch, ["merge", "--ff-only", "refs/remotes/origin/feat/x"]]);
 });
 
 void test("git network ops refuse a detached HEAD and an unparseable remote", async (t) => {
@@ -281,7 +279,7 @@ void test("git push judges ssh and scp-shaped remotes against the same allowlist
       assert.fail(`expected a done push for ${url}`);
     }
     assert.equal(outcome.value.branch, "feat/x");
-    assert.deepEqual(h.gitRuns.find((argv) => argv[0] === "push"), ["push", url, `${HEAD_COMMIT}:refs/heads/feat/x`]);
+    assert.deepEqual(h.gitRuns.find((argv) => argv[0] === "push"), ["push", "--no-recurse-submodules", url, `${HEAD_COMMIT}:refs/heads/feat/x`]);
   }
 });
 

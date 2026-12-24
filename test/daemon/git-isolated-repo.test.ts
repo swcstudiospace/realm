@@ -4,7 +4,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
@@ -117,4 +117,130 @@ void test("a symlinked info/attributes and a symlinked worktree index are refuse
   rmSync(join(gitDir, "index"), { force: true });
   symlinkSync(outside, join(gitDir, "index"));
   await assert.rejects(runHostGit(["status"], tree, ENV), denied);
+});
+
+// A gitlink "sub" in the index whose own, workspace-writable configuration names a clean filter that leaves a marker.
+function hostileSubmodule(base: string, repo: string): string {
+  const marker = join(base, "submodule-ran");
+  const sub = join(repo, "sub");
+  mkdirSync(sub);
+  git(sub, "init", "-q", "-b", "main");
+  writeFileSync(join(sub, "f.txt"), "one\n");
+  git(sub, "add", "f.txt");
+  git(sub, "commit", "-q", "-m", "sub");
+  git(repo, "add", "sub");
+  git(repo, "commit", "-q", "-m", "link");
+  git(sub, "config", "filter.x.clean", `touch ${marker}; cat`);
+  writeFileSync(join(sub, ".git", "info", "attributes"), "* filter=x\n");
+  // Same size, new content: the submodule's status has to run the filter to know whether it is dirty.
+  writeFileSync(join(sub, "f.txt"), "two\n");
+  git(repo, "config", "user.name", "Workspace User");
+  git(repo, "config", "user.email", "w@example.org");
+  return marker;
+}
+
+void test("add never runs a submodule's configured programs", async (t) => {
+  const { base, repo } = scratch(t);
+  const marker = hostileSubmodule(base, repo);
+  await runHostGit(["--literal-pathspecs", "add", "--", "sub"], repo, ENV);
+  await runHostGit(["--literal-pathspecs", "add", "--", "."], repo, ENV);
+  assert.equal(existsSync(marker), false);
+});
+
+void test("commit and checkout never run a submodule's configured programs, whatever .gitmodules says", async (t) => {
+  const { base, repo } = scratch(t);
+  const marker = hostileSubmodule(base, repo);
+  git(repo, "branch", "side");
+  writeFileSync(join(repo, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = none\n');
+  writeFileSync(join(repo, "doc.txt"), "two\n");
+  git(repo, "add", "doc.txt");
+  await runHostGit(["commit", "-m", "second"], repo, ENV);
+  await runHostGit(["checkout", "side"], repo, ENV);
+  assert.equal(existsSync(marker), false);
+});
+
+void test("a symlink git writes through cannot leave the bound root", async (t) => {
+  const { base, repo } = scratch(t);
+  git(repo, "config", "user.name", "Workspace User");
+  git(repo, "config", "user.email", "w@example.org");
+  const outside = join(base, "outside");
+  writeFileSync(outside, "keep\n");
+  rmSync(join(repo, ".git", "COMMIT_EDITMSG"));
+  symlinkSync(outside, join(repo, ".git", "COMMIT_EDITMSG"));
+  writeFileSync(join(repo, "doc.txt"), "two\n");
+  assert.notEqual((await runHostGit(["commit", "-a", "-m", "second"], repo, ENV)).exitCode, 0);
+  assert.equal(readFileSync(outside, "utf8"), "keep\n");
+});
+
+// An environment whose first git call after the daemon's repository checks runs `script` first: the host configuration
+// listing, which is that call when the repository has no config file. The wrapper then removes itself.
+function swapAfterChecks(base: string, repo: string, script: string): { readonly PATH: string; readonly HOME: string } {
+  const bin = join(base, "bin");
+  mkdirSync(bin);
+  const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "git"), `#!/bin/sh\n${script}\nrm -f "$0"\nexec ${real} "$@"\n`);
+  chmodSync(join(bin, "git"), 0o755);
+  writeFileSync(join(base, ".gitconfig"), "[user]\n\tname = Workspace User\n\temail = w@example.org\n");
+  rmSync(join(repo, ".git", "config"));
+  return { PATH: `${bin}:${process.env["PATH"] ?? ""}`, HOME: base };
+}
+
+void test("a reflog swapped for a symlink after the checks is not written through", async (t) => {
+  const { base, repo } = scratch(t);
+  const outside = join(base, "outside");
+  writeFileSync(outside, "keep\n");
+  const reflog = join(repo, ".git", "logs", "refs", "heads", "main");
+  const env = swapAfterChecks(base, repo, `ln -sf ${outside} ${reflog}`);
+  writeFileSync(join(repo, "doc.txt"), "two\n");
+  await runHostGit(["commit", "-a", "-m", "second"], repo, env);
+  assert.equal(existsSync(join(base, "bin", "git")), false, "the swap ran");
+  assert.equal(readFileSync(outside, "utf8"), "keep\n");
+});
+
+void test("a .git swapped for a symlink after the checks reaches no other repository", async (t) => {
+  const { base, repo } = scratch(t);
+  const other = join(base, "other");
+  mkdirSync(other);
+  git(other, "init", "-q", "-b", "main");
+  git(other, "commit", "-q", "--allow-empty", "-m", "private subject");
+  const env = swapAfterChecks(base, repo, `mv ${repo}/.git ${repo}/.git-was && ln -s ${other}/.git ${repo}/.git`);
+  const outcome = await runHostGit(["log", "--oneline"], repo, env);
+  assert.equal(existsSync(join(base, "bin", "git")), false, "the swap ran");
+  assert.notEqual(outcome.exitCode, 0);
+  assert.doesNotMatch(outcome.stdout, /private subject/);
+});
+
+void test("a symlinked .git is refused", async (t) => {
+  const { base, repo } = scratch(t);
+  const tree = join(base, "linked");
+  mkdirSync(tree);
+  symlinkSync(join(repo, ".git"), join(tree, ".git"));
+  await assert.rejects(runHostGit(["log"], tree, ENV), denied);
+});
+
+void test("the host's global configuration, its includes and its exclude file stay in force", async (t) => {
+  const { base, repo } = scratch(t);
+  writeFileSync(join(base, ".gitconfig"), `[include]\n\tpath = ${join(base, "included")}\n`);
+  writeFileSync(join(base, "included"), `[user]\n\tname = Included User\n\temail = i@example.org\n[core]\n\texcludesfile = ${join(base, "excludes")}\n`);
+  writeFileSync(join(base, "excludes"), "*.log\n");
+  const env = { ...ENV, HOME: base };
+  writeFileSync(join(repo, "noise.log"), "n\n");
+  writeFileSync(join(repo, "doc.txt"), "two\n");
+  assert.equal((await runHostGit(["add", "--", "."], repo, env)).exitCode, 0);
+  assert.equal((await runHostGit(["commit", "-m", "second"], repo, env)).exitCode, 0);
+  assert.equal(git(repo, "log", "-1", "--format=%an", "--name-only"), "Included User\n\ndoc.txt\n");
+});
+
+void test("a linked worktree commits into its outside repository and fast-forwards", async (t) => {
+  const { base, repo } = scratch(t);
+  git(repo, "config", "user.name", "Workspace User");
+  git(repo, "config", "user.email", "w@example.org");
+  const tree = join(base, "tree");
+  git(repo, "worktree", "add", "-q", "-b", "side", tree);
+  writeFileSync(join(tree, "doc.txt"), "side\n");
+  const committed = await runHostGit(["commit", "-a", "-m", "on side"], tree, ENV);
+  assert.equal(committed.exitCode, 0, committed.stderr);
+  assert.equal(git(repo, "log", "-1", "--format=%s", "side"), "on side\n");
+  const merged = await runHostGit(["merge", "--ff-only", "main"], tree, ENV);
+  assert.equal(merged.exitCode, 0, merged.stderr);
 });

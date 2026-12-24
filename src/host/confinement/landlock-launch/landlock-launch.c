@@ -3,6 +3,7 @@
  * landlock-launch - apply a Landlock ruleset, then exec a command under it.
  *
  * Usage: landlock-launch RULES_FILE COMMAND [ARGS...]
+ *        landlock-launch --no-exec RULES_FILE COMMAND [ARGS...]
  *        landlock-launch --probe-abi   (print the host Landlock ABI, exit 0)
  *
  * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, REFER,
@@ -11,6 +12,10 @@
  * CONNECT when CONNECT lines are present), adds one rule per line, calls
  * landlock_restrict_self, and execvp(3)s the remaining arguments. The
  * restrictions are inherited by every descendant of the wrapped command.
+ *
+ * With --no-exec a seccomp filter also lets COMMAND start and then refuses
+ * every further execve(2) and execveat(2) (EPERM), so neither it nor anything
+ * it forks can run a program.
  *
  * Fail-closed: any error (bad usage, unreadable or malformed rules file,
  * ruleset creation or rule failure, a CONNECT line on a kernel below
@@ -25,12 +30,17 @@
 
 #include "errno.h"
 #include "fcntl.h"
+#include "linux/audit.h"
+#include "linux/filter.h"
 #include "linux/landlock.h"
+#include "linux/seccomp.h"
 #include "stdbool.h"
+#include "stddef.h"
 #include "stdint.h"
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
+#include "sys/prctl.h"
 #include "sys/socket.h"
 #include "sys/stat.h"
 #include "sys/syscall.h"
@@ -334,6 +344,87 @@ static int probe_abi(void) {
 	return (int)abi_long;
 }
 
+#if defined(__x86_64__)
+#define REALM_AUDIT_ARCH AUDIT_ARCH_X86_64
+/* x32 syscalls share the arch value and carry this bit in the number. */
+#define REALM_FOREIGN_NR_BIT 0x40000000U
+#elif defined(__aarch64__)
+#define REALM_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#endif
+
+/* The descriptor number the one permitted exec goes through. */
+#define REALM_EXEC_FD 700
+
+/* Opens the file execvp would run for command, on a high close-on-exec descriptor. */
+static int open_command(const char *command) {
+	int fd = -1;
+	if (strchr(command, '/') != NULL) {
+		fd = open(command, O_PATH | O_CLOEXEC);
+	} else {
+		const char *search = getenv("PATH");
+		for (const char *entry = search == NULL ? "/usr/bin:/bin" : search; fd == -1 && *entry != '\0';) {
+			size_t length = strcspn(entry, ":");
+			char candidate[4096];
+			int written = snprintf(candidate, sizeof(candidate), "%.*s/%s", (int)length, entry, command);
+			if (length > 0 && written > 0 && (size_t)written < sizeof(candidate) && access(candidate, X_OK) == 0) {
+				fd = open(candidate, O_PATH | O_CLOEXEC);
+			}
+			entry += length + (entry[length] == ':' ? 1 : 0);
+		}
+	}
+	if (fd == -1) {
+		fail("cannot open the command to execute");
+	}
+	int high = fcntl(fd, F_DUPFD_CLOEXEC, REALM_EXEC_FD);
+	if (high == -1) {
+		fail_with_errno("cannot move the command descriptor");
+	}
+	close(fd);
+	return high;
+}
+
+/*
+ * Runs argv[0] as the only program this process tree may ever execute: the
+ * filter admits execveat on the already-open descriptor (which closes on that
+ * exec) and refuses every other exec.
+ */
+static _Noreturn void exec_once(char **argv) {
+#ifdef REALM_AUDIT_ARCH
+	int fd = open_command(argv[0]);
+	struct sock_filter filter[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, REALM_AUDIT_ARCH, 1, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+#ifdef REALM_FOREIGN_NR_BIT
+		BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, REALM_FOREIGN_NR_BIT, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
+#endif
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_execve, 6, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_execveat, 0, 4),
+		/* Little-endian: the low word of each 64-bit argument comes first. */
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)fd, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[4])),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AT_EMPTY_PATH, 0, 1),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+	};
+	struct sock_fprog program = {
+		.len = (unsigned short)(sizeof(filter) / sizeof(filter[0])),
+		.filter = filter,
+	};
+	if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == -1) {
+		fail_with_errno("cannot install the exec filter");
+	}
+	syscall(SYS_execveat, fd, "", argv, environ, AT_EMPTY_PATH);
+	fail_with_errno("execveat failed");
+#else
+	(void)argv;
+	fail("--no-exec is not supported on this architecture");
+#endif
+}
+
 int main(int argc, char **argv) {
 	/*
 	 * Probe mode: `landlock-launch --probe-abi` prints the host Landlock ABI
@@ -345,6 +436,11 @@ int main(int argc, char **argv) {
 	if (argc == 2 && strcmp(argv[1], "--probe-abi") == 0) {
 		printf("%d\n", probe_abi());
 		return 0;
+	}
+	bool no_exec = argc > 1 && strcmp(argv[1], "--no-exec") == 0;
+	if (no_exec) {
+		argc--;
+		argv++;
 	}
 	if (3 > argc) {
 		fail("usage: landlock-launch RULES_FILE COMMAND [ARGS...]");
@@ -378,10 +474,17 @@ int main(int argc, char **argv) {
 			add_path_rule(ruleset_fd, &rules[i], abi);
 		}
 	}
+	/* Required of an unprivileged caller by landlock_restrict_self and seccomp. */
+	if (prctl(PR_SET_NO_NEW_PRIVS, 1UL, 0UL, 0UL, 0UL) == -1) {
+		fail_with_errno("cannot set no_new_privs");
+	}
 	if (syscall(SYS_landlock_restrict_self, ruleset_fd, 0) == -1) {
 		fail_with_errno("landlock_restrict_self failed");
 	}
 	close(ruleset_fd);
+	if (no_exec) {
+		exec_once(&argv[2]);
+	}
 	execvp(argv[2], &argv[2]);
 	fail_with_errno("execvp failed");
 }

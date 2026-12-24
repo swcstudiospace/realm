@@ -358,8 +358,12 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
   const tracking = `refs/remotes/origin/${branch}`;
   const execute = async (): Promise<GitRunOutcome> => {
     if (params.op !== "push") {
-      const refspec = `+refs/heads/${branch}:${tracking}`;
-      return run(params.op === "fetch" ? ["fetch", url, refspec] : ["pull", "--ff-only", url, refspec]);
+      const fetched = await run(["fetch", "--no-recurse-submodules", url, `+refs/heads/${branch}:${tracking}`]);
+      if (params.op === "fetch" || fetched.exitCode !== 0) {
+        return fetched;
+      }
+      // pull is that fetch and a fast-forward of its own, so the work tree changes only where git runs no program.
+      return run(["merge", "--ff-only", tracking]);
     }
     // A push to a URL moves no tracking ref, so the pushed commit is recorded after it succeeds.
     const head = await run(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`]);
@@ -371,7 +375,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
       // An empty source would make the refspec delete the remote branch.
       throw makeRealmError("POLICY_DENIED");
     }
-    const pushed = await run(["push", url, `${commit}:refs/heads/${branch}`]);
+    const pushed = await run(["push", "--no-recurse-submodules", url, `${commit}:refs/heads/${branch}`]);
     if (pushed.exitCode === 0) {
       // Best-effort only (F-12): the push already succeeded remotely, so a
       // failed tracking-ref update must not report the push as failed.
