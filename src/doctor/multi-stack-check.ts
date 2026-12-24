@@ -234,9 +234,17 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // merely resembles a record (short address, variable-width fields) is joined to the
   // previous path instead of splitting it into a truncated fake record.
   const RECORD_START = /^\s*[0-9a-fA-F]{16}:\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
+  // F-4: loose fallback for record starts whose address is not zero-padded to
+  // 16 hex digits: a line with the 7-field shape whose remainder classifies
+  // via keyOf starts its own record instead of polluting the previous one.
+  const LOOSE_KEYED_START = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\d+\s+(\S[\s\S]*?)\s*$/;
+  const isLooseKeyedStart = (line: string): boolean => {
+    const remainder = LOOSE_KEYED_START.exec(line)?.[1];
+    return remainder !== undefined && remainder.trim() === remainder && keyOf(remainder) !== null;
+  };
   const records: string[] = [];
   for (const line of text.split("\n")) {
-    if (RECORD_START.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
+    if (RECORD_START.test(line) || isLooseKeyedStart(line) || /^\s*Num\s/.test(line) || records.length === 0) {
       records.push(line);
     } else if (line !== "") {
       records[records.length - 1] += `\n${line}`;
@@ -341,15 +349,19 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // flags are recomputed from the current union-find roots for every pair: a snapshot taken
   // before the loop goes stale after the first merge, letting a third socket-only process
   // (a second stack reusing the same directory) bridge transitively into the merged group.
-  const currentFlags = (root: number): { readonly storeOnly: boolean; readonly socketOnly: boolean } => {
+  const currentFlags = (root: number): { readonly storeOnly: boolean; readonly socketOnly: boolean; readonly complete: boolean; readonly store: ReadonlySet<string>; readonly socket: ReadonlySet<string> } => {
     let hasStore = false;
     let hasSocket = false;
+    const store = new Set<string>();
+    const socket = new Set<string>();
     processes.forEach((_p, i) => {
       if (find(i) !== root) return;
       if ((storeDirs[i]?.size ?? 0) > 0) hasStore = true;
       if ((socketDirs[i]?.size ?? 0) > 0) hasSocket = true;
+      storeDirs[i]?.forEach((dir) => store.add(dir));
+      socketDirs[i]?.forEach((dir) => socket.add(dir));
     });
-    return { storeOnly: hasStore && !hasSocket, socketOnly: hasSocket && !hasStore };
+    return { storeOnly: hasStore && !hasSocket, socketOnly: hasSocket && !hasStore, complete: hasStore && hasSocket, store, socket };
   };
   processes.forEach((_process, index) => {
     for (let other = index + 1; other < processes.length; other += 1) {
@@ -365,8 +377,17 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       if (ra === rb) continue;
       const a = currentFlags(ra);
       const b = currentFlags(rb);
-      if (!((a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly))) continue;
-      if (intersects(aStore, bSocket) || intersects(bStore, aSocket)) {
+      const crossOnly = (a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly);
+      // F-5: two already-complete groups (e.g. combined gateway+driver
+      // processes holding both a store and a socket, so neither is
+      // storeOnly/socketOnly) also bridge when they share an exact directory
+      // AND at least one canonical socket names that directory.
+      const sharedDirs = new Set([...a.store, ...a.socket].filter((dir) => b.store.has(dir) || b.socket.has(dir)));
+      const completeBridge =
+        a.complete && b.complete && sharedDirs.size > 0 &&
+        [...sharedDirs].some((dir) => a.socket.has(dir) || b.socket.has(dir));
+      if (!crossOnly && !completeBridge) continue;
+      if (completeBridge || intersects(aStore, bSocket) || intersects(bStore, aSocket)) {
         union(index, other);
       }
     }

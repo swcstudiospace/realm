@@ -185,7 +185,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const quarantineFn = deps.store.quarantine;
     reaped = await reapStartupSelective({
       store: deps.store,
-      ...(quarantineFn === undefined ? {} : { quarantine: (sessionId: string): void => { if (typeof quarantineFn !== "function") throw makeRealmError("SCHEMA_INVALID"); quarantineFn(sessionId); } }),
+      ...(quarantineFn === undefined ? {} : { quarantine: (sessionId: string): void => { if (typeof quarantineFn !== "function") throw makeRealmError("SCHEMA_INVALID"); quarantineFn.call(deps.store, sessionId); } }),
       stateDir: deps.stateDir,
       listCandidates: deps.reap.listCandidates,
       verdict: deps.reap.verdict,
@@ -361,7 +361,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const devOf = (path: string): number | undefined => {
       if (devCache.has(path)) return devCache.get(path);
       let dev: number | undefined;
-      try { dev = lstatSync(path).dev; } catch { dev = undefined; }
+      try { dev = statSync(path).dev; } catch { dev = undefined; }
       devCache.set(path, dev);
       return dev;
     };
@@ -665,12 +665,25 @@ function ownerOfPath(owners: readonly RecordOwner[], path: string): string | und
 export function sweepRootsOf(
   workspaceRoots: readonly string[],
   stateDir: string,
-  deviceOf: (path: string) => number = (path) => statSync(path).dev,
+  deviceOf: ((path: string) => number) | null | undefined = (path) => statSync(path).dev,
   includeStateRoots = true,
 ): SweepRoots {
-  const candidates = includeStateRoots
+  // F-11: an explicit null from a JS caller falls back to the stat seam.
+  const effectiveDeviceOf: (path: string) => number = deviceOf ?? ((path) => statSync(path).dev);
+  const rawCandidates = includeStateRoots
     ? [...workspaceRoots, sessionsDirOf(stateDir), join(stateDir, "runtime"), join(stateDir, "audit")]
     : [...workspaceRoots];
+  // F-3: deduplicate roots by canonical spelling before the loop, keeping the
+  // first spelling, so duplicate roots (same realPath via another spelling)
+  // never produce duplicate bound/failure entries that the retroactive-drop
+  // splices (keyed on realPath) could drop belonging to a different root.
+  const seenCandidates = new Set<string>();
+  const candidates = rawCandidates.filter((candidate) => {
+    const key = canonicalOr(candidate);
+    if (seenCandidates.has(key)) return false;
+    seenCandidates.add(key);
+    return true;
+  });
   const bound: PinnedRoot[] = [];
   const roots: string[] = [];
   const failureCodes: ErrorCode[] = [];
@@ -688,7 +701,7 @@ export function sweepRootsOf(
       let coveredByBound = false;
       for (const earlier of canonicalResolved === null ? [] : bound) {
         if (!isInsideRoot(earlier, canonical)) continue;
-        const relation = deviceRelation(deviceOf, earlier.realPath, canonical);
+        const relation = deviceRelation(effectiveDeviceOf, earlier.realPath, canonical);
         if (relation.known && relation.same) { coveredByBound = true; break; }
       }
       if (coveredByBound) continue;
@@ -703,7 +716,7 @@ export function sweepRootsOf(
     const pendingFailures: { covering: string; code: ErrorCode }[] = [];
     for (const earlier of bound) {
       if (!isInsideRoot(earlier, pinned.realPath)) continue;
-      const relation = deviceRelation(deviceOf, earlier.realPath, pinned.realPath);
+      const relation = deviceRelation(effectiveDeviceOf, earlier.realPath, pinned.realPath);
       if (!relation.known) {
         pendingFailures.push({ covering: earlier.realPath, code: relation.failure });
       } else if (relation.same) { covered = true; break; }
@@ -725,7 +738,7 @@ export function sweepRootsOf(
     // Retroactively drop earlier roots this root covers on same device, with their failures.
     for (const earlier of [...bound]) {
       if (!isInsideRoot(pinned, earlier.realPath)) continue;
-      const relation = deviceRelation(deviceOf, pinned.realPath, earlier.realPath);
+      const relation = deviceRelation(effectiveDeviceOf, pinned.realPath, earlier.realPath);
       if (relation.known && relation.same) {
         const idx = bound.indexOf(earlier);
         if (idx >= 0) bound.splice(idx, 1);
@@ -753,7 +766,7 @@ export function sweepRootsOf(
       // inside this root is covered even though its spelling is not.
       const canonical = canonicalOr(failure.root);
       if (!isInsideRoot(pinned, canonical)) continue;
-      const relation = deviceRelation(deviceOf, pinned.realPath, canonical);
+      const relation = deviceRelation(effectiveDeviceOf, pinned.realPath, canonical);
       if (relation.known && relation.same) {
         const ridx = roots.indexOf(failure.root);
         if (ridx >= 0) roots.splice(ridx, 1);

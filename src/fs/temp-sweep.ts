@@ -177,7 +177,10 @@ function sweepTruncated(state: SweepState): boolean {
 }
 
 function pastDeadline(state: SweepState): boolean {
-  if (state.deadlineAt !== undefined && state.monotonicNow !== undefined) return state.monotonicNow() >= state.deadlineAt;
+  // F-10: enforce BOTH clocks when both are given; a non-monotonic or mocked
+  // injected clock must not let the walk exceed deadlineMs (the sweep cap),
+  // and the absolute deadline must not be ignored either.
+  if (state.deadlineAt !== undefined && state.monotonicNow !== undefined && state.monotonicNow() >= state.deadlineAt) return true;
   return performance.now() - state.startedAt >= state.deadlineMs;
 }
 

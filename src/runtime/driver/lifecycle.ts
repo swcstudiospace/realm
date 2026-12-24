@@ -688,7 +688,12 @@ export class DriverLifecycle {
             return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
           });
         }
-        return value !== undefined && value !== null && !(typeof value === "string" && value.trim() === "");
+        // F-6: a malformed non-record KernelCaps is not proof: it can only be
+        // an engine-supplied or synthesized placeholder (attachKernelCaps
+        // deletes any inbound value and attaches a record or nothing), so a
+        // stopped container resting on it alone is waivable pending the
+        // restartAdopted re-verification, never evidenced.
+        return false;
       };
       const evidenced = (property: LifecycleProperty): boolean => {
         if (property === "cap-drop") {

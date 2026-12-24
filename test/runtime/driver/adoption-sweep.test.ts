@@ -485,7 +485,7 @@ void test("an explicitly stopped survivor with evidenced bad capabilities is rem
   assert.equal(libpod.containers.has(containerId), false);
 });
 
-void test("an explicitly stopped survivor with a malformed KernelCaps proof is removed with cause cap-drop, not waived", async () => {
+void test("an explicitly stopped survivor with a malformed non-record KernelCaps proof is adopted pending re-verification (F-6)", async () => {
   const h = harnessOf();
   const made = madeSandbox(h, "project-stopped-malformed-caps");
   const containerId = addContainer(h, made, (inspect) => {
@@ -495,9 +495,9 @@ void test("an explicitly stopped survivor with a malformed KernelCaps proof is r
 
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
 
-  assert.deepEqual(adoption.adopted, []);
-  assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
-  assert.equal(h.libpod.containers.has(containerId), false);
+  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
+  assert.deepEqual(adoption.removed, []);
+  assert.equal(h.libpod.containers.has(containerId), true);
 });
 
 void test("an explicitly stopped survivor with a malformed (non-string) KernelStatus field is removed with cause live-seccomp, not waived", async () => {
