@@ -42,10 +42,11 @@ CREATE TABLE IF NOT EXISTS continuum_snapshots (
     saved_at      VARCHAR               -- ISO-8601
 );
 
--- THE EVIDENCE STORE. A LAND transition's evidenceRef resolves here and
--- nowhere else. Generalised from the bridge receipts table (same DB) and
--- Delta's feature_proofs: one row per piece of evidence, written by the
--- tool/host that produced it, citing the artefact in detail.
+-- THE EVIDENCE STORE. A ledger://receipts/ evidenceRef on a LAND transition
+-- resolves here; any other ref is copied as written. Generalised from the
+-- bridge receipts table (same DB) and Delta's feature_proofs: one row per
+-- piece of evidence, written by the tool/host that produced it, citing the
+-- artefact in detail.
 CREATE TABLE IF NOT EXISTS continuum_receipts (
     receipt_id     VARCHAR NOT NULL,    -- e.g. 'rcpt-<graph>-<node>-<kind>'
     ts             VARCHAR NOT NULL,    -- ISO-8601

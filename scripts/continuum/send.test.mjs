@@ -9,7 +9,8 @@ import { fileURLToPath } from "node:url";
 import { openContinuum } from "../../dist/src/continuum/ledger.js";
 import { send } from "./send.mjs";
 
-const SENDER = join(dirname(fileURLToPath(import.meta.url)), "send.mjs");
+const HERE = dirname(fileURLToPath(import.meta.url));
+const SENDER = join(HERE, "send.mjs");
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), "continuum-send-test-"));
@@ -130,16 +131,16 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ argv: process.argv.sl
 if (input.includes("SELECT COUNT(*), COUNT_IF")) process.stdout.write("0\\t0\\n");
 else if (input.includes("SELECT COUNT(*)")) process.stdout.write("0\\n");
 `;
-  writeFileSync(join(dir, "bendsql"), bendsql);
+  writeFileSync(join(dir, "bendsql.cjs"), bendsql);
   writeFileSync(join(dir, "python"), "#!/bin/sh\nexit 0\n");
-  chmodSync(join(dir, "bendsql"), 0o755);
+  chmodSync(join(dir, "bendsql.cjs"), 0o755);
   chmodSync(join(dir, "python"), 0o755);
   writeFileSync(join(dir, "pass"), "pw-only-in-env@:/#%\n");
   const out = execFileSync(process.execPath, [SENDER, stateDir], {
     encoding: "utf8",
     env: {
       ...process.env,
-      CONTINUUM_BENDSQL: join(dir, "bendsql"),
+      CONTINUUM_BENDSQL: join(dir, "bendsql.cjs"),
       CONTINUUM_PYTHON: join(dir, "python"),
       CONTINUUM_PASS_FILE: join(dir, "pass"),
     },
@@ -154,4 +155,18 @@ else if (input.includes("SELECT COUNT(*)")) process.stdout.write("0\\n");
   assert.ok(!inputs.some((input) => input.includes("INSERT INTO continuum_receipts")));
   const hold = inputs.find((input) => input.includes("INSERT INTO continuum_transitions") && input.includes("'HOLD'"));
   assert.ok(hold.includes("'o''brien\\\\\\n'"), hold);
+});
+
+test("the publisher takes its token only from the authorization block of the NATS conf", (t) => {
+  const conf = join(scratch(t), "nats.conf");
+  const env = { ...process.env, CONTINUUM_NATS_CONF: conf, PYTHONDONTWRITEBYTECODE: "1" };
+  delete env.CONTINUUM_NATS_TOKEN_FILE;
+  const token = () =>
+    execFileSync("python3", ["-c", "import publish; print(publish.extract_token())"], { cwd: HERE, env, stdio: "pipe" })
+      .toString()
+      .trim();
+  writeFileSync(conf, 'leafnodes { token: "other" }\nauthorization { token: s3cret}\n');
+  assert.equal(token(), "s3cret");
+  writeFileSync(conf, 'leafnodes { token: "other" }\nauthorization {\n  timeout: 1\n}\n');
+  assert.throws(token, /no token found/);
 });

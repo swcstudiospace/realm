@@ -21,13 +21,13 @@ def extract_token() -> str:
     token_file = os.environ.get("CONTINUUM_NATS_TOKEN_FILE")
     if token_file:
         return Path(token_file).read_text().strip()
-    text = CONF.read_text()
-    block = re.search(r"authorization\s*\{(.*?)\n\}", text, re.S)
-    scope = block.group(1) if block else text
-    match = re.search(r'token\s*:\s*"([^"]+)"', scope) or re.search(r"token\s*:\s*(\S+)", scope)
+    # Only the authorization block is searched: another block's token is not this server's client credential.
+    match = re.search(
+        r'authorization\s*[:=]?\s*\{[^{}]*?token\s*[:=]\s*(?:"([^"]+)"|([^\s,;{}#"]+))', CONF.read_text()
+    )
     if not match:
         raise RuntimeError("no token found in the NATS authorization block")
-    return match.group(1)
+    return match.group(1) or match.group(2)
 
 
 async def main() -> None:
