@@ -108,6 +108,10 @@ realm status
 realm down
 ```
 
+`init` writes no agent-host configuration. To also register Realm with the
+detected hosts, put an executable named `realm` on `PATH` (the shell function
+above is not one) and add `--hosts`, or run `realm host setup` later.
+
 Use that image reference only if it is actually provisioned for your driver;
 otherwise pass your real matching digest pin, never a tag or invented digest.
 To read the local digest, run `podman images --digests localhost/realm-agentos`

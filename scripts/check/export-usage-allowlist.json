@@ -3,6 +3,11 @@
   "note": "Explicit allowlist for scripts/check/export-usage-gate.mjs. Each entry is an export of src/ kept as a documented D-1306 test-only seam. Remove an entry when its export is deleted or gains a src importer; the gate fails on a stale entry.",
   "allowed": [
     {
+      "file": "src/cli/argv.ts",
+      "name": "CLI_COMMANDS",
+      "reason": "D-1306 test-only seam: the closed command vocabulary, pinned by test/cli/cli.test.ts and test/cli/init.test.ts; production code outside this module consumes parseArgv, helpResult and USAGE, which derive from it"
+    },
+    {
       "file": "src/budgets/report.ts",
       "name": "BudgetForecast",
       "reason": "D-1306 test-only seam: the forecast shape BudgetReporter.forecast receives, referenced by the budget gate tests"
@@ -445,7 +450,7 @@
     {
       "file": "src/host/boot-report.ts",
       "name": "BOOT_REPORT_HOSTS",
-      "reason": "D-1306 test-only seam: the closed host vocabulary (the 23 ids plus unlabelled), pinned by test/host/boot-report.test.ts and test/daemon/host-boot-control.test.ts; production code consumes the derived BootReportHost type"
+      "reason": "D-1306 test-only seam: the closed host vocabulary (the 24 ids plus unlabelled), pinned by test/host/boot-report.test.ts and test/daemon/host-boot-control.test.ts; production code consumes the derived BootReportHost type"
     },
     {
       "file": "src/host/boot-report.ts",

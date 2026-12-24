@@ -41,7 +41,8 @@ import type { AuditEntryInput } from "../audit/log.js";
 import {
   BINDING_RECEIPT_CONTRACT_ID,
   BINDING_RECEIPT_DEFAULT_SKEW_SECONDS,
-  BINDING_RECEIPT_SUPPORTED_HOST,
+  BINDING_RECEIPT_DEFAULT_HOST,
+  bindingCheckIdsFor,
   BINDING_RECEIPT_VERSION,
   BINDING_RECEIPT_MAX_TTL_SECONDS,
   BINDING_RECEIPT_MIN_TTL_SECONDS,
@@ -50,6 +51,8 @@ import {
   type BindingCheck,
 } from "../core/binding-receipt.js";
 import { dialWithin } from "../core/timeout.js";
+import { readPresence } from "../host/presence.js";
+import { HOST_IDS, type HostId } from "../host/types.js";
 import type { EventEmitter } from "../events/emitter.js";
 import { emitReceiptIssued } from "../events/fabric.js";
 import { selectionOf } from "../daemon/client.js";
@@ -61,22 +64,13 @@ import { brokerSocketPathFor } from "./ssh-broker.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 export const PREFLIGHT_USAGE =
-  "Usage: realm preflight --workspace <absolute path> [--ttl-seconds <seconds>] | realm preflight --verify <receipt file> --workspace <absolute path> (issue prints the binding receipt JSON and exits 0 on a pass, or the evaluation JSON and exit 1 on a failure; verify prints the seam verdict JSON and exits 0 only when the receipt is accepted)";
-
-// The one host whose binding a version 1 pre-flight evaluates: the
-// designated-session binding the loops run on. Another host is a usage
-// error in this version, never a silent pass. Aliased to the contract's
-// supported host so the seam and the contract cannot drift.
-const SUPPORTED_HOST = BINDING_RECEIPT_SUPPORTED_HOST;
+  "Usage: realm preflight --workspace <absolute path> [--host <id>] [--ttl-seconds <seconds>] | realm preflight --verify <receipt file> --workspace <absolute path> [--host <id>] (issue prints the binding receipt JSON and exits 0 on a pass, or the evaluation JSON and exit 1 on a failure; verify prints the seam verdict JSON and exits 0 only when the receipt is accepted)";
 
 // The broker dial-probe bound: the same order as the broker's own liveness
 // probe in src/cli/ssh-broker.ts, whose dial decides whether a broker
 // directory is stale. A hung socket stub must not read as a live broker.
 const BROKER_PROBE_TIMEOUT_MS = 2000;
 const DEFAULT_TIMEOUT_MS = 5000;
-
-const CHECK_SESSION = "daemon-session-active";
-const CHECK_BROKER = "designated-broker-live";
 
 // Local copy of the bounded id shape (the pattern is never shared, per
 // src/core/binding-receipt.ts and src/cli/ssh-broker.ts): the daemon's
@@ -101,6 +95,8 @@ export interface PreflightDeps {
   // daemon, socket or state directory is touched.
   readonly statusOf?: (workspace: string) => Promise<SessionReading | undefined>;
   readonly brokerLive?: (sessionId: string) => Promise<boolean>;
+  // Whether a live Realm session of the host exists (every host but muse-ssh), instead of the presence markers under stateDir.
+  readonly hostLive?: (host: HostId) => Promise<boolean>;
   readonly readReceiptFile?: (path: string) => string;
   // The state directory whose events spool a successful issuance is reported to (E19). Absent, and with no `events` emitter,
   // nothing is emitted. The CLI passes its resolved state directory; the report never fails the issuance.
@@ -126,15 +122,25 @@ interface PreflightArgs {
   readonly workspace: string;
   readonly ttlSeconds: number | undefined;
   readonly verify: string | undefined;
+  readonly host: HostId;
 }
 
 function parsePreflightArgs(words: readonly string[]): PreflightArgs | undefined {
   let workspace: string | undefined;
   let ttlSeconds: number | undefined;
   let verify: string | undefined;
+  let host: HostId | undefined;
   for (let index = 0; index < words.length; index += 1) {
     const word = words[index];
-    if (word === "--workspace") {
+    if (word === "--host") {
+      const named = words[index + 1];
+      index += 1;
+      const known = HOST_IDS.find((id) => id === named);
+      if (host !== undefined || known === undefined) {
+        return undefined;
+      }
+      host = known;
+    } else if (word === "--workspace") {
       if (workspace !== undefined) {
         return undefined;
       }
@@ -172,7 +178,7 @@ function parsePreflightArgs(words: readonly string[]): PreflightArgs | undefined
   if (verify !== undefined && ttlSeconds !== undefined) {
     return undefined;
   }
-  return { workspace, ttlSeconds, verify };
+  return { workspace, ttlSeconds, verify, host: host ?? BINDING_RECEIPT_DEFAULT_HOST };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -222,6 +228,35 @@ async function defaultBrokerLive(deps: PreflightDeps, sessionId: string): Promis
   }
 }
 
+// The production host probe: a live presence marker of a `realm mcp|acp --host <id>` session. No state directory, or a marker
+// directory that cannot be read, is not live (fail-closed).
+async function defaultHostLive(deps: PreflightDeps, host: HostId): Promise<boolean> {
+  return deps.stateDir !== undefined && (await readPresence(deps.stateDir, host)).live > 0;
+}
+
+// The second fact of a host's binding (bindingCheckIdsFor): the designated broker for muse-ssh, a live session of the host
+// for every other. A probe that throws is not live.
+async function bindingProbe(deps: PreflightDeps, host: HostId, sessionId: string): Promise<boolean> {
+  try {
+    if (host === BINDING_RECEIPT_DEFAULT_HOST) {
+      return await (deps.brokerLive ?? ((id) => defaultBrokerLive(deps, id)))(sessionId);
+    }
+    return await (deps.hostLive ?? ((named) => defaultHostLive(deps, named)))(host);
+  } catch {
+    return false;
+  }
+}
+
+function probeDetail(host: HostId, sessionId: string | undefined, live: boolean): string {
+  if (sessionId === undefined) {
+    return host === BINDING_RECEIPT_DEFAULT_HOST ? "no session id to probe the designated broker for" : `no session id to probe host ${host} for`;
+  }
+  if (host === BINDING_RECEIPT_DEFAULT_HOST) {
+    return `the designated broker for session ${sessionId} ${live ? "answers" : "does not answer"} at its socket`;
+  }
+  return live ? `a Realm session of host ${host} is live` : `no live Realm session of host ${host}`;
+}
+
 interface EvaluatedCheck extends BindingCheck {
   readonly detail: string;
 }
@@ -235,8 +270,9 @@ interface BindingEvaluation {
 // Evaluates the workspace's live binding on the two facts a loop
 // credential rests on. Every probe is fail-closed: a probe that throws is a
 // failed check with the failure named, never a pass.
-async function evaluateBinding(deps: PreflightDeps, workspace: string): Promise<BindingEvaluation> {
+async function evaluateBinding(deps: PreflightDeps, workspace: string, host: HostId): Promise<BindingEvaluation> {
   const checks: EvaluatedCheck[] = [];
+  const [sessionCheck = "", hostCheck = ""] = bindingCheckIdsFor(host);
   let reading: SessionReading | undefined;
   try {
     reading = await (deps.statusOf ?? ((target) => defaultStatusOf(deps, target)))(workspace);
@@ -246,7 +282,7 @@ async function evaluateBinding(deps: PreflightDeps, workspace: string): Promise<
   const rawSessionId = reading?.sessionId;
   const sessionId = rawSessionId !== undefined && SESSION_ID_PATTERN.test(rawSessionId) ? rawSessionId : undefined;
   checks.push({
-    id: CHECK_SESSION,
+    id: sessionCheck,
     outcome: reading !== undefined && reading.state === "active" && sessionId !== undefined ? "pass" : "fail",
     detail:
       reading === undefined
@@ -259,24 +295,8 @@ async function evaluateBinding(deps: PreflightDeps, workspace: string): Promise<
               ? "the daemon reports a malformed session id"
               : `the daemon reports session ${sessionId} active`,
   });
-  let broker = false;
-  if (sessionId !== undefined) {
-    try {
-      broker = await (deps.brokerLive ?? ((id) => defaultBrokerLive(deps, id)))(sessionId);
-    } catch {
-      broker = false;
-    }
-  }
-  checks.push({
-    id: CHECK_BROKER,
-    outcome: broker ? "pass" : "fail",
-    detail:
-      sessionId === undefined
-        ? "no session id to probe the designated broker for"
-        : broker
-          ? `the designated broker for session ${sessionId} answers at its socket`
-          : `the designated broker for session ${sessionId} does not answer at its socket`,
-  });
+  const live = sessionId !== undefined && (await bindingProbe(deps, host, sessionId));
+  checks.push({ id: hostCheck, outcome: live ? "pass" : "fail", detail: probeDetail(host, sessionId, live) });
   return { pass: checks.every((check) => check.outcome === "pass"), sessionId, checks };
 }
 
@@ -304,7 +324,7 @@ function issueRefusal(workspace: string, sessionId: string | undefined, checks: 
 }
 
 async function runIssue(deps: PreflightDeps, args: PreflightArgs): Promise<CliResult> {
-  const evaluation = await evaluateBinding(deps, args.workspace);
+  const evaluation = await evaluateBinding(deps, args.workspace, args.host);
   if (!evaluation.pass || evaluation.sessionId === undefined) {
     return issueRefusal(args.workspace, evaluation.sessionId, evaluation.checks, undefined);
   }
@@ -324,7 +344,7 @@ async function runIssue(deps: PreflightDeps, args: PreflightArgs): Promise<CliRe
     receipt = issueBindingReceipt({
       workspace: args.workspace,
       sessionId: evaluation.sessionId,
-      host: SUPPORTED_HOST,
+      host: args.host,
       checks: evaluation.checks.map((check) => ({ id: check.id, outcome: check.outcome })),
       issuedAt: deps.now(),
       instance,
@@ -343,7 +363,7 @@ async function runIssue(deps: PreflightDeps, args: PreflightArgs): Promise<CliRe
   }
   // The issuance is anchored in the audit chain before the credential is handed out: a receipt whose issuance cannot be recorded
   // is not issued.
-  const correlationId = appendSeamPair(deps, { sessionId: receipt.sessionId, tool: "binding.issue", refused: false, digest: receipt.digest });
+  const correlationId = appendSeamPair(deps, { sessionId: receipt.sessionId, tool: "binding.issue", refused: false, digest: receipt.digest, host: receipt.host });
   if (correlationId === undefined) {
     return issueRefusal(args.workspace, evaluation.sessionId, evaluation.checks, "audit-unavailable");
   }
@@ -372,8 +392,8 @@ async function runVerify(deps: PreflightDeps, args: PreflightArgs): Promise<CliR
     parsed = undefined;
   }
   // The seam's own live re-evaluation: the binding the receipt names is live
-  // only while the seam's workspace still runs that session and its
-  // designated broker still answers.
+  // only while the seam's workspace still runs that session and the named
+  // host's probe still passes.
   let reading: SessionReading | undefined;
   try {
     reading = await (deps.statusOf ?? ((target) => defaultStatusOf(deps, target)))(args.workspace);
@@ -384,15 +404,12 @@ async function runVerify(deps: PreflightDeps, args: PreflightArgs): Promise<CliR
     reading !== undefined && reading.sessionId !== undefined && SESSION_ID_PATTERN.test(reading.sessionId) ? reading.sessionId : undefined;
   let bindingLive = false;
   if (reading !== undefined && reading.state === "active" && liveSessionId !== undefined) {
-    try {
-      bindingLive = await (deps.brokerLive ?? ((id) => defaultBrokerLive(deps, id)))(liveSessionId);
-    } catch {
-      bindingLive = false;
-    }
+    bindingLive = await bindingProbe(deps, args.host, liveSessionId);
   }
   const verdict = verifyBindingReceipt(parsed, {
     workspace: args.workspace,
     sessionId: liveSessionId ?? "",
+    host: args.host,
     now: deps.now(),
     bindingLive,
     authority: authorityOf(authoritySourceOf(deps), liveSessionId),
@@ -406,13 +423,17 @@ async function runVerify(deps: PreflightDeps, args: PreflightArgs): Promise<CliR
     digest,
   };
   // The verdict is recorded before it is handed out; a verdict the audit chain refused is not given.
-  const recorded = recordSeamVerdict(deps, {
-    sessionId: liveSessionId ?? sessionIdOfWorkspace(args.workspace),
-    seam: "verify",
-    accepted: verdict.accepted,
-    reason: verdict.reason,
-    digest,
-  });
+  const recorded = recordSeamVerdict(
+    deps,
+    {
+      sessionId: liveSessionId ?? sessionIdOfWorkspace(args.workspace),
+      seam: "verify",
+      accepted: verdict.accepted,
+      reason: verdict.reason,
+      digest,
+    },
+    args.host,
+  );
   if (!recorded) {
     return {
       exitCode: 1,

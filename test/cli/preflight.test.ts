@@ -96,6 +96,23 @@ void test("issue on a live binding prints a verifiable receipt and exits 0 (SPE-
   assert.equal(receipt.fencingCounter, TEST_INSTANCE.fencingCounter);
 });
 
+void test("issue for another host binds its live Realm session, and --verify accepts it only for that host", async () => {
+  const hostLive = (): Promise<boolean> => Promise.resolve(true);
+  const receipt = await issueReceipt({ hostLive }, ["--workspace", WORKSPACE, "--host", "duet"]);
+  assert.equal(receipt.host, "duet");
+  const present = (words: readonly string[], live: PreflightDeps["hostLive"]) =>
+    runPreflightCommand(
+      ["--workspace", WORKSPACE, "--verify", "/tmp/receipt.json", ...words],
+      deps({ readReceiptFile: () => JSON.stringify(receipt), ...(live === undefined ? {} : { hostLive: live }) }),
+    );
+  assert.equal(parseStdout(await present(["--host", "duet"], hostLive))["reason"], "accepted");
+  assert.equal(parseStdout(await present([], hostLive))["reason"], "binding-mismatch");
+  assert.equal(parseStdout(await present(["--host", "duet"], () => Promise.resolve(false)))["reason"], "binding-not-live");
+  const unbound = await runPreflightCommand(["--workspace", WORKSPACE, "--host", "duet"], deps());
+  assert.equal(unbound.exitCode, 1, "with no live session of the host and no state directory nothing is issued");
+  assert.equal((await runPreflightCommand(["--workspace", WORKSPACE, "--host", "nope"], deps())).exitCode, 2);
+});
+
 void test("issue honours an in-bounds ttl (SPE-51390)", async () => {
   const receipt = await issueReceipt({}, ["--workspace", WORKSPACE, "--ttl-seconds", "60"]);
   assert.equal(receipt.ttlSeconds, 60);

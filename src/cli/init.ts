@@ -18,6 +18,7 @@ import {
   mkdirSync,
   openSync,
   realpathSync,
+  statSync,
   unlinkSync,
   writeFileSync,
   type Stats,
@@ -40,7 +41,7 @@ import { realmSandboxName } from "../runtime/openshell.js";
 import { controlSocketPath, sessionIdOfWorkspace, type EnvironmentLike } from "../session/paths.js";
 
 export const INIT_USAGE =
-  "realm init: usage: realm init --image <name@sha256:64-hex-digest> [--workspace <absolute path>] [--state-dir <absolute path>] [--no-hosts]";
+  "realm init: usage: realm init --image <name@sha256:64-hex-digest> [--workspace <absolute path>] [--state-dir <absolute path>] [--hosts]";
 
 // A refusal the operator can act on. The code is a catalogue code; the detail names the file or flag, never a
 // file's contents.
@@ -57,8 +58,8 @@ export interface InitArgs {
   readonly image: string;
   readonly workspace: string | undefined;
   readonly stateDir: string | undefined;
-  // Set by --no-hosts: after a successful init, skip the host auto-install step entirely.
-  readonly noHosts?: boolean;
+  // Set by --hosts: after a successful init, register Realm with every detected host.
+  readonly hosts?: boolean;
 }
 
 // Called after a name is linked. Test seam, as the stage hook in src/fs/atomic-write.ts: a test fails a write after
@@ -86,23 +87,23 @@ const INIT_FLAGS: Readonly<Record<string, true>> = {
 };
 
 // Parses `--image <ref>`, `--workspace <path>`, `--state-dir <path>` (each at most once, with a value) and the
-// valueless `--no-hosts` (at most once), in any order. --image is required. A missing value, a flag where a value
+// valueless `--hosts` (at most once), in any order. --image is required. A missing value, a flag where a value
 // belongs, an unknown flag, or a repeated flag is a usage error (undefined).
-const INIT_VALUELESS_FLAGS: Readonly<Record<string, true>> = { "--no-hosts": true };
+const INIT_VALUELESS_FLAGS: Readonly<Record<string, true>> = { "--hosts": true };
 
 export function parseInitArgs(words: readonly string[]): InitArgs | undefined {
   const values = new Map<string, string>();
-  let noHosts = false;
+  let hosts = false;
   for (let index = 0; index < words.length; index += 1) {
     const flag = words[index];
     if (flag === undefined) {
       return undefined;
     }
     if (Object.hasOwn(INIT_VALUELESS_FLAGS, flag)) {
-      if (noHosts) {
+      if (hosts) {
         return undefined;
       }
-      noHosts = true;
+      hosts = true;
       continue;
     }
     const value = words[index + 1];
@@ -121,7 +122,7 @@ export function parseInitArgs(words: readonly string[]): InitArgs | undefined {
   if (image === undefined) {
     return undefined;
   }
-  return { image, workspace: values.get("--workspace"), stateDir: values.get("--state-dir"), noHosts };
+  return { image, workspace: values.get("--workspace"), stateDir: values.get("--state-dir"), hosts };
 }
 
 // The state directory when --state-dir is absent: $XDG_STATE_HOME/realm when XDG_STATE_HOME is absolute, else
@@ -597,15 +598,37 @@ export interface InitWithHostsResult {
   readonly notes: readonly string[];
 }
 
-// realm init with its host step: runInit first (a refusal or write failure throws before any host is touched),
-// then autoInstallHosts, unless --no-hosts was given. The notes are one line per host event for the caller to
-// print; the init summary is the same one runInit returns, regardless of the host notes.
+// Whether a bare `realm`, the command every host entry launches, is an executable file in an absolute PATH directory.
+function realmOnPath(env: EnvironmentLike): boolean {
+  return (env["PATH"] ?? "").split(":").some((dir) => {
+    if (!isAbsolute(dir)) {
+      return false;
+    }
+    try {
+      const found = statSync(join(dir, "realm"));
+      return found.isFile() && (found.mode & 0o111) !== 0;
+    } catch {
+      // Absent or unreadable: this directory does not provide the command.
+      return false;
+    }
+  });
+}
+
+// realm init, with its host step only under --hosts: then `realm` must resolve before anything is written, runInit runs (a
+// refusal or write failure throws before any host is touched), and autoInstallHosts follows. The notes are one line per host
+// event for the caller to print; the init summary is the same one runInit returns, regardless of the host notes.
 export async function runInitWithHosts(
   args: InitArgs,
   deps: InitDeps & Pick<InitHostDeps, "hostRuntimes" | "hostAdaptersDir">,
 ): Promise<InitWithHostsResult> {
+  if (args.hosts === true && !realmOnPath(deps.env)) {
+    throw new InitRefusal(
+      "POLICY_DENIED",
+      "--hosts needs an executable named realm on PATH, because host entries launch it by that name; nothing was written. Put realm on PATH, or run without --hosts",
+    );
+  }
   const summary = runInit(args, deps);
-  if (args.noHosts === true) {
+  if (args.hosts !== true) {
     return { summary, notes: [] };
   }
   const notes = await autoInstallHosts({

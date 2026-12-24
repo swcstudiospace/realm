@@ -29,21 +29,20 @@ export const BINDING_RECEIPT_VERSION = "1.1";
 // A receipt is scoped to exactly one workspace, one session and one host.
 export const BINDING_RECEIPT_PURPOSE = "phase-start";
 
-// The one host whose binding a version 1 receipt credentials. Any other host
-// is a binding mismatch at the verifier, never a silent pass.
-export const BINDING_RECEIPT_SUPPORTED_HOST = "muse-ssh";
+// The host a pre-flight evaluates when none is named: the muse-ssh designated-session binding. A receipt names its host, and
+// the checks it carries are that host's (bindingCheckIdsFor).
+export const BINDING_RECEIPT_DEFAULT_HOST = "muse-ssh";
 
-// The exact check set a version 1 receipt must carry: the two live probes a
-// pre-flight evaluates (src/cli/preflight.ts). The digest is a self-consistency
-// check anyone can recompute, so a forged receipt with an arbitrary all-pass
-// set and freshly recomputed digests would otherwise verify; requiring this
-// exact set at the verifier keeps the credential bound to the evaluation it
-// claims. Not exported: the seam owns the probe ids (preflight.ts), this is
-// the contract's copy of the rule.
-const BINDING_RECEIPT_EXPECTED_CHECK_IDS: readonly string[] = [
-  "daemon-session-active",
-  "designated-broker-live",
-];
+const MUSE_SSH_CHECK_IDS: readonly string[] = Object.freeze(["daemon-session-active", "designated-broker-live"]);
+const MCP_HOST_CHECK_IDS: readonly string[] = Object.freeze(["daemon-session-active", "host-presence-live"]);
+
+// The exact check set a version 1 receipt of one host must carry, in order: the two live probes a pre-flight evaluates
+// (src/cli/preflight.ts). muse-ssh is bound by its designated session broker, every other host by a live Realm session of that
+// host. The digest is a self-consistency check anyone can recompute, so requiring this exact set at the verifier keeps the
+// credential bound to the evaluation it claims.
+export function bindingCheckIdsFor(host: string): readonly string[] {
+  return host === BINDING_RECEIPT_DEFAULT_HOST ? MUSE_SSH_CHECK_IDS : MCP_HOST_CHECK_IDS;
+}
 
 // Receipt lifetime bounds. The default is fifteen minutes: a phase seam is
 // minutes away, and a credential that outlives its binding by hours would
@@ -388,8 +387,7 @@ export interface BindingReceiptInput {
 
 // Issues the receipt for one evaluated PASS. The invariants are the
 // contract's, and a violation throws: a receipt is never issued on a failed
-// or empty check set, never for a host other than the supported one, never
-// for a malformed binding identity, and never with a lifetime outside the
+// or empty check set, never for a malformed host id or binding identity, and never with a lifetime outside the
 // published bounds. The returned receipt and its check set are frozen.
 export function issueBindingReceipt(input: BindingReceiptInput): BindingReceipt {
   if (!isWorkspaceRoot(input.workspace)) {
@@ -398,8 +396,8 @@ export function issueBindingReceipt(input: BindingReceiptInput): BindingReceipt 
   if (!SESSION_ID_PATTERN.test(input.sessionId)) {
     throw new Error("binding receipt: the session id is outside the bounded id shape");
   }
-  if (input.host !== BINDING_RECEIPT_SUPPORTED_HOST) {
-    throw new Error("binding receipt: the host must be the supported host");
+  if (!HOST_ID_PATTERN.test(input.host)) {
+    throw new Error("binding receipt: the host id is outside the bounded id shape");
   }
   if (input.checks.length === 0 || input.checks.length > MAX_CHECKS || !input.checks.every(isCheck)) {
     throw new Error("binding receipt: the check set must carry between one and sixteen well-formed checks");
@@ -492,6 +490,8 @@ export interface ReceiptVerdict {
 export interface ReceiptPresentation {
   readonly workspace: string;
   readonly sessionId: string;
+  // The host the seam guards. Absent, the seam guards the session whichever host's binding the pre-flight evaluated.
+  readonly host?: string;
   readonly now: Date;
   readonly bindingLive: boolean;
   readonly authority: ReceiptAuthority;
@@ -504,6 +504,8 @@ export interface ReceiptPresentation {
 export interface BoundaryPresentation {
   readonly workspace: string;
   readonly sessionId: string;
+  // As ReceiptPresentation.host.
+  readonly host?: string | undefined;
   readonly now: Date;
   readonly signerPublicKey: string | undefined;
   readonly skewSeconds?: number;
@@ -540,6 +542,7 @@ function judgeCommon(
   seam: {
     readonly workspace: string;
     readonly sessionId: string;
+    readonly host?: string | undefined;
     readonly signerPublicKey: string | undefined;
     readonly issuance?: IssuanceLookup | undefined;
   },
@@ -561,15 +564,13 @@ function judgeCommon(
   if (issued !== undefined && !issued.registered) {
     return "unauthenticated";
   }
-  // The check set must be exactly the two live probes, and the host the supported one: binding evidence that does not name this
-  // binding is a binding mismatch, never a pass.
-  if (
-    receipt.checks.length !== BINDING_RECEIPT_EXPECTED_CHECK_IDS.length ||
-    receipt.checks.some((check, index) => check.id !== BINDING_RECEIPT_EXPECTED_CHECK_IDS[index])
-  ) {
+  // The check set must be exactly the live probes of the receipt's host, and the host the one the seam names, when it names
+  // one: binding evidence that does not name this binding is a binding mismatch, never a pass.
+  const expected = bindingCheckIdsFor(receipt.host);
+  if (receipt.checks.length !== expected.length || receipt.checks.some((check, index) => check.id !== expected[index])) {
     return "binding-mismatch";
   }
-  if (receipt.host !== BINDING_RECEIPT_SUPPORTED_HOST) {
+  if (seam.host !== undefined && receipt.host !== seam.host) {
     return "binding-mismatch";
   }
   if (receipt.workspace !== seam.workspace || receipt.sessionId !== seam.sessionId) {
@@ -600,8 +601,8 @@ function judgeWindow(judged: Judged, now: Date, skewSeconds: number | undefined)
 // Verifies one presented receipt at a phase seam. The receipt is accepted
 // only when it is a well-formed version 1.1 receipt (which carries only pass
 // checks), its digest recomputes over its own body, the signature over that
-// digest verifies under the key the verifier trusts, it names the supported
-// host, it names the seam's workspace and current session, it names the
+// digest verifies under the key the verifier trusts, it carries its host's
+// check set (and names the seam's host, when given), it names the seam's workspace and current session, it names the
 // session's binding instance as it is now (same epoch and fencing counter),
 // the seam's clock is inside its window (with the stated leeway), and the
 // named binding is still live. The digest proves only self-consistency; the
@@ -610,6 +611,7 @@ export function verifyBindingReceipt(receipt: unknown, presentation: ReceiptPres
   const common = judgeCommon(receipt, {
     workspace: presentation.workspace,
     sessionId: presentation.sessionId,
+    host: presentation.host,
     signerPublicKey: presentation.authority.signerPublicKey,
     issuance: presentation.authority.issuance,
   });
