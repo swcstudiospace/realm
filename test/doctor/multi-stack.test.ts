@@ -416,3 +416,25 @@ void test("multi-stack: a deleted descriptor target names no stack identity and 
   assert.equal(result.status, "fail");
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
+
+void test("multi-stack: a deleted-store holder does not bridge by directory to a live socket holder (F-3)", async (t) => {
+  const { root, procDir } = fixture(t);
+  const gatewayDir = join(root, "state", "gateway");
+  const store = join(gatewayDir, "openshell.db");
+  addProcess(procDir, "101", GATEWAY_ARGV, [`${store} (deleted)`]);
+  addProcess(procDir, "102", DRIVER_ARGV, [join(gatewayDir, "driver.sock")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
+
+void test("multi-stack: a third socket-only process reusing the directory does not bridge transitively into a merged group (F-10)", async (t) => {
+  const { root, procDir } = fixture(t);
+  const gatewayDir = join(root, "state", "gateway");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(gatewayDir, "openshell.db")]);
+  addProcess(procDir, "102", DRIVER_ARGV, [join(gatewayDir, "driver.sock")]);
+  addProcess(procDir, "103", DAEMON_ARGV, [join(gatewayDir, "control.sock")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});

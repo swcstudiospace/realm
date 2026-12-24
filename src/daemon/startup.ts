@@ -324,8 +324,12 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     // root and excludes nothing, as in sweepRootsOf.
     const fullCanon = fullRoots.roots.map((root) => canonicalOr(root));
     const containsPath = (ancestor: string, descendant: string): boolean => {
+      // F-2: segment-exact containment: the relative path must be empty or a proper
+      // descendant (never ".." or "../..." escaping the ancestor, never absolute).
+      // Callers pair this with sameDevice, so fallback spellings of unresolvable
+      // paths (canonicalOr) never exclude or cover.
       const rel = relative(ancestor, descendant);
-      return rel === "" || (!isAbsolute(rel) && rel.split(sep)[0] !== "..");
+      return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
     };
     // F-42: memoize canonical and device lookups: coveredByFull runs per root pair
     // (and again for ceiling failures), so statting every pair is O(n*m) stats.

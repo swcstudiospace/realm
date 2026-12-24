@@ -184,7 +184,9 @@ export class SessionStore {
       if (named === null || named.isSymbolicLink() || !named.isFile() || named.dev !== sourceStat.dev || named.ino !== sourceStat.ino) {
         throw makeRealmError("PATH_ESCAPE");
       }
-      fchmodSync(quarantineFd, DIRECTORY_MODE);
+      // F-7: tighten only a quarantine directory this call created; an existing dir keeps
+      // the mode an operator may have deliberately loosened.
+      if (existing === null) fchmodSync(quarantineFd, DIRECTORY_MODE);
       const stem = fileName.slice(0, -RECORD_SUFFIX.length);
       const MAX_QUARANTINE_ATTEMPTS = 100;
       let destVia = "";
