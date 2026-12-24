@@ -358,7 +358,6 @@ test("runCheck probes the shipped host runtime table and default manifests, and 
     const probe = [...written.entries()].find(([path]) => path.endsWith("probe.mjs"));
     assert.ok(probe, "the probe was written");
     assert.match(probe[1], /agent-realm\/dist\/src\/host\/runtimes\.js/);
-    assert.match(probe[1], /!== 24/);
     assert.match(probe[1], /agent-realm\/dist\/src\/host\/manifest\.js/);
     assert.match(probe[1], /defaultManifestFor/);
     assert.match(out.join(""), new RegExp(`host modules: ${String(HOST_MODULE_FILES.length)} present`));

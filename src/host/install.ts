@@ -120,7 +120,7 @@ export const defaultHostReader: HostFsReader = Object.freeze({
       // Sized to the file, with one spare byte that shows it grew since the stat.
       const buffer = Buffer.alloc(stats.size + 1);
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-      if (bytesRead !== stats.size) {
+      if (bytesRead > stats.size) {
         throw new HostRefusal("concurrent-change");
       }
       return new Uint8Array(buffer.subarray(0, bytesRead));

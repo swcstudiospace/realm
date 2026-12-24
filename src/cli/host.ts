@@ -443,7 +443,7 @@ async function runSetup(args: SetupArgs, ports: Ports): Promise<CliResult> {
   if (failures === 0) {
     return success(rows);
   }
-  return { exitCode: 0, stdout: `${JSON.stringify(rows)}\n`, stderr: `realm host setup: ${String(failures)} host(s) failed\n` };
+  return { exitCode: 1, stdout: `${JSON.stringify(rows)}\n`, stderr: `realm host setup: ${String(failures)} host(s) failed\n` };
 }
 
 // The mode the policy sets for capability tokens, or unknown when the policy cannot be loaded: the policy-file doctor item

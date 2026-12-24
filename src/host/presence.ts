@@ -49,7 +49,6 @@ interface PresenceWriteDeps {
 interface PresenceReadOptions {
   readonly isAlive?: (pid: number) => boolean;
   readonly readTimeoutMs?: number;
-  readonly sessionId?: string;
 }
 
 // True while the process exists. EPERM means it exists but belongs to another user; ESRCH and anything else mean it is gone.
@@ -202,7 +201,7 @@ export function removePresence(stateDir: string, hostId: HostId, pid: number): v
 }
 
 // One marker: "live" or "stale" for a valid record, "unreadable" for anything else. Never throws for content.
-async function classify(path: string, pid: number, isAlive: (pid: number) => boolean, sessionId?: string): Promise<keyof PresenceCounts> {
+async function classify(path: string, pid: number, isAlive: (pid: number) => boolean): Promise<keyof PresenceCounts> {
   try {
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
@@ -219,9 +218,6 @@ async function classify(path: string, pid: number, isAlive: (pid: number) => boo
       if (!isRecordFor(parsed, pid)) {
         return "unreadable";
       }
-      if (sessionId !== undefined && (parsed as { sessionId: string }).sessionId !== sessionId) {
-        return "stale";
-      }
       return isAlive(pid) ? "live" : "stale";
     } finally {
       await handle.close();
@@ -231,11 +227,11 @@ async function classify(path: string, pid: number, isAlive: (pid: number) => boo
   }
 }
 
-async function scan(dir: string, isAlive: (pid: number) => boolean, sessionId?: string): Promise<PresenceCounts> {
+async function scan(dir: string, isAlive: (pid: number) => boolean): Promise<PresenceCounts> {
   const names = (await readdir(dir)).filter((name) => FILE_NAME_PATTERN.test(name)).sort().slice(0, MAX_ENTRIES);
   const counts = { live: 0, stale: 0, unreadable: 0 };
   for (const name of names) {
-    counts[await classify(join(dir, name), Number.parseInt(name, 10), isAlive, sessionId)] += 1;
+    counts[await classify(join(dir, name), Number.parseInt(name, 10), isAlive)] += 1;
   }
   return counts;
 }
@@ -260,7 +256,7 @@ export async function readPresence(stateDir: string, hostId: HostId, options: Pr
   }
   try {
     return await withTimeout(
-      scan(dir, options.isAlive ?? processAlive, options.sessionId),
+      scan(dir, options.isAlive ?? processAlive),
       options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS,
       "TOOL_TIMEOUT",
     );

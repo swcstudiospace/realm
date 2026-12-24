@@ -937,28 +937,18 @@ function flushTo(stream: NodeJS.WriteStream, text: string): Promise<void> {
 // An output stream that fails emits 'error', which unhandled would end the process before any teardown. A stdio session
 // treats a failed stdout as a hangup, so its lease and presence marker are released by the SIGHUP teardown; a one-shot command
 // goes on to its exit. A failed stderr only loses diagnostics. ssh-session keeps its own stream handling.
-let guardCleanup: (() => void) | undefined;
-
 function guardOutputs(command: string | undefined): void {
-  guardCleanup?.();
-  guardCleanup = undefined;
   if (command === "ssh-session") {
     return;
   }
   let hungUp = false;
-  const onStdoutError = (): void => {
+  process.stdout.on("error", () => {
     if (!hungUp && (command === "mcp" || command === "acp")) {
       hungUp = true;
-      process.kill(process.pid, "SIGHUP");
+      process.emit("SIGHUP", "SIGHUP");
     }
-  };
-  const onStderrError = (): void => undefined;
-  process.stdout.on("error", onStdoutError);
-  process.stderr.on("error", onStderrError);
-  guardCleanup = () => {
-    process.stdout.off("error", onStdoutError);
-    process.stderr.off("error", onStderrError);
-  };
+  });
+  process.stderr.on("error", () => undefined);
 }
 
 export async function main(): Promise<void> {

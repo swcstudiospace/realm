@@ -41,7 +41,7 @@ import { realmSandboxName } from "../runtime/openshell.js";
 import { controlSocketPath, sessionIdOfWorkspace, type EnvironmentLike } from "../session/paths.js";
 
 export const INIT_USAGE =
-  "realm init: usage: realm init --image <name@sha256:64-hex-digest> [--workspace <absolute path>] [--state-dir <absolute path>] [--hosts] [--no-hosts]";
+  "realm init: usage: realm init --image <name@sha256:64-hex-digest> [--workspace <absolute path>] [--state-dir <absolute path>] [--hosts]";
 
 // A refusal the operator can act on. The code is a catalogue code; the detail names the file or flag, never a
 // file's contents.
@@ -89,26 +89,21 @@ const INIT_FLAGS: Readonly<Record<string, true>> = {
 // Parses `--image <ref>`, `--workspace <path>`, `--state-dir <path>` (each at most once, with a value) and the
 // valueless `--hosts` (at most once), in any order. --image is required. A missing value, a flag where a value
 // belongs, an unknown flag, or a repeated flag is a usage error (undefined).
-const INIT_VALUELESS_FLAGS: Readonly<Record<string, true>> = { "--hosts": true, "--no-hosts": true };
+const INIT_VALUELESS_FLAGS: Readonly<Record<string, true>> = { "--hosts": true };
 
 export function parseInitArgs(words: readonly string[]): InitArgs | undefined {
   const values = new Map<string, string>();
   let hosts = false;
-  let noHosts = false;
   for (let index = 0; index < words.length; index += 1) {
     const flag = words[index];
     if (flag === undefined) {
       return undefined;
     }
     if (Object.hasOwn(INIT_VALUELESS_FLAGS, flag)) {
-      if (flag === "--hosts" ? hosts : noHosts) {
+      if (hosts) {
         return undefined;
       }
-      if (flag === "--hosts") {
-        hosts = true;
-      } else {
-        noHosts = true;
-      }
+      hosts = true;
       continue;
     }
     const value = words[index + 1];
@@ -127,10 +122,7 @@ export function parseInitArgs(words: readonly string[]): InitArgs | undefined {
   if (image === undefined) {
     return undefined;
   }
-  if (hosts && noHosts) {
-    return undefined;
-  }
-  return { image, workspace: values.get("--workspace"), stateDir: values.get("--state-dir"), hosts: hosts && !noHosts };
+  return { image, workspace: values.get("--workspace"), stateDir: values.get("--state-dir"), hosts };
 }
 
 // The state directory when --state-dir is absent: $XDG_STATE_HOME/realm when XDG_STATE_HOME is absolute, else

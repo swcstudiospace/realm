@@ -16,7 +16,6 @@
 
 import { Buffer } from "node:buffer";
 import { createHash, createPublicKey, verify as verifySignature } from "node:crypto";
-import { HOST_IDS } from "../host/types.js";
 
 // The stable identifier of this contract, cited by receipts and seam verdicts.
 export const BINDING_RECEIPT_CONTRACT_ID = "realm-binding-receipt";
@@ -42,9 +41,6 @@ const MCP_HOST_CHECK_IDS: readonly string[] = Object.freeze(["daemon-session-act
 // host. The digest is a self-consistency check anyone can recompute, so requiring this exact set at the verifier keeps the
 // credential bound to the evaluation it claims.
 export function bindingCheckIdsFor(host: string): readonly string[] {
-  if (!(HOST_IDS as readonly string[]).includes(host)) {
-    return Object.freeze([]);
-  }
   return host === BINDING_RECEIPT_DEFAULT_HOST ? MUSE_SSH_CHECK_IDS : MCP_HOST_CHECK_IDS;
 }
 
@@ -337,7 +333,7 @@ export function isBindingReceipt(value: unknown): value is BindingReceipt {
   if (typeof record["sessionId"] !== "string" || !SESSION_ID_PATTERN.test(record["sessionId"])) {
     return false;
   }
-  if (typeof record["host"] !== "string" || !HOST_ID_PATTERN.test(record["host"]) || !(HOST_IDS as readonly string[]).includes(record["host"])) {
+  if (typeof record["host"] !== "string" || !HOST_ID_PATTERN.test(record["host"])) {
     return false;
   }
   if (!isIsoTimestamp(record["issuedAt"]) || !isIsoTimestamp(record["expiresAt"])) {
@@ -400,8 +396,8 @@ export function issueBindingReceipt(input: BindingReceiptInput): BindingReceipt 
   if (!SESSION_ID_PATTERN.test(input.sessionId)) {
     throw new Error("binding receipt: the session id is outside the bounded id shape");
   }
-  if (!HOST_ID_PATTERN.test(input.host) || !(HOST_IDS as readonly string[]).includes(input.host)) {
-    throw new Error("binding receipt: the host id is not a known host");
+  if (!HOST_ID_PATTERN.test(input.host)) {
+    throw new Error("binding receipt: the host id is outside the bounded id shape");
   }
   if (input.checks.length === 0 || input.checks.length > MAX_CHECKS || !input.checks.every(isCheck)) {
     throw new Error("binding receipt: the check set must carry between one and sixteen well-formed checks");
@@ -570,12 +566,11 @@ function judgeCommon(
   }
   // The check set must be exactly the live probes of the receipt's host, and the host the one the seam names, when it names
   // one: binding evidence that does not name this binding is a binding mismatch, never a pass.
-  const seamHost = seam.host ?? BINDING_RECEIPT_DEFAULT_HOST;
-  const expected = bindingCheckIdsFor(seamHost);
+  const expected = bindingCheckIdsFor(receipt.host);
   if (receipt.checks.length !== expected.length || receipt.checks.some((check, index) => check.id !== expected[index])) {
     return "binding-mismatch";
   }
-  if (receipt.host !== seamHost) {
+  if (seam.host !== undefined && receipt.host !== seam.host) {
     return "binding-mismatch";
   }
   if (receipt.workspace !== seam.workspace || receipt.sessionId !== seam.sessionId) {
