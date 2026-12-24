@@ -564,11 +564,18 @@ function callerCorrelationId(params: Record<string, unknown>): string {
   return isCorrelationId(supplied) ? supplied : newCorrelationId();
 }
 
-async function dispatchMethod(ctx: Context, method: string, params: unknown): Promise<MethodReply> {
+async function dispatchMethod(
+  ctx: Context,
+  method: string,
+  params: unknown,
+  eraSnapshot?: McpEra | MethodReply,
+): Promise<MethodReply> {
   if (method === "initialize") {
     return handshake(ctx.session, params);
   }
-  const era = eraOf(params, ctx.session);
+  // An era captured when the request was fired, never re-read at completion: a handshake landing while a
+  // pipelined call is in flight must not restamp that call's reply.
+  const era = eraSnapshot ?? eraOf(params, ctx.session);
   if (!isEra(era)) {
     return era;
   }
@@ -663,6 +670,9 @@ export function createMcpServer(
     outputFailed = true;
     diagnostics.write("mcp: output stream failed\n");
     reader.close();
+    // Resolve now, not after the in-flight calls settle in run(): a gated call that never finishes must
+    // not hold `closed` (and therefore teardown) hostage after the output is gone.
+    resolveClosed();
   });
 
   let rootsReported = false;
@@ -687,12 +697,12 @@ export function createMcpServer(
   // The calls a client may still cancel. A cancelled call keeps running (the dispatcher has no abort), but its reply
   // is not sent.
   const cancellable = new Map<RpcId, { cancelled: boolean }>();
-  const fire = (id: RpcId, method: string, params: unknown): void => {
+  const fire = (id: RpcId, method: string, params: unknown, eraSnapshot?: McpEra | MethodReply): void => {
     const entry = { cancelled: false };
     cancellable.set(id, entry);
     const task = (async (): Promise<void> => {
       try {
-        const reply = await dispatchMethod(ctx, method, params);
+        const reply = await dispatchMethod(ctx, method, params, eraSnapshot);
         if (!entry.cancelled) {
           writeReply(output, id, reply);
         }
@@ -715,6 +725,18 @@ export function createMcpServer(
     });
   };
 
+  // Ask a roots-capable client for its roots, once. Called on notifications/initialized, and again when a
+  // roots-capable client calls a tool without ever sending that notification, so its roots are solicited
+  // instead of waiting out the host's boot timer. Roots settle (reportRoots) only ever happens here, on the
+  // client's reply, on the handshake of a client that declared no roots capability, or for a client with no
+  // legacy handshake at all -- never on server/discover, which may precede an initialize that brings roots.
+  const solicitRoots = (): void => {
+    if (ctx.session.rootsCapable && !rootsRequested && rootsPending()) {
+      rootsRequested = true;
+      output.write(`${JSON.stringify({ jsonrpc: "2.0", id: ROOTS_REQUEST_ID, method: "roots/list" })}\n`);
+    }
+  };
+
   const notified = (method: string, params: unknown): void => {
     if (method === "notifications/cancelled") {
       const id = isRecord(params) ? params["requestId"] : undefined;
@@ -724,11 +746,16 @@ export function createMcpServer(
       }
       return;
     }
-    if (method === "notifications/initialized" && ctx.session.rootsCapable && !rootsRequested && rootsPending()) {
-      rootsRequested = true;
-      output.write(`${JSON.stringify({ jsonrpc: "2.0", id: ROOTS_REQUEST_ID, method: "roots/list" })}\n`);
+    if (method === "notifications/initialized") {
+      solicitRoots();
     }
   };
+
+  // The initialize handshake task, while it runs. initialize is a barrier -- calls fired before it finish
+  // before the handshake is dispatched -- but the barrier runs as a pending task, not inline in handle(),
+  // so the read loop keeps reading lines behind it: a notifications/cancelled sent while the barrier waits
+  // is processed in wire order, before the cancelled call's reply can be written.
+  let initializeTask: Promise<void> | null = null;
 
   const handle = async ({ id, method, params }: ParsedRequest): Promise<void> => {
     if (id === undefined) {
@@ -737,16 +764,37 @@ export function createMcpServer(
       return;
     }
     if (method === "initialize") {
-      await Promise.allSettled([...pending]);
-      writeReply(output, id, await dispatchMethod(ctx, method, params));
-      if (ctx.session.legacyVersion !== undefined && !ctx.session.rootsCapable) {
-        reportRoots([]);
-      }
+      const awaiting = [...pending];
+      const task = (async (): Promise<void> => {
+        await Promise.allSettled(awaiting);
+        try {
+          writeReply(output, id, await dispatchMethod(ctx, method, params));
+        } finally {
+          if (ctx.session.legacyVersion !== undefined && !ctx.session.rootsCapable) {
+            reportRoots([]);
+          }
+        }
+      })();
+      initializeTask = task;
+      pending.add(task);
+      void task.finally(() => {
+        pending.delete(task);
+        if (initializeTask === task) {
+          initializeTask = null;
+        }
+      });
       return;
+    }
+    // A request pipelined behind initialize is dispatched only after the handshake settles, so its era is
+    // the handshake's; notifications (handled above) and roots replies (handled in the read loop) are not held.
+    if (initializeTask !== null) {
+      await initializeTask;
     }
     // A client that lists or calls tools without a handshake has no way to be asked for roots, so a pending
     // resolution settles on none; once settled it is no longer pending and nothing more is reported.
-    if (ctx.session.legacyVersion === undefined && method !== "ping" && rootsPending()) {
+    // server/discover is exempt: a stateless discover may precede an initialize that brings roots, and
+    // settling on it would boot the session at the current directory before the roots arrive.
+    if (ctx.session.legacyVersion === undefined && method !== "ping" && method !== "server/discover" && rootsPending()) {
       reportRoots([]);
     }
     if (method !== "tools/call") {
@@ -756,7 +804,12 @@ export function createMcpServer(
     if (pending.size >= MAX_IN_FLIGHT_FRAMES) {
       await Promise.race(pending);
     }
-    fire(id, method, params);
+    // A roots-capable client that skipped notifications/initialized is asked for its roots now, so the
+    // session boots from them (or the host's timer) instead of waiting for a notification that never comes.
+    solicitRoots();
+    // The era is captured here, at fire time, and travels with the call: a handshake landing while the
+    // call is in flight must not restamp its reply.
+    fire(id, method, params, eraOf(params, ctx.session));
   };
 
   const run = async (): Promise<void> => {

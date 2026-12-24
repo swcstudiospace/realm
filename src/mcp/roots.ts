@@ -29,5 +29,7 @@ export function workspaceFromRoots(cwd: string, uris: readonly string[]): string
   } catch {
     canonicalCwd = cwd;
   }
-  return directories.some((root) => isInside(root, canonicalCwd)) ? cwd : (directories[0] ?? cwd);
+  // The canonical cwd, not the caller's spelling: the boot readback checks the daemon's realpath root and session
+  // id, so a symlinked cwd retained verbatim could fail readback against the canonical root.
+  return directories.some((root) => isInside(root, canonicalCwd)) ? canonicalCwd : (directories[0] ?? canonicalCwd);
 }

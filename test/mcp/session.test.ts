@@ -26,6 +26,9 @@ interface Session {
   readonly output: PassThrough;
   readonly closed: Promise<void>;
   readonly roots: (readonly string[])[];
+  // Every message the server wrote, in write order, including ones next() consumed -- so a test can
+  // assert after close that a reply was never written at all, not merely not read.
+  readonly received: Record<string, unknown>[];
   // The next message the server writes.
   next(): Promise<Record<string, unknown>>;
 }
@@ -35,10 +38,12 @@ function start(dispatcher: McpDispatcher): Session {
   const output = new PassThrough();
   const roots: (readonly string[])[] = [];
   const messages: Record<string, unknown>[] = [];
+  const received: Record<string, unknown>[] = [];
   const waiting: ((message: Record<string, unknown>) => void)[] = [];
   output.on("data", (chunk) => {
     for (const line of String(chunk).split("\n").filter((text) => text !== "")) {
       const message = JSON.parse(line) as Record<string, unknown>;
+      received.push(message);
       const take = waiting.shift();
       if (take === undefined) {
         messages.push(message);
@@ -62,6 +67,7 @@ function start(dispatcher: McpDispatcher): Session {
     output,
     closed: server.closed,
     roots,
+    received,
     next: () => {
       const held = messages.shift();
       if (held !== undefined) {
@@ -143,6 +149,11 @@ void test("a cancelled call gets no reply", async () => {
   assert.equal((await session.next())["id"], 2);
   session.input.end();
   await boundedWait(session.closed, "server close");
+  // The cancelled call's reply was never written -- not merely left unread after call 2 replied.
+  assert.deepEqual(
+    session.received.map((message) => message["id"]),
+    [3, 2],
+  );
 });
 
 void test("a client that declares roots is asked for them once and its URIs are reported", async () => {
@@ -172,6 +183,16 @@ void test("an output error closes the server", async () => {
   const session = start({ call: () => Promise.resolve(DONE) });
   session.output.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
   await boundedWait(session.closed, "server close");
+});
+
+void test("an output error closes the server even while a call is still in flight", async () => {
+  const gate = held();
+  const session = start(gate.dispatcher);
+  session.input.write(call(1));
+  session.output.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+  // The gated call never settles before these assertions: closed must already have resolved.
+  await boundedWait(session.closed, "server close after output failure with a call in flight");
+  gate.release();
 });
 
 void test("the workspace follows the client roots only when the current directory is outside them", (t) => {
@@ -210,10 +231,11 @@ void test("a truncated read with invalid bytes before the tail is base64, and an
   const badMiddle = Buffer.from([0xff, ...Buffer.from("h\u00e9").subarray(0, 2)]);
   assert.deepEqual(shownContent(readOutcome(badMiddle, true)), { content: badMiddle.toString("base64"), encoding: "base64" });
   const oversized = { outcome: "done", tool: "read", value: { status: "found", content: { type: "Buffer", data: new Array(1048577).fill(0) }, sha256: "0".repeat(64), truncated: false } } as unknown as ToolOutcome;
-  assert.throws(
-    () => presentOutcome(oversized),
-    (error: unknown) => error instanceof Error && (error as { code?: unknown }).code === "SCHEMA_INVALID",
-  );
+  const shown = presentOutcome(oversized);
+  assert.equal(shown.outcome, "refused", "an oversized wire Buffer is a structured refusal, not a throw");
+  assert.equal(shown.outcome === "refused" && shown.code, "SCHEMA_INVALID");
+  // A file that is entirely one incomplete UTF-8 sequence, capped read: the text is empty, not base64.
+  assert.deepEqual(shownContent(readOutcome(Buffer.from("h\u00e9").subarray(1), true)), { content: "", encoding: "utf8" });
 });
 
 void test("workspaceFromRoots canonicalises a symlinked cwd before the inside check", (t) => {
@@ -227,5 +249,5 @@ void test("workspaceFromRoots canonicalises a symlinked cwd before the inside ch
   const link = join(base, "link");
   symlinkSync(project, link, "dir");
   const viaLink = join(link, "nested");
-  assert.equal(workspaceFromRoots(viaLink, [pathToFileURL(project).href]), viaLink);
+  assert.equal(workspaceFromRoots(viaLink, [pathToFileURL(project).href]), nested);
 });

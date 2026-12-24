@@ -13,6 +13,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function mutates(call: Record<string, unknown>): boolean {
   const keys = Object.keys(call);
+  // A well-formed ToolCall map has exactly one key; any other shape is malformed, so fail closed as mutating
+  // rather than letting one key (a read-only git op beside an exec) speak for the whole call.
+  if (keys.length !== 1) {
+    return true;
+  }
   if (keys.includes("git")) {
     const args = call["git"];
     return !(isRecord(args) && Object.keys(args).includes("op") && READ_ONLY_GIT_OPS.includes(args["op"]));
