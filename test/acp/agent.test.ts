@@ -204,6 +204,44 @@ void test("TOOL-05: a final partial line after an output failure is never dispat
   assert.deepEqual(seen, [], "no tool call runs when no reply can be sent");
 });
 
+void test("TOOL-05: a mutating call in flight at an output failure is diagnosed AUDIT_OUTCOME_UNKNOWN and its reply dropped", testTimeout(10_000), async (t) => {
+  const diagnostics: string[] = [];
+  t.mock.method(process.stderr, "write", (chunk: unknown): boolean => {
+    diagnostics.push(String(chunk));
+    return true;
+  });
+  const seen: unknown[] = [];
+  let entered: () => void = () => undefined;
+  const enteredGate = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const dispatcher: Pick<ToolDispatcher, "call"> = {
+    call: async (tool: unknown): Promise<ToolOutcome> => {
+      seen.push(tool);
+      entered();
+      await gate;
+      return { outcome: "done", tool: "write", value: { path: "x.txt" } } as ToolOutcome;
+    },
+  };
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const done = runAcpAgent({ dispatcher, input, output });
+  send({ input } as AcpClient, realmTool(1, { write: { path: "x.txt", content: "landed" } }));
+  await enteredGate;
+  output.emit("error", new Error("EPIPE"));
+  release();
+  await done;
+  assert.deepEqual(seen, [{ write: { path: "x.txt", content: "landed" } }], "the in-flight call ran to completion");
+  assert.ok(
+    diagnostics.some((line) => line.includes("AUDIT_OUTCOME_UNKNOWN")),
+    `the lost mutating reply is diagnosed as an unknown outcome: ${diagnostics.join("")}`,
+  );
+});
+
 void test("TOOL-05: a _realm/tool request carrying each of the six ToolCall maps routes to ToolDispatcher.call with the map unchanged",
 testTimeout(10_000),
 async (t) => {

@@ -11,10 +11,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+export function callMutates(call: unknown): boolean {
+  return isRecord(call) && mutates(call);
+}
+
 function mutates(call: Record<string, unknown>): boolean {
   const keys = Object.keys(call);
-  // A well-formed ToolCall map has exactly one key; any other shape is malformed, so fail closed as mutating
-  // rather than letting one key (a read-only git op beside an exec) speak for the whole call.
+  // A zero-key call never reached dispatch as any tool, so it is not mutating: its schema error stays
+  // visible and a corrected retry stays legitimate. Any other malformed shape (more than one key) fails
+  // closed as mutating rather than letting one key (a read-only git op beside an exec) speak for the call.
+  if (keys.length === 0) {
+    return false;
+  }
   if (keys.length !== 1) {
     return true;
   }

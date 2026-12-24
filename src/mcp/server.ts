@@ -595,8 +595,13 @@ async function dispatchMethod(
 }
 
 function writeReply(output: Writable, id: RpcId, reply: MethodReply): void {
-  // JSON.stringify never emits a raw newline, so every reply is one line (P5-D2).
-  output.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n`);
+  // JSON.stringify never emits a raw newline, so every reply is one line (P5-D2). A broken output
+  // stream reports through its error handler; writing here must never throw into dispatch.
+  try {
+    output.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n`);
+  } catch {
+    // The output error handler owns the failure; the reply is simply lost with it.
+  }
 }
 
 type Line =
@@ -614,7 +619,7 @@ function rootUris(response: Record<string, unknown>): readonly string[] {
 
 // Parses one line. A line that is neither a request, a notification nor the awaited roots reply is answered or
 // reported here and yields null.
-function readLine(ctx: Context, line: string, output: Writable, rootsRequested: boolean): Line | null {
+function readLine(ctx: Context, line: string, output: Writable, rootsRequested: boolean, rootsRequestId: string): Line | null {
   if (line.trim() === "") {
     return null;
   }
@@ -628,7 +633,7 @@ function readLine(ctx: Context, line: string, output: Writable, rootsRequested: 
     writeReply(output, null, { error: { code: -32700, message: "Parse error" } });
     return null;
   }
-  if (isRecord(message) && !("method" in message) && message["id"] === ROOTS_REQUEST_ID) {
+  if (isRecord(message) && !("method" in message) && message["id"] === rootsRequestId) {
     // A roots reply is honoured only when roots/list was actually sent; an unsolicited
     // one (before initialize, or without the roots capability) is dropped, never reported.
     return rootsRequested ? { kind: "roots", uris: rootUris(message) } : null;
@@ -675,6 +680,8 @@ export function createMcpServer(
     resolveClosed();
   });
 
+  // Unpredictable per session: a predictable id would let any writer of this stdin inject a roots reply.
+  const rootsRequestId = `${ROOTS_REQUEST_ID}/${newCorrelationId()}`;
   let rootsReported = false;
   let rootsRequested = false;
   const reportRoots = (uris: readonly string[]): void => {
@@ -698,12 +705,20 @@ export function createMcpServer(
   // is not sent.
   const cancellable = new Map<RpcId, { cancelled: boolean }>();
   const fire = (id: RpcId, method: string, params: unknown, eraSnapshot?: McpEra | MethodReply): void => {
+    // JSON-RPC forbids reusing an in-flight id: refuse the second call rather than sharing the id
+    // namespace, where a cancel for the id could not reach the first call.
+    if (cancellable.has(id)) {
+      if (!outputFailed) {
+        writeReply(output, id, { error: { code: -32600, message: "Duplicate request id" } });
+      }
+      return;
+    }
     const entry = { cancelled: false };
     cancellable.set(id, entry);
     const task = (async (): Promise<void> => {
       try {
         const reply = await dispatchMethod(ctx, method, params, eraSnapshot);
-        if (!entry.cancelled) {
+        if (!entry.cancelled && !outputFailed) {
           writeReply(output, id, reply);
         }
       } catch {
@@ -731,9 +746,17 @@ export function createMcpServer(
   // client's reply, on the handshake of a client that declared no roots capability, or for a client with no
   // legacy handshake at all -- never on server/discover, which may precede an initialize that brings roots.
   const solicitRoots = (): void => {
+    if (outputFailed) {
+      return;
+    }
     if (ctx.session.rootsCapable && !rootsRequested && rootsPending()) {
       rootsRequested = true;
-      output.write(`${JSON.stringify({ jsonrpc: "2.0", id: ROOTS_REQUEST_ID, method: "roots/list" })}\n`);
+      try {
+        output.write(`${JSON.stringify({ jsonrpc: "2.0", id: rootsRequestId, method: "roots/list" })}\n`);
+      } catch {
+        rootsRequested = false;
+        // The output error handler owns the failure.
+      }
     }
   };
 
@@ -764,11 +787,14 @@ export function createMcpServer(
       return;
     }
     if (method === "initialize") {
-      const awaiting = [...pending];
+      // No waiting for calls fired before the handshake: their era was captured at fire time, so a
+      // hung pre-initialize call must not wedge the handshake (or, through it, the whole session).
       const task = (async (): Promise<void> => {
-        await Promise.allSettled(awaiting);
         try {
-          writeReply(output, id, await dispatchMethod(ctx, method, params));
+          const reply = await dispatchMethod(ctx, method, params);
+          if (!outputFailed) {
+            writeReply(output, id, reply);
+          }
         } finally {
           if (ctx.session.legacyVersion !== undefined && !ctx.session.rootsCapable) {
             reportRoots([]);
@@ -787,18 +813,34 @@ export function createMcpServer(
     }
     // A request pipelined behind initialize is dispatched only after the handshake settles, so its era is
     // the handshake's; notifications (handled above) and roots replies (handled in the read loop) are not held.
-    if (initializeTask !== null) {
+    // server/discover (and ping) are never held behind the handshake: a stateless probe pipelined
+    // behind a slow initialize must still answer.
+    if (initializeTask !== null && method !== "server/discover" && method !== "ping") {
       await initializeTask;
+    }
+    if (outputFailed) {
+      return;
     }
     // A client that lists or calls tools without a handshake has no way to be asked for roots, so a pending
     // resolution settles on none; once settled it is no longer pending and nothing more is reported.
-    // server/discover is exempt: a stateless discover may precede an initialize that brings roots, and
-    // settling on it would boot the session at the current directory before the roots arrive.
-    if (ctx.session.legacyVersion === undefined && method !== "ping" && method !== "server/discover" && rootsPending()) {
+    // Exempt: server/discover/ping, and any request carrying modern `_meta` -- a modern client may
+    // pipeline an initialize bringing roots behind this call, and settling now would boot at the cwd
+    // before those roots arrive (the host's roots timer remains the fallback).
+    const modernMeta = isRecord(params) && isRecord(params["_meta"]) && META_PROTOCOL_VERSION in params["_meta"];
+    if (ctx.session.legacyVersion === undefined && !modernMeta && method !== "ping" && method !== "server/discover" && rootsPending()) {
       reportRoots([]);
     }
     if (method !== "tools/call") {
-      writeReply(output, id, await dispatchMethod(ctx, method, params));
+      if (pending.size >= MAX_IN_FLIGHT_FRAMES) {
+        await Promise.race(pending);
+      }
+      if (outputFailed) {
+        return;
+      }
+      const reply = await dispatchMethod(ctx, method, params);
+      if (!outputFailed) {
+        writeReply(output, id, reply);
+      }
       return;
     }
     if (pending.size >= MAX_IN_FLIGHT_FRAMES) {
@@ -818,7 +860,7 @@ export function createMcpServer(
         if (outputFailed) {
           break;
         }
-        const read = readLine(ctx, line, output, rootsRequested);
+        const read = readLine(ctx, line, output, rootsRequested, rootsRequestId);
         if (read === null) {
           continue;
         }
@@ -829,8 +871,20 @@ export function createMcpServer(
         }
       }
     } catch {
-      diagnostics.write("mcp: input stream failed\n");
+      if (outputFailed) {
+        return;
+      }
+      try {
+        diagnostics.write("mcp: input stream failed\n");
+      } catch {
+        // The diagnostics stream is broken too; nothing more can be reported.
+      }
       rejectClosed(makeRealmError("MCP_INPUT_FAILED"));
+      return;
+    }
+    if (outputFailed) {
+      // `closed` already resolved in the error handler: in-flight calls must not hold it (or this
+      // loop's tail) hostage, and their replies would go to the broken stream anyway.
       return;
     }
     // Stdin ended: the calls still in flight finish and write their replies before the close

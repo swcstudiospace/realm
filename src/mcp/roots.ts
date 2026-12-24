@@ -1,6 +1,7 @@
 // The workspace of a `realm mcp` session started without --workspace, chosen from the MCP client's roots. The current
-// directory is kept when it lies inside a root; otherwise the first root that is a local directory is used. With no
-// usable root the current directory stays. The daemon's policy still decides whether the chosen directory is allowed.
+// directory is kept when it lies inside a root. Otherwise the sole usable root is used; with none, or with several
+// usable roots and no way to tell which the user meant, the current directory stays rather than silently moving the
+// sandbox to an arbitrarily ordered first root. The daemon's policy still decides whether it is allowed.
 
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
@@ -31,5 +32,6 @@ export function workspaceFromRoots(cwd: string, uris: readonly string[]): string
   }
   // The canonical cwd, not the caller's spelling: the boot readback checks the daemon's realpath root and session
   // id, so a symlinked cwd retained verbatim could fail readback against the canonical root.
-  return directories.some((root) => isInside(root, canonicalCwd)) ? canonicalCwd : (directories[0] ?? canonicalCwd);
+  const usable = [...new Set(directories)];
+  return directories.some((root) => isInside(root, canonicalCwd)) || usable.length !== 1 ? canonicalCwd : (usable[0] ?? canonicalCwd);
 }

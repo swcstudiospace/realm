@@ -411,7 +411,8 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
           },
         );
       };
-      // A muse-ssh session's broker is bound to the workspace it was started for, so roots never move it.
+      // A muse-ssh session's broker is bound to the workspace it was started for, so roots never move it: the CLI
+      // entry excludes it from resolveFromRoots, and this guard keeps that true for direct callers too.
       let booted = input.resolveFromRoots !== true || input.hostId === "muse-ssh";
       const bootFromRoots = (uris: readonly string[]): void => {
         if (booted || session.ending) {

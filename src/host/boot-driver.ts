@@ -580,8 +580,11 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
   const needsAttach = (): boolean => client === null || lost || link === "failed" || link === "reconnecting";
   // A call refused before the first attempt (no workspace was ever begun), or while an attach is pending, is worth repeating.
   // After a begun attempt ends — terminal failure included — it is not: root stays set, so the pre-attempt state cannot recur.
+  // A lost link stays retryable even once `link` has flipped to "failed": `needsAttach()` (the retry tool)
+  // attaches afresh for `lost` in that state, so an ordinary refusal must agree rather than depend on
+  // whether the flip already happened. A terminal boot failure with no lost link stays non-retryable.
   const retryableNow = (): boolean =>
-    (root === null && !shut) || (lost && link !== "failed") || link === "reconnecting" || link === "attaching" || current !== null;
+    (root === null && !shut) || lost || link === "reconnecting" || link === "attaching" || current !== null;
 
   const call = async (tool: unknown, context?: { readonly correlationId?: string }): Promise<ToolOutcome> => {
     const name = toolNameOf(tool);
