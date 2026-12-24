@@ -131,7 +131,12 @@ export function planHostTools(
   plugins: readonly string[] = DEFAULT_PLUGIN_TOOL_PATTERNS,
 ): HostToolPlan {
   const held = unionOf(active, owed);
-  const entitled = (name: string): boolean => GATED_REALM_TOOLS.get(name)?.some((builtin) => held.includes(builtin)) ?? true;
+  // A gated Realm tool is dropped only when the user turned off every built-in that gates it: each is registered with Omp and
+  // none is held (active, or removed by this plugin). A gate built-in Omp does not offer is no user choice.
+  const entitled = (name: string): boolean => {
+    const gates = GATED_REALM_TOOLS.get(name);
+    return gates === undefined || gates.some((builtin) => held.includes(builtin)) || !gates.every((builtin) => registered.includes(builtin));
+  };
   if (mode === "fail-closed") {
     const wanted = failClosedToolNames(registered, plugins).filter(
       (name) => entitled(name) && (active.includes(name) || REALM_TOOL_NAMES.some((tool) => tool === name)),

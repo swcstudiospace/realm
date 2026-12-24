@@ -16,7 +16,7 @@ import { LockTable } from "../../src/fs/locks.js";
 import { bindRoot } from "../../src/fs/root.js";
 import { gateMutation } from "../../src/lifecycle/mutation-gate.js";
 import { ToolDispatcher, type ToolOutcome } from "../../src/tools/dispatch.js";
-import type { HostToolDefinition } from "../../src/omp/tools.js";
+import type { HostToolDefinition, HostToolResult } from "../../src/omp/tools.js";
 import {
   GUARDED_HOST_TOOLS,
   REALM_RETRY_COMMAND,
@@ -2995,8 +2995,8 @@ void test("P105: a session that starts in sandbox-off attaches and polls nothing
 
 // ---- Plugin-level posture gate: fresh advisory read before native bash (F-1) ------------------------------------------
 
-const NATIVE_RESULT = { content: [{ type: "text", text: "native" }], details: { outcome: "refused", tool: null, code: "SCHEMA_INVALID", retryable: false } as ToolOutcome, isError: false };
-const DONE_EXEC: ToolOutcome = { outcome: "done", tool: "exec", value: { ok: true } };
+const NATIVE_RESULT: HostToolResult = { content: [{ type: "text", text: "native" }], details: { outcome: "refused", tool: null, code: "SCHEMA_INVALID", retryable: false }, isError: false };
+const DONE_EXEC: ToolOutcome = { outcome: "done", tool: "exec", value: { exitCode: 0 } };
 
 async function bashRun(fixture: Fixture): Promise<{ native: unknown[]; result: Awaited<ReturnType<HostToolDefinition["execute"]>> }> {
   const native: unknown[] = [];
@@ -3083,7 +3083,7 @@ void test("shared switch: a subagent session follows /realm-off and /realm-on fr
 
   await commandOf(parent.pi, "realm-on").handler();
   assert.equal(shared.operator, false, "the parent wrote the shared switch back on");
-  void await toolCallOf(child.pi)({ toolName: "eval" });
+  await toolCallOf(child.pi)({ toolName: "eval" });
   await waitUntil(() => child.view().sandboxOff === undefined && child.attachCalls.length === 2);
   await waitUntil(() => sameActive(child.pi, FAIL_CLOSED_ALLOWLIST));
   assert.deepEqual(await toolCallOf(child.pi)({ toolName: "eval" }), POLICY_DENIED_VERDICT, "the fail-closed guard is back on the synced-on child");
