@@ -144,7 +144,13 @@ export class SessionStore {
       closeSync(opened.fd);
       throw makeRealmError("PATH_ESCAPE");
     }
-    const sessionsFd = pinDirectory(root.realPath, PROC_FD_DIR);
+    let sessionsFd: number;
+    try {
+      sessionsFd = pinDirectory(root.realPath, PROC_FD_DIR);
+    } catch (error: unknown) {
+      closeSync(opened.fd);
+      throw error;
+    }
     let quarantineFd: number;
     try {
       quarantineFd = pinDirectory(quarantineDir, PROC_FD_DIR);
@@ -169,6 +175,9 @@ export class SessionStore {
       const stem = fileName.slice(0, -RECORD_SUFFIX.length);
       const MAX_QUARANTINE_ATTEMPTS = 100;
       let destVia = "";
+      // The bytes of the EXDEV fallback copy, captured once (the descriptor is at EOF after
+      // the first read, so a retry after an EEXIST must reuse them, never re-read empty).
+      let copiedBytes: Buffer | undefined;
       for (let attempt = 0; attempt < MAX_QUARANTINE_ATTEMPTS; attempt += 1) {
         const destName = attempt === 0 ? fileName : `${stem}-${String(attempt)}${RECORD_SUFFIX}`;
         destVia = join(PROC_FD_DIR, String(quarantineFd), destName);
@@ -183,7 +192,10 @@ export class SessionStore {
           }
           if (code === "EXDEV") {
             try {
-              writeFileSync(destVia, readFileSync(opened.fd), { flag: "wx", mode: 0o600 });
+              if (copiedBytes === undefined) {
+                copiedBytes = readFileSync(opened.fd);
+              }
+              writeFileSync(destVia, copiedBytes, { flag: "wx", mode: 0o600 });
             } catch (copyError: unknown) {
               if (errnoOf(copyError) === "EEXIST") continue;
               throw copyError;
@@ -194,6 +206,25 @@ export class SessionStore {
         }
       }
       if (destVia === "") throw makeRealmError("CLEANUP_FAILED");
+      if (copiedBytes !== undefined) {
+        // The copy is not atomic like the link: prove it holds exactly the source bytes
+        // captured above, and that the source itself did not change under the copy,
+        // before the source is unlinked below. On any mismatch drop the copy and fail,
+        // leaving the original (the only recoverable trace) in place.
+        const destBytes = readFileSync(destVia);
+        const sourceAgain = fstatSync(opened.fd);
+        if (
+          destBytes.length !== copiedBytes.length ||
+          sha256Hex(destBytes) !== sha256Hex(copiedBytes) ||
+          copiedBytes.length !== sourceStat.size ||
+          sourceAgain.size !== sourceStat.size ||
+          sourceAgain.mtimeMs !== sourceStat.mtimeMs ||
+          sourceAgain.ctimeMs !== sourceStat.ctimeMs
+        ) {
+          try { unlinkSync(destVia); } catch { /* keep the original; the copy is dropped best-effort */ }
+          throw makeRealmError("LOCK_CONFLICT");
+        }
+      }
       const recheck = lstatIfPresent(sourceVia);
       if (recheck === null || recheck.dev !== sourceStat.dev || recheck.ino !== sourceStat.ino) {
         try { unlinkSync(destVia); } catch { /* source was replaced; keep new record */ }

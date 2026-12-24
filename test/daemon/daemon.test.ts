@@ -757,6 +757,10 @@ void test("STARTUP budget: with a zero budget the gate still opens, the report s
   assert.equal(unfinished.maintenanceComplete, false);
   assert.equal(unfinished.truncated, true);
   assert.equal(unfinished.auditLinesReconciled, 0);
+  assert.ok(
+    unfinished.failureCodes.includes("STARTUP_BUDGET_EXCEEDED"),
+    "the skipped quarantine prune is counted failures with its budget code, not a bare count",
+  );
   assert.deepEqual(unfinished.unfinishedAuditFiles, ["sess-old.jsonl"]);
   assert.ok(unfinished.unfinishedSweepRoots.includes(fixture.ws), "the workspace root is reported as unfinished");
   await sendRequest(first.socketPath, { id: "d1", method: "down", params: selectedBy(fixture.ws) });

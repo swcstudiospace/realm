@@ -302,7 +302,12 @@ function storeDirsOf(keys: readonly string[]): ReadonlySet<string> {
 }
 
 function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
-  return new Set<string>([...dirsOfKind(keys, "driver"), ...dirsOfKind(keys, "control")]);
+  // The generic `socket:` kind is a renamed socket resolved through net/unix (or a plain
+  // .sock descriptor path): it is a socket identity like driver/control, so a store beside
+  // it in the same directory bridges to its holder regardless of the socket's name. The
+  // bridge stays cross-kind (store <-> socket), so two renamed sockets sharing a directory
+  // still never merge on directory alone.
+  return new Set<string>([...dirsOfKind(keys, "driver"), ...dirsOfKind(keys, "control"), ...dirsOfKind(keys, "socket")]);
 }
 
 function dirsOfKind(keys: readonly string[], wanted: string): ReadonlySet<string> {

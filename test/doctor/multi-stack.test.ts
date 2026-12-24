@@ -347,6 +347,25 @@ void test("multi-stack: two daemons holding different renamed sockets in one run
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
 
+void test("multi-stack: a renamed socket resolved through net/unix bridges to the store beside it, with no shared key", async (t) => {
+  const { root, procDir } = fixture(t);
+  const state = join(root, "state");
+  const store = join(state, "gateway", "openshell.db");
+  const renamed = join(state, "gateway", "driver-renamed.sock");
+  // The driver holds only the renamed socket (a `socket:` key, never shared with the
+  // gateway); the directory bridge to the gateway's store is the only grouping path.
+  addProcess(procDir, "101", GATEWAY_ARGV, [store]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${renamed}\n`,
+  );
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});
+
 void test("multi-stack: a renamed socket resolved through net/unix groups its driver and daemon as one stack", async (t) => {
   const { root, procDir } = fixture(t);
   const state = join(root, "state");

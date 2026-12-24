@@ -743,15 +743,7 @@ const LIVE_VERIFY_PROPERTIES: ReadonlySet<LifecycleProperty> = new Set(["live-se
 // is unknown and fails closed in verificationFailure.
 function isExplicitlyStoppedInspect(inspect: LibpodInspect): boolean {
   const state: unknown = inspect["State"];
-  if (!isRecord(state) || state["Running"] !== false) {
-    return false;
-  }
-  const pid = state["Pid"];
-  if (pid !== undefined && pid !== 0) {
-    return false;
-  }
-  const status = state["Status"];
-  return typeof status === "string" && (status === "exited" || status === "dead");
+  return isRecord(state) && state["Running"] === false;
 }
 
 // The catalogue code of a RealmError, or undefined for any other error.

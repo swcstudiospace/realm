@@ -389,6 +389,19 @@ void test("a stopped conforming survivor is adopted: live-process properties are
   assert.ok(h.libpod.containers.has(containerId));
 });
 
+void test("a stopped survivor is adopted on Running===false alone, whatever its Pid and Status spellings", async () => {
+  const h = harnessOf();
+  const made = madeSandbox(h, "project-stopped-variant");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited (0) 3 seconds ago", Running: false, Pid: 4242 };
+  });
+
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+
+  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
+  assert.deepEqual(adoption.removed, []);
+});
+
 void test("a stopped survivor that fails a static property is still removed with that property's cause", async () => {
   const h = harnessOf();
   const made = madeSandbox(h, "project-stopped-bad");

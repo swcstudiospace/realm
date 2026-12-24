@@ -231,6 +231,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     }
   } else {
     failures += 1;
+    failureCodes.push("STARTUP_BUDGET_EXCEEDED");
   }
   // The reap deleted the records of every session it did not adopt or keep, so no registry entry of those sessions is live:
   // each is removed. An adopted session's entry is written again by its hydration. A kept session's entry must also survive:
@@ -615,30 +616,24 @@ export function sweepRootsOf(
         if (ridx >= 0) roots.splice(ridx, 1);
         for (let i = failureByRoot.length - 1; i >= 0; i -= 1) {
           if (failureByRoot[i]?.root === earlier.realPath) {
-            const [removedFailure] = failureByRoot.splice(i, 1);
-            const cidx = removedFailure ? failureCodes.indexOf(removedFailure.code) : -1;
-            if (cidx >= 0) failureCodes.splice(cidx, 1);
+            failureByRoot.splice(i, 1);
           }
         }
+        // failureCodes stays 1:1 with failureByRoot, in order: rebuild it from the
+        // surviving per-root entries instead of deleting the first identical code,
+        // which could be another root's.
+        failureCodes.splice(0, failureCodes.length, ...failureByRoot.map((failure) => failure.code));
       }
     }
-    const seenFailure = new Set(failureByRoot.map((f) => `${f.root}|${f.code}`));
+    // One failure per kept root per code, however many earlier roots cover it with an
+    // unreadable device relation: the covering root is not part of the identity, so a
+    // root inside two earlier roots counts the identical code once, not per ancestor.
+    const recordedCodes = new Set(failureByRoot.filter((f) => f.root === pinned.realPath).map((f) => f.code));
     for (const failure of pendingFailures) {
-      const key = `${pinned.realPath}|${failure.code}`;
-      const sameAncestor = failureByRoot.some((f) => f.code === failure.code) && pendingFailures.filter((p) => p.code === failure.code).length >= 0 && failureByRoot.some((f) => f.code === failure.code);
-      if (seenFailure.has(key)) continue;
-      // Dedup same covering-device failure already counted for another kept root.
-      if (failureByRoot.some((f) => f.code === failure.code && f.root !== pinned.realPath) && failureByRoot.some((f) => f.code === failure.code)) {
-        const already = failureByRoot.filter((f) => f.code === failure.code);
-        if (already.length > 0 && pendingFailures.some((p) => p.covering === failure.covering)) {
-          // Only skip if an earlier pending failure for same covering root was recorded.
-          if (already.some((f) => f.root === pinned.realPath)) continue;
-        }
-      }
-      void sameAncestor;
+      if (recordedCodes.has(failure.code)) continue;
+      recordedCodes.add(failure.code);
       failureCodes.push(failure.code);
       failureByRoot.push({ root: pinned.realPath, code: failure.code });
-      seenFailure.add(key);
     }
     bound.push(pinned);
     roots.push(pinned.realPath);
