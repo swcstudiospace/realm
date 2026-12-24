@@ -9,6 +9,7 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionStore } from "../../src/session/store.js";
+import { RealmError } from "../../src/core/errors.js";
 
 // mock.method cannot redefine the frozen ESM namespace: mock the CJS exports object instead and
 // let syncBuiltinESMExports carry the mock into the live bindings the store imported by name.
@@ -199,7 +200,7 @@ void test("pruneQuarantine F-8: a deadline-truncated prune reports truncation vi
 
 void test("quarantine F-2: a persistent stamp failure restores the live record and throws CLEANUP_FAILED", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f2-")));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const store = new SessionStore(stateDir);
   const sessions = join(stateDir, "sessions");
   mkdirSync(sessions, { recursive: true });
@@ -211,7 +212,7 @@ void test("quarantine F-2: a persistent stamp failure restores the live record a
   syncBuiltinESMExports();
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
   assert.throws(
-    () => store.quarantine("session-f2"),
+    () => { store.quarantine("session-f2"); },
     (error: unknown) => error instanceof RealmError && error.code === "CLEANUP_FAILED",
   );
   mocked.mock.restore();

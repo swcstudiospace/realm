@@ -240,7 +240,6 @@ export class SessionStore {
             // partial-copy cleanup below can unlink only the file this attempt
             // created -- never a concurrent quarantine's trace at the same name.
             let created: { readonly dev: number; readonly ino: number } | undefined;
-            let destOpened = false;
             try {
               if (copiedBytes === undefined) {
                 // F-7: read from absolute position 0 on the pinned fd; the
@@ -260,7 +259,6 @@ export class SessionStore {
                 if (copiedBytes.length !== fstatSync(opened.fd).size) throw makeRealmError("LOCK_CONFLICT");
               }
               const destFd = openSync(destVia, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
-              destOpened = true;
               try {
                 let made: ReturnType<typeof fstatSync>;
                 try {
@@ -307,7 +305,6 @@ export class SessionStore {
               // and binding by lstat would delete that other trace. With no
               // descriptor-bound identity there is nothing safe to unlink, so
               // `created` stays undefined and the partial file is left in place.
-              void destOpened;
               if (created !== undefined) unlinkIfIdentity(destVia, created.dev, created.ino);
               throw copyError;
             }
@@ -456,7 +453,7 @@ export class SessionStore {
               if (restoredFd !== undefined) { try { closeSync(restoredFd); } catch { /* keep failure */ } restoredFd = undefined; try { unlinkSync(sourceVia); } catch { /* partial source left */ } }
               throw restoreError;
             }
-            if (restoredFd !== undefined) closeSync(restoredFd);
+            closeSync(restoredFd);
             unlinkDestIfOurs();
           }
           try { fsyncSync(sessionsFd); } catch { /* restored name already linked */ }
