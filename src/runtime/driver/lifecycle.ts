@@ -679,9 +679,14 @@ export class DriverLifecycle {
       const capProofEvidenced = (value: unknown, present: boolean): boolean => {
         if (!present) return false;
         if (isRecord(value)) {
-          // A present-but-empty/whitespace placeholder (e.g. synthesized by
-          // attachRuntimeEvidence when no Cap line was read) is unevidenced, not proof.
-          return Object.values(value).some((entry) => (typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null));
+          // Only the five real capability sets are proof (F-13): an unrelated
+          // non-empty field (or an empty/whitespace placeholder synthesized when
+          // no Cap line was read) is unevidenced, not proof.
+          return ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].some((name) => {
+            if (!(name in value)) return false;
+            const entry: unknown = value[name];
+            return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
+          });
         }
         return value !== undefined && value !== null && !(typeof value === "string" && value.trim() === "");
       };
@@ -696,19 +701,27 @@ export class DriverLifecycle {
         if (field === undefined) {
           return true;
         }
-        // A field present in any KernelStatus record -- string (bad value) or
-        // non-string (malformed/corrupt) -- is evidence and fails closed; only a
-        // field absent from every record is unevidenced.
-        if (isRecord(kernelStatus) && field in kernelStatus) {
-          return true;
-        }
-        if (isRecord(rawKernelStatus) && field in rawKernelStatus) {
+        // A field present in any KernelStatus record with a non-empty value --
+        // string (bad value) or non-string (malformed/corrupt) -- is evidence and
+        // fails closed. An empty/whitespace string is a synthesized placeholder
+        // (F-13), and a field absent from every record is unevidenced.
+        const fieldEvidenced = (record: unknown): boolean => {
+          if (!isRecord(record) || !(field in record)) return false;
+          const entry: unknown = record[field];
+          return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
+        };
+        if (fieldEvidenced(kernelStatus) || fieldEvidenced(rawKernelStatus)) {
           return true;
         }
         if (isRecord(kernelStatus) || isRecord(rawKernelStatus)) {
           return false;
         }
-        return (KERNEL_STATUS_FIELD in attached) || (KERNEL_STATUS_FIELD in inspect);
+        const presentValue = (source: Readonly<Record<string, unknown>>): boolean => {
+          if (!(KERNEL_STATUS_FIELD in source)) return false;
+          const entry: unknown = source[KERNEL_STATUS_FIELD];
+          return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
+        };
+        return presentValue(attached) || presentValue(inspect);
       };
       const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [
         ...verifyInspect(binding, attached).map((property) => ({ property, live: LIVE_VERIFY_PROPERTIES.has(property) })),

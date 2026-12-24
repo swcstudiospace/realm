@@ -204,15 +204,32 @@ export class SessionStore {
             continue;
           }
           if (code === "EXDEV") {
+            // F-17: create exclusively and pin the new file's identity, so the
+            // partial-copy cleanup below can unlink only the file this attempt
+            // created -- never a concurrent quarantine's trace at the same name.
+            let created: { readonly dev: number; readonly ino: number } | undefined;
             try {
               if (copiedBytes === undefined) {
                 copiedBytes = readFileSync(opened.fd);
               }
-              writeFileSync(destVia, copiedBytes, { flag: "wx", mode: 0o600 });
+              const destFd = openSync(destVia, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+              try {
+                const made = fstatSync(destFd);
+                created = { dev: made.dev, ino: made.ino };
+                writeFileSync(destFd, copiedBytes);
+              } finally {
+                closeSync(destFd);
+              }
             } catch (copyError: unknown) {
               if (errnoOf(copyError) === "EEXIST") continue;
-              // A partially written copy must not survive as a valid-looking record.
-              try { unlinkSync(destVia); } catch { /* best-effort cleanup of the partial copy */ }
+              // A partially written copy must not survive as a valid-looking record,
+              // but unlink it only while it is still the inode this attempt made.
+              if (created !== undefined) {
+                try {
+                  const now = lstatIfPresent(destVia);
+                  if (now !== null && now.dev === created.dev && now.ino === created.ino) unlinkSync(destVia);
+                } catch { /* best-effort cleanup of the partial copy */ }
+              }
               throw copyError;
             }
             break;
@@ -247,7 +264,16 @@ export class SessionStore {
       }
       // Retention runs from the quarantine time, not the record's original mtime
       // (a hard link carries the original mtime): stamp the retained file now.
-      try { const stamp = new Date(); utimesSync(destVia, stamp, stamp); } catch { /* fall back to the file's own time */ }
+      try {
+        const stamp = new Date();
+        utimesSync(destVia, stamp, stamp);
+      } catch {
+        // F-18: retention runs from the quarantine time; an unstamped dest would
+        // silently fall back to the record's original mtime and be prunable at
+        // once. Fail the quarantine (source stays in place) instead.
+        try { unlinkSync(destVia); } catch { /* keep the source; drop the unstamped copy best-effort */ }
+        throw makeRealmError("CLEANUP_FAILED");
+      }
       unlinkSync(sourceVia);
       try {
         fsyncSync(sessionsFd);

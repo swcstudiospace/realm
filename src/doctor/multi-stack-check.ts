@@ -123,15 +123,22 @@ async function listPidNames(options: MultiStackCheckOptions, procDir: string, re
 // socket (podman.sock, another service's socket) in the same directory as a store
 // must not bridge two stacks into one.
 function isRealmSocketName(name: string): boolean {
+  // F-15: exact names and startsWith prefixes only. A substring test
+  // (includes("realm") / includes("-driver")) would qualify unrelated sockets
+  // such as myrealm.sock or notrealm-driver.sock and bridge two stacks into one.
   return (
     name === DRIVER_SOCKET_NAME ||
     name === CONTROL_SOCKET_NAME ||
-    (name.endsWith(".sock") &&
-      (name.startsWith("driver") || name.startsWith("control") || name.startsWith("realm") || name.includes("-driver") || name.includes("-control") || name.includes("realm")))
+    (name.endsWith(".sock") && (name.startsWith("driver") || name.startsWith("control") || name.startsWith("realm")))
   );
 }
 
 function keyOf(target: string): string | null {
+  // F-16: a descriptor (or resolved unix path) whose bound path was unlinked
+  // names no live identity; never key by the stale " (deleted)" spelling.
+  if (target.endsWith(DELETED_SUFFIX)) {
+    return null;
+  }
   const path = target;
   const name = basename(path);
   if (STORE_NAMES.has(name)) {
@@ -197,7 +204,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+)\s+(\S[\s\S]*?)\s*$/.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
-    if (inode === undefined || path === undefined || path.startsWith("@")) {
+    if (inode === undefined || path === undefined || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {
       continue;
     }
     paths.set(inode, path);
@@ -235,6 +242,10 @@ async function keysOf(
     }
     const socket = SOCKET_TARGET.exec(target);
     const resolved = socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
+    // F-16: the resolved unix path of a since-deleted bound socket is stale too.
+    if (resolved !== undefined && resolved.endsWith(DELETED_SUFFIX)) {
+      continue;
+    }
     const key = keyOf(resolved ?? target);
     if (key !== null) {
       keys.add(key);

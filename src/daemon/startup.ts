@@ -244,6 +244,12 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   for (const keptRecord of reaped.kept) {
     survivingIds.add(keptRecord.sessionId);
   }
+  // F-19: a record whose delete/quarantine failed is neither deleted nor
+  // quarantined, so it stays in the live store; its registry entry must survive
+  // with it (the entry is removed only for sessions whose record actually went).
+  for (const failure of reaped.failures ?? []) {
+    survivingIds.add(failure.sessionId);
+  }
   try {
     for (const id of listWorkspaceEntryIds(deps.stateDir)) {
       if (!survivingIds.has(id)) {
@@ -321,7 +327,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       failures += 1;
       unfinishedSweepRoots = sweepRootList;
     } else {
-      const sweepShareMs = Math.max(0, Math.floor((deadline - deps.monotonicNow()) / 2));
+      // F-20: one shared sweep deadline (half the remaining budget) for BOTH
+      // scopes, so the bounded sweep cannot re-spend the full remaining budget
+      // after the full sweep and starve the audit reconciliation that follows.
+      const sweepDeadline = deps.monotonicNow() + Math.max(0, Math.floor((deadline - deps.monotonicNow()) / 2));
       const audit = (entry: TempSweepAuditEntry): void => {
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
@@ -340,7 +349,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         now: deps.now(),
         minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
         ownerUid,
-        deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(deadline - deps.monotonicNow())), sweepShareMs),
+        deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(sweepDeadline - deps.monotonicNow()))),
         audit,
       });
       const sweptBounded =
@@ -350,7 +359,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               now: deps.now(),
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
-              deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(deadline - deps.monotonicNow()))),
+              deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(sweepDeadline - deps.monotonicNow()))),
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               audit,
             });
@@ -649,8 +658,12 @@ export function sweepRootsOf(
     // One failure per kept root per code, however many earlier roots cover it with an
     // unreadable device relation: the covering root is not part of the identity, so a
     // root inside two earlier roots counts the identical code once, not per ancestor.
+    // F-14: a covering root retroactively removed above is no longer bound, so a
+    // pending failure recorded against it (this root's relation to it was
+    // unreadable) must not be counted against the covering root that remains.
+    const stillBound = new Set(bound.map((entry) => entry.realPath));
     const recordedCodes = new Set(failureByRoot.filter((f) => f.root === pinned.realPath).map((f) => f.code));
-    for (const failure of pendingFailures) {
+    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering))) {
       if (recordedCodes.has(failure.code)) continue;
       recordedCodes.add(failure.code);
       failureCodes.push(failure.code);
