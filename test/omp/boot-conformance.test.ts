@@ -81,11 +81,11 @@ void test("a manifest reattach block bounds the plugin's re-attach streak and it
   await hook.shutdown();
 });
 
-void test("the sixteen Realm tools and the retry and heal commands register once, and a second start does not register them again", () => {
+void test("the sixteen Realm tools, the Realm bash and the retry and heal commands register once, and a second start does not register them again", () => {
   const rig = rigOf([]);
   const pi = new MemoryOmpHost();
   createRealmPlugin(pi, { attachDaemon: (root) => rig.deps.attachDaemon(root) });
-  assert.deepEqual(pi.registrations.toSorted(), REALM_TOOL_NAMES.toSorted());
+  assert.deepEqual(pi.registrations.toSorted(), [...REALM_TOOL_NAMES, "bash"].toSorted());
   assert.ok(pi.commands.has(REALM_RETRY_COMMAND));
   assert.ok(pi.commands.has("realm-heal"));
   const context: OmpSessionContext = {
@@ -101,7 +101,7 @@ void test("the sixteen Realm tools and the retry and heal commands register once
   assert.ok(start !== undefined);
   start({ type: "session_start" }, context);
   start({ type: "session_start" }, context);
-  assert.equal(pi.registrations.length, REALM_TOOL_NAMES.length, "no tool is registered again by a start");
+  assert.equal(pi.registrations.length, REALM_TOOL_NAMES.length + 1, "no tool is registered again by a start");
   for (const handler of pi.shutdownHandlers) {
     handler();
   }

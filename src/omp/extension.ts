@@ -46,7 +46,12 @@ import {
   type PluginAttachOutcome,
   type RealmPluginHandle,
   type RealmPluginView,
+  type SandboxSwitch,
 } from "./plugin.js";
+
+// Omp runs this factory again for each subagent in the same process, so the operator's sandbox switch is held here, one per
+// state directory, and every registration reads it.
+const sandboxSwitches = new Map<string, SandboxSwitch>();
 
 // The lease heartbeat's timers (FF-L-5): real ones, unref'd so a pending heartbeat never holds the host process open.
 const leaseTimers: HostTimers = {
@@ -104,12 +109,14 @@ function disabledReasonOf(value: string | undefined, installed: boolean | undefi
 // realm down as a reason to switch off.
 // REALM_OMP_ALLOW_TOOLS (P107): comma-separated extra plugin tool names or `prefix*` patterns kept callable in fail-closed mode, added to
 // the default `mcp__*`. Blank entries are dropped; a bare `*` is refused because it would also match every built-in.
-export function pluginToolsOf(value: string | undefined): readonly string[] {
+// REALM_OMP_MCP_TOOLS: all (or unset) keeps that default; listed drops it, so the list is the whole allowlist. Any other value fails
+// the load with SCHEMA_INVALID.
+export function pluginToolsOf(value: string | undefined, mcpTools?: string): readonly string[] {
   const extra = (value ?? "").split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
-  if (extra.includes("*")) {
+  if (extra.includes("*") || (mcpTools !== undefined && mcpTools !== "all" && mcpTools !== "listed")) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  return [...DEFAULT_PLUGIN_TOOL_PATTERNS, ...extra];
+  return mcpTools === "listed" ? extra : [...DEFAULT_PLUGIN_TOOL_PATTERNS, ...extra];
 }
 
 export function sandboxOffOf(value: string | undefined, markerPresent: boolean): boolean {
@@ -228,6 +235,12 @@ export default function realmExtension(pi: OmpExtensionApi, installed?: unknown)
     process.stderr.write(`realm: presence marker not updated: ${code}\n`);
   };
 
+  let sandboxSwitch = sandboxSwitches.get(stateDir);
+  if (sandboxSwitch === undefined) {
+    sandboxSwitch = { operator: null };
+    sandboxSwitches.set(stateDir, sandboxSwitch);
+  }
+
   // /realm-down: the control-channel `down` the CLI sends, for the workspace the session attached. A daemon refusal rethrows as its catalogue code.
   const bringDown = (workspaceRoot: string): Promise<void> => sendDown(socketPath, workspaceRoot);
 
@@ -235,7 +248,8 @@ export default function realmExtension(pi: OmpExtensionApi, installed?: unknown)
     attachDaemon,
     bounds,
     startSandboxOff: sandboxOff,
-    pluginTools: pluginToolsOf(process.env.REALM_OMP_ALLOW_TOOLS),
+    sandboxSwitch,
+    pluginTools: pluginToolsOf(process.env.REALM_OMP_ALLOW_TOOLS, process.env.REALM_OMP_MCP_TOOLS),
     bringDown,
     reattach: { enabled: bounds.reattach.enabled, random: Math.random },
     // The attach starts one event-loop turn after session_start returns (the plugin skips it when the session ended or was superseded).
