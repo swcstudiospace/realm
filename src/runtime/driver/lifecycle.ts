@@ -675,10 +675,17 @@ export class DriverLifecycle {
       // restartAdopted, whose startAndVerify runs the full check set on the running container.
       const explicitlyStopped = isExplicitlyStoppedInspect(inspect);
       const kernelStatus: unknown = attached[KERNEL_STATUS_FIELD];
-      const evidenced = (property: LifecycleProperty): boolean =>
-        property === "cap-drop"
-          ? isRecord(attached["KernelCaps"])
-          : isRecord(kernelStatus) && typeof kernelStatus[property === "live-seccomp" ? "Seccomp" : "NoNewPrivs"] === "string";
+      const evidenced = (property: LifecycleProperty): boolean => {
+        if (property === "cap-drop") {
+          // Any KernelCaps proof present, attached or raw (even malformed/non-record), is
+          // corrupt evidence that fails closed; only its complete absence is unevidenced.
+          return "KernelCaps" in attached || "KernelCaps" in inspect;
+        }
+        return (
+          (isRecord(kernelStatus) && typeof kernelStatus[property === "live-seccomp" ? "Seccomp" : "NoNewPrivs"] === "string") ||
+          KERNEL_STATUS_FIELD in inspect
+        );
+      };
       const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [
         ...verifyInspect(binding, attached).map((property) => ({ property, live: LIVE_VERIFY_PROPERTIES.has(property) })),
         ...liveCapabilityFailures(attached).map((property) => ({ property: property as LifecycleProperty, live: true })),
@@ -728,7 +735,14 @@ const LIVE_VERIFY_PROPERTIES: ReadonlySet<LifecycleProperty> = new Set(["live-se
 // is unknown and fails closed in verificationFailure.
 function isExplicitlyStoppedInspect(inspect: LibpodInspect): boolean {
   const state: unknown = inspect["State"];
-  return isRecord(state) && state["Running"] === false;
+  if (!isRecord(state) || state["Running"] !== false) {
+    return false;
+  }
+  const pid = state["Pid"];
+  if (pid !== undefined && pid !== 0) {
+    return false;
+  }
+  return !(typeof state["Status"] === "string" && state["Status"] === "running");
 }
 
 // The catalogue code of a RealmError, or undefined for any other error.

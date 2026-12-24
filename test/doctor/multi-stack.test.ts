@@ -336,3 +336,31 @@ void test("multi-stack: an abstract socket named like the driver socket names no
   assert.equal(result.status, "fail");
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
+
+void test("multi-stack: two daemons holding different renamed sockets in one run directory stay distinct stacks", async (t) => {
+  const { root, procDir } = fixture(t);
+  const run = join(root, "state", "run");
+  addProcess(procDir, "103", DAEMON_ARGV, [join(run, "alpha.sock")]);
+  addProcess(procDir, "203", DAEMON_ARGV, [join(run, "beta.sock")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
+
+void test("multi-stack: a renamed socket resolved through net/unix groups its driver and daemon as one stack", async (t) => {
+  const { root, procDir } = fixture(t);
+  const state = join(root, "state");
+  const store = join(state, "gateway", "openshell.db");
+  const renamed = join(state, "gateway", "driver-renamed.sock");
+  addProcess(procDir, "101", GATEWAY_ARGV, [store]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  addProcess(procDir, "103", DAEMON_ARGV, ["socket:[42512]"]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${renamed}\n`,
+  );
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});

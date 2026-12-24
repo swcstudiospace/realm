@@ -216,6 +216,15 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       containerIds.push(removal.containerId);
     }
   }
+  try {
+    const prune = (deps.store as SessionStore).pruneQuarantine;
+    if (typeof prune === "function") {
+      prune.call(deps.store);
+    }
+  } catch (error: unknown) {
+    failures += 1;
+    failureCodes.push(codeOf(error));
+  }
   // The deadline counts from the end of the reap, as the sweep and the reconciliation have always been bounded. The hydration
   // below has its own bound (the controller's startup budget), so it is not counted against this one.
   const deadline = deps.monotonicNow() + deps.budgetMs;
@@ -290,13 +299,14 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const recordedRoots = [...new Set(owners.map((owner) => owner.workspaceRoot))];
     const fullRoots = sweepRootsOf(recordedRoots, deps.stateDir);
     const ceilingRoots = sweepRootsOf(deps.policy.workspaceRoots, deps.stateDir, undefined, false);
-    const boundedRoots = ceilingRoots.roots.filter((root) => !fullRoots.roots.includes(root));
+    const fullRootKeys = new Set(fullRoots.roots.map((root) => canonicalOr(root)));
+    const boundedRoots = ceilingRoots.roots.filter((root) => !fullRootKeys.has(canonicalOr(root)));
     sweepRootList = [...fullRoots.roots, ...boundedRoots];
     // A root present in both scopes fails to bind only once: count a ceiling failureCode
     // only for a root the full scope does not already carry.
-    const fullFailureRoots = new Set(fullRoots.failureByRoot.map((failure) => failure.root));
+    const fullFailureRoots = new Set(fullRoots.failureByRoot.map((failure) => canonicalOr(failure.root)));
     const ceilingFailureCodes = ceilingRoots.failureByRoot
-      .filter((failure) => !fullRoots.roots.includes(failure.root) && !fullFailureRoots.has(failure.root))
+      .filter((failure) => !fullRootKeys.has(canonicalOr(failure.root)) && !fullFailureRoots.has(canonicalOr(failure.root)))
       .map((failure) => failure.code);
     failures += fullRoots.failureCodes.length + ceilingFailureCodes.length;
     failureCodes.push(...fullRoots.failureCodes, ...ceilingFailureCodes);
@@ -321,14 +331,6 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         });
       };
       const sweepStartedAt = deps.monotonicNow();
-      const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
-        now: deps.now(),
-        minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
-        ownerUid,
-        deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, sweepShareMs),
-        audit,
-      });
-      const remainingShareMs = Math.max(0, sweepShareMs - Math.floor(deps.monotonicNow() - sweepStartedAt));
       const sweptBounded =
         boundedRoots.length === 0
           ? { removed: [], truncated: false, unfinishedRoots: [] as readonly string[], errors: [] as readonly ErrorCode[] }
@@ -336,10 +338,18 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               now: deps.now(),
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
-              deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, remainingShareMs),
+              deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, sweepShareMs),
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               audit,
             });
+      const remainingShareMs = Math.max(0, sweepShareMs - Math.floor(deps.monotonicNow() - sweepStartedAt));
+      const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
+        now: deps.now(),
+        minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
+        ownerUid,
+        deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, remainingShareMs),
+        audit,
+      });
       tempFilesRemoved = sweptFull.removed.length + sweptBounded.removed.length;
       truncated = sweptFull.truncated || sweptBounded.truncated;
       unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots];
@@ -573,8 +583,9 @@ export function sweepRootsOf(
       pinned = bindRoot(candidate);
     } catch (error: unknown) {
       failureCodes.push(codeOf(error));
-      failureByRoot.push({ root: canonicalOr(candidate), code: codeOf(error) });
-      roots.push(candidate);
+      const canonical = canonicalOr(candidate);
+      failureByRoot.push({ root: canonical, code: codeOf(error) });
+      roots.push(canonical);
       continue;
     }
     let covered = false;

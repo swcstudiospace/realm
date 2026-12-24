@@ -471,3 +471,18 @@ void test("an explicitly stopped survivor with evidenced bad capabilities is rem
   assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
   assert.equal(libpod.containers.has(containerId), false);
 });
+
+void test("an explicitly stopped survivor with a malformed KernelCaps proof is removed with cause cap-drop, not waived", async () => {
+  const h = harnessOf();
+  const made = madeSandbox(h, "project-stopped-malformed-caps");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: 0 };
+    inspect.KernelCaps = "corrupt";
+  });
+
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+
+  assert.deepEqual(adoption.adopted, []);
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
+  assert.equal(h.libpod.containers.has(containerId), false);
+});

@@ -7,22 +7,26 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, closeSync, fchmodSync, fsyncSync, fstatSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import {
   atomicWriteFile,
   sha256Hex,
+  pinDirectory,
   syncDirectory,
   WriteNotAtomicError,
 } from "../fs/atomic-write.js";
-import { openCanonical } from "../fs/canonicalize.js";
+import { errnoOf, lstatIfPresent, openCanonical, PROC_FD_DIR } from "../fs/canonicalize.js";
 import { bindRoot } from "../fs/root.js";
 import { isSessionId, recordFileName, sessionsDirOf } from "./paths.js";
 
 const DIRECTORY_MODE = 0o700;
 const RECORD_SUFFIX = ".json";
+
+// How long a quarantined record is kept before startup prunes it (F8), in milliseconds.
+export const QUARANTINE_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 
 // A stored record paired with the hash of the exact bytes it was read from. The hash
 // is the expected prior content for the next save: if another writer lands first, the
@@ -119,20 +123,121 @@ export class SessionStore {
     if (!existsSync(dir)) {
       return;
     }
-    const realPath = bindRoot(dir).realPath;
-    const source = join(realPath, fileName);
-    if (!existsSync(source)) {
+    const root = bindRoot(dir);
+    const opened = openCanonical(root, fileName);
+    if (opened.status === "absent") {
       return;
     }
-    const quarantineDir = join(realPath, "quarantine");
-    mkdirSync(quarantineDir, { recursive: true, mode: DIRECTORY_MODE });
-    renameSync(source, join(quarantineDir, fileName));
-    try {
-      syncDirectory(realPath);
-      syncDirectory(quarantineDir);
-    } catch {
-      // The move itself is complete; a failed directory sync is not a reason to lose the record.
+    const quarantineDir = join(root.realPath, "quarantine");
+    const existing = lstatIfPresent(quarantineDir);
+    if (existing === null) {
+      try {
+        mkdirSync(quarantineDir, { mode: DIRECTORY_MODE });
+      } catch (error: unknown) {
+        if (errnoOf(error) !== "EEXIST") {
+          closeSync(opened.fd);
+          throw error;
+        }
+      }
+    } else if (!existing.isDirectory() || existing.isSymbolicLink()) {
+      closeSync(opened.fd);
+      throw makeRealmError("PATH_ESCAPE");
     }
+    const sessionsFd = pinDirectory(root.realPath, PROC_FD_DIR);
+    let quarantineFd: number;
+    try {
+      quarantineFd = pinDirectory(quarantineDir, PROC_FD_DIR);
+    } catch (error: unknown) {
+      closeSync(sessionsFd);
+      closeSync(opened.fd);
+      throw error;
+    }
+    try {
+      fchmodSync(quarantineFd, DIRECTORY_MODE);
+      const sourceStat = fstatSync(opened.fd);
+      if (!sourceStat.isFile()) {
+        throw makeRealmError("PATH_ESCAPE");
+      }
+      const sourceVia = join(PROC_FD_DIR, String(sessionsFd), fileName);
+      const named = lstatIfPresent(sourceVia);
+      if (named === null || named.isSymbolicLink() || !named.isFile() || named.dev !== sourceStat.dev || named.ino !== sourceStat.ino) {
+        throw makeRealmError("PATH_ESCAPE");
+      }
+      // linkSync fails with EEXIST rather than overwriting (F7): re-quarantining the same
+      // session lands beside the earlier trace (<id>-1.json, <id>-2.json, ...), never over it.
+      const stem = fileName.slice(0, -RECORD_SUFFIX.length);
+      for (let attempt = 0; ; attempt += 1) {
+        const destName = attempt === 0 ? fileName : `${stem}-${attempt}${RECORD_SUFFIX}`;
+        const destVia = join(PROC_FD_DIR, String(quarantineFd), destName);
+        try {
+          linkSync(sourceVia, destVia);
+          break;
+        } catch (error: unknown) {
+          if (errnoOf(error) === "EEXIST") {
+            continue;
+          }
+          throw error;
+        }
+      }
+      unlinkSync(sourceVia);
+      try {
+        fsyncSync(sessionsFd);
+        fsyncSync(quarantineFd);
+      } catch {
+        // The move itself is complete; a failed directory sync is not a reason to lose the record.
+      }
+    } finally {
+      closeSync(quarantineFd);
+      closeSync(sessionsFd);
+      closeSync(opened.fd);
+    }
+  }
+
+  // The session ids held in quarantine, sorted and deduplicated across re-quarantines.
+  // Operators restore one by moving its file back to the sessions directory.
+  listQuarantined(): string[] {
+    const dir = join(sessionsDirOf(this.stateDir), "quarantine");
+    const stats = lstatIfPresent(dir);
+    if (stats === null || !stats.isDirectory() || stats.isSymbolicLink()) {
+      return [];
+    }
+    const ids = new Set<string>();
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) {
+        continue;
+      }
+      const sessionId = entry.name.slice(0, -RECORD_SUFFIX.length).replace(/-\d+$/, "");
+      if (isSessionId(sessionId)) {
+        ids.add(sessionId);
+      }
+    }
+    return [...ids].sort();
+  }
+
+  // Removes quarantined records older than the retention bound, so quarantine does not
+  // accumulate without limit across boots (F8). Returns how many were removed.
+  pruneQuarantine(nowMs: number = Date.now(), maxAgeMs: number = QUARANTINE_RETENTION_MS): number {
+    const dir = join(sessionsDirOf(this.stateDir), "quarantine");
+    const stats = lstatIfPresent(dir);
+    if (stats === null || !stats.isDirectory() || stats.isSymbolicLink()) {
+      return 0;
+    }
+    let removed = 0;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) {
+        continue;
+      }
+      const path = join(dir, entry.name);
+      const stale = lstatIfPresent(path);
+      if (stale === null || !stale.isFile() || stale.isSymbolicLink()) {
+        continue;
+      }
+      if (nowMs - stale.mtimeMs > maxAgeMs) {
+        rmSync(path, { force: true });
+        removed += 1;
+      }
+    }
+    return removed;
   }
 
   // Removing a record that does not exist is a no-op.

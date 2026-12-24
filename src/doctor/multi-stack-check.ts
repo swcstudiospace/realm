@@ -131,6 +131,9 @@ function keyOf(target: string): string | null {
   if (name === CONTROL_SOCKET_NAME) {
     return `control:${path}`;
   }
+  if (name.endsWith(".sock")) {
+    return `socket:${path}`;
+  }
   return null;
 }
 
@@ -185,10 +188,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     if (inode === undefined || path === undefined || path.startsWith("@")) {
       continue;
     }
-    const name = basename(path);
-    if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME) {
-      paths.set(inode, path);
-    }
+    paths.set(inode, path);
   }
   return paths;
 }
@@ -217,7 +217,7 @@ async function keysOf(
     }
     const socket = SOCKET_TARGET.exec(target.endsWith(DELETED_SUFFIX) ? target.slice(0, -DELETED_SUFFIX.length) : target);
     const resolved = socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
-    const key = keyOf(resolved ?? target);
+    const key = resolved === undefined ? keyOf(target) : `socket:${resolved}`;
     if (key !== null) {
       keys.add(key);
     }
@@ -247,18 +247,36 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
     }
     return root;
   };
+  const union = (x: number, y: number): void => {
+    const a = find(x);
+    const b = find(y);
+    if (a !== b) {
+      parent[Math.max(a, b)] = Math.min(a, b);
+    }
+  };
   const byKey = new Map<string, number>();
   processes.forEach((process, index) => {
-    for (const key of [...process.keys, ...directoryKeysOf(process.keys)]) {
+    for (const key of process.keys) {
       const seen = byKey.get(key);
       if (seen === undefined) {
         byKey.set(key, index);
+      } else {
+        union(seen, index);
+      }
+    }
+  });
+  // Directory bridge, cross-kind only: a store beside a socket in the same directory joins
+  // its gateway to that socket's holder. Two sockets merely sharing a directory (two stacks
+  // reusing one run directory under different socket names) never merge on directory alone.
+  processes.forEach((process, index) => {
+    for (let other = index + 1; other < processes.length; other += 1) {
+      const a = processes[index];
+      const b = processes[other];
+      if (a === undefined || b === undefined) {
         continue;
       }
-      const a = find(seen);
-      const b = find(index);
-      if (a !== b) {
-        parent[Math.max(a, b)] = Math.min(a, b);
+      if (intersects(storeDirsOf(a.keys), socketDirsOf(b.keys)) || intersects(storeDirsOf(b.keys), socketDirsOf(a.keys))) {
+        union(index, other);
       }
     }
   });
@@ -276,27 +294,39 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   });
 }
 
-// The directory identities of a process's keys: for a key naming a file path (store:, driver: or
-// control:), the directory holding that file. Per-process fallback keys (pid:) name no file and
-// contribute none.
-function directoryKeysOf(keys: readonly string[]): readonly string[] {
+// The directories holding a process's store keys, and those holding its socket keys.
+function storeDirsOf(keys: readonly string[]): ReadonlySet<string> {
+  return dirsOfKind(keys, "store");
+}
+
+function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
+  const dirs = new Set<string>([...dirsOfKind(keys, "driver"), ...dirsOfKind(keys, "control"), ...dirsOfKind(keys, "socket")]);
+  return dirs;
+}
+
+function dirsOfKind(keys: readonly string[], wanted: string): ReadonlySet<string> {
   const dirs = new Set<string>();
   for (const key of keys) {
     const separator = key.indexOf(":");
-    if (separator <= 0) {
-      continue;
-    }
-    const kind = key.slice(0, separator);
-    if (kind !== "store" && kind !== "driver" && kind !== "control") {
+    if (separator <= 0 || key.slice(0, separator) !== wanted) {
       continue;
     }
     const path = key.slice(separator + 1);
     const dir = dirname(path);
     if (dir !== path) {
-      dirs.add(`dir:${dir}`);
+      dirs.add(dir);
     }
   }
-  return [...dirs];
+  return dirs;
+}
+
+function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  for (const dir of a) {
+    if (b.has(dir)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // The default probe: a read-only /proc scan. A per-pid read failure skips that pid; a process with

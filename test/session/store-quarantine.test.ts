@@ -1,0 +1,41 @@
+// SessionStore.quarantine (F6-F8): the move is fd-pinned, re-quarantining never
+// overwrites an earlier trace, quarantine is listable, and stale traces are pruned.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SessionStore } from "../../src/session/store.js";
+
+void test("quarantine: re-quarantining one session keeps both traces, lists the id, and prune removes stale ones", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-")));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const record = join(sessions, "session-one.json");
+
+  writeFileSync(record, "first\n");
+  store.quarantine("session-one");
+  assert.equal(existsSync(record), false);
+
+  writeFileSync(record, "second\n");
+  store.quarantine("session-one");
+
+  const quarantineDir = join(sessions, "quarantine");
+  const names = readdirSync(quarantineDir).sort();
+  assert.equal(names.length, 2, "both traces survive; the second quarantine overwrote nothing");
+  assert.deepEqual(
+    names.map((name) => readFileSync(join(quarantineDir, name), "utf8")).sort(),
+    ["first\n", "second\n"],
+  );
+  assert.deepEqual(store.listQuarantined(), ["session-one"]);
+
+  const old = new Date(Date.now() - 60_000);
+  for (const name of names) {
+    utimesSync(join(quarantineDir, name), old, old);
+  }
+  assert.equal(store.pruneQuarantine(Date.now(), 1_000), 2);
+  assert.deepEqual(store.listQuarantined(), []);
+});
