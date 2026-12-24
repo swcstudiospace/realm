@@ -713,15 +713,21 @@ export class DriverLifecycle {
         if (fieldEvidenced(kernelStatus) || fieldEvidenced(rawKernelStatus)) {
           return true;
         }
-        if (isRecord(kernelStatus) || isRecord(rawKernelStatus)) {
-          return false;
-        }
+        // A malformed non-record KernelStatus in either source is evidence too, even
+        // when the other source is a record without the field (e.g. a synthesized
+        // empty record): check the non-record values before the record check can
+        // waive them. A record entry itself is not counted here; fieldEvidenced
+        // already judged its fields above.
         const presentValue = (source: Readonly<Record<string, unknown>>): boolean => {
           if (!(KERNEL_STATUS_FIELD in source)) return false;
           const entry: unknown = source[KERNEL_STATUS_FIELD];
+          if (isRecord(entry)) return false;
           return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
         };
-        return presentValue(attached) || presentValue(inspect);
+        if (presentValue(attached) || presentValue(inspect)) {
+          return true;
+        }
+        return false;
       };
       const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [
         ...verifyInspect(binding, attached).map((property) => ({ property, live: LIVE_VERIFY_PROPERTIES.has(property) })),

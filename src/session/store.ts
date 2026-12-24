@@ -7,7 +7,7 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
@@ -191,11 +191,18 @@ export class SessionStore {
       // The bytes of the EXDEV fallback copy, captured once (the descriptor is at EOF after
       // the first read, so a retry after an EEXIST must reuse them, never re-read empty).
       let copiedBytes: Buffer | undefined;
+      // The identity of the destination this attempt created (the source inode for a
+      // hard link, the new inode for an EXDEV copy), so a later cleanup unlinks only
+      // that copy -- never a replacement trace another quarantine left at destVia.
+      let destIdentity: { readonly dev: number; readonly ino: number } | undefined;
       for (let attempt = 0; attempt < MAX_QUARANTINE_ATTEMPTS; attempt += 1) {
-        const destName = attempt === 0 ? fileName : `${stem}-${String(attempt)}${RECORD_SUFFIX}`;
+        // The retry separator is '~', outside the session-id charset, so a retry
+        // trace can never be mistaken for a legitimate id ending in -<digits>.
+        const destName = attempt === 0 ? fileName : `${stem}~${String(attempt)}${RECORD_SUFFIX}`;
         destVia = join(PROC_FD_DIR, String(quarantineFd), destName);
         try {
           linkSync(sourceVia, destVia);
+          destIdentity = { dev: sourceStat.dev, ino: sourceStat.ino };
           break;
         } catch (error: unknown) {
           const code = errnoOf(error);
@@ -216,7 +223,16 @@ export class SessionStore {
               try {
                 const made = fstatSync(destFd);
                 created = { dev: made.dev, ino: made.ino };
-                writeFileSync(destFd, copiedBytes);
+                // A single write may be short on a large record: loop until every byte is
+                // written, then fsync before close so the comparison below reads the
+                // durable copy and the source is never unlinked over a partial one.
+                let offset = 0;
+                while (offset < copiedBytes.length) {
+                  const written = writeSync(destFd, copiedBytes, offset, copiedBytes.length - offset);
+                  if (written <= 0) throw makeRealmError("CLEANUP_FAILED");
+                  offset += written;
+                }
+                fsyncSync(destFd);
               } finally {
                 closeSync(destFd);
               }
@@ -235,12 +251,21 @@ export class SessionStore {
               }
               throw copyError;
             }
+            if (created !== undefined) destIdentity = created;
             break;
           }
           throw error;
         }
       }
       if (destVia === "") throw makeRealmError("CLEANUP_FAILED");
+      // Unlink destVia only while it is still the copy this attempt created.
+      const unlinkDestIfOurs = (): void => {
+        if (destIdentity === undefined) return;
+        try {
+          const now = lstatIfPresent(destVia);
+          if (now !== null && now.dev === destIdentity.dev && now.ino === destIdentity.ino) unlinkSync(destVia);
+        } catch { /* best-effort cleanup of this attempt's copy */ }
+      };
       if (copiedBytes !== undefined) {
         // The copy is not atomic like the link: prove it holds exactly the source bytes
         // captured above, and that the source itself did not change under the copy,
@@ -256,13 +281,13 @@ export class SessionStore {
           sourceAgain.mtimeMs !== sourceStat.mtimeMs ||
           sourceAgain.ctimeMs !== sourceStat.ctimeMs
         ) {
-          try { unlinkSync(destVia); } catch { /* keep the original; the copy is dropped best-effort */ }
+          unlinkDestIfOurs();
           throw makeRealmError("LOCK_CONFLICT");
         }
       }
       const recheck = lstatIfPresent(sourceVia);
       if (recheck === null || recheck.dev !== sourceStat.dev || recheck.ino !== sourceStat.ino) {
-        try { unlinkSync(destVia); } catch { /* source was replaced; keep new record */ }
+        unlinkDestIfOurs();
         throw makeRealmError("LOCK_CONFLICT");
       }
       // Retention runs from the quarantine time, not the record's original mtime
@@ -274,10 +299,18 @@ export class SessionStore {
         // F-18: retention runs from the quarantine time; an unstamped dest would
         // silently fall back to the record's original mtime and be prunable at
         // once. Fail the quarantine (source stays in place) instead.
-        try { unlinkSync(destVia); } catch { /* keep the source; drop the unstamped copy best-effort */ }
+        unlinkDestIfOurs();
         throw makeRealmError("CLEANUP_FAILED");
       }
-      unlinkSync(sourceVia);
+      // F-47: if the source unlink fails after the link/copy and stamp, drop
+      // this attempt's dest copy before failing, so no duplicate trace is
+      // listed/restored as quarantined while the live record also remains.
+      try {
+        unlinkSync(sourceVia);
+      } catch {
+        unlinkDestIfOurs();
+        throw makeRealmError("CLEANUP_FAILED");
+      }
       try {
         fsyncSync(sessionsFd);
         fsyncSync(quarantineFd);
@@ -302,6 +335,11 @@ export class SessionStore {
     let fd: number;
     try { fd = pinDirectory(dir, PROC_FD_DIR); } catch { return []; }
     try {
+      // Bind the pinned fd to the inode lstat named above, not only to the pathname
+      // again: a directory swapped in between the lstat and the pin passes the
+      // pathname check against itself, so only the initial inode closes that window.
+      const opened = fstatSync(fd);
+      if (opened.dev !== stats.dev || opened.ino !== stats.ino) return [];
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
       const via = join(PROC_FD_DIR, String(fd));
       const stems: string[] = [];
@@ -309,20 +347,22 @@ export class SessionStore {
         if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
         stems.push(entry.name.slice(0, -RECORD_SUFFIX.length));
       }
-      // A retry suffix (-1..-99) is stripped only when the preceding trace is
-      // also present; otherwise -<digits> belongs to the session id itself.
-      const stemSet = new Set(stems);
+      // A retry suffix (~1..~99) is stripped exactly once: quarantine adds
+      // exactly one ~<attempt> to the stem, and '~' is outside the session-id
+      // charset, so session-1~1 is a retry of session-1, never of session.
+      // Legacy `-<attempt>` traces are listed whole: stripping them cannot
+      // tell a retry of session from a first trace of session-1, and listing
+      // whole never omits a legitimate id (F-48).
       const ids = new Set<string>();
       for (const stem of stems) {
         let sessionId = stem;
-        for (;;) {
-          const digits = /-(\d+)$/.exec(sessionId)?.[1];
-          if (digits === undefined) break;
+        const digits = /~(\d+)$/.exec(sessionId)?.[1];
+        if (digits !== undefined) {
           const attemptNumber = Number(digits);
-          if (String(attemptNumber) !== digits || attemptNumber < 1 || attemptNumber > 99) break;
           const base = sessionId.slice(0, sessionId.length - digits.length - 1);
-          if (!stemSet.has(base)) break;
-          sessionId = base;
+          if (String(attemptNumber) === digits && attemptNumber >= 1 && attemptNumber <= 99) {
+            sessionId = base;
+          }
         }
         if (isSessionId(sessionId)) ids.add(sessionId);
       }
@@ -332,28 +372,62 @@ export class SessionStore {
 
   // Removes quarantined records older than the retention bound, so quarantine does not
   // accumulate without limit across boots (F8). Returns how many were removed.
-  pruneQuarantine(nowMs: number = Date.now(), maxAgeMs: number = QUARANTINE_RETENTION_MS): number {
+  pruneQuarantine(
+    nowMs: number = Date.now(),
+    maxAgeMs: number = QUARANTINE_RETENTION_MS,
+    budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean },
+  ): number {
     const dir = join(sessionsDirOf(this.stateDir), "quarantine");
     const stats = lstatIfPresent(dir);
     if (stats === null || !stats.isDirectory() || stats.isSymbolicLink()) {
       return 0;
     }
-    const fd = pinDirectory(dir, PROC_FD_DIR);
+    // Bounded like the other sweeps (F-38): entries examined and wall time are both
+    // capped, checked between batched reads, so a stale-trace flood cannot stall
+    // startup past its budget after the single pre-check. Work past the bound is
+    // left for the next start; the count returned is what this call removed.
+    const maxEntries = budget?.maxEntries ?? 10_000;
+    const startedAt = performance.now();
+    const isPastDeadline = budget?.isPastDeadline ?? ((): boolean => performance.now() - startedAt >= 2_000);
+    // Best-effort (F-49): a directory deleted or replaced between the lstat
+    // above and the pin/binding checks is a lost race, not a maintenance
+    // failure. Nothing has been unlinked yet, so returning 0 fails safe, as
+    // listQuarantined does.
+    let fd: number | undefined;
     try {
+      fd = pinDirectory(dir, PROC_FD_DIR);
+      // Bind the pinned fd to the inode lstat named above (F-40): a swapped-in
+      // directory passes assertDirectoryPinned against the pathname (itself), so
+      // compare against the initial inode before any unlink through the fd.
+      const opened = fstatSync(fd);
+      if (opened.dev !== stats.dev || opened.ino !== stats.ino) throw makeRealmError("PATH_ESCAPE");
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
+    } catch {
+      if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
+      return 0;
+    }
+    try {
       const viaDir = join(PROC_FD_DIR, String(fd));
       let removed = 0;
-      for (const entry of readdirSync(viaDir, { withFileTypes: true })) {
-        if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
-        const via = join(viaDir, entry.name);
-        const stale = lstatIfPresent(via);
-        if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
-        if (nowMs - stale.mtimeMs > maxAgeMs) {
-          const again = lstatIfPresent(via);
-          if (again === null || again.dev !== stale.dev || again.ino !== stale.ino || again.mtimeMs !== stale.mtimeMs) continue;
-          try { unlinkSync(via); removed += 1; } catch { /* race: leave for next boot */ }
+      let examined = 0;
+      const dirHandle = opendirSync(viaDir, { bufferSize: 64 });
+      try {
+        for (;;) {
+          if (examined >= maxEntries || isPastDeadline()) break;
+          const entry = dirHandle.readSync();
+          if (entry === null) break;
+          examined += 1;
+          if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
+          const via = join(viaDir, entry.name);
+          const stale = lstatIfPresent(via);
+          if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
+          if (nowMs - stale.mtimeMs > maxAgeMs) {
+            const again = lstatIfPresent(via);
+            if (again === null || again.dev !== stale.dev || again.ino !== stale.ino || again.mtimeMs !== stale.mtimeMs) continue;
+            try { unlinkSync(via); removed += 1; } catch { /* race: leave for next boot */ }
+          }
         }
-      }
+      } finally { dirHandle.closeSync(); }
       return removed;
     } finally { closeSync(fd); }
   }

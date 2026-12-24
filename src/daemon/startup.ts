@@ -225,7 +225,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   if (deps.store.pruneQuarantine !== undefined) {
     if (deps.monotonicNow() < deadline) {
       try {
-        quarantinePruned = deps.store.pruneQuarantine?.(Date.now()) ?? 0;
+        // The prune re-checks the shared deadline between entries (F-38), not only here.
+        // Retention is wall-clock housekeeping: nowMs stays the store Date.now() default, never the
+        // injected maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
+        quarantinePruned = deps.store.pruneQuarantine?.(undefined, undefined, { isPastDeadline: () => deps.monotonicNow() >= deadline }) ?? 0;
       } catch (error: unknown) {
         failures += 1;
         failureCodes.push(codeOf(error));
@@ -312,14 +315,56 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const recordedRoots = [...new Set(owners.map((owner) => owner.workspaceRoot))];
     const fullRoots = sweepRootsOf(recordedRoots, deps.stateDir);
     const ceilingRoots = sweepRootsOf(deps.policy.workspaceRoots, deps.stateDir, undefined, false);
-    const fullRootKeys = new Set(fullRoots.roots.map((root) => canonicalOr(root)));
-    const boundedRoots = ceilingRoots.roots.filter((root) => !fullRootKeys.has(canonicalOr(root)));
+    // Cross-scope dedup by containment, not exact match (F-33): a ceiling root equal
+    // to or inside a full root (same device, so the full walk reaches it) is dropped;
+    // a ceiling root above a full root stays for its shallow siblings, but that full
+    // subtree is excluded from the bounded walk. Unknown/different device keeps the
+    // root and excludes nothing, as in sweepRootsOf.
+    const fullCanon = fullRoots.roots.map((root) => canonicalOr(root));
+    const containsPath = (ancestor: string, descendant: string): boolean => {
+      const rel = relative(ancestor, descendant);
+      return rel === "" || (!isAbsolute(rel) && rel.split(sep)[0] !== "..");
+    };
+    // F-42: memoize canonical and device lookups: coveredByFull runs per root pair
+    // (and again for ceiling failures), so statting every pair is O(n*m) stats.
+    // A failed stat caches as unknown (undefined), preserving the unknown-as-
+    // different-device policy below.
+    const canonCache = new Map<string, string>();
+    const canonOf = (path: string): string => {
+      const hit = canonCache.get(path);
+      if (hit !== undefined) return hit;
+      const canon = canonicalOr(path);
+      canonCache.set(path, canon);
+      return canon;
+    };
+    const devCache = new Map<string, number | undefined>();
+    const devOf = (path: string): number | undefined => {
+      if (devCache.has(path)) return devCache.get(path);
+      let dev: number | undefined;
+      try { dev = statSync(path).dev; } catch { dev = undefined; }
+      devCache.set(path, dev);
+      return dev;
+    };
+    const sameDevice = (a: string, b: string): boolean => {
+      const devA = devOf(a);
+      const devB = devOf(b);
+      return devA !== undefined && devB !== undefined && devA === devB;
+    };
+    const coveredByFull = (root: string): boolean => {
+      const canon = canonOf(root);
+      return fullCanon.some((full) => full === canon || (containsPath(full, canon) && sameDevice(full, canon)));
+    };
+    const boundedRoots = ceilingRoots.roots.filter((root) => !coveredByFull(root));
+    const boundedCanon = boundedRoots.map((root) => canonicalOr(root));
+    const boundedExcludeDirs = fullCanon.filter((full) =>
+      boundedCanon.some((bounded) => bounded !== full && containsPath(bounded, full) && sameDevice(bounded, full)),
+    );
     sweepRootList = [...fullRoots.roots, ...boundedRoots];
     // A root present in both scopes fails to bind only once: count a ceiling failureCode
     // only for a root the full scope does not already carry.
     const fullFailureRoots = new Set(fullRoots.failureByRoot.map((failure) => canonicalOr(failure.root)));
     const ceilingFailureCodes = ceilingRoots.failureByRoot
-      .filter((failure) => !fullRootKeys.has(canonicalOr(failure.root)) && !fullFailureRoots.has(canonicalOr(failure.root)))
+      .filter((failure) => !coveredByFull(failure.root) && !fullFailureRoots.has(canonicalOr(failure.root)))
       .map((failure) => failure.code);
     failures += fullRoots.failureCodes.length + ceilingFailureCodes.length;
     failureCodes.push(...fullRoots.failureCodes, ...ceilingFailureCodes);
@@ -362,6 +407,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               ownerUid,
               deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(sweepDeadline - deps.monotonicNow()))),
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
+              excludeDirs: boundedExcludeDirs,
               audit,
             });
       tempFilesRemoved = sweptFull.removed.length + sweptBounded.removed.length;
@@ -664,7 +710,12 @@ export function sweepRootsOf(
     // unreadable) must not be counted against the covering root that remains.
     const stillBound = new Set(bound.map((entry) => entry.realPath));
     const recordedCodes = new Set(failureByRoot.filter((f) => f.root === pinned.realPath).map((f) => f.code));
-    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering))) {
+    // F-41: also drop a pending failure whose covering root lies inside this root
+    // (pinned covers it, equal roots included): pinned's own walk reaches that
+    // subtree, so counting the unknown relation against pinned over-counts a
+    // failure for a subtree the walk may device-filter, marking maintenance
+    // incomplete spuriously. The kept covering root is still walked on its own.
+    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering) && !isInsideRoot(pinned, entry.covering))) {
       if (recordedCodes.has(failure.code)) continue;
       recordedCodes.add(failure.code);
       failureCodes.push(failure.code);

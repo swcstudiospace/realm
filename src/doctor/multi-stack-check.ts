@@ -123,13 +123,21 @@ async function listPidNames(options: MultiStackCheckOptions, procDir: string, re
 // socket (podman.sock, another service's socket) in the same directory as a store
 // must not bridge two stacks into one.
 function isRealmSocketName(name: string): boolean {
-  // F-15: exact names and startsWith prefixes only. A substring test
-  // (includes("realm") / includes("-driver")) would qualify unrelated sockets
-  // such as myrealm.sock or notrealm-driver.sock and bridge two stacks into one.
-  return (
-    name === DRIVER_SOCKET_NAME ||
-    name === CONTROL_SOCKET_NAME ||
-    (name.endsWith(".sock") && (name.startsWith("driver") || name.startsWith("control") || name.startsWith("realm")))
+  // F-15/F-35: the stem is exactly driver/control/realm or that word followed by
+  // a -, _ or . boundary (driver-renamed.sock). A bare prefix would qualify
+  // unrelated sockets such as driver2.sock, realms.sock or controlled.sock --
+  // and myrealm.sock -- and bridge two stacks into one.
+  if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME) return true;
+  if (!name.endsWith(".sock")) return false;
+  const stem = name.slice(0, -".sock".length);
+  // F-43: the generic realm- prefix qualified unrelated sockets such as
+  // realm-backup.sock left by another tool, bridging that process into this
+  // stack by directory and potentially hiding a second stack. Only the exact
+  // realm.sock qualifies generically; driver-/control- keep the renamed-socket
+  // boundary (driver-renamed.sock), which the directory bridge is for.
+  if (stem === "realm") return true;
+  return ["driver", "control"].some(
+    (prefix) => stem === prefix || stem.startsWith(`${prefix}-`) || stem.startsWith(`${prefix}_`) || stem.startsWith(`${prefix}.`),
   );
 }
 
@@ -198,10 +206,23 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     return new Map();
   }
   const paths = new Map<string, string>();
+  // F-44: join continuation lines first (a bound path containing a newline spans
+  // lines here; a line that does not start a record extends the previous path),
+  // then take the path as the remainder after exactly one separator following
+  // the inode, so a leading space in the path is preserved instead of failing
+  // the \S start. A continuation that itself looks like a record start ends the
+  // path there -- indistinguishable in this format, and the per-process fallback
+  // keeps that case fail-direction inside keysOf, never a false merge.
+  const records: string[] = [];
   for (const line of text.split("\n")) {
-    // The bound path is the remainder of the line after the inode field, so a path
-    // containing a space is kept whole instead of truncating at the first space.
-    const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+)\s+(\S[\s\S]*?)\s*$/.exec(line);
+    if (/^\s*\S+:\s/.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
+      records.push(line);
+    } else if (line !== "") {
+      records[records.length - 1] += `\n${line}`;
+    }
+  }
+  for (const line of records) {
+    const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+) ([\s\S]*?)\s*$/.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
     if (inode === undefined || path === undefined || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {

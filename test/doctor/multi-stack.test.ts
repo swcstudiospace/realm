@@ -395,6 +395,18 @@ void test("multi-stack: an unrelated socket beside another stack's store does no
   assert.equal(result.detail, "3 Realm stacks found, 3 of them share one account");
 });
 
+void test("multi-stack: driver2/realms/controlled sockets beside a store do not bridge stacks (F-35)", async (t) => {
+  const { root, procDir } = fixture(t);
+  const gatewayDir = join(root, "state", "gateway");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(gatewayDir, "openshell.db")]);
+  addProcess(procDir, "201", DAEMON_ARGV, [join(gatewayDir, "driver2.sock")]);
+  addProcess(procDir, "202", DAEMON_ARGV, [join(gatewayDir, "realms.sock")]);
+  addProcess(procDir, "203", DAEMON_ARGV, [join(gatewayDir, "controlled.sock")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "4 Realm stacks found, 4 of them share one account");
+});
+
 void test("multi-stack: a deleted descriptor target names no stack identity and falls back per-process", async (t) => {
   const { root, procDir } = fixture(t);
   const store = join(root, "state", "gateway", "openshell.db");

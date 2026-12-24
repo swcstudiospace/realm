@@ -77,6 +77,10 @@ export interface TempSweepOptions {
   // the bound is NOT truncated: the bound is the caller's stated scope for those roots, so the
   // roots still count as finished.
   readonly maxDepth?: number;
+  // Directory real paths never entered (and roots naming one never walked): another
+  // scope already walks them, so entering would re-walk and double-count. Silent:
+  // the covering scope records any failure there.
+  readonly excludeDirs?: readonly string[];
   // Overrides /proc/self/fd, as in atomic-write.ts.
   readonly procFdDir?: string;
 }
@@ -109,6 +113,7 @@ interface SweepState {
   readonly procFdDir: string;
   readonly maxEntries: number;
   readonly maxDepth: number;
+  readonly excludeDirs: ReadonlySet<string>;
   readonly deadlineMs: number;
   readonly startedAt: number;
   readonly removed: TempSweepRemoved[];
@@ -126,6 +131,7 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     procFdDir: options.procFdDir ?? PROC_FD_DIR,
     maxEntries: options.maxEntries ?? DEFAULT_SWEEP_MAX_ENTRIES,
     maxDepth: options.maxDepth ?? Number.POSITIVE_INFINITY,
+    excludeDirs: new Set(options.excludeDirs ?? []),
     deadlineMs: options.deadlineMs ?? DEFAULT_SWEEP_DEADLINE_MS,
     startedAt: performance.now(),
     removed: [],
@@ -214,6 +220,7 @@ function sweepRoot(root: string, state: SweepState): void {
     recordExclusion(state, codeOfError(error, "POLICY_DENIED"), root, 0);
     return;
   }
+  if (state.excludeDirs.has(realPath)) return;
   let fd: number;
   try {
     fd = pinDirectory(realPath, state.procFdDir);
@@ -289,6 +296,7 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState, d
 // kernel names childPath.
 function enterDirectory(viaDir: string, dirPath: string, name: string, rootDev: number, state: SweepState, depth: number): void {
   const childPath = join(dirPath, name);
+  if (state.excludeDirs.has(childPath)) return;
   let fd: number;
   try {
     fd = openSync(
