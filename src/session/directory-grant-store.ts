@@ -9,7 +9,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import type { DirectoryGrant, DirectoryGrantLifetime, DirectoryGrantScope } from "../contract/validate.js";
 import { isDirectoryGrantId, parseDirectoryGrantScope, parseGrantReason, resolveEffectiveGrants } from "../core/directory-grants.js";
 import { makeRealmError } from "../core/errors.js";
@@ -177,6 +177,8 @@ const OWNER_KEY_FILE = "owner.key";
 const OWNER_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 
 export function ensureGrantOwnerKey(stateDir: string): void {
+  // Missing ancestors keep the default mode (P6-D3); only the state and grants directories are private.
+  mkdirSync(dirname(stateDir), { recursive: true });
   mkdirSync(grantsDirOf(stateDir), { recursive: true, mode: DIRECTORY_MODE });
   try {
     writeFileSync(join(grantsDirOf(stateDir), OWNER_KEY_FILE), randomBytes(32).toString("base64url"), { flag: "wx", mode: 0o600 });
