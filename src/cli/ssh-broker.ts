@@ -2,10 +2,11 @@
 // V18-FDPASS pivot). The trusted ssh-session process listens on a per-session socket under
 // /tmp and, for every accepted connection, dials the daemon control socket and pipes the
 // bytes both ways. Nothing is parsed: the daemon's per-frame capability gate stays the only
-// protocol check, unchanged. Under Landlock ABI at least 5 the confined agent holds a unix
-// CONNECT grant for this broker path only, never for the daemon socket, so the broker
-// process, outside the confined tree, is the sole dialer of the daemon. Below ABI 5 there is
-// no CONNECT leg and the broker is advisory only (documented residual, audited by the caller).
+// protocol check, unchanged. Where the kernel can restrict unix-socket connect (Landlock ABI
+// 9) the confined agent holds a unix CONNECT grant for this broker path only, never for the
+// daemon socket, so the broker process, outside the confined tree, is the sole dialer of the
+// daemon. Without that right there is no CONNECT leg and the broker is advisory only
+// (documented residual, audited by the caller).
 // This module imports node builtins and core only, so it adds nothing to the Omp closure.
 
 import { chmodSync, lstatSync, mkdirSync, rmSync, unlinkSync } from "node:fs";

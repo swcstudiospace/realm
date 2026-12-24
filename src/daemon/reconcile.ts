@@ -8,6 +8,9 @@
 // with the same capability, pin and confinement checks — and changes no state itself: every
 // transition goes through the controller's state machine.
 //
+// A flight never runs while an operation holds the session lock (an up that hit the failure reports its own): the
+// trigger and the seed are skipped, and a flight waiting out a backoff ends when an operation takes the session.
+//
 // Two triggers: the startup seed (the reap's kept records, and adopted sessions whose
 // hydration failed, handed over by runStartupMaintenance) and any later transition of the
 // session to error while its record names no container. One flight per session: concurrent
@@ -58,6 +61,10 @@ export interface SessionReconcilerOptions {
   readonly logger: Logger;
   // True once the daemon is stopping: a flight then starts no new attempt.
   readonly isStopping: () => boolean;
+  // True while an operation (an up, a down, a tool call) holds the session's lock. That operation owns the session's
+  // outcome and reports its own failure, so a flight neither starts nor retries under it. Absent, no operation is
+  // ever in flight.
+  readonly operationInFlight?: ((sessionId: string) => boolean) | undefined;
   // The session's record as the store holds it now, or null when the session is gone.
   readonly loadRecord: () => SessionRecord | null;
   // The audit seam: the daemon binds the state directory, so a flight writes its
@@ -134,6 +141,12 @@ export class SessionReconciler {
     if (this.#flight !== null) {
       return this.#flight;
     }
+    if (this.#operationHeld()) {
+      // An operation holds the session lock: a create here would race it and re-create under the up that hit the
+      // failure, hiding that up's own failure. No flight, no audit pair, no retry budget spent.
+      this.#options.logger.info("reconcile.skipped", { sessionId: this.#options.sessionId, reason: "operation-in-flight" });
+      return Promise.resolve({ ok: false, code: "LOCK_CONFLICT" });
+    }
     const run = this.#run();
     this.#flight = run;
     void run.then(
@@ -149,6 +162,10 @@ export class SessionReconciler {
       },
     );
     return run;
+  }
+
+  #operationHeld(): boolean {
+    return this.#options.operationInFlight?.(this.#options.sessionId) === true;
   }
 
   async #run(): Promise<ReconcileOutcome> {
@@ -223,6 +240,10 @@ export class SessionReconciler {
       }
       if (this.#disposed || this.#options.isStopping()) {
         return { ok: false, code: lastCode ?? "REALM_STOPPING" };
+      }
+      if (attempt > 0 && this.#operationHeld()) {
+        // A client operation took the session during the backoff: it owns the outcome from here.
+        return { ok: false, code: lastCode ?? "LOCK_CONFLICT" };
       }
       const record = this.#options.loadRecord();
       if (record === null) {

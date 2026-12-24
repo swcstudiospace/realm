@@ -57,6 +57,7 @@ import { logStageRefusal, refusal, refusalScope, type RefusalCheck, type Refusal
 import { assertRuntimeFilesAgree, buildRuntimeChannel, runtimeServerName, type RuntimeChannel } from "./runtime-channel.js";
 import { GATEWAY_ID_PATTERN } from "../gateway-config.js";
 import { secretDirExists, secretDirOf, writeLaunchMaterial } from "./secret-store.js";
+import { SandboxSerial } from "./sandbox-serial.js";
 import { launchSandboxSupervisor, type SupervisorHandle, type SupervisorSpawn } from "./supervisor.js";
 import { lstatOrAbsent, realPathOrRefuse } from "./fs-guards.js";
 import { atStage, planCreate, runtimeKeysOf, type CreatePlan } from "./compute-driver-create.js";
@@ -102,6 +103,9 @@ const WATCH_DELETE_CONFIRM_POLLS = 3;
 const READY_WAIT_MS = 4_000;
 // How often that wait checks the rebuild's readiness.
 const READY_POLL_MS = 50;
+// The longest a create or delete waits for the earlier create or delete of the same container name to settle, in ms. An earlier delete
+// is bounded by its supervisor's stop (a grace period and a kill wait) and its libpod calls.
+const SERIAL_WAIT_MS = 30_000;
 // The gateway accepts an implementation version of 1 to 128 bytes that is not blank and holds no control characters
 // (openshell-core extension_protocol validate_text). The driver applies the same rule, so an invalid value fails here.
 const MAX_IMPLEMENTATION_VERSION_BYTES = 128;
@@ -294,6 +298,9 @@ export class ComputeDriver {
   // The sandbox names of the creates in flight, from each create's check until it returns or fails. A name is held before the first
   // await, so a create under the same name that starts meanwhile is refused.
   private readonly reservedNames = new Set<string>();
+  // The creates and deletes of one container name run one at a time, so a delete still stopping the old sandbox's supervisor cannot
+  // remove what a create for the same name has just made (sandbox-serial.ts).
+  private readonly serial = new SandboxSerial();
   // Containers this driver created and could not confirm removed. Each keeps holding its workspace while it is live.
   private readonly unremovedContainers = new Set<string>();
 
@@ -375,10 +382,12 @@ export class ComputeDriver {
     }
     this.reservedNames.add(plan.sandboxName);
     try {
-      if (await this.workspaceHeld(scope, plan.spec.workspaceDir)) {
-        throw refusal(scope, "create.pinned_root_held", "REALM_INVALID_TRANSITION");
-      }
-      return await this.buildSandbox(plan, scope, launch, authentication);
+      return await this.serial.run(plan.spec.sandboxName, SERIAL_WAIT_MS, async () => {
+        if (await this.workspaceHeld(scope, plan.spec.workspaceDir)) {
+          throw refusal(scope, "create.pinned_root_held", "REALM_INVALID_TRANSITION");
+        }
+        return this.buildSandbox(plan, scope, launch, authentication);
+      });
     } finally {
       this.reservedNames.delete(plan.sandboxName);
     }
@@ -536,11 +545,15 @@ export class ComputeDriver {
       return { deleted: false };
     }
     const containerName = containerNameOf(name);
-    if (containerName === undefined || this.heldByAnotherSandbox(name, containerName)) {
+    if (containerName === undefined) {
       return { deleted: false };
     }
-    const existed = await this.removeSandbox(name, containerName);
-    return { deleted: existed };
+    return this.serial.run(containerName, SERIAL_WAIT_MS, async () => {
+      if (this.heldByAnotherSandbox(name, containerName)) {
+        return { deleted: false };
+      }
+      return { deleted: await this.removeSandbox(name, containerName) };
+    });
   }
 
   // The delete path for one sandbox: stops the host supervisor the driver holds for the container, reads whether the container

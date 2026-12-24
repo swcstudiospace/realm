@@ -631,7 +631,7 @@ void test("RT-09 (R2): the create body mounts the session's scratch volume read-
     readonly volumes: unknown;
     readonly mounts: readonly { readonly type: string; readonly destination: string }[];
   };
-  assert.deepEqual(body.volumes, [{ name: "realm-scratch-sess-1", dest: "/scratch", options: ["rw", "noexec", "nosuid", "nodev"] }]);
+  assert.deepEqual(body.volumes, [{ name: "realm-scratch-sess-1", dest: "/scratch", options: ["rw", "noexec", "nosuid", "nodev", "U"] }]);
   assert.deepEqual(
     body.mounts.filter((mount) => mount.type === "bind").map((mount) => mount.destination),
     ["/workspace", "/realm-state", "/run/openshell/channel"],

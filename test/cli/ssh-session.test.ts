@@ -59,7 +59,7 @@ function recorder() {
 const availableRules = (() => ({
   available: true,
   rules: { root: "ws" },
-  landlockAbi: 5,
+  landlockAbi: 9,
   connect: true,
 })) as never;
 
@@ -84,7 +84,8 @@ void test("ssh-session spawns the agent once, confined and env-scrubbed, after e
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
       resolveAgent: fakeResolveAgent,
-    landlockAbiTestOverride: 5,
+    landlockAbiTestOverride: 9,
+    landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -101,9 +102,9 @@ void test("ssh-session spawns the agent once, confined and env-scrubbed, after e
   const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
   assert.match(audit, /"tool":"status"/);
   assert.match(audit, /"host":"muse-ssh"/);
-  assert.match(audit, /"landlockAbi":5/);
+  assert.match(audit, /"landlockAbi":9/);
   assert.match(audit, /"landlockConnect":true/);
-  assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true });
+  assert.deepEqual(result.confinement, { landlockAbi: 9, connect: true });
 });
 
 void test("ssh-session refuses an advisory policy without attaching or spawning", async () => {
@@ -121,7 +122,8 @@ void test("ssh-session refuses an advisory policy without attaching or spawning"
       },
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
-    landlockAbiTestOverride: 5,
+    landlockAbiTestOverride: 9,
+    landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -143,7 +145,8 @@ void test("ssh-session refuses a readback naming another root and spawns nothing
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
-    landlockAbiTestOverride: 5,
+    landlockAbiTestOverride: 9,
+    landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -165,7 +168,8 @@ void test("ssh-session refuses when the launcher binary is absent and spawns not
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
       resolveAgent: fakeResolveAgent,
-    landlockAbiTestOverride: 5,
+    landlockAbiTestOverride: 9,
+    landlockConnectUnixTestOverride: true,
       launcherPath: join(fx.stateDir, "no-such-launcher"),
     },
   );
@@ -183,7 +187,8 @@ void test("ssh-session refuses an attach refusal and a usage error without spawn
     attach: () => ({ client: daemon, refusal: makeRealmError("POLICY_DENIED") }),
     spawnConfined: rec.spawnConfined,
     buildRules: availableRules,
-    landlockAbiTestOverride: 5,
+    landlockAbiTestOverride: 9,
+    landlockConnectUnixTestOverride: true,
     launcherPath: fx.launcherPath,
   };
   const refused = await runSshSession(["--workspace", fx.workspace, "--", "muse"], input, options);
@@ -230,7 +235,7 @@ void test("ssh-session threads a probed ABI 4 into the real rules: no CONNECT le
   assert.match(audit, /"landlockConnect":false/);
 });
 
-void test("ssh-session with a threaded ABI 5 keeps the CONNECT leg and audits it active", async () => {
+void test("ssh-session with a threaded ABI 9 keeps the CONNECT leg and audits it active", async () => {
   const fx = fixture();
   const daemon = new FakeDaemon({ root: fx.workspace });
   const rec = recorder();
@@ -242,7 +247,8 @@ void test("ssh-session with a threaded ABI 5 keeps the CONNECT leg and audits it
       spawnConfined: rec.spawnConfined,
       buildRules: buildConfinementRules,
       resolveAgent: fakeResolveAgent,
-      landlockAbi: 5,
+      landlockAbi: 9,
+      landlockConnectUnix: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -251,11 +257,48 @@ void test("ssh-session with a threaded ABI 5 keeps the CONNECT leg and audits it
   assert.ok(call !== undefined);
   const rules = call.rules as ConfinementRules;
   assert.deepEqual(rules.connect, [brokerSocketPathFor(fx.sessionId, undefined, { HOME: fx.home, PATH: "/usr/bin" })]);
-  assert.deepEqual(result.confinement, { landlockAbi: 5, connect: true });
+  assert.deepEqual(result.confinement, { landlockAbi: 9, connect: true });
   const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
-  assert.match(audit, /"landlockAbi":5/);
+  assert.match(audit, /"landlockAbi":9/);
   assert.match(audit, /"landlockConnect":true/);
   assert.match(audit, /"broker":true/);
+});
+
+void test("ssh-session without the CONNECT right drops the leg and audits the reduced profile", async () => {
+  // Kernel 7.0 (ABI 8) lacks the right on the ABI alone; at ABI 9 the probe's answer decides.
+  for (const landlockAbi of [8, 9]) {
+    const fx = fixture();
+    const daemon = new FakeDaemon({ root: fx.workspace });
+    const rec = recorder();
+    const probedWith: string[] = [];
+    const result = await runSshSession(
+      ["--workspace", fx.workspace, "--", "muse"],
+      { env: { HOME: fx.home, PATH: "/usr/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+      {
+        attach: () => ({ client: daemon, refusal: null }),
+        spawnConfined: rec.spawnConfined,
+        buildRules: buildConfinementRules,
+        resolveAgent: fakeResolveAgent,
+        landlockAbi,
+        probeLandlockConnectUnix: (launcherPath: string) => {
+          probedWith.push(launcherPath);
+          return false;
+        },
+        launcherPath: fx.launcherPath,
+      },
+    );
+    assert.equal(result.exitCode, 0);
+    assert.deepEqual(probedWith, landlockAbi === 9 ? [fx.launcherPath] : []);
+    const call = rec.calls[0];
+    assert.ok(call !== undefined);
+    const rules = call.rules as ConfinementRules;
+    assert.deepEqual(rules.connect, []);
+    assert.deepEqual(result.confinement, { landlockAbi, connect: false });
+    const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
+    assert.match(audit, new RegExp(`"landlockAbi":${String(landlockAbi)}`));
+    assert.match(audit, /"landlockConnect":false/);
+    assert.match(audit, /"broker":true/);
+  }
 });
 
 void test("ssh-session threads the agent command's directory and the home state dir into the real rules", async () => {
@@ -271,7 +314,8 @@ void test("ssh-session threads the agent command's directory and the home state 
       spawnConfined: rec.spawnConfined,
       buildRules: buildConfinementRules,
       resolveAgent: fakeResolveAgent,
-      landlockAbiTestOverride: 5,
+      landlockAbiTestOverride: 9,
+      landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -312,7 +356,8 @@ void test("ssh-session resolves a bare agent through PATH (wrapper hop) and gran
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
       buildRules: buildConfinementRules,
-      landlockAbiTestOverride: 5,
+      landlockAbiTestOverride: 9,
+      landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -344,7 +389,8 @@ void test("ssh-session refuses an unresolvable bare agent and spawns nothing", a
       attach: () => ({ client: daemon, refusal: null }),
       spawnConfined: rec.spawnConfined,
       buildRules: buildConfinementRules,
-      landlockAbiTestOverride: 5,
+      landlockAbiTestOverride: 9,
+      landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -393,7 +439,7 @@ void test("ssh-session grants CONNECT to the broker path when the broker starts,
       },
       buildRules: ((input: ConfinementInput) => {
         rulesInputs.push(input);
-        return { available: true, rules: { root: "ws" }, landlockAbi: 5, connect: true };
+        return { available: true, rules: { root: "ws" }, landlockAbi: 9, connect: true };
       }) as never,
       resolveAgent: fakeResolveAgent,
       startBroker: (options: StartBrokerOptions) => {
@@ -406,7 +452,8 @@ void test("ssh-session grants CONNECT to the broker path when the broker starts,
           },
         });
       },
-      landlockAbiTestOverride: 5,
+      landlockAbiTestOverride: 9,
+      landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -416,6 +463,11 @@ void test("ssh-session grants CONNECT to the broker path when the broker starts,
   assert.deepEqual(
     rulesInputs.map((input: ConfinementInput) => input.controlSocket),
     [brokerSocketPathFor(fx.sessionId)],
+  );
+  // The probed CONNECT right is threaded into the rules input beside the ABI.
+  assert.deepEqual(
+    rulesInputs.map((input: ConfinementInput) => input.landlockConnectUnix),
+    [true],
   );
   assert.deepEqual(events, ["spawn", "close"]);
   const call = rec.calls[0];
@@ -439,10 +491,11 @@ void test("ssh-session fails closed without spawning when the broker fails to st
       spawnConfined: rec.spawnConfined,
       buildRules: ((input: ConfinementInput) => {
         rulesInputs.push(input);
-        return { available: true, rules: { root: "ws" }, landlockAbi: 5, connect: true };
+        return { available: true, rules: { root: "ws" }, landlockAbi: 9, connect: true };
       }) as never,
       startBroker: () => Promise.reject(makeRealmError("SCHEMA_INVALID")),
-      landlockAbiTestOverride: 5,
+      landlockAbiTestOverride: 9,
+      landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -472,7 +525,8 @@ void test("ssh-session pin form discovers the workspace from an empty .realm-mus
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
       resolveAgent: fakeResolveAgent,
-      landlockAbiTestOverride: 5,
+      landlockAbiTestOverride: 9,
+      landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -504,7 +558,8 @@ void test("ssh-session pin form accepts a single-line absolute path in the pin f
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
       resolveAgent: fakeResolveAgent,
-      landlockAbiTestOverride: 5,
+      landlockAbiTestOverride: 9,
+      landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -533,7 +588,8 @@ void test("ssh-session pin form with no pin found refuses without attaching or s
       },
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
-      landlockAbiTestOverride: 5,
+      landlockAbiTestOverride: 9,
+      landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );
@@ -565,7 +621,8 @@ void test("ssh-session pin form refuses a symlink pin instead of falling through
       },
       spawnConfined: rec.spawnConfined,
       buildRules: availableRules,
-      landlockAbiTestOverride: 5,
+      landlockAbiTestOverride: 9,
+      landlockConnectUnixTestOverride: true,
       launcherPath: fx.launcherPath,
     },
   );

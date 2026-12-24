@@ -4,6 +4,59 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.61] - 2026-12-24
+
+### Fixed
+- fix(confinement): probe the Landlock unix CONNECT right instead of inferring it from the ABI (#462) (e55d4880)
+
+## [0.18.60] - 2026-12-24
+
+### Maintenance
+- ci(review): restore the five-bot review stages with admin dispositions (#480) (e77a76fb)
+
+## [0.18.59] - 2026-12-24
+
+### Maintenance
+- build(deps): refresh dev tooling and pull patched cross-spawn and minimatch (#473) (c7c3ee4c)
+
+## [0.18.58] - 2026-12-24
+
+### Fixed
+- fix(security): the review step ignores PR-supplied Bun config (#472) (75afe5ec)
+
+## [0.18.57] - 2026-12-24
+
+### Maintenance
+- ci(review): pin the reviewer that honours repository-admin finding dispositions (#471) (666255ac)
+
+## [0.18.56] - 2026-12-20
+
+### Maintenance
+- test: judge driver readiness from the journal after the unit's latest start (SPE-52840) (#460) (1f88b9aa)
+
+## [0.18.55] - 2026-12-20
+
+### Maintenance
+- test: wait for the restarted driver's post-adoption readiness in live scenario 10 (SPE-52840) (#459) (d0e562ad)
+
+## [0.18.54] - 2026-12-20
+
+### Fixed
+- fix(runtime): concurrent AgentOS stops must not cancel each other and a session's ends run one at a time (SPE-52840) (#458) (9fef849f)
+
+## [0.18.53] - 2026-12-20
+
+### Fixed
+- fix(driver): serialise create and delete of one sandbox name (SPE-52841) (#457) (5af28944)
+- fix(runtime): mount the scratch volume with Podman's U option, not a create-time UID/GID (SPE-52839) (#456) (f3a04898)
+
+## [0.18.52] - 2026-12-20
+
+### Fixed
+- fix(test): restore the driver with the gateway in live scenario 10 (SPE-52840) (#455) (4cb7fbca)
+- fix(runtime): create the scratch volume owned by the sandbox workload uid and gid (SPE-52839) (#454) (fef301a9)
+- fix(daemon): the reconcile never creates while an operation holds the session lock (SPE-52838) (#453) (68f1bf8d)
+
 ## [0.18.51] - 2026-12-20
 
 ### Fixed
