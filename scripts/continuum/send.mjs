@@ -98,8 +98,18 @@ function planeLedger(env) {
     hasReceipt: (id) => sql(`SELECT COUNT(*) FROM continuum_receipts WHERE receipt_id = ${lit(id)}`) !== "0",
     // Insert if absent. A row that is already there must be this transition.
     recordTransition(row) {
+      const columns = [
+        `graph_id = ${lit(row.graphId)}`,
+        `from_state = ${lit(row.from)}`,
+        `to_state = ${lit(row.to)}`,
+        `event = ${lit(row.event)}`,
+        `at = ${lit(row.at)}`,
+        `COALESCE(origin_state, '') = ${lit(row.origin)}`,
+        `COALESCE(evidence_ref, '') = ${lit(row.evidenceRef)}`,
+        `COALESCE(note, '') = ${lit(row.note)}`,
+      ];
       const [total, same] = sql(
-        `SELECT COUNT(*), COUNT_IF(from_state = ${lit(row.from)} AND to_state = ${lit(row.to)} AND event = ${lit(row.event)} AND at = ${lit(row.at)} AND COALESCE(evidence_ref, '') = ${lit(row.evidenceRef)}) FROM continuum_transitions WHERE node_id = ${lit(row.nodeId)} AND seq = ${row.seq}`,
+        `SELECT COUNT(*), COUNT_IF(${columns.join(" AND ")}) FROM continuum_transitions WHERE node_id = ${lit(row.nodeId)} AND seq = ${row.seq}`,
       ).split("\t");
       if (total !== "0") {
         if (same === total) return;
@@ -119,11 +129,10 @@ function planeLedger(env) {
         rmSync(dir, { recursive: true, force: true });
       }
     },
-    // The snapshot is a cache of the transitions (schema.sql), so it is replaced in place.
+    // The snapshot is a cache of the transitions (schema.sql), replaced in one statement so a failed write keeps the old one.
     saveSnapshot({ nodeId, graphId, state, context, snapshot, at }) {
-      sql(`DELETE FROM continuum_snapshots WHERE node_id = ${lit(nodeId)}`);
       sql(
-        `INSERT INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) VALUES (${lit(nodeId)}, ${lit(graphId)}, ${lit(state)}, ${lit(context.gateQuestion)}, ${lit(context.holdReason)}, ${lit(context.holdOrigin)}, ${lit(JSON.stringify(snapshot))}, ${lit(`${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`)}, ${lit(at)})`,
+        `REPLACE INTO continuum_snapshots (node_id, graph_id, state, gate_question, hold_reason, hold_origin, snapshot, kernel_version, saved_at) ON (node_id) VALUES (${lit(nodeId)}, ${lit(graphId)}, ${lit(state)}, ${lit(context.gateQuestion)}, ${lit(context.holdReason)}, ${lit(context.holdOrigin)}, ${lit(JSON.stringify(snapshot))}, ${lit(`${KERNEL_VERSION}/${PHASE_MACHINE_VERSION}`)}, ${lit(at)})`,
       );
     },
   };
