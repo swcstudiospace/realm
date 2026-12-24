@@ -61,7 +61,7 @@ import { selectionOf } from "../daemon/client.js";
 import type { ControlReply } from "../daemon/channel.js";
 import { sessionIdOfWorkspace, type EnvironmentLike } from "../session/paths.js";
 import { authorityOf, receiptAuthorityOver, type ReceiptAuthoritySource } from "./receipt-authority.js";
-import { appendSeamPair, presentedDigestOf, presentedHostOf, recordSeamVerdict, withSeamEvents } from "./receipt-seam.js";
+import { appendSeamPair, presentedDigestOf, recordSeamVerdict, withSeamEvents } from "./receipt-seam.js";
 import { brokerSocketPathFor } from "./ssh-broker.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
@@ -435,7 +435,7 @@ async function runVerify(deps: PreflightDeps, args: PreflightArgs): Promise<CliR
       reason: verdict.reason,
       digest,
     },
-    presentedHostOf(parsed) ?? args.host,
+    args.host,
   );
   if (!recorded) {
     return {

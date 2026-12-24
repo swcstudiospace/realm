@@ -89,23 +89,21 @@ const INIT_FLAGS: Readonly<Record<string, true>> = {
 // Parses `--image <ref>`, `--workspace <path>`, `--state-dir <path>` (each at most once, with a value) and the
 // valueless `--hosts` (at most once), in any order. --image is required. A missing value, a flag where a value
 // belongs, an unknown flag, or a repeated flag is a usage error (undefined).
-const INIT_VALUELESS_FLAGS: Readonly<Record<string, true>> = { "--hosts": true, "--no-hosts": true };
+const INIT_VALUELESS_FLAGS: Readonly<Record<string, true>> = { "--hosts": true };
 
 export function parseInitArgs(words: readonly string[]): InitArgs | undefined {
   const values = new Map<string, string>();
-  let hosts: boolean | undefined;
+  let hosts = false;
   for (let index = 0; index < words.length; index += 1) {
     const flag = words[index];
     if (flag === undefined) {
       return undefined;
     }
     if (Object.hasOwn(INIT_VALUELESS_FLAGS, flag)) {
-      // --no-hosts is the now-default behaviour's former opt-out spelling: accept it as a no-op alias.
-      const wanted = flag === "--hosts";
-      if (hosts !== undefined) {
+      if (hosts) {
         return undefined;
       }
-      hosts = wanted;
+      hosts = true;
       continue;
     }
     const value = words[index + 1];
@@ -124,7 +122,7 @@ export function parseInitArgs(words: readonly string[]): InitArgs | undefined {
   if (image === undefined) {
     return undefined;
   }
-  return { image, workspace: values.get("--workspace"), stateDir: values.get("--state-dir"), hosts: hosts ?? false };
+  return { image, workspace: values.get("--workspace"), stateDir: values.get("--state-dir"), hosts };
 }
 
 // The state directory when --state-dir is absent: $XDG_STATE_HOME/realm when XDG_STATE_HOME is absolute, else

@@ -40,7 +40,6 @@ export function switchReceiptCheckFor(
     const verdict = verifyBindingReceipt(receipt, {
       workspace: entry.pinned.realPath,
       sessionId,
-      host: receipt.host,
       now: now(),
       bindingLive: entry.handle.controller.snapshot().state === "active",
       authority: authorityOf(authority, sessionId),

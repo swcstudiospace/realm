@@ -600,7 +600,6 @@ async function verifyStep(ctx: Context, journal: ResetJournal): Promise<ResetJou
   const verdict = verifyBindingReceipt(receipt, {
     workspace: inventory.workspaceRoot,
     sessionId,
-    host: receipt.host,
     now: deps.now(),
     bindingLive: presented.live,
     authority: presented.authority,
