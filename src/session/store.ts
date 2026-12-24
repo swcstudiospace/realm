@@ -243,6 +243,14 @@ export class SessionStore {
               }
               // A partially written copy must not survive as a valid-looking record,
               // but unlink it only while it is still the inode this attempt made.
+              // F-68: fstatSync(destFd) itself may be the failure, before `created`
+              // was assigned -- recover the identity from the just-created name so
+              // the empty/partial file this attempt made is still dropped, never
+              // left listed as a recoverable trace.
+              if (created === undefined) {
+                const named = lstatIfPresent(destVia);
+                if (named !== null && named.isFile() && !named.isSymbolicLink()) created = { dev: named.dev, ino: named.ino };
+              }
               if (created !== undefined) unlinkIfIdentity(destVia, created.dev, created.ino);
               throw copyError;
             }
@@ -282,6 +290,17 @@ export class SessionStore {
         unlinkDestIfOurs();
         throw makeRealmError("LOCK_CONFLICT");
       }
+      // F-69: for a hard link, destVia and sourceVia are the same inode, so
+      // stamping the dest also rewrites the live source record's times. If the
+      // quarantine then fails and drops the dest link, restore the source's
+      // original times so it does not look freshly written. An EXDEV copy is a
+      // separate inode and never touches the source times.
+      const restoreSourceTimes = (): void => {
+        if (copiedBytes !== undefined) return;
+        try {
+          utimesSync(sourceVia, new Date(sourceStat.atimeMs), new Date(sourceStat.mtimeMs));
+        } catch { /* best effort: the failure below is the reported one */ }
+      };
       // Retention runs from the quarantine time, not the record's original mtime
       // (a hard link carries the original mtime): stamp the retained file now.
       try {
@@ -292,6 +311,7 @@ export class SessionStore {
         // silently fall back to the record's original mtime and be prunable at
         // once. Fail the quarantine (source stays in place) instead.
         unlinkDestIfOurs();
+        restoreSourceTimes();
         throw makeRealmError("CLEANUP_FAILED");
       }
       // F-47: if the source unlink fails after the link/copy and stamp, drop
@@ -301,6 +321,7 @@ export class SessionStore {
         unlinkSync(sourceVia);
       } catch {
         unlinkDestIfOurs();
+        restoreSourceTimes();
         throw makeRealmError("CLEANUP_FAILED");
       }
       try {

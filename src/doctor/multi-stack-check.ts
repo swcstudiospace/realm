@@ -142,15 +142,16 @@ function isRealmSocketName(name: string): boolean {
 }
 
 function keyOf(target: string): string | null {
-  // F-60/F-16: a deleted target names a since-unlinked inode, but a live file
-  // may have been recreated at the same path (un-determinable from the string
-  // alone). A deleted store path still keys by its directory's store identity
-  // so its holder bridges to the stack's sockets instead of falling back to a
-  // per-process key and counting as an extra stack; deleted sockets key nothing.
-  const path = target.endsWith(DELETED_SUFFIX) ? target.slice(0, -DELETED_SUFFIX.length) : target;
-  if (target.endsWith(DELETED_SUFFIX) && !STORE_NAMES.has(basename(path))) {
+  // F-60/F-16/F-64: a deleted target names a since-unlinked inode, and a live
+  // file may have been recreated at the same path (un-determinable from the
+  // string alone). Keying a deleted store by its path would merge its holder
+  // with a live holder of a recreated store -- a false merge hiding a second
+  // stack -- so a deleted target of any kind keys nothing and its holder
+  // falls back to a per-process key.
+  if (target.endsWith(DELETED_SUFFIX)) {
     return null;
   }
+  const path = target;
   const name = basename(path);
   if (STORE_NAMES.has(name)) {
     return `store:${join(dirname(path), STORE_NAME)}`;
@@ -209,16 +210,21 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     return new Map();
   }
   const paths = new Map<string, string>();
-  // F-44: join continuation lines first (a bound path containing a newline spans
+  // F-44/F-70: join continuation lines first (a bound path containing a newline spans
   // lines here; a line that does not start a record extends the previous path),
   // then take the path as the remainder after exactly one separator following
   // the inode, so a leading space in the path is preserved instead of failing
-  // the \S start. A continuation that itself looks like a record start ends the
-  // path there -- indistinguishable in this format, and the per-process fallback
-  // keeps that case fail-direction inside keysOf, never a false merge.
+  // the \S start. A record start is the full /proc/net/unix shape -- a hex
+  // address ending in ':' followed by the five hex fields and the decimal
+  // inode (fields 2-7) -- never merely a token ending in ': ', which a
+  // continuation line of a path containing ': ' can begin with. A loose
+  // token-colon test would split such a path at the continuation and resolve
+  // the inode to the truncated first fragment, which can keyOf to a real
+  // socket path in another tree and bridge two stacks.
+  const RECORD_START = /^\s*[0-9a-fA-F]+:\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\d+(?:\s|$)/;
   const records: string[] = [];
   for (const line of text.split("\n")) {
-    if (/^\s*\S+:\s/.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
+    if (RECORD_START.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
       records.push(line);
     } else if (line !== "") {
       records[records.length - 1] += `\n${line}`;

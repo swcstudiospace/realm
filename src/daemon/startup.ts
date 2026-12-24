@@ -697,9 +697,15 @@ export function sweepRootsOf(
     // Retroactively drop failed roots (never bound, so never in `bound`) this root covers
     // on the same device, with their failures: the covering walk reaches their subtree.
     for (const failure of [...failureByRoot]) {
-      if (failure.root === pinned.realPath) continue;
-      if (!isInsideRoot(pinned, failure.root)) continue;
-      const relation = deviceRelation(deviceOf, pinned.realPath, failure.root);
+      // F-66/F-67: equality is coverage (isInsideRoot is inclusive), so a
+      // failed root spelling the pinned root itself is dropped like any
+      // covered failure. Test the canonical spelling, not the stored
+      // candidate spelling (F-58 keeps the candidate for reporting): a
+      // failed root named through a symlink or a non-canonical spelling
+      // inside this root is covered even though its spelling is not.
+      const canonical = canonicalOr(failure.root);
+      if (!isInsideRoot(pinned, canonical)) continue;
+      const relation = deviceRelation(deviceOf, pinned.realPath, canonical);
       if (relation.known && relation.same) {
         const ridx = roots.indexOf(failure.root);
         if (ridx >= 0) roots.splice(ridx, 1);
