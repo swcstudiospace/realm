@@ -269,6 +269,10 @@ export function createSpoolSink(options: SpoolSinkOptions): SpoolSink {
     try {
       const deadline = Date.now() + lockWaitMs;
       for (;;) {
+        // Checked before anything that can `continue`, so no lock state keeps this loop past its bound.
+        if (Date.now() > deadline) {
+          throw new SpoolFailure("lock");
+        }
         try {
           linkSync(candidate, lockPath);
           return token;
@@ -286,9 +290,6 @@ export function createSpoolSink(options: SpoolSinkOptions): SpoolSink {
         if (age > lockStaleMs && (holderGone(observed) || age > lockStaleMs * LOCK_HARD_STALE_FACTOR)) {
           removeLockIf(observed);
           continue;
-        }
-        if (Date.now() >= deadline) {
-          throw new SpoolFailure("lock");
         }
         sleepSync(2);
       }
@@ -434,6 +435,21 @@ export interface SpoolHealth {
 
 const FAILURES: readonly string[] = ["dir", "lock", "seq", "build", "write"];
 
+// When the spool was last written, after a drop that no delivery has been recorded for. Any emitter's append counts: the one
+// that dropped may be gone (a restart, a one-command process), so its own lastOkAt may never be written.
+function deliveredSince(dir: string, lastDropAt: string, lastOkAt: string | undefined): string | undefined {
+  if (lastOkAt !== undefined && lastOkAt >= lastDropAt) {
+    return undefined;
+  }
+  let written: string | undefined;
+  try {
+    written = statSync(join(dir, SPOOL_FILE), { throwIfNoEntry: false })?.mtime.toISOString();
+  } catch {
+    return undefined;
+  }
+  return written !== undefined && written > lastDropAt ? written : undefined;
+}
+
 // The recorded health, or undefined when none is recorded (or it is unreadable: the doctor then reports the live probe only).
 export function readSpoolHealth(dir: string): SpoolHealth | undefined {
   let value: unknown;
@@ -454,12 +470,14 @@ export function readSpoolHealth(dir: string): SpoolHealth | undefined {
   if (record["schema"] !== 1 || typeof dropped !== "number" || !Number.isInteger(dropped) || dropped < 0) {
     return undefined;
   }
+  const recorded = typeof lastOkAt === "string" ? lastOkAt : undefined;
+  const ok = typeof lastDropAt === "string" ? (deliveredSince(dir, lastDropAt, recorded) ?? recorded) : recorded;
   return {
     schema: 1,
     droppedTotal: dropped,
     ...(typeof lastDropAt === "string" ? { lastDropAt } : {}),
     ...(typeof category === "string" && FAILURES.includes(category) ? { lastDropCategory: category as SinkFailure } : {}),
-    ...(typeof lastOkAt === "string" ? { lastOkAt } : {}),
+    ...(ok === undefined ? {} : { lastOkAt: ok }),
   };
 }
 

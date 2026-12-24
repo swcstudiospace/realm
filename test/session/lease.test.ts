@@ -560,6 +560,10 @@ void test("FF-L-10: a record with its seal removed is refused, and sealLegacy se
   assert.equal(state.counter, grant.token);
   assert.equal(state.lease?.holder, "driver-a");
   assert.equal(codeOf(() => { w.store().check(SESSION, grant.token); }), undefined);
+  // A later start does not repeat the upgrade: a record that lacks a seal from then on stays refused.
+  writeFileSync(file, `${JSON.stringify(unsealed, null, 2)}\n`, { mode: 0o600 });
+  assert.equal(w.store().sealLegacy(), 0);
+  assert.equal(codeOf(() => w.store().read(SESSION)), "LEASE_STORE_FAILED");
 });
 
 void test("FF-L-10: sealLegacy leaves a record that cannot be parsed for the doctor and recover", () => {

@@ -146,3 +146,13 @@ void test("two scopes keep two sessions' events apart", () => {
   assert.deepEqual(recorder.samplesOf("p1", 1_000, WINDOW).exec, [{ atMs: 1_000, ok: true }]);
   assert.deepEqual(recorder.samplesOf("p2", 1_000, WINDOW).exec, [{ atMs: 1_000, ok: false }]);
 });
+
+void test("thinning keeps the share of failed calls", () => {
+  const recorder = new SliRecorder({ maxEvents: MAX_EVENTS });
+  for (let index = 0; index < 100 * MAX_EVENTS; index += 1) {
+    recorder.recordExec("p1", index, index % 10 !== 0);
+  }
+  const { exec } = recorder.samplesOf("p1", 100 * MAX_EVENTS, 1_000 * MAX_EVENTS);
+  const share = exec.filter((sample) => !sample.ok).length / exec.length;
+  assert.ok(share > 0.05 && share < 0.15, `failed share ${String(share)}`);
+});

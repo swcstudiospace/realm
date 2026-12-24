@@ -3,7 +3,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectStateInventory, duBytes, listCheckpointRecords, type FsSeams, type SessionInventory } from "../../src/quotas/inventory.js";
@@ -191,4 +191,25 @@ void test("SPE-51270: duBytes sums a wide tree with directory reads in flight in
   assert.equal(await duBytes("/root", seams), 8 * (4 * 10 + 2 * 5), "the parallel walk sums the same total as the sequential one");
   assert.ok(maxInFlight > 1, `directory reads overlapped (max in flight ${String(maxInFlight)})`);
   assert.equal(await duBytes("/missing", seams), 0, "a missing directory still reads as zero");
+});
+
+void test("a link counts as itself, not as the file it points to", async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-du-")));
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+  writeFileSync(join(base, "big"), Buffer.alloc(64 * 1024));
+  mkdirSync(join(base, "tree"));
+  symlinkSync("../big", join(base, "tree", "link"));
+  assert.equal(await duBytes(join(base, "tree")), "../big".length);
+});
+
+void test("a strict walk refuses a directory it cannot read, a report walk counts it as zero", async () => {
+  const denied: FsSeams = {
+    readdir: () => Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" })),
+    stat: () => Promise.resolve(undefined),
+    removeDir: () => Promise.resolve(),
+  };
+  assert.equal(await duBytes("/x", denied), 0);
+  await assert.rejects(duBytes("/x", denied, { strict: true }), { code: "POLICY_DENIED" });
 });

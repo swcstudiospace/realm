@@ -130,14 +130,16 @@ realm lease verify <receipt file> [--audit-digest <sha256>] [--offline]
 `status`) and print the daemon's reply as one JSON line. `acquire` and `renew` reply with the grant (`token`, `ttlMs`,
 `heartbeatMs`, `acquiredAt`, `lastHeartbeatAt`, `expiresAt`); a driver renews every `heartbeatMs`. `recover` is for a
 lease record that cannot be read or verified (a truncated or hand-edited file, a file that is not a regular file at mode
-0600 owned by the daemon user): it moves the record aside (`<sessionId>.lease.quarantine-<ms>`, kept for the operator),
-writes a fresh record with no lease and a counter floor equal to the wall clock in milliseconds (above any counter a record
+0600 owned by the daemon user): it keeps the record aside (`<sessionId>.lease.quarantine-<ms>`, for the operator) and
+atomically replaces it with a fresh record with no lease and a counter floor equal to the wall clock in milliseconds (above any counter a record
 could hold, so no earlier token is issued again), and replies `{ recovered, counterFloor, quarantinedAs }`; a readable
 record is left alone (`recovered: false`), and a lease directory that is not private stays `LEASE_STORE_FAILED`. The record
 carries a seal (FF-L-10): a tag over its canonical content, `counter` included, made with the daemon's own key (the Ed25519
 anchor keypair that signs binding receipts, `src/session/state-seal.ts`). A record edited without the key (a lowered
 counter, a changed holder, a seal copied from another session or removed) is `LEASE_STORE_FAILED`, and `recover` repairs it
-as it repairs a truncated file. The seal is tamper evidence, not a boundary against the daemon's own user: the key file is
+as it repairs a truncated file. Records written before the seal
+existed are sealed once, at the first daemon start with leases enforced; `<state-dir>/leases/.sealed` records that this
+has happened, and an unsealed record found later is refused. The seal is tamper evidence, not a boundary against the daemon's own user: the key file is
 mode 0600 and owned by that user like the records, so a process of that user that reads it can seal a record it writes. A
 store older than the seal left records with no seal; the daemon seals each readable one once when it starts (trust on
 first use), and a record that has no seal after that is refused. `verify` reads the audit chain

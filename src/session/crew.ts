@@ -244,16 +244,19 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
     options.events?.emit({ name, sessionId: crewId, ...(correlationId === undefined ? {} : { correlationId }), payload: { ...payload, contractVersion: CREW_CONTRACT_VERSION } });
   };
 
-  const recordOf = (crewId: string): CrewRecord => {
+  // A crew's record with the hash of its bytes, which a change passes back to the write.
+  const loadRecord = (crewId: string): { readonly record: CrewRecord; readonly sha256: string | null } => {
     if (!isCrewId(crewId)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    const record = store.read(crewId);
+    const { record, sha256 } = store.load(crewId);
     if (record === null) {
       throw refusedWith();
     }
-    return record;
+    return { record, sha256 };
   };
+
+  const recordOf = (crewId: string): CrewRecord => loadRecord(crewId).record;
 
   const viewOf = (record: CrewRecord): CrewView => ({
     crewId: record.crewId,
@@ -326,7 +329,7 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
     const grant = leases.acquire(first.sessionId, holder, leasePolicy);
     const record = newCrewRecord({ crewId, createdAt: nowIso(), members, firstToken: grant.token });
     try {
-      store.write(record);
+      store.write(record, null);
     } catch (error: unknown) {
       try {
         leases.release(first.sessionId, holder, grant.token);
@@ -358,7 +361,7 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
   };
 
   const dissolve = (crewId: string): CrewDissolved => {
-    const record = recordOf(crewId);
+    const { record, sha256 } = loadRecord(crewId);
     if (busy.has(crewId)) {
       throw makeRealmError("LOCK_CONFLICT");
     }
@@ -373,7 +376,7 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
       }
     }
     if (record.status === "active") {
-      store.write(dissolvedRecord(record, nowIso()));
+      store.write(dissolvedRecord(record, nowIso()), sha256);
     }
     // A repeat that ended nothing and changed nothing has nothing to report.
     if (record.status === "active" || released.length > 0) {
@@ -423,7 +426,7 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
 
   // The handoff under the crew's busy flag and the members' session locks.
   const run = async (crewId: string, token: number, handoffId: string): Promise<HandoffOutcome> => {
-    const record = recordOf(crewId);
+    const { record, sha256 } = loadRecord(crewId);
     const from = holderOf(record);
     const to = nextMemberOf(record);
     if (record.status !== "active" || to === undefined || record.handoffs.length >= MAX_CREW_HANDOFFS) {
@@ -517,7 +520,7 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
         issuedAt: nowIso(),
       });
       stage = "record";
-      store.write(recordHandoff(record, receipt));
+      store.write(recordHandoff(record, receipt), sha256);
       progress.recorded = true;
       stage = "fence";
       // The holder is still the holder here: another driver that took the lease while the copy ran makes this refuse and undo.
@@ -584,7 +587,8 @@ export function createCrewService(options: CrewServiceOptions): CrewService {
     }
     if (progress.recorded) {
       await undo("record", () => {
-        store.write(record);
+        // Replaces this handoff's own write.
+        store.write(record, store.load(crewId).sha256);
       });
     }
     if (progress.granted !== undefined) {

@@ -475,6 +475,27 @@ void test("a leftover .restore directory is removed by the next snapshot without
   assert.equal(existsSync(checkpointPath(f, "c1")), true);
 });
 
+void test("a start after an interrupted restore returns the original tree and keeps what was written since", async (t) => {
+  const f = fixture(t);
+  const workDir = join(sessionDirOf(f), ".restore-feedfacefeedface");
+  mkdirSync(join(workDir, "backup"), { recursive: true });
+  mkdirSync(join(workDir, "stage"));
+  writeFileSync(join(workDir, "backup", "a.txt"), "A-original");
+  writeFileSync(join(workDir, "backed-up"), "");
+  writeFileSync(join(f.ws, "a.txt"), "A-restored");
+  writeFileSync(join(f.ws, "manifest.json"), "written after the interruption");
+
+  await withStartLock(f.state, f.entry.sessionId, () => Promise.resolve(), () => [], bindRoot(f.ws));
+
+  assert.deepEqual(readdirSync(f.ws), ["a.txt"]);
+  assert.equal(readFileSync(join(f.ws, "a.txt"), "utf8"), "A-original");
+  assert.deepEqual(workDirsOf(f), []);
+  const [kept] = readdirSync(sessionDirOf(f)).filter((name) => name.startsWith(".set-aside-"));
+  assert.ok(kept !== undefined);
+  assert.equal(readFileSync(join(sessionDirOf(f), kept, "entries", "manifest.json"), "utf8"), "written after the interruption");
+  assert.equal(readFileSync(join(sessionDirOf(f), kept, "entries", "a.txt"), "utf8"), "A-restored");
+});
+
 void test("the next restore first returns a crashed restore's tree to its original content", async (t) => {
   const f = fixture(t);
   writeFileSync(join(f.ws, "a.txt"), "A-saved");

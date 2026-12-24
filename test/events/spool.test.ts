@@ -403,3 +403,26 @@ void test("spool health: writing under a path that is a file reports false inste
   writeFileSync(dir, "occupied");
   assert.equal(writeSpoolHealth(dir, { schema: 1, droppedTotal: 1 }), false);
 });
+
+void test("spool: a lock path that cannot be read as a lock fails the delivery instead of waiting for ever", (t) => {
+  const dir = spoolDir(t);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  symlinkSync(join(dir, "absent"), join(dir, ".seq.lock"));
+  const sink = createSpoolSink({ dir, lockWaitMs: 20 });
+  t.after(() => {
+    sink.close();
+  });
+  assert.deepEqual(sink.deliver(draft()), { ok: false, category: "lock" });
+});
+
+void test("spool: an append after a recorded drop reads as a recovery, whoever appended", (t) => {
+  const dir = spoolDir(t);
+  writeSpoolHealth(dir, { schema: 1, droppedTotal: 1, lastDropAt: "2020-01-01T00:00:00.000Z" });
+  assert.equal(readSpoolHealth(dir)?.lastOkAt, undefined);
+  const sink = createSpoolSink({ dir });
+  t.after(() => {
+    sink.close();
+  });
+  delivered(sink.deliver(draft()));
+  assert.ok((readSpoolHealth(dir)?.lastOkAt ?? "") > "2020-01-01T00:00:00.000Z");
+});

@@ -2,9 +2,11 @@
 // per-stack byte breakdowns. All filesystem access goes through FsSeams so hermetic tests
 // inject fakes or build temp dirs; every async boundary is bounded by the caller (the
 // checkpoint gate uses bounded(), the doctor and daemon use withTimeout()).
-import { readdir, rm, stat } from "node:fs/promises";
+import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { checkpointSessionDirOf } from "../session/paths.js";
+import { makeRealmError } from "../core/errors.js";
+import { errnoOf } from "../fs/canonicalize.js";
 import type { CheckpointDescriptor } from "./quotas.js";
 
 export interface DirEntry {
@@ -28,12 +30,22 @@ async function readDir(dir: string): Promise<readonly DirEntry[]> {
   return entries.map((entry) => ({ name: entry.name, isDirectory: entry.isDirectory() }));
 }
 
+// A missing path, or one below a non-directory: there is nothing there to count.
+function isAbsent(error: unknown): boolean {
+  const code = errnoOf(error);
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+// A link is measured as itself, never as its target, which can lie anywhere on the host.
 async function statPath(path: string): Promise<FileStat | undefined> {
   try {
-    const info = await stat(path);
+    const info = await lstat(path);
     return { bytes: info.size, mtimeMs: info.mtimeMs };
-  } catch {
-    return undefined;
+  } catch (error: unknown) {
+    if (isAbsent(error)) {
+      return undefined;
+    }
+    throw error;
   }
 }
 
@@ -62,11 +74,21 @@ export interface CheckpointRecord extends CheckpointDescriptor {
 // flight bounds the pressure on the filesystem layer while collapsing the wall time.
 const DU_WALK_CONCURRENCY = 16;
 
+export interface DuOptions {
+  // For a walk that enforces a limit: a directory or file that is there but cannot be read is POLICY_DENIED, never zero.
+  readonly strict?: boolean;
+}
+
 // Recursive logical bytes under a directory. A missing directory reads as zero, so absent
 // stacks never fail the inventory. Directories are visited by a bounded worker pool
-// (DU_WALK_CONCURRENCY); the total is the same sum the sequential walk produced, and a
-// directory that cannot be read contributes zero, as before.
-export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams): Promise<number> {
+// (DU_WALK_CONCURRENCY); the total is the same sum the sequential walk produced. A
+// report walk counts a directory that cannot be read as zero; a strict walk refuses.
+export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams, options: DuOptions = {}): Promise<number> {
+  const unreadable = (error: unknown): void => {
+    if (options.strict === true && !isAbsent(error)) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+  };
   let total = 0;
   const queue: string[] = [dir];
   let active = 0;
@@ -95,7 +117,8 @@ export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams): Promis
         let entries: readonly DirEntry[];
         try {
           entries = await seams.readdir(next);
-        } catch {
+        } catch (error: unknown) {
+          unreadable(error);
           entries = [];
         }
         for (const entry of entries) {
@@ -106,7 +129,12 @@ export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams): Promis
             // The size is read into a local first: `total += await ...` would read total
             // before the await suspends, and a second worker's addition in between would
             // be overwritten on resume — a lost update.
-            const bytes = (await seams.stat(path))?.bytes ?? 0;
+            let bytes = 0;
+            try {
+              bytes = (await seams.stat(path))?.bytes ?? 0;
+            } catch (error: unknown) {
+              unreadable(error);
+            }
             total += bytes;
           }
         }
@@ -118,6 +146,15 @@ export async function duBytes(dir: string, seams: FsSeams = nodeFsSeams): Promis
   };
   await Promise.all(Array.from({ length: DU_WALK_CONCURRENCY }, () => worker()));
   return total;
+}
+
+// For a report: a path that cannot be inspected reads like a missing one.
+async function statIfReadable(seams: FsSeams, path: string): Promise<FileStat | undefined> {
+  try {
+    return await seams.stat(path);
+  } catch {
+    return undefined;
+  }
 }
 
 // The committed checkpoints of one session, oldest mtime first. A session without a
@@ -142,9 +179,9 @@ export async function listCheckpointRecords(
     const dir = join(sessionDir, entry.name);
     const [bytes, manifest] = await Promise.all([
       duBytes(dir, seams),
-      seams.stat(join(dir, "manifest.json")),
+      statIfReadable(seams, join(dir, "manifest.json")),
     ]);
-    const dirStat = await seams.stat(dir);
+    const dirStat = await statIfReadable(seams, dir);
     records.push({
       id: entry.name,
       bytes,
@@ -229,8 +266,8 @@ export async function collectStateInventory(
     const checkpointBytes = await duBytes(checkpointSessionDirOf(stateDir, sessionId), seams);
     if (recordIds.has(sessionId)) {
       const [record, binding] = await Promise.all([
-        seams.stat(join(sessionsDir, `${sessionId}.json`)),
-        seams.stat(join(workspacesDir, `${sessionId}.json`)),
+        statIfReadable(seams, join(sessionsDir, `${sessionId}.json`)),
+        statIfReadable(seams, join(workspacesDir, `${sessionId}.json`)),
       ]);
       sessions.push({
         sessionId,

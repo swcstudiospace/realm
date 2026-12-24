@@ -69,7 +69,11 @@ The workspace tree below the root: regular files with their content, directories
 
 Nothing is filtered by content. The state directory, where the runtime keeps its secrets, is excluded by placement: the state root must lie outside the workspace root, and the library refuses otherwise. Any file inside the workspace is copied, including a credential kept there.
 
-Restore replaces the workspace contents. The current entries under the root are moved aside, the checkpoint's entries move in, and the moved-aside entries are deleted once the restore commits. Anything created in the workspace after the checkpoint is lost.
+Restore replaces the workspace contents. The current entries under the root are moved aside, the checkpoint's entries move in, and the moved-aside entries are deleted once the restore commits. Anything created in the workspace after the checkpoint is lost. The restored tree is synced to disk before the commit.
+
+### Interrupted restores
+
+A restore that stops before it commits (an interrupted command, a crash, power loss) is undone before the next sandbox start and before the next create or restore that runs with the sandbox stopped: the original entries return to the root. An entry that is in their way, which can be work written after the interruption, is not deleted. It is moved to `<state-dir>/checkpoints/<session-id>/.set-aside-<hex>/entries/`, and its path is reported (a warning of the checkpoint command, or a line on the daemon's standard error). Realm never removes that directory; it counts toward the session's `diskMb` footprint until you remove it. When the undo cannot be done, the start or the operation is refused and nothing is removed.
 
 ## Where checkpoints live
 
