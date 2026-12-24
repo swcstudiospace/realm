@@ -226,7 +226,8 @@ jobs:
       # actions/install-qwen-cli, actions/install-omp-cli and actions/qwen-auth
       # for org workflows that check out ./.org-ci. Nothing these steps write
       # lands in the workspace, so the exclude list above needs no additions.
-      # The lockfile comes from the commit that supplied this workflow file, not from the reviewed head.
+      # The lockfile comes from the commit that supplied this workflow file. On pull_request that is the merge commit, so a
+      # same-repository pull request can change the lockfile, as it can change this file.
       - name: Checkout locked CI tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
