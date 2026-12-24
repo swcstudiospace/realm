@@ -453,6 +453,12 @@ export function parseGitRemote(url: string): { readonly host: string; readonly r
     if ((user !== undefined && !URL_USER_PATTERN.test(user)) || !isValidUrlHostPort(hostPort)) {
       return undefined;
     }
+    // The allowlist names hosts, not ports, so only the scheme's own port is judged: any other port
+    // is another service on that host.
+    const port = /:(\d+)$/.exec(hostPort)?.[1];
+    if (port !== undefined && Number(port) !== ((schemeUrl[1] ?? "").toLowerCase() === "https" ? 443 : 22)) {
+      return undefined;
+    }
   } else {
     const scp = /^([^/@:\s]+)@(\[[^\]/\s]+\]|[^/:\s]+):(.+)$/.exec(trimmed);
     if (scp === null) {

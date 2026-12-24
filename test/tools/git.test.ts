@@ -474,6 +474,9 @@ void test("git normalizes allowlisted remote spellings and refuses decoded separ
     ["github.com", "ssh://git@%67ithub.com/swcstudiospace/agent-realm.git"],
     ["github.com", "https://github.com../swcstudiospace/agent-realm.git"],
     [host253, `https://${host253}e/swcstudiospace/agent-realm.git`],
+    ["github.com", "https://github.com:8443/swcstudiospace/agent-realm.git"],
+    ["github.com", "ssh://git@github.com:443/swcstudiospace/agent-realm.git"],
+    ["[2001:db8::1]:2222", "ssh://git@[2001:db8::1]:2222/swcstudiospace/agent-realm.git"],
   ] as const) {
     assert.deepEqual(await pushWith(t, [host], url).dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), url);
   }
