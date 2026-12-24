@@ -485,7 +485,7 @@ void test("an explicitly stopped survivor with evidenced bad capabilities is rem
   assert.equal(libpod.containers.has(containerId), false);
 });
 
-void test("an explicitly stopped survivor with a malformed KernelCaps proof is removed with cause cap-drop, not waived", async () => {
+void test("an explicitly stopped survivor with a malformed non-record KernelCaps proof is removed with cause cap-drop (F-2)", async () => {
   const h = harnessOf();
   const made = madeSandbox(h, "project-stopped-malformed-caps");
   const containerId = addContainer(h, made, (inspect) => {

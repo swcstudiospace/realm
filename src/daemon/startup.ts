@@ -225,16 +225,54 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
   const pruneFn = deps.store.pruneQuarantine;
   if (pruneFn !== undefined) {
-    if (deps.monotonicNow() < deadline) {
+    // F-7: a throwing injected clock on this pre-check must count as a spent
+    // budget, not escape runStartupMaintenance outside the prune try.
+    let clockThrew = false;
+    let beforeDeadline = false;
+    try {
+      beforeDeadline = deps.monotonicNow() < deadline;
+    } catch {
+      clockThrew = true;
+    }
+    if (clockThrew) {
+      failures += 1;
+      failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+    } else if (beforeDeadline) {
+      // F-4: record whether the callback observed the spent budget during the
+      // call, so a prune that returns early on the deadline is the promised
+      // STARTUP_BUDGET_EXCEEDED failure, not an uncounted skip.
+      let pruneHitDeadline = false;
       try {
         // The prune re-checks the shared deadline between entries (F-38), not only here.
         if (typeof pruneFn !== "function") throw makeRealmError("SCHEMA_INVALID");
-        const pruned = pruneFn.call(deps.store, undefined, undefined, { isPastDeadline: () => deps.monotonicNow() >= deadline });
-        if (typeof pruned !== "number" || !Number.isFinite(pruned) || pruned < 0) throw makeRealmError("SCHEMA_INVALID");
-        quarantinePruned = pruned;
+        const pruned = pruneFn.call(deps.store, undefined, undefined, {
+          isPastDeadline: () => {
+            let past: boolean;
+            try {
+              past = deps.monotonicNow() >= deadline;
+            } catch (error: unknown) {
+              // F-3: a throwing clock spent the deadline lookup itself; flag it
+              // before rethrowing so the catch below counts STARTUP_BUDGET_EXCEEDED,
+              // not the clock error's own code.
+              pruneHitDeadline = true;
+              throw error;
+            }
+            if (past) pruneHitDeadline = true;
+            return past;
+          },
+        });
+        // F-7: a void-returning pruneQuarantine double (Partial store seam,
+        // JS caller) pruned nothing we can count; treat undefined as 0
+        // instead of failing maintenance where an absent prune counts none.
+        if (pruned !== undefined && (typeof pruned !== "number" || !Number.isFinite(pruned) || pruned < 0)) throw makeRealmError("SCHEMA_INVALID");
+        quarantinePruned = pruned ?? 0;
+        if (pruneHitDeadline) {
+          failures += 1;
+          failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+        }
       } catch (error: unknown) {
         failures += 1;
-        failureCodes.push(codeOf(error));
+        failureCodes.push(pruneHitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
       }
     } else {
       failures += 1;
@@ -348,7 +386,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const devOf = (path: string): number | undefined => {
       if (devCache.has(path)) return devCache.get(path);
       let dev: number | undefined;
-      try { dev = lstatSync(path).dev; } catch { dev = undefined; }
+      try { dev = statSync(path).dev; } catch { dev = undefined; }
       devCache.set(path, dev);
       return dev;
     };
@@ -652,12 +690,25 @@ function ownerOfPath(owners: readonly RecordOwner[], path: string): string | und
 export function sweepRootsOf(
   workspaceRoots: readonly string[],
   stateDir: string,
-  deviceOf: (path: string) => number = (path) => statSync(path).dev,
+  deviceOf: ((path: string) => number) | null | undefined = (path) => statSync(path).dev,
   includeStateRoots = true,
 ): SweepRoots {
-  const candidates = includeStateRoots
+  // F-11: an explicit null from a JS caller falls back to the stat seam.
+  const effectiveDeviceOf: (path: string) => number = deviceOf ?? ((path) => statSync(path).dev);
+  const rawCandidates = includeStateRoots
     ? [...workspaceRoots, sessionsDirOf(stateDir), join(stateDir, "runtime"), join(stateDir, "audit")]
     : [...workspaceRoots];
+  // F-3: deduplicate roots by canonical spelling before the loop, keeping the
+  // first spelling, so duplicate roots (same realPath via another spelling)
+  // never produce duplicate bound/failure entries that the retroactive-drop
+  // splices (keyed on realPath) could drop belonging to a different root.
+  const seenCandidates = new Set<string>();
+  const candidates = rawCandidates.filter((candidate) => {
+    const key = canonicalOr(candidate);
+    if (seenCandidates.has(key)) return false;
+    seenCandidates.add(key);
+    return true;
+  });
   const bound: PinnedRoot[] = [];
   const roots: string[] = [];
   const failureCodes: ErrorCode[] = [];
@@ -675,7 +726,7 @@ export function sweepRootsOf(
       let coveredByBound = false;
       for (const earlier of canonicalResolved === null ? [] : bound) {
         if (!isInsideRoot(earlier, canonical)) continue;
-        const relation = deviceRelation(deviceOf, earlier.realPath, canonical);
+        const relation = deviceRelation(effectiveDeviceOf, earlier.realPath, canonical);
         if (relation.known && relation.same) { coveredByBound = true; break; }
       }
       if (coveredByBound) continue;
@@ -690,23 +741,39 @@ export function sweepRootsOf(
     const pendingFailures: { covering: string; code: ErrorCode }[] = [];
     for (const earlier of bound) {
       if (!isInsideRoot(earlier, pinned.realPath)) continue;
-      const relation = deviceRelation(deviceOf, earlier.realPath, pinned.realPath);
+      const relation = deviceRelation(effectiveDeviceOf, earlier.realPath, pinned.realPath);
       if (!relation.known) {
         pendingFailures.push({ covering: earlier.realPath, code: relation.failure });
       } else if (relation.same) { covered = true; break; }
     }
-    if (covered) continue;
+    if (covered) {
+      // F-1: same-device coverage by another bound root already reaches this
+      // root, so a pending unreadable relation to a different earlier root
+      // adds no failure for the covered child: where that earlier root also
+      // contains the covering root, its own unreadable relation was already
+      // counted against the covering root (D-1401). Recording it again under
+      // the child's realPath would count one unreadable relation twice.
+      continue;
+    }
     // Retroactively drop earlier roots this root covers on same device, with their failures.
     for (const earlier of [...bound]) {
       if (!isInsideRoot(pinned, earlier.realPath)) continue;
-      const relation = deviceRelation(deviceOf, pinned.realPath, earlier.realPath);
+      const relation = deviceRelation(effectiveDeviceOf, pinned.realPath, earlier.realPath);
       if (relation.known && relation.same) {
         const idx = bound.indexOf(earlier);
         if (idx >= 0) bound.splice(idx, 1);
         const ridx = roots.indexOf(earlier.realPath);
         if (ridx >= 0) roots.splice(ridx, 1);
         for (let i = failureByRoot.length - 1; i >= 0; i -= 1) {
-          if (failureByRoot[i]?.root === earlier.realPath) {
+          // F-5: match canonically: a failure recorded under pinned.realPath or a
+          // symlink spelling canonicalizes to earlier.realPath even when its
+          // stored spelling differs, so it is dropped with its covered root.
+          const entryRoot = failureByRoot[i]?.root;
+          // F-6: drop entries nested inside the covered earlier root too, not
+          // only entries spelled exactly at it: a covered child's entry is
+          // recorded under the child's realPath, and equality alone left its
+          // code behind after the earlier root was dropped.
+          if (entryRoot !== undefined && isInsideRoot(earlier, canonicalOr(entryRoot))) {
             failureByRoot.splice(i, 1);
           }
         }
@@ -725,9 +792,14 @@ export function sweepRootsOf(
       // candidate spelling (F-58 keeps the candidate for reporting): a
       // failed root named through a symlink or a non-canonical spelling
       // inside this root is covered even though its spelling is not.
-      const canonical = canonicalOr(failure.root);
+      // F-5: an unresolvable failure root has no trustworthy canonical
+      // spelling (canonicalOr would fall back to its candidate spelling, whose
+      // lexical containment and device stats need not name the same place),
+      // so it is never retroactively dropped as covered.
+      const canonical = tryCanonical(failure.root);
+      if (canonical === null) continue;
       if (!isInsideRoot(pinned, canonical)) continue;
-      const relation = deviceRelation(deviceOf, pinned.realPath, canonical);
+      const relation = deviceRelation(effectiveDeviceOf, pinned.realPath, canonical);
       if (relation.known && relation.same) {
         const ridx = roots.indexOf(failure.root);
         if (ridx >= 0) roots.splice(ridx, 1);
@@ -750,7 +822,7 @@ export function sweepRootsOf(
     // subtree, so counting the unknown relation against pinned over-counts a
     // failure for a subtree the walk may device-filter, marking maintenance
     // incomplete spuriously. The kept covering root is still walked on its own.
-    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering) && !isInsideRoot(pinned, entry.covering))) {
+    for (const failure of pendingFailures.filter((entry) => stillBound.has(entry.covering))) {
       if (recordedCodes.has(failure.code)) continue;
       recordedCodes.add(failure.code);
       failureCodes.push(failure.code);

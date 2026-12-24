@@ -688,7 +688,12 @@ export class DriverLifecycle {
             return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
           });
         }
-        return value !== undefined && value !== null && !(typeof value === "string" && value.trim() === "");
+        // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not
+        // an absent proof: liveCapabilityFailures counts it as a failure, so
+        // waiving it for a stopped container would adopt on corrupt inspect
+        // evidence. Fail closed (evidenced) for any non-empty/non-null value;
+        // only an absent, null or empty-string placeholder is unevidenced.
+        return typeof value === "string" ? value.trim() !== "" : value !== undefined && value !== null;
       };
       const evidenced = (property: LifecycleProperty): boolean => {
         if (property === "cap-drop") {
@@ -701,6 +706,12 @@ export class DriverLifecycle {
           // happened to be readable. Only a real proof (any non-empty Cap
           // value, attached or raw) or a malformed non-record raw proof is
           // evidence and fails closed.
+          // F-5 supersedes the earlier F-6 reading: an empty raw record is
+          // indistinguishable from the synthesized placeholder.
+          // F-5: an empty raw KernelCaps record is the same unevidenced
+          // placeholder as an absent one (libpod may report {} for a stopped
+          // container with no caps to report); do not fail closed on its
+          // mere presence.
           return (
             capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) ||
             capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect)

@@ -7,7 +7,7 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeSync } from "node:fs";
+import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
@@ -223,12 +223,38 @@ export class SessionStore {
             let destOpened = false;
             try {
               if (copiedBytes === undefined) {
-                copiedBytes = readFileSync(opened.fd);
+                // F-7: read from absolute position 0 on the pinned fd; the
+                // offset may have advanced (header read / prior attempt), so
+                // a sequential readFileSync(fd) could capture a truncated copy.
+                const buf = Buffer.alloc(sourceStat.size);
+                let readOff = 0;
+                while (readOff < buf.length) {
+                  const n = readSync(opened.fd, buf, readOff, buf.length - readOff, readOff);
+                  if (n <= 0) break;
+                  readOff += n;
+                }
+                copiedBytes = buf.subarray(0, readOff);
+                // Re-stat after the read: a size change under the copy fails
+                // the comparison below (LOCK_CONFLICT) rather than unlinking
+                // the source over a short copy.
+                if (copiedBytes.length !== fstatSync(opened.fd).size) throw makeRealmError("LOCK_CONFLICT");
               }
               const destFd = openSync(destVia, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
               destOpened = true;
               try {
-                const made = fstatSync(destFd);
+                let made: ReturnType<typeof fstatSync>;
+                try {
+                  made = fstatSync(destFd);
+                } catch (fstatError: unknown) {
+                  // F-4: bind the identity to this open descriptor via its
+                  // /proc/self/fd path, never to the destVia name alone: if
+                  // our file was unlinked and replaced, the fd still names
+                  // our (now unlinked) inode, so unlinkIfIdentity below finds
+                  // a different inode at the name and unlinks nothing.
+                  const viaFd = statSync(join(PROC_FD_DIR, String(destFd)));
+                  created = { dev: viaFd.dev, ino: viaFd.ino };
+                  throw fstatError;
+                }
                 created = { dev: made.dev, ino: made.ino };
                 // Pin the dest identity as soon as it is known, not after the
                 // write loop, so cleanup can never act on a stale identity.
@@ -262,8 +288,14 @@ export class SessionStore {
               // if openSync itself failed, a file now at destVia is a concurrent
               // quarantine's trace and must survive.
               if (created === undefined && destOpened) {
-                const named = lstatIfPresent(destVia);
-                if (named !== null && named.isFile() && !named.isSymbolicLink()) created = { dev: named.dev, ino: named.ino };
+                // F-3: fstat (and its fd-bound stat) failed before `created`
+                // was bound, leaving our just-created empty/partial file listed
+                // as a recoverable trace. Bind by the name's current lstat and
+                // unlink only that inode below via unlinkIfIdentity.
+                const namedNow = lstatIfPresent(destVia);
+                if (namedNow !== null && namedNow.isFile() && !namedNow.isSymbolicLink()) {
+                  created = { dev: namedNow.dev, ino: namedNow.ino };
+                }
               }
               if (created !== undefined) unlinkIfIdentity(destVia, created.dev, created.ino);
               throw copyError;
@@ -324,8 +356,21 @@ export class SessionStore {
         // F-18: retention runs from the quarantine time; an unstamped dest would
         // silently fall back to the record's original mtime and be prunable at
         // once. Fail the quarantine (source stays in place) instead.
-        unlinkDestIfOurs();
+        // F-4: restore source times before unlinking the dest link: a crash
+        // after unlink but before restore would leave the live record's
+        // mtime permanently stamped.
         restoreSourceTimes();
+        unlinkDestIfOurs();
+        throw makeRealmError("CLEANUP_FAILED");
+      }
+      // F-8: fsync the quarantine directory BEFORE unlinking the source, so
+      // the dest link/copy is durable before the only other name goes; a
+      // failure here fails the quarantine with the source still in place.
+      try {
+        fsyncSync(quarantineFd);
+      } catch {
+        restoreSourceTimes();
+        unlinkDestIfOurs();
         throw makeRealmError("CLEANUP_FAILED");
       }
       // F-47: if the source unlink fails after the link/copy and stamp, drop
@@ -334,8 +379,8 @@ export class SessionStore {
       try {
         unlinkSync(sourceVia);
       } catch {
-        unlinkDestIfOurs();
         restoreSourceTimes();
+        unlinkDestIfOurs();
         throw makeRealmError("CLEANUP_FAILED");
       }
       try {
@@ -452,14 +497,15 @@ export class SessionStore {
             removed += 1;
           }
         }
-      } finally { dirHandle.closeSync(); }
+      } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
       return removed;
-    } catch {
-      // F-59: a scan failure (directory replaced/vanished mid-prune) is a lost
-      // race under the best-effort contract, not a startup failure; keep the
-      // count removed so far.
-      return removed;
-    } finally { closeSync(fd); }
+    } catch (error: unknown) {
+      // F-4: a scan failure must surface as counted failure, not success with a
+      // partial count: startup cannot distinguish a truncated scan from a
+      // complete prune if this returns `removed`. Rethrow (removals already
+      // made stay made; the next prune counts the rest).
+      throw error instanceof RealmError ? error : makeRealmError("CLEANUP_FAILED");
+    } finally { try { closeSync(fd); } catch { /* a failed close must not discard the count */ } }
   }
 
   // Removing a record that does not exist is a no-op.
@@ -482,9 +528,14 @@ export class SessionStore {
   }
 }
 
-// F-54: unlinks `via` only after opening the entry O_NOFOLLOW and proving the
-// opened descriptor is the expected inode (and mtime, when given); the unlink
-// runs while that fd-based identity check holds, never on a bare lstat check.
+// F-54/F-9: unlinks `via` only after opening the entry O_NOFOLLOW and proving
+// the opened descriptor is the expected inode (and mtime, when given). This
+// narrows but does not close the race: the unlink is still by pathname
+// through the pinned directory, so a writer with write access to that
+// directory who renames a different file over the entry between the fstat
+// and the unlink can have the replacement removed while the checked inode
+// survives under its new name. Node exposes no unlinkat, so that residual
+// TOCTOU is accepted here rather than claimed closed.
 function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: number): boolean {
   let fd: number;
   try {
