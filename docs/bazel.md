@@ -28,7 +28,7 @@ bazelisk test //... --config=ci
 ```
 
 Personal flags, such as a remote cache, go in `user.bazelrc` at the repository root. It is read when present
-and must not be committed.
+and must not be committed: it is gitignored, and the Bazel CI job fails if the checkout contains one.
 
 ## How the build is shaped
 
@@ -79,7 +79,7 @@ real checkout this suite expects, without changing any test:
 2. It runs the suite from a dereferenced, writable copy of the runfiles tree under `TEST_TMPDIR`:
    runfiles entries are read-only symlinks, and this suite writes into its tree and refuses any host path
    that passes through a symlink. Each run copies into a new directory and fails if any part of the copy
-   fails. `node_modules` stays a symlink; it is only read through module resolution.
+   fails. The copy and the shim directory are removed when the runner exits. `node_modules` stays a symlink; it is only read through module resolution.
 3. It pins umask 022: the confinement tests trip the broker privacy check when state directories are
    group-writable (measured: `test/cli` is 504 pass / 9 fail under umask 0002, 513 pass / 0 fail under
    umask 022).

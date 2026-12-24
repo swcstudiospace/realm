@@ -25,6 +25,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # .bazelrc try-imports user.bazelrc last, so a committed one would
+      # override the lockfile and registry policy.
+      - name: Refuse a committed user.bazelrc
+        run: |
+          if [ -e user.bazelrc ] || [ -L user.bazelrc ]; then
+            echo "::error file=user.bazelrc::user.bazelrc is a developer-local file and must not be committed."
+            exit 1
+          fi
+
       - name: Set up Bazel
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:

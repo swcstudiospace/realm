@@ -40,3 +40,6 @@ coverage/
 
 # Bazel convenience symlinks into the local output base, never source.
 /bazel-*
+
+# Developer-local Bazel flags (.bazelrc try-imports it), never source.
+/user.bazelrc

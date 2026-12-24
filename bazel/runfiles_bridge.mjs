@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdtempSync,
   readdirSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -16,6 +17,17 @@ import { fileURLToPath } from "node:url";
 
 /** One POSIX shell word that expands to exactly `value`. */
 const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+
+/**
+ * Removes a scratch directory when the runner exits. The copy keeps the source
+ * modes and the suites write into it, so owner write is restored first.
+ */
+const removeOnExit = (dir) => {
+  process.on("exit", () => {
+    spawnSync("/bin/chmod", ["-R", "u+w", dir], { stdio: "inherit" });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+};
 
 /**
  * Moves the calling runner into a fresh, writable, dereferenced copy of its
@@ -52,6 +64,7 @@ export function enterRunfilesCopy(runnerUrl) {
   // directory holding a `node` that execs the real binary directly.
   if (realNode) {
     const shimDir = mkdtempSync(join(scratch, "node-bin-"));
+    removeOnExit(shimDir);
     const shim = join(shimDir, "node");
     writeFileSync(shim, `#!/bin/sh\nexec ${shellQuote(realNode)} "$@"\n`);
     chmodSync(shim, 0o755);
@@ -66,6 +79,7 @@ export function enterRunfilesCopy(runnerUrl) {
   // read through Node's module resolution.
   const srcRoot = process.cwd();
   const destRoot = mkdtempSync(join(scratch, "tree-"));
+  removeOnExit(destRoot);
   for (const entry of readdirSync(srcRoot)) {
     const from = join(srcRoot, entry);
     const to = join(destRoot, entry);
