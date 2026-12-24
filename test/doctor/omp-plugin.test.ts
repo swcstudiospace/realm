@@ -85,10 +85,24 @@ void test("omp-plugin: installed, right version, target present and loaded passe
   assert.equal(result.fix, null);
 });
 
-void test("omp-plugin: a newer Omp version also passes (HEALTH-01)", async (t) => {
-  const result = await ompResult(t, () => Promise.resolve({ ...healthy, version: "19.0.0" }));
+void test("omp-plugin: a newer release of the verified line passes (HEALTH-01)", async (t) => {
+  const result = await ompResult(t, () => Promise.resolve({ ...healthy, version: "18.99.0" }));
   assert.equal(result.status, "pass");
-  assert.match(result.detail, /19\.0\.0/);
+  assert.match(result.detail, /18\.99\.0/);
+});
+
+void test("omp-plugin: a release line with no live run warns, naming the version (HEALTH-01)", async (t) => {
+  const result = await ompResult(t, () => Promise.resolve({ ...healthy, version: "19.8.14" }));
+  assert.equal(result.status, "warn");
+  assert.match(result.detail, /19\.8\.14 is newer than the live-verified/);
+  assert.match(fixOf(result), /docs\/integration\/omp\.md/);
+});
+
+void test("omp-plugin: an unloaded install on an unverified line reports that it is not loaded (HEALTH-01)", async (t) => {
+  const result = await ompResult(t, () => Promise.resolve({ ...healthy, version: "19.8.14", liveSessions: 0 }));
+  assert.equal(result.status, "warn");
+  assert.match(result.detail, /installed but not loaded/);
+  assert.match(fixOf(result), /Start an Omp session/);
 });
 
 void test("omp-plugin: not installed warns with the install fix (HEALTH-01)", async (t) => {

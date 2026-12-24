@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.63] - 2026-12-24
+
+### Fixed
+- fix(omp)!: native pass-through when off, realm bash and fail-closed shim (#470) (bd764a91)
+
 ## [0.18.62] - 2026-12-24
 
 ### Maintenance
