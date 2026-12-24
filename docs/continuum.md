@@ -35,6 +35,7 @@ State is replayed from the file, so nothing is lost on restart.
 - A refused event writes nothing: `REALM_INVALID_TRANSITION`. Malformed input is `SCHEMA_INVALID`.
 - A last line with no newline was never committed; it is ignored, then cut off by the next write.
 - A complete line that does not replay makes its graph `SCHEMA_INVALID`. Nothing is skipped or rewritten.
+- A file where a ledger directory belongs is `SCHEMA_INVALID`, on reads and writes alike.
 - After `WRITE_NOT_ATOMIC` the line may or may not be there: read the node before retrying.
 
 ## Node API

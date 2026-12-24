@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -119,4 +119,15 @@ void test("an uncommitted tail is ignored and cut off; a committed line that doe
   );
   assert.throws(() => ledger.node("g", "n"), refused("SCHEMA_INVALID"));
   assert.throws(() => open(stateDir).resume("g", "n"), refused("SCHEMA_INVALID"));
+});
+
+void test("a file where a graph directory belongs is refused as malformed, not as a raw fs error", (t) => {
+  const stateDir = scratch(t);
+  mkdirSync(join(stateDir, "continuum", "graphs"), { recursive: true });
+  writeFileSync(join(stateDir, "continuum", "graphs", "g"), "");
+  assert.throws(() => open(stateDir).propose("g", "n", ABOUT), refused("SCHEMA_INVALID"));
+
+  const blocked = join(stateDir, "file");
+  writeFileSync(blocked, "");
+  assert.throws(() => open(blocked).propose("g", "n", ABOUT), refused("SCHEMA_INVALID"));
 });

@@ -161,7 +161,16 @@ function syncDirectory(dir: string): void {
 
 // Creates the graph directory 0700 and syncs every parent that gained an entry.
 function ensureDirectory(dir: string): void {
-  const first = mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+  let first: string | undefined;
+  try {
+    first = mkdirSync(dir, { recursive: true, mode: DIR_MODE });
+  } catch (error) {
+    // A file or a dangling link where a directory belongs is the same malformed state a read refuses.
+    if (["EEXIST", "ENOTDIR", "ENOENT"].includes(errnoOf(error) ?? "")) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    throw error;
+  }
   if (first !== undefined) {
     for (let made = dir; made.length >= first.length; made = dirname(made)) {
       syncDirectory(dirname(made));
