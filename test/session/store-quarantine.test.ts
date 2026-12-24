@@ -166,6 +166,7 @@ void test("quarantine: a failed hard-link dest stamp drops the dest and restores
   const record = join(sessions, "session-f69.json");
   writeFileSync(record, "trace\n");
   const old = new Date(Date.now() - 3_600_000);
+  old.setMilliseconds(0); // whole-second stamp: the Date -> timespec float round-trip can land 1ms under a fractional value
   utimesSync(record, old, old);
   const real = fs.futimesSync;
   let failed = false;
