@@ -546,6 +546,13 @@ function framesOf(stub: Stub, method: string): ControlRequest[] {
   return stub.requests.filter((request) => request.method === method);
 }
 
+// An attach frame's params without the client instance id, which is random per client.
+function attachParams(request: ControlRequest | undefined): unknown {
+  const { client, ...rest } = request?.params as Record<string, unknown>;
+  assert.match(String(client), /^[0-9a-f-]{36}$/);
+  return rest;
+}
+
 function tokenMember(request: ControlRequest | undefined): unknown {
   const params = request?.params as { token?: unknown } | undefined;
   return params?.token;
@@ -562,7 +569,7 @@ void test("CAPT-06: the first call attaches once and the tool frame carries the 
   await client.call({ status: {} });
   const attaches = framesOf(stub, "capability-attach");
   assert.equal(attaches.length, 1);
-  assert.deepEqual(attaches[0]?.params, { selection, host: "claude" });
+  assert.deepEqual(attachParams(attaches[0]), { selection, host: "claude" });
   const tools = framesOf(stub, "tool");
   assert.equal(tools.length, 2);
   assert.equal(tokenMember(tools[0]), TOKEN_ONE);
@@ -613,11 +620,12 @@ void test("CAPT-06: an older daemon's SCHEMA_INVALID answer to the attach is tre
   const client = connectDaemon(stub.socketPath, selection, { host: "claude", now: () => clock.ms });
   assert.deepEqual(await client.call({ status: {} }), DONE);
   await client.call({ status: {} });
-  assert.equal(framesOf(stub, "capability-attach").length, 1);
+  assert.equal(framesOf(stub, "capability-attach").length, 2, "with the client id, then without it");
+  assert.deepEqual(framesOf(stub, "capability-attach")[1]?.params, { selection, host: "claude" });
   assert.deepEqual(framesOf(stub, "tool").map(tokenMember), [undefined, undefined]);
   clock.ms = NOW_MS + 60_000;
   await client.call({ status: {} });
-  assert.equal(framesOf(stub, "capability-attach").length, 2);
+  assert.equal(framesOf(stub, "capability-attach").length, 4);
 });
 
 void test("CAPT-06: a POLICY_DENIED tool reply is returned as a refusal, and the client neither re-attaches nor retries it", async (t) => {
@@ -719,7 +727,7 @@ void test("siws: a challenge reply is answered with a signature over its exact b
   await client.call({ status: {} });
   const attaches = framesOf(stub, "capability-attach");
   assert.equal(attaches.length, 2);
-  assert.deepEqual(attaches[0]?.params, { selection, host: "claude", address: identity.address });
+  assert.deepEqual(attachParams(attaches[0]), { selection, host: "claude", address: identity.address });
   const confirm = attaches[1]?.params as { address?: unknown; requestId?: unknown; signature?: unknown } | undefined;
   assert.ok(confirm !== undefined);
   assert.equal(confirm.address, identity.address);
@@ -750,6 +758,41 @@ void test("siws: with a loader, a label daemon's immediate token reply is used a
   await client.call({ status: {} });
   const attaches = framesOf(stub, "capability-attach");
   assert.equal(attaches.length, 1);
-  assert.deepEqual(attaches[0]?.params, { selection, host: "claude", address: identity.address });
+  assert.deepEqual(attachParams(attaches[0]), { selection, host: "claude", address: identity.address });
   assert.equal(tokenMember(framesOf(stub, "tool")[0]), TOKEN_ONE);
+});
+
+void test("a renewal that fails keeps the unexpired token in use; once it has expired the failure is thrown", async (t) => {
+  const selection = projectSelection(t);
+  const failed = JSON.stringify({ id: 0, error: { code: "TOOL_TIMEOUT" } });
+  const stub = await startScripted(t, [enforceReply(TOKEN_ONE, NOW_MS / 1000 + 3600), failed]);
+  const clock = { ms: NOW_MS };
+  const client = connectDaemon(stub.socketPath, selection, { host: "claude", now: () => clock.ms });
+  await client.call({ status: {} });
+  clock.ms = NOW_MS + (3600 - 60) * 1000;
+  await client.call({ status: {} });
+  assert.equal(tokenMember(framesOf(stub, "tool")[1]), TOKEN_ONE);
+  clock.ms = NOW_MS + 3600 * 1000;
+  await assert.rejects(client.call({ status: {} }), assertRealmError("TOOL_TIMEOUT"));
+  assert.equal(framesOf(stub, "tool").length, 2);
+});
+
+void test("a stale session refusal attaches again and resends the call once", async (t) => {
+  const selection = projectSelection(t);
+  const stale = JSON.stringify({ id: 0, error: { code: "POLICY_DENIED", causeCode: "CAPABILITY_SESSION_STALE" } });
+  const attaches = [enforceReply(TOKEN_ONE, NOW_MS / 1000 + 3600), enforceReply(TOKEN_TWO, NOW_MS / 1000 + 3600)];
+  const recovering = await startScripted(t, attaches, [stale]);
+  const client = connectDaemon(recovering.socketPath, selection, { host: "claude", now: () => NOW_MS });
+  assert.deepEqual(await client.call({ status: {} }), DONE);
+  assert.deepEqual(framesOf(recovering, "tool").map(tokenMember), [TOKEN_ONE, TOKEN_TWO]);
+
+  const refusing = await startScripted(t, attaches, [stale, stale]);
+  const other = connectDaemon(refusing.socketPath, selection, { host: "claude", now: () => NOW_MS });
+  await assert.rejects(other.call({ status: {} }), assertRealmError("POLICY_DENIED"));
+  assert.equal(framesOf(refusing, "tool").length, 2, "one resend only");
+  assert.equal(framesOf(refusing, "capability-attach").length, 2);
+});
+
+void test("an empty workspace root is refused rather than read as the working directory", () => {
+  assert.throws(() => selectionOf(""), assertRealmError("POLICY_DENIED"));
 });

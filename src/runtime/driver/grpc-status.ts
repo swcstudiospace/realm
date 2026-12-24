@@ -51,6 +51,7 @@ export const DRIVER_STATUS: Readonly<Record<ErrorCode, status>> = Object.freeze(
   CREW_REFUSED: status.FAILED_PRECONDITION,
   CREW_HANDOFF_ROLLED_BACK: status.ABORTED,
   CREW_ROLLBACK_FAILED: status.INTERNAL,
+  CAPABILITY_SESSION_STALE: status.PERMISSION_DENIED,
 });
 
 // A failure as the driver reports it on the wire: a gRPC code and the human-readable details.
