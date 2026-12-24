@@ -196,7 +196,9 @@ export class SessionStore {
       // that copy -- never a replacement trace another quarantine left at destVia.
       let destIdentity: { readonly dev: number; readonly ino: number } | undefined;
       for (let attempt = 0; attempt < MAX_QUARANTINE_ATTEMPTS; attempt += 1) {
-        const destName = attempt === 0 ? fileName : `${stem}-${String(attempt)}${RECORD_SUFFIX}`;
+        // The retry separator is '~', outside the session-id charset, so a retry
+        // trace can never be mistaken for a legitimate id ending in -<digits>.
+        const destName = attempt === 0 ? fileName : `${stem}~${String(attempt)}${RECORD_SUFFIX}`;
         destVia = join(PROC_FD_DIR, String(quarantineFd), destName);
         try {
           linkSync(sourceVia, destVia);
@@ -300,7 +302,15 @@ export class SessionStore {
         unlinkDestIfOurs();
         throw makeRealmError("CLEANUP_FAILED");
       }
-      unlinkSync(sourceVia);
+      // F-47: if the source unlink fails after the link/copy and stamp, drop
+      // this attempt's dest copy before failing, so no duplicate trace is
+      // listed/restored as quarantined while the live record also remains.
+      try {
+        unlinkSync(sourceVia);
+      } catch {
+        unlinkDestIfOurs();
+        throw makeRealmError("CLEANUP_FAILED");
+      }
       try {
         fsyncSync(sessionsFd);
         fsyncSync(quarantineFd);
@@ -337,19 +347,20 @@ export class SessionStore {
         if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
         stems.push(entry.name.slice(0, -RECORD_SUFFIX.length));
       }
-      // A retry suffix (-1..-99) is stripped only when the preceding trace is
-      // also present; otherwise -<digits> belongs to the session id itself.
-      // At most one suffix is stripped: quarantine adds exactly one -<attempt>
-      // to the stem, so session-1-1 is a retry of session-1, never of session.
-      const stemSet = new Set(stems);
+      // A retry suffix (~1..~99) is stripped exactly once: quarantine adds
+      // exactly one ~<attempt> to the stem, and '~' is outside the session-id
+      // charset, so session-1~1 is a retry of session-1, never of session.
+      // Legacy `-<attempt>` traces are listed whole: stripping them cannot
+      // tell a retry of session from a first trace of session-1, and listing
+      // whole never omits a legitimate id (F-48).
       const ids = new Set<string>();
       for (const stem of stems) {
         let sessionId = stem;
-        const digits = /-(\d+)$/.exec(sessionId)?.[1];
+        const digits = /~(\d+)$/.exec(sessionId)?.[1];
         if (digits !== undefined) {
           const attemptNumber = Number(digits);
           const base = sessionId.slice(0, sessionId.length - digits.length - 1);
-          if (String(attemptNumber) === digits && attemptNumber >= 1 && attemptNumber <= 99 && stemSet.has(base)) {
+          if (String(attemptNumber) === digits && attemptNumber >= 1 && attemptNumber <= 99) {
             sessionId = base;
           }
         }
@@ -378,14 +389,24 @@ export class SessionStore {
     const maxEntries = budget?.maxEntries ?? 10_000;
     const startedAt = performance.now();
     const isPastDeadline = budget?.isPastDeadline ?? ((): boolean => performance.now() - startedAt >= 2_000);
-    const fd = pinDirectory(dir, PROC_FD_DIR);
+    // Best-effort (F-49): a directory deleted or replaced between the lstat
+    // above and the pin/binding checks is a lost race, not a maintenance
+    // failure. Nothing has been unlinked yet, so returning 0 fails safe, as
+    // listQuarantined does.
+    let fd: number | undefined;
     try {
+      fd = pinDirectory(dir, PROC_FD_DIR);
       // Bind the pinned fd to the inode lstat named above (F-40): a swapped-in
       // directory passes assertDirectoryPinned against the pathname (itself), so
       // compare against the initial inode before any unlink through the fd.
       const opened = fstatSync(fd);
       if (opened.dev !== stats.dev || opened.ino !== stats.ino) throw makeRealmError("PATH_ESCAPE");
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
+    } catch {
+      if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
+      return 0;
+    }
+    try {
       const viaDir = join(PROC_FD_DIR, String(fd));
       let removed = 0;
       let examined = 0;

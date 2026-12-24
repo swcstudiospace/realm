@@ -3,7 +3,9 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SessionStore } from "../../src/session/store.js";
@@ -82,6 +84,67 @@ void test("quarantine: session-1 coexisting with session stays listed after its 
   store.quarantine("session-1");
   writeFileSync(join(sessions, "session-1.json"), "second\n");
   store.quarantine("session-1");
-  assert.deepEqual(readdirSync(join(sessions, "quarantine")).sort(), ["session-1-1.json", "session-1.json", "session.json"]);
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")).sort(), ["session-1.json", "session-1~1.json", "session.json"]);
   assert.deepEqual(store.listQuarantined(), ["session", "session-1"]);
+});
+
+void test("quarantine: session and session-1 first traces are both listed (F-48)", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f48-")));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(sessions, "session.json"), "base\n");
+  store.quarantine("session");
+  writeFileSync(join(sessions, "session-1.json"), "first\n");
+  store.quarantine("session-1");
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")).sort(), ["session-1.json", "session.json"]);
+  assert.deepEqual(store.listQuarantined(), ["session", "session-1"]);
+});
+
+void test("quarantine: a failed source unlink drops the dest copy (F-47)", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f47-")));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const record = join(sessions, "session-f47.json");
+  writeFileSync(record, "trace\n");
+  const real = fs.unlinkSync;
+  let failed = false;
+  const mocked = t.mock.method(fs, "unlinkSync", (path: fs.PathLike): void => {
+    if (!failed && String(path).endsWith("session-f47.json")) {
+      failed = true;
+      throw Object.assign(new Error("injected unlink refusal"), { code: "EACCES" });
+    }
+    real(path);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  assert.throws(() => store.quarantine("session-f47"));
+  assert.equal(existsSync(record), true, "the live record remains");
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")), [], "no duplicate dest trace survives");
+  assert.deepEqual(store.listQuarantined(), []);
+  store.quarantine("session-f47");
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")), ["session-f47.json"], "the retry reuses the first trace name");
+});
+
+void test("pruneQuarantine: a lost pin race returns 0 instead of throwing (F-49)", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f49-")));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  const quarantineDir = join(sessions, "quarantine");
+  mkdirSync(quarantineDir, { recursive: true });
+  writeFileSync(join(quarantineDir, "stale.json"), "stale\n");
+  const real = fs.openSync;
+  const mocked = t.mock.method(fs, "openSync", ((path: fs.PathLike, flags?: fs.OpenMode, mode?: number): number => {
+    if (String(path) === quarantineDir) {
+      throw Object.assign(new Error("gone"), { code: "ENOENT" });
+    }
+    return real(path, flags ?? "r", mode);
+  }) as typeof fs.openSync);
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  assert.equal(store.pruneQuarantine(), 0);
 });
