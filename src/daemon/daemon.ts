@@ -188,7 +188,7 @@ export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sess
   readonly startupMaintenanceBudgetMs?: number;
   // Monotonic clock for that budget, in milliseconds. Defaults to performance.now(); a test injects its own.
   readonly monotonicNow?: () => number;
-  readonly store?: Pick<SessionStore, "list" | "load" | "delete" | "quarantine" | "pruneQuarantine">;
+  readonly store?: Pick<SessionStore, "list" | "load" | "delete"> & Partial<Pick<SessionStore, "quarantine" | "pruneQuarantine">>;
   readonly socketDirDeps?: SocketDirDeps;
   // Bound for one socket operation and for draining in-flight requests on down.
   readonly timeoutMs?: number;

@@ -676,23 +676,39 @@ export class DriverLifecycle {
       const explicitlyStopped = isExplicitlyStoppedInspect(inspect);
       const kernelStatus: unknown = attached[KERNEL_STATUS_FIELD];
       const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
+      const capProofEvidenced = (value: unknown, present: boolean): boolean => {
+        if (!present) return false;
+        if (isRecord(value)) {
+          // A present-but-empty/whitespace placeholder (e.g. synthesized by
+          // attachRuntimeEvidence when no Cap line was read) is unevidenced, not proof.
+          return Object.values(value).some((entry) => (typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null));
+        }
+        return value !== undefined && value !== null && !(typeof value === "string" && value.trim() === "");
+      };
       const evidenced = (property: LifecycleProperty): boolean => {
         if (property === "cap-drop") {
-          // Any KernelCaps proof present, attached or raw (even malformed/non-record), is
-          // corrupt evidence that fails closed; only its complete absence is unevidenced.
-          return "KernelCaps" in attached || "KernelCaps" in inspect;
+          // A real capability proof (any non-empty Cap value), or a malformed
+          // non-record raw proof, fails closed; a wholly absent or empty
+          // placeholder proof is unevidenced.
+          return capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) || capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect);
         }
         const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;
         if (field === undefined) {
           return true;
         }
-        if (isRecord(kernelStatus) && typeof kernelStatus[field] === "string") {
+        // A field present in any KernelStatus record -- string (bad value) or
+        // non-string (malformed/corrupt) -- is evidence and fails closed; only a
+        // field absent from every record is unevidenced.
+        if (isRecord(kernelStatus) && field in kernelStatus) {
           return true;
         }
-        if (isRecord(rawKernelStatus)) {
-          return typeof rawKernelStatus[field] === "string";
+        if (isRecord(rawKernelStatus) && field in rawKernelStatus) {
+          return true;
         }
-        return KERNEL_STATUS_FIELD in inspect;
+        if (isRecord(kernelStatus) || isRecord(rawKernelStatus)) {
+          return false;
+        }
+        return (KERNEL_STATUS_FIELD in attached) || (KERNEL_STATUS_FIELD in inspect);
       };
       const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [
         ...verifyInspect(binding, attached).map((property) => ({ property, live: LIVE_VERIFY_PROPERTIES.has(property) })),

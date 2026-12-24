@@ -119,8 +119,20 @@ async function listPidNames(options: MultiStackCheckOptions, procDir: string, re
 // The canonical key a descriptor target names, or null when it names no stack identity. The -wal and
 // -shm sidecars belong to the same store as the bare database file beside them; driver.sock and
 // control.sock are keys in their own right.
+// Only realm socket names/prefixes name a stack identity: an unrelated filesystem
+// socket (podman.sock, another service's socket) in the same directory as a store
+// must not bridge two stacks into one.
+function isRealmSocketName(name: string): boolean {
+  return (
+    name === DRIVER_SOCKET_NAME ||
+    name === CONTROL_SOCKET_NAME ||
+    (name.endsWith(".sock") &&
+      (name.startsWith("driver") || name.startsWith("control") || name.startsWith("realm") || name.includes("-driver") || name.includes("-control") || name.includes("realm")))
+  );
+}
+
 function keyOf(target: string): string | null {
-  const path = target.endsWith(DELETED_SUFFIX) ? target.slice(0, -DELETED_SUFFIX.length) : target;
+  const path = target;
   const name = basename(path);
   if (STORE_NAMES.has(name)) {
     return `store:${join(dirname(path), STORE_NAME)}`;
@@ -131,7 +143,7 @@ function keyOf(target: string): string | null {
   if (name === CONTROL_SOCKET_NAME) {
     return `control:${path}`;
   }
-  if (name.endsWith(".sock")) {
+  if (isRealmSocketName(name)) {
     return `socket:${path}`;
   }
   return null;
@@ -215,11 +227,15 @@ async function keysOf(
     } catch {
       continue;
     }
-    const wasDeleted = target.endsWith(DELETED_SUFFIX);
-    const stripped = wasDeleted ? target.slice(0, -DELETED_SUFFIX.length) : target;
-    const socket = SOCKET_TARGET.exec(stripped);
-    const resolved = wasDeleted || socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
-    const key = resolved === undefined ? keyOf(stripped) : (keyOf(resolved) ?? `socket:${resolved}`);
+    // A deleted descriptor target names a path that no longer exists: it contributes
+    // no key, so the process falls back to a per-process key instead of grouping by
+    // a stale path.
+    if (target.endsWith(DELETED_SUFFIX)) {
+      continue;
+    }
+    const socket = SOCKET_TARGET.exec(target);
+    const resolved = socket?.[1] === undefined ? undefined : unixPaths.get(socket[1]);
+    const key = keyOf(resolved ?? target);
     if (key !== null) {
       keys.add(key);
     }
@@ -302,12 +318,18 @@ function storeDirsOf(keys: readonly string[]): ReadonlySet<string> {
 }
 
 function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
-  // The generic `socket:` kind is a renamed socket resolved through net/unix (or a plain
-  // .sock descriptor path): it is a socket identity like driver/control, so a store beside
-  // it in the same directory bridges to its holder regardless of the socket's name. The
-  // bridge stays cross-kind (store <-> socket), so two renamed sockets sharing a directory
-  // still never merge on directory alone.
-  return new Set<string>([...dirsOfKind(keys, "driver"), ...dirsOfKind(keys, "control"), ...dirsOfKind(keys, "socket")]);
+  // The generic `socket:` kind bridges only for realm socket names/prefixes; an
+  // unrelated socket beside a store never bridges. The bridge stays cross-kind
+  // (store <-> socket), so two sockets sharing a directory still never merge alone.
+  const dirs = new Set<string>([...dirsOfKind(keys, "driver"), ...dirsOfKind(keys, "control")]);
+  for (const key of keys) {
+    if (!key.startsWith("socket:")) continue;
+    const path = key.slice("socket:".length);
+    if (isRealmSocketName(basename(path))) {
+      dirs.add(dirname(path));
+    }
+  }
+  return dirs;
 }
 
 function dirsOfKind(keys: readonly string[], wanted: string): ReadonlySet<string> {

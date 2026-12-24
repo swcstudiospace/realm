@@ -499,3 +499,40 @@ void test("an explicitly stopped survivor with a malformed KernelCaps proof is r
   assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
   assert.equal(h.libpod.containers.has(containerId), false);
 });
+
+void test("an explicitly stopped survivor with a malformed (non-string) KernelStatus field is removed with cause live-seccomp, not waived", async () => {
+  const h = harnessOf();
+  const made = madeSandbox(h, "project-stopped-malformed-status");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: 0 };
+    inspect.KernelStatus = { Seccomp: 0, NoNewPrivs: 1 };
+  });
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+  assert.deepEqual(adoption.adopted, []);
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "live-seccomp" }]);
+});
+
+void test("an explicitly stopped survivor whose attached capability proof is an empty placeholder is adopted, not failed closed", async () => {
+  const config = driverConfig();
+  const libpod = new SurvivorLibpod();
+  const lifecycle = new DriverLifecycle({
+    libpod,
+    sandboxStateRoot: config.sandboxStateRoot,
+    secretRoot: config.secretRoot,
+    readOciConfig: ociReaderOf(RUNTIME_OCI_CONFIG_TEXT),
+    readProcStatus: () => "Name:\tinit\nSeccomp:\t2\nNoNewPrivs:\t1\n",
+  });
+  const h: Harness = {
+    config,
+    libpod,
+    lifecycle,
+    roots: { workspaceStateDir: config.stateDir, workspaceCeiling: config.workspaceRoot, image: config.sandboxImage },
+  };
+  const made = madeSandbox(h, "project-stopped-empty-caps");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: PID };
+  });
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
+  assert.deepEqual(adoption.removed, []);
+});

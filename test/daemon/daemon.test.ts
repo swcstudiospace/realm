@@ -892,6 +892,22 @@ void test("D-1401: the sweep roots return the code of a root that does not bind 
   assert.deepEqual(result.roots, [fixture.ws, refused, child, sessions, runtime, audit], "every failed root is kept and walked");
 });
 
+void test("D-1401: a failed root a later bound root covers on the same device is dropped with its failure", () => {
+  const fixture = makeDirs();
+  const refused = join(fixture.ws, "refused");
+  mkdirSync(refused, { recursive: true });
+  writeFileSync(join(refused, "kept"), "x");
+  // A regular file fails to bind; place the failure inside the later bound root.
+  const failedChild = join(fixture.ws, "not-a-dir");
+  writeFileSync(failedChild, "not a directory");
+  for (const dir of ["sessions", "runtime", "audit"]) {
+    mkdirSync(join(fixture.stateDir, dir), { recursive: true });
+  }
+  const result = sweepRootsOf([failedChild, fixture.ws], fixture.stateDir, () => 7);
+  assert.equal(result.roots.includes(failedChild), false, "the covering walk reaches the failed root's subtree");
+  assert.deepEqual(result.failureCodes, [], "the covered root's bind failure is not counted");
+});
+
 void test("D-1401: a device failure for a root a later bound root covers is not recorded", () => {
   const fixture = makeDirs();
   const mid = join(fixture.ws, "mid");

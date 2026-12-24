@@ -383,3 +383,24 @@ void test("multi-stack: a renamed socket resolved through net/unix groups its dr
   assert.equal(result.status, "pass");
   assert.equal(result.detail, "1 Realm stack found");
 });
+
+void test("multi-stack: an unrelated socket beside another stack's store does not bridge them", async (t) => {
+  const { root, procDir } = fixture(t);
+  const gatewayDir = join(root, "state", "gateway");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(gatewayDir, "openshell.db")]);
+  addProcess(procDir, "203", DAEMON_ARGV, [join(gatewayDir, "podman.sock")]);
+  addProcess(procDir, "204", DAEMON_ARGV, [join(root, "other", "control.sock")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "3 Realm stacks found, 3 of them share one account");
+});
+
+void test("multi-stack: a deleted descriptor target names no stack identity and falls back per-process", async (t) => {
+  const { root, procDir } = fixture(t);
+  const store = join(root, "state", "gateway", "openshell.db");
+  addProcess(procDir, "101", GATEWAY_ARGV, [`${store} (deleted)`]);
+  addProcess(procDir, "102", DRIVER_ARGV, [store]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});

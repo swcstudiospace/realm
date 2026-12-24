@@ -132,7 +132,7 @@ export type StartupReapSeams = Omit<SelectiveReapDeps<RemovalCause>, "store"> & 
 };
 
 interface StartupMaintenanceDeps {
-  readonly store: Pick<SessionStore, "list" | "load" | "delete" | "quarantine" | "pruneQuarantine">;
+  readonly store: Pick<SessionStore, "list" | "load" | "delete"> & Partial<Pick<SessionStore, "quarantine" | "pruneQuarantine">>;
   // The reap's container seams: the listing, the verdict, the removal and the removal proof.
   readonly reap: StartupReapSeams;
   // Hydrates the container of one adopted session and resolves with the session's snapshot.
@@ -184,9 +184,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     unreadableRecordCodes = captured.unreadableCodes;
     reaped = await reapStartupSelective({
       store: deps.store,
-      quarantine: (sessionId) => {
-        deps.store.quarantine(sessionId);
-      },
+      ...(deps.store.quarantine === undefined ? {} : { quarantine: (sessionId: string): void => { deps.store.quarantine?.(sessionId); } }),
       stateDir: deps.stateDir,
       listCandidates: deps.reap.listCandidates,
       verdict: deps.reap.verdict,
@@ -222,16 +220,19 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // below has its own bound (the controller's startup budget), so it is not counted against this one.
   const deadline = deps.monotonicNow() + deps.budgetMs;
   let quarantinePruned = 0;
-  if (deps.monotonicNow() < deadline) {
-    try {
-      quarantinePruned = deps.store.pruneQuarantine(deps.now());
-    } catch (error: unknown) {
+  const pruneQuarantine = deps.store.pruneQuarantine;
+  if (pruneQuarantine !== undefined) {
+    if (deps.monotonicNow() < deadline) {
+      try {
+        quarantinePruned = pruneQuarantine(deps.now());
+      } catch (error: unknown) {
+        failures += 1;
+        failureCodes.push(codeOf(error));
+      }
+    } else {
       failures += 1;
-      failureCodes.push(codeOf(error));
+      failureCodes.push("STARTUP_BUDGET_EXCEEDED");
     }
-  } else {
-    failures += 1;
-    failureCodes.push("STARTUP_BUDGET_EXCEEDED");
   }
   // The reap deleted the records of every session it did not adopt or keep, so no registry entry of those sessions is live:
   // each is removed. An adopted session's entry is written again by its hydration. A kept session's entry must also survive:
@@ -335,7 +336,6 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           bytes: entry.bytes,
         });
       };
-      const sweepStartedAt = deps.monotonicNow();
       const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
         now: deps.now(),
         minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
@@ -343,7 +343,6 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(deadline - deps.monotonicNow())), sweepShareMs),
         audit,
       });
-      const remainingShareMs = Math.max(0, sweepShareMs - Math.floor(deps.monotonicNow() - sweepStartedAt));
       const sweptBounded =
         boundedRoots.length === 0
           ? { removed: [], truncated: false, unfinishedRoots: [] as readonly string[], errors: [] as readonly ErrorCode[] }
@@ -351,7 +350,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               now: deps.now(),
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
-              deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, remainingShareMs),
+              deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(deadline - deps.monotonicNow()))),
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               audit,
             });
@@ -461,7 +460,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     reconcileFailureCodes,
     reconcileFailures,
     failures: failures + hydrated + (reaped.failures?.length ?? 0),
-    failureCodes,
+    failureCodes: [...failureCodes, ...(reaped.failures ?? []).flatMap((failure) => (failure.code === undefined ? [] : [failure.code]))],
   });
 }
 
@@ -589,8 +588,15 @@ export function sweepRootsOf(
     try {
       pinned = bindRoot(candidate);
     } catch (error: unknown) {
-      failureCodes.push(codeOf(error));
       const canonical = canonicalOr(candidate);
+      let coveredByBound = false;
+      for (const earlier of bound) {
+        if (!isInsideRoot(earlier, canonical)) continue;
+        const relation = deviceRelation(deviceOf, earlier.realPath, canonical);
+        if (relation.known && relation.same) { coveredByBound = true; break; }
+      }
+      if (coveredByBound) continue;
+      failureCodes.push(codeOf(error));
       failureByRoot.push({ root: canonical, code: codeOf(error) });
       roots.push(canonical);
       continue;
@@ -623,6 +629,21 @@ export function sweepRootsOf(
         // surviving per-root entries instead of deleting the first identical code,
         // which could be another root's.
         failureCodes.splice(0, failureCodes.length, ...failureByRoot.map((failure) => failure.code));
+      }
+    }
+    // Retroactively drop failed roots (never bound, so never in `bound`) this root covers
+    // on the same device, with their failures: the covering walk reaches their subtree.
+    for (const failure of [...failureByRoot]) {
+      if (failure.root === pinned.realPath) continue;
+      if (!isInsideRoot(pinned, failure.root)) continue;
+      const relation = deviceRelation(deviceOf, pinned.realPath, failure.root);
+      if (relation.known && relation.same) {
+        const ridx = roots.indexOf(failure.root);
+        if (ridx >= 0) roots.splice(ridx, 1);
+        for (let i = failureByRoot.length - 1; i >= 0; i -= 1) {
+          if (failureByRoot[i]?.root === failure.root) failureByRoot.splice(i, 1);
+        }
+        failureCodes.splice(0, failureCodes.length, ...failureByRoot.map((entry) => entry.code));
       }
     }
     // One failure per kept root per code, however many earlier roots cover it with an

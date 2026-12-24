@@ -7,7 +7,7 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, fchmodSync, fsyncSync, fstatSync, linkSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
@@ -130,20 +130,6 @@ export class SessionStore {
       return;
     }
     const quarantineDir = join(root.realPath, "quarantine");
-    const existing = lstatIfPresent(quarantineDir);
-    if (existing === null) {
-      try {
-        mkdirSync(quarantineDir, { mode: DIRECTORY_MODE });
-      } catch (error: unknown) {
-        if (errnoOf(error) !== "EEXIST") {
-          closeSync(opened.fd);
-          throw error;
-        }
-      }
-    } else if (!existing.isDirectory() || existing.isSymbolicLink()) {
-      closeSync(opened.fd);
-      throw makeRealmError("PATH_ESCAPE");
-    }
     let sessionsFd: number;
     try {
       sessionsFd = pinDirectory(root.realPath, PROC_FD_DIR);
@@ -151,13 +137,40 @@ export class SessionStore {
       closeSync(opened.fd);
       throw error;
     }
-    let quarantineFd: number;
-    try {
-      quarantineFd = pinDirectory(quarantineDir, PROC_FD_DIR);
-    } catch (error: unknown) {
+    // The quarantine directory is reached relative to the pinned sessions fd (with
+    // O_NOFOLLOW), never by pathname, so a symlink swapped in at sessions/quarantine
+    // after the check cannot redirect the move.
+    const quarantineViaSessions = join(PROC_FD_DIR, String(sessionsFd), "quarantine");
+    const existing = lstatIfPresent(quarantineViaSessions);
+    if (existing === null) {
+      try {
+        mkdirSync(quarantineViaSessions, { mode: DIRECTORY_MODE });
+      } catch (error: unknown) {
+        if (errnoOf(error) !== "EEXIST") {
+          closeSync(sessionsFd);
+          closeSync(opened.fd);
+          throw error;
+        }
+      }
+    } else if (!existing.isDirectory() || existing.isSymbolicLink()) {
       closeSync(sessionsFd);
       closeSync(opened.fd);
-      throw error;
+      throw makeRealmError("PATH_ESCAPE");
+    }
+    let quarantineFd: number | undefined;
+    try {
+      quarantineFd = openSync(quarantineViaSessions, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+      const openedDir = fstatSync(quarantineFd);
+      const namedDir = lstatIfPresent(quarantineViaSessions);
+      if (!openedDir.isDirectory() || namedDir === null || namedDir.isSymbolicLink() || !namedDir.isDirectory() || openedDir.dev !== namedDir.dev || openedDir.ino !== namedDir.ino) {
+        throw makeRealmError("PATH_ESCAPE");
+      }
+    } catch (error: unknown) {
+      if (quarantineFd !== undefined) { try { closeSync(quarantineFd); } catch { /* keep the failure */ } }
+      closeSync(sessionsFd);
+      closeSync(opened.fd);
+      if (error instanceof RealmError) throw error;
+      throw makeRealmError("PATH_ESCAPE");
     }
     try {
       assertDirectoryPinned(quarantineFd, quarantineDir, PROC_FD_DIR);
@@ -198,6 +211,8 @@ export class SessionStore {
               writeFileSync(destVia, copiedBytes, { flag: "wx", mode: 0o600 });
             } catch (copyError: unknown) {
               if (errnoOf(copyError) === "EEXIST") continue;
+              // A partially written copy must not survive as a valid-looking record.
+              try { unlinkSync(destVia); } catch { /* best-effort cleanup of the partial copy */ }
               throw copyError;
             }
             break;
@@ -230,6 +245,9 @@ export class SessionStore {
         try { unlinkSync(destVia); } catch { /* source was replaced; keep new record */ }
         throw makeRealmError("LOCK_CONFLICT");
       }
+      // Retention runs from the quarantine time, not the record's original mtime
+      // (a hard link carries the original mtime): stamp the retained file now.
+      try { const stamp = new Date(); utimesSync(destVia, stamp, stamp); } catch { /* fall back to the file's own time */ }
       unlinkSync(sourceVia);
       try {
         fsyncSync(sessionsFd);
