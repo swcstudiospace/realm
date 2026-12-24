@@ -765,20 +765,20 @@ export class DriverLifecycle {
       // cap-drop already reported by verifyInspect (a static inspect failure) is never
       // upgraded to live by the live proof, else it would be waived for a stopped container
       // on missing live evidence alone though the static failure is evidenced in inspect.
-      const byProperty = new Map<LifecycleProperty, { property: LifecycleProperty; live: boolean }>();
-      const addEntry = (property: LifecycleProperty, live: boolean): void => {
+      const byProperty = new Map<LifecycleProperty, { property: LifecycleProperty; live: boolean; fromVerify: boolean }>();
+      const addEntry = (property: LifecycleProperty, live: boolean, fromVerify = false): void => {
         const prev = byProperty.get(property);
-        const upgraded = live || prev?.live === true;
-        // F-6: keep a verifyInspect cap-drop static only when it is actually
-        // evidenced; a placeholder-missing-caps cap-drop from verifyInspect
-        // alone upgrades to the live entry and can be deferred, instead of
-        // being misclassified static purely by insertion order.
+        // A cap-drop reported by verifyInspect is static by source, never by
+        // evidence: a later live entry must not upgrade it (and thereby make
+        // it waivable for a stopped container), whatever the proof shows.
+        const keepStatic = property === "cap-drop" && (fromVerify || prev?.fromVerify === true);
         byProperty.set(property, {
           property,
-          live: property === "cap-drop" && prev !== undefined && !prev.live && evidenced(property) ? false : upgraded,
+          live: keepStatic ? false : live || prev?.live === true,
+          fromVerify: fromVerify || prev?.fromVerify === true,
         });
       };
-      for (const property of verifyInspect(binding, attached)) addEntry(property, LIVE_VERIFY_PROPERTIES.has(property));
+      for (const property of verifyInspect(binding, attached)) addEntry(property, LIVE_VERIFY_PROPERTIES.has(property), true);
       for (const property of liveCapabilityFailures(attached)) addEntry(property as LifecycleProperty, true);
       for (const property of postCreateFailures(inspect)) addEntry(property, false);
       const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [...byProperty.values()];

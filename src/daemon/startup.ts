@@ -219,7 +219,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   }
   // The deadline counts from the end of the reap, as the sweep and the reconciliation have always been bounded. The hydration
   // below has its own bound (the controller's startup budget), so it is not counted against this one.
-  const deadline = deps.monotonicNow() + deps.budgetMs;
+  const maintenanceNow = deps.monotonicNow();
+  const deadline = maintenanceNow + deps.budgetMs;
   // F-9: reserve the second half of the shared budget for the sweep/audit:
   // the quarantine prune gets only the first half, so housekeeping cannot
   // consume the whole deadline and starve the essential sweep.
@@ -234,7 +235,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
   const pruneFn = deps.store.pruneQuarantine;
-  if (pruneFn !== undefined) {
+  if (pruneFn !== undefined && deps.budgetMs > 0) {
     // F-7: a throwing injected clock on this pre-check must count as a spent
     // budget, not escape runStartupMaintenance outside the prune try.
     let clockThrew = false;
@@ -457,7 +458,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-16: dedupe every outcome by path across scopes, not only "ok":
         // a path attempted in both scopes (exclusion mismatch) must not
         // double-count unattributed files or audit lines.
-        const key = `${entry.outcome}:${canonicalOr(entry.path)}`;
+        const canonPath = tryCanonical(entry.path);
+        const key = canonPath !== null ? `${entry.outcome}:${canonPath}` : `${entry.outcome}:${entry.path}:${entry.bytes}`;
         if (seenOkPaths.has(key)) return;
         seenOkPaths.add(key);
         const sessionId = ownerOfPath(owners, entry.path);
@@ -801,7 +803,7 @@ export function sweepRootsOf(
           // here, matching the failed-root branch below: its fallback
           // spelling may lexically fall inside the dropped root without
           // naming the same place.
-          const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
+          const entryCanon = entryRoot === undefined ? null : (tryCanonical(entryRoot) ?? canonicalOr(entryRoot));
           if (entryCanon !== null && isInsideRoot(earlier, entryCanon)) {
             failureByRoot.splice(i, 1);
           }
@@ -825,10 +827,10 @@ export function sweepRootsOf(
       // spelling (canonicalOr would fall back to its candidate spelling, whose
       // lexical containment and device stats need not name the same place),
       // so it is never retroactively dropped as covered.
-      const canonical = tryCanonical(failure.root);
-      if (canonical === null) continue;
+      const canonical = tryCanonical(failure.root) ?? canonicalOr(failure.root);
       if (!isInsideRoot(pinned, canonical)) continue;
-      const relation = deviceRelation(effectiveDeviceOf, pinned.realPath, canonical);
+      let relation = deviceRelation(effectiveDeviceOf, pinned.realPath, canonical);
+      if (!relation.known) relation = deviceRelation(effectiveDeviceOf, pinned.realPath, dirname(canonical));
       if (relation.known && relation.same) {
         const ridx = roots.indexOf(failure.root);
         if (ridx >= 0) roots.splice(ridx, 1);

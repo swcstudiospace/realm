@@ -235,7 +235,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // F-2: the address width is not guaranteed (32-bit kernels and %pK printing
   // pad differently), so accept 1-16 hex digits; requiring exactly 16 made
   // every real record a continuation of the header and collapsed resolution.
-  const RECORD_START = /^\s*[0-9a-fA-F]{1,16}:\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
+  const RECORD_START = /^\s*[0-9a-fA-F]{1,16}:\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+[0-9a-fA-F]{1,16}\s+\d+(?:\s|$)/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -388,7 +388,8 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // again: pair order must not let a store-only group absorb a second
   // socket-only stack (or a newly complete group bridge to a second complete
   // stack) reusing the same directory.
-  const bridgedRoots = new Set<number>();
+  const bridgedMembers = new Set<number>();
+  const isBridgedRoot = (root: number): boolean => processes.some((_p, i) => find(i) === root && bridgedMembers.has(i));
   processes.forEach((_process, index) => {
     for (let other = index + 1; other < processes.length; other += 1) {
       const aStore = storeDirs[index];
@@ -400,7 +401,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       }
       const ra = find(index);
       const rb = find(other);
-      if (ra === rb || bridgedRoots.has(ra) || bridgedRoots.has(rb)) continue;
+      if (ra === rb || isBridgedRoot(ra) || isBridgedRoot(rb)) continue;
       const a = currentFlags(ra);
       const b = currentFlags(rb);
       const crossOnly = (a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly);
@@ -438,7 +439,8 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
         // F-10: union by the roots resolved for this pair, not by raw indices
         // whose root may have changed during earlier inner-loop unions.
         union(ra, rb);
-        bridgedRoots.add(find(index));
+        const bridgedRoot = find(index);
+        processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });
       }
     }
   });
@@ -479,7 +481,7 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
       const name = basename(path);
       // F-4: generic realm.sock never bridges by directory; only the canonical
       // driver/control sockets do (realm.sock still groups by exact key).
-      if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME) {
+      if (isRealmSocketName(name) && name !== "realm.sock") {
         const dir = dirname(path);
         if (dir !== path) dirs.add(dir);
       }

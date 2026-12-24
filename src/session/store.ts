@@ -218,9 +218,12 @@ export class SessionStore {
             try {
               const destNow = fstatSync(destFdNow);
               destIdentity = { dev: destNow.dev, ino: destNow.ino };
+              fchmodSync(destFdNow, 0o600);
             } finally { closeSync(destFdNow); }
           } catch {
-            destIdentity = { dev: sourceStat.dev, ino: sourceStat.ino };
+            const namedNow = lstatIfPresent(destVia);
+            if (namedNow !== null && namedNow.dev === sourceStat.dev && namedNow.ino === sourceStat.ino) { try { unlinkSync(destVia); } catch { /* fail closed below */ } }
+            throw makeRealmError("CLEANUP_FAILED");
           }
           break;
         } catch (error: unknown) {
@@ -523,13 +526,14 @@ export class SessionStore {
       const dirHandle = opendirSync(viaDir, { bufferSize: 64 });
       try {
         let exhausted = false;
+        let truncated = false;
         for (;;) {
-          if (isPastDeadline()) break;
+          { let pastDeadline = false; try { pastDeadline = isPastDeadline(); } catch { truncated = true; break; } if (pastDeadline && examined > 0) { truncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) { exhausted = true; break; }
           // F-13: truncation only when a further entry exists beyond the bound;
           // exactly maxEntries entries ends on null above, not spurious.
-          if (examined >= maxEntries) break;
+          if (examined >= maxEntries) { const peek = dirHandle.readSync(); if (peek === null) exhausted = true; else truncated = true; break; }
           examined += 1;
           if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
           const via = join(viaDir, entry.name);
@@ -542,7 +546,7 @@ export class SessionStore {
       } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
       // F-8: a bound-truncated prune is distinguishable from a complete one
       // only through this callback; the removed count alone cannot say so.
-        if (!exhausted) budget?.onTruncated?.();
+        if (!exhausted && truncated) budget?.onTruncated?.();
       return removed;
     } catch (error: unknown) {
       // F-4: a scan failure must surface as counted failure, not success with a
