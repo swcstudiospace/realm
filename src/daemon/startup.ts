@@ -48,7 +48,7 @@ export const STARTUP_MAINTENANCE_BUDGET_MS = 10_000;
 // ceiling), in directory levels below the root. The recorded workspaces and the state roots
 // are walked unbounded; see the sweep block in runStartupMaintenance for why the ceiling is
 // bounded explicitly instead of walked in full.
-const POLICY_SWEEP_MAX_DEPTH = 2;
+export const POLICY_SWEEP_MAX_DEPTH = 2;
 
 // What the startup maintenance did, handed to onStartup. The stable seam for the startup log line (Phases 17 and 19 reshape
 // the reap and the logger, not this object). `failures` counts the maintenance steps that threw and the entries the sweeps
