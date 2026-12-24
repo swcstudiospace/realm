@@ -5,14 +5,13 @@
 //   spawnGitBrokerRelay  starts the relay child, `openshell sandbox exec ... git-credential-realm relay`, with piped stdio
 //                        (git-broker-relay.ts drives it).
 // Each spawns an explicit argv with no shell and an explicit environment. None reads the process environment or logs child
-// stderr; only the git runner returns a bounded tail of it to its caller.
+// stderr; only the git runner returns a bounded tail of it to its caller, and for fetch and push a fixed line instead.
 
 import { spawn } from "node:child_process";
 import { writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { makeRealmError } from "../core/errors.js";
+import { makeRealmError, RealmError } from "../core/errors.js";
 import { selectOpenShellEnvironment } from "../runtime/session-execution.js";
 import { childEnvironment } from "./git-credential-source.js";
 import { gitConfinementRules, type GitGrants } from "./git-confinement.js";
@@ -184,7 +183,9 @@ export function spawnGitBrokerRelay(environment: EnvironmentLike): RelaySpawner 
 // credential-helper chain or SSH keys answer and nothing else leaks in). The argv is built by
 // src/tools/git.ts from structured params; this module only spawns it, with no shell. stdout is
 // capped at the tool's output bound; stderr is kept only as a bounded summary (the last bytes, where
-// git puts its refusal), and neither stream is ever logged here.
+// git puts its refusal), and neither stream is ever logged here. fetch and push may read the host's
+// credential files, and git echoes lines of the files it fails to parse, which the workspace can
+// point elsewhere: their stderr never leaves this module, only a fixed line chosen from it.
 const GIT_STDOUT_MAX_BYTES = 1_048_576;
 // A `-z` config listing expands the (at most 1 MiB, git-isolated-repo.ts) file
 // with a key and separators per entry, so its cap must sit well above the
@@ -193,7 +194,7 @@ const GIT_CONFIG_LIST_MAX_BYTES = 8 * 1024 * 1024;
 const GIT_STDERR_MAX_CHARS = 4_096;
 const GIT_TIMEOUT_MS = 120_000;
 
-export type HostGitRunner = (argv: readonly string[], cwd: string, sourceEnv: EnvironmentLike) => Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>;
+export type HostGitRunner = (argv: readonly string[], cwd: string, sourceEnv: EnvironmentLike, stateDir: string) => Promise<{ readonly exitCode: number; readonly stdout: string; readonly stderr: string }>;
 
 // Command-line config for every host git call. It outranks the host's global configuration for the
 // keys that would run a command or reach past the one repository; the workspace's configuration is
@@ -219,6 +220,21 @@ const SAFE_GIT_CONFIG: readonly string[] = Object.freeze([
   "-c", "push.recurseSubmodules=false",
   "-c", "protocol.ext.allow=never",
 ]);
+
+// What a failed fetch or push is reported as: the first pattern its stderr matches.
+const NETWORK_FAILURES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/^ ! \[rejected\] .*\((?:non-fast-forward|fetch first)\)$/m, "rejected: not a fast-forward; fetch first"],
+  [/^ ! \[remote rejected\] /m, "rejected by the remote"],
+  [/^(?:fatal: Authentication failed |fatal: could not read (?:Username|Password) )|Permission denied \(publickey/m, "authentication failed"],
+  [/^(?:remote: Repository not found|fatal: repository .* not found$)/m, "repository not found"],
+  [/^fatal: couldn't find remote ref /m, "the remote has no such branch"],
+  [/^(?:ssh: (?:connect to host|Could not resolve hostname) |fatal: unable to access .*(?:Could not resolve host|Failed to connect|Couldn't connect|Connection refused|timed out))/m, "could not reach the remote"],
+];
+
+function networkFailure(stderr: string): string {
+  const found = NETWORK_FAILURES.find(([pattern]) => pattern.test(stderr));
+  return `git: ${found?.[1] ?? "the network operation failed"}\n`;
+}
 
 interface ProcessOutcome {
   readonly exitCode: number;
@@ -306,10 +322,10 @@ const NOT_A_REPOSITORY: ProcessOutcome = Object.freeze({ exitCode: 128, stdout: 
 // Runs one git argv on the workspace's repository under the daemon's own configuration and confinement. The work
 // tree and the repository are named through the environment, so git never discovers one; a workspace with no .git
 // entry gets git's own "not a repository" outcome without a spawn.
-async function runOnWorkspace(argv: readonly string[], workspaceDir: string, sourceEnv: EnvironmentLike, maxBytes: number, timeoutMs: number): Promise<ProcessOutcome> {
+async function runIsolated(argv: readonly string[], workspaceDir: string, sourceEnv: EnvironmentLike, stateDir: string, maxBytes: number, timeoutMs: number): Promise<ProcessOutcome> {
   const base = childEnvironment(sourceEnv);
-  const repository = await isolateRepository(workspaceDir, async (configPath, view, writable) => {
-    const env = { ...base, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CEILING_DIRECTORIES: tmpdir() };
+  const repository = await isolateRepository(workspaceDir, stateDir, async (configPath, view, writable) => {
+    const env = { ...base, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CEILING_DIRECTORIES: dirname(view) };
     const listed = await spawnConfinedGit(["config", "--file", configPath, "--no-includes", "--list", "-z"], view, env, { network: false, writable, hostFiles: [] }, view, GIT_CONFIG_LIST_MAX_BYTES, timeoutMs);
     if (listed.exitCode !== 0) {
       throw makeRealmError("POLICY_DENIED");
@@ -330,15 +346,34 @@ async function runOnWorkspace(argv: readonly string[], workspaceDir: string, sou
     const hostConfigPath = join(repository.commonDir, "host-config");
     await writeFile(hostConfigPath, host.text, { mode: 0o600 });
     const gitEnv = { ...repositoryEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: hostConfigPath, GIT_NO_LAZY_FETCH: "1" };
-    const grants = { network: argv[0] === "fetch" || argv[0] === "push", writable: repository.writable, hostFiles: host.files };
-    return await spawnConfinedGit([...SAFE_GIT_CONFIG, ...argv], workspaceDir, gitEnv, grants, repository.commonDir, maxBytes, timeoutMs);
+    const network = argv[0] === "fetch" || argv[0] === "push";
+    const grants = { network, writable: repository.writable, hostFiles: host.files };
+    // commit-graph files are one more workspace-held parser fetch and push would feed with those grants.
+    const args = [...SAFE_GIT_CONFIG, ...(network ? ["-c", "core.commitGraph=false"] : []), ...argv];
+    const outcome = await spawnConfinedGit(args, workspaceDir, gitEnv, grants, repository.commonDir, maxBytes, timeoutMs);
+    if (!network) {
+      return outcome;
+    }
+    return outcome.exitCode === 0 ? { ...outcome, stderr: "" } : { exitCode: outcome.exitCode, stdout: Buffer.alloc(0), stderr: networkFailure(outcome.stderr) };
   } finally {
     await repository.dispose();
   }
 }
 
-export const runHostGit: HostGitRunner = async (argv, cwd, sourceEnv) => {
-  const outcome = await runOnWorkspace(argv, cwd, sourceEnv, GIT_STDOUT_MAX_BYTES, GIT_TIMEOUT_MS);
+// Every failure leaves as a typed refusal: a raw filesystem error from building or removing the view is POLICY_DENIED.
+async function runOnWorkspace(argv: readonly string[], workspaceDir: string, sourceEnv: EnvironmentLike, stateDir: string, maxBytes: number, timeoutMs: number): Promise<ProcessOutcome> {
+  try {
+    return await runIsolated(argv, workspaceDir, sourceEnv, stateDir, maxBytes, timeoutMs);
+  } catch (error: unknown) {
+    if (error instanceof RealmError) {
+      throw error;
+    }
+    throw makeRealmError("POLICY_DENIED");
+  }
+}
+
+export const runHostGit: HostGitRunner = async (argv, cwd, sourceEnv, stateDir) => {
+  const outcome = await runOnWorkspace(argv, cwd, sourceEnv, stateDir, GIT_STDOUT_MAX_BYTES, GIT_TIMEOUT_MS);
   return { exitCode: outcome.exitCode, stdout: outcome.stdout.toString("utf8"), stderr: outcome.stderr };
 };
 
@@ -346,8 +381,8 @@ export const runHostGit: HostGitRunner = async (argv, cwd, sourceEnv) => {
 // environment and configuration as the other host git commands. The ref is shape-checked by the caller (src/session/clean-room-stage.ts: it starts
 // with an alphanumeric, so it is never read as an option).
 // An unknown ref or a ref that does not name a commit is SCHEMA_INVALID; the output is the commit id alone, never trusted text.
-export async function runHostGitResolve(ref: string, workspaceDir: string, sourceEnv: EnvironmentLike): Promise<string> {
-  const result = await runHostGit(["rev-parse", "--verify", `${ref}^{commit}`], workspaceDir, sourceEnv);
+export async function runHostGitResolve(ref: string, workspaceDir: string, sourceEnv: EnvironmentLike, stateDir: string): Promise<string> {
+  const result = await runHostGit(["rev-parse", "--verify", `${ref}^{commit}`], workspaceDir, sourceEnv, stateDir);
   const commit = result.stdout.trim();
   if (result.exitCode !== 0 || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) {
     throw makeRealmError("SCHEMA_INVALID");
@@ -359,15 +394,15 @@ export async function runHostGitResolve(ref: string, workspaceDir: string, sourc
 const GIT_ARCHIVE_MAX_BYTES = 128 * 1024 * 1024;
 const GIT_ARCHIVE_TIMEOUT_MS = 100_000;
 
-export type HostGitArchiveRunner = (ref: string, workspaceDir: string, sourceEnv: EnvironmentLike) => Promise<Buffer>;
+export type HostGitArchiveRunner = (ref: string, workspaceDir: string, sourceEnv: EnvironmentLike, stateDir: string) => Promise<Buffer>;
 
 // Runs `git archive --format=tar <revision>` (the commit id the resolver returned) on the workspace's repository under
 // the same child environment and configuration as runHostGit. The command reads objects and writes nothing to the
 // repository or its worktree. The ref is shape-checked by the caller (src/session/clean-room-stage.ts);
 // `--end-of-options` keeps it a revision whatever it says. An unknown ref, an over-large archive and a hung git are
 // typed refusals, never partial output.
-export const runHostGitArchive: HostGitArchiveRunner = async (ref, workspaceDir, sourceEnv) => {
-  const outcome = await runOnWorkspace(["archive", "--format=tar", "--end-of-options", ref], workspaceDir, sourceEnv, GIT_ARCHIVE_MAX_BYTES, GIT_ARCHIVE_TIMEOUT_MS);
+export const runHostGitArchive: HostGitArchiveRunner = async (ref, workspaceDir, sourceEnv, stateDir) => {
+  const outcome = await runOnWorkspace(["archive", "--format=tar", "--end-of-options", ref], workspaceDir, sourceEnv, stateDir, GIT_ARCHIVE_MAX_BYTES, GIT_ARCHIVE_TIMEOUT_MS);
   if (outcome.exitCode !== 0) {
     throw makeRealmError("SCHEMA_INVALID");
   }

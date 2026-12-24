@@ -4,13 +4,16 @@
 // GIT_COMMON_DIR is the generated directory. Attribute files still apply, but can only select drivers the host
 // defines, and only fetch and push may execute a program at all (git-confinement.ts).
 //
+// The view lives under <stateDir>/git-views, which only the daemon's user may enter and no confined agent is granted:
+// a confined host agent can write the system temporary directory.
+//
 // Refused (POLICY_DENIED): a repository outside the bound root other than a linked worktree whose main repository records
-// this root, a symlinked .git, object alternates, and symlinks among the workspace-held repository files git reads or writes.
+// this root (and which neither lies inside the root nor contains it), a state directory overlapping the root or that
+// repository, a symlinked .git, object alternates, and symlinks among the workspace-held repository files git reads or writes.
 // These checks are early refusals. What holds at the time git uses a path is its Landlock confinement (git-confinement.ts).
 
 import { constants, type Stats } from "node:fs";
-import { lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
@@ -18,6 +21,7 @@ import { hasControlCharacter } from "../tools/git-remote.js";
 
 const POINTER_MAX_BYTES = 8192;
 const CONFIG_MAX_BYTES = 1024 * 1024;
+const VIEWS_DIRECTORY = "git-views";
 // The entries of the workspace's common directory git reaches through the generated one. config, hooks and the legacy
 // remotes/ and branches/ definitions are deliberately absent.
 const SHARED_ENTRIES: readonly string[] = ["objects", "refs", "packed-refs", "logs", "info", "shallow", "worktrees", "reftable"];
@@ -125,7 +129,9 @@ async function locate(root: string): Promise<{ readonly gitDir: string; readonly
   if (!(inside(root, gitDir) && inside(root, commonDir))) {
     // Outside the root only git's own linked-worktree registration is admitted: <common>/worktrees/<name> whose
     // gitdir file names this root's .git, compared without following it. The sandbox cannot write either side.
-    if (dirname(gitDir) !== join(commonDir, "worktrees")) {
+    // A root below a directory named "worktrees" can point .git and commondir at itself and its grandparent, so the
+    // gitdir must not be the sandbox's, nor the common directory an ancestor of the root.
+    if (inside(root, gitDir) || inside(commonDir, root) || dirname(gitDir) !== join(commonDir, "worktrees")) {
       throw makeRealmError("POLICY_DENIED");
     }
     const registered = await pointerValue(join(gitDir, "gitdir"), "", gitDir);
@@ -143,9 +149,9 @@ async function locate(root: string): Promise<{ readonly gitDir: string; readonly
     await assertNoSymlinks(join(gitDir, name), 0);
   }
   for (const name of SHARED_ENTRIES) {
-    // refs and logs are walked whole; objects, info and reftable one level
-    // in, so a symlinked child (e.g. info/attributes, F-17) is refused too.
-    await assertNoSymlinks(join(commonDir, name), name === "refs" || name === "logs" ? 32 : name === "objects" || name === "info" || name === "reftable" ? 1 : 0);
+    // Walked whole (objects/info, objects/pack and info/attributes, F-17, included): git can echo a line of whatever
+    // such a link names. worktrees holds other worktrees' gitdirs, which this call does not use.
+    await assertNoSymlinks(join(commonDir, name), name === "worktrees" ? 0 : 32);
   }
   return { gitDir, commonDir };
 }
@@ -241,20 +247,36 @@ async function ensureLogs(commonDir: string): Promise<void> {
   }
 }
 
-export async function isolateRepository(workspaceDir: string, listConfig: ConfigLister): Promise<IsolatedRepository | undefined> {
+// The daemon-private directory the views are made in. The state directory must be apart from every repository
+// directory git is granted, or the sandbox could rewrite a view.
+async function viewsDirectory(stateDir: string, repositoryDirs: readonly string[]): Promise<string> {
+  const state = await resolved(stateDir);
+  if (repositoryDirs.some((directory) => inside(directory, state) || inside(state, directory))) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  const views = join(state, VIEWS_DIRECTORY);
+  await mkdir(views, { mode: 0o700 }).catch((error: unknown) => {
+    if (errnoOf(error) !== "EEXIST") {
+      throw makeRealmError("POLICY_DENIED");
+    }
+  });
+  if ((await entryOf(views))?.isDirectory() !== true) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  await chmod(views, 0o700);
+  return views;
+}
+
+export async function isolateRepository(workspaceDir: string, stateDir: string, listConfig: ConfigLister): Promise<IsolatedRepository | undefined> {
   const root = await realpath(workspaceDir);
   const found = await locate(root);
   if (found === undefined) {
     return undefined;
   }
   const { gitDir, commonDir } = found;
-  const view = await realpath(await mkdtemp(join(tmpdir(), "realm-git-")));
+  const view = await mkdtemp(join(await viewsDirectory(stateDir, [root, commonDir]), "realm-git-"));
   const dispose = (): Promise<void> => rm(view, { recursive: true, force: true });
   try {
-    // A view inside the root would be the sandbox's to rewrite.
-    if (inside(root, view)) {
-      throw makeRealmError("POLICY_DENIED");
-    }
     const writable = [root, view, ...(inside(root, commonDir) ? [] : [commonDir])];
     const configPath = join(commonDir, "config");
     const info = await entryOf(configPath);

@@ -423,7 +423,7 @@ void test("a non-zero git exit is a done outcome carrying the exit code and stde
 
 void test("git round-trips a real scratch repo through the production runner", async (t) => {
   const h: Harness = makeHarness(t, {
-    gitRunner: (argv, cwd) => runHostGit(argv, cwd, process.env),
+    gitRunner: (argv, cwd) => runHostGit(argv, cwd, process.env, h.stateDir),
   });
   const git = (args: string[]): void => {
     const run = spawnSync("git", args, { cwd: h.ws, encoding: "utf8" });
