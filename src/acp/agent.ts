@@ -226,33 +226,20 @@ export async function runAcpAgent(options: AcpAgentOptions): Promise<void> {
     observe?.(message);
   };
   diagnose("realm acp agent listening: protocolVersion 1 over stdio");
-  // A stdout error ends the session with the same teardown as stdin EOF (docs/integration/acp.md Q5): destroying
-  // the input ends the read loop below, so the promise resolves while stdin may still be open.
-  let outputFailed = false;
-  const failOutput = (): void => {
-    if (outputFailed) {
-      return;
-    }
-    outputFailed = true;
-    diagnose("realm acp agent output stream failed");
-    try {
-      (input as unknown as { destroy?: () => void }).destroy?.();
-    } catch {
-      // The input is already gone; the loop ends on its own.
-    }
-  };
   const send: Sender = (message: RpcSuccess | RpcFailure): void => {
     try {
       output.write(`${JSON.stringify(message)}\n`);
     } catch {
-      failOutput();
+      // A failed write loses only this reply; a transient write error must not destroy the input.
     }
   };
   // The adapter decodes locally, so the caller's stream keeps its encoding and mode.
   const decoder = new StringDecoder("utf8");
   let buffer = "";
+  // Diagnose output failures only: destroying the input here would permanently tear down the session on a
+  // transient write error and discard buffered lines. The session ends when stdin closes.
   output.on("error", () => {
-    failOutput();
+    diagnose("realm acp agent output stream failed");
   });
   try {
     for await (const chunk of input) {
@@ -264,7 +251,7 @@ export async function runAcpAgent(options: AcpAgentOptions): Promise<void> {
       }
     }
     buffer += decoder.end();
-    if (!outputFailed && buffer.replace(/\r$/, "").trim() !== "") {
+    if (buffer.replace(/\r$/, "").trim() !== "") {
       await handleLine(buffer, dispatcher, send, diagnose);
     }
   } catch (error: unknown) {

@@ -590,16 +590,12 @@ async function dispatchMethod(ctx: Context, method: string, params: unknown): Pr
 }
 
 function writeReply(output: Writable, id: RpcId, reply: MethodReply): void {
-  // JSON.stringify never emits a raw newline, so every reply is one line (P5-D2). A failed write is a stdout
-  // error: destroying the output with the error raises the handler that ends the session (docs Q6).
+  // JSON.stringify never emits a raw newline, so every reply is one line (P5-D2). A failed write loses only
+  // this reply; it never tears down the session (a transient EAGAIN must not discard buffered lines).
   try {
     output.write(`${JSON.stringify({ jsonrpc: "2.0", id, ...reply })}\n`);
-  } catch (error: unknown) {
-    try {
-      output.destroy(error instanceof Error ? error : new Error("output write failed"));
-    } catch {
-      // Already destroyed; the output error handler still tears the session down.
-    }
+  } catch {
+    // Swallowed per-reply, as before: the output error handler only diagnoses.
   }
 }
 
@@ -657,39 +653,19 @@ export function createMcpServer(
 ): McpServer {
   const reader = createInterface({ input, crlfDelay: Number.POSITIVE_INFINITY });
   const ctx: Context = { dispatcher, diagnostics, session: { legacyVersion: undefined, rootsCapable: false, rootsRequested: false } };
-  let outputFailed = false;
-  let endRequested = false;
-  const pendingCalls = new Set<Promise<void>>();
-  const inFlightIds = new Set<string>();
-  const cancelledIds = new Set<string>();
-  const MAX_IN_FLIGHT = 64;
   let resolveClosed: () => void = () => undefined;
   let rejectClosed: (error: Error) => void = () => undefined;
   const closed = new Promise<void>((resolve, reject) => {
     resolveClosed = resolve;
     rejectClosed = reject;
   });
-  // A stdout error ends the session like stdin EOF, with the same teardown (docs/integration/mcp.md Q6):
-  // close the reader and destroy the input so the loop ends and `closed` resolves while stdin stays open.
+  // Diagnose output failures only: a transient write error must not close the reader or discard buffered
+  // lines. writeReply swallows per-reply failures; the session ends when stdin closes.
   output.on("error", () => {
-    if (outputFailed) {
-      return;
-    }
-    outputFailed = true;
     try {
       diagnostics.write("mcp: output stream failed\n");
     } catch {
       // The diagnostics stream is the broken one; nothing more can be reported.
-    }
-    try {
-      input.destroy();
-    } catch {
-      // The input is already gone.
-    }
-    try {
-      reader.close();
-    } catch {
-      // The reader is already closed.
     }
   });
 
@@ -706,14 +682,9 @@ export function createMcpServer(
   // against shared driver state. Sequential clients therefore observe the same results as before concurrency.
   const notified = (method: string, params: unknown): void => {
     if (method === "notifications/cancelled") {
-      // Suppress the named in-flight call's reply; the call itself is not aborted (no dispatcher abort).
-      const named = isRecord(params) ? (params["requestId"] ?? params["id"]) : undefined;
-      if (named !== undefined) {
-        const key = JSON.stringify(named);
-        if (inFlightIds.has(key)) {
-          cancelledIds.add(key);
-        }
-      }
+      // No-op under sequential handling: the call it names has already finished (lines are read in order)
+      // or, if still running, cannot be aborted (the dispatcher has no abort) and its reply is still sent.
+      void params;
       return;
     }
     if (method === "notifications/initialized" && ctx.session.rootsCapable && !ctx.session.rootsRequested && options.onWorkspaceRoots !== undefined) {
@@ -744,11 +715,8 @@ export function createMcpServer(
     if (ctx.session.legacyVersion === undefined) {
       reportRoots([]);
     }
-    const reply = await dispatchMethod(ctx, method, params);
-    if (method === "tools/call" && cancelledIds.has(JSON.stringify(id))) {
-      return;
-    }
-    writeReply(output, id, reply);
+    // Sequential: every method, tools/call included, is awaited in arrival order.
+    writeReply(output, id, await dispatchMethod(ctx, method, params));
   };
 
   const run = async (): Promise<void> => {
@@ -758,34 +726,10 @@ export function createMcpServer(
         if (read === null) {
           continue;
         }
-        if (outputFailed) {
-          break;
-        }
         if (read.kind === "roots") {
           reportRoots(read.uris);
-        } else if (read.request.method === "initialize") {
-          // `initialize` alone is an ordering barrier: it settles before any later line is handled.
-          await handle(read.request);
-        } else if (read.request.method === "tools/call") {
-          // Calls run concurrently (replies may complete out of order), bounded at 64 in flight;
-          // reading pauses beyond that until a slot frees. ping/tools/list/notifications are
-          // handled while a call runs because they are not awaited here.
-          while (pendingCalls.size >= MAX_IN_FLIGHT && !outputFailed && !endRequested) {
-            await Promise.race(pendingCalls);
-          }
-          if (outputFailed || endRequested) {
-            break;
-          }
-          const key = JSON.stringify(read.request.id);
-          inFlightIds.add(key);
-          const task = handle(read.request).finally(() => {
-            pendingCalls.delete(task);
-            inFlightIds.delete(key);
-            cancelledIds.delete(key);
-          });
-          pendingCalls.add(task);
         } else {
-          void handle(read.request);
+          await handle(read.request);
         }
       }
     } catch {
@@ -794,11 +738,7 @@ export function createMcpServer(
       return;
     }
     // Stdin ended without an answer on any other path: the exactly-once report still happens, with no roots.
-    // On a clean EOF, drain in-flight calls so their replies are sent before `closed` resolves; on a
-    // stdout-error teardown (or close()) do not wait on calls that can no longer be answered.
-    if (!outputFailed && !endRequested) {
-      await Promise.allSettled([...pendingCalls]);
-    }
+    // Sequential handling means no call is in flight here, so no reply is dropped on close.
     reportRoots([]);
     resolveClosed();
   };
@@ -806,7 +746,6 @@ export function createMcpServer(
   return {
     closed,
     close: () => {
-      endRequested = true;
       reader.close();
     },
   };

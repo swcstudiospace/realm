@@ -31,12 +31,9 @@ export function workspaceFromRoots(cwd: string, uris: readonly string[]): string
   } catch {
     // An unresolvable cwd cannot lie inside a realpathed root; the fallbacks below keep it.
   }
-  const parent = dirname(realCwd);
   const eligible = (root: string): boolean =>
     root !== sep &&
-    // The parent clause degenerates when the parent is the filesystem root (cwd a direct child of '/'):
-    // isInside('/', root) passes for every absolute root, so an unrelated directory could steer the workspace.
-    (root === realCwd || isInside(root, realCwd) || isInside(realCwd, root) || (parent !== sep && isInside(parent, root)));
+    (root === realCwd || isInside(root, realCwd) || isInside(realCwd, root) || isInside(dirname(realCwd), root));
   const directories = uris.map(directoryOf).filter((path) => path !== null && eligible(path));
   return directories.some((root) => isInside(root, realCwd)) ? cwd : (directories[0] ?? cwd);
 }

@@ -102,8 +102,8 @@ export function toolListResult(era: McpEra, tools: readonly McpToolDescriptor[])
 
 // A tool that ran. The outcome is the structured result; the same JSON is serialised into a text block because a
 // host shows `content` to the model and the specification asks for the serialised form beside `structuredContent`.
-// A found read's frozen byte `content` is presented as a string in both forms, with `encoding` naming its form
-// (present.ts); the same string is also carried in an additive `text` field.
+// A found read keeps its frozen byte `content` in both forms and gains additive text/encoding fields (present.ts),
+// so a client decoding bytes is unaffected.
 // A refused outcome is a tool failure the model must be able to see, so it carries isError. The ToolOutcome itself
 // is the frozen contract and the ACP surface returns the same presented form; its refused variant gained an optional, additive
 // causeCode (present only when the refusing error carried a cause), which this result then shows in structuredContent.

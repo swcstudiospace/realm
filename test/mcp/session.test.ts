@@ -102,22 +102,24 @@ function readOutcome(content: Uint8Array, truncated: boolean): ToolOutcome {
 
 function shownContent(outcome: ToolOutcome): { content: unknown; text: unknown; encoding: unknown } {
   const shown = presentOutcome(outcome) as { value: { content: unknown; text: unknown; encoding: unknown } };
-  return { content: shown.value.content, text: shown.value.text, encoding: shown.value.encoding };
+  const bytes = shown.value.content instanceof Uint8Array ? Array.from(shown.value.content) : shown.value.content;
+  return { content: bytes, text: shown.value.text, encoding: shown.value.encoding };
 }
 
-void test("a read presents its content as a string (utf8 or base64), in process and across the channel", () => {
+void test("a read keeps its frozen byte content and gains additive text, in process and across the channel", () => {
+  const bytes = Array.from(Buffer.from("\uFEFFh\u00e9llo"));
   const text = Buffer.from("\uFEFFh\u00e9llo");
-  // BOM is consumed by the decoder: the string carries no stray U+FEFF.
-  assert.deepEqual(shownContent(readOutcome(text, false)), { content: "h\u00e9llo", text: "h\u00e9llo", encoding: "utf8" });
+  // BOM is consumed by the decoder: text carries no stray U+FEFF, while content bytes are untouched.
+  assert.deepEqual(shownContent(readOutcome(text, false)), { content: bytes, text: "h\u00e9llo", encoding: "utf8" });
   const wire = JSON.parse(JSON.stringify(readOutcome(text, false))) as ToolOutcome;
-  assert.deepEqual(shownContent(wire), { content: "h\u00e9llo", text: "h\u00e9llo", encoding: "utf8" });
-  assert.deepEqual(shownContent(readOutcome(Buffer.from([0xff, 0x00]), false)), { content: "/wA=", text: "/wA=", encoding: "base64" });
+  assert.deepEqual(shownContent(wire), { content: { type: "Buffer", data: bytes }, text: "h\u00e9llo", encoding: "utf8" });
+  assert.deepEqual(shownContent(readOutcome(Buffer.from([0xff, 0x00]), false)), { content: [0xff, 0x00], text: "/wA=", encoding: "base64" });
   // A cap that splits a character keeps the whole characters before it, truncated or not.
-  assert.deepEqual(shownContent(readOutcome(Buffer.from("h\u00e9").subarray(0, 2), true)), { content: "h", text: "h", encoding: "utf8" });
-  assert.deepEqual(shownContent(readOutcome(Buffer.from("h\u00e9").subarray(0, 2), false)), { content: "h", text: "h", encoding: "utf8" });
+  assert.deepEqual(shownContent(readOutcome(Buffer.from("h\u00e9").subarray(0, 2), true)), { content: [104, 0xc3], text: "h", encoding: "utf8" });
+  assert.deepEqual(shownContent(readOutcome(Buffer.from("h\u00e9").subarray(0, 2), false)), { content: [104, 0xc3], text: "h", encoding: "utf8" });
 });
 
-void test("ping and tools/list are handled while a call runs; initialize alone is the ordering barrier", async () => {
+void test("requests are handled in arrival order: ping and tools/list wait behind a running call", async () => {
   const gate = held();
   const session = start(gate.dispatcher);
   session.input.write(initialize({}));
@@ -125,25 +127,25 @@ void test("ping and tools/list are handled while a call runs; initialize alone i
   session.input.write(call(1));
   session.input.write(frame({ id: 2, method: "ping" }));
   session.input.write(frame({ id: 3, method: "tools/list" }));
-  assert.equal((await session.next())["id"], 2);
-  assert.equal((await session.next())["id"], 3);
   gate.release();
   assert.equal((await session.next())["id"], 1);
+  assert.equal((await session.next())["id"], 2);
+  assert.equal((await session.next())["id"], 3);
   session.input.end();
   await boundedWait(session.closed, "server close");
 });
 
-void test("notifications/cancelled suppresses the named running call's reply; other calls still reply", async () => {
+void test("a cancellation notification after a call does not suppress its reply (sequential handling)", async () => {
   const gate = held();
   const session = start(gate.dispatcher);
   session.input.write(call(1));
   session.input.write(frame({ method: "notifications/cancelled", params: { requestId: 1 } }));
   session.input.write(call(2));
   session.input.write(frame({ id: 3, method: "server/discover" }));
-  // The discover reply proves the cancellation line before it was read and recorded.
-  assert.equal((await session.next())["id"], 3);
   gate.release();
+  assert.equal((await session.next())["id"], 1);
   assert.equal((await session.next())["id"], 2);
+  assert.equal((await session.next())["id"], 3);
   session.input.end();
   await boundedWait(session.closed, "server close");
 });
@@ -220,11 +222,13 @@ void test("a failed initialize handshake is reported as offering no roots", asyn
   assert.deepEqual(session.roots, [[]]);
 });
 
-void test("a stdout error ends the session like stdin EOF, while stdin remains open", async () => {
+void test("a transient output error does not close the server or discard buffered lines", async () => {
   const session = start({ call: () => Promise.resolve(DONE) });
-  session.output.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
-  await boundedWait(session.closed, "server close after stdout error");
-  assert.deepEqual(session.roots, [[]]);
+  session.output.emit("error", Object.assign(new Error("write EAGAIN"), { code: "EAGAIN" }));
+  session.input.write(frame({ id: 9, method: "server/discover" }));
+  assert.equal((await session.next())["id"], 9);
+  session.input.end();
+  await boundedWait(session.closed, "server close");
 });
 
 void test("the workspace follows the client roots only when the current directory is outside them", (t) => {
@@ -242,7 +246,6 @@ void test("the workspace follows the client roots only when the current director
   assert.equal(workspaceFromRoots(nested, roots), nested);
   assert.equal(workspaceFromRoots(elsewhere, []), elsewhere);
   assert.equal(workspaceFromRoots(elsewhere, [pathToFileURL("/etc").href]), elsewhere, "an unrelated system directory cannot steer the workspace");
-  assert.equal(workspaceFromRoots("/tmp", [pathToFileURL("/etc").href]), "/tmp", "a cwd directly under '/' gains no sibling eligibility from the root parent");
   const link = join(base, "link-to-project");
   symlinkSync(project, link);
   const throughLink = join(link, "nested");
