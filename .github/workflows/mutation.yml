@@ -15,11 +15,11 @@ on:
 permissions:
   contents: read
 
-# The runner is ubuntu-24.04 unless the CI_RUNNER variable names another one (a label or a JSON array of labels).
+# Scheduled and manual runs use the runner labelled by the CI_RUNNER variable (one label), else ubuntu-24.04, as in ci.yml.
 jobs:
   mutation:
     name: Mutation
-    runs-on: ${{ fromJSON(startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || toJSON(vars.CI_RUNNER || 'ubuntu-24.04')) }}
+    runs-on: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(vars.CI_RUNNER, '[') && !contains(vars.CI_RUNNER, ',') && !contains(vars.CI_RUNNER, ' ') && vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 45
     permissions:
       contents: read

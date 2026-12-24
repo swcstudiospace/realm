@@ -22,7 +22,7 @@ jobs:
     name: Breaking change marker
     # Fork pull requests are skipped, as in ci.yml: this repository's own code is the only code that runs.
     if: github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON(startsWith(vars.CI_RUNNER, '[') && vars.CI_RUNNER || toJSON(vars.CI_RUNNER || 'ubuntu-24.04')) }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
