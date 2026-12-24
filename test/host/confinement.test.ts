@@ -181,6 +181,7 @@ void test("confinement rules: Muse config defaults under home when omitted", () 
     stateDir: STATE_DIR,
     controlSocket: CONTROL_SOCKET,
     home: HOME,
+    tmpDir: TMP_DIR,
     landlockAbi: LANDLOCK_ABI_UNIX_CONNECT_MIN,
   });
   assert.equal(rules.readOnly.includes(MUSE_CONFIG_DIR), true);
@@ -983,6 +984,39 @@ void test("confined launcher: RW /dev/tty restores the tolerated ENXIO path with
     assert.equal(granted.stderr.includes("landlock-launch:"), false, granted.stderr);
     assert.match(granted.stderr, /No such device or address/);
     assert.equal(granted.stderr.includes("Permission denied"), false, granted.stderr);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+void test("confined launcher: a /dev/tty opened under confinement takes no device ioctl", (t) => {
+  if (spawnSync("cc", ["--version"]).status !== 0 || spawnSync("script", ["-qec", "true", "/dev/null"]).status !== 0) {
+    t.skip("needs a C compiler and util-linux script for a controlling terminal");
+    return;
+  }
+  const home = mkdtempSync(join(process.cwd(), ".confinement-ioctlprobe-"));
+  try {
+    const launcher = join(home, "landlock-launch");
+    const source = join(process.cwd(), "src/host/confinement/landlock-launch/landlock-launch.c");
+    const build = spawnSync("cc", ["-O2", "-Wall", "-Wextra", "-o", launcher, source], { encoding: "utf8" });
+    if (build.status !== 0) {
+      t.skip(`launcher compile failed: ${build.stderr.slice(0, 200)}`);
+      return;
+    }
+    const probe = spawnSync(launcher, ["--probe-abi"], { encoding: "utf8" });
+    if (probe.status !== 0 || !(Number.parseInt(probe.stdout.trim(), 10) >= 5)) {
+      t.skip("device ioctl confinement needs Landlock ABI 5");
+      return;
+    }
+    const rulesPath = join(home, "rules.txt");
+    writeFileSync(rulesPath, "RO /\nRW /dev/tty\n");
+    // stty -F opens the device itself, then asks for its attributes by ioctl.
+    const run = spawnSync("script", ["-qec", `'${launcher}' '${rulesPath}' stty -F /dev/tty`, "/dev/null"], {
+      encoding: "utf8",
+    });
+    assert.notEqual(run.status, 0, run.stdout);
+    assert.notEqual(run.status, 97, run.stdout);
+    assert.match(run.stdout, /Permission denied/);
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
