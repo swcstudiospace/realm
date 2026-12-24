@@ -122,67 +122,50 @@ function availableOf(input: ConfinementInput) {
   return result;
 }
 
-void test("confinement rules: unix CONNECT needs Landlock ABI 5 or later", () => {
-  assert.equal(LANDLOCK_ABI_UNIX_CONNECT_MIN, 5);
+void test("confinement rules: unix CONNECT needs Landlock ABI 9 or later", () => {
+  assert.equal(LANDLOCK_ABI_UNIX_CONNECT_MIN, 9);
   const atMin = availableOf(BASE_INPUT);
   assert.deepEqual(atMin.rules.connect, [CONTROL_SOCKET]);
   assert.equal(atMin.landlockAbi, LANDLOCK_ABI_UNIX_CONNECT_MIN);
   assert.equal(atMin.connect, true);
 });
 
-void test("confinement rules: ABI above 5 builds exactly the ABI 5 rules", () => {
+void test("confinement rules: ABI above 9 builds exactly the ABI 9 rules", () => {
   const atMin = rulesOf(BASE_INPUT);
-  const above = availableOf({ ...BASE_INPUT, landlockAbi: 7 });
+  // ABI 10 (kernel 7.2), where network bit 0x4 means UDP bind: the CONNECT leg is unchanged.
+  const above = availableOf({ ...BASE_INPUT, landlockAbi: 10 });
   assert.deepEqual(above.rules, atMin);
   assert.equal(renderConfinementRulesFile(above.rules), renderConfinementRulesFile(atMin));
   assert.equal(above.connect, true);
 });
 
-void test("confinement rules: ABI below 5 adapts — identical rules minus the CONNECT leg, profile surfaced", () => {
-  const result = availableOf({ ...BASE_INPUT, landlockAbi: 4 });
-  // The reduced profile is surfaced on the result, never silent.
-  assert.equal(result.landlockAbi, 4);
-  assert.equal(result.connect, false);
-  assert.deepEqual(result.rules.connect, []);
-  // Every other grant is byte-for-byte the ABI >= 5 grant set.
+void test("confinement rules: ABI below 9 adapts — identical rules minus the CONNECT leg, profile surfaced", () => {
   const full = rulesOf(BASE_INPUT);
-  assert.deepEqual(result.rules.readWrite, full.readWrite);
-  assert.deepEqual(result.rules.readOnly, full.readOnly);
-  assert.deepEqual(result.rules.refer, full.refer);
-  const rendered = renderConfinementRulesFile(result.rules);
-  assert.equal(rendered.includes("CONNECT"), false);
-  assert.equal(rendered, renderConfinementRulesFile(full).replace(`CONNECT ${CONTROL_SOCKET}\n`, ""));
+  // Neither an old kernel nor kernel 7.0 (ABI 8) has the right, whatever a probe claims.
+  for (const landlockAbi of [4, 8]) {
+    const result = availableOf({ ...BASE_INPUT, landlockAbi });
+    // The reduced profile is surfaced on the result, never silent.
+    assert.equal(result.landlockAbi, landlockAbi);
+    assert.equal(result.connect, false);
+    assert.deepEqual(result.rules.connect, []);
+    // Every other grant is byte-for-byte the full grant set.
+    assert.deepEqual(result.rules.readWrite, full.readWrite);
+    assert.deepEqual(result.rules.readOnly, full.readOnly);
+    assert.deepEqual(result.rules.refer, full.refer);
+    const rendered = renderConfinementRulesFile(result.rules);
+    assert.equal(rendered.includes("CONNECT"), false);
+    assert.equal(rendered, renderConfinementRulesFile(full).replace(`CONNECT ${CONTROL_SOCKET}\n`, ""));
+  }
 });
 
-void test("confinement rules: ABI >= 5 with the CONNECT right probed present keeps the leg at any higher ABI", () => {
-  const above = availableOf({ ...BASE_INPUT, landlockAbi: 8, landlockConnectUnix: true });
-  assert.equal(above.landlockAbi, 8);
-  assert.equal(above.connect, true);
-  assert.deepEqual(above.rules, rulesOf(BASE_INPUT));
-});
-
-void test("confinement rules: ABI >= 5 without the CONNECT right adapts — identical rules minus the CONNECT leg, profile surfaced", () => {
-  // The Texas shape: kernel 7.0 reports ABI 8 but mainline Landlock implements no
-  // unix-socket CONNECT right, so the probe reports the right absent. Inferring the
-  // right from the ABI number would build rules whose ruleset creation the kernel
-  // refuses with EINVAL; the leg is dropped instead, exactly as on an ABI < 5 host.
-  const result = availableOf({ ...BASE_INPUT, landlockAbi: 8, landlockConnectUnix: false });
-  assert.equal(result.landlockAbi, 8);
+void test("confinement rules: ABI >= 9 without the CONNECT right adapts the same way", () => {
+  const result = availableOf({ ...BASE_INPUT, landlockConnectUnix: false });
+  assert.equal(result.landlockAbi, LANDLOCK_ABI_UNIX_CONNECT_MIN);
   assert.equal(result.connect, false);
-  assert.deepEqual(result.rules.connect, []);
-  const full = rulesOf(BASE_INPUT);
-  assert.deepEqual(result.rules.readWrite, full.readWrite);
-  assert.deepEqual(result.rules.readOnly, full.readOnly);
-  assert.deepEqual(result.rules.refer, full.refer);
-  const rendered = renderConfinementRulesFile(result.rules);
-  assert.equal(rendered.includes("CONNECT"), false);
-  assert.equal(rendered, renderConfinementRulesFile(full).replace(`CONNECT ${CONTROL_SOCKET}\n`, ""));
-  // The reduced grant set is byte-for-byte the ABI < 5 grant set.
-  const belowMin = availableOf({ ...BASE_INPUT, landlockAbi: 4 });
-  assert.deepEqual(result.rules, belowMin.rules);
+  assert.deepEqual(result.rules, availableOf({ ...BASE_INPUT, landlockAbi: 4 }).rules);
 });
 
-void test("confinement rules: no probe result on an ABI >= 5 host drops the leg (the right is never inferred)", () => {
+void test("confinement rules: no probe result on an ABI >= 9 host drops the leg (the right is never inferred)", () => {
   const result = availableOf({
     root: ROOT,
     stateDir: STATE_DIR,

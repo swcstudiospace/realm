@@ -50,19 +50,24 @@ The broker is the byte proxy between the confined agent and the daemon
 process listens on a per-session socket and, for every accepted
 connection, dials the daemon control socket and pipes the bytes both
 ways. Nothing is parsed: the daemon's per-frame capability gate stays
-the only protocol check. Where the kernel implements the Landlock unix
-CONNECT right (Landlock ABI 5 or later, confirmed by a probe of the right
+the only protocol check. Where the kernel can restrict unix-socket connect
+(Landlock ABI 9, Linux 7.1 or later, confirmed by a probe of the right
 itself) the confined agent holds a CONNECT grant for the broker path only,
 never for the daemon socket, so the broker process, outside the confined
-tree, is the sole dialer of the daemon. Below ABI 5, or on a kernel that
-reports ABI 5 or later without the right (mainline Landlock has none),
-there is no CONNECT leg and the broker is advisory only: Landlock does not
-restrict unix-socket connect there, and the daemon's capability gate is the
-control. The owner accepted this reduced profile (2026-12-15, extended
-2026-12-23) rather than refusing every session on such hosts. The admission
-audit line records the probed ABI and `landlockConnect: false`, so the
-reduced profile is visible, never silent. A broker start failure or a
-failed probe fails the session closed.
+tree, is the sole dialer of the daemon; other unix sockets created outside
+the confined tree, by path or abstract name, are refused. On an earlier
+kernel there is no CONNECT leg and the broker is advisory only: Landlock
+does not restrict unix-socket connect there, and the daemon's capability
+gate is the control. The owner accepted this reduced profile (2026-12-15,
+extended 2026-12-23) rather than refusing every session on such hosts. The
+admission audit line records the probed ABI and `landlockConnect: false`,
+so the reduced profile is visible, never silent. A broker start failure or
+a failed probe fails the session closed.
+
+The launcher sets `no_new_privs` before it applies the ruleset, which
+Landlock requires of an unprivileged process. Nothing in the session gains
+privilege through a setuid or file-capability binary, so `sudo` does not
+work inside it.
 
 ## Operator setup
 
@@ -145,7 +150,7 @@ not canonicalize refuses the session.
   exact `egressAllow` rule naming the literal tailnet address and port
   (see the `muse-ssh` snippet and `docs/policy-reference.md`). The
   confined agent's only unix-socket CONNECT grant is the broker path,
-  where the kernel implements the right. Tailnet peers, including the machine running the Muse
+  where the kernel can restrict unix-socket connect. Tailnet peers, including the machine running the Muse
   app, are reachable from the host side of this flow, never from inside
   the sandbox unless an exact egress rule names them.
 - Residual, stated in the snippet and unchanged by the pin form:
