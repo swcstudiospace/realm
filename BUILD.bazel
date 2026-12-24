@@ -51,6 +51,34 @@ genrule(
     cmd = "cp $< $@",
 )
 
+# eslint.config.js is part of the repository's `tsc --noEmit` type-check, so
+# it is type-checked here the same way, apart from the emitting compile below.
+ts_project(
+    name = "eslint_config",
+    srcs = [
+        "eslint.config.js",
+        "package.json",
+    ],
+    tsconfig = "tsconfig.eslint.bazel.json",
+    transpiler = "tsc",
+    allow_js = True,
+    no_emit = True,
+    deps = [
+        ":node_modules/@eslint/js",
+        ":node_modules/@types/node",
+        # The typescript-eslint declarations import "typescript".
+        ":node_modules/typescript",
+        ":node_modules/typescript-eslint",
+    ],
+)
+
+# The planning records: by far the largest tree, read only by the docs and
+# integration suites, so only those targets copy it.
+filegroup(
+    name = "planning_records",
+    srcs = glob([".planning/**"]),
+)
+
 # The whole TypeScript tree (src/ + test/), compiled exactly as the
 # repository's tsconfig specifies (mirrored via tsconfig.bazel.json, which
 # only adds the composite/declaration flags ts_project requires). This is
@@ -78,8 +106,9 @@ ts_project(
     # Bazel, the tests read the repository tree itself at runtime — the
     # .ts sources, docs, kit, adapters, sandbox and release assets, the
     # scripts tree and .github/workflows. The data set is therefore the
-    # tree, minus the launcher source directory (its runfiles path is the
-    # compiled binary) and any node_modules.
+    # tree, minus the planning records (:planning_records), the launcher
+    # source directory (its runfiles path is the compiled binary) and any
+    # node_modules.
     data = glob(
         [
             "src/**",
@@ -91,9 +120,8 @@ ts_project(
             "release/**",
             "scripts/**",
             ".github/**",
-            # The docs/scripts suites audit the repository's own planning
-            # records and root documents as they exist in the checkout.
-            ".planning/**",
+            # The docs/scripts suites audit the repository's own root
+            # documents as they exist in the checkout.
             ".agents/**",
             "assets/**",
             "licenses/**",
@@ -198,7 +226,10 @@ _AREAS = [
     entry_point = "bazel/run_area_tests.mjs",
     size = "large",
     timeout = "long",
-    data = [":ts"],
+    data = [
+        "bazel/runfiles_bridge.mjs",
+        ":ts",
+    ] + ([":planning_records"] if area == "docs" else []),
 ) for area in _AREAS]
 
 # The integration area is the repository's own test:integration suite: it
@@ -215,7 +246,11 @@ js_test(
     size = "large",
     timeout = "long",
     tags = ["manual"],
-    data = [":ts"],
+    data = [
+        "bazel/runfiles_bridge.mjs",
+        ":planning_records",
+        ":ts",
+    ],
 )
 
 # The scripts/**/*.test.mjs suite (the repository's test:scripts), run by
@@ -242,6 +277,7 @@ js_test(
         "licenses/**",
         "*.md",
     ]) + [
+        "bazel/runfiles_bridge.mjs",
         "package.json",
         "tsconfig.json",
         # Root files the check scripts and the ci.yml release steps read

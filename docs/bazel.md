@@ -15,7 +15,7 @@ tooling (npm, the repository's own test scripts, the legacy CI) keeps working un
 | `BUILD.bazel` | All targets (this is a single-package repository). |
 | `bazel/` | Shared test scaffolding (smoke tests, suite runners). |
 | `pnpm-lock.yaml` | Generated lockfile that exists only for the rules_js translation (see below). |
-| `tsconfig.bazel.json` | The Bazel-only tsconfig (see below). |
+| `tsconfig.bazel.json`, `tsconfig.eslint.bazel.json` | The Bazel-only tsconfigs (see below). |
 
 ## Run locally
 
@@ -37,15 +37,17 @@ and must not be committed.
   lands under `dist/`, exactly as the repository's build lays it out, and the per-area test targets run
   over it. Non-TypeScript files ride along as data: this suite is a whole-tree suite — the tests read the
   repository tree itself at runtime (sources, docs, kit, adapters, sandbox and release assets, the scripts
-  tree, `.github/workflows`, `.planning`), so the target's data set is the tree.
+  tree, `.github/workflows`), so the target's data set is the tree. `.planning`, the largest part of it, is a
+  separate `//:planning_records` filegroup that only the `docs`, `integration` and scripts targets take.
 - **The native Landlock launcher** is compiled from its C source by a `cc_binary` with the same flags the
   repository's own build uses (`cc -O2 -Wall -Wextra`, per `scripts/build/build-launcher.mjs`) and placed
   at the exact path the compiled code resolves: `dist/src/host/confinement/landlock-launch`.
 - **Node** is the hermetic rules_nodejs toolchain at 22.22.1 (the `package.json` engines floor is
   >=22.13.0; 22.x is the primary CI matrix version). **TypeScript** is 6.0.3, the version the lockfile
   pins.
-- **`tsconfig.bazel.json`** mirrors `tsconfig.json` exactly, adding only the flags `ts_project` requires
-  (`composite`, `declaration`). It does not `extends` the base file: the `ts_project` validator resolves
+- **`tsconfig.bazel.json`** mirrors `tsconfig.json`, adding only the flags `ts_project` requires
+  (`composite`, `declaration`). `eslint.config.js` is type-checked by `//:eslint_config` with
+  `tsconfig.eslint.bazel.json`, which does not emit. It does not `extends` the base file: the `ts_project` validator resolves
   `extends` relative to the output tree, where the base file is not staged. Keep it in step with
   `tsconfig.json`. `package.json` is among the `ts_project` sources so `tsc` can read `"type": "module"`
   from it inside the compile action.
@@ -66,19 +68,19 @@ pnpm import   # writes pnpm-lock.yaml from package-lock.json
 
 ## The suite runners
 
-`bazel/run_area_tests.mjs` (per-area targets) and `bazel/run_scripts_tests.mjs` (`//:test_scripts`) bridge
-three measured mismatches between a Bazel runfiles tree and the real checkout this suite expects, without
-changing any test:
+`bazel/run_area_tests.mjs` (per-area targets) and `bazel/run_scripts_tests.mjs` (`//:test_scripts`) share
+`bazel/runfiles_bridge.mjs`, which bridges three measured mismatches between a Bazel runfiles tree and the
+real checkout this suite expects, without changing any test:
 
-1. They re-exec under the real Node binary when `process.execPath` is the rules_js launcher shim, and
-   prepend a `node` shim directory to `PATH` — subprocesses that resolve `node` through `PATH` with a
+1. It re-execs under the real Node binary when `process.execPath` is the rules_js launcher shim, and
+   prepends a `node` shim directory to `PATH` — subprocesses that resolve `node` through `PATH` with a
    scrubbed environment (the ci.yml release steps build exactly such an environment) otherwise run the
    shim and die on its unbound `JS_BINARY__*` variables.
-2. They run the suite from a dereferenced, writable copy of the runfiles tree under `TEST_TMPDIR`:
+2. It runs the suite from a dereferenced, writable copy of the runfiles tree under `TEST_TMPDIR`:
    runfiles entries are read-only symlinks, and this suite writes into its tree and refuses any host path
-   that passes through a symlink. `node_modules` stays a symlink; it is only read through module
-   resolution.
-3. They pin umask 022: the confinement tests trip the broker privacy check when state directories are
+   that passes through a symlink. Each run copies into a new directory and fails if any part of the copy
+   fails. `node_modules` stays a symlink; it is only read through module resolution.
+3. It pins umask 022: the confinement tests trip the broker privacy check when state directories are
    group-writable (measured: `test/cli` is 504 pass / 9 fail under umask 0002, 513 pass / 0 fail under
    umask 022).
 
@@ -87,8 +89,9 @@ changing any test:
 | Target | What it runs |
 | --- | --- |
 | `//:bazel_smoke`, `//:node_smoke` | Baseline smoke tests (shell; Node version floor). |
+| `//:eslint_config` | Type-check of `eslint.config.js`; `//:eslint_config_typecheck_test` runs it under `bazel test`. |
 | `//:ts` | The whole-tree `tsc` compile (library target; the test targets consume it). |
-| `//:test_<area>` (41 targets) | One `node --test` target per `test/<area>` directory, over the compiled output. All green at introduction. |
+| `//:test_<area>` (40 targets) | One `node --test` target per `test/<area>` directory, over the compiled output. All green at introduction. |
 | `//:test_scripts` | The `scripts/**/*.test.mjs` suite. Baseline 639 pass / 0 fail; green at introduction. |
 
 ## Declared manual at introduction
@@ -102,7 +105,7 @@ changing any test:
 Not targeted: `site/` (its own package, lockfile and CI job; excluded in `.bazelignore`) and
 `adapters/prime-agent` (no test target; its files ride along as data where the suite reads them).
 
-A note on parallelism: a full `bazelisk test //...` runs all 43 targets concurrently; on a loaded host,
+A note on parallelism: a full `bazelisk test //...` runs all 44 test targets concurrently; on a loaded host,
 individual timing-sensitive tests can fail on contention alone (observed once at introduction: one test
 each in daemon, host and support, all green on the immediate re-run). The introduction receipt is the
 full-run exit code with that re-run recorded.
@@ -124,13 +127,13 @@ lockfile is stale.
 
 ## CI
 
-The Bazel CI workflow is introduced estate-wide by the programme's CI wave; until it lands, the legacy CI
-is the covering gate. When it lands it will check out with `persist-credentials: false`, set up Bazel with
-a pinned `bazel-contrib/setup-bazel`, check the lockfile, then run `bazel build //... --config=ci` and
-`bazel test //... --config=ci`, with actions pinned to full commit SHAs.
+`.github/workflows/bazel.yml` runs on pull requests from this repository and on pushes to `main`. It checks
+out with `persist-credentials: false`, sets up Bazel with a pinned `bazel-contrib/setup-bazel`, checks the
+lockfile, then runs `bazel build //... --config=ci` and `bazel test //... --config=ci`, with actions pinned
+to full commit SHAs. The existing `ci.yml` is unchanged.
 
 ## Status
 
-Introduced in one change: the whole-tree compile, the native launcher, 41 per-area test targets, the
-scripts suite target, and the two smoke targets — 43 test targets in `//...`, all passing at introduction,
-with `//:test_integration` the single declared-manual exclusion above.
+Introduced in one change: the whole-tree compile, the native launcher, 40 per-area test targets, the
+scripts suite target, the two smoke targets and the `eslint.config.js` type-check — 44 test targets in
+`//...`, with `//:test_integration` the single declared-manual exclusion above.

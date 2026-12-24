@@ -1,6 +1,7 @@
 // Bazel-only tsconfig for the //:ts ts_project target. It mirrors
-// tsconfig.json exactly, adding only the two flags ts_project requires
-// (composite, declaration). It does NOT extend tsconfig.json: the
+// tsconfig.json, adding the two flags ts_project requires (composite,
+// declaration) and leaving eslint.config.js to //:eslint_config
+// (tsconfig.eslint.bazel.json). It does NOT extend tsconfig.json: the
 // ts_project options validator resolves "extends" relative to the output
 // tree, where the base file is not staged. Keep this file in step with
 // tsconfig.json — see docs/bazel.md.
@@ -30,6 +31,6 @@
     "composite": true,
     "declaration": true
   },
-  "include": ["eslint.config.js", "src/**/*.ts", "test/**/*.ts"],
+  "include": ["src/**/*.ts", "test/**/*.ts"],
   "exclude": ["dist", "node_modules"]
 }
