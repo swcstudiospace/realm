@@ -57,12 +57,10 @@ export type ReapVerdict<Property extends string = string> = { readonly ok: true 
 
 export interface SelectiveReapDeps<Property extends string = string> {
   readonly store: Pick<SessionStore, "list" | "load" | "delete">;
-  // Quarantines one record instead of deleting it (SessionStore.quarantine in production). When
-  // this seam is present EVERY planned deletion is quarantined, whatever its cause: the record is
-  // the session's only durable trace (its container may have been removed by the driver's adoption
-  // in the same boot, a driver verdict not a session verdict; a record removed for a security
-  // cause likewise keeps its trace), so it stays recoverable. No cause literal gates this, so a
-  // future cause rename cannot silently route a record to hard deletion. Absent, every planned
+  // Quarantines one record instead of deleting it (SessionStore.quarantine in production). A record
+  // whose container is simply gone ("no-container") is quarantined when this seam is present: the
+  // container may have been removed by the compute driver's adoption in the same boot, and the
+  // record is the session's only durable trace, so it stays recoverable. Absent, every planned
   // deletion deletes, as before.
   readonly quarantine?: (sessionId: string) => void;
   // The state directory the binding lock files live in. Present, a session with a live binder is kept
@@ -129,7 +127,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
   for (const entry of plan.deleted) {
     try {
-      if (deps.quarantine !== undefined) {
+      if (entry.cause === "no-container" && deps.quarantine !== undefined) {
         deps.quarantine(entry.sessionId);
         quarantined.push(entry);
       } else {

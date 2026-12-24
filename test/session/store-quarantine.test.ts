@@ -189,7 +189,7 @@ void test("quarantine: a failed hard-link dest stamp drops the dest and restores
 
 void test("pruneQuarantine F-8: a deadline-truncated prune reports truncation via onTruncated", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f8-")));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const store = new SessionStore(stateDir);
   const quarantineDir = join(stateDir, "sessions", "quarantine");
   mkdirSync(quarantineDir, { recursive: true });

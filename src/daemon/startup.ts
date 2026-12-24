@@ -235,7 +235,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
   const pruneFn: ((nowMs?: number, maxAgeMs?: number, budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean }) => number | undefined) | undefined = deps.store.pruneQuarantine;
-  if (pruneFn !== undefined && deps.budgetMs > 0) {
+  if (pruneFn !== undefined) {
     // F-7: a throwing injected clock on this pre-check must count as a spent
     // budget, not escape runStartupMaintenance outside the prune try.
     let clockThrew = false;
@@ -260,7 +260,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // without default-parameter semantics would propagate undefined as
         // NaN comparisons and silently prune nothing while reporting 0.
         const pruned = pruneFn.call(deps.store, Date.now(), QUARANTINE_RETENTION_MS, {
-          onTruncated: () => { pruneHitDeadline = true; },
+          onTruncated: () => { pruneState.hitDeadline = true; },
           isPastDeadline: () => {
             let past: boolean;
             try {
@@ -460,7 +460,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // a path attempted in both scopes (exclusion mismatch) must not
         // double-count unattributed files or audit lines.
         const canonPath = tryCanonical(entry.path);
-        const key = canonPath !== null ? `${entry.outcome}:${canonPath}` : `${entry.outcome}:${entry.path}:${entry.bytes}`;
+        const key = canonPath !== null ? `${entry.outcome}:${canonPath}` : `${entry.outcome}:${entry.path}:${String(entry.bytes)}`;
         if (seenOkPaths.has(key)) return;
         seenOkPaths.add(key);
         const sessionId = ownerOfPath(owners, entry.path);

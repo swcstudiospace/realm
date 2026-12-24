@@ -777,7 +777,7 @@ export class DriverLifecycle {
         });
       };
       for (const property of verifyInspect(binding, attached)) addEntry(property, LIVE_VERIFY_PROPERTIES.has(property), true);
-      for (const property of liveCapabilityFailures(attached)) addEntry(property as LifecycleProperty, true);
+      for (const property of liveCapabilityFailures(attached)) addEntry(property, true);
       for (const property of postCreateFailures(inspect)) addEntry(property, false);
       const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [...byProperty.values()];
       const failed = entries
