@@ -10,7 +10,7 @@ import type { Stats } from "node:fs";
 import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
-import { makeRealmError } from "../core/errors.js";
+import { makeRealmError, RealmError } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { hasControlCharacter } from "../tools/git-remote.js";
 
@@ -39,6 +39,12 @@ export interface IsolatedRepository {
 // Lists one config file without following includes, in `git config --list -z` form.
 export type ConfigLister = (configPath: string, cwd: string) => Promise<string>;
 
+// F-7: filesystem failures in this layer surface as typed POLICY_DENIED
+// refusals, never raw ErrnoExceptions leaking past the git runners.
+function policyDenied(error: unknown): RealmError {
+  return error instanceof RealmError ? error : makeRealmError("POLICY_DENIED");
+}
+
 async function entryOf(path: string): Promise<Stats | undefined> {
   try {
     return await lstat(path);
@@ -56,7 +62,13 @@ async function pointerTarget(file: string, prefix: string, base: string): Promis
   if (info === undefined || !info.isFile() || info.size > POINTER_MAX_BYTES) {
     throw makeRealmError("POLICY_DENIED");
   }
-  const text = (await readFile(file, "utf8")).replace(/\r?\n$/, "");
+  let raw: string;
+  try {
+    raw = await readFile(file, "utf8");
+  } catch (error: unknown) {
+    throw policyDenied(error);
+  }
+  const text = raw.replace(/\r?\n$/, "");
   const target = text.slice(prefix.length).trim();
   if (!text.startsWith(prefix) || target === "" || hasControlCharacter(target)) {
     throw makeRealmError("POLICY_DENIED");
@@ -77,7 +89,13 @@ async function assertNoSymlinks(path: string, depth: number): Promise<void> {
     throw makeRealmError("POLICY_DENIED");
   }
   if (depth > 0 && info.isDirectory()) {
-    for (const entry of await readdir(path, { withFileTypes: true })) {
+    let entries;
+    try {
+      entries = await readdir(path, { withFileTypes: true });
+    } catch (error: unknown) {
+      throw policyDenied(error);
+    }
+    for (const entry of entries) {
       if (entry.isSymbolicLink()) {
         throw makeRealmError("POLICY_DENIED");
       }
@@ -167,12 +185,22 @@ function generatedConfig(listing: string): string {
 }
 
 export async function isolateRepository(workspaceDir: string, listConfig: ConfigLister): Promise<IsolatedRepository | undefined> {
-  const found = await locate(await realpath(workspaceDir));
+  let found: Awaited<ReturnType<typeof locate>>;
+  try {
+    found = await locate(await realpath(workspaceDir));
+  } catch (error: unknown) {
+    throw policyDenied(error);
+  }
   if (found === undefined) {
     return undefined;
   }
   const { gitDir, commonDir } = found;
-  const view = await mkdtemp(join(tmpdir(), "realm-git-"));
+  let view: string;
+  try {
+    view = await mkdtemp(join(tmpdir(), "realm-git-"));
+  } catch (error: unknown) {
+    throw policyDenied(error);
+  }
   const dispose = (): Promise<void> => rm(view, { recursive: true, force: true });
   try {
     const configPath = join(commonDir, "config");
@@ -190,7 +218,7 @@ export async function isolateRepository(workspaceDir: string, listConfig: Config
     }
   } catch (error: unknown) {
     await dispose();
-    throw error;
+    throw policyDenied(error);
   }
   return { gitDir, commonDir: view, dispose };
 }

@@ -279,6 +279,30 @@ async function runDiff(deps: GitToolDeps, params: GitParams, run: (argv: readonl
   return { exitCode: 0, stdout, stderr: "" };
 }
 
+function diffListingArgv(staged: boolean, paths: readonly string[]): readonly string[] {
+  return ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", IGNORE_DIRTY_SUBMODULES, ...(staged ? ["--cached"] : []), "--name-only", "-z", "--", ...paths];
+}
+
+// F-6: a directory pathspec ("sub", "." or "sub/.." normalized to ".") still
+// expands recursively under --literal-pathspecs, and a commit with no paths
+// commits whatever is staged. Expand to the files covered (staged/unstaged
+// diffs, plus untracked for add) and refuse if any fails the same
+// credential/phase checks assertPath applies to a named path. A failed
+// listing (e.g. not a repository) defers to the op argv, which surfaces it.
+async function assertCoveredPaths(deps: GitToolDeps, run: (argv: readonly string[]) => Promise<GitRunOutcome>, listings: readonly (readonly string[])[]): Promise<void> {
+  for (const argv of listings) {
+    const outcome = await run(argv);
+    if (outcome.exitCode !== 0) {
+      return;
+    }
+    for (const name of outcome.stdout.split("\0")) {
+      if (name !== "") {
+        assertPath(deps, name);
+      }
+    }
+  }
+}
+
 // Executes one git call between the dispatcher's audit pair. The pre-admission stage resolves
 // what the audit summary and the network gate need (current branch, origin URL) with read-only
 // git invocations; the admitted stage runs exactly one op argv.
@@ -322,8 +346,21 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
     if (params.path !== undefined) {
       assertPath(deps, params.path);
     }
-    for (const path of params.paths ?? []) {
-      assertPath(deps, path);
+    const namedPaths = (params.paths ?? []).map((path) => assertPath(deps, path));
+    if (params.op === "add" && namedPaths.length > 0) {
+      await assertCoveredPaths(deps, run, [
+        diffListingArgv(false, namedPaths),
+        diffListingArgv(true, namedPaths),
+        ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", ...namedPaths],
+      ]);
+    } else if (
+      params.op === "commit" &&
+      params.message !== undefined &&
+      params.message.length > 0 &&
+      params.message.length <= MESSAGE_MAX_CHARS &&
+      (params.paths === undefined || namedPaths.length > 0)
+    ) {
+      await assertCoveredPaths(deps, run, params.paths === undefined ? [diffListingArgv(true, [])] : [diffListingArgv(false, namedPaths), diffListingArgv(true, namedPaths)]);
     }
     const path = params.op === "checkout" || params.op === "branch_create" ? `git ${params.op} ${params.name ?? ""}` : `git ${params.op}`;
     if (params.op === "diff") {

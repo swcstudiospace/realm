@@ -354,6 +354,13 @@ function allowlistBareHost(entry: string): string {
     if (close === -1) {
       return trimmed;
     }
+    // F-8: anything after ']' other than an optional ":port" is malformed
+    // ("[2001:db8::1]garbage", "[github.com]evil"): return verbatim so it
+    // can never match, like the unbracketed branch's bad-port case.
+    const rest = trimmed.slice(close + 1);
+    if (rest !== "" && !(rest.startsWith(":") && isValidUrlPort(rest.slice(1)))) {
+      return trimmed;
+    }
     host = trimmed.slice(1, close);
   } else if (trimmed.split(":").length === 2) {
     const [name, port] = trimmed.split(":");

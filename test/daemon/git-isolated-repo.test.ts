@@ -118,3 +118,11 @@ void test("a symlinked info/attributes and a symlinked worktree index are refuse
   symlinkSync(outside, join(gitDir, "index"));
   await assert.rejects(runHostGit(["status"], tree, ENV), denied);
 });
+
+void test("a regular file at .git/logs is a typed POLICY_DENIED, not a raw fs error (F-7)", async (t) => {
+  const { repo } = scratch(t);
+  rmSync(join(repo, ".git", "logs"), { recursive: true, force: true });
+  writeFileSync(join(repo, ".git", "logs"), "not a directory\n");
+  await assert.rejects(runHostGit(["status"], repo, ENV), denied);
+  await assert.rejects(runHostGitArchive("HEAD", repo, ENV), denied);
+});

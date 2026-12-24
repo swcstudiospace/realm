@@ -85,8 +85,14 @@ void test("git argv construction: diff, log, branch_create, checkout, add, commi
     ["log", "--oneline", "-3"],
     ["branch", "feat/x", "main"],
     ["checkout", "feat/x"],
+    ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", "--name-only", "-z", "--", "doc.txt", "sub"],
+    ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", "--cached", "--name-only", "-z", "--", "doc.txt", "sub"],
+    ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", "doc.txt", "sub"],
     ["--literal-pathspecs", "add", "--", "doc.txt", "sub"],
+    ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", "--name-only", "-z", "--", "doc.txt"],
+    ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", "--cached", "--name-only", "-z", "--", "doc.txt"],
     ["--literal-pathspecs", "commit", "-m", "a change", "--", "doc.txt"],
+    ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", "--cached", "--name-only", "-z", "--"],
     ["--literal-pathspecs", "commit", "-m", "all of it"],
   ]);
 });
@@ -119,6 +125,31 @@ void test("git refuses a named credential path and pathspec magic", async (t) =>
   }
   assert.deepEqual(await h.dispatcher.call({ git: { op: "add", paths: [":(top).env"] } }), refusal("git", "SCHEMA_INVALID", false));
   assert.deepEqual(h.gitRuns, []);
+});
+
+void test("git add/commit refuse when a pathspec covers or stages a credential file (F-6)", async (t) => {
+  const covering = (names: string): GitRunner => (argv) => Promise.resolve(argv.includes("--name-only") || argv.includes("ls-files") ? { exitCode: 0, stdout: names, stderr: "" } : { exitCode: 0, stdout: "", stderr: "" });
+  for (const raw of [{ git: { op: "add", paths: ["."] } }, { git: { op: "commit", message: "x", paths: ["sub"] } }, { git: { op: "commit", message: "x" } }]) {
+    const h = makeHarness(t, { gitRunner: covering(".env\0doc.txt\0") });
+    assert.deepEqual(await h.dispatcher.call(raw), refusal("git", "CREDENTIAL_PATH_DENIED", false), JSON.stringify(raw));
+    assert.deepEqual(h.phases(), [], JSON.stringify(raw));
+    assert.ok(!h.gitRuns.some((argv) => argv.includes("add") || argv.includes("commit")), JSON.stringify(raw));
+  }
+  const ok = makeHarness(t, { gitRunner: covering("doc.txt\0") });
+  assert.equal((await ok.dispatcher.call({ git: { op: "add", paths: ["."] } })).outcome, "done");
+  assert.ok(ok.gitRuns.some((argv) => argv.includes("add")));
+});
+
+void test("git allowlist bracket entries with trailing garbage never match (F-8)", async (t) => {
+  for (const [host, url] of [
+    ["[2001:db8::1]garbage", "ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git"],
+    ["[github.com]evil", "https://github.com/swcstudiospace/agent-realm.git"],
+    ["[2001:db8::1]:99999", "ssh://git@[2001:db8::1]/swcstudiospace/agent-realm.git"],
+  ] as const) {
+    const h = pushWith(t, [host], url);
+    assert.deepEqual(await h.dispatcher.call({ git: { op: "push" } }), refusal("git", "POLICY_DENIED", false), host);
+    assert.ok(!h.gitRuns.some((argv) => argv[0] === "push"), host);
+  }
 });
 
 void test("git refuses flag-shaped and malformed shapes by construction", async (t) => {
