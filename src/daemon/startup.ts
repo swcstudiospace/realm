@@ -223,7 +223,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   let quarantinePruned = 0;
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
-  const pruneFn = deps.store.pruneQuarantine;
+  const pruneFn: ((nowMs?: number, maxAgeMs?: number, budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean }) => number | undefined) | undefined = deps.store.pruneQuarantine;
   if (pruneFn !== undefined) {
     // F-7: a throwing injected clock on this pre-check must count as a spent
     // budget, not escape runStartupMaintenance outside the prune try.
@@ -241,7 +241,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // F-4: record whether the callback observed the spent budget during the
       // call, so a prune that returns early on the deadline is the promised
       // STARTUP_BUDGET_EXCEEDED failure, not an uncounted skip.
-      let pruneHitDeadline = false;
+      const pruneState = { hitDeadline: false };
       try {
         // The prune re-checks the shared deadline between entries (F-38), not only here.
         if (typeof pruneFn !== "function") throw makeRealmError("SCHEMA_INVALID");
@@ -254,10 +254,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               // F-3: a throwing clock spent the deadline lookup itself; flag it
               // before rethrowing so the catch below counts STARTUP_BUDGET_EXCEEDED,
               // not the clock error's own code.
-              pruneHitDeadline = true;
+              pruneState.hitDeadline = true;
               throw error;
             }
-            if (past) pruneHitDeadline = true;
+            if (past) pruneState.hitDeadline = true;
             return past;
           },
         });
@@ -266,13 +266,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // instead of failing maintenance where an absent prune counts none.
         if (pruned !== undefined && (typeof pruned !== "number" || !Number.isFinite(pruned) || pruned < 0)) throw makeRealmError("SCHEMA_INVALID");
         quarantinePruned = pruned ?? 0;
-        if (pruneHitDeadline) {
+        if (pruneState.hitDeadline) {
           failures += 1;
           failureCodes.push("STARTUP_BUDGET_EXCEEDED");
         }
       } catch (error: unknown) {
         failures += 1;
-        failureCodes.push(pruneHitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
+        failureCodes.push(pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
       }
     } else {
       failures += 1;

@@ -480,15 +480,6 @@ function dirsOfKind(keys: readonly string[], wanted: string): ReadonlySet<string
   return dirs;
 }
 
-function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  for (const dir of a) {
-    if (b.has(dir)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 // The default probe: a read-only /proc scan. A per-pid read failure skips that pid; a process with
 // no readable descriptor key (typical across accounts) is its own stack by a (ownerUid, pid) key.
 async function defaultProbe(options: MultiStackCheckOptions, procDir: string, readTimeoutMs: number): Promise<MultiStackReading> {
