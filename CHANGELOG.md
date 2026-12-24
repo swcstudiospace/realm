@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.60] - 2026-12-24
+
+### Maintenance
+- ci(review): restore the five-bot review stages with admin dispositions (#480) (e77a76fb)
+
 ## [0.18.59] - 2026-12-24
 
 ### Maintenance
