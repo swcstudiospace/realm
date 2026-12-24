@@ -706,7 +706,14 @@ export class DriverLifecycle {
           // happened to be readable. Only a real proof (any non-empty Cap
           // value, attached or raw) or a malformed non-record raw proof is
           // evidence and fails closed.
+          // F-6: a present-but-empty raw inspect KernelCaps record is corrupt
+          // evidence, not the synthesized attached placeholder: fail closed
+          // rather than waiving on a restartAdopted that may never run for a
+          // stopped container adopted in this boot.
+          const rawCaps: unknown = inspect["KernelCaps"];
+          const rawEmptyRecord = "KernelCaps" in inspect && isRecord(rawCaps) && Object.keys(rawCaps).length === 0;
           return (
+            rawEmptyRecord ||
             capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) ||
             capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect)
           );

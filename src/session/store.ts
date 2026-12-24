@@ -287,10 +287,14 @@ export class SessionStore {
               // if openSync itself failed, a file now at destVia is a concurrent
               // quarantine's trace and must survive.
               if (created === undefined && destOpened) {
-                // F-4: no name-only recovery. When neither fstat nor the
-                // fd-bound stat above could identity-bind our just-opened
-                // file, leave the partial copy in place rather than risk
-                // unlinking a concurrent replacement at destVia by lstat.
+                // F-3: fstat (and its fd-bound stat) failed before `created`
+                // was bound, leaving our just-created empty/partial file listed
+                // as a recoverable trace. Bind by the name's current lstat and
+                // unlink only that inode below via unlinkIfIdentity.
+                const namedNow = lstatIfPresent(destVia);
+                if (namedNow !== null && namedNow.isFile() && !namedNow.isSymbolicLink()) {
+                  created = { dev: namedNow.dev, ino: namedNow.ino };
+                }
               }
               if (created !== undefined) unlinkIfIdentity(destVia, created.dev, created.ino);
               throw copyError;
@@ -491,11 +495,12 @@ export class SessionStore {
         }
       } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
       return removed;
-    } catch {
-      // F-3: a scan failure (readSync/opendirSync) must not discard removals
-      // already counted: return the count removed so far, never 0, so the
-      // startup report does not understate the prune.
-      return removed;
+    } catch (error: unknown) {
+      // F-4: a scan failure must surface as counted failure, not success with a
+      // partial count: startup cannot distinguish a truncated scan from a
+      // complete prune if this returns `removed`. Rethrow (removals already
+      // made stay made; the next prune counts the rest).
+      throw error instanceof RealmError ? error : makeRealmError("CLEANUP_FAILED");
     } finally { try { closeSync(fd); } catch { /* a failed close must not discard the count */ } }
   }
 

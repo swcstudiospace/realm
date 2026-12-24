@@ -153,10 +153,9 @@ function keyOf(target: string): string | null {
     // recreated store, and storeDirsOf excludes this kind from the directory bridge: a holder
     // of only a deleted store (a zombie stack whose DB was unlinked and recreated) must not
     // bridge by directory to the live stack's socket holder and hide a second stack.
-    const live = target.slice(0, -DELETED_SUFFIX.length);
-    if (STORE_NAMES.has(basename(live))) {
-      return `store-deleted:${join(dirname(live), STORE_NAME)}`;
-    }
+    // F-9: keying deleted stores by directory merged two distinct deleted-store
+    // holders (different inodes, both unlinked/recreated) into one stack via
+    // exact-key union, hiding a second stack. Key deleted targets by nothing.
     return null;
   }
   const path = target;
@@ -234,17 +233,14 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // merely resembles a record (short address, variable-width fields) is joined to the
   // previous path instead of splitting it into a truncated fake record.
   const RECORD_START = /^\s*[0-9a-fA-F]{16}:\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
-  // F-4: loose fallback for record starts whose address is not zero-padded to
-  // 16 hex digits: a line with the 7-field shape whose remainder classifies
-  // via keyOf starts its own record instead of polluting the previous one.
-  const LOOSE_KEYED_START = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\d+\s+(\S[\s\S]*?)\s*$/;
-  const isLooseKeyedStart = (line: string): boolean => {
-    const remainder = LOOSE_KEYED_START.exec(line)?.[1];
-    return remainder !== undefined && remainder.trim() === remainder && keyOf(remainder) !== null;
-  };
+  // F-2: no loose fallback. A continuation line of a multi-line bound path can
+  // itself look like a 7-field record whose remainder is a realm socket path;
+  // treating it as a record start splits the previous path and resolves its
+  // inode to a truncated fragment that can bridge two stacks. Only the strict
+  // kernel shape (RECORD_START) starts a record.
   const records: string[] = [];
   for (const line of text.split("\n")) {
-    if (RECORD_START.test(line) || isLooseKeyedStart(line) || /^\s*Num\s/.test(line) || records.length === 0) {
+    if (RECORD_START.test(line) || /^\s*Num\s/.test(line) || records.length === 0) {
       records.push(line);
     } else if (line !== "") {
       records[records.length - 1] += `\n${line}`;
@@ -319,6 +315,15 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       }
       root = next;
     }
+    // F-10: path compression, so every later find in the same double loop sees
+    // the same root for a process instead of a stale intermediate parent.
+    let cur = index;
+    while (parent[cur] !== root) {
+      const next = parent[cur];
+      if (next === undefined) break;
+      parent[cur] = root;
+      cur = next;
+    }
     return root;
   };
   const union = (x: number, y: number): void => {
@@ -385,12 +390,20 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // only via one group's store, or only via one group's socket while the
       // other's socket lives elsewhere, is a second stack reusing a directory,
       // not the same stack.
+      // F-1: a complete-bridge directory must also be the pairwise intersection
+      // of these two processes: aggregate group sets alone merged two complete
+      // stacks whose processes shared no directory, hiding a second stack.
+      const pairwiseDirs = new Set<string>();
+      for (const dir of aStore) if (bSocket.has(dir)) pairwiseDirs.add(dir);
+      for (const dir of bStore) if (aSocket.has(dir)) pairwiseDirs.add(dir);
       const completeBridge =
         a.complete && b.complete &&
-        [...a.store].some((dir) => a.socket.has(dir) && b.store.has(dir) && b.socket.has(dir));
+        [...pairwiseDirs].some((dir) => a.store.has(dir) && a.socket.has(dir) && b.store.has(dir) && b.socket.has(dir));
       if (!crossOnly && !completeBridge) continue;
-      if (completeBridge || intersects(aStore, bSocket) || intersects(bStore, aSocket)) {
-        union(index, other);
+      if (pairwiseDirs.size > 0) {
+        // F-10: union by the roots resolved for this pair, not by raw indices
+        // whose root may have changed during earlier inner-loop unions.
+        union(ra, rb);
       }
     }
   });

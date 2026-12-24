@@ -225,7 +225,19 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
   const pruneFn = deps.store.pruneQuarantine;
   if (pruneFn !== undefined) {
-    if (deps.monotonicNow() < deadline) {
+    // F-7: a throwing injected clock on this pre-check must count as a spent
+    // budget, not escape runStartupMaintenance outside the prune try.
+    let clockThrew = false;
+    let beforeDeadline = false;
+    try {
+      beforeDeadline = deps.monotonicNow() < deadline;
+    } catch {
+      clockThrew = true;
+    }
+    if (clockThrew) {
+      failures += 1;
+      failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+    } else if (beforeDeadline) {
       // F-4: record whether the callback observed the spent budget during the
       // call, so a prune that returns early on the deadline is the promised
       // STARTUP_BUDGET_EXCEEDED failure, not an uncounted skip.
@@ -754,7 +766,11 @@ export function sweepRootsOf(
         const ridx = roots.indexOf(earlier.realPath);
         if (ridx >= 0) roots.splice(ridx, 1);
         for (let i = failureByRoot.length - 1; i >= 0; i -= 1) {
-          if (failureByRoot[i]?.root === earlier.realPath) {
+          // F-5: match canonically: a failure recorded under pinned.realPath or a
+          // symlink spelling canonicalizes to earlier.realPath even when its
+          // stored spelling differs, so it is dropped with its covered root.
+          const entryRoot = failureByRoot[i]?.root;
+          if (entryRoot !== undefined && canonicalOr(entryRoot) === earlier.realPath) {
             failureByRoot.splice(i, 1);
           }
         }

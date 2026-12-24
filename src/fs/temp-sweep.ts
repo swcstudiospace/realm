@@ -177,10 +177,17 @@ function sweepTruncated(state: SweepState): boolean {
 }
 
 function pastDeadline(state: SweepState): boolean {
-  // F-10: enforce BOTH clocks when both are given; a non-monotonic or mocked
-  // injected clock must not let the walk exceed deadlineMs (the sweep cap),
-  // and the absolute deadline must not be ignored either.
-  if (state.deadlineAt !== undefined && state.monotonicNow !== undefined && state.monotonicNow() >= state.deadlineAt) return true;
+  // F-8: when an absolute deadline on the caller's clock is given it takes
+  // precedence (its epoch differs from performance.now's, so enforcing both
+  // truncates on the wrong clock). A throwing injected clock is past-deadline
+  // (truncated), never propagated into sweepRoot's PATH_ESCAPE catch.
+  if (state.deadlineAt !== undefined && state.monotonicNow !== undefined) {
+    try {
+      return state.monotonicNow() >= state.deadlineAt;
+    } catch {
+      return true;
+    }
+  }
   return performance.now() - state.startedAt >= state.deadlineMs;
 }
 
