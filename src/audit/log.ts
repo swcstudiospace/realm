@@ -23,7 +23,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -400,7 +399,7 @@ function withAppendLock<T>(lockPath: string, run: () => T): T {
   try {
     const deadline = performance.now() + LOCK_WAIT_MS;
     while (!tryLink(candidate, lockPath)) {
-      takeOverAbandoned(lockPath, `${candidate}.stale`);
+      takeOverAbandoned(lockPath, candidate);
       if (performance.now() >= deadline) {
         throw new Error("audit append lock is held");
       }
@@ -459,9 +458,11 @@ function isHolderGone(pid: number, startTicks: number): boolean {
   return stat !== null && (stat.state === "Z" || (startTicks > 0 && stat.startTicks !== startTicks));
 }
 
-// Removes a lock left behind by a writer that is gone. The lock is moved aside first and compared with
-// what was judged, so a lock another writer published in between is put back rather than removed.
-function takeOverAbandoned(lockPath: string, aside: string): void {
+// Removes a lock left behind by a writer that is gone. Only the contender holding the take-over guard named after the
+// judged owner may remove it, and only while the lock still carries that owner: a gone owner never releases, and no
+// lock can be published while its own is in place, so a live writer's lock is never removed or moved. A guard left by
+// a contender that is gone is taken over the same way.
+function takeOverAbandoned(lockPath: string, candidate: string): void {
   try {
     const owner = readFileSync(lockPath, "utf8");
     const [pidText, ticksText] = owner.split(":");
@@ -473,11 +474,18 @@ function takeOverAbandoned(lockPath: string, aside: string): void {
     if (!abandoned) {
       return;
     }
-    renameSync(lockPath, aside);
-    if (readFileSync(aside, "utf8") !== owner) {
-      tryLink(aside, lockPath);
+    const guard = `${lockPath}.${createHash("sha256").update(owner, "utf8").digest("hex").slice(0, 16)}`;
+    if (!tryLink(candidate, guard)) {
+      takeOverAbandoned(guard, candidate);
+      return;
     }
-    rmSync(aside, { force: true });
+    try {
+      if (readFileSync(lockPath, "utf8") === owner) {
+        rmSync(lockPath, { force: true });
+      }
+    } finally {
+      rmSync(guard, { force: true });
+    }
   } catch (error: unknown) {
     // Released or taken over by someone else meanwhile: the next attempt sees the current state.
     if (!errnoIs(error, "ENOENT")) {

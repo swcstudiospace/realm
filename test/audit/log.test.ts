@@ -582,6 +582,45 @@ void test("an old lock is kept while its owner lives and taken over once the pid
   });
 });
 
+void test("a takeover judged on a gone owner never removes the lock a live writer published meanwhile", (t) => {
+  withStateDir((stateDir) => {
+    mkdirSync(join(stateDir, "audit"), { recursive: true });
+    const lock = `${auditFile(stateDir)}.lock`;
+    const exited = spawnSync(process.execPath, ["-e", ""]).pid;
+    writeFileSync(lock, `${String(exited)}:1:0000000000000000`);
+    const successor = `${String(process.pid)}:${String(startTicksOf(process.pid) ?? 0)}:ffffffffffffffff`;
+    const kill = process.kill.bind(process);
+    const rename = fs.renameSync;
+    // Another contender takes the dead lock over and publishes its own while this one is still judging it.
+    t.mock.method(process, "kill", (pid: number, signal?: string | number) => {
+      if (pid === exited) {
+        writeFileSync(lock, successor);
+      }
+      return kill(pid, signal);
+    });
+    // A third writer publishes into the path the moment it is vacated.
+    t.mock.method(fs, "renameSync", (from: fs.PathLike, to: fs.PathLike) => {
+      rename(from, to);
+      if (from === lock) {
+        writeFileSync(lock, `${successor.slice(0, -1)}0`);
+      }
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(
+        () => {
+          appendAudit(stateDir, { sessionId: SESSION, tool: "status", outcome: "ok" });
+        },
+        { code: "AUDIT_WRITE_FAILED" },
+      );
+    } finally {
+      t.mock.restoreAll();
+      syncBuiltinESMExports();
+    }
+    assert.equal(readFileSync(lock, "utf8"), successor);
+  });
+});
+
 void test("a writer whose lock was taken over leaves the successor's lock in place", (t) => {
   withStateDir((stateDir) => {
     const lock = `${auditFile(stateDir)}.lock`;
