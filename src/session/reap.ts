@@ -130,6 +130,18 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   const deleted: { sessionId: string; cause: string; containerId?: string | null }[] = [];
   const quarantined: { sessionId: string; cause: string }[] = [];
   const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
+  // F-6: a verdict-failed record must stay hard-delete-only across boots. Once its
+  // container is proven gone, persist containerId=null (when the store can save)
+  // BEFORE the delete attempt: if the delete transiently fails, the next boot sees
+  // a null-containerId record and hard-deletes it instead of quarantining it as a
+  // benign no-container record. Best effort; a store without save is a no-op here.
+  const persistSecurityDisposition = (sessionId: string): void => {
+    const savable = deps.store as Pick<SessionStore, "list" | "load" | "delete"> & Partial<Pick<SessionStore, "save" | "loadWithHash">>;
+    if (typeof savable.save !== "function" || typeof savable.loadWithHash !== "function") return;
+    const loaded = savable.loadWithHash(sessionId);
+    if (loaded.record === null || loaded.record.containerId === null || loaded.record.containerId === undefined) return;
+    savable.save({ ...loaded.record, containerId: null }, loaded.sha256);
+  };
   for (const entry of plan.deleted) {
     try {
       // judge() gives both a null-containerId record and a record whose named container is
@@ -139,10 +151,16 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         deps.quarantine(entry.sessionId);
         quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
       } else {
+        if (entry.cause === "verdict-failed") {
+          try { persistSecurityDisposition(entry.sessionId); } catch { /* delete attempt below still applies */ }
+        }
         deps.store.delete(entry.sessionId);
         deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
       }
     } catch (error: unknown) {
+      if (entry.cause === "verdict-failed") {
+        try { persistSecurityDisposition(entry.sessionId); } catch { /* failure entry below reports it */ }
+      }
       // A throw is a failure even when the record is already gone from the live
       // store (a quarantine that moved the trace but then failed its stamp
       // throws CLEANUP_FAILED after unlinking the source): counting it as a

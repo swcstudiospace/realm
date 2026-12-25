@@ -427,8 +427,17 @@ export class SessionStore {
         }
       }
       if (copiedBytes === undefined) {
-        const nowStat = fstatSync(opened.fd);
-        if (sha256Hex(readAllOpened()) !== sourceHashAtLink || nowStat.size !== sourceStat.size || nowStat.mtimeMs !== sourceStat.mtimeMs) {
+        let verificationFailed = false;
+        try {
+          const nowStat = fstatSync(opened.fd);
+          verificationFailed = sha256Hex(readAllOpened()) !== sourceHashAtLink || nowStat.size !== sourceStat.size || nowStat.mtimeMs !== sourceStat.mtimeMs;
+        } catch (error: unknown) {
+          // F-5: the dest hard link already exists; drop it (and restore the
+          // source mode) before the verification error propagates.
+          try { dropDestAndRestoreSourceMode(); } catch { /* keep the verification failure */ }
+          throw error;
+        }
+        if (verificationFailed) {
           dropDestAndRestoreSourceMode();
           throw makeRealmError("LOCK_CONFLICT");
         }
@@ -672,7 +681,7 @@ export class SessionStore {
           // no deadline; with a caller deadline it must not truncate inside
           // the caller's share. F-6: ANY truncation (caller deadline,
           // entry bound, internal cap) reports through onTruncated.
-          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || performance.now() - startedAt >= 2_000; if (pastDeadline) { deadlineTruncated = true; break; } }
+          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { deadlineTruncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) break;
           // F-13/F-6: truncation only when a further entry exists beyond the bound;
@@ -691,7 +700,7 @@ export class SessionStore {
             // Re-check the caller deadline before each entry's unlink work, not only per read batch.
             let pastNow = false;
             if (budget?.isPastDeadline !== undefined) { try { pastNow = isPastDeadline(); } catch { pastNow = true; } }
-            if (pastNow || performance.now() - startedAt >= 2_000) { deadlineTruncated = true; break; }
+            if (pastNow || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000)) { deadlineTruncated = true; break; }
             if (unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs, stale.ctimeMs)) removed += 1;
           }
         }
@@ -782,7 +791,7 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
       // one. Device, inode and mtime are rename-invariant and carry the
       // identity proof here.
       if (!moved.isFile() || moved.dev !== dev || moved.ino !== ino || (mtimeMs !== undefined && moved.mtimeMs !== mtimeMs)) {
-        moveBack();
+        if (!moveBack()) throw new Error("post-rename restore failed");
         return false;
       }
     } catch {
