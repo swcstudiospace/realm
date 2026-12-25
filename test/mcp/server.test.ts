@@ -189,6 +189,11 @@ function resultRecord(line: string | undefined): Record<string, unknown> {
   return resultOf(line as string) as Record<string, unknown>;
 }
 
+// The reply lines ordered by request id. A tools/call runs beside the lines behind it, so replies may arrive in another order.
+function byId(lines: readonly string[]): string[] {
+  return [...lines].sort((a, b) => Number(parseLine(a)["id"]) - Number(parseLine(b)["id"]));
+}
+
 // The ToolOutcome inside a tools/call result.
 function structuredOf(line: string | undefined): Record<string, unknown> {
   const outcome = resultRecord(line)["structuredContent"];
@@ -269,17 +274,18 @@ void test("TOOL-05: after an initialize handshake a request without modern _meta
     request(4, "ping", {}),
   ]);
   assert.equal(driven.stdoutLines.length, 4);
-  const list = resultRecord(driven.stdoutLines[1]);
+  const replies = byId(driven.stdoutLines);
+  const list = resultRecord(replies[1]);
   assert.deepEqual(Object.keys(list), ["tools"], "a legacy tools/list result is just the tools");
   assert.deepEqual(namesOf(list), TOOL_NAMES);
-  const call = resultRecord(driven.stdoutLines[2]);
+  const call = resultRecord(replies[2]);
   assert.equal(call["resultType"], undefined, "a legacy tool result carries no resultType");
   assert.equal(call["isError"], false);
-  const outcome = structuredOf(driven.stdoutLines[2]);
+  const outcome = structuredOf(replies[2]);
   assert.equal(outcome["outcome"], "done");
   assert.equal(outcome["tool"], "status");
   assert.deepEqual(JSON.parse(textOf(call)), outcome, "the text block is the serialised outcome, which is what the model reads");
-  assert.deepEqual(resultRecord(driven.stdoutLines[3]), {}, "the legacy revisions define ping");
+  assert.deepEqual(resultRecord(replies[3]), {}, "the legacy revisions define ping");
 });
 
 void test("TOOL-05: a request that names the modern revision in _meta is served statelessly in the modern shape, even after a legacy handshake", async (t) => {
@@ -291,17 +297,18 @@ void test("TOOL-05: a request that names the modern revision in _meta is served 
     request(4, "ping", { _meta: MODERN_META }),
   ]);
   assert.equal(driven.stdoutLines.length, 4);
-  const list = resultRecord(driven.stdoutLines[1]);
+  const replies = byId(driven.stdoutLines);
+  const list = resultRecord(replies[1]);
   assert.equal(list["resultType"], "complete");
   assert.equal(typeof list["ttlMs"], "number");
   assert.equal(list["cacheScope"], "public");
   assert.deepEqual(namesOf(list), TOOL_NAMES);
-  const call = resultRecord(driven.stdoutLines[2]);
+  const call = resultRecord(replies[2]);
   assert.equal(call["resultType"], "complete");
   assert.equal(call["isError"], false);
-  assert.equal(structuredOf(driven.stdoutLines[2])["outcome"], "done");
-  assert.deepEqual(JSON.parse(textOf(call)), structuredOf(driven.stdoutLines[2]));
-  assert.deepEqual(errorOf(driven.stdoutLines[3]), { code: -32601, message: "Method not found" }, "the modern schema has no ping");
+  assert.equal(structuredOf(replies[2])["outcome"], "done");
+  assert.deepEqual(JSON.parse(textOf(call)), structuredOf(replies[2]));
+  assert.deepEqual(errorOf(replies[3]), { code: -32601, message: "Method not found" }, "the modern schema has no ping");
 });
 
 void test("TOOL-05: a client that sends neither a handshake nor _meta is served in the server's own (modern) revision", async (t) => {

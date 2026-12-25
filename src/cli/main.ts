@@ -657,7 +657,7 @@ function runStdio(
   socketPath: string,
   workspaceRoot: string,
   host: HostId | undefined,
-  reattach: boolean,
+  reattach: boolean, resolveFromRoots = false,
 ): Promise<CliResult> {
   return runStdioHost({
     transport,
@@ -670,7 +670,7 @@ function runStdio(
       ? {}
       : { loadSiwsIdentity: () => loadOrCreateHostIdentityFile(defaultHostIdentityPath(deps.env, host)) }),
     env: deps.env,
-    reattach,
+    reattach, resolveFromRoots,
     socketPath,
     stateDir: deps.stateDir,
     connect: deps.connect,
@@ -866,7 +866,7 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
         return runUp(resolved, socketPath, workspaceRoot, runtimeConfig.workspaceRoot);
       }
       if (command === "mcp") {
-        return runStdio("mcp", resolved, socketPath, workspaceRoot, parsed.host, parsed.reattach);
+        return runStdio("mcp", resolved, socketPath, workspaceRoot, parsed.host, parsed.reattach, parsed.workspace === undefined);
       }
       return runStdio("acp", resolved, socketPath, workspaceRoot, parsed.host, parsed.reattach);
     }

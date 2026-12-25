@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { makeRealmError, type RealmError } from "../../src/core/errors.js";
+import { SentRequestError } from "../../src/daemon/channel.js";
 import type { DaemonClient } from "../../src/daemon/client.js";
 import { resolveBoot, type ResolvedBoot } from "../../src/host/boot.js";
 import { bootHookOf, createBootDriver, STDIO_TOOLS, systemTimers, type BootDriver } from "../../src/host/boot-driver.js";
@@ -598,4 +599,39 @@ void test("bootHookOf is null for omp only, and its factory builds a driver with
     assert.equal(driver.status().link, "off", id);
     await driver.shutdown();
   }
+});
+
+// ---- lost replies and lost links --------------------------------------------------------------
+
+void test("call: a mutating call whose reply was lost has an unknown outcome; a read-only one stays retryable", async () => {
+  for (const [tool, code, retryable] of [
+    [{ exec: { argv: ["true"] } }, "AUDIT_OUTCOME_UNKNOWN", false],
+    [{ git: { op: "push" } }, "AUDIT_OUTCOME_UNKNOWN", false],
+    [{ git: { op: "status" } }, "TOOL_TIMEOUT", true],
+    [{ read: { path: "a", maxBytes: 1 } }, "TOOL_TIMEOUT", true],
+  ] as const) {
+    const daemon = new FakeDaemon({ root: ROOT });
+    daemon.call = () => Promise.reject(new SentRequestError("TOOL_TIMEOUT"));
+    const { driver } = build([ok(daemon)]);
+    await driver.start(ROOT);
+    const outcome = await driver.call(tool);
+    assert.equal(outcome.outcome, "refused");
+    assert.equal(outcome.code, code, JSON.stringify(tool));
+    assert.equal(outcome.retryable, retryable, JSON.stringify(tool));
+    await driver.shutdown();
+  }
+});
+
+void test("retry: with re-attach off, a lost link attaches afresh", async () => {
+  const first = new FakeDaemon({ root: ROOT });
+  first.call = () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE"));
+  const second = new FakeDaemon({ root: ROOT });
+  const { driver, script } = build([ok(first), ok(second)]);
+  await driver.start(ROOT);
+  await driver.call({ status: {} });
+  await driver.call({ retry: {} });
+  assert.equal(script.roots.length, 2);
+  assert.equal(first.closeCalls, 1);
+  assert.deepEqual(second.methods(), ["status", "call"]);
+  await driver.shutdown();
 });
