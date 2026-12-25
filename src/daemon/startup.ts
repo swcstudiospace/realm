@@ -295,6 +295,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         failureCodes.push(pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
       }
     } else {
+      // Already past the prune share (reap consumed it, or a zero/tiny
+      // budget): the prune is skipped, and the skip is counted with the
+      // budget code -- the daemon test pins this: housekeeping that never
+      // ran leaves maintenance incomplete and says why, it is not silent.
       failures += 1;
       failureCodes.push("STARTUP_BUDGET_EXCEEDED");
     }

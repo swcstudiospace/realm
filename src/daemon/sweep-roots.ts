@@ -121,7 +121,11 @@ export function sweepRootsOf(
           const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
           if (entryCanon !== null && isInsideRoot(earlier, entryCanon) && !bound.some((b) => b.realPath === entryCanon)) {
             const rel = deviceRelation(effectiveDeviceOf, pinned.realPath, entryCanon);
-            if (rel.known && rel.same) {
+            // Exact entry for the covered root itself drops unconditionally:
+            // the outer relation already proved pinned covers earlier on the
+            // same device, so re-proving it (which may be unknown/flaky) must
+            // not leave the dropped root's failure double-counted.
+            if (entryCanon === earlier.realPath || (rel.known && rel.same)) {
               failureByRoot.splice(i, 1);
               // Drop the nested failed root from roots too: the failed-root
               // retro-drop below iterates failureByRoot, from which this entry

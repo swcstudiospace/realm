@@ -235,6 +235,11 @@ function pastDeadline(state: SweepState): boolean {
     return true;
   }
   if (state.deadlineAt !== undefined && current >= state.deadlineAt) return true;
+  // F-7: without monotonicNow, a Date.now-epoch deadlineAt (wall-scale, near
+  // options.now) would never trip the performance.now comparison above. Read
+  // such a deadline on Date.now too; a performance-scale deadlineAt keeps the
+  // performance.now reading and deadlineMs still bounds either way.
+  if (state.monotonicNow === undefined && state.deadlineAt !== undefined && state.deadlineAt > 100_000_000_000 && Math.abs(state.deadlineAt - state.options.now) < 315_576_000_000 && Date.now() >= state.deadlineAt) return true;
   if (current - state.startedAt >= state.deadlineMs) return true;
   // Safety net: a frozen/fake monotonicNow cannot disable deadlineMs.
   try { if (performance.now() - state.startedPerfAt >= state.deadlineMs) return true; } catch { return true; }
