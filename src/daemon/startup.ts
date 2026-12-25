@@ -3,17 +3,15 @@
 // supplies the container seams, the store and the hydration; this module owns the order of the steps, their shared budget
 // and the report they produce (CRASH-01, CRASH-02, CRASH-04).
 
-import { lstatSync, statSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { statSync } from "node:fs";
+import { basename, isAbsolute, relative, sep } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { reconcileAuditLogs } from "../audit/reconcile.js";
 import type { Policy, SessionRecord } from "../contract/validate.js";
-import type { ErrorCode } from "../core/errors.js";
+import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { withTimeout } from "../core/timeout.js";
-import { errnoOf } from "../fs/canonicalize.js";
-import { bindRoot, isInsideRoot, type PinnedRoot } from "../fs/root.js";
-import { DEFAULT_SWEEP_DEADLINE_MS, ORPHAN_TEMP_MIN_AGE_MS, sweepOrphanTempFiles } from "../fs/temp-sweep.js";
+import { DEFAULT_SWEEP_DEADLINE_MS, ORPHAN_TEMP_MIN_AGE_MS, sweepOrphanTempFiles, type TempSweepAuditEntry, type TempSweepResult } from "../fs/temp-sweep.js";
 import { hydrateAdopted } from "../lifecycle/adoption.js";
 import { storedPinOf } from "../lifecycle/session-state.js";
 import type { Logger } from "../observe/logger.js";
@@ -22,7 +20,6 @@ import type { HardeningBinding } from "../runtime/hardening.js";
 import { isRealmSandboxName, OPENSHELL_SANDBOX_NAME_LABEL_KEY, realmSandboxName } from "../runtime/openshell.js";
 import { type SessionContainers, type SessionProperty, verdictOf } from "../runtime/session-execution.js";
 import { listRealmContainers, SWEEP_CALL_TIMEOUT_MS } from "../runtime/sweep.js";
-import { sessionsDirOf } from "../session/paths.js";
 import {
   reapStartupSelective,
   type InspectedCandidate,
@@ -32,7 +29,7 @@ import {
   type SelectiveReapDeps,
   type SelectiveReapResult,
 } from "../session/reap.js";
-import type { SessionStore } from "../session/store.js";
+import { QUARANTINE_RETENTION_MS, type SessionStore } from "../session/store.js";
 import { sweepCleanRoomStages } from "../session/clean-room-stage.js";
 import { listWorkspaceEntryIds, removeWorkspaceEntry } from "../session/workspace-registry.js";
 import type { ControlSelection } from "./channel.js";
@@ -44,6 +41,12 @@ import { codeOf, type ResolvedSelection } from "./sessions.js";
 // reported as unfinished and a later start finishes it. The gate opens once this work is done: the reconciliation needs no call in flight.
 export const STARTUP_MAINTENANCE_BUDGET_MS = 10_000;
 
+// The depth bound of the startup sweep's walk of the policy's workspace roots (the admission
+// ceiling), in directory levels below the root. The recorded workspaces and the state roots
+// are walked unbounded; see the sweep block in runStartupMaintenance for why the ceiling is
+// bounded explicitly instead of walked in full.
+export const POLICY_SWEEP_MAX_DEPTH = 2;
+
 // What the startup maintenance did, handed to onStartup. The stable seam for the startup log line (Phases 17 and 19 reshape
 // the reap and the logger, not this object). `failures` counts the maintenance steps that threw and the entries the sweeps
 // report as failed; a failure never aborts the start.
@@ -51,7 +54,14 @@ export interface StartupReport {
   // The ids of the realm containers the reap removed and proved gone, in removal order.
   readonly containerIds: readonly string[];
   readonly containersRemoved: number;
+  // Hard-deleted records only (F-15): quarantined records are not counted
+  // here; log consumers keyed on the total gone must add recordsQuarantined.
   readonly recordsDeleted: number;
+  // Records the reap quarantined instead of deleting (their containers were gone at startup).
+  // They survive under the sessions directory's quarantine subdirectory and are recoverable.
+  readonly recordsQuarantined?: number;
+  // Quarantined records the startup prune removed past retention. Always set (0 when none) by startup itself.
+  readonly quarantinePruned?: number;
   // The sessions the reap adopted: their containers and records were kept. Each is hydrated after the gate opens.
   readonly adopted: number;
   // One entry per container in containerIds, in no particular order: the container id and its RemovalCause, separated by one space.
@@ -121,7 +131,9 @@ export type StartupReapSeams = Omit<SelectiveReapDeps<RemovalCause>, "store"> & 
 };
 
 interface StartupMaintenanceDeps {
-  readonly store: Pick<SessionStore, "list" | "load" | "delete">;
+  // F-4: save/loadWithHash required (the reap's disposition persist); only
+  // quarantine/pruneQuarantine stay optional seams.
+  readonly store: Pick<SessionStore, "list" | "load" | "delete" | "save" | "loadWithHash"> & Partial<Pick<SessionStore, "quarantine" | "pruneQuarantine">>;
   // The reap's container seams: the listing, the verdict, the removal and the removal proof.
   readonly reap: StartupReapSeams;
   // Hydrates the container of one adopted session and resolves with the session's snapshot.
@@ -171,8 +183,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     owners = captured.owners;
     unreadableRecords = captured.unreadable;
     unreadableRecordCodes = captured.unreadableCodes;
+    const quarantineFn = deps.store.quarantine?.bind(deps.store);
     reaped = await reapStartupSelective({
       store: deps.store,
+      ...(quarantineFn === undefined ? {} : { quarantine: quarantineFn }),
       stateDir: deps.stateDir,
       listCandidates: deps.reap.listCandidates,
       verdict: deps.reap.verdict,
@@ -206,7 +220,119 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   }
   // The deadline counts from the end of the reap, as the sweep and the reconciliation have always been bounded. The hydration
   // below has its own bound (the controller's startup budget), so it is not counted against this one.
-  const deadline = deps.monotonicNow() + deps.budgetMs;
+  // F-3: a throwing first clock read is a spent budget (deadline already
+  // reached), counted like the guarded prune/sweep reads below, not an
+  // escape from runStartupMaintenance with no report.
+  let maintenanceNow: number;
+  let deadline: number;
+  // F-4: a throwing first clock read spent the budget once. Retry once so a
+  // transient throw does not zero a 60s budget; if it throws again, count
+  // the single spent-budget failure here and set budgetCountedAtStart so
+  // the prune pre-check and both sweep scopes do not count it again.
+  let budgetCountedAtStart = false;
+  try {
+    maintenanceNow = deps.monotonicNow();
+    deadline = maintenanceNow + deps.budgetMs;
+  } catch {
+    try {
+      maintenanceNow = deps.monotonicNow();
+      deadline = maintenanceNow + deps.budgetMs;
+    } catch {
+      failures += 1;
+      failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+      budgetCountedAtStart = true;
+      maintenanceNow = 0;
+      deadline = 0;
+    }
+  }
+  // F-9: reserve the second half of the shared budget for the sweep/audit:
+  // the quarantine prune gets only the first half, so housekeeping cannot
+  // consume the whole deadline and starve the essential sweep.
+  // One clock reading sizes the reserve: maintenanceNow already anchors
+  // `deadline`, so the prune share derives from it alone and a clock that
+  // advances between calls cannot make the two shares inconsistent.
+  const pruneDeadline = maintenanceNow + Math.max(0, Math.floor((deadline - maintenanceNow) / 2));
+  let quarantinePruned = 0;
+  // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
+  // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
+  const pruneFn = deps.store.pruneQuarantine?.bind(deps.store);
+  if (pruneFn !== undefined && !budgetCountedAtStart) {
+    // F-7: a throwing injected clock on this pre-check must count as a spent
+    // budget, not escape runStartupMaintenance outside the prune try.
+    let clockThrew = false;
+    let beforeDeadline = false;
+    try {
+      beforeDeadline = deps.monotonicNow() < pruneDeadline;
+    } catch {
+      clockThrew = true;
+    }
+    if (clockThrew) {
+      failures += 1;
+      failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+    } else if (beforeDeadline) {
+      // F-4: record whether the callback observed the spent budget during the
+      // call, so a prune that returns early on the deadline is the promised
+      // STARTUP_BUDGET_EXCEEDED failure, not an uncounted skip.
+      const pruneState = { hitDeadline: false, truncated: false };
+      try {
+        // The prune re-checks the shared deadline between entries (F-38), not only here.
+        // F-6: pass explicit numbers, never undefined -- a prune double
+        // without default-parameter semantics would propagate undefined as
+        // NaN comparisons and silently prune nothing while reporting 0.
+        const pruned = pruneFn(Date.now(), QUARANTINE_RETENTION_MS, {
+          onTruncated: () => {
+            // F-6/F-10: ANY truncation (caller deadline, entry bound or the
+            // prune's internal cap) leaves stale traces for a later start;
+            // it must be reported below, not counted as a complete prune.
+            pruneState.truncated = true;
+            pruneState.hitDeadline = true;
+          },
+          isPastDeadline: () => {
+            let past: boolean;
+            try {
+              past = deps.monotonicNow() >= pruneDeadline;
+            } catch {
+              // F-6: report past-deadline (return true) instead of rethrowing,
+              // so pruneQuarantine returns the count it removed -- but do NOT
+              // set hitDeadline here: a throw on the final EOF check of an
+              // otherwise complete prune must not convert it into a reported
+              // failure. A genuinely truncated prune reports via onTruncated.
+              return true;
+            }
+            if (past) pruneState.hitDeadline = true;
+            return past;
+          },
+        });
+        // F-7: a void-returning pruneQuarantine double (Partial store seam,
+        // JS caller) pruned nothing we can count; treat undefined as 0
+        // instead of failing maintenance where an absent prune counts none.
+        const prunedCount: unknown = pruned;
+        if (prunedCount === undefined) {
+          quarantinePruned = 0;
+        } else {
+          if (typeof prunedCount !== "number" || !Number.isInteger(prunedCount) || prunedCount < 0) throw makeRealmError("SCHEMA_INVALID");
+          quarantinePruned = prunedCount;
+        }
+        // F-6/F-10: ANY truncation (caller deadline, entry bound or internal
+        // cap) leaves stale traces for a later start, so it is reported as a
+        // STARTUP_BUDGET_EXCEEDED failure, never a complete successful prune.
+        if (pruneState.hitDeadline || pruneState.truncated) {
+          failures += 1;
+          failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+        }
+      } catch (error: unknown) {
+        failures += 1;
+        failureCodes.push(error instanceof RealmError ? error.code : pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
+      }
+    } else {
+      // Already past the prune share (reap consumed it, or a zero/tiny
+      // budget): the prune is skipped, and the skip is counted with the
+      // budget code -- the daemon test pins this: housekeeping that never
+      // ran leaves maintenance incomplete and says why, it is not silent.
+      failures += 1;
+      failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+    }
+  }
   // The reap deleted the records of every session it did not adopt or keep, so no registry entry of those sessions is live:
   // each is removed. An adopted session's entry is written again by its hydration. A kept session's entry must also survive:
   // the reconcile seed below builds the kept session's entry from the pin its registry entry holds (SPE-51270), so removing
@@ -216,6 +342,12 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   const survivingIds = new Set(reaped.adopted.map((adopted) => adopted.sessionId));
   for (const keptRecord of reaped.kept) {
     survivingIds.add(keptRecord.sessionId);
+  }
+  // F-19: a record whose delete/quarantine failed is neither deleted nor
+  // quarantined, so it stays in the live store; its registry entry must survive
+  // with it (the entry is removed only for sessions whose record actually went).
+  for (const failure of reaped.failures ?? []) {
+    survivingIds.add(failure.sessionId);
   }
   try {
     for (const id of listWorkspaceEntryIds(deps.stateDir)) {
@@ -262,43 +394,272 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // The roots the sweep was to walk, once sweepRootsOf has returned. A sweep that does not finish leaves every one of them unfinished.
   let sweepRootList: readonly string[] = [];
   try {
-    const sweepRoots = sweepRootsOf(deps.policy.workspaceRoots, deps.stateDir);
-    sweepRootList = sweepRoots.roots;
-    failures += sweepRoots.failureCodes.length;
-    failureCodes.push(...sweepRoots.failureCodes);
+    // The sweep walks in two scopes. The full scope — the recorded sessions' workspaces and the
+    // state directory's own roots — is walked without a depth bound: a realm temp file can be
+    // attributed to a session only through a recorded workspace (ownerOfPath), and those trees
+    // are the realm's own working set. The policy's workspace roots are an admission ceiling,
+    // not a sweep scope: on the Texas host the ceiling is /home/administrator/src, the whole
+    // estate (8.5M entries, including other products' trees), and walking it in full truncated
+    // on the entry bound at every start, so maintenanceComplete stayed false from 2026-12-06
+    // on. The ceiling roots are therefore walked to an explicit depth bound
+    // (POLICY_SWEEP_MAX_DEPTH: the root, one project level, and one level inside a project —
+    // where a workspace root's own temp files land); deeper residue belongs to a recorded
+    // workspace whenever a session exists, and is walked in the full scope. A bounded walk
+    // that reaches its bound is finished, not truncated (temp-sweep.ts), so a start whose
+    // scopes both complete reports maintenanceComplete honestly.
+    const recordedRoots = [...new Set(owners.map((owner) => owner.workspaceRoot))];
+    const fullRoots = sweepRootsOf(recordedRoots, deps.stateDir);
+    const ceilingRoots = sweepRootsOf(deps.policy.workspaceRoots, deps.stateDir, undefined, false);
+    // Cross-scope dedup by containment, not exact match (F-33): a ceiling root equal
+    // to or inside a full root (same device, so the full walk reaches it) is dropped;
+    // a ceiling root above a full root stays for its shallow siblings, but that full
+    // subtree is excluded from the bounded walk. Unknown/different device keeps the
+    // root and excludes nothing, as in sweepRootsOf.
+    const containsPath = (ancestor: string, descendant: string): boolean => {
+      // F-2: segment-exact containment: the relative path must be empty or a proper
+      // descendant (never ".." or "../..." escaping the ancestor, never absolute).
+      // Callers pair this with sameDevice, so fallback spellings of unresolvable
+      // paths (canonicalOr) never exclude or cover.
+      const rel = relative(ancestor, descendant);
+      return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+    };
+    // F-42: memoize canonical and device lookups: coveredByFull runs per root pair
+    // (and again for ceiling failures), so statting every pair is O(n*m) stats.
+    // A failed stat caches as unknown (undefined), preserving the unknown-as-
+    // different-device policy below.
+    const devCache = new Map<string, number | undefined>();
+    const devOf = (path: string): number | undefined => {
+      if (devCache.has(path)) return devCache.get(path);
+      let dev: number | undefined;
+      try { dev = statSync(path).dev; } catch { dev = undefined; }
+      devCache.set(path, dev);
+      return dev;
+    };
+    const sameDevice = (a: string, b: string): boolean => {
+      const devA = devOf(a);
+      const devB = devOf(b);
+      return devA !== undefined && devB !== undefined && devA === devB;
+    };
+    // F-2: containment decisions trust only resolvable canonical spellings
+    // (tryCanonical). canonicalOr's parent+basename fallback for an absent
+    // root can be shared by two distinct absent roots through symlinked
+    // parents, and statting that fallback spelling stats the shared parent
+    // place, so sameDevice on fallback spellings can falsely cover/exclude.
+    const resolvedCache = new Map<string, string | null>();
+    const resolvedOf = (path: string): string | null => {
+      if (resolvedCache.has(path)) return resolvedCache.get(path) ?? null;
+      const resolved = tryCanonical(path);
+      resolvedCache.set(path, resolved);
+      return resolved;
+    };
+    const coveredByFull = (root: string): boolean => {
+      const canon = resolvedOf(root);
+      if (canon === null) return false;
+      // F-57: string equality alone is not coverage; equality needs the
+      // same-device check too.
+      return fullRoots.roots.some((fullRoot) => {
+        const full = resolvedOf(fullRoot);
+        return full !== null && (full === canon || containsPath(full, canon)) && sameDevice(full, canon);
+      });
+    };
+    const boundedRoots = ceilingRoots.roots.filter((root) => !coveredByFull(root));
+    const boundedCanon = boundedRoots.map((root) => resolvedOf(root)).filter((root): root is string => root !== null);
+    const boundedExcludeCanon = fullRoots.roots
+      .map((root) => resolvedOf(root))
+      .filter((full): full is string => full !== null)
+      .filter((full) =>
+        boundedCanon.some((bounded) => containsPath(bounded, full) && sameDevice(bounded, full)),
+      );
+    // F-7: exclude by both the canonical spelling and the full root's own
+    // spelling, so a bounded walk whose child paths descend from a
+    // symlink-spelled root still matches an exclusion named canonically
+    // (and vice versa) instead of silently re-walking the full subtree.
+    const boundedExcludeDirs = [
+      ...new Set([
+        ...boundedExcludeCanon,
+        ...fullRoots.roots.filter((root) => { const resolved = resolvedOf(root); return resolved !== null && boundedExcludeCanon.includes(resolved); }),
+      ]),
+    ];
+    sweepRootList = [...fullRoots.roots, ...boundedRoots];
+    // A root present in both scopes fails to bind only once: count a ceiling failureCode
+    // only for a root the full scope does not already carry.
+    const failureKeyOf = (root: string): string => tryCanonical(root) ?? `raw:${root}`;
+    const fullFailureRoots = new Set(fullRoots.failureByRoot.map((failure) => failureKeyOf(failure.root)));
+    const ceilingFailureCodes = ceilingRoots.failureByRoot
+      .filter((failure) => !coveredByFull(failure.root) && !fullFailureRoots.has(failureKeyOf(failure.root)))
+      .map((failure) => failure.code);
+    failures += fullRoots.failureCodes.length + ceilingFailureCodes.length;
+    failureCodes.push(...fullRoots.failureCodes, ...ceilingFailureCodes);
     if (ownerUid === undefined) {
       // Without a uid the owner rule cannot be applied, so nothing is removed; the report counts the gap and every root is unwalked.
       failures += 1;
       unfinishedSweepRoots = sweepRootList;
+    } else if (budgetCountedAtStart) {
+      // F-4: the spent budget was already counted at the first clock read;
+      // running both scopes at deadline 0 would synthesize further
+      // STARTUP_BUDGET_EXCEEDED entries for the same failure. Leave every
+      // root unfinished without counting it again.
+      unfinishedSweepRoots = sweepRootList;
     } else {
-      const sweepShareMs = Math.max(0, Math.floor((deadline - deps.monotonicNow()) / 2));
-      const swept = sweepOrphanTempFiles(sweepRootList, {
+      // F-20: one shared sweep deadline (half the remaining budget) for BOTH
+      // scopes, so the bounded sweep cannot re-spend the full remaining budget
+      // after the full sweep and starve the audit reconciliation that follows.
+      // F-3: one clock reading anchors both deadlineMs and deadlineAt for the
+      // full sweep; a throwing clock spends the budget (0ms, truncated and
+      // unfinished roots) instead of aborting the whole sweep to the outer catch.
+      let sweepNow: number;
+      try { sweepNow = deps.monotonicNow(); } catch { sweepNow = deadline; }
+      const sweepDeadline = sweepNow + Math.max(0, Math.floor((deadline - sweepNow) / 2));
+      const fullDeadlineMs = Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(sweepDeadline - sweepNow)));
+      // F-55: the bounded scope gets its own guaranteed slice of what remains
+      // after the full sweep (half the rest, at least 1ms while any remains),
+      // never the spent shared deadline's 0, so its roots are walked or named
+      // unfinished instead of silently receiving no time.
+      const seenOkPaths = new Set<string>();
+      const unattributedByPath = new Map<string, string>();
+      const audit = (entry: TempSweepAuditEntry): void => {
+        // F-16: dedupe every outcome by path across scopes, not only "ok":
+        // a path attempted in both scopes (exclusion mismatch) must not
+        // double-count unattributed files or audit lines.
+        // F-2: include the path -- two hardlinked names share dev:ino but
+        // are distinct removals (unlinking one leaves the other), so each
+        // path audits and counts separately.
+        // F-7: dedupe on the resolvable canonical spelling only; an
+        // unresolvable path keys by its own spelling, never canonicalOr's
+        // parent+basename fallback, which distinct absent paths can share.
+        // F-6: an ok entry's file was just unlinked, so re-canonicalizing it
+        // always fails; entry.path is already the sweep's pinned real path.
+        const canonPath = entry.dev !== undefined && entry.ino !== undefined ? entry.path : (tryCanonical(entry.path) ?? entry.path);
+        // F-4: the same file reached via two spellings (symlink-spelled
+        // bounded root vs canonical full root) carries different paths but
+        // the same dev:ino and basename; key path dedup on that identity
+        // (hardlinks with distinct basenames stay distinct removals), since
+        // re-canonicalizing a just-unlinked path always fails.
+        const dedupPath = entry.dev !== undefined && entry.ino !== undefined ? `${canonPath}|id:${basename(entry.path)}:${String(entry.dev)}:${String(entry.ino)}` : canonPath;
+        const identityKey = entry.dev !== undefined && entry.ino !== undefined
+          ? `${canonPath}:${String(entry.dev)}:${String(entry.ino)}`
+          : undefined;
+        // Failure entries carry no dev/ino, so dedupe unattributed counts by
+        // canonical path as well as identity: an ok plus its CLEANUP_FAILED
+        // (in either scope/order) counts once, not twice.
+        const pathKey = `path:${dedupPath}`;
+        const sessionId = ownerOfPath(owners, entry.path);
+        if (sessionId === undefined) {
+          // F-4: dedupe per path in either order -- a failure entry first
+          // (no dev/ino, stored identity "") must not let a later ok entry
+          // with a real identityKey count the same path again. Upgrade the
+          // stored identity when a real one arrives, but count once.
+          const priorIdentity = unattributedByPath.get(pathKey);
+          if (priorIdentity !== undefined) {
+            if (identityKey !== undefined) unattributedByPath.set(pathKey, identityKey);
+            seenOkPaths.add(pathKey);
+            if (identityKey !== undefined) seenOkPaths.add(identityKey);
+            return;
+          }
+          unattributedByPath.set(pathKey, identityKey ?? "");
+          seenOkPaths.add(pathKey);
+          if (identityKey !== undefined) seenOkPaths.add(identityKey);
+          unattributedTempFiles += 1;
+          return;
+        }
+        // F-3: dedupe per outcome, not per path: an ok line followed by a
+        // CLEANUP_FAILED line for the same path (audit landed, unlink then
+        // failed, file retained) must still append the correction line.
+        // Cross-scope repeats of the same outcome dedupe; distinct
+        // ok/failure outcomes for one attempt do not.
+        const outcomePathKey = `${pathKey}:${entry.outcome}`;
+        const outcomeIdentityKey = identityKey !== undefined ? `${identityKey}:${entry.outcome}` : undefined;
+        if (seenOkPaths.has(outcomePathKey) || (outcomeIdentityKey !== undefined && seenOkPaths.has(outcomeIdentityKey))) return;
+        // Record the dedupe key only after the audit line lands: a refused line
+        // keeps the file in this scope, so a second scope must retry the audit
+        // (and attribution) instead of deduping it away unaudited.
+        appendAudit(deps.stateDir, {
+          sessionId,
+          tool: entry.tool,
+          outcome: entry.outcome,
+          path: entry.path,
+          bytes: entry.bytes,
+        });
+        seenOkPaths.add(outcomePathKey);
+        if (outcomeIdentityKey !== undefined) seenOkPaths.add(outcomeIdentityKey);
+      };
+      const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
         now: deps.now(),
         minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
         ownerUid,
-        deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, sweepShareMs),
-        audit: (entry) => {
-          const sessionId = ownerOfPath(owners, entry.path);
-          if (sessionId === undefined) {
-            unattributedTempFiles += 1;
-            return;
-          }
-          appendAudit(deps.stateDir, {
-            sessionId,
-            tool: entry.tool,
-            outcome: entry.outcome,
-            path: entry.path,
-            bytes: entry.bytes,
-          });
-        },
+        deadlineMs: fullDeadlineMs,
+        deadlineAt: sweepDeadline,
+        monotonicNow: deps.monotonicNow,
+        audit,
       });
-      tempFilesRemoved = swept.removed.length;
-      truncated = swept.truncated;
-      unfinishedSweepRoots = swept.unfinishedRoots;
+      // Dedup is by canonical path + inode (dev:ino) across scopes and is
+      // NOT cleared: the same path again in the second scope is one removal,
+      // but hardlinked names share an inode yet are distinct removals.
+      // No clear() between scopes.
+      // F-3: a throwing clock here spends the bounded budget (0ms path below),
+      // preserving the full sweep's results instead of aborting to the outer catch.
+      let boundedNow: number;
+      try { boundedNow = deps.monotonicNow(); } catch { boundedNow = deadline; }
+      const boundedRemainingMs = Math.max(0, Math.floor(deadline - boundedNow));
+      // Reserve at least 1ms for audit reconciliation after the bounded sweep.
+      // F-3/F-7: fewer than 3ms remaining cannot fund both the sweep (at
+      // least 1ms, its half-share at least 1ms) and the 1ms reserve:
+      // boundedDeadlineAt capped at deadline-1 would reach the sweep's
+      // elapsed anchor immediately and truncate via pastDeadline with no
+      // budget code, unlike the 0ms synthetic result. At exactly 2ms the
+      // formula funded 1ms ending at deadline-1, leaving zero reserve.
+      // Synthesize truncation (with STARTUP_BUDGET_EXCEEDED) for 0-2ms
+      // remaining so the code does not depend on the boundary.
+      const boundedDeadlineMs = boundedRemainingMs < 3 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor((boundedRemainingMs - 1) / 2)));
+      const boundedDeadlineAt = Math.min(boundedNow + boundedDeadlineMs, Math.max(boundedNow, deadline - 1));
+      // F-14: typed as TempSweepResult so the synthetic literal cannot drift
+      // from the sweep result shape (depthTruncatedRoots included).
+      const sweptBounded: TempSweepResult =
+        boundedRoots.length === 0 || boundedDeadlineMs === 0
+          ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedDeadlineMs === 0 ? ["STARTUP_BUDGET_EXCEEDED"] : []) }
+          : sweepOrphanTempFiles(boundedRoots, {
+              // (bounded scope) deadlineAt above reserves the audit share
+              now: deps.now(),
+              minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
+              ownerUid,
+              deadlineMs: boundedDeadlineMs,
+              // F-10: shift the clock so the sweep's internal anchor (read
+              // at call time) is ~0: deadlineMs is then measured from the
+              // same anchor as deadlineAt, and neither can run past
+              // deadline-1 by the anchor skew.
+              deadlineAt: boundedDeadlineAt - boundedNow,
+              monotonicNow: () => deps.monotonicNow() - boundedNow,
+              maxDepth: POLICY_SWEEP_MAX_DEPTH,
+              excludeDirs: boundedExcludeDirs,
+              audit,
+            });
+      {
+        const seenRemoved = new Set<string>();
+        let counted = 0;
+        for (const r of [...sweptFull.removed, ...sweptBounded.removed]) {
+          // F-6: r.path is the sweep's pinned real path captured before unlink; re-canonicalizing the deleted path always falls back raw and misses cross-spelling dedupe.
+          // F-4: key on basename+dev:ino, not the full spelling: the same
+          // file via two root spellings (bounded symlink spelling vs
+          // canonical full root) must count once even though r.path
+          // differs per scope and re-canonicalizing the unlinked path fails.
+          const rk = r.dev !== undefined && r.ino !== undefined ? `${basename(r.path)}:${String(r.dev)}:${String(r.ino)}` : r.path;
+          if (seenRemoved.has(rk)) continue;
+          seenRemoved.add(rk); counted += 1;
+        }
+        tempFilesRemoved = counted;
+      }
+      truncated = sweptFull.truncated || sweptBounded.truncated;
+      // F-2: residue below POLICY_SWEEP_MAX_DEPTH under a ceiling root is
+      // never walked by this bounded scope, and no other scope covers it
+      // unless a recorded session's workspace does (such subtrees are
+      // excluded above and never set depthTruncated). Name exactly the
+      // depth-truncated roots unfinished: maintenanceComplete then stays
+      // false and the residue is signalled instead of reported complete.
+      unfinishedSweepRoots = [...new Set([...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots, ...(sweptBounded.depthTruncatedRoots ?? [])])];
       sweepFinished = true;
       // Each failure the sweep counted carries its code in `errors`, and a refused audit line is one entry more.
-      failures += swept.errors.length;
-      failureCodes.push(...swept.errors);
+      failures += sweptFull.errors.length + sweptBounded.errors.length;
+      failureCodes.push(...sweptFull.errors, ...sweptBounded.errors);
     }
   } catch (error: unknown) {
     // The sweep never throws on a bad root or file; this is a failure of the sweep itself, counted in the report with its code.
@@ -376,6 +737,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     containerIds,
     containersRemoved: reaped.counts.removed,
     recordsDeleted: reaped.counts.deleted,
+    recordsQuarantined: reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0,
+    quarantinePruned,
     adopted: reaped.counts.adopted,
     removedCauses: reaped.removed.map((removal) => `${removal.containerId} ${removal.cause}`),
     adoptedContainerIds: reaped.adopted.map((session) => session.containerId),
@@ -395,8 +758,9 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     reconcileFailed,
     reconcileFailureCodes,
     reconcileFailures,
-    failures: failures + hydrated,
-    failureCodes,
+    failures: failures + hydrated + (reaped.failures?.length ?? 0),
+    // F-6: chronological order -- reap failures happened before the sweep.
+    failureCodes: [...(reaped.failures ?? []).flatMap((failure) => (failure.code === undefined ? [] : [failure.code])), ...failureCodes],
   });
 }
 
@@ -444,134 +808,11 @@ function failedStartReport(failure: {
   };
 }
 
-// A record as it stood before the reap: the session it names and the workspace it was recorded for.
-interface RecordOwner {
-  readonly sessionId: string;
-  readonly workspaceRoot: string;
-}
 
-// The records the reap is about to delete. A record that cannot be read has no known workspace, so it owns no orphan, and it
-// is counted. The code of a read that threw is kept beside the count.
-function captureOwners(store: Pick<SessionStore, "list" | "load">): {
-  readonly owners: RecordOwner[];
-  readonly unreadable: number;
-  readonly unreadableCodes: ErrorCode[];
-} {
-  const owners: RecordOwner[] = [];
-  let unreadable = 0;
-  const unreadableCodes: ErrorCode[] = [];
-  for (const sessionId of store.list()) {
-    let record: SessionRecord | null;
-    try {
-      record = store.load(sessionId);
-    } catch (error: unknown) {
-      unreadable += 1;
-      unreadableCodes.push(codeOf(error));
-      continue;
-    }
-    if (record === null) {
-      unreadable += 1;
-    } else {
-      owners.push({ sessionId, workspaceRoot: record.workspaceRoot });
-    }
-  }
-  return { owners, unreadable, unreadableCodes };
-}
+import { sweepRootsOf, tryCanonical, type SweepRoots } from "./sweep-roots.js";
+import { captureOwners, ownerOfPath, type RecordOwner } from "./record-owners.js";
 
-// The session whose recorded workspace contains the path: an owner whose root is the path or one of its ancestors, the longest
-// root winning. The comparison is by path segment, so /ws-other is not inside /ws. Undefined when no owner contains it.
-function ownerOfPath(owners: readonly RecordOwner[], path: string): string | undefined {
-  let best: RecordOwner | undefined;
-  for (const owner of owners) {
-    const rel = relative(owner.workspaceRoot, path);
-    const contains = rel === "" || (!isAbsolute(rel) && rel.split(sep)[0] !== "..");
-    if (contains && (best === undefined || owner.workspaceRoot.length > best.workspaceRoot.length)) {
-      best = owner;
-    }
-  }
-  return best?.sessionId;
-}
-
-// The roots the orphan sweep walks (D-1401): the policy's workspace roots, the sessions directory, the runtime directory and
-// the audit directory (where a kill during the atomic write of the reconciliation's progress record leaves a temp file).
-// A root that lies inside an earlier one is dropped only when that earlier root's walk reaches it, that is when both are on
-// the same device: the walk never crosses into another device, so a root on its own mount (for example /projects/ssd under
-// /projects) is kept. When either device cannot be read the root is kept too, because walking a directory twice costs time
-// and dropping one that is not covered costs the cleanup. A root that does not exist yet (for example the runtime directory, which
-// is created only when a session writes its policy) has nothing to sweep: it is skipped and is not a failure. A root that exists but
-// does not bind is passed on as it is: the sweep counts it as skipped and walks nothing. Both failures are returned with their
-// catalogue codes. `deviceOf` is the stat seam.
-export function sweepRootsOf(
-  workspaceRoots: readonly string[],
-  stateDir: string,
-  deviceOf: (path: string) => number = (path) => statSync(path).dev,
-): SweepRoots {
-  const candidates = [...workspaceRoots, sessionsDirOf(stateDir), join(stateDir, "runtime"), join(stateDir, "audit")];
-  const bound: PinnedRoot[] = [];
-  const roots: string[] = [];
-  const failureCodes: ErrorCode[] = [];
-  for (const candidate of candidates) {
-    if (isAbsent(candidate)) {
-      continue;
-    }
-    let pinned: PinnedRoot;
-    try {
-      pinned = bindRoot(candidate);
-    } catch (error: unknown) {
-      failureCodes.push(codeOf(error));
-      roots.push(candidate);
-      continue;
-    }
-    let covered = false;
-    for (const earlier of bound) {
-      if (!isInsideRoot(earlier, pinned.realPath)) {
-        continue;
-      }
-      const relation = deviceRelation(deviceOf, earlier.realPath, pinned.realPath);
-      if (!relation.known) {
-        failureCodes.push(relation.failure);
-      } else if (relation.same) {
-        covered = true;
-        break;
-      }
-    }
-    if (covered) {
-      continue;
-    }
-    bound.push(pinned);
-    roots.push(pinned.realPath);
-  }
-  return { roots, failureCodes };
-}
-
-// Whether nothing is at the path. Only ENOENT counts: any other stat failure is left to bindRoot, which counts it as before.
-function isAbsent(path: string): boolean {
-  try {
-    lstatSync(path);
-    return false;
-  } catch (error: unknown) {
-    return errnoOf(error) === "ENOENT";
-  }
-}
-
-// The sweep roots, and the catalogue code of each failure met while finding them.
-export interface SweepRoots {
-  readonly roots: readonly string[];
-  readonly failureCodes: readonly ErrorCode[];
-}
-
-// Whether two roots lie on one device. A device that cannot be read gives an unknown relation, carrying the code of the failed stat.
-type DeviceRelation = { readonly known: true; readonly same: boolean } | { readonly known: false; readonly failure: ErrorCode };
-
-function deviceRelation(deviceOf: (path: string) => number, covering: string, nested: string): DeviceRelation {
-  try {
-    return { known: true, same: deviceOf(covering) === deviceOf(nested) };
-  } catch (error: unknown) {
-    // The root is kept and walked on its own, the conservative answer to an unreadable device; the caller counts the code.
-    return { known: false, failure: codeOf(error) };
-  }
-}
-
+export { sweepRootsOf, type SweepRoots };
 // The notice text (D-1404): present only when the startup maintenance destroyed a container or a session record, or adopted a
 // session. The destroyed and the adopted sessions are two sentences, joined by a space.
 export function startupNoticeOf(report: StartupReport): string | undefined {

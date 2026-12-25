@@ -10,23 +10,18 @@
 // /proc status) attached first by attachRuntimeEvidence. The checks the verifier does not make are added here, after it. The
 // state root is a constructor argument; this module reads no host environment. The secret directories are handled by secret-store.ts.
 
-import { lstatSync, rmSync, type Stats } from "node:fs";
-import { isAbsolute, join, resolve } from "node:path";
+import { lstatSync, type Stats } from "node:fs";
+import { isAbsolute, join } from "node:path";
 import { ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../../core/errors.js";
-import { withTimeout } from "../../core/timeout.js";
 import { bindRoot, isInsideRoot } from "../../fs/root.js";
 import { readWorkspaceEntry, verifyWorkspaceEntry } from "../../session/workspace-registry.js";
 import { attachRuntimeEvidence } from "../create-evidence.js";
-import { LIVE_PROPERTIES, liveCapabilityFailures, readHostProcStatus, type LiveProperty } from "../kernel-caps.js";
+import { KERNEL_STATUS_FIELD, LIVE_PROPERTIES, liveCapabilityFailures, readHostProcStatus, type LiveProperty } from "../kernel-caps.js";
 import { readHostOciConfig } from "../seccomp-evidence.js";
 import {
   channelOptionFailures,
   CHANNEL_PROPERTIES,
-  HARDENING_PROFILE,
   HARDENING_PROPERTIES,
-  REALM_MANAGED_LABEL_KEY,
-  REALM_MANAGED_LABEL_VALUE,
-  SCRATCH_VOLUME_PREFIX,
   scratchVolumeLabelsOf,
   scratchVolumeNameOf,
   verifyInspect,
@@ -41,17 +36,14 @@ import {
   type LibpodContainerSummary,
   type LibpodInspect,
 } from "../libpod-client.js";
-import { CONTAINER_ID_PATTERN } from "../libpod-routes.js";
 import {
   isRealmSandboxName,
-  OPENSHELL_MANAGED_LABEL_KEY,
-  OPENSHELL_MANAGED_LABEL_VALUE,
   OPENSHELL_SANDBOX_NAME_LABEL_KEY,
   sessionOfRealmSandbox,
 } from "../openshell.js";
-import { listRealmContainers, SWEEP_CALL_TIMEOUT_MS } from "../sweep.js";
+import { listRealmContainers } from "../sweep.js";
 import { LAUNCH_FILE_NAME, presentSecretEntries, presentTeardownEntries, removeSecretDirIfEmpty, removeSecretEntries, secretDirExists, secretDirOf, secretDirsUnder } from "./secret-store.js";
-import { assertStrictlyInside, isInsideInclusive, lstatOrAbsent } from "./fs-guards.js";
+import { assertStrictlyInside } from "./fs-guards.js";
 import {
   assertNoOverlap,
   assertNoOverlapPair,
@@ -71,7 +63,6 @@ const STOP_GRACE_MS = 10_000;
 const ADOPTION_RESTART_GRACE_MS = 1_000;
 
 // C1. The options every workspace mount must carry, so the workspace is not executable, suid or device-bearing.
-const WORKSPACE_REQUIRED_OPTIONS: readonly string[] = Object.freeze(["noexec", "nosuid", "nodev"]);
 
 // The libpod calls the lifecycle needs. The closed client satisfies it.
 export type LifecycleLibpod = Pick<
@@ -175,13 +166,13 @@ export class HardeningRefusal extends RealmError {
 // named as its sandbox. no-artifacts: something is retained, but the binding cannot be rebuilt from it.
 type RemovalCause = "no-record" | "no-artifacts";
 
-interface Adoption {
+export interface Adoption {
   readonly kind: "adopt";
   readonly sandboxName: string;
   readonly containerId: string;
 }
 
-interface Removal {
+export interface Removal {
   readonly kind: "remove";
   readonly containerId: string;
   readonly cause: AdoptionCause;
@@ -189,7 +180,7 @@ interface Removal {
 }
 
 // A realm volume to remove, with the cause it is removed for.
-interface VolumePlan {
+export interface VolumePlan {
   readonly name: string;
   readonly cause: string;
 }
@@ -202,7 +193,7 @@ interface SecretDir {
   readonly path: string;
 }
 
-interface SecretPlan extends SecretDir {
+export interface SecretPlan extends SecretDir {
   readonly entries: readonly string[];
 }
 
@@ -218,6 +209,10 @@ export class DriverLifecycle {
   private swept = false;
   // The sandbox names this start adopted. A create of such a name is refused until delete removes the sandbox.
   private readonly adopted = new Set<string>();
+  // F-8: adopted stopped containers whose live failures were waived on
+  // unevidenced live proof; cleared only by restartAdopted's full
+  // startAndVerify, so a waived adoption is never silently served as proven.
+  private readonly unprovenAdopted = new Set<string>();
 
   constructor(options: DriverLifecycleOptions) {
     if (!isAbsolute(options.sandboxStateRoot)) {
@@ -243,11 +238,17 @@ export class DriverLifecycle {
   // sets swept only when it resolves, so create, delete and stop refuse with REALM_NOT_ACTIVE until then.
   async adoptSurvivors(roots: AdoptionRoots): Promise<DriverAdoption> {
     this.swept = false;
-    this.adopted.clear();
     const listed = await bounded(listRealmContainers(this.libpod));
     const secretDirs = secretDirsUnder(this.secretRoot);
     const info = await bounded(this.libpod.info());
     const inspected = await this.inspectAll(listed);
+    // F-10: clear prior adoption verdicts only after every await above, so
+    // an in-flight create interleaving during listing/inspection still
+    // sees the prior waived gate; F-3: a fresh adoption re-judges every
+    // survivor and must not block a now-proven one, so clear before
+    // verdictOf re-adds this round's waived names.
+    this.adopted.clear();
+    this.unprovenAdopted.clear();
     const verdicts = inspected.map(({ container, inspect }) => this.verdictOf(container, inspect, roots, info.rootless || this.allowRootfulPodman));
     const adoptions = verdicts.filter((verdict): verdict is Adoption => verdict.kind === "adopt");
     const removals = verdicts.filter((verdict): verdict is Removal => verdict.kind === "remove");
@@ -314,6 +315,11 @@ export class DriverLifecycle {
     // A container of this name is a live sandbox this create did not make, so it is refused and never removed. The
     // check is by name, so a container without the sandbox label is refused too. A sandbox this start adopted is refused
     // by name as well, even when its container is gone, until delete removes it.
+    // F-8 enforcement: an adopted stopped sandbox whose waived live
+    // failures have not been re-proven by restartAdopted (which clears
+    // unprovenAdopted) is not served: no create takes its name over and
+    // stop refuses until the restart re-verifies it.
+    this.requireProvenAdopted(spec.sandboxName);
     const existing = await this.libpod.inspectContainer(spec.sandboxName);
     if (existing !== null || this.adopted.has(spec.sandboxName)) {
       throw makeRealmError("SANDBOX_NAME_IN_USE");
@@ -396,6 +402,10 @@ export class DriverLifecycle {
   // its secret directory, and that directory when empty.
   async delete(sandboxName: string): Promise<void> {
     this.requireSwept();
+    // F-2: delete is the destructive cleanup path, so it is NOT gated on
+    // proven adoption: a waived stopped adoption whose container is gone
+    // must still be removable, or it wedges permanently when
+    // restartAdopted cannot succeed. Create and stop stay gated.
     const dir = sandboxDirOf(this.sandboxStateRoot, sandboxName);
     const dirExists = sandboxDirExists(dir);
     // The secret directory follows the same name rule. Its entries are checked here, before any container is touched, so a
@@ -415,6 +425,7 @@ export class DriverLifecycle {
     }
     // The sandbox's containers are gone, so an adopted record of the name no longer refuses a create of it.
     this.adopted.delete(sandboxName);
+    this.unprovenAdopted.delete(sandboxName);
     // The sandbox's scratch volume goes after its container, since a container holds its volume while it exists. The removal is
     // proven by a listing. An unproven removal keeps the sandbox's state directory and secret entries, so a retry of delete can finish.
     const volume = scratchVolumeOfSandbox(sandboxName);
@@ -440,7 +451,19 @@ export class DriverLifecycle {
   // delete removes it. A stop that fails is thrown to the caller.
   async stop(sandboxName: string): Promise<void> {
     this.requireSwept();
+    this.requireProvenAdopted(sandboxName);
     await this.libpod.stopContainer(sandboxName, STOP_GRACE_MS);
+  }
+
+  // F-3: refuses to serve a sandbox adopted on waived live proof until
+  // restartAdopted's startAndVerify has re-proven it. The serving paths
+  // (create, stop) check here, so serving never depends on a caller
+  // happening to go through restartAdopted first. Delete is the cleanup
+  // path and is not gated (see delete).
+  private requireProvenAdopted(sandboxName: string): void {
+    if (this.unprovenAdopted.has(sandboxName)) {
+      throw makeRealmError("REALM_NOT_ACTIVE");
+    }
   }
 
   // Restarts an adopted sandbox's container and proves it conforms again. The runtime in a container stays bound to the host supervisor that
@@ -451,7 +474,7 @@ export class DriverLifecycle {
   // conform after the restart is removed, as create removes one.
   async restartAdopted(sandboxName: string, roots: AdoptionRoots, prepare: () => Promise<void>): Promise<void> {
     this.requireSwept();
-    if (!this.adopted.has(sandboxName)) {
+    if (!this.adopted.has(sandboxName) && !this.unprovenAdopted.has(sandboxName)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const info = await bounded(this.libpod.info());
@@ -459,9 +482,28 @@ export class DriverLifecycle {
     if (typeof binding === "string") {
       throw makeRealmError("OPENSHELL_START_FAILED");
     }
-    await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
-    await prepare();
-    await this.startAndVerify(sandboxName, binding);
+    // F-4: only a failure in startAndVerify (whose refuse() discarded the
+    // container) clears unprovenAdopted. A stop/prepare failure leaves the
+    // container undiscarded, so the waived adoption stays gated: create/stop
+    // still refuse until a restart actually re-verifies (or discards) it.
+    try {
+      await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
+      await prepare();
+    } catch (error: unknown) {
+      // F-2: a stop/prepare failure never established live proof: drop the
+      // adopted standing (hydration/registry seeding must not treat the
+      // survivor as adopted) while keeping it unproven-gated and retryable
+      // through restartAdopted above.
+      this.adopted.delete(sandboxName);
+      throw error;
+    }
+    try {
+      await this.startAndVerify(sandboxName, binding);
+    } catch (error: unknown) {
+      this.unprovenAdopted.delete(sandboxName);
+      throw error;
+    }
+    this.unprovenAdopted.delete(sandboxName);
   }
 
   // Starts the created container and proves it conforms. The verifier runs first, then the live capability proof and the two
@@ -618,10 +660,14 @@ export class DriverLifecycle {
     if (typeof binding === "string") {
       return { kind: "remove", containerId: container.id, cause: binding, sandboxName };
     }
-    const failure = this.verificationFailure(inspect, binding);
+    const { cause: failure, waivedLive } = this.verificationFailure(inspect, binding, container.id, sandboxName);
     if (failure !== undefined) {
       return { kind: "remove", containerId: container.id, cause: failure, sandboxName };
     }
+    // F-7: only a stopped adoption that actually waived a live failure is
+    // unproven; a stopped container that passed every evidenced check (no
+    // failure waived) keeps the ordinary adopted error contract.
+    if (waivedLive) this.unprovenAdopted.add(sandboxName);
     return { kind: "adopt", sandboxName, containerId: container.id };
   }
 
@@ -662,17 +708,210 @@ export class DriverLifecycle {
   // The first failed property of a survivor against its rebuilt binding, with the checks create runs after start: the verifier, the live
   // capability proof, and the workspace and terminal checks. Undefined when it conforms. A check that throws fails the survivor with the
   // code its error carries.
-  private verificationFailure(inspect: LibpodInspect, binding: HardeningBinding): AdoptionCause | undefined {
+  private verificationFailure(inspect: LibpodInspect, binding: HardeningBinding, containerId?: string, sandboxName?: string): { readonly cause: AdoptionCause | undefined; readonly waivedLive: boolean } {
     try {
       const attached = attachRuntimeEvidence(inspect, this.readOciConfig, this.readProcStatus);
-      const failed: readonly LifecycleProperty[] = [
-        ...verifyInspect(binding, attached),
-        ...liveCapabilityFailures(attached),
-        ...postCreateFailures(inspect),
-      ];
-      return failed[0];
+      // The live-process properties read the init process's /proc status. Only an explicitly
+      // present State with Running===false defers the live failures that rest on missing
+      // evidence (no process to read after a host reboot stops every container); an unknown
+      // run state (missing/malformed State, Running not exactly true/false) fails closed, and
+      // a live failure proved by attached evidence (a read status with a bad Seccomp/
+      // NoNewPrivs field, or attached capability sets with a bit set) is never waived. The
+      // deferral is not a waiver: an adopted stopped container is restarted through
+      // restartAdopted, whose startAndVerify runs the full check set on the running container.
+      // F-2: the waiver binds to the container identity, not the boolean
+      // alone: both the raw and attached inspect must name this container
+      // (Id + Name) and still read explicitly stopped. A container
+      // restarted/recreated or swapped for a differently-configured one
+      // with the same id between listing and inspect fails closed here
+      // instead of waiving on the new container's unevidenced live proof.
+      const identityMatches = (candidate: LibpodInspect): boolean => {
+        if (containerId === undefined || sandboxName === undefined) return false;
+        const id: unknown = candidate["Id"];
+        if (typeof id === "string" && id !== "" && id !== containerId) return false;
+        if (typeof id !== "string" || id === "") return false;
+        return namedAs(candidate, sandboxName);
+      };
+      const explicitlyStopped = isExplicitlyStoppedInspect(inspect) && isExplicitlyStoppedInspect(attached) && identityMatches(inspect) && identityMatches(attached);
+      const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
+      const capProofEvidenced = (value: unknown, present: boolean): boolean => {
+        if (!present) return false;
+        // F-4: null/undefined is absence on either source (libpod spells a
+        // stopped container's missing caps null), never corrupt evidence.
+        if (value === undefined || value === null) return false;
+        // F-5: an array is never a capability record (isRecord excludes
+        // arrays); a present array is malformed proof, evidenced fail-closed
+        // like any other non-record value below, never unevidenced.
+        if (Array.isArray(value)) return true;
+        if (isRecord(value)) {
+          const hasCapField = Object.entries(value).some(
+            ([name, entry]) =>
+              /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
+              entry !== undefined &&
+              entry !== null &&
+              !(typeof entry === "string" && entry.trim() === ""),
+          );
+          if (!hasCapField) return false;
+          // A complete all-zero record is good proof, not evidence of failure: it must
+          // not block the waiver when the failure came only from the synthesized empty
+          // attached placeholder. A partial/malformed/bad record is evidenced. Every
+          // cap-named entry counts, not only the exact-case five: a non-zero entry under
+          // another spelling (e.g. capbnd) beside exact-case all-zero fields is evidenced
+          // bad caps, never good proof, so a stopped survivor carrying it is not waived.
+          const isZeroMask = (entry: unknown): boolean => typeof entry === "string" && /^0+$/.test(entry.trim());
+          const completeGood =
+            ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every((fieldName) => isZeroMask(value[fieldName])) &&
+            Object.entries(value).every(([name, entry]) => !/^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) || isZeroMask(entry));
+          return !completeGood;
+        }
+        // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not
+        // an absent proof: liveCapabilityFailures counts it as a failure, so
+        // waiving it for a stopped container would adopt on corrupt inspect
+        // evidence. Fail closed (evidenced) for any non-empty/non-null value;
+        // only an absent, null or empty-string placeholder is unevidenced.
+        return typeof value === "string" ? value.trim() !== "" : true;
+      };
+      const evidenced = (property: LifecycleProperty): boolean => {
+        if (property === "cap-drop") {
+          // F-53/F-65: the waiver rests on Running===false alone, so an empty
+          // KernelCaps placeholder synthesized by the host attach when no Cap
+          // lines were read (a stopped container has no init process, and a
+          // stale Pid may still be readable) is unevidenced, exactly like a
+          // wholly absent record, and waivable pending restartAdopted's
+          // re-verification -- adoption must not turn on whether a pid
+          // happened to be readable. Only a real proof (any non-empty Cap
+          // value, attached or raw) or a malformed non-record raw proof is
+          // evidence and fails closed.
+          // F-5 supersedes the earlier F-6 reading: an empty raw record is
+          // indistinguishable from the synthesized placeholder.
+          // F-5: an empty raw KernelCaps record is the same unevidenced
+          // placeholder as an absent one (libpod may report {} for a stopped
+          // container with no caps to report); do not fail closed on its
+          // mere presence.
+          // Both sources count under the one reading in capProofEvidenced:
+          // the attached KernelCaps (derived from the init pid's /proc
+          // status) and the raw inspect record. A stopped container's stale
+          // pid can only produce the empty placeholder (no Cap lines read),
+          // never a real Cap value, so a real value on either source is
+          // evidence and fails closed, while a placeholder or a complete
+          // all-zero record is not evidence.
+          // F-2: a live cap-drop failure proved by attached host evidence is
+          // evidenced even when a complete all-zero (raw or attached) record
+          // reads as good proof under capProofEvidenced's trimmed/masked
+          // comparison: liveCapabilityFailures is the ground truth for the
+          // attached proof, so any cap field present there with a live
+          // failure fails closed instead of being waived.
+          const attachedCaps: unknown = attached["KernelCaps"];
+          const attachedHasCapField =
+            isRecord(attachedCaps) &&
+            Object.entries(attachedCaps).some(
+              ([name, entry]) =>
+                /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
+                entry !== undefined &&
+                entry !== null &&
+                !(typeof entry === "string" && entry.trim() === ""),
+            );
+          // Bad cap evidence under any KernelCaps spelling in either source counts: a live failure plus a non-complete-good record (or non-record) under any spelling is fail-closed even when both exact-spelling records read as complete-good. A complete all-zero record is good proof, never evidence.
+          const anyBadCapEvidence = (source: Readonly<Record<string, unknown>>): boolean =>
+            Object.entries(source).some(([name, value]) => {
+              if (!/^kernelcaps$/i.test(name)) return false;
+              if (Array.isArray(value)) return true;
+              if (!isRecord(value)) return typeof value === "string" ? value.trim() !== "" : value !== undefined && value !== null;
+              const hasCapField = Object.entries(value).some(
+                ([fieldName, entry]) =>
+                  /^cap(?:inh|prm|eff|bnd|amb)$/i.test(fieldName) &&
+                  entry !== undefined &&
+                  entry !== null &&
+                  !(typeof entry === "string" && entry.trim() === ""),
+              );
+              if (!hasCapField) return false;
+              const isZeroMask = (entry: unknown): boolean => typeof entry === "string" && /^0+$/.test(entry.trim());
+              const completeGood =
+                ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every((fieldName) => isZeroMask(value[fieldName])) &&
+                Object.entries(value).every(([fieldName, entry]) => !/^cap(?:inh|prm|eff|bnd|amb)$/i.test(fieldName) || isZeroMask(entry));
+              return !completeGood;
+            });
+          const liveCapDrop = liveCapabilityFailures(attached).includes("cap-drop");
+          return (
+            capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) ||
+            capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect) ||
+            (attachedHasCapField && liveCapDrop) ||
+            (liveCapDrop && (anyBadCapEvidence(attached) || anyBadCapEvidence(inspect)))
+          );
+        }
+        const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;
+        if (field === undefined) {
+          return true;
+        }
+        // A field present in any KernelStatus record with a non-empty value --
+        // string (bad value) or non-string (malformed/corrupt) -- is evidence and
+        // fails closed. An empty/whitespace string is a synthesized placeholder
+        // (F-13), and a field absent from every record is unevidenced.
+        const fieldEvidenced = (record: unknown): boolean => {
+          if (!isRecord(record) || !(field in record)) return false;
+          const entry: unknown = record[field];
+          const good = field === "Seccomp" ? "2" : "1";
+          // F-3: null/undefined is absence on either source, never evidence.
+          return typeof entry === "string"
+            ? entry.trim() !== "" && entry.trim() !== good
+            : entry !== undefined && entry !== null;
+        };
+        if (fieldEvidenced(rawKernelStatus)) {
+          return true;
+        }
+        if (fieldEvidenced(attached[KERNEL_STATUS_FIELD])) {
+          return true;
+        }
+        // A malformed non-record KernelStatus in either source is evidence too, even
+        // when the other source is a record without the field (e.g. a synthesized
+        // empty record): check the non-record values before the record check can
+        // waive them. A record entry itself is not counted here; fieldEvidenced
+        // already judged its fields above.
+        const presentValue = (source: Readonly<Record<string, unknown>>): boolean => {
+          if (!(KERNEL_STATUS_FIELD in source)) return false;
+          const entry: unknown = source[KERNEL_STATUS_FIELD];
+          if (isRecord(entry)) return false;
+          // F-3: null/undefined KernelStatus is absence (common libpod
+          // spelling for stopped containers), not corrupt evidence.
+          return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
+        };
+        if (presentValue(inspect)) {
+          return true;
+        }
+        if (presentValue(attached)) {
+          return true;
+        }
+        return false;
+      };
+      // F-9/F-5: dedupe by property, preferring live:true, so a cap-drop reported by both
+      // verifyInspect and liveCapabilityFailures is waived (or not) exactly once -- except a
+      // cap-drop already reported by verifyInspect (a static inspect failure) is never
+      // upgraded to live by the live proof, else it would be waived for a stopped container
+      // on missing live evidence alone though the static failure is evidenced in inspect.
+      const byProperty = new Map<LifecycleProperty, { property: LifecycleProperty; live: boolean; fromVerify: boolean }>();
+      const addEntry = (property: LifecycleProperty, live: boolean, fromVerify = false): void => {
+        const prev = byProperty.get(property);
+        // A cap-drop reported by verifyInspect is static by source, never by
+        // evidence: a later live entry must not upgrade it (and thereby make
+        // it waivable for a stopped container), whatever the proof shows.
+        const keepStatic = property === "cap-drop" && (fromVerify || prev?.fromVerify === true);
+        byProperty.set(property, {
+          property,
+          live: keepStatic ? false : live || prev?.live === true,
+          fromVerify: fromVerify || prev?.fromVerify === true,
+        });
+      };
+      for (const property of verifyInspect(binding, attached)) addEntry(property, LIVE_VERIFY_PROPERTIES.has(property), true);
+      for (const property of liveCapabilityFailures(attached)) addEntry(property, true);
+      for (const property of postCreateFailures(inspect)) addEntry(property, false);
+      const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [...byProperty.values()];
+      const waivedLive = explicitlyStopped && entries.some((entry) => entry.live && !evidenced(entry.property));
+      const failed = entries
+        .filter((entry) => !(explicitlyStopped && entry.live && !evidenced(entry.property)))
+        .map((entry) => entry.property);
+      return { cause: failed[0], waivedLive };
     } catch (error: unknown) {
-      return asRealmError(error).code;
+      return { cause: asRealmError(error).code, waivedLive: false };
     }
   }
 
@@ -701,207 +940,4 @@ export class DriverLifecycle {
   }
 }
 
-// The catalogue code of a RealmError, or undefined for any other error.
-function codeOf(error: unknown): ErrorCode | undefined {
-  return error instanceof RealmError ? error.code : undefined;
-}
-
-// The RealmError a failure reports. A failure that is not a RealmError has no catalogue code of its own, so it is SCHEMA_INVALID, as the
-// sweep reports it.
-function asRealmError(error: unknown): RealmError {
-  return error instanceof RealmError ? error : makeRealmError("SCHEMA_INVALID");
-}
-
-// Bounds one libpod call by the realm listing's per-call bound, so a hung engine cannot block the adoption. A call that does not answer in time
-// gives PODMAN_MACHINE_DOWN, as the realm listing's does.
-function bounded<T>(call: Promise<T>): Promise<T> {
-  return withTimeout(call, SWEEP_CALL_TIMEOUT_MS, "PODMAN_MACHINE_DOWN");
-}
-
-// Removes the planned secret entries of each sandbox directory, confirms by a presence check that none is left, then removes the directory
-// when it is empty. Returns the sandboxes whose entries were removed.
-function removeSecretPlan(plan: readonly SecretPlan[]): string[] {
-  const removed: string[] = [];
-  for (const { name, path, entries } of plan) {
-    removeSecretEntries(path, entries);
-    if (presentSecretEntries(path).length > 0) {
-      throw makeRealmError("CLEANUP_FAILED");
-    }
-    removeSecretDirIfEmpty(path);
-    if (entries.length > 0) {
-      removed.push(name);
-    }
-  }
-  return removed;
-}
-
-// The realm's scratch volumes: the volumes the realm labels as its own whose name carries the scratch prefix. The listing is bounded.
-async function listRealmVolumes(libpod: LifecycleLibpod): Promise<string[]> {
-  const names = await bounded(libpod.listVolumesByLabel(REALM_MANAGED_LABEL_KEY, REALM_MANAGED_LABEL_VALUE));
-  return names.filter((name) => name.startsWith(SCRATCH_VOLUME_PREFIX));
-}
-
-// The scratch volume of a sandbox, named for its session, or undefined when the sandbox name carries no session.
-function scratchVolumeOfSandbox(sandboxName: string): string | undefined {
-  const sessionId = sessionOfRealmSandbox(sandboxName);
-  return sessionId === undefined ? undefined : scratchVolumeNameOf(sessionId);
-}
-
-// The realm volumes no adopted sandbox references, each with the cause it is removed for: the cause of its sandbox's removal in this
-// adoption, or no-container when no container of its sandbox was removed here.
-function orphanVolumesOf(
-  volumes: readonly string[],
-  adoptions: readonly Adoption[],
-  removals: readonly Removal[],
-): VolumePlan[] {
-  const kept = new Set<string>();
-  for (const adoption of adoptions) {
-    const volume = scratchVolumeOfSandbox(adoption.sandboxName);
-    if (volume !== undefined) {
-      kept.add(volume);
-    }
-  }
-  const causes = new Map<string, string>();
-  for (const removal of removals) {
-    const volume = scratchVolumeOfSandbox(removal.sandboxName);
-    if (volume !== undefined) {
-      causes.set(volume, removal.cause);
-    }
-  }
-  return volumes.filter((name) => !kept.has(name)).map((name) => ({ name, cause: causes.get(name) ?? "no-container" }));
-}
-
-// Adds the survivor's id and the cleanup code to a refusal's message. The refusal keeps its code, its property, and
-// its original cause; only the message gains the note. The kind names what survived: a container or a volume.
-function reportSurvivor(
-  refusal: RealmError,
-  survivorId: string,
-  cleanupCode: ErrorCode,
-  kind: "container" | "volume" = "container",
-): void {
-  refusal.message = `${refusal.message} Cleanup failed: ${kind} ${survivorId} survived (cleanup code ${cleanupCode}).`;
-}
-
-function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-// The checks the verifier does not make. C1: every workspace mount carries noexec, nosuid and nodev. C6: the
-// container has no terminal. A missing field fails closed.
-function postCreateFailures(inspect: LibpodInspect): LifecycleProperty[] {
-  const failures: LifecycleProperty[] = [];
-  if (!workspaceOptionsSafe(inspect)) {
-    failures.push("mounts-options");
-  }
-  if (!ttyOff(inspect)) {
-    failures.push("tty");
-  }
-  return failures;
-}
-
-function workspaceOptionsSafe(inspect: LibpodInspect): boolean {
-  const mounts: unknown = inspect["Mounts"];
-  if (!Array.isArray(mounts)) {
-    return false;
-  }
-  const entries: readonly unknown[] = mounts;
-  const workspace = entries.filter(
-    (mount) => isRecord(mount) && mount["Destination"] === HARDENING_PROFILE.workspaceDestination,
-  );
-  return (
-    workspace.length > 0 &&
-    workspace.every((mount) => isRecord(mount) && hasWorkspaceOptions(mount["Options"]))
-  );
-}
-
-function hasWorkspaceOptions(options: unknown): boolean {
-  if (!Array.isArray(options)) {
-    return false;
-  }
-  const entries: readonly unknown[] = options;
-  return WORKSPACE_REQUIRED_OPTIONS.every((option) => entries.includes(option));
-}
-
-function ttyOff(inspect: LibpodInspect): boolean {
-  const config: unknown = inspect["Config"];
-  return isRecord(config) && config["Tty"] === false;
-}
-
-// True when the inspect carries this spec's managed label and sandbox-name label.
-function carriesSandboxLabels(inspect: LibpodInspect, sandboxName: string): boolean {
-  const config: unknown = inspect["Config"];
-  const labels: unknown = isRecord(config) ? config["Labels"] : undefined;
-  return (
-    isRecord(labels) &&
-    labels[OPENSHELL_MANAGED_LABEL_KEY] === OPENSHELL_MANAGED_LABEL_VALUE &&
-    labels[OPENSHELL_SANDBOX_NAME_LABEL_KEY] === sandboxName
-  );
-}
-
-// A listed container is the sandbox's own only when it carries the managed and sandbox-name labels, and its name is
-// the sandbox name. Any other container that carries the sandbox-name label is left alone.
-async function isSandboxOwned(
-  libpod: LifecycleLibpod,
-  container: LibpodContainerSummary,
-  sandboxName: string,
-): Promise<boolean> {
-  const labels: Readonly<Record<string, string>> = container.labels ?? {};
-  if (
-    labels[OPENSHELL_MANAGED_LABEL_KEY] !== OPENSHELL_MANAGED_LABEL_VALUE ||
-    labels[OPENSHELL_SANDBOX_NAME_LABEL_KEY] !== sandboxName
-  ) {
-    return false;
-  }
-  const inspect = await libpod.inspectContainer(container.id);
-  return inspect !== null && namedAs(inspect, sandboxName);
-}
-
-// True when the inspect's name is the sandbox name. Podman reports the bare name; a leading slash, if present, is
-// removed once so both forms match.
-function namedAs(inspect: LibpodInspect, sandboxName: string): boolean {
-  const name: unknown = inspect["Name"];
-  if (typeof name !== "string") {
-    return false;
-  }
-  return (name.startsWith("/") ? name.slice(1) : name) === sandboxName;
-}
-
-// The sandbox's own state directory: the state root joined with the sandbox name. The name must be a realm sandbox name
-// and one container-name-safe segment, which admits no separator, so the join stays under the root.
-function sandboxDirOf(root: string, sandboxName: string): string {
-  if (!isRealmSandboxName(sandboxName) || !CONTAINER_ID_PATTERN.test(sandboxName)) {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-  return join(root, sandboxName);
-}
-
-// True when the sandbox directory exists and is a real directory. Absent is false. A symlink or any other entry
-// is refused, so it is never removed or followed.
-function sandboxDirExists(dir: string): boolean {
-  const stat = lstatOrAbsent(dir, "SCHEMA_INVALID");
-  if (stat === null) {
-    return false;
-  }
-  if (!stat.isDirectory()) {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-  return true;
-}
-
-// Removes a sandbox directory and its contents. rm does not follow a symlink inside the tree.
-function removeTree(dir: string): void {
-  rmSync(dir, { recursive: true, force: true });
-}
-
-// The secret root must be absolute, must be neither the bound state directory nor inside it, and must not be a
-// symbolic link. A missing secret root is allowed; the store creates it at the first write, and the adoption and delete
-// then have nothing to remove there.
-function assertSecretRoot(secretRoot: string, stateRoot: string): void {
-  if (!isAbsolute(secretRoot) || isInsideInclusive(resolve(stateRoot), resolve(secretRoot))) {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-  const stat = lstatOrAbsent(resolve(secretRoot), "SCHEMA_INVALID");
-  if (stat !== null && stat.isSymbolicLink()) {
-    throw makeRealmError("SCHEMA_INVALID");
-  }
-}
+import { LIVE_VERIFY_PROPERTIES, isExplicitlyStoppedInspect, codeOf, asRealmError, bounded, removeSecretPlan, listRealmVolumes, scratchVolumeOfSandbox, orphanVolumesOf, reportSurvivor, isRecord, postCreateFailures, carriesSandboxLabels, isSandboxOwned, namedAs, sandboxDirOf, sandboxDirExists, removeTree, assertSecretRoot } from "./lifecycle-helpers.js";

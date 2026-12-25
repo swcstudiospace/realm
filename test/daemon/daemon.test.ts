@@ -311,7 +311,10 @@ function awaitDone(daemon: StartedDaemon): Promise<void> {
 
 // Stops the daemon and waits for its done, each within a bound, so a teardown that does not finish fails here instead of hanging
 // the file. A case that holds a start releases it before this runs, so no teardown waits on a held call.
-async function cleanupDaemon(daemon: StartedDaemon): Promise<void> {
+async function cleanupDaemon(daemon: Readonly<Pick<StartedDaemon, "stop" | "done">>): Promise<void> {
+  // Call stop through the handle at cleanup time (not a bound capture): a
+  // harness that wrapped/reassigned daemon.stop must be honoured, exactly as
+  // a direct daemon.stop() call would honour it. No assignment to the handle.
   try {
     await boundedWait(daemon.stop(), "daemon stop during cleanup");
   } catch {
@@ -513,6 +516,20 @@ void test("RT-06: startDaemon with no owner binds the socket and answers status 
   await awaitDone(daemon);
 });
 
+void test("cleanupDaemon honours a reassigned daemon.stop", async (t) => {
+  const fixture = makeDirs();
+  const daemon = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(daemon));
+  let wrappedStops = 0;
+  const originalStop = daemon.stop.bind(daemon);
+  daemon.stop = () => {
+    wrappedStops += 1;
+    return originalStop();
+  };
+  await cleanupDaemon(daemon);
+  assert.equal(wrappedStops, 1, "cleanupDaemon called the wrapped stop through the handle");
+});
+
 void test("RT-06: a second startDaemon against the same state directory refuses with LOCK_CONFLICT (single owner)", async (t) => {
   const fixture = makeDirs();
   const first = await startDaemon(daemonParts(fixture).options);
@@ -678,6 +695,8 @@ void test("CRASH-01, CRASH-02, CRASH-04: startDaemon sweeps orphan temp files, r
       removalCodes: [],
       containersRemoved: 1,
       recordsDeleted: 1,
+      recordsQuarantined: 0,
+      quarantinePruned: 0,
       adopted: 0,
       adoptedContainerIds: [],
       tempFilesRemoved: 2,
@@ -756,6 +775,10 @@ void test("STARTUP budget: with a zero budget the gate still opens, the report s
   assert.equal(unfinished.maintenanceComplete, false);
   assert.equal(unfinished.truncated, true);
   assert.equal(unfinished.auditLinesReconciled, 0);
+  assert.ok(
+    unfinished.failureCodes.includes("STARTUP_BUDGET_EXCEEDED"),
+    "the skipped quarantine prune is counted failures with its budget code, not a bare count",
+  );
   assert.deepEqual(unfinished.unfinishedAuditFiles, ["sess-old.jsonl"]);
   assert.ok(unfinished.unfinishedSweepRoots.includes(fixture.ws), "the workspace root is reported as unfinished");
   await sendRequest(first.socketPath, { id: "d1", method: "down", params: selectedBy(fixture.ws) });
@@ -884,6 +907,75 @@ void test("D-1401: the sweep roots return the code of a root that does not bind 
   });
   assert.deepEqual(result.failureCodes, ["POLICY_DENIED", "SCHEMA_INVALID"], "a root that does not bind, then a device that cannot be read");
   assert.deepEqual(result.roots, [fixture.ws, refused, child, sessions, runtime, audit], "every failed root is kept and walked");
+});
+
+void test("D-1401: a failed root a later bound root covers on the same device is dropped with its failure", () => {
+  const fixture = makeDirs();
+  const refused = join(fixture.ws, "refused");
+  mkdirSync(refused, { recursive: true });
+  writeFileSync(join(refused, "kept"), "x");
+  // A regular file fails to bind; place the failure inside the later bound root.
+  const failedChild = join(fixture.ws, "not-a-dir");
+  writeFileSync(failedChild, "not a directory");
+  for (const dir of ["sessions", "runtime", "audit"]) {
+    mkdirSync(join(fixture.stateDir, dir), { recursive: true });
+  }
+  const result = sweepRootsOf([failedChild, fixture.ws], fixture.stateDir, () => 7);
+  assert.equal(result.roots.includes(failedChild), false, "the covering walk reaches the failed root's subtree");
+  assert.deepEqual(result.failureCodes, [], "the covered root's bind failure is not counted");
+});
+
+void test("D-1401: a device failure for a root a later bound root covers is not recorded", () => {
+  const fixture = makeDirs();
+  const mid = join(fixture.ws, "mid");
+  const child = join(mid, "deep");
+  mkdirSync(child, { recursive: true });
+  for (const dir of ["sessions", "runtime", "audit"]) {
+    mkdirSync(join(fixture.stateDir, dir), { recursive: true });
+  }
+  // child is inside both ws and mid. Its device relation to ws cannot be read (pending
+  // failure), but mid covers it on the same device, so child never enters roots and
+  // must contribute no failureByRoot entry. Only mid's own unreadable relation to ws counts.
+  const result = sweepRootsOf([fixture.ws, mid, child], fixture.stateDir, (path) => {
+    if (path === fixture.ws) {
+      throw new Error("stat failed");
+    }
+    return 7;
+  });
+  assert.deepEqual(result.failureCodes, ["SCHEMA_INVALID"], "only mid's unreadable device relation counts");
+  assert.deepEqual(
+    result.failureByRoot.map((failure) => failure.root),
+    [mid],
+    "the covered child's failure is not recorded under its real path",
+  );
+  assert.equal(result.roots.includes(child), false, "the covered child is not a sweep root");
+});
+
+void test("D-1401: a pending failure for a still-bound root is not retro-dropped when the device relation is re-evaluated differently", () => {
+  const fixture = makeDirs();
+  const mid = join(fixture.ws, "mid");
+  const child = join(mid, "deep");
+  mkdirSync(child, { recursive: true });
+  for (const dir of ["sessions", "runtime", "audit"]) {
+    mkdirSync(join(fixture.stateDir, dir), { recursive: true });
+  }
+  // child's relation to ws is unreadable on its first evaluation (ws call 1
+  // throws), recording a pending failure under child. When mid is processed,
+  // its bound-root retro-drop evaluates (mid, child) as different devices
+  // (child call 1 = 8) so child stays bound; the failed-root loop must not
+  // re-evaluate (mid, child) as same-device and drop child from roots while
+  // leaving it in bound.
+  const calls = new Map<string, number>();
+  const result = sweepRootsOf([fixture.ws, child, mid], fixture.stateDir, (path) => {
+    const n = (calls.get(path) ?? 0) + 1;
+    calls.set(path, n);
+    if (path === fixture.ws && n === 1) throw new Error("stat failed");
+    if (path === child && n === 1) return 8;
+    if (path === mid && n === 1) return 8;
+    return 7;
+  });
+  assert.equal(result.roots.includes(child), true, "the still-bound child remains a sweep root");
+  assert.deepEqual(result.failureByRoot.map((failure) => failure.root), [child], "the pending failure stays counted against the bound child");
 });
 
 void test("D-1401: a state directory whose runtime root is absent sweeps the other roots with no failure code, and omits that root", () => {
@@ -2840,8 +2932,9 @@ void test("MULTI-03: a startup attributes each orphan removal to the session who
   assert.deepEqual(auditLinesOf(fixture, selectionOf(b).sessionId).map((line) => line["path"]), [orphanB]);
   assert.equal(existsSync(join(fixture.stateDir, "audit", "daemon.jsonl")), false, "no line is written under the id daemon");
   assert.equal(firstReport(reports).unattributedTempFiles, 1, "the file outside both workspaces is counted, not attributed");
-  assert.equal(firstReport(reports).recordsDeleted, 2);
-  assert.deepEqual(store.list(), [], "the reap deleted both records, and the attribution was taken before it");
+  assert.equal(firstReport(reports).recordsDeleted, 0);
+  assert.equal(firstReport(reports).recordsQuarantined, 2);
+  assert.deepEqual(store.list(), [], "the reap quarantined both records, and the attribution was taken before it");
 });
 
 void test("MULTI-03: a record the startup cannot read is counted in unattributedRecords and the start completes (C9)", async (t) => {
@@ -2901,7 +2994,8 @@ void test("MULTI-03: a startup removes the registry entries an earlier generatio
   );
   t.after(() => cleanupDaemon(second));
   assert.equal(firstReport(reports).registryEntriesRemoved, 1);
-  assert.equal(firstReport(reports).recordsDeleted, 1);
+  assert.equal(firstReport(reports).recordsDeleted, 0);
+  assert.equal(firstReport(reports).recordsQuarantined, 1);
   assert.deepEqual(listWorkspaceEntryIds(fixture.stateDir), [], "the entry's file is gone");
   await second.stop();
   await awaitDone(second);

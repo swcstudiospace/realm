@@ -180,3 +180,153 @@ void test("FF-K-6: the startup removes the clean-room staging copies of crashed 
   assert.equal(existsSync(join(staging, "c0000000000b")), false, "a copy with files is removed whole");
   assert.equal(reports[0]?.failures, 0);
 });
+
+void test("startup: a quarantine prune truncated by its entry bound (not the deadline) is reported as a failure (F-2)", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-prune-truncated-")));
+  scratchDirs.push(base);
+  const ws = join(base, "ws");
+  const stateDir = join(base, "state");
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  const policyPath = join(base, "policy.json");
+  writeFileSync(policyPath, JSON.stringify({ mode: "advisory", workspaceRoots: [ws] }));
+  const reports: StartupReport[] = [];
+  const store = {
+    list: () => [],
+    load: () => null,
+    delete: () => {},
+    save: () => {},
+    loadWithHash: () => ({ record: null, sha256: null }),
+    quarantine: () => {},
+    pruneQuarantine: (_now?: number, _maxAge?: number, budget?: { onTruncated?: () => void }) => { budget?.onTruncated?.(); return 1; },
+  };
+  await runStartupMaintenance({
+    store,
+    reap: { listCandidates: () => Promise.resolve([]), verdict: () => ({ ok: true }), remove: () => Promise.resolve(), listSurvivors: () => Promise.resolve([]) },
+    hydrate: () => Promise.reject(new Error("no adopted sessions")),
+    serve: () => undefined,
+    pending: new Set<string>(),
+    policy: loadPolicyFile(policyPath),
+    stateDir,
+    now: () => Date.now(),
+    monotonicNow: () => performance.now(),
+    budgetMs: 60_000,
+    onReport: (report) => { reports.push(report); },
+  });
+  const report = reports[0];
+  assert.ok(report !== undefined, "the maintenance reported once");
+  assert.equal(report.quarantinePruned, 1);
+  assert.equal(report.failures, 1, "entry-bound truncation leaves stale traces and is a budget miss");
+  assert.deepEqual(report.failureCodes, ["STARTUP_BUDGET_EXCEEDED"]);
+});
+
+void test("startup: a void-returning pruneQuarantine double counts as 0, not a failure (F-3)", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-prune-void-")));
+  scratchDirs.push(base);
+  const ws = join(base, "ws");
+  const stateDir = join(base, "state");
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  const policyPath = join(base, "policy.json");
+  writeFileSync(policyPath, JSON.stringify({ mode: "advisory", workspaceRoots: [ws] }));
+  const reports: StartupReport[] = [];
+  const store = {
+    list: () => [],
+    load: () => null,
+    delete: () => {},
+    save: () => {},
+    loadWithHash: () => ({ record: null, sha256: null }),
+    quarantine: () => {},
+    pruneQuarantine: () => undefined as unknown as number,
+  };
+  await runStartupMaintenance({
+    store,
+    reap: { listCandidates: () => Promise.resolve([]), verdict: () => ({ ok: true }), remove: () => Promise.resolve(), listSurvivors: () => Promise.resolve([]) },
+    hydrate: () => Promise.reject(new Error("no adopted sessions")),
+    serve: () => undefined,
+    pending: new Set<string>(),
+    policy: loadPolicyFile(policyPath),
+    stateDir,
+    now: () => Date.now(),
+    monotonicNow: () => performance.now(),
+    budgetMs: 60_000,
+    onReport: (report) => { reports.push(report); },
+  });
+  const report = reports[0];
+  assert.ok(report !== undefined, "the maintenance reported once");
+  assert.equal(report.quarantinePruned, 0, "an undefined prune count counts as none, like an absent prune");
+  assert.equal(report.failures, 0);
+});
+
+void test("startup: a real SessionStore's quarantine prune runs bound and removes stale traces", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-prune-")));
+  scratchDirs.push(base);
+  const ws = join(base, "ws");
+  const stateDir = join(base, "state");
+  mkdirSync(ws, { recursive: true });
+  const quarantineDir = join(stateDir, "sessions", "quarantine");
+  mkdirSync(quarantineDir, { recursive: true });
+  const stale = join(quarantineDir, "stale.json");
+  writeFileSync(stale, "stale\n");
+  const old = new Date(Date.now() - 31 * 24 * HOUR_MS);
+  utimesSync(stale, old, old);
+  const policyPath = join(base, "policy.json");
+  writeFileSync(policyPath, JSON.stringify({ mode: "advisory", workspaceRoots: [ws] }));
+  const reports: StartupReport[] = [];
+  await runStartupMaintenance({
+    store: new SessionStore(stateDir),
+    reap: {
+      listCandidates: () => Promise.resolve([]),
+      verdict: () => ({ ok: true }),
+      remove: () => Promise.resolve(),
+      listSurvivors: () => Promise.resolve([]),
+    },
+    hydrate: () => Promise.reject(new Error("no session is adopted, so nothing is hydrated")),
+    serve: () => undefined,
+    pending: new Set<string>(),
+    policy: loadPolicyFile(policyPath),
+    stateDir,
+    now: () => Date.now(),
+    monotonicNow: () => performance.now(),
+    budgetMs: 60_000,
+    onReport: (report) => {
+      reports.push(report);
+    },
+  });
+  assert.equal(reports.length, 1, "the start reported");
+  const report = reports[0];
+  assert.ok(report !== undefined, "the maintenance reported once");
+  assert.equal(report.quarantinePruned, 1, "the bound prune removed the stale trace");
+  assert.equal(report.failures, 0);
+  assert.equal(existsSync(stale), false);
+});
+
+void test("startup: a throwing first monotonic clock read is a spent budget, not an escape (F-3)", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-clock-throw-")));
+  scratchDirs.push(base);
+  const ws = join(base, "ws");
+  const stateDir = join(base, "state");
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  const policyPath = join(base, "policy.json");
+  writeFileSync(policyPath, JSON.stringify({ mode: "advisory", workspaceRoots: [ws] }));
+  const reports: StartupReport[] = [];
+  let served = false;
+  await runStartupMaintenance({
+    store: { list: () => [], load: () => null, delete: () => {}, save: () => {}, loadWithHash: () => ({ record: null, sha256: null }) },
+    reap: { listCandidates: () => Promise.resolve([]), verdict: () => ({ ok: true }), remove: () => Promise.resolve(), listSurvivors: () => Promise.resolve([]) },
+    hydrate: () => Promise.reject(new Error("no adopted sessions")),
+    serve: () => { served = true; },
+    pending: new Set<string>(),
+    policy: loadPolicyFile(policyPath),
+    stateDir,
+    now: () => Date.now(),
+    monotonicNow: () => { throw new Error("clock broke"); },
+    budgetMs: 60_000,
+    onReport: (report) => { reports.push(report); },
+  });
+  assert.equal(served, true, "the gate opened despite the throwing clock");
+  assert.equal(reports.length, 1, "the start reported despite the throwing clock");
+  assert.ok(reports[0]?.failureCodes.includes("STARTUP_BUDGET_EXCEEDED"), "the spent budget is counted");
+  assert.equal(reports[0]?.maintenanceComplete, false);
+});

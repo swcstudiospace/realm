@@ -27,10 +27,11 @@ import {
   lstatSync,
   openSync,
   opendirSync,
+  realpathSync,
   type Stats,
   unlinkSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { assertDirectoryPinned, pinDirectory, TEMP_NAME_PATTERN } from "./atomic-write.js";
@@ -56,6 +57,8 @@ export interface TempSweepAuditEntry {
   readonly outcome: "ok" | ErrorCode;
   readonly path: string;
   readonly bytes: number;
+  readonly dev?: number;
+  readonly ino?: number;
 }
 
 export interface TempSweepOptions {
@@ -72,13 +75,34 @@ export interface TempSweepOptions {
   readonly maxEntries?: number;
   // Wall budget in milliseconds. Default 15 000. The walk stops with `truncated` when it is spent.
   readonly deadlineMs?: number;
+  // Deepest directory level below a root the walk enters (the root itself is level 0, so 0 walks
+  // only files directly in the root, and 2 reads files directly in a depth-2 directory but never
+  // enters a depth-3 directory: walk() enters a child only while depth < maxDepth). Absent, the
+  // walk is unbounded. A bounded walk that reaches the bound is NOT truncated: the bound is the
+  // caller's stated scope for those roots, so the roots still count as finished; residue deeper
+  // than the bound relies on another (full) scope, not this walk.
+  readonly maxDepth?: number;
+  // Directory real paths never entered (and roots naming one never walked): another
+  // scope already walks them, so entering would re-walk and double-count. Silent:
+  // the covering scope records any failure there.
+  readonly excludeDirs?: readonly string[];
   // Overrides /proc/self/fd, as in atomic-write.ts.
   readonly procFdDir?: string;
+  // Absolute deadline on the caller's monotonic clock (F-3). Enforced together with the
+  // deadlineMs wall budget: both must hold, so neither clock can disable the other. Supply
+  // monotonicNow with it; without it deadlineAt is read on performance.now (this module's own
+  // monotonic clock) and the deadlineMs budget still bounds the walk.
+  readonly deadlineAt?: number;
+  // F-13: monotonicNow alone (without deadlineAt) is never read: deadlineMs
+  // is then enforced on performance.now(). Supply both, or neither.
+  readonly monotonicNow?: () => number;
 }
 
 export interface TempSweepRemoved {
   readonly path: string;
   readonly bytes: number;
+  readonly dev?: number;
+  readonly ino?: number;
 }
 
 // skipped: roots that could not be bound, subdirectories not entered (a symlink, another device, a failed open or check). These
@@ -96,6 +120,13 @@ export interface TempSweepResult {
   readonly failed: number;
   readonly errors: readonly ErrorCode[];
   readonly truncated: boolean;
+  // True when a finite maxDepth left directories unentered below the bound (F-5):
+  // that residue was deliberately not walked, so the callers must not read the
+  // walk as covering the roots in full.
+  readonly depthTruncated?: boolean;
+  // The roots (as passed in) that hit the depth bound, so callers can name
+  // exactly those roots unfinished instead of every bounded root (F-5).
+  readonly depthTruncatedRoots?: readonly string[];
   readonly unfinishedRoots: readonly string[];
 }
 
@@ -103,14 +134,24 @@ interface SweepState {
   readonly options: TempSweepOptions;
   readonly procFdDir: string;
   readonly maxEntries: number;
+  readonly maxDepth: number;
+  readonly excludeDirs: ReadonlySet<string>;
   readonly deadlineMs: number;
-  readonly startedAt: number;
+  readonly startedCallerAt: number | undefined;
+  readonly callerAnchorValid: boolean;
   readonly removed: TempSweepRemoved[];
   skipped: number;
   failed: number;
   readonly errors: ErrorCode[];
   truncated: boolean;
+  depthTruncated: boolean;
+  readonly depthTruncatedRoots: string[];
+  depthRoot: string | undefined;
   entries: number;
+  readonly deadlineAt: number | undefined;
+  readonly monotonicNow: (() => number) | undefined;
+  readonly startedPerfAt: number;
+  clockFailureCounted: boolean;
 }
 
 // Sweeps every root. A root that does not bind is counted and skipped; it never aborts the sweep.
@@ -119,18 +160,87 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     options,
     procFdDir: options.procFdDir ?? PROC_FD_DIR,
     maxEntries: options.maxEntries ?? DEFAULT_SWEEP_MAX_ENTRIES,
+    maxDepth: options.maxDepth ?? Number.POSITIVE_INFINITY,
+    // F-7: canonicalize exclusions so a symlink-spelled excluded directory
+    // matches child paths built from a bounded root's pinned real path.
+    excludeDirs: new Set(
+      (options.excludeDirs ?? []).flatMap((dir) => {
+        try {
+          return [dir, realpathSync(dir)];
+        } catch {
+          // Absent dir: resolve the longest existing ancestor and keep the
+          // remaining segments literal, so a symlinked ancestor spells the
+          // same place the walk's pinned realPath childPath will name.
+          let rest = basename(dir);
+          let cur = dirname(dir);
+          for (;;) {
+            try {
+              // F-11: resolve() normalizes any `..`/`.` segments from a
+              // relative or `..`-bearing excluded dir, so the fallback
+              // spelling can match childPath built from the pinned root.
+              return [dir, resolve(join(realpathSync(cur), rest))];
+            } catch {
+              const parent = dirname(cur);
+              if (parent === cur) return [dir];
+              rest = join(basename(cur), rest);
+              cur = parent;
+            }
+          }
+        }
+      }),
+    ),
     deadlineMs: options.deadlineMs ?? DEFAULT_SWEEP_DEADLINE_MS,
-    startedAt: performance.now(),
+    // F-7: anchor the caller's clock only when an absolute deadlineAt on
+    // that clock was supplied. A caller that passes monotonicNow without
+    // deadlineAt never has that clock read here (a throwing/non-finite
+    // one cannot silently re-anchor deadlineMs on performance.now while
+    // later reads truncate); deadlineMs is then enforced on
+    // performance.now alone (startedPerfAt, enforced in pastDeadline).
+    ...((): { startedCallerAt: number | undefined; callerAnchorValid: boolean } => {
+      if (options.deadlineAt === undefined) return { startedCallerAt: undefined, callerAnchorValid: false };
+      try {
+        const anchored = (options.monotonicNow ?? ((): number => performance.now()))();
+        return Number.isFinite(anchored)
+          ? { startedCallerAt: anchored, callerAnchorValid: true }
+          : { startedCallerAt: undefined, callerAnchorValid: false };
+      } catch {
+        return { startedCallerAt: undefined, callerAnchorValid: false };
+      }
+    })(),
     removed: [],
     skipped: 0,
     failed: 0,
     errors: [],
     truncated: false,
+    depthTruncated: false,
+    depthTruncatedRoots: [],
+    depthRoot: undefined,
     entries: 0,
+    deadlineAt: options.deadlineAt,
+    monotonicNow: options.monotonicNow,
+    startedPerfAt: (() => { try { return performance.now(); } catch { return Number.NaN; } })(),
+    clockFailureCounted: false,
   };
+  // F-12: a throwing/non-finite caller clock that anchored an absolute
+  // deadline truncates the sweep with no other code; count it once in
+  // errors so startup accounting does not silently swallow it (mirrors
+  // startup's own spent-budget synthesis).
+  if (state.deadlineAt !== undefined && !state.callerAnchorValid) {
+    state.clockFailureCounted = true;
+    state.failed += 1;
+    state.errors.push("STARTUP_BUDGET_EXCEEDED");
+  }
   const unfinishedRoots: string[] = [];
   for (const root of roots) {
     if (sweepTruncated(state)) {
+      unfinishedRoots.push(root);
+      continue;
+    }
+    // F-2: a spent budget truncates before binding, so a root that would
+    // fail to bind/pin/open (never reaching walk's deadline check) is still
+    // unfinished instead of silently finished.
+    if (pastDeadline(state)) {
+      state.truncated = true;
       unfinishedRoots.push(root);
       continue;
     }
@@ -145,6 +255,8 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     failed: state.failed,
     errors: state.errors,
     truncated: state.truncated,
+    depthTruncated: state.depthTruncated,
+    depthTruncatedRoots: state.depthTruncatedRoots,
     unfinishedRoots,
   };
 }
@@ -152,6 +264,50 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
 // A function call, not a property read, so the compiler does not keep the narrowing from the check before sweepRoot ran.
 function sweepTruncated(state: SweepState): boolean {
   return state.truncated;
+}
+
+// F-12: count a throwing/non-finite in-force clock once, with a code, so a
+// clock-truncated sweep is never reported with an empty errors list.
+function noteClockFailure(state: SweepState): void {
+  if (state.clockFailureCounted) return;
+  state.clockFailureCounted = true;
+  state.failed += 1;
+  state.errors.push("STARTUP_BUDGET_EXCEEDED");
+}
+
+function pastDeadline(state: SweepState): boolean {
+  // F-11: exactly one clock governs deadlineMs. When the caller supplied
+  // deadlineAt on its own monotonic clock, that clock alone enforces both
+  // deadlineAt and deadlineMs (from its own anchor), so the caller's
+  // half-budget split is honoured deterministically; performance.now must
+  // not veto independently (it may run fast/slow vs the injected clock).
+  // Without deadlineAt, performance.now alone enforces deadlineMs, and a
+  // monotonicNow supplied without deadlineAt is never read. A throwing/
+  // non-finite clock that IS in force is past-deadline, never propagated.
+  if (state.deadlineAt !== undefined) {
+    if (!state.callerAnchorValid || state.startedCallerAt === undefined) return true;
+    const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
+    let current: number;
+    try {
+      current = monotonicNow();
+    } catch {
+      noteClockFailure(state);
+      return true;
+    }
+    if (!Number.isFinite(current)) { noteClockFailure(state); return true; }
+    if (current >= state.deadlineAt) return true;
+    if (current - state.startedCallerAt >= state.deadlineMs) return true;
+    return false;
+  }
+  let perfNow: number;
+  try {
+    perfNow = performance.now();
+  } catch {
+    return true;
+  }
+  if (!Number.isFinite(perfNow) || !Number.isFinite(state.startedPerfAt)) return true;
+  if (perfNow - state.startedPerfAt >= state.deadlineMs) return true;
+  return false;
 }
 
 // The catalogue code a caught error carries. A raw Node error carries none, so the site's fallback code is used.
@@ -207,6 +363,7 @@ function sweepRoot(root: string, state: SweepState): void {
     recordExclusion(state, codeOfError(error, "POLICY_DENIED"), root, 0);
     return;
   }
+  if (state.excludeDirs.has(realPath)) return;
   let fd: number;
   try {
     fd = pinDirectory(realPath, state.procFdDir);
@@ -221,7 +378,8 @@ function sweepRoot(root: string, state: SweepState): void {
       recordExclusion(state, "PATH_ESCAPE", realPath, 0);
       return;
     }
-    walk(fd, realPath, dev, state);
+    state.depthRoot = root;
+    walk(fd, realPath, dev, state, 0);
   } catch (error: unknown) {
     countFailure(state, codeOfError(error, "PATH_ESCAPE"), realPath, 0);
   } finally {
@@ -229,8 +387,10 @@ function sweepRoot(root: string, state: SweepState): void {
   }
 }
 
-// Visits one directory held open as fd, whose real path is dirPath.
-function walk(fd: number, dirPath: string, rootDev: number, state: SweepState): void {
+// Visits one directory held open as fd, whose real path is dirPath. depth is the directory's
+// level below its root (the root is 0); a directory at the state's depth bound is read for its
+// files but its subdirectories are not entered.
+function walk(fd: number, dirPath: string, rootDev: number, state: SweepState, depth: number): void {
   const viaDir = join(state.procFdDir, String(fd));
   let dir: Dir;
   try {
@@ -243,7 +403,7 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState): 
     // Both budgets are checked between reads, so a directory with millions of entries is never
     // loaded whole and the walk stops soon after a budget is spent.
     while (!state.truncated) {
-      if (performance.now() - state.startedAt >= state.deadlineMs) {
+      if (pastDeadline(state)) {
         state.truncated = true;
         return;
       }
@@ -263,7 +423,14 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState): 
         return;
       }
       if (entry.isDirectory()) {
-        enterDirectory(viaDir, dirPath, entry.name, rootDev, state);
+        if (depth < state.maxDepth) {
+          enterDirectory(viaDir, dirPath, entry.name, rootDev, state, depth);
+        } else if (Number.isFinite(state.maxDepth) && !state.excludeDirs.has(join(dirPath, entry.name))) {
+          // An excluded directory at the bound is walked by the covering
+          // (full) scope, so it is not depth-truncated residue of this walk.
+          state.depthTruncated = true;
+          if (state.depthRoot !== undefined && !state.depthTruncatedRoots.includes(state.depthRoot)) state.depthTruncatedRoots.push(state.depthRoot);
+        }
       } else if (entry.isFile() && TEMP_NAME_PATTERN.test(entry.name)) {
         considerFile(viaDir, dirPath, entry.name, state);
       }
@@ -276,8 +443,14 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState): 
 // Opens the child with O_NOFOLLOW|O_DIRECTORY through the parent descriptor. A symlink fails the
 // open and is never entered. The child must be on the root's device and must be the directory the
 // kernel names childPath.
-function enterDirectory(viaDir: string, dirPath: string, name: string, rootDev: number, state: SweepState): void {
+function enterDirectory(viaDir: string, dirPath: string, name: string, rootDev: number, state: SweepState, depth: number): void {
   const childPath = join(dirPath, name);
+  // F-4: match exclusions under either spelling: the walk's child paths
+  // descend from the pinned real root, while excludeDirs may carry a
+  // symlink-spelled root (and vice versa), so a spelling mismatch must
+  // not bypass the exclusion into a double unlink in the other scope.
+  if (state.excludeDirs.has(childPath)) return;
+  { let canonChild: string | null; try { canonChild = realpathSync(childPath); } catch { canonChild = null; } if (canonChild !== null && state.excludeDirs.has(canonChild)) return; }
   let fd: number;
   try {
     fd = openSync(
@@ -306,7 +479,7 @@ function enterDirectory(viaDir: string, dirPath: string, name: string, rootDev: 
       state.skipped += 1;
       return;
     }
-    walk(fd, childPath, rootDev, state);
+    walk(fd, childPath, rootDev, state, depth + 1);
   } finally {
     closeSync(fd);
   }
@@ -327,7 +500,7 @@ function considerFile(viaDir: string, dirPath: string, name: string, state: Swee
     return;
   }
   try {
-    options.audit({ tool: "temp-sweep", outcome: "ok", path, bytes: stats.size });
+    options.audit({ tool: "temp-sweep", outcome: "ok", path, bytes: stats.size, dev: stats.dev, ino: stats.ino });
   } catch {
     // The removal is not recorded, so the file is kept. The refused line is an audit write failure: it is counted in failed
     // and recorded in errors, and the candidate is kept.
@@ -342,5 +515,5 @@ function considerFile(viaDir: string, dirPath: string, name: string, state: Swee
     countFailure(state, "CLEANUP_FAILED", path, stats.size);
     return;
   }
-  state.removed.push({ path, bytes: stats.size });
+  state.removed.push({ path, bytes: stats.size, dev: stats.dev, ino: stats.ino });
 }
