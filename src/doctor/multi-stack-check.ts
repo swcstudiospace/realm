@@ -325,9 +325,14 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // tuple lets a crafted bound path with two fake newline fragments forge
   // a second admitted shape alongside the real one.
   if (afterHeader != null) admittedTuples.add(tupleOf(afterHeader));
-  if (admittedTuples.size === 0 && majorityMatch != null) admittedTuples.add(tupleOf(majorityMatch));
-  if (admittedTuples.size === 0 && firstMatch != null) admittedTuples.add(tupleOf(firstMatch));
-  if (admittedTuples.size === 0) admittedTuples.add("16,8,8,8,4,2");
+  // F-5: never learn widths from a majority/first loose match: when there
+  // is no header record those are chosen from attacker-controlled
+  // newline fragments of bound paths (repeated >=2 times, or before the
+  // first real record) and collapse/forges inode resolution. Without a
+  // proven after-header record, admit only the kernel-canonical widths
+  // (pointer-width address 16 or 8, fields 8,8,8,4,2).
+  if (admittedTuples.size === 0) { admittedTuples.add("16,8,8,8,4,2"); admittedTuples.add("8,8,8,4,2"); }
+  void majorityMatch; void firstMatch;
   const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
   const shapes = [...admittedTuples].map((tuple) => { const widths = tuple.split(",").map(Number); return `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`; });
   const RECORD_STARTS = shapes.map((shape) => new RegExp(`^${shape} +\\d+(?:\\s|$)`));
@@ -470,12 +475,11 @@ async function keysOf(
           resolvedTarget = target;
         }
       } catch {
-        // F-11: on the real /proc a stat/readlink failure (timeout, slow
-        // descriptor) must fail closed to the bare socket target; only
-        // fixture seams (a non-/proc procDir with no real socket files)
-        // keep the resolution. The bound-path lstat ENOENT case above
-        // already falls back via bound === null.
-        if (procDir === "/proc") resolvedTarget = target;
+        // F-10: any validation failure (stat/readlink timeout or error)
+        // fails closed to the bare socket target regardless of procDir
+        // spelling: a bind-mounted/containerized /proc view at another
+        // path must not bridge two stacks on unverified inode resolution.
+        resolvedTarget = target;
       }
     }
     let key = keyOf(resolvedTarget, deletedIdentity, resolved);
@@ -656,10 +660,13 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
     }
     return pairs;
   };
+  // F-11: candidate pairs derive from static per-process directories;
+  // compute them once instead of rebuilding the byDir index on every
+  // fixpoint pass (the recomputation defeated the indexing).
+  const candidatePairs = computeCandidatePairs();
   let changedInPass = true;
   while (changedInPass) {
     changedInPass = false;
-    const candidatePairs = computeCandidatePairs();
   for (const pairCode of candidatePairs) {
     const [index = -1, other = -1] = pairCode.split(":").map(Number);
       const aStore = storeDirs[index];

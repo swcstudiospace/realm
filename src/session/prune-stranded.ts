@@ -126,11 +126,17 @@ export function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?
         }
         return true;
       } catch {
-        // F-3: link-back failed (a replacement occupies via). Preserve the
-        // examined inode at the random trash name for the operator /
-        // retention prune instead of destroying the only trace of the
-        // record this call examined; the replacement at via is never
+        // F-8: link-back failed (a replacement occupies via). Preserve the
+        // examined inode under a visible operator-recoverable name beside
+        // via -- never only at the invisible random trash name, which no
+        // listing shows and the retention prune would eventually DELETE
+        // (the only surviving copy). The replacement at via is never
         // adopted silently as proven -- callers see false and fail.
+        try {
+          const preserved = `${via}.stranded-${randomUUID()}`;
+          linkSync(trash, preserved);
+          try { unlinkSync(trash); } catch { /* duplicate at trash is pruned by retention; preserved copy survives */ }
+        } catch { /* nothing more can be done; callers see false */ }
         return false;
       }
     };

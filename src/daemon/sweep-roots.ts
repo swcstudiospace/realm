@@ -61,6 +61,16 @@ export function sweepRootsOf(
     seenCandidates.add(key);
     return true;
   });
+  // F-9: memoize canonicalization per distinct spelling: the retroactive
+  // loops called realpathSync per entry per root (O(n^2) stats on large
+  // recorded sets). One syscall per distinct root string instead.
+  const canonCache = new Map<string, string | null>();
+  const canonOf = (path: string): string | null => {
+    if (canonCache.has(path)) return canonCache.get(path) ?? null;
+    const resolved = tryCanonical(path);
+    canonCache.set(path, resolved);
+    return resolved;
+  };
   const bound: PinnedRoot[] = [];
   const roots: string[] = [];
   const failureCodes: ErrorCode[] = [];
@@ -134,7 +144,7 @@ export function sweepRootsOf(
           // here, matching the failed-root branch below: its fallback
           // spelling may lexically fall inside the dropped root without
           // naming the same place.
-          const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
+          const entryCanon = entryRoot === undefined ? null : canonOf(entryRoot);
           if (entryCanon !== null && isInsideRoot(earlier, entryCanon) && !bound.some((b) => b !== earlier && b.realPath === entryCanon)) {
             const rel = deviceRelation(effectiveDeviceOf, pinned.realPath, entryCanon);
             // Exact entry for the covered root itself drops unconditionally:
@@ -171,7 +181,7 @@ export function sweepRootsOf(
       // spelling (canonicalOr would fall back to its candidate spelling, whose
       // lexical containment and device stats need not name the same place),
       // so it is never retroactively dropped as covered.
-      const canonical = tryCanonical(failure.root);
+      const canonical = canonOf(failure.root);
       if (canonical === null || !isInsideRoot(pinned, canonical)) continue;
       // Still-bound guard (as in the bound-root drop above): a pending-failure
       // entry for a root that remains bound must not remove that root from
@@ -186,7 +196,7 @@ export function sweepRootsOf(
         const ridx = roots.indexOf(failure.root);
         if (ridx >= 0) roots.splice(ridx, 1);
         for (let i = failureByRoot.length - 1; i >= 0; i -= 1) {
-          { const er = failureByRoot[i]?.root; if (er === failure.root || (er !== undefined && tryCanonical(er) === canonical)) failureByRoot.splice(i, 1); }
+          { const er = failureByRoot[i]?.root; if (er === failure.root || (er !== undefined && canonOf(er) === canonical)) failureByRoot.splice(i, 1); }
         }
         failureCodes.splice(0, failureCodes.length, ...failureByRoot.map((entry) => entry.code));
       }
@@ -198,7 +208,7 @@ export function sweepRootsOf(
     // pending failure recorded against it (this root's relation to it was
     // unreadable) must not be counted against the covering root that remains.
     const stillBound = new Set(bound.map((entry) => entry.realPath));
-    const recordedCodes = new Set(failureByRoot.filter((f) => f.root === pinned.realPath || tryCanonical(f.root) === pinned.realPath).map((f) => f.code));
+    const recordedCodes = new Set(failureByRoot.filter((f) => f.root === pinned.realPath || canonOf(f.root) === pinned.realPath).map((f) => f.code));
     // F-41: also drop a pending failure whose covering root lies inside this root
     // (pinned covers it, equal roots included): pinned's own walk reaches that
     // subtree, so counting the unknown relation against pinned over-counts a
@@ -216,11 +226,11 @@ export function sweepRootsOf(
   // F-5: failureCodes/failureByRoot must not diverge from roots: a failure
   // whose root was retroactively dropped (spelling mismatch vs canonical)
   // is dropped with its root, so callers never double-count it.
-  const sweptCanon = new Set(roots.map((root) => tryCanonical(root)).filter((root): root is string => root !== null));
+  const sweptCanon = new Set(roots.map((root) => canonOf(root)).filter((root): root is string => root !== null));
   const rootSpellings = new Set(roots);
   const keptFailures = failureByRoot.filter((failure) => {
     if (rootSpellings.has(failure.root)) return true;
-    const canon = tryCanonical(failure.root);
+    const canon = canonOf(failure.root);
     return canon !== null && (rootSpellings.has(canon) || sweptCanon.has(canon));
   });
   return { roots, failureCodes: keptFailures.map((failure) => failure.code), failureByRoot: keptFailures };

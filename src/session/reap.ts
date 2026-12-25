@@ -200,27 +200,40 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         // the next round (the loop is synchronous; no interleaving), and a
         // delete is not attempted until the disposition is durable, so a
         // surviving record never loses its marking.
+        let pastDeadlineDelete = false;
         for (let attempt = 0; attempt < 5 && !deleteRetried; attempt += 1) {
-          // Back off between rounds: a tight synchronous loop outlasts no
-          // transient, so both persist and delete can fail every round and
-          // leave a string-containerId security record for the next boot to
-          // quarantine as benign. Spacing rounds lets the transient clear.
           const retryRemainingMs = retryDeadlineMs - performance.now();
-          if (retryRemainingMs <= 0) break;
-          sleepSyncMs(Math.min(25 * 2 ** attempt, retryRemainingMs));
+          // F-3: the budget bounds the backoff sleeps, never the first
+          // persist+delete round: breaking before a persist attempt left a
+          // record whose disposition became durable just before expiry
+          // reported failed with a string containerId for the next boot to
+          // quarantine as benign. Round 0 always attempts persist+delete;
+          // later rounds stop once the shared budget is spent.
+          if (attempt > 0 && retryRemainingMs <= 0) break;
+          if (retryRemainingMs > 0) sleepSyncMs(Math.min(25 * 2 ** attempt, retryRemainingMs));
           let persisted: boolean;
           try { persisted = persistSecurityDisposition(entry.sessionId); } catch { persisted = false; }
-          // F-4: no round deletes without a durable disposition; a record
-          // that never persists is reported failed below, never deleted past
-          // a string containerId that next boot would quarantine as benign.
           if (!persisted) continue;
           try {
             deps.store.delete(entry.sessionId);
+            // F-3: a delete that lands only after the shared retry budget
+            // expired is not counted deleted: the aggregate bound promised
+            // across every record would otherwise be exceeded silently.
+            if (performance.now() > retryDeadlineMs) { pastDeadlineDelete = true; break; }
             deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
             deleteRetried = true;
           } catch { /* next round retries persist + delete */ }
         }
         if (deleteRetried) continue;
+        if (pastDeadlineDelete) {
+          entryFailures.push({ sessionId: entry.sessionId, code: "CLEANUP_FAILED" });
+          continue;
+        }
+        // F-3: before reporting failed, make one final unbudgeted persist
+        // attempt so a record surviving the budget never keeps a string
+        // containerId that the next boot would read as benign no-container
+        // (a durable containerId=null record hard-deletes there instead).
+        if (!deleteRetried) { try { persistSecurityDisposition(entry.sessionId); } catch { /* reported failed below */ } }
       }
       // A throw is a failure even when the record is already gone from the live
       // store (a quarantine that moved the trace but then failed its stamp

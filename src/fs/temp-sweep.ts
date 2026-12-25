@@ -151,6 +151,7 @@ interface SweepState {
   readonly deadlineAt: number | undefined;
   readonly monotonicNow: (() => number) | undefined;
   readonly startedPerfAt: number;
+  clockFailureCounted: boolean;
 }
 
 // Sweeps every root. A root that does not bind is counted and skipped; it never aborts the sweep.
@@ -218,7 +219,17 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     deadlineAt: options.deadlineAt,
     monotonicNow: options.monotonicNow,
     startedPerfAt: (() => { try { return performance.now(); } catch { return Number.NaN; } })(),
+    clockFailureCounted: false,
   };
+  // F-12: a throwing/non-finite caller clock that anchored an absolute
+  // deadline truncates the sweep with no other code; count it once in
+  // errors so startup accounting does not silently swallow it (mirrors
+  // startup's own spent-budget synthesis).
+  if (state.deadlineAt !== undefined && !state.callerAnchorValid) {
+    state.clockFailureCounted = true;
+    state.failed += 1;
+    state.errors.push("STARTUP_BUDGET_EXCEEDED");
+  }
   const unfinishedRoots: string[] = [];
   for (const root of roots) {
     if (sweepTruncated(state)) {
@@ -255,6 +266,15 @@ function sweepTruncated(state: SweepState): boolean {
   return state.truncated;
 }
 
+// F-12: count a throwing/non-finite in-force clock once, with a code, so a
+// clock-truncated sweep is never reported with an empty errors list.
+function noteClockFailure(state: SweepState): void {
+  if (state.clockFailureCounted) return;
+  state.clockFailureCounted = true;
+  state.failed += 1;
+  state.errors.push("STARTUP_BUDGET_EXCEEDED");
+}
+
 function pastDeadline(state: SweepState): boolean {
   // F-11: exactly one clock governs deadlineMs. When the caller supplied
   // deadlineAt on its own monotonic clock, that clock alone enforces both
@@ -271,9 +291,10 @@ function pastDeadline(state: SweepState): boolean {
     try {
       current = monotonicNow();
     } catch {
+      noteClockFailure(state);
       return true;
     }
-    if (!Number.isFinite(current)) return true;
+    if (!Number.isFinite(current)) { noteClockFailure(state); return true; }
     if (current >= state.deadlineAt) return true;
     if (current - state.startedCallerAt >= state.deadlineMs) return true;
     return false;
@@ -424,7 +445,12 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState, d
 // kernel names childPath.
 function enterDirectory(viaDir: string, dirPath: string, name: string, rootDev: number, state: SweepState, depth: number): void {
   const childPath = join(dirPath, name);
+  // F-4: match exclusions under either spelling: the walk's child paths
+  // descend from the pinned real root, while excludeDirs may carry a
+  // symlink-spelled root (and vice versa), so a spelling mismatch must
+  // not bypass the exclusion into a double unlink in the other scope.
   if (state.excludeDirs.has(childPath)) return;
+  { let canonChild: string | null = null; try { canonChild = realpathSync(childPath); } catch { canonChild = null; } if (canonChild !== null && state.excludeDirs.has(canonChild)) return; }
   let fd: number;
   try {
     fd = openSync(

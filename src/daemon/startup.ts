@@ -4,7 +4,7 @@
 // and the report they produce (CRASH-01, CRASH-02, CRASH-04).
 
 import { statSync } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { basename, isAbsolute, relative, sep } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { reconcileAuditLogs } from "../audit/reconcile.js";
 import type { Policy, SessionRecord } from "../contract/validate.js";
@@ -57,6 +57,11 @@ export interface StartupReport {
   // Hard-deleted records only (F-15): quarantined records are not counted
   // here; log consumers keyed on the total gone must add recordsQuarantined.
   readonly recordsDeleted: number;
+  // F-13: total records gone from the live store (hard-deleted +
+  // quarantined). Consumers keyed on the pre-quarantine meaning of
+  // recordsDeleted must sum both or use this total, which never drops
+  // when a deletion becomes a quarantine.
+  readonly recordsGone?: number;
   // Records the reap quarantined instead of deleting (their containers were gone at startup).
   // They survive under the sessions directory's quarantine subdirectory and are recoverable.
   readonly recordsQuarantined?: number;
@@ -292,10 +297,11 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
             try {
               past = deps.monotonicNow() >= pruneDeadline;
             } catch {
-              // A throwing clock spent the deadline lookup: report past-deadline
-              // (return true) instead of rethrowing, so pruneQuarantine returns
-              // the count it removed rather than losing it to the throw.
-              pruneState.hitDeadline = true;
+              // F-6: report past-deadline (return true) instead of rethrowing,
+              // so pruneQuarantine returns the count it removed -- but do NOT
+              // set hitDeadline here: a throw on the final EOF check of an
+              // otherwise complete prune must not convert it into a reported
+              // failure. A genuinely truncated prune reports via onTruncated.
               return true;
             }
             if (past) pruneState.hitDeadline = true;
@@ -529,13 +535,19 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-6: an ok entry's file was just unlinked, so re-canonicalizing it
         // always fails; entry.path is already the sweep's pinned real path.
         const canonPath = entry.dev !== undefined && entry.ino !== undefined ? entry.path : (tryCanonical(entry.path) ?? entry.path);
+        // F-4: the same file reached via two spellings (symlink-spelled
+        // bounded root vs canonical full root) carries different paths but
+        // the same dev:ino and basename; key path dedup on that identity
+        // (hardlinks with distinct basenames stay distinct removals), since
+        // re-canonicalizing a just-unlinked path always fails.
+        const dedupPath = entry.dev !== undefined && entry.ino !== undefined ? `${canonPath}|id:${basename(entry.path)}:${String(entry.dev)}:${String(entry.ino)}` : canonPath;
         const identityKey = entry.dev !== undefined && entry.ino !== undefined
           ? `${canonPath}:${String(entry.dev)}:${String(entry.ino)}`
           : undefined;
         // Failure entries carry no dev/ino, so dedupe unattributed counts by
         // canonical path as well as identity: an ok plus its CLEANUP_FAILED
         // (in either scope/order) counts once, not twice.
-        const pathKey = `path:${canonPath}`;
+        const pathKey = `path:${dedupPath}`;
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
           // F-4: dedupe per path in either order -- a failure entry first
@@ -631,7 +643,11 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         let counted = 0;
         for (const r of [...sweptFull.removed, ...sweptBounded.removed]) {
           // F-6: r.path is the sweep's pinned real path captured before unlink; re-canonicalizing the deleted path always falls back raw and misses cross-spelling dedupe.
-          const rk = r.dev !== undefined && r.ino !== undefined ? `${r.path}:${String(r.dev)}:${String(r.ino)}` : r.path;
+          // F-4: key on basename+dev:ino, not the full spelling: the same
+          // file via two root spellings (bounded symlink spelling vs
+          // canonical full root) must count once even though r.path
+          // differs per scope and re-canonicalizing the unlinked path fails.
+          const rk = r.dev !== undefined && r.ino !== undefined ? `${basename(r.path)}:${String(r.dev)}:${String(r.ino)}` : r.path;
           if (seenRemoved.has(rk)) continue;
           seenRemoved.add(rk); counted += 1;
         }
@@ -726,6 +742,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     containerIds,
     containersRemoved: reaped.counts.removed,
     recordsDeleted: reaped.counts.deleted,
+    recordsGone: reaped.counts.deleted + (reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0),
     recordsQuarantined: reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0,
     quarantinePruned,
     adopted: reaped.counts.adopted,
@@ -748,7 +765,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     reconcileFailureCodes,
     reconcileFailures,
     failures: failures + hydrated + (reaped.failures?.length ?? 0),
-    failureCodes: [...failureCodes, ...(reaped.failures ?? []).flatMap((failure) => (failure.code === undefined ? [] : [failure.code]))],
+    // F-6: chronological order -- reap failures happened before the sweep.
+    failureCodes: [...(reaped.failures ?? []).flatMap((failure) => (failure.code === undefined ? [] : [failure.code])), ...failureCodes],
   });
 }
 

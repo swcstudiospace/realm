@@ -201,10 +201,12 @@ export class SessionStore {
       if (named === null || named.isSymbolicLink() || !named.isFile() || named.dev !== sourceStat.dev || named.ino !== sourceStat.ino) {
         throw makeRealmError("PATH_ESCAPE");
       }
-      // F-7/F-5: tighten only a quarantine directory this call itself created
-      // (mkdir succeeded here), never one another process created concurrently
-      // (EEXIST race) or an existing dir an operator may have loosened.
-      if (createdQuarantineDir) fchmodSync(quarantineFd, DIRECTORY_MODE);
+      // F-7: always restore the documented 0700 invariant on the pinned
+      // quarantine directory, including one pre-created loose (0755) by an
+      // attacker or a prior boot: createdQuarantineDir alone let a planted
+      // loose directory leak names/timing forever.
+      void createdQuarantineDir;
+      fchmodSync(quarantineFd, DIRECTORY_MODE);
       const stem = fileName.slice(0, -RECORD_SUFFIX.length);
       const MAX_QUARANTINE_ATTEMPTS = 100;
       let destVia = "";
@@ -726,6 +728,8 @@ export class SessionStore {
       const opened = fstatSync(fd);
       if (opened.dev !== stats.dev || opened.ino !== stats.ino) throw makeRealmError("PATH_ESCAPE");
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
+      // F-7: re-tighten a pre-existing loose quarantine directory on prune too.
+      try { fchmodSync(fd, DIRECTORY_MODE); } catch { /* best-effort invariant repair */ }
     } catch (error: unknown) {
       if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
       if (errnoOf(error) === "ENOENT") return 0;
