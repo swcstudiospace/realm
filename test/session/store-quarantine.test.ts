@@ -118,14 +118,16 @@ void test("quarantine: a failed source unlink drops the dest copy (F-47)", (t) =
   const old = new Date(Date.now() - 3_600_000);
   old.setMilliseconds(0); // whole-second stamp: the Date -> timespec float round-trip can land 1ms under a fractional value
   utimesSync(record, old, old);
-  const real = fs.unlinkSync;
+  // F-4: the source removal is unlinkIfIdentity's rename-and-reprove, so the
+  // injected failure lands on its rename of the source name.
+  const real = fs.renameSync;
   let failed = false;
-  const mocked = t.mock.method(fsExports, "unlinkSync", (path: fs.PathLike): void => {
-    if (!failed && String(path).endsWith("session-f47.json")) {
+  const mocked = t.mock.method(fsExports, "renameSync", (from: fs.PathLike, to: fs.PathLike): void => {
+    if (!failed && String(from).endsWith("session-f47.json")) {
       failed = true;
       throw Object.assign(new Error("injected unlink refusal"), { code: "EACCES" });
     }
-    real(path);
+    real(from, to);
   });
   syncBuiltinESMExports();
   t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
