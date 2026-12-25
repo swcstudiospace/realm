@@ -489,7 +489,9 @@ void test("F-9: with the quarantine seam, a verdict-failed (security) record is 
 
 void test("F-2: a quarantine that throws after moving the record is a failure carrying its code, not a clean quarantine", async (t) => {
   const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-stamp-failed", null), null);
+  // A string containerId takes the quarantine path (F-2): a null-containerId
+  // record is hard-deleted and the throwing quarantine seam would never run.
+  store.save(recordFor(stateDir, "session-stamp-failed", "c-gone"), null);
   const events: string[] = [];
   const result = await reapStartupSelective({
     ...selectiveDeps({ store, events, candidates: [] }),

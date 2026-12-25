@@ -623,7 +623,10 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
       // canonical driver/control sockets do. A deleted canonical realm.sock
       // (socket-deleted kind) does bridge: its holder is socketOnly yet
       // would otherwise contribute no socket directory and split one stack.
-      if ((isRealmSocketName(name) && name !== "realm.sock") || (kind === "socket-deleted" && name === "realm.sock")) {
+      // A deleted renamed socket (socket-deleted kind, e.g. driver-renamed.sock)
+      // does not bridge either, exactly like its live `socket:` equivalent:
+      // only the exact canonical names, plus the deleted realm.sock case above.
+      if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME || (kind === "socket-deleted" && name === "realm.sock")) {
         const dir = dirname(effectivePath);
         if (dir !== effectivePath) dirs.add(dir);
       }
