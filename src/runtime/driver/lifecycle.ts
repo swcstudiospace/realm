@@ -399,11 +399,12 @@ export class DriverLifecycle {
   // its secret directory, and that directory when empty.
   async delete(sandboxName: string): Promise<void> {
     this.requireSwept();
-    // F-2: teardown is never gated by the proof check. A waived adoption
-    // whose container cannot be started (missing image/binding) must
-    // still be removable here; create/stop remain proof-gated, delete is
-    // the escape hatch and clears the unproven mark below once the
-    // containers are gone.
+    // F-3: delete acts on the adopted container (stop/remove it and its
+    // directories); it is checked like create/stop. restartAdopted is the
+    // only path that clears an unproven adoption (and clears it on a
+    // failed re-verification too, whose refusal already discarded the
+    // container), so teardown stays reachable through that path.
+    this.requireProvenAdopted(sandboxName);
     const dir = sandboxDirOf(this.sandboxStateRoot, sandboxName);
     const dirExists = sandboxDirExists(dir);
     // The secret directory follows the same name rule. Its entries are checked here, before any container is touched, so a
@@ -727,24 +728,20 @@ export class DriverLifecycle {
               !(typeof entry === "string" && entry.trim() === ""),
           );
           if (!hasCapField) return false;
-          // F-12: evidenced iff a cap bit was actually observed set (any
-          // cap field present with a non-all-zero value). A complete
-          // all-zero record is evidenced-good (handled as proven below,
-          // not as a waiver); an empty/partial all-zero record observes
-          // no bit and is unevidenced.
-          return Object.entries(value).some(
-            ([name, entry]) =>
-              /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
-              typeof entry === "string" &&
-              entry.trim() !== "" &&
-              !/^0+$/.test(entry.trim()),
+          // A complete all-zero record is good proof, not evidence of failure: it must
+          // not block the waiver when the failure came only from the synthesized empty
+          // attached placeholder. A partial/malformed/bad record is evidenced.
+          const completeGood = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every(
+            (fieldName) => typeof value[fieldName] === "string" && /^0+$/.test(value[fieldName].trim()),
           );
+          return !completeGood;
         }
-        // F-12: a malformed non-record KernelCaps observes no cap bit, so
-        // it is unevidenced like an absent proof (waivable pending the
-        // restart re-verification, which reads live caps and fails closed
-        // there) rather than evidenced by its spelling alone.
-        return false;
+        // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not
+        // an absent proof: liveCapabilityFailures counts it as a failure, so
+        // waiving it for a stopped container would adopt on corrupt inspect
+        // evidence. Fail closed (evidenced) for any non-empty/non-null value;
+        // only an absent, null or empty-string placeholder is unevidenced.
+        return typeof value === "string" ? value.trim() !== "" : true;
       };
       const evidenced = (property: LifecycleProperty): boolean => {
         if (property === "cap-drop") {
@@ -840,19 +837,11 @@ export class DriverLifecycle {
       for (const property of verifyInspect(binding, attached)) addEntry(property, LIVE_VERIFY_PROPERTIES.has(property), true);
       for (const property of liveCapabilityFailures(attached)) addEntry(property, true);
       for (const property of postCreateFailures(inspect)) addEntry(property, false);
-      const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean; readonly fromVerify: boolean }[] = [...byProperty.values()];
-      // F-12: a complete all-zero KernelCaps record on either source is
-      // evidenced-good proof for a live-only cap-drop: it is neither a
-      // failure nor a waiver (no restart re-verification is forced).
-      const capCompleteGood = (value: unknown, present: boolean): boolean =>
-        present && isRecord(value) && ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every((f) => typeof value[f] === "string" && /^0+$/.test(value[f].trim()));
-      const capGood = capCompleteGood(attached["KernelCaps"], "KernelCaps" in attached) || capCompleteGood(inspect["KernelCaps"], "KernelCaps" in inspect);
-      const provenGood = (entry: { readonly property: LifecycleProperty; readonly live: boolean; readonly fromVerify: boolean }): boolean =>
-        capGood && entry.property === "cap-drop" && entry.live && !entry.fromVerify;
-      const waived = (entry: { readonly property: LifecycleProperty; readonly live: boolean; readonly fromVerify: boolean }): boolean =>
-        explicitlyStopped && entry.live && !provenGood(entry) && !evidenced(entry.property);
-      const waivedLive = entries.some(waived);
-      const failed = entries.filter((entry) => !provenGood(entry) && !waived(entry)).map((entry) => entry.property);
+      const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [...byProperty.values()];
+      const waivedLive = explicitlyStopped && entries.some((entry) => entry.live && !evidenced(entry.property));
+      const failed = entries
+        .filter((entry) => !(explicitlyStopped && entry.live && !evidenced(entry.property)))
+        .map((entry) => entry.property);
       return { cause: failed[0], waivedLive };
     } catch (error: unknown) {
       return { cause: asRealmError(error).code, waivedLive: false };
