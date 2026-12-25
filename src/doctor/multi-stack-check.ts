@@ -261,18 +261,20 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // fragment such as "abc: 1 2 3 4 5 6 7 /path" in a newline-containing
   // bound path is a continuation, never a fake record start.
   const unixLines = text.split("\n");
-  const REC16 = /^[0-9a-fA-F]{16}: [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +\d+(?:\s|$)/;
-  const REC8 = /^[0-9a-fA-F]{8}: [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +\d+(?:\s|$)/;
-  // Width consistency: the first record-like line (after the header, so a real
-  // record, never a continuation) fixes this table's address width; only that
-  // width starts records, so an 8-hex newline fragment in a 16-wide table (or
-  // vice versa) is joined to the previous path instead of splitting it.
-  const firstRec = unixLines.find((l) => REC16.test(l) || REC8.test(l));
-  const use8 = firstRec !== undefined && REC8.test(firstRec) && !REC16.test(firstRec);
-  const RECORD_START = use8 ? REC8 : REC16;
-  const RECORD_PARSE = use8
-    ? /^[0-9a-fA-F]{8}: [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +(\d+) ([\s\S]*)$/
-    : /^[0-9a-fA-F]{16}: [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +(\d+) ([\s\S]*)$/;
+  // Width consistency, generalized: the first record-like line (after the
+  // header, so a real record, never a continuation) fixes this table's field
+  // widths -- address and every hex field -- and only records at exactly
+  // those widths start records. The widths are read from the table itself
+  // rather than assumed (16/8 address, 8/8/8/4/2 fields): a kernel/config
+  // printing a field at a different width made every real record a
+  // continuation under fixed widths, collapsing socket resolution.
+  const LOOSE_START = /^([0-9a-fA-F]+): ([0-9a-fA-F]+) ([0-9a-fA-F]+) ([0-9a-fA-F]+) ([0-9a-fA-F]+) ([0-9a-fA-F]+) +\d+(?:\s|$)/;
+  const firstMatch = unixLines.map((l) => LOOSE_START.exec(l)).find((m) => m !== null);
+  const widths = firstMatch !== undefined ? firstMatch.slice(1).map((s) => (s as string).length) : [16, 8, 8, 8, 4, 2];
+  const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
+  const fieldsShape = `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`;
+  const RECORD_START = new RegExp(`^${fieldsShape} +\\d+(?:\\s|$)`);
+  const RECORD_PARSE = new RegExp(`^${fieldsShape} +(\\d+) ([\\s\\S]*)$`);
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -517,7 +519,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       }
       const ra = find(index);
       const rb = find(other);
-      if (ra === rb || groupBridged(ra) || groupBridged(rb)) continue;
+      if (ra === rb) continue;
       const a = flagsOf(ra);
       const b = flagsOf(rb);
       const crossOnly = (a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly);
@@ -563,12 +565,26 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
         crossOnly &&
         ((a.storeOnly && intersects(raStore, rbSocket)) ||
           (b.storeOnly && intersects(rbStore, raSocket)));
-      if (!crossBridge) continue;
+      // A directory-bridged complete group may still take in one more
+      // incomplete (store-only/socket-only) group sharing its directory
+      // cross-kind: a one-stack daemon holding only its control socket in
+      // the gateway directory (no exact socket key shared with the driver)
+      // bridges to the already-bridged gateway+driver group only this way.
+      // Two bridged groups, or a bridged group and a complete unbridged
+      // group, never merge on directory alone.
+      const aBridged = groupBridged(ra);
+      const bBridged = groupBridged(rb);
+      const bridgedBridge =
+        aBridged !== bBridged &&
+        ((aBridged && !a.storeOnly && !a.socketOnly && ((b.socketOnly && intersects(raStore, rbSocket)) || (b.storeOnly && intersects(raSocket, rbStore)))) ||
+          (bBridged && !b.storeOnly && !b.socketOnly && ((a.socketOnly && intersects(rbStore, raSocket)) || (a.storeOnly && intersects(rbSocket, raStore)))));
+      if (!crossBridge && !bridgedBridge) continue;
+      if (crossBridge && (aBridged || bBridged)) continue;
       // F-10: union by the roots resolved for this pair, not by raw indices
       // whose root may have changed during earlier inner-loop unions.
       const curRa = find(index);
       const curRb = find(other);
-      if (curRa === curRb || groupBridged(curRa) || groupBridged(curRb)) continue;
+      if (curRa === curRb) continue;
       union(curRa, curRb);
       const bridgedRoot = find(index);
       processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });

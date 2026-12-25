@@ -706,14 +706,16 @@ export class DriverLifecycle {
               /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
               entry !== undefined &&
               entry !== null &&
-              !(typeof entry === "string" && entry.trim() === ""),
+              !(typeof entry === "string" && (entry.trim() === "" || /^0+$/.test(entry.trim()))) &&
+              entry !== 0,
           );
           // An attached record with no actual Cap field values (empty, or
           // partial with no cap* entries) is the placeholder synthesized
           // when a readable (possibly stale/reused) pid status contains no
           // Cap lines: unevidenced like the raw empty record, so a stopped
-          // container waives pending restartAdopted re-verification. Any
-          // real Cap value (bad, partial or all-zero) is present evidence.
+          // container waives pending restartAdopted re-verification. An
+          // all-zero record on either source is likewise unevidenced (it
+          // proves no bit set); only a non-zero Cap value is present evidence.
           return hasCapField;
         }
         // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not

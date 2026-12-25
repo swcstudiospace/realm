@@ -342,9 +342,15 @@ export class SessionStore {
       // 0600: once the dest name is gone, restore the source mode (mirroring
       // the stamp-failure restore). If the dest name survives, keep 0600.
       const dropDestAndRestoreSourceMode = (): void => {
-        unlinkDestIfOurs();
-        // Hard-link dest shares the source inode tightened to 0600: always restore the live source's original mode on failure, even if the dest name survives.
-        if (copiedBytes === undefined) restoreSourceMode();
+        const dropped = unlinkDestIfOurs();
+        // Hard-link dest shares the source inode tightened to 0600: restore
+        // the live source's original mode only once the dest name is gone.
+        // If it survives, keep the shared inode tightened at 0600 so the
+        // quarantine copy is not loosened beside the failed quarantine.
+        if (copiedBytes === undefined) {
+          if (dropped) restoreSourceMode();
+          else { try { fchmodSync(opened.fd, 0o600); } catch { /* best effort */ } }
+        }
       };
       if (copiedBytes !== undefined) {
         // The copy is not atomic like the link: prove it holds exactly the source bytes
@@ -645,12 +651,14 @@ export class SessionStore {
       // one only through this callback; the removed count alone cannot say so.
         if (deadlineTruncated) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
       return removed;
-    } catch (error: unknown) {
-      // F-4: a scan failure must surface as counted failure, not success with a
-      // partial count: startup cannot distinguish a truncated scan from a
-      // complete prune if this returns `removed`. Rethrow (removals already
-      // made stay made; the next prune counts the rest).
-      throw error instanceof RealmError ? error : makeRealmError("CLEANUP_FAILED");
+    } catch {
+      // A mid-scan failure must not lose the count of removals already made
+      // (they stay made): return what this call removed and report the
+      // incomplete scan through onTruncated, so startup counts both the
+      // partial prune and its failure instead of understating it as a
+      // complete prune of 0. The next prune counts the rest.
+      try { budget?.onTruncated?.(); } catch { /* count still returned */ }
+      return removed;
     } finally { try { closeSync(fd); } catch { /* a failed close must not discard the count */ } }
   }
 
