@@ -314,7 +314,7 @@ function awaitDone(daemon: StartedDaemon): Promise<void> {
 async function cleanupDaemon(daemon: Readonly<Pick<StartedDaemon, "stop" | "done">>): Promise<void> {
   // Signal disposal only through local references: never assign to the caller's
   // handle, so a caller retaining it keeps its original stop function intact.
-  const stop = daemon.stop;
+  const stop = daemon.stop.bind(daemon);
   const done = daemon.done;
   try {
     await boundedWait(stop(), "daemon stop during cleanup");

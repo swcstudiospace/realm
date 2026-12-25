@@ -256,7 +256,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // F-2: the address width is not guaranteed (32-bit kernels and %pK printing
   // pad differently), so accept 1-16 hex digits; requiring exactly 16 made
   // every real record a continuation of the header and collapsed resolution.
-  const RECORD_START = /^\s*[0-9a-fA-F]{16}:\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
+  const RECORD_START = /^\s*[0-9a-fA-F]{1,16}:\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+\d+(?:\s|$)/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -487,13 +487,10 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // opposite direction from bridging, and a storeOnly group holds no
       // sockets (a socketOnly group no stores), so the aggregate sets cannot
       // smuggle in the opposite direction.
-      const pairBridge =
-        intersects(aStore, bSocket) || intersects(bStore, aSocket);
       const crossBridge =
         crossOnly &&
-        pairBridge &&
-        ((a.storeOnly && intersects(a.store, b.socket)) ||
-          (b.storeOnly && intersects(b.store, a.socket)));
+        ((a.storeOnly && intersects(aStore, bSocket)) ||
+          (b.storeOnly && intersects(bStore, aSocket)));
       if (!crossBridge) continue;
       // F-10: union by the roots resolved for this pair, not by raw indices
       // whose root may have changed during earlier inner-loop unions.
@@ -599,7 +596,7 @@ async function defaultProbe(options: MultiStackCheckOptions, procDir: string, re
       try {
         namespaceKey = await withTimeout(readLinkOf(options)(join(procDir, pid, "net")), readTimeoutMs, "TOOL_TIMEOUT");
       } catch {
-        namespaceKey = "";
+        namespaceKey = `unscoped:${pid}`;
       }
       let pending = unixCache.get(namespaceKey);
       if (pending === undefined) {

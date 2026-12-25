@@ -129,12 +129,12 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
   for (const entry of plan.deleted) {
     try {
-      if (deps.quarantine !== undefined && entry.cause === "no-container" && typeof entry.containerId === "string" && entry.containerId !== "") {
+      if (deps.quarantine !== undefined && entry.cause === "no-container") {
         deps.quarantine(entry.sessionId);
-        quarantined.push(entry);
+        quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
       } else {
         deps.store.delete(entry.sessionId);
-        deleted.push(entry);
+        deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
       }
     } catch (error: unknown) {
       // A throw is a failure even when the record is already gone from the live

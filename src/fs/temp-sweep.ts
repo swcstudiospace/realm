@@ -31,7 +31,7 @@ import {
   type Stats,
   unlinkSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { assertDirectoryPinned, pinDirectory, TEMP_NAME_PATTERN } from "./atomic-write.js";
@@ -153,8 +153,7 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
           return [dir, realpathSync(dir)];
         } catch {
           try {
-            const { basename: bn, dirname: dn, join: jn } = { basename: (p: string) => p.split("/").pop() ?? p, dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/", join };
-            return [dir, jn(realpathSync(dn(dir)), bn(dir))];
+            return [dir, join(realpathSync(dirname(dir)), basename(dir))];
           } catch {
             return [dir];
           }
@@ -206,7 +205,6 @@ function pastDeadline(state: SweepState): boolean {
   // Enforce BOTH clocks: the injected absolute deadline and the wall
   // performance.now budget, so a fake clock that never advances cannot
   // disable the deadlineMs safety net (and vice versa).
-  if (performance.now() - state.startedAt >= state.deadlineMs) return true;
   if (state.deadlineAt !== undefined && state.monotonicNow !== undefined) {
     try {
       return state.monotonicNow() >= state.deadlineAt;
@@ -214,6 +212,7 @@ function pastDeadline(state: SweepState): boolean {
       return true;
     }
   }
+  if (performance.now() - state.startedAt >= state.deadlineMs) return true;
   return false;
 }
 

@@ -60,9 +60,9 @@ export interface StartupReport {
   readonly recordsDeleted: number;
   // Records the reap quarantined instead of deleting (their containers were gone at startup).
   // They survive under the sessions directory's quarantine subdirectory and are recoverable.
-  readonly recordsQuarantined: number;
-  // Quarantined records the startup prune removed past retention. Always set (0 when none).
-  readonly quarantinePruned: number;
+  readonly recordsQuarantined?: number;
+  // Quarantined records the startup prune removed past retention. Always set (0 when none) by startup itself.
+  readonly quarantinePruned?: number;
   // The sessions the reap adopted: their containers and records were kept. Each is hydrated after the gate opens.
   readonly adopted: number;
   // One entry per container in containerIds, in no particular order: the container id and its RemovalCause, separated by one space.
@@ -458,8 +458,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // a path attempted in both scopes (exclusion mismatch) must not
         // double-count unattributed files or audit lines.
         const key = entry.dev !== undefined && entry.ino !== undefined
-          ? `${entry.outcome}:${entry.dev}:${entry.ino}:${String(entry.bytes)}`
-          : `${entry.outcome}:${entry.path}:${canonicalOr(entry.path)}:${String(entry.bytes)}`;
+          ? `${entry.dev}:${entry.ino}:${String(entry.bytes)}`
+          : `${entry.path}:${canonicalOr(entry.path)}:${String(entry.bytes)}`;
         if (seenOkPaths.has(key)) return;
         seenOkPaths.add(key);
         const sessionId = ownerOfPath(owners, entry.path);
@@ -510,7 +510,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         const seenRemoved = new Set<string>();
         let counted = 0;
         for (const r of [...sweptFull.removed, ...sweptBounded.removed]) {
-          const rk = r.dev !== undefined && r.ino !== undefined ? `${r.dev}:${r.ino}` : r.path;
+          const rk = r.dev !== undefined && r.ino !== undefined ? `${r.dev}:${r.ino}:${r.bytes}` : r.path;
           if (seenRemoved.has(rk)) continue;
           seenRemoved.add(rk); counted += 1;
         }
@@ -751,9 +751,8 @@ export function sweepRootsOf(
   // splices (keyed on realPath) could drop belonging to a different root.
   const seenCandidates = new Set<string>();
   const candidates = rawCandidates.filter((candidate) => {
-    const key = canonicalOr(candidate);
-    if (seenCandidates.has(key)) return false;
-    seenCandidates.add(key);
+    if (seenCandidates.has(candidate)) return false;
+    seenCandidates.add(candidate);
     return true;
   });
   const bound: PinnedRoot[] = [];

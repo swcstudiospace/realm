@@ -676,8 +676,17 @@ export class DriverLifecycle {
       const explicitlyStopped = isExplicitlyStoppedInspect(inspect);
       const kernelStatus: unknown = attached[KERNEL_STATUS_FIELD];
       const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
-      const capProofEvidenced = (value: unknown, present: boolean): boolean => {
+      const capProofEvidenced = (value: unknown, present: boolean, isRaw = false): boolean => {
         if (!present) return false;
+        if (isRaw) {
+          if (isRecord(value)) {
+            const completeGoodRaw = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every(
+              (fieldName) => typeof value[fieldName] === "string" && /^0+$/.test(value[fieldName] as string),
+            );
+            return !completeGoodRaw;
+          }
+          return true;
+        }
         // F-5: an array is never a capability record (isRecord excludes
         // arrays); a present array is malformed proof, evidenced fail-closed
         // like any other non-record value below, never unevidenced.
@@ -723,7 +732,7 @@ export class DriverLifecycle {
           // mere presence.
           return (
             capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) ||
-            capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect)
+            capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect, true)
           );
         }
         const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;
@@ -734,15 +743,15 @@ export class DriverLifecycle {
         // string (bad value) or non-string (malformed/corrupt) -- is evidence and
         // fails closed. An empty/whitespace string is a synthesized placeholder
         // (F-13), and a field absent from every record is unevidenced.
-        const fieldEvidenced = (record: unknown): boolean => {
+        const fieldEvidenced = (record: unknown, isRaw = false): boolean => {
           if (!isRecord(record) || !(field in record)) return false;
           const entry: unknown = record[field];
           const good = field === "Seccomp" ? "2" : "1";
           return typeof entry === "string"
-            ? entry.trim() !== "" && entry.trim() !== good
-            : entry !== undefined && entry !== null;
+            ? entry.trim() !== good && (isRaw || entry.trim() !== "")
+            : entry !== undefined && entry !== null || isRaw;
         };
-        if (fieldEvidenced(kernelStatus) || fieldEvidenced(rawKernelStatus)) {
+        if (fieldEvidenced(kernelStatus) || fieldEvidenced(rawKernelStatus, true)) {
           return true;
         }
         // A malformed non-record KernelStatus in either source is evidence too, even
@@ -750,13 +759,13 @@ export class DriverLifecycle {
         // empty record): check the non-record values before the record check can
         // waive them. A record entry itself is not counted here; fieldEvidenced
         // already judged its fields above.
-        const presentValue = (source: Readonly<Record<string, unknown>>): boolean => {
+        const presentValue = (source: Readonly<Record<string, unknown>>, isRaw = false): boolean => {
           if (!(KERNEL_STATUS_FIELD in source)) return false;
           const entry: unknown = source[KERNEL_STATUS_FIELD];
           if (isRecord(entry)) return false;
-          return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
+          return typeof entry === "string" ? isRaw || entry.trim() !== "" : entry !== undefined && entry !== null || isRaw;
         };
-        if (presentValue(attached) || presentValue(inspect)) {
+        if (presentValue(attached) || presentValue(inspect, true)) {
           return true;
         }
         return false;

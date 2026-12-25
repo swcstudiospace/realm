@@ -320,19 +320,11 @@ export class SessionStore {
       // Unlink destVia only while it is still the copy this attempt created.
       const unlinkDestIfOurs = (): boolean => {
         if (destIdentity === undefined) return true;
+        // Only unlink while still our inode (opened O_NOFOLLOW); never fall back
+        // to an unconditional by-name unlink on a transient identity failure.
         if (unlinkIfIdentity(destVia, destIdentity.dev, destIdentity.ino)) return true;
-        // F-11: a swallowed unlinkIfIdentity failure must not leave our dest
-        // copy listed as a quarantined trace beside the live record. If the
-        // entry at destVia is still our inode, unlink it directly; if it is
-        // gone or a different inode, there is nothing of ours to drop.
         const nowNamed = lstatIfPresent(destVia);
-        if (nowNamed === null || nowNamed.dev !== destIdentity.dev || nowNamed.ino !== destIdentity.ino) return true;
-        try {
-          unlinkSync(destVia);
-          return true;
-        } catch {
-          return false;
-        }
+        return nowNamed === null || nowNamed.dev !== destIdentity.dev || nowNamed.ino !== destIdentity.ino;
       };
       if (copiedBytes !== undefined) {
         // The copy is not atomic like the link: prove it holds exactly the source bytes
@@ -449,7 +441,7 @@ export class SessionStore {
             linkSync(destVia, sourceVia);
             try { futimesSync(opened.fd, sourceStat.atime, sourceStat.mtime); } catch { /* times best effort */ }
             restoreSourceMode();
-            if (!unlinkDestIfOurs()) { try { unlinkSync(destVia); } catch { /* duplicate trace left; throw below reports */ } }
+            if (!unlinkDestIfOurs()) { /* duplicate trace left; throw below reports; never unlink dest by name unchecked */ }
           } else {
             let restoredFd: number | undefined;
             try {
@@ -463,10 +455,14 @@ export class SessionStore {
               fchmodSync(restoredFd, 0o600);
               fsyncSync(restoredFd);
             } catch (restoreError: unknown) {
-              if (restoredFd !== undefined) { try { closeSync(restoredFd); } catch { /* keep failure */ } restoredFd = undefined; try { unlinkSync(sourceVia); } catch { /* partial source left */ } }
+              // Never unlink sourceVia by name: if the exclusive create failed
+              // (e.g. EEXIST) that name is not a partial copy of ours. Leaving
+              // a partial restore preserves information; dest trace also stays.
+              if (restoredFd !== undefined) { try { closeSync(restoredFd); } catch { /* keep failure */ } restoredFd = undefined; }
               throw restoreError;
             }
             closeSync(restoredFd);
+            try { fsyncSync(sessionsFd); } catch { /* restored name already linked */ }
             unlinkDestIfOurs();
           }
           try { fsyncSync(sessionsFd); } catch { /* restored name already linked */ }
@@ -565,8 +561,9 @@ export class SessionStore {
       const opened = fstatSync(fd);
       if (opened.dev !== stats.dev || opened.ino !== stats.ino) throw makeRealmError("PATH_ESCAPE");
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
-    } catch {
+    } catch (error: unknown) {
       if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
+      if (errnoOf(error) === "ENOENT") return 0;
       throw makeRealmError("PATH_ESCAPE");
     }
     let removed = 0;
