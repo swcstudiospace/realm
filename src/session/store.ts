@@ -259,6 +259,14 @@ export class SessionStore {
             // F-17: create exclusively and pin the new file's identity, so the
             // partial-copy cleanup below can unlink only the file this attempt
             // created -- never a concurrent quarantine's trace at the same name.
+            // F-3: the copy is built under a unique `.prune-*` temp name (never
+            // a `.json` trace name) and only published to destVia by an
+            // exclusive link once its identity and bytes are proved, so a
+            // failed copy can neither masquerade as a restorable trace in
+            // listQuarantined() nor block the primary dest name.
+            const tempName = `.prune-${randomUUID()}`;
+            const tempVia = join(PROC_FD_DIR, String(quarantineFd), tempName);
+            let tempCreated = false;
             let created: { readonly dev: number; readonly ino: number } | undefined;
             try {
               if (copiedBytes === undefined) {
@@ -284,7 +292,8 @@ export class SessionStore {
                 // the source over a short copy.
                 if (copiedBytes.length !== fstatSync(opened.fd).size) throw makeRealmError("LOCK_CONFLICT");
               }
-              const destFd = openSync(destVia, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+              const destFd = openSync(tempVia, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+              tempCreated = true;
               try {
                 let made: ReturnType<typeof fstatSync>;
                 try {
@@ -317,21 +326,28 @@ export class SessionStore {
               } finally {
                 closeSync(destFd);
               }
+              // Publish under the trace name only now that the copy's identity
+              // and bytes are proved; the link is exclusive, so an EEXIST here
+              // retries at the next dest name and never overwrites a trace.
+              linkSync(tempVia, destVia);
+              destIdentity = created;
+              try {
+                if (created !== undefined) unlinkIfIdentity(tempVia, created.dev, created.ino);
+                else unlinkSync(tempVia);
+              } catch { /* stranded .prune-* temp is pruned past retention; dest is published */ }
             } catch (copyError: unknown) {
+              // Drop only this attempt's temp copy: by identity when bound, else
+              // by its unguessable unique name (F-3) -- never destVia, whose name
+              // may now carry a concurrent quarantine's trace. The partial copy
+              // was never published to a `.json` trace name either way.
+              if (tempCreated) {
+                if (created !== undefined) { try { unlinkIfIdentity(tempVia, created.dev, created.ino); } catch { /* pruned past retention */ } }
+                else { try { unlinkSync(tempVia); } catch { /* pruned past retention */ } }
+              }
               if (errnoOf(copyError) === "EEXIST") {
                 if (attempt === MAX_QUARANTINE_ATTEMPTS - 1) throw makeRealmError("CLEANUP_FAILED");
                 continue;
               }
-              // A partially written copy must not survive as a valid-looking record,
-              // but unlink it only while it is still the inode this attempt made.
-              // F-3: when fstat (and its fd-bound stat) failed before `created`
-              // was bound, the identity must never be recovered from the destVia
-              // name: our just-created file may already have been unlinked and
-              // replaced by a concurrent quarantine's trace at the same name,
-              // and binding by lstat would delete that other trace. With no
-              // descriptor-bound identity there is nothing safe to unlink, so
-              // `created` stays undefined and the partial file is left in place.
-              if (created !== undefined) unlinkIfIdentity(destVia, created.dev, created.ino);
               throw copyError;
             }
             break;
@@ -443,9 +459,10 @@ export class SessionStore {
       // F-47: if the source unlink fails, drop this attempt's dest copy before
       // failing, so no duplicate trace survives beside the live record. The
       // source was never stamped, so its times are intact.
-      try {
-        unlinkSync(sourceVia);
-      } catch {
+      // F-4: rename-and-reprove unlink, so a record replaced at sourceVia
+      // after the recheck above is never unlinked in place of the examined
+      // inode the dest copy was proved against.
+      if (!unlinkIfIdentity(sourceVia, sourceStat.dev, sourceStat.ino)) {
         dropDestAndRestoreSourceMode();
         throw makeRealmError("CLEANUP_FAILED");
       }
