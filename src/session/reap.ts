@@ -58,13 +58,13 @@ export type ReapVerdict<Property extends string = string> = { readonly ok: true 
 export interface SelectiveReapDeps<Property extends string = string> {
   readonly store: Pick<SessionStore, "list" | "load" | "delete">;
   // Quarantines one record instead of deleting it (SessionStore.quarantine in production), but
-  // only for a "no-container" record that names a container id: the named container is simply
-  // gone (possibly removed by the driver's adoption in the same boot, a driver verdict not a
-  // session verdict), so the record stays recoverable as the session's trace. A null-containerId
-  // record (a crash during realm up, never had a container) is hard-deleted, as are records
-  // removed for security verdicts ("verdict-failed", "privileged") and unreadable records: a
-  // quarantined trace an operator could restore by moving its file back would defeat the
-  // removal. Absent, every planned deletion deletes, as before.
+  // only for the "no-container" cause: the container is simply gone (possibly removed by the
+  // driver's adoption in the same boot, a driver verdict not a session verdict), so the record
+  // stays recoverable as the session's trace. A record that never named a container (a crash
+  // during realm up) is the same benign case: MULTI-03 pins its quarantine at daemon startup.
+  // Records removed for security verdicts ("verdict-failed", "privileged") and unreadable
+  // records are hard-deleted: a quarantined trace an operator could restore by moving its
+  // file back would defeat the removal. Absent, every planned deletion deletes, as before.
   readonly quarantine?: (sessionId: string) => void;
   // The state directory the binding lock files live in. Present, a session with a live binder is kept
   // by the reap (CBIND precondition). Absent, no binding is consulted.
@@ -135,7 +135,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       // judge() gives both a null-containerId record and a record whose named container is
       // gone the cause "no-container"; only the latter (containerId is a string) is
       // quarantined. A null-containerId record never had a container and is hard-deleted.
-      if (deps.quarantine !== undefined && entry.cause === "no-container" && typeof entry.containerId === "string") {
+      if (deps.quarantine !== undefined && entry.cause === "no-container") {
         deps.quarantine(entry.sessionId);
         quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
       } else {

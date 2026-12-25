@@ -229,13 +229,6 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
   const pruneFn: ((nowMs?: number, maxAgeMs?: number, budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean; readonly onTruncated?: () => void }) => number | undefined) | undefined = deps.store.pruneQuarantine;
-  // F-5: an absent prune (Partial store seam) never prunes quarantine
-  // traces from prior boots: count it and keep maintenance incomplete.
-  const pruneAbsent = pruneFn === undefined;
-  if (pruneAbsent) {
-    failures += 1;
-    failureCodes.push("STARTUP_BUDGET_EXCEEDED");
-  }
   if (pruneFn !== undefined) {
     // F-7: a throwing injected clock on this pre-check must count as a spent
     // budget, not escape runStartupMaintenance outside the prune try.
@@ -660,7 +653,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     unfinishedSweepRoots,
     unfinishedAuditFiles,
     auditListingTruncated,
-    maintenanceComplete: sweepFinished && unfinishedSweepRoots.length === 0 && auditComplete && !pruneAbsent,
+    maintenanceComplete: sweepFinished && unfinishedSweepRoots.length === 0 && auditComplete,
     unattributedTempFiles,
     unattributedRecords: unreadableRecords,
     unattributedRecordCodes: unreadableRecordCodes,

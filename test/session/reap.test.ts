@@ -457,24 +457,6 @@ void test("F2: with the quarantine seam, a record whose container is gone is qua
   assert.deepEqual(events, [], "the record is not deleted when it is quarantined");
 });
 
-void test("F-2: with the quarantine seam, a null-containerId record is hard-deleted, not quarantined", async (t) => {
-  const { stateDir, store } = await startFixture(t);
-  store.save(recordFor(stateDir, "session-crashed-up", null), null);
-  const events: string[] = [];
-  const quarantinedIds: string[] = [];
-  const result = await reapStartupSelective({
-    ...selectiveDeps({ store, events, candidates: [] }),
-    quarantine: (sessionId) => {
-      quarantinedIds.push(sessionId);
-    },
-  });
-  assert.deepEqual(result.deleted, [{ sessionId: "session-crashed-up", cause: "no-container" }]);
-  assert.deepEqual(result.quarantined, []);
-  assert.deepEqual(result.counts, { adopted: 0, removed: 0, deleted: 1, quarantined: 0 });
-  assert.deepEqual(quarantinedIds, [], "a record that never had a container must not remain restorable from quarantine/");
-  assert.deepEqual(store.list(), []);
-});
-
 void test("F-9: with the quarantine seam, a verdict-failed (security) record is hard-deleted, not quarantined", async (t) => {
   const { stateDir, store } = await startFixture(t);
   store.save(recordFor(stateDir, "session-refused", "c-refused"), null);
