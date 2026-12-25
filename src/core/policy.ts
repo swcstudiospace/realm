@@ -16,6 +16,7 @@ import {
   type ValidationResult,
 } from "../contract/validate.js";
 import { breakGlassConfigOf } from "./break-glass.js";
+import { directoryGrantCeilingOf } from "./directory-grants.js";
 import { compileBrokerRegistry } from "./broker-registry.js";
 import { assertTokenFilesOutsideRoots } from "./token-file-location.js";
 import {
@@ -91,6 +92,8 @@ function loadBasePolicyDetailed(explicitPath: string): LoadedPolicy {
   assertTokenFilesOutsideRoots(compileBrokerRegistry(policy), policy.workspaceRoots);
   // The break-glass ceiling (E20) is read here only to refuse an entry that is neither host:port nor an absolute path.
   breakGlassConfigOf(policy);
+  // The directory-grant ceiling is read here only to refuse an out-of-bounds value at load.
+  directoryGrantCeilingOf(policy);
   return { policy, modeSource };
 }
 

@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AuditEntryInput } from "../../src/audit/log.js";
-import type { Policy, ToolName } from "../../src/contract/validate.js";
+import type { DirectoryGrant, Policy, ToolName } from "../../src/contract/validate.js";
 import { ERROR_CATALOGUE, type ErrorCode } from "../../src/core/errors.js";
 import { createEventBus, type EventBus } from "../../src/core/events.js";
 import { RealmStateMachine, type StateSnapshot } from "../../src/core/state-machine.js";
@@ -89,12 +89,18 @@ export interface HarnessOptions {
   // Passed through to the dispatcher's git runner seam (P-SPE-26, ruling B). Absent, the
   // dispatcher is built with no runner and a git call refuses POLICY_DENIED (not configured).
   readonly gitRunner?: GitRunner;
+  // Passed through to the dispatcher's phase path scope seam. Absent, no phase scope applies.
+  readonly admitPath?: (relPath: string) => void;
   // Passed through to the dispatcher's heal seam, exactly as ToolDispatcherDeps declares it.
   // Absent, a heal call runs the dispatcher's own runHeal fallback over the harness stateDir.
   readonly heal?: (dryRun: boolean) => Promise<HealReport>;
   // The substrate endpoint the dispatcher's lessons_search source "substrate" runs
   // against (Phase 97). Absent, that source refuses POLICY_DENIED (not configured).
   readonly substrate?: SubstrateConfig;
+  // Passed through to the dispatcher's directory-grant seam (Realm for AI Surfaces).
+  // Absent, the dispatcher is built with no grants and grants/... paths are ordinary
+  // workspace-relative paths.
+  readonly grantsForSession?: (sessionId: string) => readonly DirectoryGrant[];
 }
 
 // A lock table that reports each probe of isHeldBy. The workspace write probes twice: once before its
@@ -234,6 +240,8 @@ export function makeHarness(t: TestContext, options: HarnessOptions = {}): Harne
       return slot.runner(argv, runOptions);
     },
     ...(options.onAuditLine !== undefined ? { onAuditLine: options.onAuditLine } : {}),
+    ...(options.grantsForSession !== undefined ? { grantsForSession: options.grantsForSession } : {}),
+    ...(options.admitPath !== undefined ? { admitPath: options.admitPath } : {}),
     ...(options.heal !== undefined ? { heal: options.heal } : {}),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
     ...(options.gitRunner === undefined

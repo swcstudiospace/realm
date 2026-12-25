@@ -1,8 +1,10 @@
 // The create checks of compute-driver.ts: the request against the realm profile, the sandbox's workspace, and its launch
 // material. The checks read only. They make no libpod call and write nothing.
 
+import type { DirectoryGrant } from "../../contract/validate.js";
 import { makeRealmError } from "../../core/errors.js";
 import { bindRoot, isInsideRoot } from "../../fs/root.js";
+import { DirectoryGrantStore, neverGrantablePaths, pinnedEffectiveGrants } from "../../session/directory-grant-store.js";
 import { isSessionId } from "../../session/paths.js";
 import { readWorkspaceEntry, verifyWorkspaceEntry } from "../../session/workspace-registry.js";
 import { DESKTOP_PROOF_IMAGE, refuseAttach } from "../desktop-attach.js";
@@ -185,10 +187,33 @@ export function planCreate(
   // The container's mounts are the sandbox binding, which the lifecycle verifies the container against. Its workspace is the directory
   // the registry entry for this sandbox names, verified now.
   const workspaceDir = resolveSandboxWorkspace(config, sandboxName, scope);
+  // The session's effective directory grants (Realm for AI Surfaces), read from the grant
+  // store the daemon owns: this driver runs host-side in the daemon's trust domain, so it
+  // reads the record directly. A store that cannot be read grants nothing — the create
+  // proceeds ungranted rather than widened on a guess, and the daemon's grant service has
+  // already logged the unreadable store at restore.
+  const sessionId = containerName.startsWith(REALM_SANDBOX_NAME_PREFIX) ? containerName.slice(REALM_SANDBOX_NAME_PREFIX.length) : "";
+  let grantRecords: readonly DirectoryGrant[] = [];
+  if (isSessionId(sessionId)) {
+    try {
+      grantRecords = new DirectoryGrantStore(config.stateDir).load(sessionId);
+    } catch {
+      grantRecords = [];
+    }
+  }
+  // Re-pinned at this use (F-1) and lattice-checked (F-2): a swapped or protected
+  // directory is never bind-mounted; it folds out ungranted like an unreadable store.
+  const effectiveGrants = pinnedEffectiveGrants(
+    grantRecords,
+    workspaceDir,
+    Date.now(),
+    neverGrantablePaths(config.stateDir, [config.sandboxStateRoot, config.secretRoot]),
+  ).grants;
   const binding = atStage(scope, "create.identity", () =>
     sandboxBindingOf(
       { workspaceRoot: workspaceDir, stateRoot: config.sandboxStateRoot, secretRoot: config.secretRoot },
       containerName,
+      effectiveGrants,
     ),
   );
   return {
@@ -203,6 +228,7 @@ export function planCreate(
       workspaceDir: binding.workspaceRoot,
       stateDir: binding.stateDir,
       channelDir: binding.channelDir,
+      ...(binding.grants.length === 0 ? {} : { grantMounts: binding.grants }),
       ...(resources === undefined ? {} : { resources }),
     },
   };

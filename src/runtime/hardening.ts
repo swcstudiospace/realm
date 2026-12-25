@@ -25,6 +25,7 @@ import { DESKTOP_PROOF_IMAGE, refuseAttach } from "./desktop-attach.js";
 import { KERNEL_STATUS_FIELD } from "./kernel-caps.js";
 import { keyringEvidenceHolds } from "./seccomp-evidence.js";
 import { SECCOMP_PROFILE_FILE_NAME } from "./driver/seccomp-profile.js";
+import type { SandboxGrantMount } from "./driver/sandbox-binding.js";
 
 // NON-ADMISSION (ADR-0019, Phase 70 G1): the Phase 70 desktop proof image is
 // refused by the session verifyInspect hardening check until a Phase 71+
@@ -324,6 +325,12 @@ export interface HardeningBinding {
   // The most the session's budgets allow each limit (policy key budgets, E15). Held by the daemon, which knows the policy; the
   // driver's adoption holds none. When present, a container whose limits are above it fails the limit property.
   readonly resourceCeiling?: ContainerResources;
+  // The session's granted directories as the sandbox binding derives them (Realm for AI
+  // Surfaces). Each must appear in the inspect as a bind at its derived destination, with
+  // the writability of its scope, beside the four mounts every sandbox carries; a mount
+  // the binding does not name (a revoked grant's, or any other) fails the mounts property
+  // by the count. Absent, the pre-grant four-mount shape is checked.
+  readonly grants?: readonly SandboxGrantMount[];
 }
 
 type Check = (inspect: unknown, binding: HardeningBinding) => boolean;
@@ -368,12 +375,14 @@ const CHECKS: Readonly<Record<HardeningProperty, Check>> = Object.freeze({
   // An extra mount, or a read-write state mount, fails.
   mounts: (inspect, binding) => {
     const mounts = field(inspect, ["Mounts"]);
+    const grants = binding.grants ?? [];
     return (
       Array.isArray(mounts) &&
-      mounts.length === 4 &&
+      mounts.length === 4 + grants.length &&
       isMountOf(mounts, binding.workspaceRoot, HARDENING_PROFILE.workspaceDestination, true) &&
       isMountOf(mounts, binding.stateDir, HARDENING_PROFILE.stateDestination, false) &&
       isMountOf(mounts, binding.channelDir, HARDENING_PROFILE.channelDestination, true) &&
+      grants.every((grant) => isMountOf(mounts, grant.source, grant.destination, grant.scope === "read-write")) &&
       scratchMountOf(inspect) !== undefined
     );
   },

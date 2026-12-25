@@ -13,8 +13,10 @@
 import { lstatSync, rmSync, type Stats } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../../core/errors.js";
+import type { DirectoryGrant } from "../../contract/validate.js";
 import { withTimeout } from "../../core/timeout.js";
 import { bindRoot, isInsideRoot } from "../../fs/root.js";
+import { DirectoryGrantStore, neverGrantablePaths, pinnedEffectiveGrants } from "../../session/directory-grant-store.js";
 import { readWorkspaceEntry, verifyWorkspaceEntry } from "../../session/workspace-registry.js";
 import { attachRuntimeEvidence } from "../create-evidence.js";
 import { LIVE_PROPERTIES, liveCapabilityFailures, readHostProcStatus, type LiveProperty } from "../kernel-caps.js";
@@ -53,6 +55,7 @@ import { listRealmContainers, SWEEP_CALL_TIMEOUT_MS } from "../sweep.js";
 import { LAUNCH_FILE_NAME, presentSecretEntries, presentTeardownEntries, removeSecretDirIfEmpty, removeSecretEntries, secretDirExists, secretDirOf, secretDirsUnder } from "./secret-store.js";
 import { assertStrictlyInside, isInsideInclusive, lstatOrAbsent } from "./fs-guards.js";
 import {
+  assertGrantSourcesClear,
   assertNoOverlap,
   assertNoOverlapPair,
   assertSandboxStateDir,
@@ -303,11 +306,13 @@ export class DriverLifecycle {
     const sandboxBinding = sandboxBindingOf(
       { workspaceRoot: spec.workspaceDir, stateRoot: this.sandboxStateRoot, secretRoot: this.secretRoot },
       spec.sandboxName,
+      (spec.grantMounts ?? []).map((mount) => ({ id: mount.grantId, path: mount.source, scope: mount.scope })),
     );
     assertSpecBinding(spec, sandboxBinding);
     assertSandboxStateDir(this.sandboxStateRoot, spec);
     assertNoOverlap(spec.workspaceDir, this.sandboxStateRoot, spec.stateDir);
     assertNoOverlapPair(spec.workspaceDir, spec.channelDir);
+    assertGrantSourcesClear(spec, this.sandboxStateRoot, sandboxBinding);
     assertStateDirClear(spec.stateDir);
     assertWorkspaceHasNoSocket(spec.workspaceDir, this.lstat);
     const info = await this.libpod.info();
@@ -644,7 +649,26 @@ export class DriverLifecycle {
       if (!presentSecretEntries(secretDir).includes(join(secretDir, LAUNCH_FILE_NAME))) {
         return "no-artifacts";
       }
-      const binding = sandboxBindingOf({ workspaceRoot, stateRoot: this.sandboxStateRoot, secretRoot: this.secretRoot }, sandboxName);
+      // The session's effective grants, read from the grant store under the daemon state
+      // directory (workspaceStateDir): a still-active grant's mount is expected, and a
+      // revoked grant's mount is no longer in the binding, so it reads as drift and the
+      // sandbox is removed — revocation takes full effect at this verify.
+      // An unreadable store proceeds ungranted here exactly as the create paths do
+      // (F-5), so create and verify agree on the same store state; pins are
+      // re-verified (F-1) and the lattice re-checked (F-2) as at create.
+      let grantRecords: readonly DirectoryGrant[] = [];
+      try {
+        grantRecords = new DirectoryGrantStore(roots.workspaceStateDir).load(sessionId);
+      } catch {
+        grantRecords = [];
+      }
+      const effectiveGrants = pinnedEffectiveGrants(
+        grantRecords,
+        workspaceRoot,
+        Date.now(),
+        neverGrantablePaths(roots.workspaceStateDir, [this.sandboxStateRoot, this.secretRoot]),
+      ).grants;
+      const binding = sandboxBindingOf({ workspaceRoot, stateRoot: this.sandboxStateRoot, secretRoot: this.secretRoot }, sandboxName, effectiveGrants);
       return {
         image: roots.image,
         rootless,
@@ -652,6 +676,7 @@ export class DriverLifecycle {
         workspaceRoot: binding.workspaceRoot,
         stateDir: binding.stateDir,
         channelDir: binding.channelDir,
+        grants: binding.grants,
       };
     } catch {
       // An artifact that cannot be read or verified leaves the binding unbuilt, so the container is not verified.

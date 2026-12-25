@@ -1,0 +1,303 @@
+// The directory-grant service (Realm for AI Surfaces): the owner's add is the only widening
+// act, every refusal grants nothing and is an audit pair, a revoke reverts at once, expiry
+// is derived from the clock at every use (a late timer and a daemon restart included), and
+// a failed audit write stops the change it would have recorded.
+
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { AuditEntryInput } from "../../src/audit/log.js";
+import type { DirectoryGrant, DirectoryGrantCeilingPolicy } from "../../src/contract/validate.js";
+import { directoryGrantDigest } from "../../src/core/directory-grants.js";
+import { RealmError } from "../../src/core/errors.js";
+import { bindRoot } from "../../src/fs/root.js";
+import { DirectoryGrants, type DirectoryGrantsOptions } from "../../src/daemon/directory-grants.js";
+import { DirectoryGrantStore } from "../../src/session/directory-grant-store.js";
+import { controlSocketPath, grantsFileOf } from "../../src/session/paths.js";
+
+const SESSION = "p0123456789ab";
+const UID = 4242;
+const T0 = Date.parse("2026-12-23T10:00:00.000Z");
+const CEILING: DirectoryGrantCeilingPolicy = { maxGrantsPerSession: 4, standingAllowed: false, maxTtlSeconds: 86_400 };
+
+interface Scheduled {
+  readonly callback: () => void;
+  readonly atMs: number;
+  live: boolean;
+}
+
+interface Harness {
+  readonly base: string;
+  readonly stateDir: string;
+  readonly workspace: string;
+  readonly other: string;
+  readonly third: string;
+  readonly audits: AuditEntryInput[];
+  readonly warnings: string[];
+  readonly store: DirectoryGrantStore;
+  readonly service: DirectoryGrants;
+  advance(ms: number): void;
+  jump(ms: number): void;
+  make(overrides?: Partial<DirectoryGrantsOptions>): DirectoryGrants;
+}
+
+function harness(t: TestContext, ceiling: DirectoryGrantCeilingPolicy = CEILING): Harness {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-grants-")));
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+  const stateDir = join(base, "state");
+  const workspace = join(base, "ws");
+  const other = join(base, "other");
+  const third = join(base, "third");
+  for (const dir of [stateDir, workspace, other, third]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const audits: AuditEntryInput[] = [];
+  const warnings: string[] = [];
+  const timers: Scheduled[] = [];
+  const store = new DirectoryGrantStore(stateDir);
+  let nowMs = T0;
+  let nextId = 0;
+  const parts: Omit<Harness, "service"> = {
+    base,
+    stateDir,
+    workspace,
+    other,
+    third,
+    audits,
+    warnings,
+    store,
+    advance(ms) {
+      nowMs += ms;
+      for (const entry of [...timers].sort((left, right) => left.atMs - right.atMs)) {
+        if (entry.live && entry.atMs <= nowMs) {
+          entry.live = false;
+          entry.callback();
+        }
+      }
+    },
+    jump(ms) {
+      nowMs += ms;
+    },
+    make(overrides = {}) {
+      return new DirectoryGrants({
+        stateDir,
+        ceiling,
+        protectedPaths: [stateDir, join(base, "policy.json"), controlSocketPath(stateDir)],
+        uid: UID,
+        clock: () => new Date(nowMs),
+        audit: (line) => {
+          audits.push(line);
+        },
+        logger: {
+          warn: (event) => {
+            warnings.push(event);
+          },
+        },
+        store,
+        timer: (callback, delayMs) => {
+          const entry: Scheduled = { callback, atMs: nowMs + delayMs, live: true };
+          timers.push(entry);
+          return () => {
+            entry.live = false;
+          };
+        },
+        newId: () => {
+          nextId += 1;
+          return `dg-${String(nextId).padStart(12, "0")}`;
+        },
+        correlationId: () => `corr-${String(audits.length)}`,
+        ...overrides,
+      });
+    },
+  };
+  return { ...parts, service: parts.make() };
+}
+
+function codeOf(run: () => unknown): string {
+  try {
+    run();
+  } catch (error: unknown) {
+    assert.ok(error instanceof RealmError);
+    return error.code;
+  }
+  throw new Error("expected a refusal");
+}
+
+function add(h: Harness, path: string, extra: { scope?: string; lifetime?: { kind: "session" } | { kind: "standing" } | { kind: "ttl"; ttlSeconds: number } } = {}): DirectoryGrant {
+  return h.service.add(SESSION, h.workspace, { path, reason: "cross-repo work", ...extra });
+}
+
+void test("add grants one directory, pinned and canonical, with the audit pair carrying its digest", (t) => {
+  const h = harness(t);
+  const record = add(h, h.other);
+  const pinned = bindRoot(h.other);
+  assert.equal(record.path, pinned.realPath);
+  assert.equal(record.dev, pinned.dev);
+  assert.equal(record.ino, pinned.ino);
+  assert.equal(record.scope, "read-only", "the default scope is read-only");
+  assert.deepEqual(record.lifetime, { kind: "session" });
+  assert.equal(record.grantorUid, UID);
+  assert.equal(record.state, "active");
+  assert.deepEqual(h.service.activeFor(SESSION), [record]);
+  assert.deepEqual(h.store.load(SESSION), [record]);
+  assert.deepEqual(
+    h.audits.map((line) => [line.tool, line.phase, line.outcome]),
+    [
+      ["grant-dir.grant.begin", "admission", "ok"],
+      ["grant-dir.grant.end", "result", "ok"],
+    ],
+  );
+  const firstLine = h.audits[0];
+  assert.ok(firstLine !== undefined);
+  assert.equal(firstLine.sha256, directoryGrantDigest(record));
+  assert.match(firstLine.path ?? "", new RegExp(`^${record.id} `));
+});
+
+void test("add refuses the protected lattice, a duplicate, the ceiling, a standing grant the policy forbids, and a TTL past the cap — and grants nothing", (t) => {
+  const h = harness(t);
+  // The workspace itself and a path inside it are not refusals (they dedupe at use), so
+  // only the protected-lattice cases run here, each named by its assertion.
+  assert.equal(codeOf(() => add(h, h.stateDir)), "POLICY_DENIED");
+  assert.equal(codeOf(() => add(h, join(h.stateDir, "run"))), "POLICY_DENIED");
+  assert.equal(codeOf(() => add(h, h.base)), "POLICY_DENIED");
+  assert.deepEqual(h.store.load(SESSION), [], "a refused add writes no record");
+  assert.equal(codeOf(() => add(h, h.other, { lifetime: { kind: "standing" } })), "POLICY_DENIED");
+  assert.equal(codeOf(() => add(h, h.other, { lifetime: { kind: "ttl", ttlSeconds: 86_401 } })), "POLICY_DENIED");
+  assert.deepEqual(h.store.load(SESSION), []);
+  add(h, h.other);
+  assert.equal(codeOf(() => add(h, h.other)), "POLICY_DENIED", "a duplicate active grant for one directory is refused");
+  assert.equal(h.store.load(SESSION).length, 1);
+  // Every refusal is an audit pair whose end line carries the refusal code.
+  const ends = h.audits.filter((line) => line.phase === "result");
+  assert.ok(ends.some((line) => line.tool === "grant-dir.grant.end" && line.outcome === "POLICY_DENIED"));
+});
+
+void test("the ceiling count refuses the grant past maxGrantsPerSession", (t) => {
+  const h = harness(t, { maxGrantsPerSession: 1, standingAllowed: false, maxTtlSeconds: 86_400 });
+  add(h, h.other);
+  assert.equal(codeOf(() => add(h, h.third)), "POLICY_DENIED");
+  assert.equal(h.service.status(SESSION).active, 1);
+});
+
+void test("a failed audit begin stops the grant; a failed audit end reverts it", (t) => {
+  const h = harness(t);
+  const beginFails = h.make({
+    audit: () => {
+      throw new Error("audit down");
+    },
+  });
+  assert.throws(() => beginFails.add(SESSION, h.workspace, { path: h.other, reason: "r" }));
+  assert.deepEqual(h.store.load(SESSION), []);
+  let calls = 0;
+  const endFails = h.make({
+    audit: () => {
+      calls += 1;
+      if (calls === 2) {
+        throw new Error("audit down");
+      }
+    },
+  });
+  assert.throws(() => endFails.add(SESSION, h.workspace, { path: h.other, reason: "r" }));
+  assert.deepEqual(h.store.load(SESSION), [], "the end-line failure puts the previous list back");
+  assert.deepEqual(endFails.activeFor(SESSION), []);
+});
+
+void test("revoke ends a grant at once, is an audit pair, and a second revoke refuses", (t) => {
+  const h = harness(t);
+  const record = add(h, h.other, { scope: "read-write" });
+  const revoked = h.service.revoke(SESSION, record.id);
+  assert.equal(revoked.state, "revoked");
+  assert.equal(revoked.revokedByUid, UID);
+  assert.deepEqual(h.service.activeFor(SESSION), [], "the grant stops applying on the same call");
+  assert.equal(codeOf(() => h.service.revoke(SESSION, record.id)), "POLICY_DENIED");
+  assert.equal(codeOf(() => h.service.revoke(SESSION, "dg-ffffffffffff")), "SCHEMA_INVALID");
+  assert.ok(h.audits.some((line) => line.tool === "grant-dir.revoke.end" && line.outcome === "ok"));
+});
+
+void test("expiry is derived from the clock at every use, recorded by the sweep, and survives a restart unresurrected", (t) => {
+  const h = harness(t);
+  const record = add(h, h.other, { lifetime: { kind: "ttl", ttlSeconds: 60 } });
+  assert.equal(h.service.activeFor(SESSION).length, 1);
+  h.jump(61_000);
+  assert.deepEqual(h.service.activeFor(SESSION), [], "a late timer never lets an expired grant apply");
+  assert.equal(h.store.load(SESSION)[0]?.state, "active", "the stored record is untouched until the sweep records the expiry");
+  h.service.sweep(SESSION);
+  assert.equal(h.store.load(SESSION)[0]?.state, "expired");
+  assert.ok(h.audits.some((line) => line.tool === "grant-dir.expire.end" && line.outcome === "ok"));
+  // A fresh service over the same store (a daemon restart) restores without resurrecting.
+  const restarted = h.make();
+  restarted.restore();
+  assert.deepEqual(restarted.activeFor(SESSION), []);
+  assert.equal(record.state, "active", "the record the caller holds is the stored past; status is derived, never stored stale");
+});
+
+void test("the expiry timer records the expiry when it fires", (t) => {
+  const h = harness(t);
+  add(h, h.other, { lifetime: { kind: "ttl", ttlSeconds: 60 } });
+  h.advance(61_000);
+  assert.equal(h.store.load(SESSION)[0]?.state, "expired");
+});
+
+void test("an unreadable store widens nothing and is logged; a mutating call on it fails closed", (t) => {
+  const h = harness(t);
+  add(h, h.other);
+  writeFileSync(grantsFileOf(h.stateDir, SESSION), "not json");
+  const fresh = h.make();
+  assert.deepEqual(fresh.activeFor(SESSION), []);
+  assert.ok(h.warnings.includes("directory-grants.store_unreadable"));
+  assert.equal(codeOf(() => fresh.add(SESSION, h.workspace, { path: h.third, reason: "r" })), "SCHEMA_INVALID");
+});
+
+void test("a failed undo write is contained and logged, and never masks the audit failure", (t) => {
+  const h = harness(t);
+  add(h, h.other);
+  let calls = 0;
+  const service = h.make({
+    audit: () => {
+      calls += 1;
+      if (calls === 2) {
+        throw new Error("audit down");
+      }
+    },
+  });
+  const originalSave = h.store.save.bind(h.store);
+  let saveCalls = 0;
+  h.store.save = (sessionId: string, records: readonly DirectoryGrant[]): void => {
+    saveCalls += 1;
+    if (saveCalls === 2) {
+      throw new Error("disk down");
+    }
+    originalSave(sessionId, records);
+  };
+  assert.throws(
+    () => service.add(SESSION, h.workspace, { path: h.third, reason: "r" }),
+    (error: unknown) => error instanceof Error && error.message === "audit down",
+  );
+  t.after(() => {
+    h.store.save = originalSave;
+  });
+  assert.ok(h.warnings.includes("directory-grants.undo_failed"), "the undo failure is logged");
+  assert.equal(service.activeFor(SESSION).length, 2, "the cache follows disk (both records) after the failed undo, so memory and disk do not diverge");
+});
+
+void test("activeFor excludes a stored grant inside the protected lattice, though list still reports it", (t) => {
+  const h = harness(t);
+  add(h, h.other);
+  const filtered = h.make({ protectedPaths: [h.other] });
+  assert.deepEqual(filtered.activeFor(SESSION), []);
+  assert.equal(filtered.list(SESSION).length, 1);
+});
+
+void test("list and status report the ceiling and the counts that hold now", (t) => {
+  const h = harness(t);
+  add(h, h.other);
+  const record = add(h, h.third, { lifetime: { kind: "ttl", ttlSeconds: 30 } });
+  h.service.revoke(SESSION, record.id);
+  const status = h.service.status(SESSION);
+  assert.deepEqual(status, { maxGrantsPerSession: 4, standingAllowed: false, maxTtlSeconds: 86_400, active: 1, finished: 1 });
+  assert.equal(h.service.list(SESSION).length, 2);
+});

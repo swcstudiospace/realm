@@ -34,6 +34,7 @@ import {
   type ContainerResources,
 } from "./hardening.js";
 import { SECCOMP_PROFILE_FILE_NAME } from "./driver/seccomp-profile.js";
+import type { SandboxGrantMount } from "./driver/sandbox-binding.js";
 import {
   isRealmSandboxName,
   sessionOfRealmSandbox,
@@ -128,6 +129,11 @@ export interface ContainerSpec {
   // The tightened pids, memory and cpu limits of this sandbox (policy key budgets, E15). Absent, the profile's limits apply. Each
   // value must be a positive integer at or under the profile's, or the spec is refused (the budget can only tighten).
   readonly resources?: ContainerResources;
+  // The sandbox's granted directories (Realm for AI Surfaces): one bind each, from the
+  // session's grant binding (src/runtime/driver/sandbox-binding.ts). A read-write grant
+  // binds with the workspace options, a read-only grant with the state options — the one
+  // scope field of the grant record, enforced here as mount options. Absent, no grant binds.
+  readonly grantMounts?: readonly SandboxGrantMount[];
 }
 
 interface Transport {
@@ -568,6 +574,9 @@ const DIGEST_PINNED_IMAGE = /^[a-z0-9]+(?:[._/-][a-z0-9]+)*(?::[A-Za-z0-9_.-]+)?
 const CPU_PERIOD_MICROS = 100000;
 const WORKSPACE_OPTIONS: readonly string[] = Object.freeze(["rw", "noexec", "nosuid", "nodev"]);
 const STATE_OPTIONS: readonly string[] = Object.freeze(["ro", "noexec", "nosuid", "nodev"]);
+// The scopes a grant mount may carry, as a runtime set: a spec is a value a caller
+// assembled, so the validator's check is a real one even though the field is typed.
+const GRANT_MOUNT_SCOPES: ReadonlySet<string> = new Set(["read-only", "read-write"]);
 
 // Validates a spec before any engine request. It is pure: it reads no environment and sends nothing. It fails closed
 // on a spec the body must not carry: a sandbox name without the realm prefix, without a session id, or outside the container-id pattern, an
@@ -576,12 +585,29 @@ const STATE_OPTIONS: readonly string[] = Object.freeze(["ro", "noexec", "nosuid"
 export function validateContainerSpec(spec: ContainerSpec): void {
   const socketNames = HARDENING_PROFILE.socketNames;
   const hostPaths = [spec.workspaceDir, spec.stateDir, spec.channelDir];
+  // A granted directory's source is a host path under the same rules as the three binding
+  // paths, and its destination must be the /grants/ shape grantDestinationOf derives.
+  const grantMountsValid = (spec.grantMounts ?? []).every(
+    (mount) =>
+      isAbsolute(mount.source) &&
+      !mount.source.includes("\0") &&
+      !mount.source.split("/").some((segment) => socketNames.includes(segment)) &&
+      mount.destination.startsWith("/grants/") &&
+      GRANT_MOUNT_SCOPES.has(mount.scope),
+  );
+  // Two grants at one destination would collide in the create body: destinations are
+  // unique across the spec's grant mounts (grantDestinationOf already keeps two grants
+  // of one session apart; this refuses a spec assembled any other way).
+  const grantDestinations = (spec.grantMounts ?? []).map((mount) => mount.destination);
+  const grantDestinationsUnique = new Set(grantDestinations).size === grantDestinations.length;
   const valid =
     isRealmSandboxName(spec.sandboxName) &&
     sessionOfRealmSandbox(spec.sandboxName) !== undefined &&
     CONTAINER_ID_PATTERN.test(spec.sandboxName) &&
     DIGEST_PINNED_IMAGE.test(spec.image) &&
     (spec.resources === undefined || resourcesWithinProfile(spec.resources)) &&
+    grantMountsValid &&
+    grantDestinationsUnique &&
     hostPaths.every(
       (path) =>
         isAbsolute(path) && !path.includes("\0") && !path.split("/").some((segment) => socketNames.includes(segment)),
@@ -658,6 +684,14 @@ function containerCreateBody(
       { type: "bind", source: spec.workspaceDir, destination: profile.workspaceDestination, options: WORKSPACE_OPTIONS },
       { type: "bind", source: spec.stateDir, destination: profile.stateDestination, options: STATE_OPTIONS },
       { type: "bind", source: spec.channelDir, destination: profile.channelDestination, options: ["rw", ...CHANNEL_MOUNT_OPTIONS] },
+      // One bind per granted directory, at the destination the binding derives, with the
+      // options of its scope: read-write as the workspace binds, read-only as the state binds.
+      ...(spec.grantMounts ?? []).map((mount) => ({
+        type: "bind",
+        source: mount.source,
+        destination: mount.destination,
+        options: mount.scope === "read-write" ? WORKSPACE_OPTIONS : STATE_OPTIONS,
+      })),
     ],
   };
 }

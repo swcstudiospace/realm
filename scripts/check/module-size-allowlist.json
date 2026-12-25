@@ -1,10 +1,11 @@
 {
   "src/lifecycle/controller.ts": 1407,
-  "src/daemon/daemon.ts": 1465,
-  "src/daemon/channel.ts": 1133,
+  "src/daemon/daemon.ts": 1479,
+  "src/daemon/channel.ts": 1143,
   "src/audit/checkpoint-chain.ts": 1048,
   "src/runtime/driver/compute-driver.ts": 1081,
   "src/host/recipe.ts": 1380,
-  "src/cli/main.ts": 1091,
-  "src/omp/plugin.ts": 1040
+  "src/cli/main.ts": 1094,
+  "src/omp/plugin.ts": 1031,
+  "src/tools/dispatch.ts": 1107
 }

@@ -1551,6 +1551,21 @@
       "file": "src/daemon/lease-service.ts",
       "name": "FenceGuardInput",
       "reason": "D-1306 test-only seam: the guard input shape, referenced by the lease service tests"
+    },
+    {
+      "file": "src/cli/ssh-session.ts",
+      "name": "SshSessionOptions",
+      "reason": "Realm for AI Surfaces test-only seam: the ssh-session entry's options shape, named by the ssh-session grant tests to inject the grant-store seam"
+    },
+    {
+      "file": "src/core/directory-grants.ts",
+      "name": "classifyGrantPath",
+      "reason": "Realm for AI Surfaces test-only seam: the four-way grant path classification, referenced by the directory-grant rule tests"
+    },
+    {
+      "file": "src/runtime/driver/sandbox-binding.ts",
+      "name": "grantDestinationOf",
+      "reason": "Realm for AI Surfaces test-only seam: the pure grant-destination derivation the create and both verifiers share, referenced by the grant mount tests"
     }
   ]
 }

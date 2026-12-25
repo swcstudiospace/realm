@@ -192,6 +192,16 @@
         }
       }
     },
+    "directoryGrantCeiling": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "The bound on owner-granted additional directories (Realm for AI Surfaces). The key has no default: a policy with no directoryGrantCeiling key loads under the design defaults (maxGrantsPerSession 4, standingAllowed false, maxTtlSeconds 86400), applied by directoryGrantCeilingOf in src/core/directory-grants.ts.",
+      "properties": {
+        "maxGrantsPerSession": { "type": "integer", "minimum": 1, "maximum": 16, "default": 4 },
+        "standingAllowed": { "type": "boolean", "default": false },
+        "maxTtlSeconds": { "type": "integer", "minimum": 1, "maximum": 2592000, "default": 86400 }
+      }
+    },
     "crews": {
       "type": "object",
       "additionalProperties": false,

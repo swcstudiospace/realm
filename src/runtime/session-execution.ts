@@ -23,7 +23,8 @@ import { IDENTITY_DENIED } from "../lifecycle/refresh-classify.js";
 import { sleep, withTimeout } from "../core/timeout.js";
 import { bindRoot } from "../fs/root.js";
 import type { CreateRequest, ExecutionService, ProbeResult } from "../core/ports.js";
-import type { EgressRule } from "../contract/validate.js";
+import type { DirectoryGrant, EgressRule } from "../contract/validate.js";
+import { DirectoryGrantStore, neverGrantablePaths, pinnedEffectiveGrants } from "../session/directory-grant-store.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import type { AgentOsSupervisor } from "./agentos.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "./config.js";
@@ -260,12 +261,30 @@ export class SessionExecution implements ExecutionService {
       const runtime = loadRuntimeConfig({ ...this.config, workspaceRoot: req.workspaceRoot });
       const info = await this.libpod.info();
       const sessionId = req.idempotencyKey;
+      // The session's effective directory grants (Realm for AI Surfaces), read from the
+      // grant store under the daemon state directory: this service runs host-side in the
+      // daemon's trust domain, so it reads the record directly. A store that cannot be
+      // read grants nothing — the create proceeds ungranted rather than widened on a
+      // guess, and the daemon's grant service has already logged the unreadable store.
+      let grantRecords: readonly DirectoryGrant[] = [];
+      try {
+        grantRecords = new DirectoryGrantStore(runtime.stateDir).load(sessionId);
+      } catch {
+        grantRecords = [];
+      }
+      // Re-pinned at this use (F-1) and lattice-checked (F-2), as planCreate derives it.
+      const effectiveGrants = pinnedEffectiveGrants(
+        grantRecords,
+        workspaceRoot,
+        Date.now(),
+        neverGrantablePaths(runtime.stateDir, [sandboxStateRoot, secretRoot]),
+      ).grants;
       // The sandbox binding is the one derivation the driver builds this sandbox's mounts from (C2).
       const binding: HardeningBinding = {
         image: runtime.image,
         rootless: info.rootless || this.allowRootfulPodman === true,
         sessionId,
-        ...sandboxBindingOf({ workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandbox),
+        ...sandboxBindingOf({ workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandbox, effectiveGrants),
         ...(this.resources === undefined ? {} : { resourceCeiling: this.resources }),
       };
       const policyPath = writePolicyDocument(
@@ -273,6 +292,7 @@ export class SessionExecution implements ExecutionService {
         sessionId,
         this.egressAllowSource?.() ?? this.egressAllow,
         AGENTOS_WORKLOAD_BINARY,
+        binding.grants,
       );
       let containerId: string;
       try {

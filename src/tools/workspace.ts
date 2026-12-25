@@ -34,7 +34,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { AuditEntryInput } from "../audit/log.js";
-import type { EditParams, ListParams, ReadParams, WriteParams } from "../contract/validate.js";
+import type { DirectoryGrantScope, EditParams, ListParams, ReadParams, WriteParams } from "../contract/validate.js";
 import { RealmError, makeRealmError } from "../core/errors.js";
 import { canonicalize } from "../fs/canonicalize.js";
 import { assertCredentialAccess, relPathOf } from "../fs/credentials.js";
@@ -104,7 +104,17 @@ export interface WorkspaceDeps {
   readonly checkWrite?: (bytes: number) => void;
   // The confinement phase's path scope (Realm 20, FF-C-5): asked with the call's workspace-relative path before the call runs, and throws
   // POLICY_DENIED when the phase in force does not admit the target. A refusal leaves no audit line, like the mutation gate's.
-  readonly admitPath?: (relPath: string) => void;
+  // For a call the dispatcher routed to a directory grant, the path is grant-relative and the grant's id rides along.
+  readonly admitPath?: (relPath: string, grantId?: string) => void;
+  // The effective scope of a canonical path in the directory grant this call was routed to
+  // (Realm for AI Surfaces), set by the dispatcher beside the grant's pinned root. A
+  // mutating call on a read-only path is refused POLICY_DENIED after canonicalize (so an escaping path still reports
+  // PATH_ESCAPE first) and before the admission line, like the mutation gate's refusals.
+  // Absent: the call runs against the bound workspace root, at its own scope.
+  readonly grantScopeAt?: (target: string) => DirectoryGrantScope;
+  // The audit root fact of this call: the grant's id when routed to a grant. Absent: the
+  // call's lines carry no root fact, the pre-grant shape.
+  readonly rootFact?: string;
 }
 
 // D-98: the byte count and sha256 of the write, and the advisory warning when the gate allowed
@@ -137,6 +147,12 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   }
   deps.admitPath?.(params.path);
   const target = writeTargetOf(deps, params.path);
+  // A write to a read-only grant is refused here — after canonicalize, so an escaping path
+  // reports PATH_ESCAPE before any scope question, and before the admission line, so the
+  // refusal leaves no audit line (the dispatcher's refusal logger carries it instead).
+  if (deps.grantScopeAt?.(target) === "read-only") {
+    throw makeRealmError("POLICY_DENIED");
+  }
   precheckLock(deps.locks, target, deps.sessionId);
   const bytes = Buffer.byteLength(params.content, "utf8");
   deps.checkWrite?.(bytes);
@@ -260,7 +276,7 @@ function audited<T>(
   factsOf: (value: T) => AuditFacts,
   admissionFacts: AuditFacts = {},
 ): T {
-  const line = { sessionId: deps.sessionId, tool, path };
+  const line = { sessionId: deps.sessionId, tool, path, ...(deps.rootFact === undefined ? {} : { root: deps.rootFact }) };
   deps.audit({ ...line, outcome: "ok", phase: "admission", ...admissionFacts });
   let value: T;
   try {

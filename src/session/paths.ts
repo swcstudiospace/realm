@@ -82,6 +82,17 @@ export function breakGlassFileOf(stateDir: string, sessionId: string): string {
   return join(breakGlassDirOf(stateDir), recordFileName(sessionId));
 }
 
+// Directory grants (Realm for AI Surfaces): one store file per session under the state
+// directory's grants directory, outside every workspace root. The session id gate matches
+// breakGlassFileOf.
+export function grantsDirOf(stateDir: string): string {
+  return join(stateDir, "grants");
+}
+
+export function grantsFileOf(stateDir: string, sessionId: string): string {
+  return join(grantsDirOf(stateDir), recordFileName(sessionId));
+}
+
 // Checkpoints (RES-04) live under the state directory, outside every workspace root. Each session has one
 // directory, and each checkpoint has one directory inside it. Both names come from the safe session id set.
 export function checkpointsDirOf(stateDir: string): string {
