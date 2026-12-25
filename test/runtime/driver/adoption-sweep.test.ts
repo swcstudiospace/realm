@@ -423,6 +423,22 @@ void test("F-3: a raw all-zero KernelCaps does not suppress host-evidenced bad c
   assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
 });
 
+void test("F-2: a stopped survivor with evidenced static bad caps under a case-variant field is removed with cause cap-drop, not waived", async () => {
+  const h = harnessOf();
+  const made = madeSandbox(h, "project-stopped-variant-caps");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: 0 };
+    inspect.KernelCaps = {
+      CapInh: "0000000000000000", CapPrm: "0000000000000000", CapEff: "0000000000000000",
+      CapBnd: "0000000000000000", CapAmb: "0000000000000000", capbnd: "0000000000000001",
+    };
+  });
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+  assert.deepEqual(adoption.adopted, [], "a non-zero capbnd beside exact-case all-zero fields is evidenced, not good proof");
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
+  assert.equal(h.libpod.containers.has(containerId), false, "the variant-spelled bad-caps container was actually removed");
+});
+
 void test("a stopped survivor is adopted on Running===false alone, whatever its Pid and Status spellings", async () => {
   const h = harnessOf();
   const made = madeSandbox(h, "project-stopped-variant");

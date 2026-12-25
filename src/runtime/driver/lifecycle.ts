@@ -729,10 +729,14 @@ export class DriverLifecycle {
           if (!hasCapField) return false;
           // A complete all-zero record is good proof, not evidence of failure: it must
           // not block the waiver when the failure came only from the synthesized empty
-          // attached placeholder. A partial/malformed/bad record is evidenced.
-          const completeGood = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every(
-            (fieldName) => typeof value[fieldName] === "string" && /^0+$/.test(value[fieldName].trim()),
-          );
+          // attached placeholder. A partial/malformed/bad record is evidenced. Every
+          // cap-named entry counts, not only the exact-case five: a non-zero entry under
+          // another spelling (e.g. capbnd) beside exact-case all-zero fields is evidenced
+          // bad caps, never good proof, so a stopped survivor carrying it is not waived.
+          const isZeroMask = (entry: unknown): boolean => typeof entry === "string" && /^0+$/.test(entry.trim());
+          const completeGood =
+            ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every((fieldName) => isZeroMask(value[fieldName])) &&
+            Object.entries(value).every(([name, entry]) => !/^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) || isZeroMask(entry));
           return !completeGood;
         }
         // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not
