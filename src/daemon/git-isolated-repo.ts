@@ -1,20 +1,22 @@
 // The repository view host git runs on. A workspace's .git is writable from the sandbox, so its configuration is data to
 // filter, never configuration to obey. Each call gets a daemon-owned common directory holding a generated config with only
 // the data keys below, and links to the workspace's objects and refs: GIT_DIR stays the workspace's gitdir (HEAD, index),
-// GIT_COMMON_DIR is the generated directory. Attribute files still apply, but can only select drivers the host
-// defines, and only fetch and push may execute a program at all (git-confinement.ts).
+// GIT_COMMON_DIR is the generated directory. Attribute files still apply, but can only run drivers the host
+// defines: a filter the workspace configured is marked required, so without a host driver git fails instead of storing
+// unfiltered content. Only fetch and push may execute a program at all (git-confinement.ts).
 //
 // The view lives under <stateDir>/git-views, which only the daemon's user may enter and no confined agent is granted:
 // a confined host agent can write the system temporary directory.
 //
 // Refused (POLICY_DENIED): a repository outside the bound root other than a linked worktree whose main repository records
 // this root (and which neither lies inside the root nor contains it), a state directory overlapping the root or that
-// repository, a symlinked .git, object alternates, and symlinks among the workspace-held repository files git reads or writes.
+// repository, a symlinked .git, object alternates, symlinks among the workspace-held repository files git reads or writes,
+// and workspace configuration whose effect would be silently lost (include.path, includeIf, worktree config, commit signing).
 // These checks are early refusals. What holds at the time git uses a path is its Landlock confinement (git-confinement.ts).
 
 import { constants, type Stats } from "node:fs";
 import { chmod, lstat, mkdir, mkdtemp, open, readdir, readlink, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { hasControlCharacter } from "../tools/git-remote.js";
@@ -128,14 +130,16 @@ async function locate(root: string): Promise<{ readonly gitDir: string; readonly
   const commonDir = (await entryOf(commonPointer)) === undefined ? gitDir : await resolved(await pointerValue(commonPointer, "", gitDir));
   if (!(inside(root, gitDir) && inside(root, commonDir))) {
     // Outside the root only git's own linked-worktree registration is admitted: <common>/worktrees/<name> whose
-    // gitdir file names this root's .git, compared without following it. The sandbox cannot write either side.
+    // gitdir file names this root's .git, compared by file identity without following it, since git may have recorded
+    // another path to the same directory (a bind mount). The sandbox cannot write either side.
     // A root below a directory named "worktrees" can point .git and commondir at itself and its grandparent, so the
     // gitdir must not be the sandbox's, nor the common directory an ancestor of the root.
     if (inside(root, gitDir) || inside(commonDir, root) || dirname(gitDir) !== join(commonDir, "worktrees")) {
       throw makeRealmError("POLICY_DENIED");
     }
     const registered = await pointerValue(join(gitDir, "gitdir"), "", gitDir);
-    if (join(await resolved(dirname(registered)), basename(registered)) !== dotGit) {
+    const named = await entryOf(registered);
+    if (named === undefined || named.dev !== entry.dev || named.ino !== entry.ino) {
       throw makeRealmError("POLICY_DENIED");
     }
   }
@@ -191,14 +195,45 @@ function rendered(section: string, subsection: string | undefined, name: string,
   return `[${header}]\n\t${name} = "${quoted(value)}"\n`;
 }
 
-// The generated config for a `--list -z` listing: each admitted entry under its own section header, then core.bare off.
+// Git reads any value but these (a key without one is listed as "true") as boolean true or an error.
+const FALSE_VALUES: ReadonlySet<string> = new Set(["false", "no", "off", "0", ""]);
+
+// Workspace keys that change what git does in ways the generated config cannot keep: further config files (which may
+// define filters) and commit signing.
+function isRefusedKey(section: string, subsection: string | undefined, name: string, value: string): boolean {
+  if (section === "includeif") {
+    return true;
+  }
+  if (subsection !== undefined) {
+    return false;
+  }
+  if (section === "include") {
+    return name === "path";
+  }
+  return ((section === "extensions" && name === "worktreeconfig") || (section === "commit" && name === "gpgsign")) && !FALSE_VALUES.has(value.toLowerCase());
+}
+
+// The generated config for a `--list -z` listing: each admitted entry under its own section header, then a `required`
+// mark for every filter the workspace configures (none of its programs are carried) and core.bare off.
 function generatedConfig(listing: string): string {
   let out = "";
+  const filters = new Set<string>();
   for (const entry of listing.split("\0")) {
     const key = keyOf(entry);
-    if (key !== undefined && isDataKey(key.section, key.subsection, key.name)) {
+    if (key === undefined) {
+      continue;
+    }
+    if (isRefusedKey(key.section, key.subsection, key.name, key.value)) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    if (key.section === "filter" && key.subsection !== undefined) {
+      filters.add(key.subsection);
+    } else if (isDataKey(key.section, key.subsection, key.name)) {
       out += rendered(key.section, key.subsection, key.name, key.value);
     }
+  }
+  for (const name of filters) {
+    out += rendered("filter", name, "required", "true");
   }
   return `${out}[core]\n\tbare = false\n`;
 }

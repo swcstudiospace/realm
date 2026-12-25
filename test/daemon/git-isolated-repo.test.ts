@@ -4,7 +4,7 @@
 import { after, test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
@@ -48,10 +48,40 @@ void test("workspace-configured filter and textconv programs never run", async (
   writeFileSync(join(repo, ".git", "info", "attributes"), "* filter=x diff=a=b\n");
   writeFileSync(join(repo, "doc.txt"), "two\n");
   for (const argv of [["status"], ["diff", "--no-ext-diff"], ["add", "--", "doc.txt"]]) {
-    assert.equal((await runHostGit(argv, repo, ENV, STATE)).exitCode, 0, argv.join(" "));
+    await runHostGit(argv, repo, ENV, STATE);
   }
+  await assert.rejects(runHostGitArchive("HEAD", repo, ENV, STATE));
+  // Without the filter, which stops git early, diff reaches the textconv attribute.
+  writeFileSync(join(repo, ".git", "info", "attributes"), "* diff=a=b\n");
+  assert.equal((await runHostGit(["diff", "--no-ext-diff"], repo, ENV, STATE)).exitCode, 0);
   await runHostGitArchive("HEAD", repo, ENV, STATE);
   assert.equal(existsSync(marker), false);
+});
+
+void test("content a workspace filter should transform is never stored unfiltered", async (t) => {
+  const { repo } = scratch(t);
+  git(repo, "config", "user.name", "Workspace User");
+  git(repo, "config", "user.email", "w@example.org");
+  git(repo, "config", "filter.git-crypt.clean", "git-crypt clean");
+  writeFileSync(join(repo, ".git", "info", "attributes"), "*.txt filter=git-crypt\n");
+  writeFileSync(join(repo, "doc.txt"), "secret\n");
+  const head = git(repo, "rev-parse", "HEAD");
+  const index = git(repo, "ls-files", "-s");
+  assert.notEqual((await runHostGit(["add", "--", "doc.txt"], repo, ENV, STATE)).exitCode, 0);
+  assert.notEqual((await runHostGit(["commit", "-a", "-m", "leak"], repo, ENV, STATE)).exitCode, 0);
+  assert.equal(git(repo, "ls-files", "-s"), index);
+  assert.equal(git(repo, "rev-parse", "HEAD"), head);
+});
+
+void test("workspace settings the generated config would silently drop are refused", async (t) => {
+  const { base, repo } = scratch(t);
+  for (const [key, value] of [["include.path", join(base, "extra")], [`includeIf.gitdir:${base}/.path`, join(base, "extra")], ["extensions.worktreeConfig", "true"], ["commit.gpgsign", "yes"]] as const) {
+    git(repo, "config", key, value);
+    await assert.rejects(runHostGit(["status"], repo, ENV, STATE), denied, key);
+    git(repo, "config", "--unset", key);
+  }
+  git(repo, "config", "commit.gpgsign", "false");
+  assert.equal((await runHostGit(["status"], repo, ENV, STATE)).exitCode, 0);
 });
 
 void test("only data keys of the workspace configuration are in force", async (t) => {
@@ -84,6 +114,23 @@ void test("a linked worktree of an outside repository works; a bare gitdir point
   mkdirSync(other);
   writeFileSync(join(other, ".git"), `gitdir: ${join(repo, ".git")}\n`);
   await assert.rejects(runHostGit(["log"], other, ENV, STATE), denied);
+});
+
+void test("a linked worktree registered under another path to its .git works; a copy of the pointer does not", async (t) => {
+  const { base, repo } = scratch(t);
+  const tree = join(base, "tree");
+  git(repo, "worktree", "add", "-q", "-b", "side", tree);
+  // A hard link stands in for a bind mount, which needs privileges: realpath unifies neither.
+  const alias = join(base, "alias");
+  mkdirSync(alias);
+  linkSync(join(tree, ".git"), join(alias, ".git"));
+  writeFileSync(join(repo, ".git", "worktrees", "tree", "gitdir"), `${join(alias, ".git")}\n`);
+  const status = await runHostGit(["status", "--porcelain=v2", "--branch"], tree, ENV, STATE);
+  assert.match(status.stdout, /branch\.head side/);
+  const copy = join(base, "copy");
+  mkdirSync(copy);
+  writeFileSync(join(copy, ".git"), readFileSync(join(tree, ".git")));
+  await assert.rejects(runHostGit(["log"], copy, ENV, STATE), denied);
 });
 
 void test("discovery never leaves the bound root", async (t) => {
