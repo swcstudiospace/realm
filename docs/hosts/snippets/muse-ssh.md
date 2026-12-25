@@ -88,7 +88,7 @@ Probe status: P5, the decisive raw-bypass probe (confined writes outside the roo
 
 Status honesty: doctor surfacing reports this host designated-not-active until a live presence marker exists. An install receipt alone never reads as active.
 
-Open questions (`[UNKNOWN]`): whether a dedicated Unix user for Muse SSH is acceptable in place of the per-key forced command (cleaner; changes home/state-dir ownership); the host kernel Landlock ABI and whether unix-socket CONNECT (ABI 5 or later) is available for the daemon socket grant; the real `muse` binary's native tool set on this host, which determines the live probe surface; policy `roots` coverage for arbitrary per-project folders.
+Open questions (`[UNKNOWN]`): whether a dedicated Unix user for Muse SSH is acceptable in place of the per-key forced command (cleaner; changes home/state-dir ownership); the host kernel Landlock ABI and whether unix-socket CONNECT (ABI 9 or later) is available for the broker socket grant; the real `muse` binary's native tool set on this host, which determines the live probe surface; policy `roots` coverage for arbitrary per-project folders.
 
 ## Sandbox egress to the tailnet
 

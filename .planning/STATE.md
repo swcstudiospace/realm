@@ -193,6 +193,8 @@ Open follow-ups: the AgentOS sandbox runner in the follow-up milestone (RT-04, C
 
 ### Roadmap Evolution
 
+- Phase 117 added: Omp subagents work under Realm (complete, #470)
+- Phase 118 added: Realm hardening pull requests to 5/5
 - Phase 9.7 inserted after Phase 9.6: Review-finding remediation: A10 boundary findings, A18 supply chain, truthful runner status, live-gated requirement evidence (URGENT)
 
 ### Quick Tasks Completed
