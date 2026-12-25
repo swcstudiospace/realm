@@ -3,7 +3,7 @@
 // canonical spelling, with the catalogue code of each failure met on the way.
 
 import { lstatSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join, normalize } from "node:path";
+import { join, normalize } from "node:path";
 import type { ErrorCode } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { bindRoot, isInsideRoot, type PinnedRoot } from "../fs/root.js";
@@ -198,26 +198,6 @@ export function sweepRootsOf(
     roots.push(pinned.realPath);
   }
   return { roots, failureCodes: failureByRoot.map((failure) => failure.code), failureByRoot };
-}
-
-// The canonical spelling of a root that did not bind, so the same root names the same failure in every scope.
-export function canonicalOr(candidate: string): string {
-  // F-11: normalize spelling variants (trailing slash, redundant separators,
-  // "." segments) so the same unresolvable place dedupes to one key.
-  const normalized = candidate.length > 1 ? candidate.replace(/\/+$/, "") : candidate;
-  try {
-    return realpathSync(normalized);
-  } catch {
-    // F-8: an unresolvable candidate still dedupes by its resolvable parent:
-    // spelling the same place through a symlinked parent and through the
-    // real parent share one key (parent realpath + basename), instead of
-    // each counting a separate bind failure.
-    try {
-      return join(realpathSync(dirname(normalized)), basename(normalized));
-    } catch {
-      return normalized;
-    }
-  }
 }
 
 export function tryCanonical(candidate: string): string | null {
