@@ -135,12 +135,24 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   // BEFORE the delete attempt: if the delete transiently fails, the next boot sees
   // a null-containerId record and hard-deletes it instead of quarantining it as a
   // benign no-container record. Best effort; a store without save is a no-op here.
-  const persistSecurityDisposition = (sessionId: string): void => {
+  // Returns true only when the record is durably marked containerId=null (or
+  // already was): a security-failed record left with a string containerId
+  // would be quarantined as benign no-container on the next boot.
+  const persistSecurityDisposition = (sessionId: string): boolean => {
     const savable = deps.store as Pick<SessionStore, "list" | "load" | "delete"> & Partial<Pick<SessionStore, "save" | "loadWithHash">>;
-    if (typeof savable.save !== "function" || typeof savable.loadWithHash !== "function") return;
-    const loaded = savable.loadWithHash(sessionId);
-    if (loaded.record === null || loaded.record.containerId === null || loaded.record.containerId === undefined) return;
-    savable.save({ ...loaded.record, containerId: null }, loaded.sha256);
+    if (typeof savable.save !== "function") return false;
+    if (typeof savable.loadWithHash === "function") {
+      const loaded = savable.loadWithHash(sessionId);
+      if (loaded.record === null || loaded.record.containerId === null || loaded.record.containerId === undefined) return true;
+      savable.save({ ...loaded.record, containerId: null }, loaded.sha256);
+      return true;
+    }
+    // No loadWithHash: fall back to the always-present load seam so a store
+    // with save is not treated as unable to persist the disposition.
+    const record = savable.load(sessionId);
+    if (record === null || record.containerId === null || record.containerId === undefined) return true;
+    savable.save({ ...record, containerId: null }, null);
+    return true;
   };
   for (const entry of plan.deleted) {
     try {
@@ -159,7 +171,18 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       }
     } catch (error: unknown) {
       if (entry.cause === "verdict-failed") {
-        try { persistSecurityDisposition(entry.sessionId); } catch { /* failure entry below reports it */ }
+        let persisted = false;
+        try { persisted = persistSecurityDisposition(entry.sessionId); } catch { /* failure entry below reports it */ }
+        if (!persisted) {
+          // The disposition could not be marked: retry the hard delete once
+          // so a transient failure does not leave a string-containerId record
+          // for the next boot's quarantine seam to move as benign.
+          try {
+            deps.store.delete(entry.sessionId);
+            deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
+            continue;
+          } catch { /* failure entry below reports it */ }
+        }
       }
       // A throw is a failure even when the record is already gone from the live
       // store (a quarantine that moved the trace but then failed its stamp

@@ -475,8 +475,10 @@ export class SessionStore {
       // F-4: rename-and-reprove unlink, so a record replaced at sourceVia
       // after the recheck above is never unlinked in place of the examined
       // inode the dest copy was proved against.
-      if (!unlinkIfIdentity(sourceVia, sourceStat.dev, sourceStat.ino)) {
-        dropDestAndRestoreSourceMode();
+      let sourceUnlinked = false;
+      try { sourceUnlinked = unlinkIfIdentity(sourceVia, sourceStat.dev, sourceStat.ino); } catch { sourceUnlinked = false; }
+      if (!sourceUnlinked) {
+        try { dropDestAndRestoreSourceMode(); } catch { /* keep the CLEANUP_FAILED below */ }
         throw makeRealmError("CLEANUP_FAILED");
       }
       try {
@@ -811,7 +813,7 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
   } catch (error: unknown) {
     // A failed rename-back strands the trace under .prune-* where
     // listQuarantined never sees it: surface it instead of swallowing to false.
-    if (movedAway) throw error instanceof Error ? error : new Error("post-rename restore failed");
+    if (movedAway) throw error instanceof RealmError ? error : makeRealmError("CLEANUP_FAILED");
     return false;
   } finally {
     try { closeSync(fd); } catch { /* best-effort close */ }

@@ -490,16 +490,23 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // unresolvable path keys by its own spelling, never canonicalOr's
         // parent+basename fallback, which distinct absent paths can share.
         const canonPath = tryCanonical(entry.path) ?? entry.path;
-        const key = entry.dev !== undefined && entry.ino !== undefined
+        const identityKey = entry.dev !== undefined && entry.ino !== undefined
           ? `${canonPath}:${String(entry.dev)}:${String(entry.ino)}`
-          : `${entry.path}:${canonPath}`;
-        if (seenOkPaths.has(key)) return;
+          : undefined;
+        // Failure entries carry no dev/ino, so dedupe unattributed counts by
+        // canonical path as well as identity: an ok plus its CLEANUP_FAILED
+        // (in either scope/order) counts once, not twice.
+        const pathKey = `path:${canonPath}`;
+        const keys = identityKey === undefined ? [pathKey] : [pathKey, identityKey];
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
-          seenOkPaths.add(key);
+          if (keys.some((k) => seenOkPaths.has(k))) return;
+          for (const k of keys) seenOkPaths.add(k);
           unattributedTempFiles += 1;
           return;
         }
+        const key = entry.outcome === "ok" ? (identityKey ?? pathKey) : `${entry.outcome}:${identityKey ?? pathKey}`;
+        if (seenOkPaths.has(key)) return;
         // Record the dedupe key only after the audit line lands: a refused line
         // keeps the file in this scope, so a second scope must retry the audit
         // (and attribution) instead of deduping it away unaudited.
@@ -561,7 +568,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // F-5: residue deeper than POLICY_SWEEP_MAX_DEPTH belongs to no recorded
       // workspace and no other scope, so a depth left-over makes the ceiling
       // roots unfinished (maintenanceComplete false), not silently complete.
-      unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots, ...(sweptBounded.depthTruncatedRoots ?? (sweptBounded.depthTruncated === true ? boundedRoots : []))];
+      unfinishedSweepRoots = [...new Set([...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots, ...(sweptBounded.depthTruncatedRoots ?? (sweptBounded.depthTruncated === true ? boundedRoots : []))])];
       // An unreadable record has no known workspace, so it cannot be tied to
       // any bounded root: it is counted in unattributedRecords, not charged
       // against roots the bounded walk actually completed. A bounded walk
