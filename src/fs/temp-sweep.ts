@@ -233,6 +233,8 @@ function pastDeadline(state: SweepState): boolean {
     return true;
   }
   if (state.deadlineAt !== undefined && current >= state.deadlineAt) return true;
+  // F-8: without monotonicNow, deadlineAt may be on a Date.now epoch (~1e12) while current is performance.now (small); honour it on its own epoch instead of silently ignoring it.
+  if (state.monotonicNow === undefined && state.deadlineAt !== undefined && state.deadlineAt > 1e11 && Date.now() >= state.deadlineAt) return true;
   return current - state.startedAt >= state.deadlineMs;
 }
 

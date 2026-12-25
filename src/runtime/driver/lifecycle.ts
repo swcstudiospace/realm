@@ -674,7 +674,6 @@ export class DriverLifecycle {
       // deferral is not a waiver: an adopted stopped container is restarted through
       // restartAdopted, whose startAndVerify runs the full check set on the running container.
       const explicitlyStopped = isExplicitlyStoppedInspect(inspect);
-      const kernelStatus: unknown = attached[KERNEL_STATUS_FIELD];
       const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
       const capProofEvidenced = (value: unknown, present: boolean, isRaw = false): boolean => {
         if (!present) return false;
@@ -686,10 +685,14 @@ export class DriverLifecycle {
           if (Array.isArray(value)) return value.length > 0;
           if (isRecord(value)) {
             if (Object.keys(value).length === 0) return false;
-            const completeGoodRaw = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every(
-              (fieldName) => typeof value[fieldName] === "string" && /^0+$/.test(value[fieldName] as string),
+            // A complete all-zero record is positive evidence (caps dropped), not missing evidence.
+            return Object.entries(value).some(
+              ([name, entry]) =>
+                /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
+                entry !== undefined &&
+                entry !== null &&
+                !(typeof entry === "string" && entry.trim() === ""),
             );
-            return !completeGoodRaw;
           }
           return true;
         }
@@ -737,10 +740,8 @@ export class DriverLifecycle {
           // placeholder as an absent one (libpod may report {} for a stopped
           // container with no caps to report); do not fail closed on its
           // mere presence.
-          return (
-            capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) ||
-            capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect, true)
-          );
+          // Attached KernelCaps derives from the init pid's /proc status, which for a stopped container may be a stale/reused pid: it must not supply evidence either way. Only the raw inspect record counts.
+          return capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect, true);
         }
         const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;
         if (field === undefined) {
@@ -759,7 +760,7 @@ export class DriverLifecycle {
             ? entry.trim() !== "" && entry.trim() !== good
             : entry !== undefined && entry !== null;
         };
-        if (fieldEvidenced(kernelStatus) || fieldEvidenced(rawKernelStatus, true)) {
+        if (fieldEvidenced(rawKernelStatus, true)) {
           return true;
         }
         // A malformed non-record KernelStatus in either source is evidence too, even
@@ -775,7 +776,7 @@ export class DriverLifecycle {
           // spelling for stopped containers), not corrupt evidence.
           return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
         };
-        if (presentValue(attached) || presentValue(inspect, true)) {
+        if (presentValue(inspect, true)) {
           return true;
         }
         return false;

@@ -7,7 +7,7 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
@@ -168,6 +168,8 @@ export class SessionStore {
       if (!openedDir.isDirectory() || namedDir === null || namedDir.isSymbolicLink() || !namedDir.isDirectory() || openedDir.dev !== namedDir.dev || openedDir.ino !== namedDir.ino) {
         throw makeRealmError("PATH_ESCAPE");
       }
+      // The opened quarantine dir must be the one inside the pinned sessions root, not a swapped-in dir elsewhere.
+      if (realpathSync(quarantineViaSessions) !== quarantineDir) throw makeRealmError("PATH_ESCAPE");
     } catch (error: unknown) {
       if (quarantineFd !== undefined) { try { closeSync(quarantineFd); } catch { /* keep the failure */ } }
       closeSync(sessionsFd);
@@ -338,7 +340,8 @@ export class SessionStore {
       // 0600: once the dest name is gone, restore the source mode (mirroring
       // the stamp-failure restore). If the dest name survives, keep 0600.
       const dropDestAndRestoreSourceMode = (): void => {
-        if (!unlinkDestIfOurs()) return;
+        unlinkDestIfOurs();
+        // Hard-link dest shares the source inode tightened to 0600: always restore the live source's original mode on failure, even if the dest name survives.
         if (copiedBytes === undefined) restoreSourceMode();
       };
       if (copiedBytes !== undefined) {
@@ -481,7 +484,7 @@ export class SessionStore {
                 if (written <= 0) throw makeRealmError("CLEANUP_FAILED");
                 offset += written;
               }
-              fchmodSync(restoredFd, 0o600);
+              fchmodSync(restoredFd, sourceMode);
               fsyncSync(restoredFd);
             } catch (restoreError: unknown) {
               // Never unlink sourceVia by name: if the exclusive create failed
@@ -599,7 +602,7 @@ export class SessionStore {
     try {
       const viaDir = join(PROC_FD_DIR, String(fd));
       let examined = 0;
-      const dirHandle = opendirSync(viaDir, { bufferSize: 64 });
+      const dirHandle = opendirSync(viaDir, { bufferSize: 1 });
       let exhausted = false;
       let deadlineTruncated = false;
       try {
@@ -619,8 +622,12 @@ export class SessionStore {
           const via = join(viaDir, entry.name);
           const stale = lstatIfPresent(via);
           if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
-          if (nowMs - stale.mtimeMs > maxAgeMs && unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs, stale.ctimeMs)) {
-            removed += 1;
+          if (nowMs - stale.mtimeMs > maxAgeMs) {
+            // Re-check the caller deadline before each entry's unlink work, not only per read batch.
+            let pastNow = false;
+            if (budget?.isPastDeadline !== undefined) { try { pastNow = isPastDeadline(); } catch { pastNow = true; } }
+            if (pastNow || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000)) { deadlineTruncated = true; break; }
+            if (unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs, stale.ctimeMs)) removed += 1;
           }
         }
       } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }

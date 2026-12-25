@@ -260,7 +260,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // 64-bit; %pK zero-pads to the same width) at column 0 -- a short-address
   // fragment such as "abc: 1 2 3 4 5 6 7 /path" in a newline-containing
   // bound path is a continuation, never a fake record start.
-  const RECORD_START = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}):\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+\d+(?:\s|$)/;
+  const RECORD_START = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}): [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +\d+(?:\s|$)/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -292,7 +292,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     // F-8: parse with the same strict kernel shape that starts a record
     // (8/16-hex address, hex fields, decimal inode, one separator), never a
     // loose \S+ token scan that a newline fragment of a bound path can satisfy.
-    const match = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}):[ \t]+[0-9a-fA-F]+[ \t]+[0-9a-fA-F]+[ \t]+[0-9a-fA-F]+[ \t]+[0-9a-fA-F]+[ \t]+[0-9a-fA-F]+[ \t]+(\d+) ([\s\S]*)$/.exec(line);
+    const match = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}): [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +(\d+) ([\s\S]*)$/.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
     // F-3: a newline-joined path resolves by its exact inode to the whole
@@ -343,7 +343,9 @@ async function keysOf(
     // kernel shape; unresolved, keyOf keys the bare socket inode.
     const resolvedTarget = resolved === undefined ? target : socketDeleted ? `${resolved}${DELETED_SUFFIX}` : resolved;
     let deletedIdentity: string | undefined;
-    if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
+    // Deleted socket: identity is the socket inode in the target itself; statting the fd path follows "(deleted)" to a nonexistent path and never yields it, splitting holders of one socket per-pid.
+    if (socket !== null && socketDeleted && socket[1] !== undefined) deletedIdentity = `socket:${socket[1]}`;
+    else if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
       try {
         const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
         deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;

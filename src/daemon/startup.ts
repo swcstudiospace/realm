@@ -523,7 +523,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
               deadlineMs: boundedDeadlineMs,
-              deadlineAt: boundedDeadlineAt < deadline ? boundedDeadlineAt : boundedNow + Math.max(0, boundedRemainingMs - 1),
+              deadlineAt: boundedDeadlineAt,
               monotonicNow: deps.monotonicNow,
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               excludeDirs: boundedExcludeDirs,
@@ -631,7 +631,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     containerIds,
     containersRemoved: reaped.counts.removed,
     recordsDeleted: reaped.counts.deleted,
-    recordsQuarantined: reaped.counts.quarantined ?? reaped.quarantined.length,
+    recordsQuarantined: reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0,
     quarantinePruned,
     adopted: reaped.counts.adopted,
     removedCauses: reaped.removed.map((removal) => `${removal.containerId} ${removal.cause}`),
@@ -674,7 +674,7 @@ function failedStartReport(failure: {
     containerIds: failure.containerIds,
     containersRemoved: failure.reaped?.counts.removed ?? failure.containerIds.length,
     recordsDeleted: failure.reaped?.counts.deleted ?? 0,
-    recordsQuarantined: failure.reaped?.counts.quarantined ?? failure.reaped?.quarantined.length ?? 0,
+    recordsQuarantined: failure.reaped?.quarantined?.length ?? failure.reaped?.counts.quarantined ?? 0,
     quarantinePruned: 0,
     adopted: failure.reaped?.counts.adopted ?? 0,
     removedCauses: removed.map((removal) => `${removal.containerId} ${removal.cause}`),
@@ -782,7 +782,7 @@ export function sweepRootsOf(
     // can collide through a final-element symlink) never collapse, and each
     // spelling's bind failure is counted under that spelling.
     const canonical = tryCanonical(candidate);
-    const key = canonical ?? candidate;
+    const key = canonical ?? canonicalOr(candidate);
     if (seenCandidates.has(key)) return false;
     seenCandidates.add(key);
     return true;
