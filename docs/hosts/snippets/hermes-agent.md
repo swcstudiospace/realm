@@ -107,7 +107,7 @@ launching it, and `hermes mcp test realm` launches it; both are the host's own c
 
 Realm's YAML scanner is a conservative line scanner, not a YAML parser, and every doubt is a refusal.
 
-- Refused as `unparseable`, nothing written: a file over 1 MiB; a NUL or a BOM; a Unicode line break other than LF, a
+- Refused, nothing written: a file over 1 MiB (`too-large`); as `unparseable`: a NUL or a BOM; a Unicode line break other than LF, a
   lone CR or mixed line endings; a tab used for indentation; a flow-style root (`{` or `[` as the first non-comment
   character); a document marker (`---` or `...`) or a `%` directive; an anchor (`&x`), alias (`*x`) or tag (`!x`) token
   anywhere outside a comment (a token such as ` *x` inside a plain scalar is a false positive, which is safe); a merge key

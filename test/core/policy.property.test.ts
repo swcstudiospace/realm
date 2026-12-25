@@ -41,6 +41,7 @@ const POLICY_KEYS = [
   "credentialAllow",
   "egressAllow",
   "shellEnabled",
+  "allowUnrestrictedUnixSockets",
   "sessionRefresh",
   "startupBudgetMs",
   "toolQueueMs",
@@ -161,6 +162,7 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
     credentialAllow: fc.array(textArb(8), { maxLength: 4 }),
     egressAllow: fc.array(egressRuleArb, { maxLength: 3 }),
     shellEnabled: fc.boolean(),
+    allowUnrestrictedUnixSockets: fc.boolean(),
     sessionRefresh: fc.constantFrom(...REFRESH_MODES),
     startupBudgetMs: fc.integer({
       min: schema.properties["startupBudgetMs"]?.minimum ?? 1,

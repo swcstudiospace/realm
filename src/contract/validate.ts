@@ -239,6 +239,9 @@ export interface CrewsPolicy {
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
+  // Present only when the policy names it. True accepts a muse-ssh session on a kernel whose Landlock cannot
+  // restrict unix-socket connect; absent or false, ssh-session refuses it.
+  readonly allowUnrestrictedUnixSockets?: boolean;
   readonly workspaceRoots: readonly string[];
   readonly credentialAllow: readonly string[];
   readonly egressAllow: readonly EgressRule[];

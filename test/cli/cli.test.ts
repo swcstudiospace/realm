@@ -14,13 +14,13 @@ import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { ERROR_CATALOGUE, RealmError } from "../../src/core/errors.js";
 import {
-  CLI_COMMANDS,
   runCli,
   type CliDeps,
   type CliResult,
   type ConnectDaemon,
   type SendControlRequest,
 } from "../../src/cli/main.js";
+import { CLI_COMMANDS } from "../../src/cli/argv.js";
 import type { SpawnDaemon } from "../../src/daemon/launch.js";
 import { CONTROL_TIMEOUT_MS, DaemonAbsentError, type ControlReply, type ControlRequest } from "../../src/daemon/channel.js";
 import type { EnvironmentLike } from "../../src/session/paths.js";
@@ -501,6 +501,36 @@ void test("realm doctor with no daemon reads <stateDir>/policy.json for the poli
     assert.match(policy.detail, /mode advisory \(explicit\)/);
   } finally {
     rmSync(RUNTIME_STATE_DIR, { recursive: true, force: true });
+  }
+});
+
+void test("--help, --version and <command> --help print on stdout and exit 0 without reading config", async () => {
+  const deps: CliDeps = { env: {}, readConfig: () => assert.fail("help must not read config") };
+  for (const argv of [["--help"], ["-h"], ["help"]]) {
+    const result = await runCli(argv, deps);
+    assert.equal(result.exitCode, 0, argv.join(" "));
+    assert.match(result.stdout, /^Usage: realm </);
+    assert.equal(result.stderr, "");
+  }
+  const version = await runCli(["--version"], deps);
+  assert.equal(version.exitCode, 0);
+  assert.match(version.stdout, /^\d+\.\d+\.\d+\S*\n$/);
+  const down = await runCli(["down", "--help"], deps);
+  assert.equal(down.exitCode, 0);
+  assert.equal(down.stdout, "Usage: realm down [--workspace <absolute path>]\n");
+});
+
+void test("an empty or relative --workspace is a usage error for every command main parses, and sends nothing", async () => {
+  const deps: CliDeps = {
+    env: ENV,
+    send: () => assert.fail("a refused workspace must not be sent"),
+  };
+  for (const command of ["up", "down", "status", "metrics", "doctor", "heal", "mcp", "acp"]) {
+    for (const workspace of ["", "relative/ws"]) {
+      const result = await runCli([command, "--workspace", workspace], deps);
+      assert.equal(result.exitCode, 2, `${command} ${JSON.stringify(workspace)}`);
+      assert.equal(result.stdout, "");
+    }
   }
 });
 

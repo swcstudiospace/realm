@@ -327,6 +327,54 @@ function attachReplyOf(value: unknown): AttachReply {
   throw makeRealmError("SCHEMA_INVALID");
 }
 
+// The capability attach handshake (D-32-08), including the SIWS confirm step. `ask` sends one capability-attach request with
+// the given params and resolves its result; `base` is the selection and the host. Undefined when the daemon's mode is off, or
+// the daemon is older and does not know the method (its SCHEMA_INVALID on the first request is read as off, which is right
+// because such a daemon enforces nothing).
+export async function attachCapability(
+  ask: (params: Readonly<Record<string, unknown>>) => Promise<unknown>,
+  base: Readonly<Record<string, unknown>>,
+  loadSiwsIdentity: (() => HostIdentity) | undefined,
+): Promise<{ readonly token: string; readonly expiresAt: number } | undefined> {
+  // The SIWS identity, loaded only when the entry injected a loader. Under siws auth the first request
+  // carries the address and the daemon answers with a challenge to sign; under label auth the address
+  // member is inert and the token comes back at once. A loader that fails falls back to a bare attach,
+  // which a siws daemon refuses: the failure stays closed either way.
+  let identity: HostIdentity | undefined;
+  if (loadSiwsIdentity !== undefined) {
+    try {
+      identity = loadSiwsIdentity();
+    } catch {
+      identity = undefined;
+    }
+  }
+  let answer: unknown;
+  try {
+    answer = await ask({ ...base, ...(identity === undefined ? {} : { address: identity.address }) });
+  } catch (error: unknown) {
+    if (error instanceof RealmError && error.code === "SCHEMA_INVALID") {
+      return undefined;
+    }
+    throw error;
+  }
+  // A reply that is none of the shapes is SCHEMA_INVALID and is thrown: only the daemon's own refusal means an older daemon.
+  let reply = attachReplyOf(answer);
+  if (reply.mode === "enforce" && "challenge" in reply) {
+    // The confirm step: sign the challenge's exact message bytes and send the signature back. A second
+    // challenge, or a challenge with no identity to sign it, is a protocol violation (SCHEMA_INVALID).
+    if (identity === undefined) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    const signature = Buffer.from(identity.sign(new TextEncoder().encode(reply.challenge.message))).toString("base64url");
+    const confirmed = await ask({ ...base, address: identity.address, requestId: reply.challenge.requestId, signature });
+    reply = attachReplyOf(confirmed);
+    if (reply.mode === "enforce" && "challenge" in reply) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+  }
+  return reply.mode === "off" ? undefined : { token: reply.token, expiresAt: reply.expiresAt };
+}
+
 // One client for one selection. The selection is validated here, before any socket is opened: up's shape first,
 // then status's shape. Its params are copied, so the fixed selection cannot be changed after construction.
 export function connectDaemon(
@@ -393,67 +441,24 @@ export function connectDaemon(
     return reply.result;
   };
 
-  // The token for the next tool request, or undefined when none is to be sent: no host, a daemon whose mode is off (asked
-  // again after MODE_OFF_MEMORY_MS), or an older daemon that does not know the method (its SCHEMA_INVALID is read as off,
-  // which is right because such a daemon enforces nothing). The first call, and any call within RENEW_MARGIN_MS of the
-  // expiry, attaches. Concurrent callers share one attach. A failed attach is thrown as its RealmError.
+  // The token for the next tool request, or undefined when none is to be sent: no host, or a daemon whose mode is off (asked
+  // again after MODE_OFF_MEMORY_MS). The first call, and any call within RENEW_MARGIN_MS of the expiry, attaches. Concurrent
+  // callers share one attach. A failed attach is thrown as its RealmError.
   const attach = async (attachAs: HostId): Promise<string | undefined> => {
     const at = now();
     held.token = undefined;
-    // The SIWS identity, loaded only when the entry injected a loader. Under siws auth the first request
-    // carries the address and the daemon answers with a challenge to sign; under label auth the address
-    // member is inert and the token comes back at once. A loader that fails falls back to a bare attach,
-    // which a siws daemon refuses: the failure stays closed either way.
-    let identity: HostIdentity | undefined;
-    if (options.loadSiwsIdentity !== undefined) {
-      try {
-        identity = options.loadSiwsIdentity();
-      } catch {
-        identity = undefined;
-      }
-    }
-    let answer: unknown;
-    try {
-      answer = await request("capability-attach", {
-        ...selected,
-        host: attachAs,
-        ...(identity === undefined ? {} : { address: identity.address }),
-      });
-    } catch (error: unknown) {
-      if (error instanceof RealmError && error.code === "SCHEMA_INVALID") {
-        held.offUntilMs = at + MODE_OFF_MEMORY_MS;
-        return undefined;
-      }
-      throw error;
-    }
-    // A reply that is none of the shapes is SCHEMA_INVALID and is thrown: only the daemon's own refusal means an older daemon.
-    let reply = attachReplyOf(answer);
-    if (reply.mode === "enforce" && "challenge" in reply) {
-      // The confirm step: sign the challenge's exact message bytes and send the signature back. A second
-      // challenge, or a challenge with no identity to sign it, is a protocol violation (SCHEMA_INVALID).
-      if (identity === undefined) {
-        throw makeRealmError("SCHEMA_INVALID");
-      }
-      const signature = Buffer.from(identity.sign(new TextEncoder().encode(reply.challenge.message))).toString("base64url");
-      const confirmed = await request("capability-attach", {
-        ...selected,
-        host: attachAs,
-        address: identity.address,
-        requestId: reply.challenge.requestId,
-        signature,
-      });
-      reply = attachReplyOf(confirmed);
-      if (reply.mode === "enforce" && "challenge" in reply) {
-        throw makeRealmError("SCHEMA_INVALID");
-      }
-    }
-    if (reply.mode === "off") {
+    const granted = await attachCapability(
+      (params) => request("capability-attach", params),
+      { ...selected, host: attachAs },
+      options.loadSiwsIdentity,
+    );
+    if (granted === undefined) {
       held.offUntilMs = at + MODE_OFF_MEMORY_MS;
       return undefined;
     }
-    held.token = reply.token;
-    held.expiresAtMs = reply.expiresAt * 1000;
-    return reply.token;
+    held.token = granted.token;
+    held.expiresAtMs = granted.expiresAt * 1000;
+    return granted.token;
   };
   const tokenForCall = (): Promise<string | undefined> => {
     if (host === undefined) {

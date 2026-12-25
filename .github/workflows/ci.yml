@@ -16,14 +16,15 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Every job runs on GitHub-hosted runners (ubuntu-24.04). The build and publish jobs run only on main; the PR gate jobs
-# (verify, site, audit, breaking-guard) run on every pull request. The omega-ci self-hosted pool was removed from this repository's workflows on 2026-11-16.
+# Pull request runs always use GitHub-hosted ubuntu-24.04, as do the build and publish jobs, which run only on main.
+# verify, site and audit use the runner labelled by the CI_RUNNER variable only for pushes to main and manual runs.
+# The value is one runner label; unset, or containing "[", "," or a space, means ubuntu-24.04.
 jobs:
   verify:
     name: Verify (Node ${{ matrix.node-version }})
     # Fork pull requests are skipped instead of queuing: this repository's own code is the only code that runs.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(vars.CI_RUNNER, '[') && !contains(vars.CI_RUNNER, ',') && !contains(vars.CI_RUNNER, ' ') && vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -110,7 +111,7 @@ jobs:
   site:
     name: Build docs site
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(vars.CI_RUNNER, '[') && !contains(vars.CI_RUNNER, ',') && !contains(vars.CI_RUNNER, ' ') && vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -139,7 +140,7 @@ jobs:
   audit:
     name: Dependency audit
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(vars.CI_RUNNER, '[') && !contains(vars.CI_RUNNER, ',') && !contains(vars.CI_RUNNER, ' ') && vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read

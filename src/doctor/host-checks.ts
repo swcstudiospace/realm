@@ -183,7 +183,7 @@ export async function hostPluginsCheck(options: HostPluginsCheckOptions): Promis
     const fix =
       stuck === undefined
         ? `Repair with realm host install ${first.id}, or remove with realm host uninstall ${first.id}.`
-        : `A file this receipt owns cannot be read or parsed safely (a symlink, a file over 1 MiB, invalid content or a lone Realm marker); inspect it, repair it by hand as docs/hosts/snippets/${snippetOf(stuck.id)}.md describes, then run realm host uninstall ${stuck.id}.`;
+        : `A file this receipt owns cannot be read or parsed safely (a symlink, a file past its read cap, invalid content or a lone Realm marker); inspect it, repair it by hand as docs/hosts/snippets/${snippetOf(stuck.id)}.md describes, then run realm host uninstall ${stuck.id}.`;
     return {
       id: "host-plugins",
       status: "warn",

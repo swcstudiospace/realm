@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runBreakGlassCommand } from "../../src/cli/break-glass.js";
 import type { ControlReply, ControlRequest } from "../../src/daemon/channel.js";
+import { DaemonAbsentError } from "../../src/daemon/channel.js";
 import { selectionOf } from "../../src/daemon/client.js";
 
 const ID = "bg-0123456789ab";
@@ -133,13 +134,13 @@ void test("E20: words it does not understand are a usage error that contacts no 
 
 void test("E20: a daemon refusal prints its catalogue code and exits 1, and an absent daemon is REALM_NOT_ACTIVE", async (t) => {
   const refused = scratch(t, (request) => Promise.resolve({ id: request.id, error: { code: "POLICY_DENIED" } }));
-  assert.deepEqual(await runBreakGlassCommand(["approve", ID], refused.deps), { exitCode: 1, stdout: "", stderr: "realm break-glass: POLICY_DENIED\n" });
-  const absent = scratch(t, () => Promise.reject(Object.assign(new Error("connect ENOENT"), { code: "ENOENT" })));
-  assert.deepEqual(await runBreakGlassCommand(["list"], absent.deps), { exitCode: 1, stdout: "", stderr: "realm break-glass: REALM_NOT_ACTIVE\n" });
+  assert.deepEqual(await runBreakGlassCommand(["approve", ID], refused.deps), { exitCode: 1, stdout: "POLICY_DENIED\n", stderr: "realm break-glass: POLICY_DENIED\n" });
+  const absent = scratch(t, () => Promise.reject(new DaemonAbsentError()));
+  assert.deepEqual(await runBreakGlassCommand(["list"], absent.deps), { exitCode: 1, stdout: "REALM_NOT_ACTIVE\n", stderr: "realm break-glass: REALM_NOT_ACTIVE\n" });
   const missing = scratch(t);
   assert.deepEqual(await runBreakGlassCommand(["list", "--workspace", join(missing.dir, "nowhere")], missing.deps), {
     exitCode: 1,
-    stdout: "",
+    stdout: "POLICY_DENIED\n",
     stderr: "realm break-glass: POLICY_DENIED\n",
   });
 });
@@ -149,7 +150,7 @@ void test("E20: approve is refused with POLICY_DENIED and a clear hint, and send
   const piped = { ...s.deps, stdinIsTty: () => false };
   const result = await runBreakGlassCommand(["approve", ID], piped);
   assert.equal(result.exitCode, 1);
-  assert.equal(result.stdout, "");
+  assert.equal(result.stdout, "POLICY_DENIED\n");
   assert.match(result.stderr, /^realm break-glass: POLICY_DENIED \(approve needs an interactive terminal: stdin is not a TTY/);
   assert.equal(s.sent.length, 0);
   const interactive = await runBreakGlassCommand(["approve", ID], s.deps);
