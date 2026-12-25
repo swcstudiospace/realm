@@ -384,7 +384,6 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     // a ceiling root above a full root stays for its shallow siblings, but that full
     // subtree is excluded from the bounded walk. Unknown/different device keeps the
     // root and excludes nothing, as in sweepRootsOf.
-    const fullCanon = fullRoots.roots.map((root) => canonicalOr(root));
     const containsPath = (ancestor: string, descendant: string): boolean => {
       // F-2: segment-exact containment: the relative path must be empty or a proper
       // descendant (never ".." or "../..." escaping the ancestor, never absolute).
@@ -397,14 +396,6 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     // (and again for ceiling failures), so statting every pair is O(n*m) stats.
     // A failed stat caches as unknown (undefined), preserving the unknown-as-
     // different-device policy below.
-    const canonCache = new Map<string, string>();
-    const canonOf = (path: string): string => {
-      const hit = canonCache.get(path);
-      if (hit !== undefined) return hit;
-      const canon = canonicalOr(path);
-      canonCache.set(path, canon);
-      return canon;
-    };
     const devCache = new Map<string, number | undefined>();
     const devOf = (path: string): number | undefined => {
       if (devCache.has(path)) return devCache.get(path);
@@ -418,18 +409,36 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       const devB = devOf(b);
       return devA !== undefined && devB !== undefined && devA === devB;
     };
+    // F-2: containment decisions trust only resolvable canonical spellings
+    // (tryCanonical). canonicalOr's parent+basename fallback for an absent
+    // root can be shared by two distinct absent roots through symlinked
+    // parents, and statting that fallback spelling stats the shared parent
+    // place, so sameDevice on fallback spellings can falsely cover/exclude.
+    const resolvedCache = new Map<string, string | null>();
+    const resolvedOf = (path: string): string | null => {
+      if (resolvedCache.has(path)) return resolvedCache.get(path) ?? null;
+      const resolved = tryCanonical(path);
+      resolvedCache.set(path, resolved);
+      return resolved;
+    };
     const coveredByFull = (root: string): boolean => {
-      const canon = canonOf(root);
-      // F-57: string equality alone is not coverage; the fallback spelling of an
-      // unresolvable path can collide across devices, so equality needs the
+      const canon = resolvedOf(root);
+      if (canon === null) return false;
+      // F-57: string equality alone is not coverage; equality needs the
       // same-device check too.
-      return fullCanon.some((full) => (full === canon || containsPath(full, canon)) && sameDevice(full, canon));
+      return fullRoots.roots.some((fullRoot) => {
+        const full = resolvedOf(fullRoot);
+        return full !== null && (full === canon || containsPath(full, canon)) && sameDevice(full, canon);
+      });
     };
     const boundedRoots = ceilingRoots.roots.filter((root) => !coveredByFull(root));
-    const boundedCanon = boundedRoots.map((root) => canonicalOr(root));
-    const boundedExcludeCanon = fullCanon.filter((full) =>
-      boundedCanon.some((bounded) => containsPath(bounded, full) && sameDevice(bounded, full)),
-    );
+    const boundedCanon = boundedRoots.map((root) => resolvedOf(root)).filter((root): root is string => root !== null);
+    const boundedExcludeCanon = fullRoots.roots
+      .map((root) => resolvedOf(root))
+      .filter((full): full is string => full !== null)
+      .filter((full) =>
+        boundedCanon.some((bounded) => containsPath(bounded, full) && sameDevice(bounded, full)),
+      );
     // F-7: exclude by both the canonical spelling and the full root's own
     // spelling, so a bounded walk whose child paths descend from a
     // symlink-spelled root still matches an exclusion named canonically
@@ -437,7 +446,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     const boundedExcludeDirs = [
       ...new Set([
         ...boundedExcludeCanon,
-        ...fullRoots.roots.filter((root) => boundedExcludeCanon.includes(canonicalOr(root))),
+        ...fullRoots.roots.filter((root) => { const resolved = resolvedOf(root); return resolved !== null && boundedExcludeCanon.includes(resolved); }),
       ]),
     ];
     sweepRootList = [...fullRoots.roots, ...boundedRoots];

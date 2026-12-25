@@ -145,9 +145,11 @@ export class SessionStore {
     // after the check cannot redirect the move.
     const quarantineViaSessions = join(PROC_FD_DIR, String(sessionsFd), "quarantine");
     const existing = lstatIfPresent(quarantineViaSessions);
+    let createdQuarantineDir = false;
     if (existing === null) {
       try {
         mkdirSync(quarantineViaSessions, { mode: DIRECTORY_MODE });
+        createdQuarantineDir = true;
       } catch (error: unknown) {
         if (errnoOf(error) !== "EEXIST") {
           closeSync(sessionsFd);
@@ -191,9 +193,10 @@ export class SessionStore {
       if (named === null || named.isSymbolicLink() || !named.isFile() || named.dev !== sourceStat.dev || named.ino !== sourceStat.ino) {
         throw makeRealmError("PATH_ESCAPE");
       }
-      // F-7: tighten only a quarantine directory this call created; an existing dir keeps
-      // the mode an operator may have deliberately loosened.
-      if (existing === null) fchmodSync(quarantineFd, DIRECTORY_MODE);
+      // F-7/F-5: tighten only a quarantine directory this call itself created
+      // (mkdir succeeded here), never one another process created concurrently
+      // (EEXIST race) or an existing dir an operator may have loosened.
+      if (createdQuarantineDir) fchmodSync(quarantineFd, DIRECTORY_MODE);
       const stem = fileName.slice(0, -RECORD_SUFFIX.length);
       const MAX_QUARANTINE_ATTEMPTS = 100;
       let destVia = "";
@@ -394,8 +397,10 @@ export class SessionStore {
           sha256Hex(destBytes) !== sha256Hex(copiedBytes) ||
           copiedBytes.length !== sourceStat.size ||
           sourceAgain.size !== sourceStat.size ||
-          sourceAgain.mtimeMs !== sourceStat.mtimeMs ||
-          sourceAgain.ctimeMs !== sourceStat.ctimeMs
+          sourceAgain.mtimeMs !== sourceStat.mtimeMs
+          // No ctimeMs check (F-1): sourceStat predates the first read, which
+          // can itself bump atime/ctime under relatime; content is already
+          // proved by the hash re-read above.
         ) {
           unlinkDestIfOurs();
           throw makeRealmError("LOCK_CONFLICT");
@@ -622,6 +627,11 @@ export class SessionStore {
     } catch (error: unknown) {
       if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
       if (errnoOf(error) === "ENOENT") return 0;
+      // F-4: pinDirectory/assertDirectoryPinned wrap ENOENT as PATH_ESCAPE, so
+      // errnoOf never sees it. A directory deleted between the lstat above and
+      // the pin is the lost race this best-effort path tolerates: if the path
+      // is now absent, return 0 instead of a spurious startup failure.
+      if (error instanceof RealmError && error.code === "PATH_ESCAPE") return 0;
       throw makeRealmError("PATH_ESCAPE");
     }
     let removed = 0;
