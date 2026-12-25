@@ -474,7 +474,7 @@ export class DriverLifecycle {
   // conform after the restart is removed, as create removes one.
   async restartAdopted(sandboxName: string, roots: AdoptionRoots, prepare: () => Promise<void>): Promise<void> {
     this.requireSwept();
-    if (!this.adopted.has(sandboxName)) {
+    if (!this.adopted.has(sandboxName) && !this.unprovenAdopted.has(sandboxName)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const info = await bounded(this.libpod.info());
@@ -486,8 +486,17 @@ export class DriverLifecycle {
     // container) clears unprovenAdopted. A stop/prepare failure leaves the
     // container undiscarded, so the waived adoption stays gated: create/stop
     // still refuse until a restart actually re-verifies (or discards) it.
-    await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
-    await prepare();
+    try {
+      await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
+      await prepare();
+    } catch (error: unknown) {
+      // F-2: a stop/prepare failure never established live proof: drop the
+      // adopted standing (hydration/registry seeding must not treat the
+      // survivor as adopted) while keeping it unproven-gated and retryable
+      // through restartAdopted above.
+      this.adopted.delete(sandboxName);
+      throw error;
+    }
     try {
       await this.startAndVerify(sandboxName, binding);
     } catch (error: unknown) {
@@ -651,7 +660,7 @@ export class DriverLifecycle {
     if (typeof binding === "string") {
       return { kind: "remove", containerId: container.id, cause: binding, sandboxName };
     }
-    const { cause: failure, waivedLive } = this.verificationFailure(inspect, binding);
+    const { cause: failure, waivedLive } = this.verificationFailure(inspect, binding, container.id, sandboxName);
     if (failure !== undefined) {
       return { kind: "remove", containerId: container.id, cause: failure, sandboxName };
     }
@@ -699,7 +708,7 @@ export class DriverLifecycle {
   // The first failed property of a survivor against its rebuilt binding, with the checks create runs after start: the verifier, the live
   // capability proof, and the workspace and terminal checks. Undefined when it conforms. A check that throws fails the survivor with the
   // code its error carries.
-  private verificationFailure(inspect: LibpodInspect, binding: HardeningBinding): { readonly cause: AdoptionCause | undefined; readonly waivedLive: boolean } {
+  private verificationFailure(inspect: LibpodInspect, binding: HardeningBinding, containerId?: string, sandboxName?: string): { readonly cause: AdoptionCause | undefined; readonly waivedLive: boolean } {
     try {
       const attached = attachRuntimeEvidence(inspect, this.readOciConfig, this.readProcStatus);
       // The live-process properties read the init process's /proc status. Only an explicitly
@@ -710,7 +719,20 @@ export class DriverLifecycle {
       // NoNewPrivs field, or attached capability sets with a bit set) is never waived. The
       // deferral is not a waiver: an adopted stopped container is restarted through
       // restartAdopted, whose startAndVerify runs the full check set on the running container.
-      const explicitlyStopped = isExplicitlyStoppedInspect(inspect);
+      // F-2: the waiver binds to the container identity, not the boolean
+      // alone: both the raw and attached inspect must name this container
+      // (Id + Name) and still read explicitly stopped. A container
+      // restarted/recreated or swapped for a differently-configured one
+      // with the same id between listing and inspect fails closed here
+      // instead of waiving on the new container's unevidenced live proof.
+      const identityMatches = (candidate: LibpodInspect): boolean => {
+        if (containerId === undefined || sandboxName === undefined) return false;
+        const id: unknown = candidate["Id"];
+        if (typeof id === "string" && id !== "" && id !== containerId) return false;
+        if (typeof id !== "string" || id === "") return false;
+        return namedAs(candidate, sandboxName);
+      };
+      const explicitlyStopped = isExplicitlyStoppedInspect(inspect) && isExplicitlyStoppedInspect(attached) && identityMatches(inspect) && identityMatches(attached);
       const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
       const capProofEvidenced = (value: unknown, present: boolean): boolean => {
         if (!present) return false;
