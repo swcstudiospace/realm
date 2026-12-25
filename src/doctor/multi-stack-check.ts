@@ -484,6 +484,11 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // stack) reusing the same directory. Tracked by current root, updated on union.
   const bridgedMembers = new Set<number>();
   const groupBridged = (root: number): boolean => processes.some((_p, i) => find(i) === root && bridgedMembers.has(i));
+  // F-3: a bridged group may absorb ONE further incomplete group via
+  // bridgedBridge; after that absorption it never bridges again, so a second
+  // stack reusing the same directory is not absorbed and hidden.
+  const bridgeExhausted = new Set<number>();
+  const groupBridgeExhausted = (root: number): boolean => processes.some((_p, i) => find(i) === root && bridgeExhausted.has(i));
   const storeHoldersByDir = new Map<string, number[]>();
   const socketHoldersByDir = new Map<string, number[]>();
   processes.forEach((_p, i) => {
@@ -577,8 +582,8 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       const bBridged = groupBridged(rb);
       const bridgedBridge =
         aBridged !== bBridged &&
-        ((aBridged && !a.storeOnly && !a.socketOnly && ((b.socketOnly && intersects(raStore, rbSocket)) || (b.storeOnly && intersects(raSocket, rbStore)))) ||
-          (bBridged && !b.storeOnly && !b.socketOnly && ((a.socketOnly && intersects(rbStore, raSocket)) || (a.storeOnly && intersects(rbSocket, raStore)))));
+        ((aBridged && !groupBridgeExhausted(ra) && !a.storeOnly && !a.socketOnly && ((b.socketOnly && intersects(raStore, rbSocket)) || (b.storeOnly && intersects(raSocket, rbStore)))) ||
+          (bBridged && !groupBridgeExhausted(rb) && !b.storeOnly && !b.socketOnly && ((a.socketOnly && intersects(rbStore, raSocket)) || (a.storeOnly && intersects(rbSocket, raStore)))));
       if (!crossBridge && !bridgedBridge) continue;
       if (crossBridge && (aBridged || bBridged)) continue;
       // F-10: union by the roots resolved for this pair, not by raw indices
@@ -589,6 +594,11 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       union(curRa, curRb);
       const bridgedRoot = find(index);
       processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });
+      // F-3: an absorption via bridgedBridge exhausts the merged group's one
+      // directory bridge; a crossBridge-created group is not yet exhausted.
+      if (bridgedBridge && !crossBridge) {
+        processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgeExhausted.add(i); });
+      }
   }
   const groups = new Map<number, MultiStackObservation[]>();
   processes.forEach((process, index) => {

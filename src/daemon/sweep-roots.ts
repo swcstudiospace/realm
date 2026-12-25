@@ -216,7 +216,7 @@ export function canonicalOr(candidate: string): string {
   }
 }
 
-function tryCanonical(candidate: string): string | null {
+export function tryCanonical(candidate: string): string | null {
   try {
     return realpathSync(candidate);
   } catch {
