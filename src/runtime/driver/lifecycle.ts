@@ -238,14 +238,17 @@ export class DriverLifecycle {
   // sets swept only when it resolves, so create, delete and stop refuse with REALM_NOT_ACTIVE until then.
   async adoptSurvivors(roots: AdoptionRoots): Promise<DriverAdoption> {
     this.swept = false;
-    this.adopted.clear();
-    // F-3: a fresh adoption re-judges every survivor; a stale waived
-    // verdict from an earlier adoption must not block a now-proven one.
-    this.unprovenAdopted.clear();
     const listed = await bounded(listRealmContainers(this.libpod));
     const secretDirs = secretDirsUnder(this.secretRoot);
     const info = await bounded(this.libpod.info());
     const inspected = await this.inspectAll(listed);
+    // F-10: clear prior adoption verdicts only after every await above, so
+    // an in-flight create interleaving during listing/inspection still
+    // sees the prior waived gate; F-3: a fresh adoption re-judges every
+    // survivor and must not block a now-proven one, so clear before
+    // verdictOf re-adds this round's waived names.
+    this.adopted.clear();
+    this.unprovenAdopted.clear();
     const verdicts = inspected.map(({ container, inspect }) => this.verdictOf(container, inspect, roots, info.rootless || this.allowRootfulPodman));
     const adoptions = verdicts.filter((verdict): verdict is Adoption => verdict.kind === "adopt");
     const removals = verdicts.filter((verdict): verdict is Removal => verdict.kind === "remove");
@@ -789,7 +792,7 @@ export class DriverLifecycle {
           return (
             capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) ||
             capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect) ||
-            (attachedHasCapField && liveCapabilityFailures(attached).length > 0)
+            (attachedHasCapField && liveCapabilityFailures(attached).includes("cap-drop"))
           );
         }
         const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;
