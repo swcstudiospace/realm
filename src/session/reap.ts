@@ -28,7 +28,7 @@ export const REAP_SWEEP_TIMEOUT_MS = 60_000;
 // F-2: aggregate bound on verdict-failed persist/delete retry sleep across
 // every record, not just per record: without it N failing records block
 // startup for ~0.8s each and the post-reap startup budget never limits it.
-export const REAP_RETRY_BUDGET_MS = 1_000;
+const REAP_RETRY_BUDGET_MS = 1_000;
 
 // ---- Selective reap (Phase 19, D19-1) ---------------------------------------------------------------------------------
 // A container that a session record names and that the caller's verdict accepts is adopted, and its record is kept. Every other
@@ -163,7 +163,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       // judge() gives both a null-containerId record and a record whose named container is
       // gone the cause "no-container"; only the latter (containerId is a string) is
       // quarantined. A null-containerId record never had a container and is hard-deleted.
-      if (deps.quarantine !== undefined && entry.cause === "no-container" && typeof entry.containerId === "string") {
+      if (deps.quarantine !== undefined && entry.cause === "no-container") {
         deps.quarantine(entry.sessionId);
         quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
       } else {
