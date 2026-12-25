@@ -399,11 +399,7 @@ export class DriverLifecycle {
   // its secret directory, and that directory when empty.
   async delete(sandboxName: string): Promise<void> {
     this.requireSwept();
-    // F-2: teardown is never gated by the proof check. A waived adoption
-    // whose container cannot be started (missing image/binding) must
-    // still be removable here; create/stop remain proof-gated, delete is
-    // the escape hatch and clears the unproven mark below once the
-    // containers are gone.
+    this.requireProvenAdopted(sandboxName);
     const dir = sandboxDirOf(this.sandboxStateRoot, sandboxName);
     const dirExists = sandboxDirExists(dir);
     // The secret directory follows the same name rule. Its entries are checked here, before any container is touched, so a
@@ -485,10 +481,8 @@ export class DriverLifecycle {
       await prepare();
       await this.startAndVerify(sandboxName, binding);
     } catch (error: unknown) {
-      // F-3: a failed re-verification already discarded the container in
-      // refuse(); clearing here keeps teardown (delete) reachable for the
-      // remains -- create/stop still refuse an adopted name/container.
-      this.unprovenAdopted.delete(sandboxName);
+      // A failed re-verification keeps the unproven mark: create, stop
+      // and delete stay gated until a restart actually re-proves it.
       throw error;
     }
     this.unprovenAdopted.delete(sandboxName);
@@ -740,11 +734,10 @@ export class DriverLifecycle {
               !/^0+$/.test(entry.trim()),
           );
         }
-        // F-12: a malformed non-record KernelCaps observes no cap bit, so
-        // it is unevidenced like an absent proof (waivable pending the
-        // restart re-verification, which reads live caps and fails closed
-        // there) rather than evidenced by its spelling alone.
-        return false;
+        // A malformed non-record KernelCaps (a corrupt string, a number)
+        // is evidenced fail-closed like an array; only an empty string is
+        // an unevidenced placeholder.
+        return typeof value === "string" ? value.trim() !== "" : true;
       };
       const evidenced = (property: LifecycleProperty): boolean => {
         if (property === "cap-drop") {

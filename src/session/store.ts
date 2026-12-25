@@ -259,7 +259,10 @@ export class SessionStore {
             // be opened at all (our link to the source inode may still be
             // the name's identity then).
             const cleanupIdentity = linkedIdentity ?? { dev: sourceStat.dev, ino: sourceStat.ino };
-            const dropped = unlinkIfIdentity(destVia, cleanupIdentity.dev, cleanupIdentity.ino);
+            // No verified dest identity (the open failed first): never
+            // unlink by the source identity -- the name may now carry a
+            // concurrent quarantine's copy of the same source inode.
+            const dropped = linkedIdentity === undefined ? false : unlinkIfIdentity(destVia, cleanupIdentity.dev, cleanupIdentity.ino);
             const namedNow = lstatIfPresent(destVia);
             if (dropped || namedNow === null || namedNow.dev !== cleanupIdentity.dev || namedNow.ino !== cleanupIdentity.ino) {
               restoreSourceMode();
@@ -706,7 +709,7 @@ export class SessionStore {
           // no deadline; with a caller deadline it must not truncate inside
           // the caller's share. F-6: ANY truncation (caller deadline,
           // entry bound, internal cap) reports through onTruncated.
-          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || performance.now() - startedAt >= 2_000; if (pastDeadline) { deadlineTruncated = true; break; } }
+          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { deadlineTruncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) break;
           // F-13/F-6: truncation only when a further entry exists beyond the bound;
@@ -725,7 +728,7 @@ export class SessionStore {
             // Re-check the caller deadline before each entry's unlink work, not only per read batch.
             let pastNow = false;
             if (budget?.isPastDeadline !== undefined) { try { pastNow = isPastDeadline(); } catch { pastNow = true; } }
-            if (pastNow || performance.now() - startedAt >= 2_000) { deadlineTruncated = true; break; }
+            if (pastNow || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000)) { deadlineTruncated = true; break; }
             if (unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs, stale.ctimeMs)) removed += 1;
           }
         }

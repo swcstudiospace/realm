@@ -162,7 +162,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
     // store can supply.
     // F-10: reuse SessionStore's orderedFields (single source of truth for
     // stored bytes) instead of a hand-built field order that drifts.
-    const expected = createHash("sha256").update(`${JSON.stringify(orderedFields({ ...record, containerId: null }), null, 2)}\n`, "utf8").digest("hex");
+    const expected = createHash("sha256").update(`${JSON.stringify(orderedFields(record), null, 2)}\n`, "utf8").digest("hex");
     savable.save({ ...record, containerId: null }, expected);
     const afterRecord = savable.load(sessionId);
     return afterRecord === null || afterRecord.containerId === null || afterRecord.containerId === undefined;
@@ -172,7 +172,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       // judge() gives both a null-containerId record and a record whose named container is
       // gone the cause "no-container"; only the latter (containerId is a string) is
       // quarantined. A null-containerId record never had a container and is hard-deleted.
-      if (deps.quarantine !== undefined && entry.cause === "no-container") {
+      if (deps.quarantine !== undefined && entry.cause === "no-container" && typeof entry.containerId === "string") {
         deps.quarantine(entry.sessionId);
         quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
       } else {
