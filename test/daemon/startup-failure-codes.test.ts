@@ -195,6 +195,8 @@ void test("startup: a quarantine prune truncated by its entry bound (not the dea
     list: () => [],
     load: () => null,
     delete: () => {},
+    save: () => {},
+    loadWithHash: () => ({ record: null, sha256: null }),
     quarantine: () => {},
     pruneQuarantine: (_now?: number, _maxAge?: number, budget?: { onTruncated?: () => void }) => { budget?.onTruncated?.(); return 1; },
   };
@@ -273,7 +275,7 @@ void test("startup: a throwing first monotonic clock read is a spent budget, not
   const reports: StartupReport[] = [];
   let served = false;
   await runStartupMaintenance({
-    store: { list: () => [], load: () => null, delete: () => {} },
+    store: { list: () => [], load: () => null, delete: () => {}, save: () => {}, loadWithHash: () => ({ record: null, sha256: null }) },
     reap: { listCandidates: () => Promise.resolve([]), verdict: () => ({ ok: true }), remove: () => Promise.resolve(), listSurvivors: () => Promise.resolve([]) },
     hydrate: () => Promise.reject(new Error("no adopted sessions")),
     serve: () => { served = true; },

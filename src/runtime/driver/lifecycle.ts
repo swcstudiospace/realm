@@ -16,7 +16,7 @@ import { ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../../c
 import { bindRoot, isInsideRoot } from "../../fs/root.js";
 import { readWorkspaceEntry, verifyWorkspaceEntry } from "../../session/workspace-registry.js";
 import { attachRuntimeEvidence } from "../create-evidence.js";
-import { KERNEL_STATUS_FIELD, LIVE_PROPERTIES, liveCapabilityFailures, readHostProcStatus, type LiveProperty } from "../kernel-caps.js";
+import { LIVE_PROPERTIES, liveCapabilityFailures, readHostProcStatus, type LiveProperty } from "../kernel-caps.js";
 import { readHostOciConfig } from "../seccomp-evidence.js";
 import {
   channelOptionFailures,
@@ -209,11 +209,6 @@ export class DriverLifecycle {
   private swept = false;
   // The sandbox names this start adopted. A create of such a name is refused until delete removes the sandbox.
   private readonly adopted = new Set<string>();
-  // F-8: adopted stopped containers whose live failures were waived on
-  // unevidenced live proof; cleared only by restartAdopted's full
-  // startAndVerify, so a waived adoption is never silently served as proven.
-  private readonly unprovenAdopted = new Set<string>();
-
   constructor(options: DriverLifecycleOptions) {
     if (!isAbsolute(options.sandboxStateRoot)) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -239,9 +234,6 @@ export class DriverLifecycle {
   async adoptSurvivors(roots: AdoptionRoots): Promise<DriverAdoption> {
     this.swept = false;
     this.adopted.clear();
-    // F-3: a fresh adoption re-judges every survivor; a stale waived
-    // verdict from an earlier adoption must not block a now-proven one.
-    this.unprovenAdopted.clear();
     const listed = await bounded(listRealmContainers(this.libpod));
     const secretDirs = secretDirsUnder(this.secretRoot);
     const info = await bounded(this.libpod.info());
@@ -312,11 +304,6 @@ export class DriverLifecycle {
     // A container of this name is a live sandbox this create did not make, so it is refused and never removed. The
     // check is by name, so a container without the sandbox label is refused too. A sandbox this start adopted is refused
     // by name as well, even when its container is gone, until delete removes it.
-    // F-8 enforcement: an adopted stopped sandbox whose waived live
-    // failures have not been re-proven by restartAdopted (which clears
-    // unprovenAdopted) is not served: no create takes its name over and
-    // stop refuses until the restart re-verifies it.
-    this.requireProvenAdopted(spec.sandboxName);
     const existing = await this.libpod.inspectContainer(spec.sandboxName);
     if (existing !== null || this.adopted.has(spec.sandboxName)) {
       throw makeRealmError("SANDBOX_NAME_IN_USE");
@@ -432,7 +419,6 @@ export class DriverLifecycle {
       }
     }
     this.adopted.delete(sandboxName);
-    this.unprovenAdopted.delete(sandboxName);
     if (dirExists) {
       try {
         this.removeDirectory(dir);
@@ -449,18 +435,7 @@ export class DriverLifecycle {
   // delete removes it. A stop that fails is thrown to the caller.
   async stop(sandboxName: string): Promise<void> {
     this.requireSwept();
-    this.requireProvenAdopted(sandboxName);
     await this.libpod.stopContainer(sandboxName, STOP_GRACE_MS);
-  }
-
-  // F-3 (as amended by F-2): refuses to SERVE a sandbox adopted on waived
-  // live proof until restartAdopted's startAndVerify has re-proven it.
-  // Create and stop check here; delete deliberately does not, as it is the
-  // cleanup path that must remain available for a wedged adoption.
-  private requireProvenAdopted(sandboxName: string): void {
-    if (this.unprovenAdopted.has(sandboxName)) {
-      throw makeRealmError("REALM_NOT_ACTIVE");
-    }
   }
 
   // Restarts an adopted sandbox's container and proves it conforms again. The runtime in a container stays bound to the host supervisor that
@@ -488,7 +463,6 @@ export class DriverLifecycle {
       // stay gated until a restart actually re-proves it (delete does not).
       throw error;
     }
-    this.unprovenAdopted.delete(sandboxName);
   }
 
   // Starts the created container and proves it conforms. The verifier runs first, then the live capability proof and the two
@@ -645,14 +619,10 @@ export class DriverLifecycle {
     if (typeof binding === "string") {
       return { kind: "remove", containerId: container.id, cause: binding, sandboxName };
     }
-    const { cause: failure, waivedLive } = this.verificationFailure(inspect, binding);
+    const failure = this.verificationFailure(inspect, binding);
     if (failure !== undefined) {
       return { kind: "remove", containerId: container.id, cause: failure, sandboxName };
     }
-    // F-7: only a stopped adoption that actually waived a live failure is
-    // unproven; a stopped container that passed every evidenced check (no
-    // failure waived) keeps the ordinary adopted error contract.
-    if (waivedLive) this.unprovenAdopted.add(sandboxName);
     return { kind: "adopt", sandboxName, containerId: container.id };
   }
 
@@ -693,128 +663,11 @@ export class DriverLifecycle {
   // The first failed property of a survivor against its rebuilt binding, with the checks create runs after start: the verifier, the live
   // capability proof, and the workspace and terminal checks. Undefined when it conforms. A check that throws fails the survivor with the
   // code its error carries.
-  private verificationFailure(inspect: LibpodInspect, binding: HardeningBinding): { readonly cause: AdoptionCause | undefined; readonly waivedLive: boolean } {
+  private verificationFailure(inspect: LibpodInspect, binding: HardeningBinding): AdoptionCause | undefined {
     try {
       const attached = attachRuntimeEvidence(inspect, this.readOciConfig, this.readProcStatus);
-      // The live-process properties read the init process's /proc status. Only an explicitly
-      // present State with Running===false defers the live failures that rest on missing
-      // evidence (no process to read after a host reboot stops every container); an unknown
-      // run state (missing/malformed State, Running not exactly true/false) fails closed, and
-      // a live failure proved by attached evidence (a read status with a bad Seccomp/
-      // NoNewPrivs field, or attached capability sets with a bit set) is never waived. The
-      // deferral is not a waiver: an adopted stopped container is restarted through
-      // restartAdopted, whose startAndVerify runs the full check set on the running container.
-      const explicitlyStopped = isExplicitlyStoppedInspect(inspect);
-      const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
-      const capProofEvidenced = (value: unknown, present: boolean): boolean => {
-        if (!present) return false;
-        // F-4: null/undefined is absence on either source (libpod spells a
-        // stopped container's missing caps null), never corrupt evidence.
-        if (value === undefined || value === null) return false;
-        // F-5: an array is never a capability record (isRecord excludes
-        // arrays); a present array is malformed proof, evidenced fail-closed
-        // like any other non-record value below, never unevidenced.
-        if (Array.isArray(value)) return true;
-        if (isRecord(value)) {
-          const hasCapField = Object.entries(value).some(
-            ([name, entry]) =>
-              /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
-              entry !== undefined &&
-              entry !== null &&
-              !(typeof entry === "string" && entry.trim() === ""),
-          );
-          if (!hasCapField) return false;
-          // F-3: a COMPLETE all-zero record is evidenced (good) proof, never
-          // an unevidenced placeholder an attacker can use to erase a live
-          // failure; only an empty/partial all-zero record is unevidenced.
-          const capFields = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"];
-          if (capFields.every((f) => typeof value[f] === "string" && /^0+$/.test((value[f] as string).trim()))) return true;
-          return Object.entries(value).some(
-            ([name, entry]) =>
-              /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
-              typeof entry === "string" &&
-              entry.trim() !== "" &&
-              !/^0+$/.test(entry.trim()),
-          );
-        }
-        // A malformed non-record KernelCaps (a corrupt string, a number)
-        // is evidenced fail-closed like an array; only an empty string is
-        // an unevidenced placeholder.
-        return typeof value === "string" ? value.trim() !== "" : true;
-      };
-      const evidenced = (property: LifecycleProperty): boolean => {
-        if (property === "cap-drop") {
-          // F-53/F-65: the waiver rests on Running===false alone, so an empty
-          // KernelCaps placeholder synthesized by the host attach when no Cap
-          // lines were read (a stopped container has no init process, and a
-          // stale Pid may still be readable) is unevidenced, exactly like a
-          // wholly absent record, and waivable pending restartAdopted's
-          // re-verification -- adoption must not turn on whether a pid
-          // happened to be readable. Only a real proof (any non-empty Cap
-          // value, attached or raw) or a malformed non-record raw proof is
-          // evidence and fails closed.
-          // F-5 supersedes the earlier F-6 reading: an empty raw record is
-          // indistinguishable from the synthesized placeholder.
-          // F-5: an empty raw KernelCaps record is the same unevidenced
-          // placeholder as an absent one (libpod may report {} for a stopped
-          // container with no caps to report); do not fail closed on its
-          // mere presence.
-          // Both sources count under the one reading in capProofEvidenced:
-          // the attached KernelCaps (derived from the init pid's /proc
-          // status) and the raw inspect record. A stopped container's stale
-          // pid can only produce the empty placeholder (no Cap lines read),
-          // never a real Cap value, so a real value on either source is
-          // evidence and fails closed, while a placeholder or a complete
-          // all-zero record is not evidence.
-          // F-3: only the HOST-ATTACHED record counts. The raw inspect
-          // KernelCaps is engine/attacker-controllable (attach strips it)
-          // and must never evidence, good or bad, on its own.
-          return capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached);
-        }
-        const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;
-        if (field === undefined) {
-          return true;
-        }
-        // A field present in any KernelStatus record with a non-empty value --
-        // string (bad value) or non-string (malformed/corrupt) -- is evidence and
-        // fails closed. An empty/whitespace string is a synthesized placeholder
-        // (F-13), and a field absent from every record is unevidenced.
-        const fieldEvidenced = (record: unknown): boolean => {
-          if (!isRecord(record) || !(field in record)) return false;
-          const entry: unknown = record[field];
-          const good = field === "Seccomp" ? "2" : "1";
-          // F-3: null/undefined is absence on either source, never evidence.
-          return typeof entry === "string"
-            ? entry.trim() !== "" && entry.trim() !== good
-            : entry !== undefined && entry !== null;
-        };
-        if (fieldEvidenced(rawKernelStatus)) {
-          return true;
-        }
-        if (fieldEvidenced(attached[KERNEL_STATUS_FIELD])) {
-          return true;
-        }
-        // A malformed non-record KernelStatus in either source is evidence too, even
-        // when the other source is a record without the field (e.g. a synthesized
-        // empty record): check the non-record values before the record check can
-        // waive them. A record entry itself is not counted here; fieldEvidenced
-        // already judged its fields above.
-        const presentValue = (source: Readonly<Record<string, unknown>>): boolean => {
-          if (!(KERNEL_STATUS_FIELD in source)) return false;
-          const entry: unknown = source[KERNEL_STATUS_FIELD];
-          if (isRecord(entry)) return false;
-          // F-3: null/undefined KernelStatus is absence (common libpod
-          // spelling for stopped containers), not corrupt evidence.
-          return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
-        };
-        if (presentValue(inspect)) {
-          return true;
-        }
-        if (presentValue(attached)) {
-          return true;
-        }
-        return false;
-      };
+      // F-5: fail closed on missing live evidence: no failure below is
+      // waived on Running===false or on an unevidenced placeholder.
       // F-9/F-5: dedupe by property, preferring live:true, so a cap-drop reported by both
       // verifyInspect and liveCapabilityFailures is waived (or not) exactly once -- except a
       // cap-drop already reported by verifyInspect (a static inspect failure) is never
@@ -847,20 +700,10 @@ export class DriverLifecycle {
       const capGood = capCompleteGood(attached["KernelCaps"], "KernelCaps" in attached);
       const provenGood = (entry: { readonly property: LifecycleProperty; readonly live: boolean; readonly fromVerify: boolean }): boolean =>
         capGood && entry.property === "cap-drop" && entry.live && !entry.fromVerify;
-      // F-2/F-3/F-4: fail closed on missing live evidence. Engine-reported
-      // Running===false alone never waives a live failure (the inspect is
-      // engine-controlled, and an unevidenced/partial attached placeholder
-      // must never erase a failure): a stopped survivor without host live
-      // proof is removed, not adopted. `evidenced` is retained only as the
-      // documented classification; it no longer waives anything.
-      void evidenced;
-      void explicitlyStopped;
-      const waived = (_entry: { readonly property: LifecycleProperty; readonly live: boolean; readonly fromVerify: boolean }): boolean => false;
-      const waivedLive = entries.some(waived);
-      const failed = entries.filter((entry) => !provenGood(entry) && !waived(entry)).map((entry) => entry.property);
-      return { cause: failed[0], waivedLive };
+      const failed = entries.filter((entry) => !provenGood(entry)).map((entry) => entry.property);
+      return failed[0];
     } catch (error: unknown) {
-      return { cause: asRealmError(error).code, waivedLive: false };
+      return asRealmError(error).code;
     }
   }
 
@@ -889,4 +732,4 @@ export class DriverLifecycle {
   }
 }
 
-import { LIVE_VERIFY_PROPERTIES, isExplicitlyStoppedInspect, codeOf, asRealmError, bounded, removeSecretPlan, listRealmVolumes, scratchVolumeOfSandbox, orphanVolumesOf, reportSurvivor, isRecord, postCreateFailures, carriesSandboxLabels, isSandboxOwned, namedAs, sandboxDirOf, sandboxDirExists, removeTree, assertSecretRoot } from "./lifecycle-helpers.js";
+import { LIVE_VERIFY_PROPERTIES, codeOf, asRealmError, bounded, removeSecretPlan, listRealmVolumes, scratchVolumeOfSandbox, orphanVolumesOf, reportSurvivor, isRecord, postCreateFailures, carriesSandboxLabels, isSandboxOwned, namedAs, sandboxDirOf, sandboxDirExists, removeTree, assertSecretRoot } from "./lifecycle-helpers.js";

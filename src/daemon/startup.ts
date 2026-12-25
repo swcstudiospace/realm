@@ -268,13 +268,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // without default-parameter semantics would propagate undefined as
         // NaN comparisons and silently prune nothing while reporting 0.
         const pruned = pruneFn.call(deps.store, Date.now(), QUARANTINE_RETENTION_MS, {
-          // Only the reserved prune deadline counts: a prune truncated by its
-          // entry bound or internal cap, inside this share, is not a budget miss.
           onTruncated: () => {
-            // F-7: entry-bound/internal-cap truncation inside the reserved
-            // share is progress, not a budget miss: record truncation for
-            // reporting, but only the caller-deadline check below (which
-            // sets hitDeadline) counts STARTUP_BUDGET_EXCEEDED.
+            // F-2: ANY truncation (caller deadline, entry bound or internal
+            // cap) leaves stale traces for a later start; the post-call
+            // check below counts it as STARTUP_BUDGET_EXCEEDED.
             pruneState.truncated = true;
           },
           isPastDeadline: () => {
@@ -300,7 +297,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-6/F-10: ANY truncation (caller deadline, entry bound or internal
         // cap) leaves stale traces for a later start, so it is reported as a
         // STARTUP_BUDGET_EXCEEDED failure, never a complete successful prune.
-        if (pruneState.hitDeadline) {
+        if (pruneState.hitDeadline || pruneState.truncated) {
           failures += 1;
           failureCodes.push("STARTUP_BUDGET_EXCEEDED");
         }
@@ -532,7 +529,14 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           unattributedTempFiles += 1;
           return;
         }
-        if (seenOkPaths.has(pathKey) || (identityKey !== undefined && seenOkPaths.has(identityKey))) return;
+        // F-3: dedupe per outcome, not per path: an ok line followed by a
+        // CLEANUP_FAILED line for the same path (audit landed, unlink then
+        // failed, file retained) must still append the correction line.
+        // Cross-scope repeats of the same outcome dedupe; distinct
+        // ok/failure outcomes for one attempt do not.
+        const outcomePathKey = `${pathKey}:${entry.outcome}`;
+        const outcomeIdentityKey = identityKey !== undefined ? `${identityKey}:${entry.outcome}` : undefined;
+        if (seenOkPaths.has(outcomePathKey) || (outcomeIdentityKey !== undefined && seenOkPaths.has(outcomeIdentityKey))) return;
         // Record the dedupe key only after the audit line lands: a refused line
         // keeps the file in this scope, so a second scope must retry the audit
         // (and attribution) instead of deduping it away unaudited.
@@ -543,8 +547,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           path: entry.path,
           bytes: entry.bytes,
         });
-        seenOkPaths.add(pathKey);
-        if (identityKey !== undefined) seenOkPaths.add(identityKey);
+        seenOkPaths.add(outcomePathKey);
+        if (outcomeIdentityKey !== undefined) seenOkPaths.add(outcomeIdentityKey);
       };
       const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
         now: deps.now(),
