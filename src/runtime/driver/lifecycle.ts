@@ -680,6 +680,7 @@ export class DriverLifecycle {
         if (!present) return false;
         if (isRaw) {
           if (isRecord(value)) {
+            if (Object.keys(value).length === 0) return false;
             const completeGoodRaw = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every(
               (fieldName) => typeof value[fieldName] === "string" && /^0+$/.test(value[fieldName] as string),
             );

@@ -206,11 +206,13 @@ function pastDeadline(state: SweepState): boolean {
   // performance.now budget, so a fake clock that never advances cannot
   // disable the deadlineMs safety net (and vice versa).
   if (state.deadlineAt !== undefined && state.monotonicNow !== undefined) {
+    let monotonicPast = false;
     try {
-      return state.monotonicNow() >= state.deadlineAt;
+      monotonicPast = state.monotonicNow() >= state.deadlineAt;
     } catch {
       return true;
     }
+    if (monotonicPast) return true;
   }
   if (performance.now() - state.startedAt >= state.deadlineMs) return true;
   return false;

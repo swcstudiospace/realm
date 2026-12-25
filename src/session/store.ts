@@ -593,7 +593,7 @@ export class SessionStore {
       } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
       // F-8: a bound-truncated prune is distinguishable from a complete one
       // only through this callback; the removed count alone cannot say so.
-        if (truncated || examined >= maxEntries) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
+        if (truncated) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
       return removed;
     } catch (error: unknown) {
       // F-4: a scan failure must surface as counted failure, not success with a

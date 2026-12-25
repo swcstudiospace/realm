@@ -127,7 +127,7 @@ function isRealmSocketName(name: string): boolean {
   // a -, _ or . boundary (driver-renamed.sock). A bare prefix would qualify
   // unrelated sockets such as driver2.sock, realms.sock or controlled.sock --
   // and myrealm.sock -- and bridge two stacks into one.
-  if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME) return true;
+  if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME || name === "realm.sock") return true;
   if (!name.endsWith(".sock")) return false;
   const stem = name.slice(0, -".sock".length);
   // F-43: the generic realm- prefix qualified unrelated sockets such as
@@ -280,6 +280,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
       if (last !== undefined) records[records.length - 1] = `${last}\n${line}`;
     }
   }
+  const ambiguousInodes = new Set<string>();
   for (const line of records) {
     // Greedy remainder after exactly one separator: trailing spaces in the
     // path are preserved, and a path joined from continuation lines is used
@@ -292,6 +293,12 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     // Truncated-fragment bridging is prevented by the strict RECORD_START
     // joining above, not by dropping newline paths.
     if (inode === undefined || path === undefined || path === "" || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {
+      continue;
+    }
+    if (ambiguousInodes.has(inode)) continue;
+    if (paths.has(inode)) {
+      paths.delete(inode);
+      ambiguousInodes.add(inode);
       continue;
     }
     paths.set(inode, path);

@@ -751,8 +751,9 @@ export function sweepRootsOf(
   // splices (keyed on realPath) could drop belonging to a different root.
   const seenCandidates = new Set<string>();
   const candidates = rawCandidates.filter((candidate) => {
-    if (seenCandidates.has(candidate)) return false;
-    seenCandidates.add(candidate);
+    const canonical = canonicalOr(candidate);
+    if (seenCandidates.has(canonical)) return false;
+    seenCandidates.add(canonical);
     return true;
   });
   const bound: PinnedRoot[] = [];
