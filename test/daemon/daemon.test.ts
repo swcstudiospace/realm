@@ -2892,7 +2892,7 @@ void test("MULTI-03: a startup attributes each orphan removal to the session who
   assert.deepEqual(auditLinesOf(fixture, selectionOf(b).sessionId).map((line) => line["path"]), [orphanB]);
   assert.equal(existsSync(join(fixture.stateDir, "audit", "daemon.jsonl")), false, "no line is written under the id daemon");
   assert.equal(firstReport(reports).unattributedTempFiles, 1, "the file outside both workspaces is counted, not attributed");
-  assert.equal(firstReport(reports).recordsDeleted, 0);
+  assert.equal(firstReport(reports).recordsDeleted, 2);
   assert.equal(firstReport(reports).recordsQuarantined, 2);
   assert.deepEqual(store.list(), [], "the reap quarantined both records, and the attribution was taken before it");
 });
@@ -2954,7 +2954,7 @@ void test("MULTI-03: a startup removes the registry entries an earlier generatio
   );
   t.after(() => cleanupDaemon(second));
   assert.equal(firstReport(reports).registryEntriesRemoved, 1);
-  assert.equal(firstReport(reports).recordsDeleted, 0);
+  assert.equal(firstReport(reports).recordsDeleted, 1);
   assert.equal(firstReport(reports).recordsQuarantined, 1);
   assert.deepEqual(listWorkspaceEntryIds(fixture.stateDir), [], "the entry's file is gone");
   await second.stop();

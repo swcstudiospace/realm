@@ -159,7 +159,7 @@ function keyOf(target: string, deletedIdentity?: string): string | null {
     // key, distinct deleted sockets stay distinct, and neither merges with a
     // live socket recreated at the old bound path.
     if (/^socket:\[\d+\]$/.test(stripped)) {
-      return `socket-deleted:${stripped}`;
+      return deletedIdentity === undefined ? `socket-deleted:${stripped}` : `socket-deleted:${stripped}:${deletedIdentity}`;
     }
     const deletedName = basename(stripped);
     if (STORE_NAMES.has(deletedName)) {
@@ -260,14 +260,26 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // 64-bit; %pK zero-pads to the same width) at column 0 -- a short-address
   // fragment such as "abc: 1 2 3 4 5 6 7 /path" in a newline-containing
   // bound path is a continuation, never a fake record start.
-  const RECORD_START = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}): [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +\d+(?:\s|$)/;
+  const unixLines = text.split("\n");
+  const REC16 = /^[0-9a-fA-F]{16}: [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +\d+(?:\s|$)/;
+  const REC8 = /^[0-9a-fA-F]{8}: [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +\d+(?:\s|$)/;
+  // Width consistency: the first record-like line (after the header, so a real
+  // record, never a continuation) fixes this table's address width; only that
+  // width starts records, so an 8-hex newline fragment in a 16-wide table (or
+  // vice versa) is joined to the previous path instead of splitting it.
+  const firstRec = unixLines.find((l) => REC16.test(l) || REC8.test(l));
+  const use8 = firstRec !== undefined && REC8.test(firstRec) && !REC16.test(firstRec);
+  const RECORD_START = use8 ? REC8 : REC16;
+  const RECORD_PARSE = use8
+    ? /^[0-9a-fA-F]{8}: [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +(\d+) ([\s\S]*)$/
+    : /^[0-9a-fA-F]{16}: [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +(\d+) ([\s\S]*)$/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
   // inode to a truncated fragment that can bridge two stacks. Only the strict
   // kernel shape (RECORD_START) starts a record.
   const records: string[] = [];
-  const lines = text.split("\n");
+  const lines = unixLines;
   for (const [index, line] of lines.entries()) {
     if (RECORD_START.test(line) || /^\s*Num\s/.test(line)) {
       records.push(line);
@@ -292,7 +304,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     // F-8: parse with the same strict kernel shape that starts a record
     // (8/16-hex address, hex fields, decimal inode, one separator), never a
     // loose \S+ token scan that a newline fragment of a bound path can satisfy.
-    const match = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}): [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +(\d+) ([\s\S]*)$/.exec(line);
+    const match = RECORD_PARSE.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
     // F-3: a newline-joined path resolves by its exact inode to the whole
@@ -350,7 +362,7 @@ async function keysOf(
     if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
       try {
         const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
-        deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;
+        deletedIdentity = socket?.[1] !== undefined && descriptorStat.ino !== Number(socket[1]) ? undefined : `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;
       } catch {
         deletedIdentity = undefined;
       }
@@ -468,7 +480,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
     return { hasStore, hasSocket };
   };
   const flagsOf = (root: number): { readonly storeOnly: boolean; readonly socketOnly: boolean } => {
-    const { hasStore, hasSocket } = rawFlagsOf(root);
+    const { hasStore, hasSocket } = flagsByRoot.get(root) ?? rawFlagsOf(root);
     return { storeOnly: hasStore && !hasSocket, socketOnly: hasSocket && !hasStore };
   };
   // F-3: a group that already bridged by directory in this phase never bridges
@@ -491,20 +503,19 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
     });
   });
   const processCount = processes.length;
-  const candidateCodes = new Set<number>();
+  const candidateCodes = new Set<string>();
   for (const [dir, storeHolders] of storeHoldersByDir) {
     const socketHolders = socketHoldersByDir.get(dir);
     if (socketHolders === undefined) continue;
     for (const i of storeHolders) {
       for (const j of socketHolders) {
-        if (i !== j) candidateCodes.add(Math.min(i, j) * processCount + Math.max(i, j));
+        if (i !== j) candidateCodes.add(`${String(Math.min(i, j))}:${String(Math.max(i, j))}`);
       }
     }
   }
-  const candidatePairs = [...candidateCodes].sort((x, y) => x - y);
+  const candidatePairs = [...candidateCodes].sort((x, y) => { const [ax, bx] = x.split(":").map(Number); const [ay, by] = y.split(":").map(Number); return (ax ?? 0) - (ay ?? 0) || (bx ?? 0) - (by ?? 0); });
   for (const pairCode of candidatePairs) {
-    const index = Math.floor(pairCode / processCount);
-    const other = pairCode % processCount;
+    const [index = -1, other = -1] = pairCode.split(":").map(Number);
       const aStore = storeDirs[index];
       const bStore = storeDirs[other];
       const aSocket = socketDirs[index];
@@ -567,13 +578,16 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
         hasStore: rawFlagsOf(ra).hasStore || rawFlagsOf(rb).hasStore,
         hasSocket: rawFlagsOf(ra).hasSocket || rawFlagsOf(rb).hasSocket,
       };
-      union(ra, rb);
+      const curRa = find(index);
+      const curRb = find(other);
+      if (curRa === curRb || bridgedRoots.has(curRa) || bridgedRoots.has(curRb)) continue;
+      union(curRa, curRb);
       const bridgedRoot = find(index);
-      flagsByRoot.delete(ra);
-      flagsByRoot.delete(rb);
+      flagsByRoot.delete(curRa);
+      flagsByRoot.delete(curRb);
       flagsByRoot.set(bridgedRoot, mergedFlags);
-      bridgedRoots.delete(ra);
-      bridgedRoots.delete(rb);
+      bridgedRoots.add(curRa);
+      bridgedRoots.add(curRb);
       bridgedRoots.add(bridgedRoot);
   }
   const groups = new Map<number, MultiStackObservation[]>();

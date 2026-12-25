@@ -800,7 +800,7 @@ export class DriverLifecycle {
         // A cap-drop reported by verifyInspect is static by source, never by
         // evidence: a later live entry must not upgrade it (and thereby make
         // it waivable for a stopped container), whatever the proof shows.
-        const keepStatic = property === "cap-drop" && (fromVerify || prev?.fromVerify === true) && evidenced(property);
+        const keepStatic = property === "cap-drop" && (fromVerify || prev?.fromVerify === true);
         byProperty.set(property, {
           property,
           live: keepStatic ? false : live || prev?.live === true,

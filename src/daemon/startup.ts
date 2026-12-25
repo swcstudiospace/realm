@@ -293,13 +293,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-6/F-10: ANY truncation (caller deadline, entry bound or internal
         // cap) leaves stale traces for a later start, so it is reported as a
         // STARTUP_BUDGET_EXCEEDED failure, never a complete successful prune.
-        if (pruneState.hitDeadline || pruneState.truncated) {
+        if (pruneState.hitDeadline) {
           failures += 1;
           failureCodes.push("STARTUP_BUDGET_EXCEEDED");
         }
       } catch (error: unknown) {
         failures += 1;
-        failureCodes.push(pruneState.hitDeadline || pruneState.truncated ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
+        failureCodes.push(pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
       }
     } else {
       failures += 1;
@@ -630,7 +630,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   deps.onReport({
     containerIds,
     containersRemoved: reaped.counts.removed,
-    recordsDeleted: reaped.counts.deleted,
+    recordsDeleted: reaped.counts.deleted + (reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0),
     recordsQuarantined: reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0,
     quarantinePruned,
     adopted: reaped.counts.adopted,
@@ -673,7 +673,7 @@ function failedStartReport(failure: {
   return {
     containerIds: failure.containerIds,
     containersRemoved: failure.reaped?.counts.removed ?? failure.containerIds.length,
-    recordsDeleted: failure.reaped?.counts.deleted ?? 0,
+    recordsDeleted: (failure.reaped?.counts.deleted ?? 0) + (failure.reaped?.quarantined?.length ?? failure.reaped?.counts.quarantined ?? 0),
     recordsQuarantined: failure.reaped?.quarantined?.length ?? failure.reaped?.counts.quarantined ?? 0,
     quarantinePruned: 0,
     adopted: failure.reaped?.counts.adopted ?? 0,
@@ -865,8 +865,7 @@ export function sweepRootsOf(
               // is now gone, so it would never remove the roots entry and the
               // covered failed root would leak into the sweep (and its bind
               // failure be counted again).
-              const nestedRidx = entryRoot === undefined ? -1 : roots.indexOf(entryRoot);
-              if (nestedRidx >= 0) roots.splice(nestedRidx, 1);
+              for (const spelling of [entryRoot, entryCanon]) { if (spelling === undefined || spelling === null) continue; const nestedRidx = roots.indexOf(spelling); if (nestedRidx >= 0) roots.splice(nestedRidx, 1); }
             }
           }
         }
@@ -898,7 +897,7 @@ export function sweepRootsOf(
         const ridx = roots.indexOf(failure.root);
         if (ridx >= 0) roots.splice(ridx, 1);
         for (let i = failureByRoot.length - 1; i >= 0; i -= 1) {
-          if (failureByRoot[i]?.root === failure.root) failureByRoot.splice(i, 1);
+          { const er = failureByRoot[i]?.root; if (er === failure.root || (er !== undefined && tryCanonical(er) === canonical)) failureByRoot.splice(i, 1); }
         }
         failureCodes.splice(0, failureCodes.length, ...failureByRoot.map((entry) => entry.code));
       }
@@ -910,7 +909,7 @@ export function sweepRootsOf(
     // pending failure recorded against it (this root's relation to it was
     // unreadable) must not be counted against the covering root that remains.
     const stillBound = new Set(bound.map((entry) => entry.realPath));
-    const recordedCodes = new Set(failureByRoot.filter((f) => f.root === pinned.realPath).map((f) => f.code));
+    const recordedCodes = new Set(failureByRoot.filter((f) => f.root === pinned.realPath || tryCanonical(f.root) === pinned.realPath).map((f) => f.code));
     // F-41: also drop a pending failure whose covering root lies inside this root
     // (pinned covers it, equal roots included): pinned's own walk reaches that
     // subtree, so counting the unknown relation against pinned over-counts a

@@ -204,6 +204,8 @@ export class SessionStore {
       // hard link, the new inode for an EXDEV copy), so a later cleanup unlinks only
       // that copy -- never a replacement trace another quarantine left at destVia.
       let destIdentity: { readonly dev: number; readonly ino: number } | undefined;
+      const readAllOpened = (): Buffer => { const chunks: Buffer[] = []; let off = 0; for (;;) { const chunk = Buffer.alloc(65_536); const n = readSync(opened.fd, chunk, 0, chunk.length, off); if (n <= 0) break; chunks.push(chunk.subarray(0, n)); off += n; } return Buffer.concat(chunks); };
+      const sourceHashAtLink = sha256Hex(readAllOpened());
       for (let attempt = 0; attempt < MAX_QUARANTINE_ATTEMPTS; attempt += 1) {
         // The retry separator is '~', outside the session-id charset, so a retry
         // trace can never be mistaken for a legitimate id ending in -<digits>.
@@ -381,6 +383,13 @@ export class SessionStore {
           sourceAgain.ctimeMs !== sourceStat.ctimeMs
         ) {
           unlinkDestIfOurs();
+          throw makeRealmError("LOCK_CONFLICT");
+        }
+      }
+      if (copiedBytes === undefined) {
+        const nowStat = fstatSync(opened.fd);
+        if (sha256Hex(readAllOpened()) !== sourceHashAtLink || nowStat.size !== sourceStat.size || nowStat.mtimeMs !== sourceStat.mtimeMs) {
+          dropDestAndRestoreSourceMode();
           throw makeRealmError("LOCK_CONFLICT");
         }
       }
@@ -685,7 +694,7 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     }
     const named = lstatIfPresent(via);
     if (named === null || named.dev !== dev || named.ino !== ino || named.mtimeMs !== opened.mtimeMs || named.ctimeMs !== opened.ctimeMs) return false;
-    const trash = join(dirname(via), `.prune-${randomUUID()}`);
+    const trash = join(dirname(via), `.prune-${randomUUID()}${RECORD_SUFFIX}`);
     let movedAway = false;
     // On any post-rename failure, put the file back at its original name
     // (when that name is still free) rather than stranding it under the
