@@ -789,10 +789,32 @@ export class DriverLifecycle {
                 entry !== null &&
                 !(typeof entry === "string" && entry.trim() === ""),
             );
+          // Bad cap evidence under any KernelCaps spelling in either source counts: a live failure plus a non-complete-good record (or non-record) under any spelling is fail-closed even when both exact-spelling records read as complete-good. A complete all-zero record is good proof, never evidence.
+          const anyBadCapEvidence = (source: Readonly<Record<string, unknown>>): boolean =>
+            Object.entries(source).some(([name, value]) => {
+              if (!/^kernelcaps$/i.test(name)) return false;
+              if (Array.isArray(value)) return true;
+              if (!isRecord(value)) return typeof value === "string" ? value.trim() !== "" : value !== undefined && value !== null;
+              const hasCapField = Object.entries(value).some(
+                ([fieldName, entry]) =>
+                  /^cap(?:inh|prm|eff|bnd|amb)$/i.test(fieldName) &&
+                  entry !== undefined &&
+                  entry !== null &&
+                  !(typeof entry === "string" && entry.trim() === ""),
+              );
+              if (!hasCapField) return false;
+              const isZeroMask = (entry: unknown): boolean => typeof entry === "string" && /^0+$/.test(entry.trim());
+              const completeGood =
+                ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every((fieldName) => isZeroMask(value[fieldName])) &&
+                Object.entries(value).every(([fieldName, entry]) => !/^cap(?:inh|prm|eff|bnd|amb)$/i.test(fieldName) || isZeroMask(entry));
+              return !completeGood;
+            });
+          const liveCapDrop = liveCapabilityFailures(attached).includes("cap-drop");
           return (
             capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) ||
             capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect) ||
-            (attachedHasCapField && liveCapabilityFailures(attached).includes("cap-drop"))
+            (attachedHasCapField && liveCapDrop) ||
+            (liveCapDrop && (anyBadCapEvidence(attached) || anyBadCapEvidence(inspect)))
           );
         }
         const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;

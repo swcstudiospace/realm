@@ -609,7 +609,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // from the sweep result shape (depthTruncatedRoots included).
       const sweptBounded: TempSweepResult =
         boundedRoots.length === 0 || boundedDeadlineMs === 0
-          ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedRoots.length > 0 && boundedDeadlineMs === 0 ? ["STARTUP_BUDGET_EXCEEDED"] : []) }
+          ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedDeadlineMs === 0 ? ["STARTUP_BUDGET_EXCEEDED"] : []) }
           : sweepOrphanTempFiles(boundedRoots, {
               // (bounded scope) deadlineAt above reserves the audit share
               now: deps.now(),
