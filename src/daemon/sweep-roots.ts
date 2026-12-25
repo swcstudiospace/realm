@@ -3,7 +3,7 @@
 // canonical spelling, with the catalogue code of each failure met on the way.
 
 import { lstatSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, normalize } from "node:path";
 import type { ErrorCode } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { bindRoot, isInsideRoot, type PinnedRoot } from "../fs/root.js";
@@ -45,7 +45,7 @@ export function sweepRootsOf(
     // cannot collide with a resolvable candidate's canonical spelling),
     // never by canonicalOr's parent+basename fallback, which two distinct
     // absent roots through different symlinked parents can share.
-    const key = canonical !== null ? `canon:${canonical}` : `raw:${candidate}`;
+    const key = canonical !== null ? `canon:${canonical}` : `raw:${normalize(candidate)}`;
     if (seenCandidates.has(key)) return false;
     seenCandidates.add(key);
     return true;
@@ -213,9 +213,9 @@ export function canonicalOr(candidate: string): string {
     // real parent share one key (parent realpath + basename), instead of
     // each counting a separate bind failure.
     try {
-      return join(realpathSync(dirname(candidate)), basename(candidate));
+      return join(realpathSync(dirname(normalized)), basename(normalized));
     } catch {
-      return candidate;
+      return normalized;
     }
   }
 }

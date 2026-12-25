@@ -8,7 +8,7 @@ import { isAbsolute, relative, sep } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { reconcileAuditLogs } from "../audit/reconcile.js";
 import type { Policy, SessionRecord } from "../contract/validate.js";
-import { makeRealmError, type ErrorCode } from "../core/errors.js";
+import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { withTimeout } from "../core/timeout.js";
 import { DEFAULT_SWEEP_DEADLINE_MS, ORPHAN_TEMP_MIN_AGE_MS, sweepOrphanTempFiles, type TempSweepAuditEntry } from "../fs/temp-sweep.js";
@@ -281,7 +281,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-7: a void-returning pruneQuarantine double (Partial store seam,
         // JS caller) pruned nothing we can count; treat undefined as 0
         // instead of failing maintenance where an absent prune counts none.
-        if (pruned !== undefined && (typeof pruned !== "number" || !Number.isFinite(pruned) || pruned < 0)) throw makeRealmError("SCHEMA_INVALID");
+        if (pruned !== undefined && (typeof pruned !== "number" || !Number.isInteger(pruned) || pruned < 0)) throw makeRealmError("SCHEMA_INVALID");
         quarantinePruned = pruned ?? 0;
         // F-6/F-10: ANY truncation (caller deadline, entry bound or internal
         // cap) leaves stale traces for a later start, so it is reported as a
@@ -292,7 +292,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         }
       } catch (error: unknown) {
         failures += 1;
-        failureCodes.push(pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
+        failureCodes.push(error instanceof RealmError ? error.code : pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
       }
     } else {
       // Already past the prune share (reap consumed it, or a zero/tiny
@@ -453,9 +453,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     sweepRootList = [...fullRoots.roots, ...boundedRoots];
     // A root present in both scopes fails to bind only once: count a ceiling failureCode
     // only for a root the full scope does not already carry.
-    const fullFailureRoots = new Set(fullRoots.failureByRoot.map((failure) => canonicalOr(failure.root)));
+    const failureKeyOf = (root: string): string => tryCanonical(root) ?? `raw:${root}`;
+    const fullFailureRoots = new Set(fullRoots.failureByRoot.map((failure) => failureKeyOf(failure.root)));
     const ceilingFailureCodes = ceilingRoots.failureByRoot
-      .filter((failure) => !coveredByFull(failure.root) && !fullFailureRoots.has(canonicalOr(failure.root)))
+      .filter((failure) => !coveredByFull(failure.root) && !fullFailureRoots.has(failureKeyOf(failure.root)))
       .map((failure) => failure.code);
     failures += fullRoots.failureCodes.length + ceilingFailureCodes.length;
     failureCodes.push(...fullRoots.failureCodes, ...ceilingFailureCodes);
@@ -479,6 +480,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // never the spent shared deadline's 0, so its roots are walked or named
       // unfinished instead of silently receiving no time.
       const seenOkPaths = new Set<string>();
+      const unattributedByPath = new Map<string, string>();
       const audit = (entry: TempSweepAuditEntry): void => {
         // F-16: dedupe every outcome by path across scopes, not only "ok":
         // a path attempted in both scopes (exclusion mismatch) must not
@@ -497,11 +499,11 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // canonical path as well as identity: an ok plus its CLEANUP_FAILED
         // (in either scope/order) counts once, not twice.
         const pathKey = `path:${canonPath}`;
-        const keys = identityKey === undefined ? [pathKey] : [pathKey, identityKey];
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
-          if (keys.some((k) => seenOkPaths.has(k))) return;
-          for (const k of keys) seenOkPaths.add(k);
+          const priorIdentity = unattributedByPath.get(pathKey);
+          if (priorIdentity !== undefined && (identityKey === undefined || priorIdentity === identityKey)) return;
+          unattributedByPath.set(pathKey, identityKey ?? priorIdentity ?? "");
           unattributedTempFiles += 1;
           return;
         }
@@ -542,7 +544,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       const boundedDeadlineAt = boundedNow + boundedDeadlineMs;
       const sweptBounded =
         boundedRoots.length === 0 || boundedDeadlineMs === 0
-          ? { removed: [], truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: [] as readonly ErrorCode[] }
+          ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedRoots.length > 0 && boundedDeadlineMs === 0 ? ["STARTUP_BUDGET_EXCEEDED"] : []) as readonly ErrorCode[] }
           : sweepOrphanTempFiles(boundedRoots, {
               now: deps.now(),
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
@@ -774,7 +776,7 @@ function ownerOfPath(owners: readonly RecordOwner[], path: string): string | und
   return best?.sessionId;
 }
 
-import { canonicalOr, sweepRootsOf, tryCanonical, type SweepRoots } from "./sweep-roots.js";
+import { sweepRootsOf, tryCanonical, type SweepRoots } from "./sweep-roots.js";
 
 export { sweepRootsOf, type SweepRoots };
 // The notice text (D-1404): present only when the startup maintenance destroyed a container or a session record, or adopted a

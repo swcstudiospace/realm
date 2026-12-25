@@ -701,8 +701,7 @@ export class DriverLifecycle {
               /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
               entry !== undefined &&
               entry !== null &&
-              !(typeof entry === "string" && (entry.trim() === "" || /^0+$/.test(entry.trim()))) &&
-              entry !== 0,
+              !(typeof entry === "string" && entry.trim() === ""),
           );
           if (!hasCapField) return false;
           // A complete all-zero record is good proof, not evidence of failure: it must

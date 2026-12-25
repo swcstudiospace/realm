@@ -290,7 +290,8 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   const widthCounts = new Map<string, number>();
   for (const e of afterHeaderMatches) { const k = e.match?.slice(1).map((s) => s.length).join(",") ?? ""; widthCounts.set(k, (widthCounts.get(k) ?? 0) + 1); }
   const bestWidths = [...widthCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-  const firstMatch = afterHeader ?? afterHeaderMatches[0]?.match ?? afterHeaderMatches.find((e) => bestWidths !== undefined && e.match?.slice(1).map((s) => s.length).join(",") === bestWidths)?.match ?? looseMatches[0]?.match;
+  const majorityMatch = bestWidths === undefined ? undefined : afterHeaderMatches.find((e) => e.match?.slice(1).map((s) => s.length).join(",") === bestWidths)?.match;
+  const firstMatch = headerIdx >= 0 ? (afterHeader ?? afterHeaderMatches[0]?.match ?? majorityMatch) : (majorityMatch ?? looseMatches[0]?.match);
   const widths = firstMatch != null ? firstMatch.slice(1).map((s) => s.length) : [16, 8, 8, 8, 4, 2];
   const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
   const fieldsShape = `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`;
@@ -392,7 +393,7 @@ async function keysOf(
         // socket inode is a different namespace (and recyclable), so a
         // stat ino unequal to it is still this holder's identity, shared
         // by every holder of the same deleted socket.
-        deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;
+        deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}:${String(Math.round(descriptorStat.ctimeMs))}:${String(Math.round(descriptorStat.birthtimeMs))}`;
       } catch {
         deletedIdentity = undefined;
       }
@@ -522,9 +523,18 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // Stack processes are few (gateway/driver/daemon instances), so the
   // all-pairs pass is cheap; non-bridging pairs skip on flags/dirs.
   const candidateCodes = new Set<string>();
-  for (let i = 0; i < processes.length; i += 1) {
-    for (let j = i + 1; j < processes.length; j += 1) {
-      candidateCodes.add(`${String(i)}:${String(j)}`);
+  {
+    const storeHolders = new Map<string, number[]>();
+    const socketHolders = new Map<string, number[]>();
+    processes.forEach((process, index) => {
+      for (const dir of storeDirsOf(process.keys)) storeHolders.set(dir, [...(storeHolders.get(dir) ?? []), index]);
+      for (const dir of socketDirsOf(process.keys)) socketHolders.set(dir, [...(socketHolders.get(dir) ?? []), index]);
+    });
+    for (const [dir, stores] of storeHolders) {
+      for (const a of stores) for (const b of socketHolders.get(dir) ?? []) {
+        if (a === b) continue;
+        candidateCodes.add(a < b ? `${String(a)}:${String(b)}` : `${String(b)}:${String(a)}`);
+      }
     }
   }
   const candidatePairs = [...candidateCodes].sort((x, y) => { const [ax, bx] = x.split(":").map(Number); const [ay, by] = y.split(":").map(Number); return (ax ?? 0) - (ay ?? 0) || (bx ?? 0) - (by ?? 0); });
@@ -660,7 +670,7 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
       let effectivePath = path;
       let name = basename(effectivePath);
       if (!isRealmSocketName(name)) {
-        const strippedPath = path.replace(/:(?:\d+:\d+|unscoped:\d+)$/, "");
+        const strippedPath = path.replace(/:(?:\d+:\d+(?::\d+){0,2}|unscoped:\d+)$/, "");
         if (strippedPath !== path && isRealmSocketName(basename(strippedPath))) {
           effectivePath = strippedPath;
           name = basename(effectivePath);

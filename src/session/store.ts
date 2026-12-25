@@ -362,7 +362,7 @@ export class SessionStore {
       if (destVia === "") throw makeRealmError("CLEANUP_FAILED");
       // Unlink destVia only while it is still the copy this attempt created.
       const unlinkDestIfOurs = (): boolean => {
-        if (destIdentity === undefined) return true;
+        if (destIdentity === undefined) return false;
         // Only unlink while still our inode (opened O_NOFOLLOW); never fall back
         // to an unconditional by-name unlink on a transient identity failure.
         if (unlinkIfIdentity(destVia, destIdentity.dev, destIdentity.ino)) return true;
@@ -523,14 +523,15 @@ export class SessionStore {
           if (copiedBytes === undefined) {
             const destNowNamed = lstatIfPresent(destVia);
             if (destIdentity === undefined || destNowNamed === null || destNowNamed.dev !== destIdentity.dev || destNowNamed.ino !== destIdentity.ino) throw makeRealmError("LOCK_CONFLICT");
+            if (lstatIfPresent(sourceVia) !== null) throw makeRealmError("LOCK_CONFLICT");
             linkSync(destVia, sourceVia);
-            try { futimesSync(opened.fd, sourceStat.atime, sourceStat.mtime); } catch { /* times best effort */ }
             // F-12: source and dest share an inode, so loosening the mode
             // before dropping the dest name would leave a surviving
             // duplicate trace world-readable. Drop the dest name first;
-            // only then restore the source mode. If the drop fails,
-            // re-tighten the shared inode to 0600 instead.
+            // only then restore the source mode and original times. If the
+            // drop fails, re-tighten the shared inode to 0600 instead.
             if (unlinkDestIfOurs()) {
+              try { futimesSync(opened.fd, sourceStat.atime, sourceStat.mtime); } catch { /* times best effort */ }
               restoreSourceMode();
             } else {
               try { fchmodSync(opened.fd, 0o600); } catch { /* best effort */ }
@@ -783,7 +784,7 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     try {
       movedFd = openSync(trash, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     } catch {
-      if (!moveBack()) throw new Error("post-rename restore failed");
+      moveBack();
       return false;
     }
     try {
@@ -793,11 +794,11 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
       // one. Device, inode and mtime are rename-invariant and carry the
       // identity proof here.
       if (!moved.isFile() || moved.dev !== dev || moved.ino !== ino || (mtimeMs !== undefined && moved.mtimeMs !== mtimeMs)) {
-        if (!moveBack()) throw new Error("post-rename restore failed");
+        moveBack();
         return false;
       }
     } catch {
-      if (!moveBack()) throw new Error("post-rename restore failed");
+      moveBack();
       return false;
     } finally {
       try { closeSync(movedFd); } catch { /* best-effort close */ }
@@ -805,15 +806,14 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     try {
       unlinkSync(trash);
     } catch {
-      if (!moveBack()) throw new Error("post-rename restore failed");
+      moveBack();
       return false;
     }
     movedAway = false;
     return true;
-  } catch (error: unknown) {
-    // A failed rename-back strands the trace under .prune-* where
-    // listQuarantined never sees it: surface it instead of swallowing to false.
-    if (movedAway) throw error instanceof RealmError ? error : makeRealmError("CLEANUP_FAILED");
+  } catch {
+    // Boolean contract: callers treat failure as "not unlinked" and decide
+    // themselves; a stranded .prune-* trace is left for the retention prune.
     return false;
   } finally {
     try { closeSync(fd); } catch { /* best-effort close */ }
