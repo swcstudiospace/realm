@@ -20,12 +20,14 @@
 //
 // A restore keeps the workspace root directory (its device and inode never change), moves the root's entries aside into
 // a backup, writes a backed-up marker, moves the staged entries in, writes a committed marker, and deletes the backup. A
-// crash before the committed marker is undone by recovery. Without the backed-up marker, recovery moves the backup's
-// originals back. With it, every root entry is a staged entry, so recovery sets those aside before the originals return.
+// crash before the committed marker is undone by recovery (checkpoint-recovery.ts), which runs before the next sandbox
+// start and before the next stopped checkpoint operation. Recovery deletes no root entry: what is in the way of an
+// original is moved aside and kept.
 //
 // Durability. A snapshot syncs every copied file and directory before it publishes the manifest, and the manifest is
 // published whole (checkpoint-manifest.ts), so a crash leaves a checkpoint with no manifest, which recovery removes, or a
-// complete one. The restore commit marker is synced like the backed-up marker.
+// complete one. A restore syncs the staged copy and every directory it moves entries between before it writes the commit
+// marker, and only then removes the originals.
 //
 // A stop-free snapshot (`hot`, the boundary snapshot of a live session) skips the stopped-sandbox proof and the recovery of a
 // crashed restore (which moves entries in the workspace, so it needs a stopped sandbox). Its consistency is the stamp check
@@ -73,6 +75,14 @@ import { withTimeout } from "../core/timeout.js";
 import { errnoOf, verifyDescriptor } from "../fs/canonicalize.js";
 import { isInsideRoot, type PinnedRoot, verifyPinnedAt } from "../fs/root.js";
 import { acquireSessionLock, releaseSessionLock } from "./checkpoint-lock.js";
+import {
+  BACKED_UP_FILE,
+  BACKUP_DIR,
+  COMMITTED_FILE,
+  recoverInterruptedRestores,
+  STAGE_DIR,
+  WORK_DIR_PREFIX,
+} from "./checkpoint-recovery.js";
 import { checkpointDirOf, checkpointSessionDirOf, checkpointsDirOf } from "./paths.js";
 import type { QuotaLimits } from "../quotas/quotas.js";
 import type { SnapshotAdmission } from "../budgets/snapshot-admission.js";
@@ -97,11 +107,6 @@ const CHECKPOINT_OP_TIMEOUT_MS = 300_000;
 const PRIVATE_DIR_MODE = 0o700;
 const COPY_FILE_MODE = 0o600;
 export const TREE_DIR = "tree";
-const STAGE_DIR = "stage";
-const BACKUP_DIR = "backup";
-const COMMITTED_FILE = "committed";
-const BACKED_UP_FILE = "backed-up";
-const WORK_DIR_PREFIX = ".restore-";
 
 // The result of a committed operation. A cleanup that failed after the commit is a warning, one per failure, naming the
 // stable code and the path. It is empty when every cleanup succeeded.
@@ -232,12 +237,13 @@ async function takeSnapshot(request: SnapshotRequest): Promise<CheckpointResult>
 async function snapshotLocked(stateRoot: string, workspace: Workspace, checkpointDir: string, steps: Steps, request: SnapshotRequest): Promise<CheckpointResult> {
   const { quota, pair, admit, heldByLineage = false, checkpointId: realmSnapshotId } = request;
   const { pinned, sessionId, workspaceRoot, sandboxRunning, hot } = workspace;
+  let recovered: readonly string[] = [];
   if (hot) {
     // Recovery moves entries in the workspace, so a stop-free snapshot refuses while a crashed restore is unrecovered.
     await refuseUnrecoveredRestore(stateRoot, sessionId);
   } else {
     await requireSandboxStopped(sandboxRunning, sessionId);
-    await recoverSession(stateRoot, sessionId, pinned, workspaceRoot, steps);
+    recovered = await recoverSession(stateRoot, sessionId, pinned, steps);
   }
   await removePartialCheckpoint(checkpointDir);
   // The reservation runs outside the try below: a collision must not remove the checkpoint that already holds the id.
@@ -286,7 +292,7 @@ async function snapshotLocked(stateRoot: string, workspace: Workspace, checkpoin
   // The snapshot has committed, so the evictions the gate planned run now.
   const removeBounded = (path: string): Promise<void> => bounded(steps, removeDir(path));
   const evictionWarnings = await commitEvictions(stateRoot, sessionId, evictions, removeBounded);
-  return { manifest, warnings: [...scanNotes.map(noteWarning), ...evictionWarnings] };
+  return { manifest, warnings: [...recovered, ...scanNotes.map(noteWarning), ...evictionWarnings] };
 }
 
 // A stop-free snapshot does not run the recovery of a crashed restore: that recovery moves entries in the workspace, so it
@@ -330,7 +336,7 @@ async function restoreLocked(
   const { stateRoot } = request;
   const { pinned, sessionId, workspaceRoot, sandboxRunning } = workspace;
   await requireSandboxStopped(sandboxRunning, sessionId);
-  await recoverSession(stateRoot, sessionId, pinned, workspaceRoot, steps);
+  const recovered = await recoverSession(stateRoot, sessionId, pinned, steps);
 
   // The work directory sits beside the checkpoints, outside the root. It holds the staged copy and the backup.
   const workDir = join(
@@ -347,7 +353,8 @@ async function restoreLocked(
     }
     await makePrivateDir(stage);
     await makePrivateDir(backup);
-    await bounded(steps, copyTree(join(checkpointDir, TREE_DIR), stage));
+    await bounded(steps, syncDirectory(checkpointSessionDirOf(stateRoot, sessionId)));
+    await bounded(steps, copyTree(join(checkpointDir, TREE_DIR), stage, true));
     verifyPinnedAt(pinned, workspaceRoot);
     await requireSandboxStopped(sandboxRunning, sessionId);
     const staged = await bounded(steps, scanTree(stage));
@@ -364,7 +371,7 @@ async function restoreLocked(
   // The restored manifest matched and the commit marker is written, so the moved-aside originals are no longer needed.
   // The restore has committed, so a failed removal is a warning, not an error: the next operation removes the directory.
   const removal = await tryRemove(request.removeWorkDir ?? removeDir, workDir);
-  return { manifest: stored, warnings: removal === undefined ? [] : [`${removal.code}: ${workDir}`] };
+  return { manifest: stored, warnings: removal === undefined ? recovered : [...recovered, `${removal.code}: ${workDir}`] };
 }
 
 // Undoes a failed restore. Once every step has settled, the moved entries go back and the work directory is removed. A
@@ -413,56 +420,20 @@ async function settleUnderLock(
     : { manifest: result.manifest, warnings: [...result.warnings, `${release.error.code}: ${lockPath}`] };
 }
 
-// Recovers the work directories that a crashed operation left in the session's directory. Runs under the lock. A
-// work directory with the committed marker holds a finished restore, so only its leftovers are removed. Otherwise the
-// original tree returns first, and then the work directory is removed.
+// Undoes the restores a crashed operation left unfinished (checkpoint-recovery.ts) and removes their work directories and
+// those of finished restores. Runs under the lock, with the sandbox stopped. Returns one warning per set of entries moved
+// aside.
 async function recoverSession(
   stateRoot: string,
   sessionId: string,
   pinned: PinnedRoot,
-  workspaceRoot: string,
   steps: Steps,
-): Promise<void> {
-  const sessionDir = checkpointSessionDirOf(stateRoot, sessionId);
-  const workNames = (await readdir(sessionDir)).filter((name) => name.startsWith(WORK_DIR_PREFIX)).sort();
-  if (workNames.length === 0) {
-    return;
+): Promise<readonly string[]> {
+  const recovery = recoverInterruptedRestores(checkpointSessionDirOf(stateRoot, sessionId), pinned);
+  for (const workDir of recovery.workDirs) {
+    await bounded(steps, removeDir(workDir));
   }
-  verifyPinnedAt(pinned, workspaceRoot);
-  for (const name of workNames) {
-    const workDir = join(sessionDir, name);
-    const committed = await presentAt(join(workDir, COMMITTED_FILE));
-    if (!committed) {
-      await returnOriginalTree(workDir, pinned.realPath, steps);
-    }
-    await bounded(steps, rm(workDir, { recursive: true, force: true }));
-  }
-}
-
-// A crash leaves the original entries in the backup, and some restored entries in the root. Without the backed-up marker,
-// phase A was not finished and no restored entry is in the root, so a root entry is set aside only when its name is also
-// a backed-up original. With the marker, phase A had finished, so every root entry is a staged entry, and all of them are
-// set aside into the stage. Then every backed-up original moves back.
-async function returnOriginalTree(workDir: string, root: string, steps: Steps): Promise<void> {
-  const backup = join(workDir, BACKUP_DIR);
-  const stage = join(workDir, STAGE_DIR);
-  const backedUp = (await presentAt(backup)) ? await readdir(backup) : [];
-  const allBackedUp = await presentAt(join(workDir, BACKED_UP_FILE));
-  if (!allBackedUp && backedUp.length === 0) {
-    return;
-  }
-  await mkdir(stage, { recursive: true, mode: PRIVATE_DIR_MODE });
-  for (const name of await readdir(root)) {
-    if (!isExcludedRootEntry(name) && (allBackedUp || backedUp.includes(name))) {
-      await bounded(steps, rename(join(root, name), join(stage, name)));
-    }
-  }
-  // The marker goes before any original moves back: once an original is in the root, the root holds more than staged
-  // entries, and a marker left in place would make the next recovery set that original aside.
-  await bounded(steps, removeBackedUpMarker(workDir));
-  for (const name of backedUp) {
-    await bounded(steps, rename(join(backup, name), join(root, name)));
-  }
+  return recovery.setAside.map((path) => `interrupted restore undone; displaced entries kept: ${path}`);
 }
 
 async function swapEntries(
@@ -486,6 +457,8 @@ async function swapEntries(
     moved.movedOut.push(name);
     await bounded(steps, moveEntry(request.beforeMove, name, join(pinned.realPath, name), join(backup, name)));
   }
+  await bounded(steps, syncDirectory(backup));
+  await bounded(steps, syncDirectory(pinned.realPath));
   // Every root entry is in the backup now. The marker is durable before the first move into the root, so a crash after
   // this point leaves a marker that means the root holds only staged entries.
   await bounded(steps, writeDurableMarker(workDir, BACKED_UP_FILE));
@@ -493,6 +466,9 @@ async function swapEntries(
     moved.movedIn.push(name);
     await bounded(steps, moveEntry(request.beforeMove, name, join(stage, name), join(pinned.realPath, name)));
   }
+  // The moves are on disk before the commit marker is written, so a committed restore never loses an entry to a power cut.
+  await bounded(steps, syncDirectory(stage));
+  await bounded(steps, syncDirectory(pinned.realPath));
   await requireSandboxStopped(sandboxRunning, sessionId);
   const restored = await bounded(steps, scanTree(pinned.realPath, pinned));
   if (!sameEntries(restored.entries, stored.entries)) {
@@ -533,6 +509,8 @@ async function rollback(root: string, workDir: string, moved: MovedNames, steps:
     for (const [from, to] of originalsBack) {
       await moveIfPresent(from, to, steps);
     }
+    await bounded(steps, syncDirectory(root));
+    await bounded(steps, syncDirectory(backup));
   } catch (error) {
     if (error instanceof RealmError && error.code === "TOOL_TIMEOUT") {
       throw error;

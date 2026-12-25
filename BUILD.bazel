@@ -1,0 +1,301 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("@npm//:defs.bzl", "npm_link_all_packages")
+
+# Link the translated npm packages (see MODULE.bazel) into this package as
+# //:node_modules/<package> targets.
+npm_link_all_packages(name = "node_modules")
+
+exports_files([
+    "bazel/node_smoke.test.mjs",
+    "bazel/run_area_tests.mjs",
+    "bazel/run_scripts_tests.mjs",
+    "bazel/smoke_test.sh",
+])
+
+# Bazel smoke tests for the baseline. Real targets live next to their sources.
+sh_test(
+    name = "bazel_smoke",
+    srcs = ["bazel/smoke_test.sh"],
+    size = "small",
+)
+
+js_test(
+    name = "node_smoke",
+    entry_point = "bazel/node_smoke.test.mjs",
+    size = "small",
+)
+
+# The native Landlock launcher, compiled from its C source with the same
+# flags the repository's own build uses (scripts/build/build-launcher.mjs:
+# cc -O2 -Wall -Wextra), and placed at the exact path the compiled code
+# resolves through defaultLauncherPath(): src/host/confinement/landlock-launch,
+# beside landlock-rules.js (the repository build puts the binary in dist/ at
+# the same relative path).
+cc_binary(
+    name = "landlock_launch_cc",
+    srcs = ["src/host/confinement/landlock-launch/landlock-launch.c"],
+    copts = [
+        "-O2",
+        "-Wall",
+        "-Wextra",
+    ],
+)
+
+genrule(
+    name = "landlock_launch",
+    srcs = [":landlock_launch_cc"],
+    outs = ["dist/src/host/confinement/landlock-launch"],
+    cmd = "cp $< $@",
+)
+
+# eslint.config.js is part of the repository's `tsc --noEmit` type-check, so
+# it is type-checked here the same way, apart from the emitting compile below.
+ts_project(
+    name = "eslint_config",
+    srcs = [
+        "eslint.config.js",
+        "package.json",
+    ],
+    tsconfig = "tsconfig.eslint.bazel.json",
+    transpiler = "tsc",
+    allow_js = True,
+    no_emit = True,
+    deps = [
+        ":node_modules/@eslint/js",
+        ":node_modules/@types/node",
+        # The typescript-eslint declarations import "typescript".
+        ":node_modules/typescript",
+        ":node_modules/typescript-eslint",
+    ],
+)
+
+# The planning records: by far the largest tree, read only by the docs and
+# integration suites, so only those targets copy it.
+filegroup(
+    name = "planning_records",
+    srcs = glob([".planning/**"]),
+)
+
+# The whole TypeScript tree (src/ + test/), compiled exactly as the
+# repository's tsconfig specifies (mirrored via tsconfig.bazel.json, which
+# only adds the composite/declaration flags ts_project requires). This is
+# the repository's compile-then-test model: the area test targets below run
+# node --test over this target's compiled output.
+#
+# Non-TypeScript files ride along as data because the code reads them from
+# disk at runtime at source-relative paths: the vendored .proto files
+# (loaded by @grpc/proto-loader), the JSON schemas, and the test fixtures.
+# The landlock-launch surce directory is excluded: its runfiles path is the
+# compiled launcher binary above.
+ts_project(
+    name = "ts",
+    srcs = glob([
+        "src/**/*.ts",
+        "test/**/*.ts",
+    ]) + [
+        # In srcs (not data) so the file is staged beside the sources in
+        # the compile action: tsc reads "type": "module" from the nearest
+        # package.json to determine each file's module kind under
+        # module=NodeNext, and the action sandbox has no other copy.
+        "package.json",
+    ],
+    # This suite is a whole-tree suite: measured from its failures under
+    # Bazel, the tests read the repository tree itself at runtime — the
+    # .ts sources, docs, kit, adapters, sandbox and release assets, the
+    # scripts tree and .github/workflows. The data set is therefore the
+    # tree, minus the planning records (:planning_records), the launcher
+    # source directory (its runfiles path is the compiled binary) and any
+    # node_modules.
+    data = glob(
+        [
+            "src/**",
+            "test/**",
+            "docs/**",
+            "kit/**",
+            "adapters/**",
+            "sandbox/**",
+            "release/**",
+            "scripts/**",
+            ".github/**",
+            # The docs/scripts suites audit the repository's own root
+            # documents as they exist in the checkout.
+            ".agents/**",
+            "assets/**",
+            "licenses/**",
+            "*.md",
+        ],
+        exclude = [
+            "src/host/confinement/landlock-launch/**",
+            "**/node_modules/**",
+        ],
+    ) + [
+        "LICENSE",
+        "NOTICE",
+        "eslint.config.js",
+        "tsconfig.json",
+        "tsconfig.agentos.json",
+    ] + [
+        ":landlock_launch",
+        # One test compiles the launcher from source to probe it.
+        "src/host/confinement/landlock-launch/landlock-launch.c",
+        # Code and tests read the root package.json (version, engines)
+        # from disk at runtime; keep it beside the compiled output.
+        "package.json",
+    ],
+    tsconfig = "tsconfig.bazel.json",
+    # The repository's own model is compile-with-tsc; select it explicitly
+    # (rules_ts requires the choice to be made, it has no default).
+    transpiler = "tsc",
+    # Declared on the rule as the ts_project validator requires, mirroring
+    # the tsconfig's own rootDir/outDir: compiled output lands under
+    # dist/, exactly as the repository's build lays it out.
+    root_dir = ".",
+    out_dir = "dist",
+    # ts_project attributes mirroring the tsconfig flags of the same names,
+    # as the ts_project validator requires (tsconfig.bazel.json carries
+    # them too).
+    source_map = True,
+    composite = True,
+    declaration = True,
+    incremental = True,
+    deps = [
+        ":node_modules/@grpc/grpc-js",
+        ":node_modules/@grpc/proto-loader",
+        ":node_modules/@rivet-dev/agentos-core",
+        ":node_modules/@types/node",
+        ":node_modules/ajv",
+        ":node_modules/fast-check",
+        # scripts/check/gate-closure.mjs (imported by test/omp) drives the
+        # TypeScript compiler API; in the plain runner it resolves from
+        # the checkout's node_modules like any other dependency.
+        ":node_modules/typescript",
+    ],
+)
+
+# One js_test per test/<area> directory, running node --test over that
+# area's compiled tests (bazel/run_area_tests.mjs). Baselines measured on
+# Texas (Node 22.22.1, tsc 6.0.3, the repository's own runner over dist/)
+# before introduction; every area below was green. See docs/bazel.md.
+_AREAS = [
+    "acp",
+    "audit",
+    "autonogrammer",
+    "budgets",
+    "capability",
+    "cli",
+    "contract",
+    "core",
+    "correlation",
+    "daemon",
+    "desktop",
+    "docs",
+    "doctor",
+    "dual-host",
+    "events",
+    "fs",
+    "harden",
+    "health",
+    "host",
+    "host-context",
+    "input",
+    "kit",
+    "knowledge",
+    "lifecycle",
+    "machine",
+    "mcp",
+    "observe",
+    "omp",
+    "quality",
+    "quotas",
+    "realm",
+    "rollback",
+    "runtime",
+    "session",
+    "status",
+    "support",
+    "surfaces",
+    "tools",
+    "validate",
+    "viewer",
+]
+
+[js_test(
+    name = "test_" + area,
+    args = [area],
+    entry_point = "bazel/run_area_tests.mjs",
+    size = "large",
+    timeout = "long",
+    data = [
+        "bazel/runfiles_bridge.mjs",
+        ":ts",
+    ] + ([":planning_records"] if area == "docs" else []),
+) for area in _AREAS]
+
+# The integration area is the repository's own test:integration suite: it
+# drives the live sandbox/containment stack (images, daemon, Landlock
+# worlds). Declared manual at introduction, per the estate pattern for
+# non-hermetic suites; its Texas baseline with the plain runner was
+# 531 pass / 3 fail (escape/d-spike, escape/matrix and quotas-live need the
+# live stack). The legacy CI keeps covering it; drop the tag when the
+# baseline is green in a hermetic sandbox.
+js_test(
+    name = "test_integration",
+    args = ["integration"],
+    entry_point = "bazel/run_area_tests.mjs",
+    size = "large",
+    timeout = "long",
+    tags = ["manual"],
+    data = [
+        "bazel/runfiles_bridge.mjs",
+        ":planning_records",
+        ":ts",
+    ],
+)
+
+# The scripts/**/*.test.mjs suite (the repository's test:scripts), run by
+# node --test over the runfiles copy of the scripts tree
+# (bazel/run_scripts_tests.mjs). Texas baseline: 639 pass / 0 fail.
+js_test(
+    name = "test_scripts",
+    data = glob([
+        "scripts/**",
+        # The check scripts audit the whole checkout as it exists on
+        # disk: sources (coverage floors, the launcher build), CI
+        # workflows, adapters, planning records, docs and root files.
+        "src/**",
+        "test/**",
+        "docs/**",
+        "kit/**",
+        "adapters/**",
+        "sandbox/**",
+        "release/**",
+        ".github/**",
+        ".planning/**",
+        ".agents/**",
+        "assets/**",
+        "licenses/**",
+        "*.md",
+    ]) + [
+        "bazel/runfiles_bridge.mjs",
+        "package.json",
+        "tsconfig.json",
+        # Root files the check scripts and the ci.yml release steps read
+        # from the checkout (determinism inputs, release manifests).
+        "package-lock.json",
+        "tsconfig.agentos.json",
+        "eslint.config.js",
+        "pnpm-lock.yaml",
+        "pnpm-workspace.yaml",
+        # scripts/check/*.mjs drive the TypeScript compiler API; their
+        # test files import them from this suite. The mutation suite's
+        # fixture compiles against @types/node from the same tree.
+        ":node_modules/typescript",
+        ":node_modules/@types/node",
+    ],
+    entry_point = "bazel/run_scripts_tests.mjs",
+    size = "large",
+    timeout = "long",
+)

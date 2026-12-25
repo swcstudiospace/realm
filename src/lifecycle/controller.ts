@@ -164,7 +164,7 @@ export class LifecycleController {
   // before any state is read, so a checkpoint that holds the session refuses the start with REALM_NOT_ACTIVE. Starts in this
   // process share the lock. Both the daemon's up and the tool retry reach create, so this is the one place a start is taken.
   create(workspaceRoot: string, opts?: { readonly graphId?: string; readonly tenancy?: Tenancy }): Promise<StateSnapshot> {
-    return withStartLock(this.deps.store.stateDir, this.deps.sessionId, () => this.createBound(workspaceRoot, opts), () => this.unsettledStarts());
+    return withStartLock(this.deps.store.stateDir, this.deps.sessionId, () => this.createBound(workspaceRoot, opts), () => this.unsettledStarts(), this.deps.pinnedRoot);
   }
 
   // Acquires the cross-process workspace binding before anything is created, then runs the create. The binding
@@ -452,21 +452,15 @@ export class LifecycleController {
       this.deps.store.stateDir,
       this.deps.sessionId,
       () => this.refreshHeld(correlationId),
-      () => this.unsettledStarts(),
+      () => this.unsettledStarts(), this.deps.pinnedRoot,
     );
     this.refreshInFlight = run;
-    void run.then(
-      () => {
-        if (this.refreshInFlight === run) {
-          this.refreshInFlight = null;
-        }
-      },
-      () => {
-        if (this.refreshInFlight === run) {
-          this.refreshInFlight = null;
-        }
-      },
-    );
+    const settled = (): void => {
+      if (this.refreshInFlight === run) {
+        this.refreshInFlight = null;
+      }
+    };
+    void run.then(settled, settled);
     return run;
   }
 
@@ -480,7 +474,7 @@ export class LifecycleController {
         const snapshot = await this.hydrateHeld(containerId, expiry);
         return expiry.removal === null ? snapshot : await expiry.removal;
       },
-      () => this.unsettledStarts(),
+      () => this.unsettledStarts(), this.deps.pinnedRoot,
     );
   }
 
@@ -526,6 +520,8 @@ export class LifecycleController {
     const backstop = setTimeout(() => {
       if (this.ownsStartup(epoch)) {
         expiry.removal = this.failHydrate(makeRealmError("STARTUP_BUDGET_EXCEEDED"), containerId, issued.start, epoch);
+        // Handled here because nothing may await it until the hydration settles; the later await still sees the failure.
+        void expiry.removal.catch(() => undefined);
       }
     }, this.deps.policy.startupBudgetMs);
     try {

@@ -22,6 +22,7 @@ import type { AnchorPublisher } from "../audit/checkpoint-chain.js";
 import type { DoctorDigestEntry } from "../audit/anchor-digests.js";
 import { readAuditHead } from "../audit/chain.js";
 import { RealmError, type ErrorCode } from "../core/errors.js";
+import { refuseInspectorSignal } from "../core/inspector-signal.js";
 import { loadRuntimeConfig, runtimeRootsOf } from "../runtime/config.js";
 import { defaultPolicyPath, isDirectEntry, podmanSocketPath, readHostRuntime } from "../runtime/host-paths.js";
 import { createOpenShellAgentOsDriver } from "../runtime/agentos-driver.js";
@@ -510,6 +511,7 @@ function awaitStop(started: StartedDaemon, wiring: StopWiring): Promise<number> 
 }
 
 export async function main(): Promise<void> {
+  refuseInspectorSignal();
   installFailureHandlers(writeLine, exitProcess);
   const env: EnvironmentLike = { ...process.env };
   process.exitCode = await runDaemon({ env });

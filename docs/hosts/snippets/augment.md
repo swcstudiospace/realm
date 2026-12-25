@@ -35,7 +35,7 @@ Each command prints one JSON line. `install` and `uninstall` print `{ id, status
 of `planned`, `installed`, `noop` or `removed` and each action `{ path, action, bytes }` (`path` relative to the config
 home, no content). `status` prints `{ id, status, entries, launch }`: each entry is a path and one of `ok`, `drifted`
 (the file parses and the owned entry differs or is absent), `missing` (the recorded file is gone) or `unreadable` (a
-symlink, a file over 1 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
+symlink, a JSON file over 16 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
 `on-path` or `not-on-path` and says whether `realm` resolves on the `PATH` that `realm host status` sees, which is not
 necessarily Auggie's own.
 
@@ -89,7 +89,7 @@ remover or by editing the file. If the entry Realm owns is deleted, `realm host 
   says `unreadable`). Realm's JSON engine is strict, and Auggie preserves comments, so a real settings file may be
   commented. The fallback is the host's own command, which keeps the comments: `auggie mcp add-json realm
   '{"type":"stdio","command":"realm","args":["mcp","--host","augment"]}'`.
-- A file over 1 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
+- A JSON file over 16 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
   `concurrent-change`: run it again.
 - A drifted entry makes `realm host uninstall augment` refuse rather than guess: edit `mcpServers.realm` back to the
   fence above or delete it, then uninstall.

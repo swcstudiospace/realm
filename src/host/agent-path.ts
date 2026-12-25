@@ -90,6 +90,13 @@ function execHopTarget(path: string): string | undefined {
 // the one wrapper hop described above. Throws SchemaInvalidError when nothing
 // executable resolves — fail closed, never the bare name.
 export function resolveAgentPath(agent: string, pathDirs: readonly string[]): string {
+  const resolved = resolveExecutablePath(agent, pathDirs);
+  return execHopTarget(resolved) ?? resolved;
+}
+
+// The same lookup without the wrapper hop, for a command that must run through its own
+// wrapper (the realm CLI in the forced command).
+export function resolveExecutablePath(agent: string, pathDirs: readonly string[]): string {
   if (agent === "" || agent.includes("\0") || agent.includes("\n") || agent.includes("\r")) {
     throw new SchemaInvalidError("agent must be a bare command name or an absolute path");
   }
@@ -113,5 +120,5 @@ export function resolveAgentPath(agent: string, pathDirs: readonly string[]): st
   if (resolved === undefined) {
     throw new SchemaInvalidError("agent executable could not be resolved");
   }
-  return execHopTarget(resolved) ?? resolved;
+  return resolved;
 }

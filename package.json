@@ -1,6 +1,6 @@
 {
   "name": "agent-realm",
-  "version": "0.18.65",
+  "version": "0.18.66",
   "private": true,
   "license": "AGPL-3.0-only",
   "author": "Spectrum Web Co/swcstudiospace",
@@ -53,9 +53,9 @@
   "scripts": {
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint .",
-    "test": "tsc -p tsconfig.json && node --test \"dist/test/**/*.test.js\"",
-    "test:integration": "tsc -p tsconfig.json && node --test \"dist/test/integration/*.test.js\"",
-    "test:coverage": "tsc -p tsconfig.json && node scripts/check/coverage.mjs",
+    "test": "tsc -p tsconfig.json && node scripts/build/build-launcher.mjs && node --test \"dist/test/**/*.test.js\"",
+    "test:integration": "tsc -p tsconfig.json && node scripts/build/build-launcher.mjs && node --test \"dist/test/integration/*.test.js\"",
+    "test:coverage": "tsc -p tsconfig.json && node scripts/build/build-launcher.mjs && node scripts/check/coverage.mjs",
     "build": "tsc -p tsconfig.json && node scripts/build/build-launcher.mjs",
     "build:launcher": "node scripts/build/build-launcher.mjs",
     "test:scripts": "node --test \"scripts/**/*.test.mjs\"",
@@ -75,8 +75,8 @@
     "@eslint/js": "10.0.1",
     "@types/node": "22.20.8",
     "eslint": "10.17.0",
-    "fast-check": "4.11.0",
-    "typescript": "6.0.3",
+    "fast-check": "5.0.1",
+    "typescript": "7.1.2",
     "typescript-eslint": "8.76.0"
   },
   "dependencies": {

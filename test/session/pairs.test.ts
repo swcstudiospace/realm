@@ -1,13 +1,13 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
 import { bindRoot } from "../../src/fs/root.js";
 import { recordPair, readPairs, lookupPairs } from "../../src/session/pairs.js";
 import { snapshotWorkspace } from "../../src/session/checkpoint.js";
-import { sessionIdOfWorkspace } from "../../src/session/paths.js";
+import { checkpointSessionDirOf, sessionIdOfWorkspace } from "../../src/session/paths.js";
 import { writeWorkspaceEntry, type WorkspaceEntry } from "../../src/session/workspace-registry.js";
 
 // A temp base with one workspace registered through the real registry.
@@ -128,4 +128,17 @@ void test("R5: a snapshot through the seam records its pair; a gate-failed snaps
     }),
   );
   assert.equal(lookupPairs(stateDir, { graphId: "graph-1" }).length, 1, "the gate-failed snapshot never paired");
+});
+
+void test("a torn line is skipped and reported, and the next append is still readable", (t) => {
+  const { stateDir, entry } = fixture(t);
+  const sessionId = sessionIdOf(entry);
+  const pair = { substrateCheckpointId: "sub-1", realmSnapshotId: "snap-1", order: "substrate-first" } as const;
+  recordPair(stateDir, sessionId, pair);
+  appendFileSync(join(checkpointSessionDirOf(stateDir, sessionId), "pairs.jsonl"), '{"substrateCheck');
+  recordPair(stateDir, sessionId, { ...pair, realmSnapshotId: "snap-2" });
+  const damaged: number[] = [];
+  const read = readPairs(stateDir, sessionId, (_session, lines) => damaged.push(lines));
+  assert.deepEqual(read.map((record) => record.realmSnapshotId), ["snap-1", "snap-2"]);
+  assert.deepEqual(damaged, [1]);
 });

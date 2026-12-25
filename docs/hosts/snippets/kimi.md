@@ -91,7 +91,7 @@ and the same four commands with `kimi-code`. Each prints one JSON line. `install
 dryRun, actions }` with `status` one of `planned`, `installed`, `noop` or `removed` and each action `{ path, action,
 bytes }` (`path` relative to the config home, no content). `status` prints `{ id, status, entries, launch }`: each entry
 is a path and one of `ok`, `drifted` (the file parses and the owned entry differs or is absent), `missing` (the recorded
-file is gone) or `unreadable` (a symlink, a file over 1 MiB, invalid UTF-8 or JSON that does not parse); `launch` is
+file is gone) or `unreadable` (a symlink, a JSON file over 16 MiB, invalid UTF-8 or JSON that does not parse); `launch` is
 `on-path` or `not-on-path` and says whether `realm` resolves on the `PATH` that `realm host status` sees, which is not
 necessarily the host's own.
 
@@ -196,7 +196,7 @@ The example shows one name; the second name is added the same way (repeating the
 ## Known limits
 
 - The `kimi` row is the archived legacy product. Its production tier failed on 2026-11-18 and did not pass its 25000 ms bound on 2026-11-19, and it forwards only `HOME` and `PATH` to a stdio server without expanding references, so the recipe (which writes no `env` block, and cannot) does not reach a non-default stack without the manual workaround above (GAP-43-01).
-- A file over 1 MiB, invalid UTF-8, non-JSON content or a symlink on the path is refused (`status` says `unreadable`).
+- A JSON file over 16 MiB, invalid UTF-8, non-JSON content or a symlink on the path is refused (`status` says `unreadable`).
   A change while the command runs is `concurrent-change`: run it again (residual R-24-02).
 - A server added by editing `mcp.json` joins only sessions Kimi Code creates afterwards (documented). The documented
   default start timeout of Kimi Code is 30000 ms (OQ-24-06 narrowed: `realm mcp` answers the handshake and `tools/list`

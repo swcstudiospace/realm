@@ -4,6 +4,13 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.66] - 2026-12-25
+
+### Fixed
+- fix(cli)!: opt-in host wiring, consistent CLI contract and per-host binding receipts (#481) (570e930b)
+- fix(muse-ssh)!: grant confined startup config and refuse sessions the kernel cannot confine (#386) (b845c37b)
+- fix(tools)!: run host git confined under a daemon-owned repository configuration (#461) (4548e975)
+
 ## [0.18.65] - 2026-12-25
 
 ### Added

@@ -147,3 +147,20 @@ void test("a usage refusal writes its full line to stderr and exits 2 at once", 
   assert.equal(run.stdout, "");
   assert.equal(run.stderr, `${CHECKPOINT_USAGE}\n`);
 });
+
+void test("a one-shot command whose stdout reader has gone still exits with its own code and reports no error", testTimeout(QUICK_CHILD_BOUND_MS), async () => {
+  const child = spawn(process.execPath, [ENTRY, "--help"], { stdio: ["ignore", "pipe", "pipe"] });
+  child.stdout.destroy();
+  let stderr = "";
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const code = await boundedWait(
+    new Promise<number | null>((resolve) => child.once("close", resolve)),
+    "realm --help with a closed stdout",
+    QUICK_CHILD_BOUND_MS,
+  );
+  assert.equal(code, 0, stderr);
+  assert.equal(stderr, "");
+});

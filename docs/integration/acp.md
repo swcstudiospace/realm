@@ -65,6 +65,10 @@ Capability advert: the `initialize` reply carries `agentCapabilities: { _meta: {
 
 Realm is a tool bridge, not a full ACP agent. It implements `initialize` and the one extension method `_realm/tool`, and answers `session/new` and `session/prompt` with `-32601`. A standard ACP host therefore cannot start a session with it; only a Realm-aware client that calls `_realm/tool` can use the tools.
 
+An ACP host uses Realm through MCP instead: register `realm mcp` (with `--workspace <absolute path>`) as a stdio server in the `mcpServers` of the agent session the host starts. See `docs/integration/mcp.md`.
+
+A `_realm/tool` result is the tool outcome, except that a found `read` carries `value.content` as a string with `value.encoding` `utf8` or `base64`, as on MCP (`docs/integration/mcp.md`, Q6). An error on stdout ends the session with the same teardown as stdin EOF.
+
 ### Q6. Boot sequence under `realm acp`
 
 `realm acp [--workspace <absolute path>] [--host <id>] [--reattach]` runs the six boot steps in order (resolve, ensure, up, readback, settle, expose) and starts its agent only after step 5 settles, so for ACP the first protocol reply is still the readiness signal. `realm mcp`, by contrast, creates its server right after step 1 and boots behind it (`docs/integration/mcp.md`, Q7). The flag grammar, the teardown on stdin EOF and on `SIGTERM`, `SIGINT` and `SIGHUP`, the rule that no boot path sends `down`, and the logging levels are the same.

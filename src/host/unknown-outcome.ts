@@ -1,0 +1,20 @@
+// Whether a failed daemon call leaves the effect of a tool call unknown: the request reached the daemon, its reply was
+// lost, and the tool may have changed something. Such a call is reported as AUDIT_OUTCOME_UNKNOWN and is never offered
+// as retryable. Shared by every host surface.
+
+import { SentRequestError } from "../daemon/channel.js";
+
+const MUTATING_TOOLS: readonly string[] = ["exec", "run_code", "write", "edit", "rollback", "heal", "checkpoint_create", "checkpoint_restore"];
+const READ_ONLY_GIT_OPS: readonly unknown[] = ["status", "diff", "log", "branch_list"];
+
+function mutates(call: object): boolean {
+  if ("git" in call) {
+    const args = call.git;
+    return !(typeof args === "object" && args !== null && "op" in args && READ_ONLY_GIT_OPS.includes(args.op));
+  }
+  return MUTATING_TOOLS.some((tool) => tool in call);
+}
+
+export function isUnknownOutcome(call: unknown, error: unknown): boolean {
+  return error instanceof SentRequestError && typeof call === "object" && call !== null && mutates(call);
+}

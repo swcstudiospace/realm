@@ -45,8 +45,10 @@ attempt cap, on a monotonic clock, so a wall clock that steps (NTP, a resumed vi
 failures nor erases history nor reopens the heal bounds; the wall time appears only as `evaluatedAt`.
 
 The event store is bounded by the window, not by a count: events older than the window are dropped, and a list that
-grows very large is thinned (every second ordinary event of its older half goes, every failed call, slow reply, wedge
-and recovery stays), so a flood of good calls or status polls cannot push a failure out of the window. A session's
+grows very large is thinned (every second event of its older half goes, failed or slow events counted apart from the
+rest, so the shares the burn rates use are kept and the oldest failure stays), so a flood of good calls or status polls
+cannot push a failure out of the window. Wedges and recoveries are counted, so they are not thinned (their lists are
+only cut at twice the bound). A session's
 events and heal budget stay after the daemon stops holding it until they age out, so a destroy or wedge reap followed by
 a fresh `up` continues the window it left. Events older than the window are dropped; the instant exactly one window old is
 outside it.

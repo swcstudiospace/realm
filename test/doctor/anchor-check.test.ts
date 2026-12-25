@@ -82,3 +82,10 @@ function makeStateDir(t: TestContext): string {
   });
   return join(base, "state");
 }
+
+void test("a ledger that cannot be listed is a warning, never an empty queue", (t) => {
+  const stateDir = makeStateDir(t);
+  mkdirSync(stateDir, { recursive: true });
+  writeFileSync(join(stateDir, "ledger"), "");
+  assert.equal(anchorCheck({ stateDir }).status, "warn");
+});

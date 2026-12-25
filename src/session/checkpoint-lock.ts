@@ -21,6 +21,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
   type Stats,
@@ -28,6 +29,8 @@ import {
 import { join } from "node:path";
 import { type ErrorCode, makeRealmError, RealmError } from "../core/errors.js";
 import { errnoOf, openVerified } from "../fs/canonicalize.js";
+import type { PinnedRoot } from "../fs/root.js";
+import { recoverInterruptedRestores } from "./checkpoint-recovery.js";
 import { currentBootId, startTicksOf } from "./proc-identity.js";
 import { checkpointSessionDirOf } from "./paths.js";
 
@@ -101,18 +104,24 @@ const failedReleases = new Map<string, ErrorCode>();
 // every start still in flight has settled, so a start that outlives its caller keeps the lock until it settles, and a checkpoint
 // cannot run while the sandbox is still starting. The caller gets fn's outcome when fn settles. The share is taken once per
 // process and shared by the starts in it. While a checkpoint holds the session, in this process or another, a start is refused
-// with REALM_NOT_ACTIVE (retryable): a checkpoint is in progress, so the caller retries.
+// with REALM_NOT_ACTIVE (retryable): a checkpoint is in progress, so the caller retries. With the workspace's pinned root,
+// a restore that was interrupted is undone first, so a sandbox never starts on a half-restored tree. When that cannot be
+// done the start is refused with the failure's code and fn never runs.
 export async function withStartLock<T>(
   stateRoot: string,
   sessionId: string,
   fn: () => Promise<T>,
   inFlight: () => readonly Promise<unknown>[],
+  pinned?: PinnedRoot,
 ): Promise<T> {
   const sessionDir = checkpointSessionDirOf(stateRoot, sessionId);
   const lockPath = join(sessionDir, LOCK_FILE);
   const holders = startHolders.get(lockPath);
   if (holders === undefined) {
     acquireForStart(sessionDir);
+    if (pinned !== undefined) {
+      recoverBeforeStart(sessionDir, lockPath, pinned);
+    }
   }
   startHolders.set(lockPath, (holders ?? 0) + 1);
   // fn is called here, before any await, so a timer it arms is armed before the caller's next step.
@@ -123,6 +132,27 @@ export async function withStartLock<T>(
   };
   void outcome.then(release, release);
   return await outcome;
+}
+
+// Runs under the start's lock. A failed undo releases the lock and is thrown. No work directory holds an original entry after
+// the undo, so all of them are removed; one that cannot be removed is reported and does not refuse the start.
+function recoverBeforeStart(sessionDir: string, lockPath: string, pinned: PinnedRoot): void {
+  try {
+    const recovery = recoverInterruptedRestores(sessionDir, pinned);
+    for (const workDir of recovery.workDirs) {
+      try {
+        rmSync(workDir, { recursive: true, force: true });
+      } catch {
+        process.stderr.write(`realm: CLEANUP_FAILED: ${workDir}\n`);
+      }
+    }
+    if (recovery.undone.length > 0) {
+      process.stderr.write(`realm: an interrupted restore of ${pinned.realPath} was undone\n`);
+    }
+  } catch (error: unknown) {
+    const release = releaseSessionLock(lockPath);
+    throw release.ok ? error : operationError(error, release.error);
+  }
 }
 
 // Takes the file lock for a start. The session directory is created when it is absent. A held lock is refused as
@@ -362,18 +392,25 @@ function takeOverProvablyGone(lockPath: string): void {
   if (owner === undefined || bootId === null || !ownerProvablyGone(owner, bootId)) {
     throw makeRealmError("LOCK_CONFLICT");
   }
-  // Move the lock aside before removing it. Another process may have replaced the lock since it was read, so the moved
-  // file must still be the inode that was read. Otherwise the moved lock is put back and the take-over is refused.
+  if (!removeSeenLock(lockPath, seen.ino)) {
+    throw makeRealmError("LOCK_CONFLICT");
+  }
+}
+
+// Removes the lock file that was judged stale, and only that one. Another process may have replaced the lock since it was
+// read, so it is moved aside first and the moved file must still be the inode that was read. Returns true when that lock is
+// gone, and false when the path held another lock, which is put back. Shared by every pid-owned lock file.
+export function removeSeenLock(lockPath: string, seenIno: number): boolean {
   const tombstone = `${lockPath}.stale-${randomBytes(8).toString("hex")}`;
   try {
     renameSync(lockPath, tombstone);
   } catch (error) {
     if (errnoOf(error) === "ENOENT") {
-      return;
+      return true;
     }
     throw makeRealmError("LOCK_CONFLICT");
   }
-  if (lstatSync(tombstone).ino !== seen.ino) {
+  if (lstatSync(tombstone).ino !== seenIno) {
     // The moved file is not the lock that was read, so it goes back. EEXIST means the path was taken again: the
     // moved lock stays aside as the tombstone, for its owner to find. Any other failure keeps it there too, and is
     // refused as WRITE_NOT_ATOMIC, the code linkLock uses for a failed link.
@@ -383,9 +420,10 @@ function takeOverProvablyGone(lockPath: string): void {
       throw makeRealmError(errnoOf(error) === "EEXIST" ? "LOCK_CONFLICT" : "WRITE_NOT_ATOMIC");
     }
     unlinkSync(tombstone);
-    throw makeRealmError("LOCK_CONFLICT");
+    return false;
   }
   unlinkSync(tombstone);
+  return true;
 }
 
 // The owner is provably gone when its boot differs, its pid is not alive, or its start time differs (the pid was reused).
