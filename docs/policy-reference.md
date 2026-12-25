@@ -227,6 +227,16 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   `shellEnabled` to `true` or to pass that argv form. Containment comes from
   the sandbox, not from this gate.
 
+## `allowUnrestrictedUnixSockets`
+
+- **Type:** `boolean`; no default (`src/core/policy.schema.json`, `Policy.allowUnrestrictedUnixSockets`).
+- **Effect:** `realm ssh-session` (muse-ssh) refuses with `POLICY_DENIED` on a kernel whose Landlock cannot
+  restrict unix-socket connect (ABI below 9, every kernel before Linux 7.1), because the confined agent could
+  then dial any unix socket the user can, the daemon control socket and container engine sockets included.
+  `true` accepts that reduced profile. **Such a session is not a host boundary:** the agent can run code
+  outside the confinement through those sockets (`systemd-run --user`, for example). The admission audit line
+  records `landlockConnect: false` and `hostBoundary: false`.
+
 ## `startupBudgetMs`
 
 - **Type:** `integer`, minimum 1, maximum 200000 (the `startupBudgetMs` property of

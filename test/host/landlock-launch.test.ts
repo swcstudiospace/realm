@@ -20,6 +20,8 @@ const FAKE_KERNEL_SOURCE = fileURLToPath(new URL("../../../test/support/fake-lan
 
 // LANDLOCK_ACCESS_FS_RESOLVE_UNIX (ABI 9).
 const RESOLVE_UNIX = 0x10000n;
+// LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL (ABI 6).
+const SCOPE_ABSTRACT_AND_SIGNAL = 0x3n;
 
 function workDir(t: TestContext): string {
   const dir = mkdtempSync(join(tmpdir(), "realm-ll-"));
@@ -104,13 +106,12 @@ void test("landlock-launch: CONNECT opens exactly the listed socket, with no net
     const accepted = acceptedRuleset(run.stderr);
     assert.equal(accepted.handledNet, 0n);
     assert.equal(accepted.handledFs & RESOLVE_UNIX, RESOLVE_UNIX);
-    // LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET: abstract sockets have no path to grant.
-    assert.equal(accepted.scoped, 1n);
+    assert.equal(accepted.scoped, SCOPE_ABSTRACT_AND_SIGNAL);
     assert.deepEqual(accepted.unixGrants, [{ access: RESOLVE_UNIX, path: socket }]);
   }
 });
 
-void test("landlock-launch: rules without CONNECT leave unix sockets unrestricted on a 7.2 kernel", (t) => {
+void test("landlock-launch scopes signals and abstract sockets from ABI 6, with or without CONNECT", (t) => {
   const dir = workDir(t);
   const launcher = compileAgainstFakeKernel(t, dir);
   if (launcher === undefined) {
@@ -118,12 +119,15 @@ void test("landlock-launch: rules without CONNECT leave unix sockets unrestricte
   }
   const rulesFile = join(dir, "rules");
   writeFileSync(rulesFile, `RW ${dir}\n`);
-  const run = runOnAbi(launcher, 10, [rulesFile, "/bin/sh", "-c", ":"]);
-  assert.equal(run.status, 0, run.stderr);
-  const accepted = acceptedRuleset(run.stderr);
-  assert.equal(accepted.handledFs & RESOLVE_UNIX, 0n);
-  assert.equal(accepted.handledNet, 0n);
-  assert.equal(accepted.scoped, 0n);
+  for (const [abi, scoped] of [[5, 0n], [6, SCOPE_ABSTRACT_AND_SIGNAL], [8, SCOPE_ABSTRACT_AND_SIGNAL], [10, SCOPE_ABSTRACT_AND_SIGNAL]] as const) {
+    const run = runOnAbi(launcher, abi, [rulesFile, "/bin/sh", "-c", ":"]);
+    assert.equal(run.status, 0, run.stderr);
+    const accepted = acceptedRuleset(run.stderr);
+    assert.equal(accepted.scoped, scoped, `ABI ${String(abi)}`);
+    // Without CONNECT, unix sockets stay unrestricted by path.
+    assert.equal(accepted.handledFs & RESOLVE_UNIX, 0n);
+    assert.equal(accepted.handledNet, 0n);
+  }
 });
 
 void test("landlock-launch refuses CONNECT below ABI 9 or on anything but a socket, without exec", async (t) => {
