@@ -233,3 +233,18 @@ void test("quarantine F-2: a persistent stamp failure restores the live record a
   assert.equal(readFileSync(record, "utf8"), "trace\n", "the live record is restored, not left as an unstamped quarantine trace");
   assert.deepEqual(readdirSync(join(sessions, "quarantine")), [], "no unstamped trace remains to be pruned as long-expired");
 });
+
+void test("pruneQuarantine: a stranded .prune-* trace is retained while fresh and removed past retention", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-prune-")));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
+  const store = new SessionStore(stateDir);
+  const quarantineDir = join(stateDir, "sessions", "quarantine");
+  mkdirSync(quarantineDir, { recursive: true });
+  const stranded = join(quarantineDir, ".prune-01234567-89ab-cdef-0123-456789abcdef");
+  writeFileSync(stranded, "stranded\n");
+  assert.equal(store.pruneQuarantine(Date.now(), 1_000), 0, "a freshly stranded .prune-* trace is retained");
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(stranded, old, old);
+  assert.equal(store.pruneQuarantine(Date.now(), 1_000), 1, "a stale stranded .prune-* trace is removed instead of leaking forever");
+  assert.deepEqual(readdirSync(quarantineDir), []);
+});

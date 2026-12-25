@@ -890,6 +890,12 @@ export function sweepRootsOf(
       // so it is never retroactively dropped as covered.
       const canonical = tryCanonical(failure.root);
       if (canonical === null || !isInsideRoot(pinned, canonical)) continue;
+      // Still-bound guard (as in the bound-root drop above): a pending-failure
+      // entry for a root that remains bound must not remove that root from
+      // `roots` while leaving it in `bound`, which neither sweeps nor counts
+      // it. Skipping here also avoids re-evaluating deviceRelation for a pair
+      // whose earlier evaluation dropped (or kept) the bound root.
+      if (bound.some((b) => b.realPath === canonical)) continue;
       let relation = deviceRelation(effectiveDeviceOf, pinned.realPath, canonical);
       // No dirname fallback: a bind mount at the file itself is on a different
       // device than its parent, so same-device(parent) must never drop this root.

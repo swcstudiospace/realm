@@ -231,9 +231,18 @@ export class SessionStore {
               fchmodSync(destFdNow, 0o600);
             } finally { closeSync(destFdNow); }
           } catch {
+            // Unlink by identity, never by name: a name swapped in between
+            // an lstat check and a by-name unlink is not ours to delete.
+            // Restore the source mode only once our dest link is gone (or
+            // the name no longer names our inode); while it survives, keep
+            // the shared inode tightened at 0600.
+            const dropped = unlinkIfIdentity(destVia, sourceStat.dev, sourceStat.ino);
             const namedNow = lstatIfPresent(destVia);
-            if (namedNow !== null && namedNow.dev === sourceStat.dev && namedNow.ino === sourceStat.ino) { try { unlinkSync(destVia); } catch { /* fail closed below */ } }
-            restoreSourceMode();
+            if (dropped || namedNow === null || namedNow.dev !== sourceStat.dev || namedNow.ino !== sourceStat.ino) {
+              restoreSourceMode();
+            } else {
+              try { fchmodSync(opened.fd, 0o600); } catch { /* best effort */ }
+            }
             throw makeRealmError("CLEANUP_FAILED");
           }
           break;
@@ -518,9 +527,11 @@ export class SessionStore {
         throw makeRealmError("CLEANUP_FAILED");
       }
     } finally {
-      closeSync(quarantineFd);
-      closeSync(sessionsFd);
-      closeSync(opened.fd);
+      // Guard each close: a throwing close must neither mask the computed
+      // result nor skip the remaining closes and leak those descriptors.
+      try { closeSync(quarantineFd); } catch { /* keep the result */ }
+      try { closeSync(sessionsFd); } catch { /* keep the result */ }
+      try { closeSync(opened.fd); } catch { /* keep the result */ }
     }
   }
 
@@ -570,7 +581,7 @@ export class SessionStore {
         if (isSessionId(sessionId)) ids.add(sessionId);
       }
       return [...ids].sort();
-    } catch (error: unknown) { if (error instanceof RealmError) throw error; throw makeRealmError("PATH_ESCAPE"); } finally { closeSync(fd); }
+    } catch (error: unknown) { if (error instanceof RealmError) throw error; throw makeRealmError("PATH_ESCAPE"); } finally { try { closeSync(fd); } catch { /* a failed close must not discard the listing */ } }
   }
 
   // Removes quarantined records older than the retention bound, so quarantine does not
@@ -629,12 +640,15 @@ export class SessionStore {
           { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { deadlineTruncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) { exhausted = true; break; }
-          if (entry.name.startsWith(".prune-")) continue;
           // F-13/F-6: truncation only when a further entry exists beyond the bound;
           // exactly maxEntries entries ends on null above, not spurious.
           if (examined >= maxEntries) { deadlineTruncated = true; break; }
           examined += 1;
-          if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
+          // A stranded `.prune-*` file (a crash between unlinkIfIdentity's
+          // rename and its unlink/rename-back) is examined like any other
+          // entry: the stale check below removes it past retention instead
+          // of leaking it invisibly forever, while a fresh one is retained.
+          if (!entry.isFile() || !(entry.name.endsWith(RECORD_SUFFIX) || entry.name.startsWith(".prune-"))) continue;
           const via = join(viaDir, entry.name);
           const stale = lstatIfPresent(via);
           if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
