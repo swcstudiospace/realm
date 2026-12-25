@@ -12,12 +12,15 @@ import { ephemeralHostIdentity } from "../../src/capability/host-identity.js";
 import { delegateToken, mintRootToken } from "../../src/capability/token-v2.js";
 
 const SESSION = "p0123456789ab";
+// The documented bound on one pair's client records.
+const MAX_CLIENTS_PER_PAIR = 16;
 const KEY = new Uint8Array(32).fill(7);
 
-function establishInput(fingerprint: string, expiresAtSeconds = 2_000) {
+function establishInput(fingerprint: string, expiresAtSeconds = 2_000, clientId = "") {
   return {
     sessionId: SESSION,
     host: "claude" as const,
+    clientId,
     fingerprint,
     kid: "k1",
     issuedAtSeconds: 1_000,
@@ -104,4 +107,31 @@ void test("n2-2: records are retained across consults, and recordOf hides a clos
   assert.equal(registry.recordOf(SESSION, "omp"), undefined);
   assert.equal(registry.consult(SESSION, "omp", "fp-b", 1_500).state, "closed");
   assert.equal(registry.consult(SESSION, "omp", "fp-b", 2_500).state, "expired");
+});
+
+void test("clients of one host hold their own records: a rekey supersedes only its own client's fingerprint", () => {
+  const registry = createVerifiedSessionRegistry();
+  registry.establish(establishInput("fp-a", 2_000, "a"));
+  registry.establish(establishInput("fp-b", 2_000, "b"));
+  assert.equal(registry.consult(SESSION, "claude", "fp-a", 1_500).state, "current");
+  assert.equal(registry.consult(SESSION, "claude", "fp-b", 1_500).state, "current");
+  assert.equal(registry.establish(establishInput("fp-a2", 2_000, "a")).generation, 2);
+  assert.equal(registry.consult(SESSION, "claude", "fp-a", 1_500).state, "superseded");
+  assert.equal(registry.consult(SESSION, "claude", "fp-b", 1_500).state, "current");
+  assert.equal(registry.close(SESSION), 2);
+  assert.equal(registry.consult(SESSION, "claude", "fp-b", 1_500).state, "closed");
+});
+
+void test("a pair holds a bounded number of client records and drops the least recently established one", () => {
+  const registry = createVerifiedSessionRegistry();
+  for (let index = 0; index < MAX_CLIENTS_PER_PAIR; index += 1) {
+    registry.establish(establishInput(`fp-${String(index)}`, 2_000, String(index)));
+  }
+  // A rekey makes client 0 the most recent, so client 1 is now the oldest.
+  registry.establish(establishInput("fp-0b", 2_000, "0"));
+  registry.establish(establishInput("fp-new", 2_000, "new"));
+  assert.equal(registry.consult(SESSION, "claude", "fp-1", 1_500).state, "superseded");
+  assert.equal(registry.consult(SESSION, "claude", "fp-0b", 1_500).state, "current");
+  assert.equal(registry.consult(SESSION, "claude", "fp-2", 1_500).state, "current");
+  assert.equal(registry.consult(SESSION, "claude", "fp-new", 1_500).state, "current");
 });

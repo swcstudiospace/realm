@@ -755,3 +755,13 @@ PR 168 passes with no signal. That is the observed limit: its three commits carr
 ## Workspace binding lock (Phase 59, D-v9-6 ratified 2026-11-22)
 
 At most one live binder holds a workspace at a time, across processes. The lock file at `<stateDir>/bindings/<sessionId>.lock` carries the owner's pid, start ticks, boot id, session id and the workspace (dev, ino), published whole by write-sync-then-`link(2)` (`src/session/workspace-binding.ts`, modeled on `checkpoint-lock.ts`). A lock is taken over only when its owner is provably gone; a live or unprovable owner keeps it. Acquisition waits FIFO in process and polls cross-process, bounded by the caller's existing `upLockWaitMs` (no new wait constant); expiry on the up path is `TOOL_TIMEOUT`, a live holder with no wait budget is `LOCK_CONFLICT`, nesting or a pin mismatch is `POLICY_DENIED`. No new catalogue code. The controller acquires the binding before the port create and releases it on destroy and on the settled-failed-create path (`src/lifecycle/controller.ts`, `src/daemon/daemon.ts`); the grant confers no right to skip the pre-create pinned-root verification. The reap precondition extends to "no binder exists before the reap" (`src/session/reap.ts`): a bound session is kept, never deleted or removed, and the reap deletes no binding lock file of an adopted session. The single-owner precondition this extends is recorded at line 135 (D-87, OQ-P4-06); the takeover rule depends on it.
+
+## Catalogue extension (stale capability session)
+
+One code is added to the error catalogue in `src/core/errors.ts`, for a total of 46. No existing code is renamed or removed.
+
+| Code | Retryable | gRPC status | Reason text (`src/core/errors.ts`) |
+| --- | --- | --- | --- |
+| `CAPABILITY_SESSION_STALE` | true | `PERMISSION_DENIED` (`DRIVER_STATUS`, `src/runtime/driver/grpc-status.ts`) | The capability token is no longer a current token of this session, so nothing ran; a fresh capability attach obtains a current one. |
+
+It appears only as the `causeCode` of a `POLICY_DENIED` reply to a `tool` request whose token verified but is no longer a current session token (`src/capability/gate.ts`). A client needs to tell this refusal, which a fresh attach resolves, from a policy denial, which it must not retry. No existing code names that case.

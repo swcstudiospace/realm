@@ -379,15 +379,36 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     runs. A missing, expired, malformed, forged or mismatched token, or one
     that lacks the capability the call needs, is refused `POLICY_DENIED` and
     never reaches the dispatcher.
+- **Sessions of several clients:** every client instance (each daemon client
+  in a host process names a random id at attach) holds its own verified
+  session record, so two agents of one host do not supersede each other. A
+  re-attach by the same client supersedes its previous token. A session keeps
+  at most 16 records per host, and the least recently attached one is dropped
+  beyond that. Attaches that name no client id share one record. A token that
+  verifies but has no current record (superseded, dropped, closed, or issued
+  before a daemon restart) is refused `POLICY_DENIED` with the cause code
+  `CAPABILITY_SESSION_STALE`; the daemon client then attaches again and sends
+  the call once more (nothing had run).
+- **Renewal:** the client renews 120 seconds before expiry and keeps using the
+  held token, for as long as it is valid, if the renewal fails.
+- **Audit bound:** attach lines and refusal lines are bounded separately per
+  session and host (a burst of 60, one more per second). An attach over its
+  bound is refused; a refusal over its bound is still refused and only its
+  line is dropped and counted.
 - **What it does not do:** it gives no defence against a process of the same
   user that can read the token or the key file: any such process can reach the
   control socket, attach as any host, or mint a token from the key. It is not
   an authentication of the host: the daemon cannot tell the real host from a
   process that says it is that host, so the token is a signed label that is
   verified on every call. It does not identify a model or a prompt, and it
-  does not protect the sandbox, which never receives a token. It adds no
-  error code: every token refusal is `POLICY_DENIED`. See Q10 of
-  `docs/integration/mcp.md`.
+  does not protect the sandbox, which never receives a token. Every token
+  refusal is `POLICY_DENIED`, and only the stale-session case above carries a
+  cause code. See Q10 of `docs/integration/mcp.md`.
+- **Profiles are not a boundary by default:** this is deliberate. A host with no
+  entry in `profiles` gets every capability, and under `auth: "label"` the
+  daemon accepts whatever host name a client claims, so a profile restricts
+  only a client that names that host. `profiles` is least privilege and audit
+  attribution for cooperating hosts, not containment of a same-user process.
 
 ## `gitCredentials`
 
