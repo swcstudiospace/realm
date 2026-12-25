@@ -57,11 +57,6 @@ export interface StartupReport {
   // Hard-deleted records only (F-15): quarantined records are not counted
   // here; log consumers keyed on the total gone must add recordsQuarantined.
   readonly recordsDeleted: number;
-  // F-13: total records gone from the live store (hard-deleted +
-  // quarantined). Consumers keyed on the pre-quarantine meaning of
-  // recordsDeleted must sum both or use this total, which never drops
-  // when a deletion becomes a quarantine.
-  readonly recordsGone?: number;
   // Records the reap quarantined instead of deleting (their containers were gone at startup).
   // They survive under the sessions directory's quarantine subdirectory and are recoverable.
   readonly recordsQuarantined?: number;
@@ -742,7 +737,6 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     containerIds,
     containersRemoved: reaped.counts.removed,
     recordsDeleted: reaped.counts.deleted,
-    recordsGone: reaped.counts.deleted + (reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0),
     recordsQuarantined: reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0,
     quarantinePruned,
     adopted: reaped.counts.adopted,
