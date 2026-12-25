@@ -59,7 +59,7 @@ export interface SupersedeRecord {
 
 // A settings supersede: who owned the replaced mcpServers.realm entry (another
 // host id, or "known-drifted" for the stripped form) and its --host argument.
-export interface SettingsSupersede {
+interface SettingsSupersede {
   readonly priorOwner: string;
   readonly priorHostArg: string;
 }

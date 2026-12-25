@@ -9,6 +9,7 @@ import { isDirectEntry, podmanSocketPath, resolveConfigPath } from "../host-path
 import { loadRuntimeConfig, runtimeRootsOf, type RuntimeRoots } from "../config.js";
 import { readRuntimeConfigFile } from "../config-file.js";
 import { makeRealmError, RealmError } from "../../core/errors.js";
+import { refuseInspectorSignal } from "../../core/inspector-signal.js";
 import { HARDENING_PROFILE } from "../hardening.js";
 import { LibpodClient } from "../libpod-client.js";
 import {
@@ -327,6 +328,7 @@ export async function startDriver(config: DriverProcessConfig, seams: DriverStar
 }
 
 export async function main(): Promise<void> {
+  refuseInspectorSignal();
   const implementationVersion = readPackageVersion(fileURLToPath(new URL(PACKAGE_JSON_RELATIVE_PATH, import.meta.url)));
   const config = loadDriverProcessConfig({ ...process.env }, implementationVersion);
   const server = await startDriver(config);

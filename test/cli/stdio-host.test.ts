@@ -204,7 +204,7 @@ void test("muse-ssh connects via the derived broker socket path while other host
   const expected = brokerSocketPathFor(sessionIdOfWorkspace(WORKSPACE), undefined, ENV);
   const brokerDir = expected.slice(0, expected.lastIndexOf("/"));
   rmSync(brokerDir, { recursive: true, force: true });
-  const broker = await startBroker({ sessionId: sessionIdOfWorkspace(WORKSPACE), upstreamSocketPath: join(STATE_DIR, "no-upstream.sock"), env: ENV });
+  const broker = await startBroker({ sessionId: sessionIdOfWorkspace(WORKSPACE), workspaceRoot: WORKSPACE, upstreamSocketPath: join(STATE_DIR, "no-upstream.sock"), env: ENV });
   assert.equal(broker.socketPath, expected);
   const labelled = start({ argv: ["mcp", "--host", "muse-ssh", "--workspace", WORKSPACE] });
   labelled.input.write(listTools(1));

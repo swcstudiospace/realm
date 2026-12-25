@@ -186,6 +186,9 @@ void test("HOST-07: muse-ssh install requires --workspace and --key-line as a us
   const agentPath = join(agentBin, "fixture-host");
   writeFileSync(agentPath, "#!/bin/sh\nexit 0\n");
   chmodSync(agentPath, 0o755);
+  const realmPath = join(agentBin, "realm");
+  writeFileSync(realmPath, "#!/bin/sh\nexit 0\n");
+  chmodSync(realmPath, 0o755);
   (r.deps.env as { PATH: string }).PATH = agentBin;
   const installed = await realmHost(r, "install", "muse-ssh", "--workspace", "/srv/ws", "--key-line", keyLine);
   const row = json(installed) as { id: string; status: string; dryRun: boolean; actions: unknown[] };
@@ -194,7 +197,7 @@ void test("HOST-07: muse-ssh install requires --workspace and --key-line as a us
   assert.equal(row.dryRun, false);
   assert.equal(
     readFileSync(keyFile, "utf8"),
-    `command="realm ssh-session --workspace /srv/ws -- ${agentPath}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${keyLine}\n`,
+    `command="${realmPath} ssh-session --workspace /srv/ws -- ${agentPath}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${keyLine}\n`,
   );
 });
 

@@ -2,19 +2,21 @@
 /*
  * landlock-launch - apply a Landlock ruleset, then exec a command under it.
  *
- * Usage: landlock-launch RULES_FILE COMMAND [ARGS...]
- *        landlock-launch --no-exec RULES_FILE COMMAND [ARGS...]
+ * Usage: landlock-launch [--no-exec] (RULES_FILE | --rules-fd FD) COMMAND [ARGS...]
  *        landlock-launch --probe-abi   (print the host Landlock ABI, exit 0)
  *        landlock-launch --probe-connect-unix
  *          (print 1 when the kernel can restrict unix-socket CONNECT by path,
  *           0 when it cannot, exit 0 either way)
  *
- * Reads rules from RULES_FILE, one per line: a kind token (RW, RO, REFER,
+ * Reads rules from RULES_FILE, or with --rules-fd from the inherited descriptor
+ * FD (above stderr, closed before exec; every line must be newline-terminated),
+ * one per line: a kind token (RW, RO, REFER,
  * LIST, FILE_RO or CONNECT), a space, then an absolute path. It creates a Landlock ruleset
  * (deny-by-default for every handled filesystem right; when CONNECT lines are
- * present, also for connecting to unix sockets, by path and by abstract name),
+ * present, also for connecting to unix sockets by path), scopes signals and
+ * abstract unix sockets to the confined tree on Landlock ABI 6 or later,
  * adds one rule per line, sets no_new_privs, calls landlock_restrict_self, and
- * execvp(3)s the remaining arguments. The restrictions are inherited by every
+ * execs the remaining arguments. The restrictions are inherited by every
  * descendant of the wrapped command.
  *
  * With --no-exec a seccomp filter also lets COMMAND start and then refuses
@@ -22,12 +24,16 @@
  * it forks can run a program.
  *
  * Fail-closed: any error (bad usage, unreadable or malformed rules file,
- * ruleset creation or rule failure, a CONNECT line on a kernel below
- * Landlock ABI 9 or naming anything but a socket, no_new_privs or
- * restrict_self failure, execvp failure) prints the reason to stderr and
+ * truncated rules stream, ruleset creation or rule failure, a CONNECT line on a
+ * kernel below Landlock ABI 9 or naming anything but a socket, no_new_privs,
+ * restrict_self or seccomp filter failure, --no-exec on an unsupported
+ * architecture, exec failure) prints the reason to stderr and
  * exits 97. The command is never exec'd unconfined. The one
- * tolerated miss is an RO, REFER, LIST or FILE_RO path that does not exist: granting
- * nothing for a missing system path is safe, and minimal hosts lack some.
+ * tolerated miss is an RO, FILE_RO, LIST or REFER path that does not exist: granting
+ * nothing for a missing system path is safe, and minimal hosts lack some. One
+ * RW exception: an RW rule naming exactly /dev/tty is also skipped when the
+ * terminal device cannot be opened (ENOENT or ENXIO — no device node, or no
+ * controlling terminal at launch); every other missing RW path still fails.
  */
 
 #define _GNU_SOURCE 1
@@ -76,11 +82,17 @@
 #ifndef LANDLOCK_ACCESS_FS_TRUNCATE
 #define LANDLOCK_ACCESS_FS_TRUNCATE 0x4000ULL
 #endif
+#ifndef LANDLOCK_ACCESS_FS_IOCTL_DEV
+#define LANDLOCK_ACCESS_FS_IOCTL_DEV 0x8000ULL
+#endif
 #ifndef LANDLOCK_ACCESS_FS_RESOLVE_UNIX
 #define LANDLOCK_ACCESS_FS_RESOLVE_UNIX 0x10000ULL
 #endif
 #ifndef LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET
 #define LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET 0x1ULL
+#endif
+#ifndef LANDLOCK_SCOPE_SIGNAL
+#define LANDLOCK_SCOPE_SIGNAL 0x2ULL
 #endif
 
 /*
@@ -90,6 +102,9 @@
  * sockets (net bit 0x4 is UDP bind from ABI 10).
  */
 #define REALM_ABI_RESOLVE_UNIX 9
+
+/* First Landlock ABI with the LANDLOCK_SCOPE_* restrictions (Linux 6.12). */
+#define REALM_ABI_SCOPE 6
 
 /*
  * struct landlock_ruleset_attr up to `scoped`, spelled here so this file builds
@@ -146,8 +161,7 @@ static int kind_from_token(const char *token) {
  * hard failure: a rules file this launcher cannot read exactly is not a
  * rules file to guess at.
  */
-static struct realm_rule *read_rules(const char *path, size_t *count_out) {
-	FILE *file = fopen(path, "r");
+static struct realm_rule *read_rules(FILE *file, bool require_newline, size_t *count_out) {
 	if (file == NULL) {
 		fail_with_errno("cannot open rules file");
 	}
@@ -158,6 +172,10 @@ static struct realm_rule *read_rules(const char *path, size_t *count_out) {
 	size_t line_cap = 0;
 	ssize_t len;
 	while ((len = getline(&line, &line_cap, file)) != -1) {
+		/* A stream cut short must never turn a path into one of its prefixes. */
+		if (require_newline && (len == 0 || line[len - 1] != '\n')) {
+			fail("truncated rules stream");
+		}
 		while (len > 0 && (line[len - 1] == '\n' || line[len - 1] == '\r')) {
 			line[len - 1] = '\0';
 			len--;
@@ -204,18 +222,19 @@ static struct realm_rule *read_rules(const char *path, size_t *count_out) {
 }
 
 /*
- * Filesystem rights granted per rule kind. REFER also carries EXECUTE so the
+ * Filesystem rights granted per rule kind. FILE_RO carries READ_FILE only, on an
+ * exact file: a directory named there is a hard failure (directory rights on a
+ * file, or file rights on a directory, are rejected by the kernel with EINVAL,
+ * and guessing would widen the grant). LIST carries READ_DIR, EXECUTE (and REFER): opening
+ * the directory O_RDONLY and listing it succeed, reading files stays denied.
+ * REFER also carries EXECUTE so the
  * confined process can traverse ancestor directories to reach granted paths;
  * it never carries read or write. REFER and TRUNCATE rights are only added
  * on ABIs that know them (ABI 2 and 3 respectively): naming a right the
  * kernel does not know makes landlock_add_rule fail with EINVAL. A read-write
- * grant on a non-directory (the /dev/null device file) carries only file
+ * grant on a non-directory (the /dev/null and /dev/tty device files) carries only file
  * rights: the kernel rejects directory-only rights (READ_DIR, REMOVE_DIR,
- * MAKE_* and REFER) on a non-directory path with EINVAL. LIST is directory
- * listing + traversal only (READ_DIR | EXECUTE, plus REFER on ABI > 1) —
- * never file contents; file reads still need their own grants. FILE_RO is
- * the inverse shape: READ_FILE on one exact file, no directory rights at
- * all, so it is the only read kind the kernel accepts on a regular file.
+ * MAKE_* and REFER) on a non-directory path with EINVAL.
  */
 static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_dir) {
 	switch (rule->kind) {
@@ -260,6 +279,9 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
 		return access;
 	}
 	case KIND_FILE_RO:
+		if (is_dir) {
+			fail("FILE_RO rule names a directory; FILE_RO grants one exact file");
+		}
 		return LANDLOCK_ACCESS_FS_READ_FILE;
 	default:
 		fail("internal error: bad rule kind");
@@ -270,6 +292,9 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
  * Every filesystem right this kernel's ABI knows, as the handled set:
  * deny-by-default for all of them, then re-grant per path through rules.
  * REFER is omitted on ABI 1, where the kernel handles it implicitly anyway.
+ * IOCTL_DEV (ABI 5) is handled and no rule kind ever grants it: a device file
+ * opened inside the confinement, /dev/tty included, takes no device ioctl
+ * (TIOCSTI among them). Descriptors inherited across exec are not covered.
  */
 static uint64_t handled_fs_access(int abi) {
 	uint64_t handled = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE |
@@ -285,6 +310,9 @@ static uint64_t handled_fs_access(int abi) {
 	if (abi > 2) {
 		handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
 	}
+	if (abi > 4) {
+		handled |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+	}
 	return handled;
 }
 
@@ -292,7 +320,17 @@ static void add_path_rule(int ruleset_fd, const struct realm_rule *rule, int abi
 	int fd = open(rule->path, O_PATH | O_CLOEXEC);
 	if (fd == -1) {
 		if (errno == ENOENT && rule->kind != KIND_RW) {
-			/* Missing RO, REFER, LIST or FILE_RO path: granting nothing is safe. */
+			/* Missing RO, FILE_RO, LIST or REFER path: granting nothing is the safe outcome. */
+			return;
+		}
+		if (
+			rule->kind == KIND_RW && strcmp(rule->path, "/dev/tty") == 0 &&
+			(errno == ENOENT || errno == ENXIO)
+		) {
+			/* Optional terminal device: no device node (ENOENT) or no controlling
+			 * terminal at launch (ENXIO) skips this one grant instead of failing
+			 * the session; the confined open then answers ENXIO, which the
+			 * wrapped agent tolerates. No other RW path is skippable. */
 			return;
 		}
 		fail_with_errno("cannot open path named in rules file");
@@ -486,12 +524,25 @@ int main(int argc, char **argv) {
 		argc--;
 		argv++;
 	}
-	if (3 > argc) {
-		fail("usage: landlock-launch RULES_FILE COMMAND [ARGS...]");
+	bool from_fd = argc > 1 && strcmp(argv[1], "--rules-fd") == 0;
+	int command = from_fd ? 3 : 2;
+	if (command >= argc) {
+		fail("usage: landlock-launch [--no-exec] (RULES_FILE | --rules-fd FD) COMMAND [ARGS...]");
 	}
 	int abi = probe_abi();
 	size_t count = 0;
-	struct realm_rule *rules = read_rules(argv[1], &count);
+	FILE *stream;
+	if (from_fd) {
+		char *end = NULL;
+		long fd = strtol(argv[2], &end, 10);
+		if (end == argv[2] || *end != '\0' || 3 > fd || fd > 1024) {
+			fail("--rules-fd needs a descriptor number above stderr");
+		}
+		stream = fdopen((int)fd, "r");
+	} else {
+		stream = fopen(argv[1], "r");
+	}
+	struct realm_rule *rules = read_rules(stream, from_fd, &count);
 	bool has_connect = false;
 	for (size_t i = 0; count > i; i++) {
 		if (rules[i].kind == KIND_CONNECT) {
@@ -508,10 +559,14 @@ int main(int argc, char **argv) {
 		.handled_access_fs = handled_fs_access(abi),
 	};
 	if (has_connect) {
-		/* Only the listed sockets: by path through their rules, and no abstract
-		 * socket made outside the sandbox. */
+		/* Only the listed sockets, by path through their rules. */
 		attr.handled_access_fs |= LANDLOCK_ACCESS_FS_RESOLVE_UNIX;
-		attr.scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET;
+	}
+	if (abi >= REALM_ABI_SCOPE) {
+		/* With or without CONNECT: no signal to a process outside the sandbox
+		 * (SIGUSR1 would open the inspector of the unconfined Node parent), and
+		 * no abstract unix socket made outside it (those have no path to grant). */
+		attr.scoped = LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET | LANDLOCK_SCOPE_SIGNAL;
 	}
 	int ruleset_fd = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof(attr), 0);
 	if (ruleset_fd == -1) {
@@ -535,8 +590,8 @@ int main(int argc, char **argv) {
 	}
 	close(ruleset_fd);
 	if (no_exec) {
-		exec_once(&argv[2]);
+		exec_once(&argv[command]);
 	}
-	execvp(argv[2], &argv[2]);
+	execvp(argv[command], &argv[command]);
 	fail_with_errno("execvp failed");
 }

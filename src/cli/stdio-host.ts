@@ -148,7 +148,7 @@ export async function runStdioHost(input: StdioHostInput): Promise<StdioHostResu
   } catch (error: unknown) {
     return fail(format.attachFailure(error));
   }
-  // The byte-proxy broker (Phase 101 revised): a designated muse-ssh session dials only
+  // The filtering broker (Phase 101 revised): a designated muse-ssh session dials only
   // the per-session broker socket, never the daemon socket directly (under Landlock ABI
   // at least 5 the CONNECT grant names the broker path). Every other host keeps the
   // daemon socket. The one attach construction below carries this path to the ensure

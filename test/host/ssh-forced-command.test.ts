@@ -5,6 +5,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { RealmError } from "../../src/core/errors.js";
 import { HostRefusal, ownedPart, planRecipe, sha256Text, type PlanState } from "../../src/host/recipe.js";
 import type { InstallRecipe } from "../../src/host/types.js";
 
@@ -12,6 +13,7 @@ const SSH_RECIPE: InstallRecipe = {
   kind: "ssh-forced-command",
   file: "authorized_keys",
   homeRole: "mcp",
+  command: "/usr/local/bin/realm",
   workspace: "/srv/ws",
   // The planner requires the resolved absolute agent (the installer resolves the
   // table's bare name through PATH before planning).
@@ -20,7 +22,7 @@ const SSH_RECIPE: InstallRecipe = {
 };
 
 const SSH_LINE =
-  'command="realm ssh-session --workspace /srv/ws -- /opt/fake/bin/muse",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test';
+  'command="/usr/local/bin/realm ssh-session --workspace /srv/ws -- /opt/fake/bin/muse",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest muse@test';
 
 function planState(operation: PlanState["operation"], files: PlanState["files"], receipt: PlanState["receipt"] = []): PlanState {
   return { operation, files, dirs: new Set([""]), listings: new Map(), receipt, bundle: [] };
@@ -77,4 +79,21 @@ void test("ssh-forced-command updates its owned line in place and uninstall remo
   assert.ok(updated.startsWith(other));
   const removed = planRecipe(SSH_RECIPE, planState("uninstall", new Map(Object.entries({ authorized_keys: installed })), [entry]));
   assert.equal(removed.changes[0]?.after, other);
+});
+
+void test("ssh-forced-command refuses any word the login shell would not read literally", () => {
+  const bad: InstallRecipe[] = [
+    { ...SSH_RECIPE, command: "realm" },
+    { ...SSH_RECIPE, workspace: "/srv/R&D" },
+    { ...SSH_RECIPE, workspace: "/srv/$HOME" },
+    { ...SSH_RECIPE, agent: ["/opt/fake/bin/muse", "a;b"] },
+    { ...SSH_RECIPE, agent: ["/opt/fake/bin/muse", "$(x)"] },
+  ];
+  for (const recipe of bad) {
+    assert.throws(
+      () => planRecipe(recipe, planState("install", new Map([["authorized_keys", null]]))),
+      (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+      JSON.stringify(recipe),
+    );
+  }
 });
