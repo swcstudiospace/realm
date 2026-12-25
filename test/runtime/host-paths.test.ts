@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { RealmError } from "../../src/core/errors.js";
-import { isDirectEntry, podmanSocketPath, readHostRuntime, resolveConfigPath } from "../../src/runtime/host-paths.js";
+import { isDirectEntry, podmanSocketPath, readHostRuntime, resolveConfigPath, withRuntimeDirFallback } from "../../src/runtime/host-paths.js";
 
 void test("resolveConfigPath prefers an absolute XDG_CONFIG_HOME, ignores a relative one, and falls back to HOME/.config", () => {
   assert.equal(
@@ -89,4 +89,21 @@ void test("isDirectEntry is true for a symbolic link to the module file, and fal
   assert.equal(isDirectEntry(moduleUrl, otherFile), false);
   assert.equal(isDirectEntry(moduleUrl, missing), false);
   assert.equal(isDirectEntry(moduleUrl, undefined), false);
+});
+
+void test("podmanSocketPath prefers REALM_PODMAN_SOCKET and takes the system socket for a rootful opt-in without XDG_RUNTIME_DIR", () => {
+  assert.equal(podmanSocketPath({ REALM_PODMAN_SOCKET: "/srv/podman.sock", XDG_RUNTIME_DIR: "/run/user/1000" }), "/srv/podman.sock");
+  assert.equal(podmanSocketPath({ REALM_ALLOW_ROOTFUL_PODMAN: "1" }), "/run/podman/podman.sock");
+  assert.equal(podmanSocketPath({}), undefined);
+});
+
+void test("withRuntimeDirFallback restores /run/user/<uid> only when the variable is absent and the directory exists", () => {
+  assert.equal(withRuntimeDirFallback({}, 1000, () => true)["XDG_RUNTIME_DIR"], "/run/user/1000");
+  assert.equal(withRuntimeDirFallback({}, 1000, () => false)["XDG_RUNTIME_DIR"], undefined);
+  assert.equal(withRuntimeDirFallback({ XDG_RUNTIME_DIR: "/x" }, 1000, () => true)["XDG_RUNTIME_DIR"], "/x");
+});
+
+void test("a root process with the rootful opt-in keeps the system socket when XDG_RUNTIME_DIR is absent", () => {
+  const env = withRuntimeDirFallback({ REALM_ALLOW_ROOTFUL_PODMAN: "1" }, 0, () => true);
+  assert.equal(podmanSocketPath(env), "/run/podman/podman.sock");
 });

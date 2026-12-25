@@ -4,6 +4,7 @@
 // environment.
 
 import { Buffer } from "node:buffer";
+import { performance } from "node:perf_hooks";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, rmSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { AnchorPublisher, CheckpointLedger } from "../audit/checkpoint-chain.js";
@@ -372,7 +373,7 @@ export function supervisorsOver(driver: AgentOsDriver): SupervisorFor {
       callTimeoutMs: AGENTOS_CALL_TIMEOUT_MS,
       random: Math.random,
       sleep,
-      now: () => Date.now(),
+      now: () => performance.now(),
     });
     supervisors.set(sessionId, made);
     return made;
@@ -433,6 +434,9 @@ export function defaultExec(
       : {
           egressAllowSource: (): readonly EgressRule[] =>
             egress?.renderForSandbox() ?? options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
+          // A running sandbox may carry any rule of the session's ceiling (every phase lies inside it) and the live grants.
+          egressCeiling: (): readonly EgressRule[] =>
+            options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
         }),
   });
 }

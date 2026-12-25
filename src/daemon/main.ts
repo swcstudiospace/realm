@@ -23,7 +23,7 @@ import type { DoctorDigestEntry } from "../audit/anchor-digests.js";
 import { readAuditHead } from "../audit/chain.js";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { loadRuntimeConfig, runtimeRootsOf } from "../runtime/config.js";
-import { defaultPolicyPath, isDirectEntry, podmanSocketPath, readHostRuntime } from "../runtime/host-paths.js";
+import { defaultPolicyPath, isDirectEntry, podmanSocketPath, readHostRuntime, withRuntimeDirFallback } from "../runtime/host-paths.js";
 import { createOpenShellAgentOsDriver } from "../runtime/agentos-driver.js";
 import { productionRunnerChild } from "../runtime/agentos-workload.js";
 import type { AgentOsDriver } from "../runtime/agentos.js";
@@ -509,7 +509,7 @@ function awaitStop(started: StartedDaemon, wiring: StopWiring): Promise<number> 
 
 export async function main(): Promise<void> {
   installFailureHandlers(writeLine, exitProcess);
-  const env: EnvironmentLike = { ...process.env };
+  const env = withRuntimeDirFallback({ ...process.env });
   process.exitCode = await runDaemon({ env });
 }
 

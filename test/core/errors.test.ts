@@ -55,10 +55,12 @@ const EXPECTED_CODES: readonly ErrorCode[] = [
   "CREW_REFUSED",
   "CREW_HANDOFF_ROLLED_BACK",
   "CREW_ROLLBACK_FAILED",
+  "PODMAN_REQUEST_FAILED",
 ];
 
 // D-10: retryable true for these codes. AUDIT_WRITE_FAILED is retryable because the tool call did not run.
 const RETRYABLE_TRUE: readonly ErrorCode[] = [
+  "PODMAN_REQUEST_FAILED",
   "REALM_NOT_ACTIVE",
   "STARTUP_BUDGET_EXCEEDED",
   "DAEMON_START_TIMEOUT",
@@ -114,7 +116,7 @@ const RETRYABLE_FALSE: readonly ErrorCode[] = [
 const sorted = (xs: readonly string[]): string[] => [...xs].sort();
 
 // The size of the catalogue. Adding a code is a one-line edit here plus one entry in EXPECTED_CODES.
-const CATALOGUE_SIZE = 45;
+const CATALOGUE_SIZE = 46;
 
 void test("the catalogue holds exactly the expected codes: the 20 D-10 codes, PODMAN_UNSUPPORTED_VERSION, AUDIT_WRITE_FAILED, the three 2026-10-22 closure codes, MCP_INPUT_FAILED, CLEANUP_FAILED, DAEMON_START_TIMEOUT, SANDBOX_NAME_IN_USE, AUDIT_OUTCOME_UNKNOWN, OPENSHELL_GATEWAY_LOST, ROLLBACK_REFUSED, ROLLBACK_STORE_FAILED, DAEMON_CONFINED, REALM_SANDBOX_OFF, BUDGET_EXCEEDED, the four lease codes, the four Great-Reset codes, and the three loop-crew codes", () => {
   assert.equal(EXPECTED_CODES.length, CATALOGUE_SIZE);

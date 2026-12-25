@@ -286,6 +286,14 @@ void test("Phase 62: non-positive-integer quota keys are rejected with SCHEMA_IN
   }
 });
 
+void test("maxSessions loads from 1 to 64 and anything else is SCHEMA_INVALID", () => {
+  assert.equal(loadRuntimeConfig({ ...validInput(), maxSessions: 3 }).maxSessions, 3);
+  assert.equal("maxSessions" in loadRuntimeConfig(validInput()), false);
+  for (const value of [0, 65, 1.5, "3"]) {
+    assert.equal(rejectionCode({ ...validInput(), maxSessions: value }), "SCHEMA_INVALID", `maxSessions=${String(value)}`);
+  }
+});
+
 void test("Phase 62: describeRuntimeConfigProblems names bad quota keys without echoing values", () => {
   const problems = describeRuntimeConfigProblems({
     ...validInput(),

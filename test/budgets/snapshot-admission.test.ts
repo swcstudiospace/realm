@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { recordScratchDir } from "../../src/runtime/scratch-record.js";
 import { sessionFootprintBytes } from "../../src/budgets/footprint.js";
 import { admitSnapshotBytes, snapshotAdmissionFor, snapshotAdmissionFromPolicyFile } from "../../src/budgets/snapshot-admission.js";
 import { BudgetExceededError } from "../../src/core/budgets.js";
@@ -137,4 +138,18 @@ void test("an admission with nothing to measure admits and a soft projection is 
   assert.deepEqual(reports, []);
   await admitSnapshotBytes({ budgets: { diskMb: 10, softRatio: 0.8 }, reporter, measureDiskBytes: () => Promise.resolve(4 * MIB), projectedBytes: 5 * MIB });
   assert.deepEqual(reports, ["soft"]);
+});
+
+void test("bytes on the session's recorded scratch volume are part of the footprint", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "realm-footprint-"));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  const scratch = join(root, "scratch");
+  mkdirSync(scratch);
+  writeFileSync(join(scratch, "blob"), Buffer.alloc(4096));
+  const scope = { stateDir: root, sessionId: "s1", workspaceRoot: join(root, "absent") };
+  assert.equal(await sessionFootprintBytes(scope), 0);
+  recordScratchDir(root, "s1", { Mounts: [{ Destination: "/scratch", Source: scratch }] });
+  assert.equal(await sessionFootprintBytes(scope), 4096);
 });

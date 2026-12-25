@@ -132,6 +132,13 @@ export function logAdoptionKept(log: RefusalLog | undefined, containerId: string
   sink(`realm compute driver adoption adopted: container=${containerId}`);
 }
 
+// Writes the line of a kept container whose supervisor could not be respawned: its sandbox, the catalogue code, and whether
+// the sandbox was removed (no: it stays registered as failed).
+export function logRespawnFailed(log: RefusalLog | undefined, sandboxName: string, code: ErrorCode, removed: boolean): void {
+  const sink = log ?? stderrRefusalLog;
+  sink(`realm compute driver adoption respawn failed: sandbox=${supervisorNameOf(sandboxName)} code=${code} removed=${removed ? "yes" : "no"}`);
+}
+
 // Writes the adoption line of a removed container: its id, and the closed cause it was removed for.
 export function logAdoptionRemoved(log: RefusalLog | undefined, containerId: string, cause: AdoptionCause): void {
   if (!ADOPTION_CONTAINER_ID.test(containerId) || !isAdoptionCause(cause)) {

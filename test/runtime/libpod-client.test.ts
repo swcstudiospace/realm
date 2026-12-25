@@ -352,7 +352,7 @@ void test("info cache: a failure is not cached, and concurrent callers share the
   const outcomes = await Promise.allSettled([client.info(), client.info()]);
   for (const outcome of outcomes) {
     const reason: unknown = outcome.status === "rejected" ? outcome.reason : undefined;
-    assert.ok(reason instanceof RealmError && reason.code === "SCHEMA_INVALID", `a caller settled as ${outcome.status}`);
+    assert.ok(reason instanceof RealmError && reason.code === "PODMAN_REQUEST_FAILED", `a caller settled as ${outcome.status}`);
   }
   assert.equal(infoRequests(fake), 1, "both callers saw the one failed request");
   const recovered = await client.info();
@@ -392,7 +392,7 @@ void test("RT-03: a malformed or unexpected response gives SCHEMA_INVALID and ne
   await assertCode(client.info(), "SCHEMA_INVALID");
 
   fake.respondNext("listContainers", { status: 500, body: '{"message":"internal detail"}' });
-  await assertCode(client.listContainersByLabel(LABEL_KEY, "true"), "SCHEMA_INVALID");
+  await assertCode(client.listContainersByLabel(LABEL_KEY, "true"), "PODMAN_REQUEST_FAILED");
 
   fake.respondNext("listContainers", { status: 200, body: '[{"Names":["no-id"]}]' });
   await assertCode(client.listContainersByLabel(LABEL_KEY, "true"), "SCHEMA_INVALID");
@@ -545,18 +545,20 @@ void test("RT-09 (R2): createVolume posts the name and labels to the volume crea
   assert.deepEqual(JSON.parse(create.body), { Name: "realm-scratch-a", Labels: { "io.realm.managed": "true", "io.realm.session": "a" } });
 });
 
-void test("RT-09 (R2): createVolume maps a 409 to SANDBOX_NAME_IN_USE, and any other status to SCHEMA_INVALID with no engine text", async (t) => {
+void test("RT-09 (R2): createVolume maps a 409 to SANDBOX_NAME_IN_USE, a 5xx to PODMAN_REQUEST_FAILED and any other status to SCHEMA_INVALID, with no engine text", async (t) => {
   const taken = await startVolumeFake(t, () => ({ status: 409, body: '{"message":"volume already exists"}' }));
   await assertCode(new LibpodClient(taken.socketPath).createVolume("realm-scratch-a", {}), "SANDBOX_NAME_IN_USE");
   const failing = await startVolumeFake(t, () => ({ status: 500, body: '{"message":"engine internal detail"}' }));
   await assert.rejects(new LibpodClient(failing.socketPath).createVolume("realm-scratch-a", {}), (error: unknown) => {
     return (
       error instanceof RealmError &&
-      error.code === "SCHEMA_INVALID" &&
+      error.code === "PODMAN_REQUEST_FAILED" &&
       error.causeCode === undefined &&
       !error.message.includes("engine internal detail")
     );
   });
+  const unexpected = await startVolumeFake(t, () => ({ status: 400, body: '{"message":"engine internal detail"}' }));
+  await assertCode(new LibpodClient(unexpected.socketPath).createVolume("realm-scratch-a", {}), "SCHEMA_INVALID");
 });
 
 void test("RT-09 (R2): createVolume refuses a malformed name or label key before any request", async (t) => {

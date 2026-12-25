@@ -5,7 +5,7 @@
 
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { isDirectEntry, podmanSocketPath, resolveConfigPath } from "../host-paths.js";
+import { isDirectEntry, podmanSocketPath, resolveConfigPath, withRuntimeDirFallback } from "../host-paths.js";
 import { loadRuntimeConfig, runtimeRootsOf, type RuntimeRoots } from "../config.js";
 import { readRuntimeConfigFile } from "../config-file.js";
 import { makeRealmError, RealmError } from "../../core/errors.js";
@@ -305,9 +305,15 @@ export async function startDriver(config: DriverProcessConfig, seams: DriverStar
     for (const removal of adoption.removed) {
       logAdoptionRemoved(config.driver.refusalLog, removal.containerId, removal.cause);
     }
-    await (seams.rebuild ?? rebuildRegistry)({ driver, lifecycle, roots, config: config.driver, runtime }, adoption.adopted);
+    const dropped = new Set<string>();
+    await (seams.rebuild ?? rebuildRegistry)(
+      { driver, lifecycle, roots, config: config.driver, runtime, onDropped: (containerId) => void dropped.add(containerId) },
+      adoption.adopted,
+    );
     for (const kept of adoption.adopted) {
-      logAdoptionKept(config.driver.refusalLog, kept.containerId);
+      if (!dropped.has(kept.containerId)) {
+        logAdoptionKept(config.driver.refusalLog, kept.containerId);
+      }
     }
     rebuilt = true;
   } catch (error: unknown) {
@@ -326,9 +332,30 @@ export async function startDriver(config: DriverProcessConfig, seams: DriverStar
   return server;
 }
 
+type FatalEvent = "uncaughtException" | "unhandledRejection";
+
+// An uncaught failure prints its catalogue code and exits 1; Node's default would print the message and stack.
+function installDriverFailureHandlers(
+  writeStderr: (line: string) => void,
+  exit: (code: number) => void,
+  register: (event: FatalEvent, listener: (error: unknown) => void) => void = (event, listener) => void process.on(event, listener),
+): void {
+  for (const event of ["uncaughtException", "unhandledRejection"] as const) {
+    register(event, (error: unknown) => {
+      writeStderr(`realm compute driver failed: ${error instanceof RealmError ? error.code : "SCHEMA_INVALID"}\n`);
+      exit(1);
+    });
+  }
+}
+
 export async function main(): Promise<void> {
+  installDriverFailureHandlers(
+    (line) => void process.stderr.write(line),
+    (code) => process.exit(code),
+  );
+  const env = withRuntimeDirFallback({ ...process.env });
   const implementationVersion = readPackageVersion(fileURLToPath(new URL(PACKAGE_JSON_RELATIVE_PATH, import.meta.url)));
-  const config = loadDriverProcessConfig({ ...process.env }, implementationVersion);
+  const config = loadDriverProcessConfig(env, implementationVersion);
   const server = await startDriver(config);
   process.stdout.write(`realm compute driver ${config.driver.driverName} listening on ${server.socketPath}\n`);
   const stop = (): void => {
