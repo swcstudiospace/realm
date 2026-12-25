@@ -261,11 +261,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
             // prune's internal cap) leaves stale traces for a later start;
             // it must be reported below, not counted as a complete prune.
             pruneState.truncated = true;
-            try {
-              if (deps.monotonicNow() >= pruneDeadline) pruneState.hitDeadline = true;
-            } catch {
-              pruneState.hitDeadline = true;
-            }
+            pruneState.hitDeadline = true;
           },
           isPastDeadline: () => {
             let past: boolean;
@@ -290,13 +286,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-6/F-10: ANY truncation (caller deadline, entry bound or internal
         // cap) leaves stale traces for a later start, so it is reported as a
         // STARTUP_BUDGET_EXCEEDED failure, never a complete successful prune.
-        if (pruneState.hitDeadline || pruneState.truncated) {
+        if (pruneState.hitDeadline) {
           failures += 1;
           failureCodes.push("STARTUP_BUDGET_EXCEEDED");
         }
       } catch (error: unknown) {
         failures += 1;
-        failureCodes.push(pruneState.hitDeadline || pruneState.truncated ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
+        failureCodes.push(pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
       }
     } else {
       failures += 1;

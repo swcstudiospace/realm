@@ -161,7 +161,7 @@ function keyOf(target: string, deletedIdentity?: string): string | null {
     // without it the target keys nothing and each holder falls back to its
     // per-process key (F-10).
     if (/^socket:\[\d+\]$/.test(stripped)) {
-      return deletedIdentity === undefined ? null : `socket-deleted:${stripped}:${deletedIdentity}`;
+      return deletedIdentity === undefined ? `socket-deleted:${stripped}` : `socket-deleted:${stripped}:${deletedIdentity}`;
     }
     const deletedName = basename(stripped);
     if (STORE_NAMES.has(deletedName)) {
@@ -262,14 +262,28 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // 64-bit; %pK zero-pads to the same width) at column 0 -- a short-address
   // fragment such as "abc: 1 2 3 4 5 6 7 /path" in a newline-containing
   // bound path is a continuation, never a fake record start.
-  const RECORD_START = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}): [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +\d+(?:\s|$)/;
+  const unixLines = text.split("\n");
+  // Width consistency, generalized: the first record-like line (after the
+  // header, so a real record, never a continuation) fixes this table's field
+  // widths -- address and every hex field -- and only records at exactly
+  // those widths start records. The widths are read from the table itself
+  // rather than assumed (16/8 address, 8/8/8/4/2 fields): a kernel/config
+  // printing a field at a different width made every real record a
+  // continuation under fixed widths, collapsing socket resolution.
+  const LOOSE_START = /^([0-9a-fA-F]+): ([0-9a-fA-F]+) ([0-9a-fA-F]+) ([0-9a-fA-F]+) ([0-9a-fA-F]+) ([0-9a-fA-F]+) +\d+(?:\s|$)/;
+  const firstMatch = unixLines.map((l) => LOOSE_START.exec(l)).find((m) => m !== null);
+  const widths = firstMatch !== undefined ? firstMatch.slice(1).map((s) => s.length) : [16, 8, 8, 8, 4, 2];
+  const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
+  const fieldsShape = `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`;
+  const RECORD_START = new RegExp(`^${fieldsShape} +\\d+(?:\\s|$)`);
+  const RECORD_PARSE = new RegExp(`^${fieldsShape} +(\\d+) ([\\s\\S]*)$`);
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
   // inode to a truncated fragment that can bridge two stacks. Only the strict
   // kernel shape (RECORD_START) starts a record.
   const records: string[] = [];
-  const lines = text.split("\n");
+  const lines = unixLines;
   for (const [index, line] of lines.entries()) {
     if (RECORD_START.test(line) || /^\s*Num\s/.test(line)) {
       records.push(line);
@@ -294,7 +308,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     // F-8: parse with the same strict kernel shape that starts a record
     // (8/16-hex address, hex fields, decimal inode, one separator), never a
     // loose \S+ token scan that a newline fragment of a bound path can satisfy.
-    const match = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}): [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +(\d+) ([\s\S]*)$/.exec(line);
+    const match = RECORD_PARSE.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
     // F-3: a newline-joined path resolves by its exact inode to the whole
@@ -345,16 +359,14 @@ async function keysOf(
     // kernel shape; unresolved, keyOf keys the bare socket inode.
     const resolvedTarget = resolved === undefined ? target : socketDeleted ? `${resolved}${DELETED_SUFFIX}` : resolved;
     let deletedIdentity: string | undefined;
-    // Deleted targets (sockets included): identity comes only from statting
-    // the descriptor itself, which reports the target's dev:ino. The inode
-    // number spelled in a deleted socket's target string is not identity --
-    // the kernel recycles socket inodes, so two unrelated deleted sockets
-    // can carry the same number and must not merge on it (F-10). A failed
-    // stat leaves identity undefined and the key falls back to per-process.
+    // Deleted target (including a bare socket:[inode]): identity comes from statting the
+    // descriptor. The parsed socket inode must not stand in for it: distinct deleted
+    // sockets can reuse one inode number during the scan, and an unstatable descriptor
+    // must fall back to the per-process unscoped key below instead of merging holders.
     if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
       try {
         const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
-        deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;
+        deletedIdentity = socket?.[1] !== undefined && descriptorStat.ino !== Number(socket[1]) ? undefined : `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;
       } catch {
         deletedIdentity = undefined;
       }
@@ -448,18 +460,9 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // Only pairs sharing a directory cross-kind can bridge, so candidate pairs are indexed by
   // directory (in the original pair order) and processes holding no store/socket directory
   // are never visited: the phase is no longer an all-pairs scan of the host's processes.
-  const flagsByRoot = new Map<number, { hasStore: boolean; hasSocket: boolean }>();
-  processes.forEach((_p, i) => {
-    const root = find(i);
-    const flags = flagsByRoot.get(root) ?? { hasStore: false, hasSocket: false };
-    if ((storeDirs[i]?.size ?? 0) > 0) flags.hasStore = true;
-    if (hasSocketKey[i] === true) flags.hasSocket = true;
-    flagsByRoot.set(root, flags);
-  });
-  // F-7: flags are recomputed from the current union-find roots on every
-  // read, never from the pre-loop snapshot: find() path compression and
-  // earlier bridges in this loop change roots, and a group that became
-  // complete must read complete here or it bridges a second time.
+  // Flags are always recomputed from the current union-find roots: exact-key
+  // unions and path compression change roots without any bridge update, so a
+  // cached per-root snapshot goes stale and can bridge a second complete stack.
   const rawFlagsOf = (root: number): { readonly hasStore: boolean; readonly hasSocket: boolean } => {
     let hasStore = false;
     let hasSocket = false;
@@ -479,7 +482,8 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // again: pair order must not let a store-only group absorb a second
   // socket-only stack (or a newly complete group bridge to a second complete
   // stack) reusing the same directory. Tracked by current root, updated on union.
-  const bridgedRoots = new Set<number>();
+  const bridgedMembers = new Set<number>();
+  const groupBridged = (root: number): boolean => processes.some((_p, i) => find(i) === root && bridgedMembers.has(i));
   const storeHoldersByDir = new Map<string, number[]>();
   const socketHoldersByDir = new Map<string, number[]>();
   processes.forEach((_p, i) => {
@@ -494,21 +498,19 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       socketHoldersByDir.set(dir, holders);
     });
   });
-  const processCount = processes.length;
-  const candidateCodes = new Set<number>();
+  const candidateCodes = new Set<string>();
   for (const [dir, storeHolders] of storeHoldersByDir) {
     const socketHolders = socketHoldersByDir.get(dir);
     if (socketHolders === undefined) continue;
     for (const i of storeHolders) {
       for (const j of socketHolders) {
-        if (i !== j) candidateCodes.add(Math.min(i, j) * processCount + Math.max(i, j));
+        if (i !== j) candidateCodes.add(`${String(Math.min(i, j))}:${String(Math.max(i, j))}`);
       }
     }
   }
-  const candidatePairs = [...candidateCodes].sort((x, y) => x - y);
+  const candidatePairs = [...candidateCodes].sort((x, y) => { const [ax, bx] = x.split(":").map(Number); const [ay, by] = y.split(":").map(Number); return (ax ?? 0) - (ay ?? 0) || (bx ?? 0) - (by ?? 0); });
   for (const pairCode of candidatePairs) {
-    const index = Math.floor(pairCode / processCount);
-    const other = pairCode % processCount;
+    const [index = -1, other = -1] = pairCode.split(":").map(Number);
       const aStore = storeDirs[index];
       const bStore = storeDirs[other];
       const aSocket = socketDirs[index];
@@ -518,7 +520,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       }
       const ra = find(index);
       const rb = find(other);
-      if (ra === rb || bridgedRoots.has(ra) || bridgedRoots.has(rb)) continue;
+      if (ra === rb) continue;
       const a = flagsOf(ra);
       const b = flagsOf(rb);
       const crossOnly = (a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly);
@@ -564,21 +566,29 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
         crossOnly &&
         ((a.storeOnly && intersects(raStore, rbSocket)) ||
           (b.storeOnly && intersects(rbStore, raSocket)));
-      if (!crossBridge) continue;
+      // A directory-bridged complete group may still take in one more
+      // incomplete (store-only/socket-only) group sharing its directory
+      // cross-kind: a one-stack daemon holding only its control socket in
+      // the gateway directory (no exact socket key shared with the driver)
+      // bridges to the already-bridged gateway+driver group only this way.
+      // Two bridged groups, or a bridged group and a complete unbridged
+      // group, never merge on directory alone.
+      const aBridged = groupBridged(ra);
+      const bBridged = groupBridged(rb);
+      const bridgedBridge =
+        aBridged !== bBridged &&
+        ((aBridged && !a.storeOnly && !a.socketOnly && ((b.socketOnly && intersects(raStore, rbSocket)) || (b.storeOnly && intersects(raSocket, rbStore)))) ||
+          (bBridged && !b.storeOnly && !b.socketOnly && ((a.socketOnly && intersects(rbStore, raSocket)) || (a.storeOnly && intersects(rbSocket, raStore)))));
+      if (!crossBridge && !bridgedBridge) continue;
+      if (crossBridge && (aBridged || bBridged)) continue;
       // F-10: union by the roots resolved for this pair, not by raw indices
       // whose root may have changed during earlier inner-loop unions.
-      const mergedFlags = {
-        hasStore: rawFlagsOf(ra).hasStore || rawFlagsOf(rb).hasStore,
-        hasSocket: rawFlagsOf(ra).hasSocket || rawFlagsOf(rb).hasSocket,
-      };
-      union(ra, rb);
+      const curRa = find(index);
+      const curRb = find(other);
+      if (curRa === curRb) continue;
+      union(curRa, curRb);
       const bridgedRoot = find(index);
-      flagsByRoot.delete(ra);
-      flagsByRoot.delete(rb);
-      flagsByRoot.set(bridgedRoot, mergedFlags);
-      bridgedRoots.delete(ra);
-      bridgedRoots.delete(rb);
-      bridgedRoots.add(bridgedRoot);
+      processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });
   }
   const groups = new Map<number, MultiStackObservation[]>();
   processes.forEach((process, index) => {

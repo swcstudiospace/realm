@@ -204,6 +204,8 @@ export class SessionStore {
       // hard link, the new inode for an EXDEV copy), so a later cleanup unlinks only
       // that copy -- never a replacement trace another quarantine left at destVia.
       let destIdentity: { readonly dev: number; readonly ino: number } | undefined;
+      const readAllOpened = (): Buffer => { const chunks: Buffer[] = []; let off = 0; for (;;) { const chunk = Buffer.alloc(65_536); const n = readSync(opened.fd, chunk, 0, chunk.length, off); if (n <= 0) break; chunks.push(chunk.subarray(0, n)); off += n; } return Buffer.concat(chunks); };
+      const sourceHashAtLink = sha256Hex(readAllOpened());
       for (let attempt = 0; attempt < MAX_QUARANTINE_ATTEMPTS; attempt += 1) {
         // The retry separator is '~', outside the session-id charset, so a retry
         // trace can never be mistaken for a legitimate id ending in -<digits>.
@@ -229,9 +231,18 @@ export class SessionStore {
               fchmodSync(destFdNow, 0o600);
             } finally { closeSync(destFdNow); }
           } catch {
+            // Unlink by identity, never by name: a name swapped in between
+            // an lstat check and a by-name unlink is not ours to delete.
+            // Restore the source mode only once our dest link is gone (or
+            // the name no longer names our inode); while it survives, keep
+            // the shared inode tightened at 0600.
+            const dropped = unlinkIfIdentity(destVia, sourceStat.dev, sourceStat.ino);
             const namedNow = lstatIfPresent(destVia);
-            if (namedNow !== null && namedNow.dev === sourceStat.dev && namedNow.ino === sourceStat.ino) { try { unlinkSync(destVia); } catch { /* fail closed below */ } }
-            restoreSourceMode();
+            if (dropped || namedNow === null || namedNow.dev !== sourceStat.dev || namedNow.ino !== sourceStat.ino) {
+              restoreSourceMode();
+            } else {
+              try { fchmodSync(opened.fd, 0o600); } catch { /* best effort */ }
+            }
             throw makeRealmError("CLEANUP_FAILED");
           }
           break;
@@ -340,9 +351,15 @@ export class SessionStore {
       // 0600: once the dest name is gone, restore the source mode (mirroring
       // the stamp-failure restore). If the dest name survives, keep 0600.
       const dropDestAndRestoreSourceMode = (): void => {
-        unlinkDestIfOurs();
-        // Hard-link dest shares the source inode tightened to 0600: always restore the live source's original mode on failure, even if the dest name survives.
-        if (copiedBytes === undefined) restoreSourceMode();
+        const dropped = unlinkDestIfOurs();
+        // Hard-link dest shares the source inode tightened to 0600: restore
+        // the live source's original mode only once the dest name is gone.
+        // If it survives, keep the shared inode tightened at 0600 so the
+        // quarantine copy is not loosened beside the failed quarantine.
+        if (copiedBytes === undefined) {
+          if (dropped) restoreSourceMode();
+          else { try { fchmodSync(opened.fd, 0o600); } catch { /* best effort */ } }
+        }
       };
       if (copiedBytes !== undefined) {
         // The copy is not atomic like the link: prove it holds exactly the source bytes
@@ -381,6 +398,13 @@ export class SessionStore {
           sourceAgain.ctimeMs !== sourceStat.ctimeMs
         ) {
           unlinkDestIfOurs();
+          throw makeRealmError("LOCK_CONFLICT");
+        }
+      }
+      if (copiedBytes === undefined) {
+        const nowStat = fstatSync(opened.fd);
+        if (sha256Hex(readAllOpened()) !== sourceHashAtLink || nowStat.size !== sourceStat.size || nowStat.mtimeMs !== sourceStat.mtimeMs) {
+          dropDestAndRestoreSourceMode();
           throw makeRealmError("LOCK_CONFLICT");
         }
       }
@@ -503,9 +527,11 @@ export class SessionStore {
         throw makeRealmError("CLEANUP_FAILED");
       }
     } finally {
-      closeSync(quarantineFd);
-      closeSync(sessionsFd);
-      closeSync(opened.fd);
+      // Guard each close: a throwing close must neither mask the computed
+      // result nor skip the remaining closes and leak those descriptors.
+      try { closeSync(quarantineFd); } catch { /* keep the result */ }
+      try { closeSync(sessionsFd); } catch { /* keep the result */ }
+      try { closeSync(opened.fd); } catch { /* keep the result */ }
     }
   }
 
@@ -555,7 +581,7 @@ export class SessionStore {
         if (isSessionId(sessionId)) ids.add(sessionId);
       }
       return [...ids].sort();
-    } catch (error: unknown) { if (error instanceof RealmError) throw error; throw makeRealmError("PATH_ESCAPE"); } finally { closeSync(fd); }
+    } catch (error: unknown) { if (error instanceof RealmError) throw error; throw makeRealmError("PATH_ESCAPE"); } finally { try { closeSync(fd); } catch { /* a failed close must not discard the listing */ } }
   }
 
   // Removes quarantined records older than the retention bound, so quarantine does not
@@ -622,7 +648,11 @@ export class SessionStore {
           // exactly maxEntries entries ends on null above, not spurious.
           if (examined >= maxEntries) { deadlineTruncated = true; break; }
           examined += 1;
-          if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
+          // A stranded `.prune-*` file (a crash between unlinkIfIdentity's
+          // rename and its unlink/rename-back) is examined like any other
+          // entry: the stale check below removes it past retention instead
+          // of leaking it invisibly forever, while a fresh one is retained.
+          if (!entry.isFile() || !(entry.name.endsWith(RECORD_SUFFIX) || entry.name.startsWith(".prune-"))) continue;
           const via = join(viaDir, entry.name);
           const stale = lstatIfPresent(via);
           if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
@@ -639,12 +669,14 @@ export class SessionStore {
       // one only through this callback; the removed count alone cannot say so.
         if (deadlineTruncated) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
       return removed;
-    } catch (error: unknown) {
-      // F-4: a scan failure must surface as counted failure, not success with a
-      // partial count: startup cannot distinguish a truncated scan from a
-      // complete prune if this returns `removed`. Rethrow (removals already
-      // made stay made; the next prune counts the rest).
-      throw error instanceof RealmError ? error : makeRealmError("CLEANUP_FAILED");
+    } catch {
+      // A mid-scan failure must not lose the count of removals already made
+      // (they stay made): return what this call removed and report the
+      // incomplete scan through onTruncated, so startup counts both the
+      // partial prune and its failure instead of understating it as a
+      // complete prune of 0. The next prune counts the rest.
+      try { budget?.onTruncated?.(); } catch { /* count still returned */ }
+      return removed;
     } finally { try { closeSync(fd); } catch { /* a failed close must not discard the count */ } }
   }
 

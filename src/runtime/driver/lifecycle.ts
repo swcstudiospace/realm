@@ -681,7 +681,8 @@ export class DriverLifecycle {
               /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
               entry !== undefined &&
               entry !== null &&
-              !(typeof entry === "string" && entry.trim() === ""),
+              !(typeof entry === "string" && (entry.trim() === "" || /^0+$/.test(entry.trim()))) &&
+              entry !== 0,
           );
           if (!hasCapField) return false;
           // A complete all-zero record is good proof, not evidence of failure: it must
@@ -748,6 +749,9 @@ export class DriverLifecycle {
         if (fieldEvidenced(rawKernelStatus)) {
           return true;
         }
+        if (fieldEvidenced(attached[KERNEL_STATUS_FIELD])) {
+          return true;
+        }
         // A malformed non-record KernelStatus in either source is evidence too, even
         // when the other source is a record without the field (e.g. a synthesized
         // empty record): check the non-record values before the record check can
@@ -764,6 +768,9 @@ export class DriverLifecycle {
         if (presentValue(inspect)) {
           return true;
         }
+        if (presentValue(attached)) {
+          return true;
+        }
         return false;
       };
       // F-9/F-5: dedupe by property, preferring live:true, so a cap-drop reported by both
@@ -777,7 +784,7 @@ export class DriverLifecycle {
         // A cap-drop reported by verifyInspect is static by source, never by
         // evidence: a later live entry must not upgrade it (and thereby make
         // it waivable for a stopped container), whatever the proof shows.
-        const keepStatic = property === "cap-drop" && (fromVerify || prev?.fromVerify === true) && evidenced(property);
+        const keepStatic = property === "cap-drop" && (fromVerify || prev?.fromVerify === true);
         byProperty.set(property, {
           property,
           live: keepStatic ? false : live || prev?.live === true,

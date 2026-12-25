@@ -41,7 +41,11 @@ export function sweepRootsOf(
     // can collide through a final-element symlink) never collapse, and each
     // spelling's bind failure is counted under that spelling.
     const canonical = tryCanonical(candidate);
-    const key = canonical ?? canonicalOr(candidate);
+    // Unresolvable candidates key by their own spelling (namespaced so it
+    // cannot collide with a resolvable candidate's canonical spelling),
+    // never by canonicalOr's parent+basename fallback, which two distinct
+    // absent roots through different symlinked parents can share.
+    const key = canonical !== null ? `canon:${canonical}` : `raw:${candidate}`;
     if (seenCandidates.has(key)) return false;
     seenCandidates.add(key);
     return true;
@@ -124,8 +128,7 @@ export function sweepRootsOf(
               // is now gone, so it would never remove the roots entry and the
               // covered failed root would leak into the sweep (and its bind
               // failure be counted again).
-              const nestedRidx = entryRoot === undefined ? -1 : roots.indexOf(entryRoot);
-              if (nestedRidx >= 0) roots.splice(nestedRidx, 1);
+              for (const spelling of [entryRoot, entryCanon]) { if (spelling === undefined) continue; const nestedRidx = roots.indexOf(spelling); if (nestedRidx >= 0) roots.splice(nestedRidx, 1); }
             }
           }
         }
@@ -150,6 +153,12 @@ export function sweepRootsOf(
       // so it is never retroactively dropped as covered.
       const canonical = tryCanonical(failure.root);
       if (canonical === null || !isInsideRoot(pinned, canonical)) continue;
+      // Still-bound guard (as in the bound-root drop above): a pending-failure
+      // entry for a root that remains bound must not remove that root from
+      // `roots` while leaving it in `bound`, which neither sweeps nor counts
+      // it. Skipping here also avoids re-evaluating deviceRelation for a pair
+      // whose earlier evaluation dropped (or kept) the bound root.
+      if (bound.some((b) => b.realPath === canonical)) continue;
       const relation = deviceRelation(effectiveDeviceOf, pinned.realPath, canonical);
       // No dirname fallback: a bind mount at the file itself is on a different
       // device than its parent, so same-device(parent) must never drop this root.
@@ -157,7 +166,7 @@ export function sweepRootsOf(
         const ridx = roots.indexOf(failure.root);
         if (ridx >= 0) roots.splice(ridx, 1);
         for (let i = failureByRoot.length - 1; i >= 0; i -= 1) {
-          if (failureByRoot[i]?.root === failure.root) failureByRoot.splice(i, 1);
+          { const er = failureByRoot[i]?.root; if (er === failure.root || (er !== undefined && tryCanonical(er) === canonical)) failureByRoot.splice(i, 1); }
         }
         failureCodes.splice(0, failureCodes.length, ...failureByRoot.map((entry) => entry.code));
       }
@@ -169,7 +178,7 @@ export function sweepRootsOf(
     // pending failure recorded against it (this root's relation to it was
     // unreadable) must not be counted against the covering root that remains.
     const stillBound = new Set(bound.map((entry) => entry.realPath));
-    const recordedCodes = new Set(failureByRoot.filter((f) => f.root === pinned.realPath).map((f) => f.code));
+    const recordedCodes = new Set(failureByRoot.filter((f) => f.root === pinned.realPath || tryCanonical(f.root) === pinned.realPath).map((f) => f.code));
     // F-41: also drop a pending failure whose covering root lies inside this root
     // (pinned covers it, equal roots included): pinned's own walk reaches that
     // subtree, so counting the unknown relation against pinned over-counts a
@@ -247,3 +256,4 @@ function deviceRelation(deviceOf: (path: string) => number, covering: string, ne
 }
 
 // The notice text (D-1404): present only when the startup maintenance destroyed a container or a session record, or adopted a
+// session. The destroyed and the adopted sessions are two sentences, joined by a space.

@@ -938,6 +938,33 @@ void test("D-1401: a device failure for a root a later bound root covers is not 
   assert.equal(result.roots.includes(child), false, "the covered child is not a sweep root");
 });
 
+void test("D-1401: a pending failure for a still-bound root is not retro-dropped when the device relation is re-evaluated differently", () => {
+  const fixture = makeDirs();
+  const mid = join(fixture.ws, "mid");
+  const child = join(mid, "deep");
+  mkdirSync(child, { recursive: true });
+  for (const dir of ["sessions", "runtime", "audit"]) {
+    mkdirSync(join(fixture.stateDir, dir), { recursive: true });
+  }
+  // child's relation to ws is unreadable on its first evaluation (ws call 1
+  // throws), recording a pending failure under child. When mid is processed,
+  // its bound-root retro-drop evaluates (mid, child) as different devices
+  // (child call 1 = 8) so child stays bound; the failed-root loop must not
+  // re-evaluate (mid, child) as same-device and drop child from roots while
+  // leaving it in bound.
+  const calls = new Map<string, number>();
+  const result = sweepRootsOf([fixture.ws, child, mid], fixture.stateDir, (path) => {
+    const n = (calls.get(path) ?? 0) + 1;
+    calls.set(path, n);
+    if (path === fixture.ws && n === 1) throw new Error("stat failed");
+    if (path === child && n === 1) return 8;
+    if (path === mid && n === 1) return 8;
+    return 7;
+  });
+  assert.equal(result.roots.includes(child), true, "the still-bound child remains a sweep root");
+  assert.deepEqual(result.failureByRoot.map((failure) => failure.root), [child], "the pending failure stays counted against the bound child");
+});
+
 void test("D-1401: a state directory whose runtime root is absent sweeps the other roots with no failure code, and omits that root", () => {
   const fixture = makeDirs();
   const sessions = join(fixture.stateDir, "sessions");

@@ -142,6 +142,7 @@ interface SweepState {
   entries: number;
   readonly deadlineAt: number | undefined;
   readonly monotonicNow: (() => number) | undefined;
+  readonly startedPerfAt: number;
 }
 
 // Sweeps every root. A root that does not bind is counted and skipped; it never aborts the sweep.
@@ -185,6 +186,7 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     entries: 0,
     deadlineAt: options.deadlineAt,
     monotonicNow: options.monotonicNow,
+    startedPerfAt: (() => { try { return performance.now(); } catch { return Number.NaN; } })(),
   };
   const unfinishedRoots: string[] = [];
   for (const root of roots) {
@@ -233,9 +235,10 @@ function pastDeadline(state: SweepState): boolean {
     return true;
   }
   if (state.deadlineAt !== undefined && current >= state.deadlineAt) return true;
-  // F-8: without monotonicNow, deadlineAt may be on a Date.now epoch (~1e12) while current is performance.now (small); honour it on its own epoch instead of silently ignoring it.
-  if (state.monotonicNow === undefined && state.deadlineAt !== undefined && state.deadlineAt > 1e11 && Date.now() >= state.deadlineAt) return true;
-  return current - state.startedAt >= state.deadlineMs;
+  if (current - state.startedAt >= state.deadlineMs) return true;
+  // Safety net: a frozen/fake monotonicNow cannot disable deadlineMs.
+  try { if (performance.now() - state.startedPerfAt >= state.deadlineMs) return true; } catch { return true; }
+  return false;
 }
 
 // The catalogue code a caught error carries. A raw Node error carries none, so the site's fallback code is used.

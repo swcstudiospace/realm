@@ -212,7 +212,7 @@ void test("startup: a quarantine prune truncated by its entry bound (not the dea
     onReport: (report) => { reports.push(report); },
   });
   assert.equal(reports[0]?.quarantinePruned, 1);
-  assert.equal(reports[0]?.failures, 1, "any truncation is reported, not a complete successful prune");
+  assert.equal(reports[0]?.failures, 1, "entry-bound truncation leaves stale traces and is a budget miss");
   assert.deepEqual(reports[0]?.failureCodes, ["STARTUP_BUDGET_EXCEEDED"]);
 });
 
