@@ -5,28 +5,56 @@
 // applies the rendered rules and execs the agent under them, so every descendant inherits the
 // restrictions, including children the agent spawns itself.
 //
-// The grant shape is deliberately narrow: read-write only on the bound project root, /tmp and
-// the writable devices /dev/null and /dev/tty (shell redirects to /dev/null must succeed,
-// and the agent opens its controlling terminal /dev/tty O_RDWR from startup through
-// teardown — denied, a no-terminal arrival hangs to EOF and dies with a fatal
-// "Permission denied (os error 13)" crash instead of the unconfined clean exit; no other
-// device is writable); read-only on the system paths an agent binary needs, plus the Muse config
-// directory; CONNECT (unix socket, Landlock ABI >= 9) only to the daemon control socket;
-// REFER on the ancestors of
-// those paths (traversal and cross-directory links into them), never read or write there; and
-// LIST (READ_DIR only, never READ_FILE) on exactly one anchor — the filesystem root —
-// which the agent's Agent Definition filesystem source enumerates at startup, and FILE_RO
-// (READ_FILE on one exact file, never a directory) on the personal rules file
-// (<home>/.claude/CLAUDE.md) the runtime host reads at startup. muse-bin 1.5.0 dies without
-// both: a denied root listing is "Agent Definition filesystem source failed: IoError", and
-// a denied rules file is "runtime host failed to start: failed to read rules file at
-// .../.claude/CLAUDE.md: Permission denied" (each strace-isolated one grant at a time
-// against the 1.4.28-era ruleset, which carried neither grant). The
+// The grant shape is deliberately narrow: read-write only on the bound project root, the
+// session's private temporary directory (tmpDir, never the shared /tmp) and the devices
+// /dev/null and /dev/tty (shell redirects to /dev/null must succeed, and the agent opens its
+// controlling terminal O_RDWR from startup through teardown — a denial is fatal where ENXIO,
+// no controlling terminal, is tolerated; no other device is writable); read-only on the system
+// paths an agent binary needs, plus the Muse config directory; CONNECT (unix socket, Landlock
+// ABI >= 9) only to the daemon control socket; REFER on the ancestors of those paths
+// (traversal and cross-directory links into them), never read or write there; LIST (never
+// READ_FILE) on exactly one anchor — the filesystem root — which the agent's Agent Definition
+// filesystem source enumerates at startup; and FILE_RO (READ_FILE on exact files, never a
+// directory) on the personal rules file (<home>/.claude/CLAUDE.md) and the other startup
+// config sources the caller names under the closed home skill roots. RO on the /proc subtree
+// (inside SYSTEM_READ_ONLY_PATHS) is there because the agent's MCP startup thread reads every
+// pid's stat file and Landlock has no per-pid glob; a same-uid confined agent can therefore
+// read other processes' proc files (stat, status, environ). The
 // only write anywhere under stateDir is the muse-ssh active marker directory (see
 // museSshActiveDir below), so the audit chain and the rest of daemon state stay
 // writable only by processes outside the confined tree. If the writable root would swallow
 // stateDir or the Muse config, the confinement cannot be honoured and the result is unavailable
 // rather than a weaker ruleset.
+//
+// The write-deny variant (writeDenyRootRead, passed only by the muse-ssh ssh-session caller)
+// replaces the per-path read-only sets with one read-only subtree on "/": READ_FILE | READ_DIR |
+// EXECUTE everywhere (the native launcher's RO mapping), while WRITE stays exactly on the
+// read-write set (workspace root, private temporary directory, /dev/null, /dev/tty, the
+// agent state dir, the marker dir).
+// System dirs, /proc, the install trees, the agent binary dir and the startup files need no
+// per-path grants under this shape — each is already readable beneath RO / — so the builder
+// drops every covered RO/FILE_RO/LIST entry at build time (the existing covered-drop logic,
+// with "/" as the covering grant). The closed-set validations above still run unchanged:
+// malformed startup/install shapes throw, and every overlap that would widen WRITE (the root
+// or the agent state dir swallowing stateDir, the Muse config, the control socket or the
+// binary dir) still reports unavailable; only the read-privacy refusals this model retires
+// stop applying (a marker dir or install tree sitting beneath the RO / grant is covered, not
+// a conflict — Landlock unions overlapping rules, so the RW subtree still writes).
+// SECURITY POSTURE (user-approved design decision, 2026-12-15): the confined agent runs as
+// the same uid, so under this model it can READ any file the user can read — including
+// ~/.config/realm, daemon state under stateDir, and other processes' proc files (environ
+// included). Confinement protects WRITES outside the read-write set only; it is not a
+// read-discretion boundary. This ends the per-file grant rounds the narrow shape required.
+//
+// TERMINAL DEVICE (user-approved waiver, 2026-12-16): read-write on the exact /dev/tty device
+// file, never the /dev directory and never a /dev/pts subtree — opening /dev/tty reaches the
+// session's own pts slave through the kernel tty layer. The native launcher skips that one
+// rule when the device cannot be opened (ENOENT/ENXIO) instead of exiting 97. The grant is
+// read and write only, never device ioctl: from Landlock ABI 5 the launcher handles
+// IOCTL_DEV and grants it nowhere. Residual risk: a confined agent can write arbitrary bytes
+// (escape sequences included) to the user's terminal; and Landlock does not cover the
+// terminal descriptors inherited from the session (nor any ioctl below ABI 5), so TIOCSTI
+// there is refused only by the kernel's own policy (dev.tty.legacy_tiocsti=0).
 //
 // Two caller-supplied agent directories extend the shape without widening it. agentBinDir is
 // the directory holding the agent command the session will exec: agent installs live outside
@@ -48,19 +76,27 @@
 // It is the only stateDir path ever granted write access, and only in that exact
 // canonical shape — its ancestors (stateDir included) get REFER (traverse) only.
 //
+// installReadDirs adds the running realm install's own code subtrees (the compiled
+// dist tree and its node_modules) as read-only grants: the confined agent spawns the
+// realm MCP child under the same ruleset, and node loading that child's module graph
+// dies with EACCES without them (confined-launcher probe: the load fails inside
+// node_modules with dist alone granted, and succeeds with both). The caller derives
+// the directories host-side from its own module realpath; the builder drops any
+// entry already covered by a wider grant and refuses (unavailable) any entry that
+// overlaps the state directory or covers the root, the Muse config directory, an
+// agent directory or the control socket.
+//
 // The CONNECT grant needs LANDLOCK_ACCESS_FS_RESOLVE_UNIX, which mainline Landlock has from
 // ABI 9 (Linux 7.1). No network right ever covers unix sockets: the net bits are port rights,
 // and bit 0x4 is UDP bind from ABI 10. On a host whose kernel cannot restrict unix-socket
-// connect, the rules are built identically minus the CONNECT leg — the owner-ruled
-// adaptation (P-SPE-26, 2026-12-15, for ABI 4 hosts; extended 2026-12-23 to every kernel
-// without the right), because failing closed would refuse every session there. The caller
-// probes the right itself (the launcher's --probe-connect-unix mode) and passes the answer
-// in as landlockConnectUnix; the leg is included only at ABI >= 9 with the probe reporting
-// the right. In the reduced profile Landlock does not restrict unix-socket connect, so the
-// broker path is not the only dialable route to the daemon and the daemon's per-frame
-// capability gate is the control. The reduction is never silent: the available result
-// carries the probed landlockAbi and whether CONNECT confinement is active (connect), and
-// the caller records both in the session's admission audit line.
+// connect, the rules are built identically minus the CONNECT leg.
+// The caller probes the right itself (the launcher's --probe-connect-unix mode) and passes
+// the answer in as landlockConnectUnix; the leg is included only at ABI >= 9 with the probe
+// reporting the right. In the reduced profile Landlock does not restrict unix-socket connect:
+// a confined agent can reach the user's sockets (systemd-run --user, a container engine, the
+// daemon socket), so the session is NOT a host boundary. The builder still reports it, with
+// connect false; the caller (ssh-session) refuses it unless the policy sets
+// allowUnrestrictedUnixSockets to true, and audits an accepted one (hostBoundary false).
 
 import { isAbsolute, posix } from "node:path";
 import { SchemaInvalidError } from "../../contract/validate.js";
@@ -75,7 +111,7 @@ export interface ConfinementRules {
   // Exactly the one Agent Definition enumeration anchor — see the header comment.
   readonly listOnly: readonly string[];
   // Single exact files granted READ_FILE only (the launcher's FILE_RO kind): never a
-  // directory, never a subtree. Exactly the personal rules file — see the header comment.
+  // directory, never a subtree. The personal rules file and the caller's startup sources.
   readonly fileReadOnly: readonly string[];
 }
 
@@ -91,12 +127,31 @@ export interface ConfinementInput {
   readonly stateDir: string;
   readonly controlSocket: string;
   readonly home: string;
+  // The session's private temporary directory, the only temporary space granted read-write.
+  readonly tmpDir: string;
   readonly museConfigDir?: string;
   readonly agentBinDir?: string;
   readonly agentStateDir?: string;
   // Exactly <stateDir>/hosts/muse-ssh-active when supplied (validated in
   // buildConfinementRules); the one stateDir subtree granted read-write.
   readonly museSshActiveDir?: string;
+  // Exact startup config files to grant read-only, enumerated by the caller from the closed
+  // home-derived roots (STARTUP_SKILL_ROOTS plus the personal rules file). Every entry is
+  // validated against those shapes in buildConfinementRules; anything else throws. Omitted
+  // gets exactly the pre-FILE_RO grant set.
+  readonly startupReadFiles?: readonly string[];
+  // Host-derived read-only subtrees of the running realm install (the compiled dist
+  // tree and its node_modules), so the confined realm MCP child can load its own
+  // code. Entries already covered by a wider grant drop silently; an entry that
+  // overlaps stateDir or covers the root, the Muse config directory, an agent
+  // directory or the control socket reports unavailable. Omitted gets exactly the
+  // pre-install grant set.
+  readonly installReadDirs?: readonly string[];
+  // Write-deny model (muse-ssh host only; ssh-session passes true): one read-only subtree on
+  // "/" replaces every per-path read grant, while writes stay on the read-write set. Covered
+  // read-only, FILE_RO and LIST entries drop at build time; all closed-set validations still
+  // run. Omitted/false gets exactly the narrow per-path grant set described above.
+  readonly writeDenyRootRead?: boolean;
   readonly landlockAbi: number;
   // The caller's probe of the unix CONNECT right itself (the launcher's
   // --probe-connect-unix mode): true only when a ruleset carrying
@@ -126,7 +181,9 @@ export type ConfinementAvailability =
 export const LANDLOCK_ABI_UNIX_CONNECT_MIN = 9;
 
 // System paths a confined agent binary reads and executes. Missing entries are skipped by the
-// launcher; a present one is never writable.
+// launcher; a present one is never writable. "/proc" rides the same list: RO on the procfs
+// subtree is the only Landlock shape that reaches dynamic pid entries (see the header note),
+// and the launcher's missing-path skip is the host-side stat check for a host without procfs.
 const SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
   "/usr",
   "/bin",
@@ -134,7 +191,40 @@ const SYSTEM_READ_ONLY_PATHS: readonly string[] = Object.freeze([
   "/lib64",
   "/etc",
   "/opt",
+  "/proc",
 ]);
+
+// The closed set of home-relative skill roots whose <name>/SKILL.md files are startup config
+// sources (posix segments under home). The last entry is the one plugin skill tree outside the
+// usual roots that the agent loads at startup. Anything outside these roots plus the personal
+// rules file (<home>/.claude/CLAUDE.md) is never a startup read source.
+export const STARTUP_SKILL_ROOTS: readonly string[] = Object.freeze([
+  ".claude/skills",
+  ".agents/skills",
+  "agent-skills",
+  ".codex/skills",
+  "src/repos/gsd-pstack/omp-plugin/skills",
+]);
+
+// True when a normalized absolute path is exactly a startup config source under the normalized
+// home: the personal rules file, or <root>/<one segment>/SKILL.md for a closed skill root.
+// Sibling files (secrets included) under the same directories never match.
+function isStartupReadSource(home: string, path: string): boolean {
+  if (path === posix.join(home, ".claude", "CLAUDE.md")) {
+    return true;
+  }
+  for (const root of STARTUP_SKILL_ROOTS) {
+    const base = posix.join(home, root);
+    if (!path.startsWith(`${base}/`)) {
+      continue;
+    }
+    const rest = path.slice(base.length + 1).split("/");
+    if (rest.length === 2 && rest[0] !== "" && rest[1] === "SKILL.md") {
+      return true;
+    }
+  }
+  return false;
+}
 
 // The writable devices: shell redirects to /dev/null must succeed, and the agent opens its
 // controlling terminal (/dev/tty) O_RDWR throughout the session. No other device is
@@ -184,6 +274,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   const stateDir = normalizeAbsolutePath(input.stateDir, "stateDir");
   const controlSocket = normalizeAbsolutePath(input.controlSocket, "controlSocket");
   const home = normalizeAbsolutePath(input.home, "home");
+  const tmpDir = normalizeAbsolutePath(input.tmpDir, "tmpDir");
   const museConfigDir = normalizeAbsolutePath(
     input.museConfigDir ?? posix.join(home, ".config", "muse"),
     "museConfigDir",
@@ -203,6 +294,86 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   }
   if (!Number.isInteger(input.landlockAbi) || !(input.landlockAbi >= 0)) {
     throw new SchemaInvalidError("landlockAbi must be a non-negative integer");
+  }
+  const writeDenyRootRead = input.writeDenyRootRead === true;
+  // Startup files are never caller-named arbitrary paths: each must match a closed
+  // home-derived shape (the personal rules file, or <closed skill root>/<name>/SKILL.md).
+  // A sibling secret, a deeper or shallower SKILL.md, or a path outside home is malformed.
+  const startupSources = (input.startupReadFiles ?? []).map((value) =>
+    normalizeAbsolutePath(value, "startupReadFiles"),
+  );
+  for (const source of startupSources) {
+    if (!isStartupReadSource(home, source)) {
+      throw new SchemaInvalidError(
+        `startupReadFiles entry is not a closed home-derived startup source: ${source}`,
+      );
+    }
+  }
+  if (startupSources.some((source) => isWithinOrEqual(stateDir, source))) {
+    return {
+      available: false,
+      reason: "a startup read source sits inside the state directory; daemon state cannot be readable there",
+    };
+  }
+  // Install read directories are host-derived subtrees (the compiled dist tree and
+  // its node_modules), never a caller-chosen widening: each must be a clean absolute
+  // path, an entry already covered by a wider grant drops (the wider grant wins,
+  // exactly like a covered startup source), and any other overlap with the protected
+  // layout below reports unavailable rather than a weaker ruleset.
+  const installDirs = freezeDeduped(
+    (input.installReadDirs ?? []).map((value) => normalizeAbsolutePath(value, "installReadDirs")),
+  );
+  const installCoveringGrants = [
+    // Under the write-deny model RO / covers every install tree, so each entry drops below
+    // instead of reporting unavailable for sitting beneath a read-only grant.
+    ...(writeDenyRootRead ? ["/"] : []),
+    root,
+    ...SYSTEM_READ_ONLY_PATHS,
+    museConfigDir,
+    ...(agentBinDir === undefined ? [] : [agentBinDir]),
+    ...(agentStateDir === undefined ? [] : [agentStateDir]),
+    ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
+  ];
+  const keptInstallDirs = installDirs.filter(
+    (entry) => !installCoveringGrants.some((grant) => isWithinOrEqual(grant, entry)),
+  );
+  for (const entry of keptInstallDirs) {
+    if (isWithinOrEqual(entry, stateDir) || isWithinOrEqual(stateDir, entry)) {
+      return {
+        available: false,
+        reason: "a realm install read directory overlaps the state directory; daemon state cannot stay unreadable there",
+      };
+    }
+    if (isWithinOrEqual(entry, root)) {
+      return {
+        available: false,
+        reason: "a realm install read directory covers the writable root; refusing a wider read-only grant there",
+      };
+    }
+    if (isWithinOrEqual(entry, museConfigDir)) {
+      return {
+        available: false,
+        reason: "a realm install read directory covers the Muse config directory; refusing a wider grant there",
+      };
+    }
+    if (agentBinDir !== undefined && isWithinOrEqual(entry, agentBinDir)) {
+      return {
+        available: false,
+        reason: "a realm install read directory covers the agent binary directory; refusing a wider grant there",
+      };
+    }
+    if (agentStateDir !== undefined && isWithinOrEqual(entry, agentStateDir)) {
+      return {
+        available: false,
+        reason: "a realm install read directory covers the agent state directory; refusing a wider grant there",
+      };
+    }
+    if (isWithinOrEqual(entry, controlSocket)) {
+      return {
+        available: false,
+        reason: "the control socket is inside a realm install read directory; refusing filesystem read to it",
+      };
+    }
   }
   if (input.landlockConnectUnix !== undefined && typeof input.landlockConnectUnix !== "boolean") {
     throw new SchemaInvalidError("landlockConnectUnix must be a boolean when supplied");
@@ -229,6 +400,15 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     return {
       available: false,
       reason: "the control socket is inside the writable root; refusing filesystem write to it",
+    };
+  }
+  if (
+    [stateDir, museConfigDir].some((path) => isWithinOrEqual(tmpDir, path) || isWithinOrEqual(path, tmpDir)) ||
+    isWithinOrEqual(tmpDir, controlSocket)
+  ) {
+    return {
+      available: false,
+      reason: "the private temporary directory overlaps a protected path; refusing filesystem write there",
     };
   }
   if (agentBinDir !== undefined) {
@@ -281,11 +461,17 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
         reason: "the muse-ssh active marker directory overlaps the writable root; daemon state cannot stay unwritable",
       };
     }
-    const readOnlyOverlaps = [
-      ...SYSTEM_READ_ONLY_PATHS,
-      museConfigDir,
-      ...(agentBinDir === undefined ? [] : [agentBinDir]),
-    ].some(
+    // Under the write-deny model RO / covers the marker dir by design and the read-write
+    // union still grants the write there, so a read-only overlap refuses only outside it.
+    const readOnlyOverlaps = (writeDenyRootRead
+      ? []
+      : [
+          ...SYSTEM_READ_ONLY_PATHS,
+          museConfigDir,
+          ...(agentBinDir === undefined ? [] : [agentBinDir]),
+          ...keptInstallDirs,
+        ]
+    ).some(
       (readOnly) =>
         isWithinOrEqual(readOnly, museSshActiveDir) || isWithinOrEqual(museSshActiveDir, readOnly),
     );
@@ -311,37 +497,73 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
       };
     }
   }
+  const readWriteGrants = freezeDeduped([
+    root,
+    tmpDir,
+    ...WRITABLE_DEVICE_PATHS,
+    ...(agentStateDir === undefined ? [] : [agentStateDir]),
+    ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
+  ]);
+  // The shared temporary directory holds other sessions' and users' files (sockets included):
+  // no grant may be it or contain it.
+  if (readWriteGrants.some((grant) => isWithinOrEqual(grant, "/tmp"))) {
+    return {
+      available: false,
+      reason: "a writable grant covers the shared /tmp; only the private temporary directory beneath it may be writable",
+    };
+  }
+  // Write-deny: the single RO / subtree carries every read; the per-path read-only sets
+  // (system dirs, /proc, Muse config, agent binary dir, install trees) are covered by it
+  // and drop here. Writes are unaffected — they live only on readWriteGrants above.
+  const readOnlyGrants = writeDenyRootRead
+    ? freezeDeduped(["/"])
+    : freezeDeduped([
+        ...SYSTEM_READ_ONLY_PATHS,
+        museConfigDir,
+        ...(agentBinDir === undefined ? [] : [agentBinDir]),
+        ...keptInstallDirs,
+      ]);
+  // A startup source already covered by the writable root, another deliberate writable
+  // grant, or a read-only subtree needs no FILE_RO line: the wider grant wins (the
+  // workspace read-write grant first), and a restated exact-file grant would add nothing.
+  // The temporary directory and device grants do not suppress FILE_RO lines.
+  const coveringGrants = [
+    root,
+    ...(agentStateDir === undefined ? [] : [agentStateDir]),
+    ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
+    ...readOnlyGrants,
+  ];
+  // The personal rules file is an exact file under home, outside every other grant (home
+  // itself is never granted), so the narrow shape needs its own file-only grant; a missing
+  // file is tolerated by the launcher.
+  const fileGrants = freezeDeduped(
+    [posix.join(home, ".claude", "CLAUDE.md"), ...startupSources].filter(
+      (source) => !coveringGrants.some((grant) => isWithinOrEqual(grant, source)),
+    ),
+  );
   const rules: ConfinementRules = {
-    readWrite: freezeDeduped([
-      root,
-      "/tmp",
-      ...WRITABLE_DEVICE_PATHS,
-      ...(agentStateDir === undefined ? [] : [agentStateDir]),
-      ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
-    ]),
-    readOnly: freezeDeduped([
-      ...SYSTEM_READ_ONLY_PATHS,
-      museConfigDir,
-      ...(agentBinDir === undefined ? [] : [agentBinDir]),
-    ]),
+    readWrite: readWriteGrants,
+    readOnly: readOnlyGrants,
     connect: connect ? Object.freeze([controlSocket]) : Object.freeze([]),
     refer: freezeDeduped([
       ...ancestorDirs(root),
       ...WRITABLE_DEVICE_PATHS.flatMap((p) => ancestorDirs(p)),
+      ...ancestorDirs(tmpDir),
       ...ancestorDirs(museConfigDir),
       ...ancestorDirs(controlSocket),
       ...(agentBinDir === undefined ? [] : ancestorDirs(agentBinDir)),
       ...(agentStateDir === undefined ? [] : ancestorDirs(agentStateDir)),
       ...(museSshActiveDir === undefined ? [] : ancestorDirs(museSshActiveDir)),
+      ...keptInstallDirs.flatMap((entry) => ancestorDirs(entry)),
+      // Traversal to each exact file: REFER (EXECUTE) on its ancestors, never read.
+      ...fileGrants.flatMap((source) => ancestorDirs(source)),
     ]),
     // LIST is neither a read nor a write grant — it exposes directory names, never file
     // contents — so the anchor deliberately takes no part in the overlap refusals above:
     // "/" ancestors every path by construction and cannot swallow any protected subtree.
-    listOnly: freezeDeduped(["/"]),
-    // The personal rules file is an exact file under home, outside every other grant
-    // (home itself is never granted), so it needs its own file-only grant; a missing file
-    // is tolerated by the launcher, so hosts without one are unaffected.
-    fileReadOnly: freezeDeduped([posix.join(home, ".claude", "CLAUDE.md")]),
+    // Under write-deny RO / already grants the listing.
+    listOnly: writeDenyRootRead ? Object.freeze([]) : Object.freeze(["/"]),
+    fileReadOnly: fileGrants,
   };
   return { available: true, rules, landlockAbi: input.landlockAbi, connect };
 }

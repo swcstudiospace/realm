@@ -604,7 +604,7 @@ function bundleSeed(recipe: Extract<InstallRecipe, { kind: "bundle-copy" }>, ins
 
 // The one authorized_keys line an ssh-forced-command recipe renders, in the planner's form (src/host/recipe.ts).
 function sshForcedLineOf(recipe: Extract<InstallRecipe, { kind: "ssh-forced-command" }>): string {
-  return `command="realm ssh-session --workspace ${recipe.workspace} -- ${recipe.agent.join(" ")}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${recipe.keyLine}`;
+  return `command="${recipe.command} ssh-session --workspace ${recipe.workspace} -- ${recipe.agent.join(" ")}",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ${recipe.keyLine}`;
 }
 
 function sshSeed(recipe: Extract<InstallRecipe, { kind: "ssh-forced-command" }>, installHome: string): Seed {

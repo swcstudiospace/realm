@@ -124,7 +124,7 @@ async function runMatrixFor(index: number, id: HostId): Promise<void> {
   // rig.stop() closes every broker during teardown.
   const brokerFor = async (projectPath: string) => {
     if (id === "muse-ssh") {
-      await rig.startBrokerFor({ sessionId: selectionOf(projectPath).sessionId, upstreamSocketPath: rig.socketPath });
+      await rig.startBrokerFor({ ...selectionOf(projectPath), upstreamSocketPath: rig.socketPath });
     }
   };
   let markerText: string | undefined;

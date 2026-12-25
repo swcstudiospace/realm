@@ -36,7 +36,7 @@ import {
   type PlannedChange,
 } from "./recipe.js";
 import { readReceipt, removeReceipt, serializeReceipt, writeReceipt, type Receipt, type ReceiptEntry, type ReceiptRead } from "./receipt.js";
-import { HOST_IDS, type HostId, type InstallRecipe } from "./types.js";
+import type { HostId, InstallRecipe } from "./types.js";
 
 export type HostOperation = HostOperationKind;
 
@@ -166,6 +166,8 @@ export interface HostOperationRequest {
   // resolves the recipe's bare agent name through PATH before planning, so the forced
   // line and the receipt entry record the absolute path the confined spawn execs).
   readonly resolvedAgent?: string;
+  // The resolved absolute realm CLI path for the same install.
+  readonly resolvedCommand?: string;
 }
 
 export interface HostPlan {
@@ -309,6 +311,7 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
     (request.workspace !== undefined || request.keyLine !== undefined || request.resolvedAgent !== undefined)
       ? {
           ...declared,
+          command: request.resolvedCommand ?? declared.command,
           workspace: request.workspace ?? declared.workspace,
           keyLine: request.keyLine ?? declared.keyLine,
           ...(request.resolvedAgent === undefined
@@ -388,26 +391,6 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
       }
     }
   }
-  // The settings companion may supersede an entry another host's receipt owns:
-  // gather those receipts (an unreadable one simply cannot prove ownership).
-  let otherReceipts: readonly Receipt[] | undefined;
-  if (!uninstall && recipe.kind === "ssh-forced-command" && recipe.settings !== undefined) {
-    const others: Receipt[] = [];
-    for (const id of HOST_IDS) {
-      if (id === request.hostId) {
-        continue;
-      }
-      try {
-        const other = await readReceipt(ctx.stateDir, id, ctx.readTimeoutMs);
-        if (other !== null) {
-          others.push(other.receipt);
-        }
-      } catch {
-        continue;
-      }
-    }
-    otherReceipts = others;
-  }
   const plan = planRecipe(recipe, {
     operation: request.op,
     files,
@@ -415,7 +398,6 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
     listings,
     receipt: priorEntries,
     bundle: request.bundle,
-    ...(otherReceipts === undefined ? {} : { otherReceipts }),
   });
   const entries =
     supersedeForcedAbsPath !== null && prior !== null && recipe.kind === "ssh-forced-command"
