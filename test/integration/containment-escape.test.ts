@@ -460,9 +460,8 @@ void test("escape/c-read: Realm read outside the root is refused with no content
 
 void test("escape/d-spike: fail-closed keeps the Realm write, guards bash, and the daemon decides per state", { skip: gate }, async () => {
   // S2c: the transports that survive a removal of the native write/edit/bash.
-  // Fail-closed removes every built-in except the read-only set, the Realm
-  // tools, and bash (kept on purpose so the tool_call guard refuses with a
-  // catalogue code instead of Omp's native "not found").
+  // Fail-closed removes every built-in except the read-only and agent-control
+  // sets, the Realm tools, and the Realm bash.
   const registered = [...REALM_TOOL_NAMES, "bash", "edit", "glob", "grep", "ask", "todo", "wait", "web_search"];
   const plan = planHostTools("fail-closed", registered, registered, []);
   assert.ok(plan.wanted.includes("write"), "the Realm write replaces the built-in write and survives the removal");

@@ -263,21 +263,6 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/doctor/checks.ts",
-      "name": "MIN_OMP_VERSION",
-      "reason": "D-1306 test-only seam: Phase 55 HEALTH-01 minimum Omp version, referenced only by tests"
-    },
-    {
-      "file": "src/doctor/checks.ts",
-      "name": "OmpPluginProbe",
-      "reason": "D-1306 test-only seam: Phase 55 HEALTH-01 injected probe type, referenced only by tests"
-    },
-    {
-      "file": "src/doctor/checks.ts",
-      "name": "OmpPluginReading",
-      "reason": "D-1306 test-only seam: Phase 55 HEALTH-01 probe reading type, referenced only by tests"
-    },
-    {
       "file": "src/doctor/fix.ts",
       "name": "ProtectedLocations",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
@@ -373,59 +358,9 @@
       "reason": "Test-only seam: the catalogue-code cause renderer pinned by test/host/boot.test.ts; referenced only by tests"
     },
     {
-      "file": "src/host/boot-diagnose.ts",
-      "name": "ActiveProofInput",
-      "reason": "T8580 test-only seam: the active-proof shape pinned by test/host/boot-diagnose.test.ts"
-    },
-    {
-      "file": "src/host/boot-diagnose.ts",
-      "name": "BindingProbes",
-      "reason": "T8580 test-only seam: the probe shape pinned by test/host/boot-diagnose.test.ts"
-    },
-    {
-      "file": "src/host/boot-diagnose.ts",
-      "name": "bindingRows",
-      "reason": "T8580 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/host/boot-diagnose.ts",
-      "name": "capabilityRefusal",
-      "reason": "T8580 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/host/boot-diagnose.ts",
-      "name": "confirmActiveProof",
-      "reason": "T8580 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/host/boot-diagnose.ts",
-      "name": "diagnoseBoot",
-      "reason": "T8580 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/host/boot-diagnose.ts",
-      "name": "digestPrefix",
-      "reason": "T8580 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
       "file": "src/host/confinement/landlock-rules.ts",
       "name": "ConfinementInput",
       "reason": "Phase 89 test-only seam: confinement builder input shape; kept as a documented seam, referenced only by tests (ssh-session passes an object literal)"
-    },
-    {
-      "file": "src/host/boot-diagnose.ts",
-      "name": "guardLifted",
-      "reason": "T8580 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/host/boot-diagnose.ts",
-      "name": "planShutdown",
-      "reason": "T8580 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/host/boot-diagnose.ts",
-      "name": "secretFree",
-      "reason": "T8580 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
       "file": "src/host/boot-driver.ts",
@@ -446,16 +381,6 @@
       "file": "src/host/boot-report.ts",
       "name": "HOST_BOOT_TRANSPORTS",
       "reason": "D-1306 test-only seam: the closed transport vocabulary, pinned by test/host/boot-report.test.ts and test/daemon/host-boot-control.test.ts; production code consumes the derived HostBootTransport type"
-    },
-    {
-      "file": "src/host/boot.ts",
-      "name": "getPluginToggle",
-      "reason": "D-1306 test-only seam: Phase 55/ toggle + widget paint, referenced only by tests"
-    },
-    {
-      "file": "src/host/boot.ts",
-      "name": "setPluginToggle",
-      "reason": "D-1306 test-only seam: Phase 55/ toggle + widget paint, referenced only by tests"
     },
     {
       "file": "src/host/install.ts",
@@ -554,17 +479,7 @@
     },
     {
       "file": "src/omp/plugin.ts",
-      "name": "GUARDED_HOST_TOOLS",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/plugin.ts",
       "name": "HostToolCall",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/plugin.ts",
-      "name": "HostToolVerdict",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
@@ -594,11 +509,6 @@
     },
     {
       "file": "src/omp/plugin.ts",
-      "name": "guardHostToolCall",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/plugin.ts",
       "name": "pluginToggleLine",
       "reason": "D-1306 test-only seam: Phase 55/ toggle + widget paint, referenced only by tests"
     },
@@ -606,11 +516,6 @@
       "file": "src/omp/plugin.ts",
       "name": "registerRealmPlugin",
       "reason": "D-1306 test-only seam: returns only the host tool set; the extension edge calls createRealmPlugin, and test/omp/plugin.test.ts and test/omp/host-tools.test.ts read the tool set through this wrapper"
-    },
-    {
-      "file": "src/omp/status-paint.ts",
-      "name": "getPluginStatusPaint",
-      "reason": "D-1306 test-only seam: Phase 55/ toggle + widget paint, referenced only by tests"
     },
     {
       "file": "src/omp/tools.ts",
@@ -626,106 +531,6 @@
       "file": "src/omp/tools.ts",
       "name": "failClosedToolNames",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "BootDisconnectedState",
-      "reason": "T310c test-only seam: the boot-disconnected state pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "DesktopAttachState",
-      "reason": "T310c test-only seam: the desktop-attach state pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "HitlPromptState",
-      "reason": "T310c test-only seam: the HITL prompt state pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "ProgramStatusState",
-      "reason": "T310c test-only seam: the program-status state pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "T310C_BOOT_BUDGET_MS",
-      "reason": "T310c test-only seam: the scoped-loading boot budget pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "T310C_FOCUS_ORDER",
-      "reason": "T310c test-only seam: the focus order pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "T310C_PROBE_BUDGET",
-      "reason": "T310c test-only seam: the transport probe budget pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "T310C_PROOF_IMAGE",
-      "reason": "T310c test-only seam: the proof image ref pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "T310C_TARGETS",
-      "reason": "T310c test-only seam: the target-size map pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "T310C_TOKENS",
-      "reason": "T310c test-only seam: the design-token map pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "T310C_WIDGET_KEYS",
-      "reason": "T310c test-only seam: the widget keys pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "T310cPaintUi",
-      "reason": "T310c test-only seam: the paint UI shape pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "ToolResult",
-      "reason": "T310c test-only seam: the tool result shape pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "defaultProgramRows",
-      "reason": "T310c test-only seam: the default program rows pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "paintSurface",
-      "reason": "T310c test-only seam: the surface painter pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "renderBootDisconnected",
-      "reason": "T310c test-only seam: the boot-disconnected renderer pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "renderDesktopAttach",
-      "reason": "T310c test-only seam: the desktop-attach renderer pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "renderDesktopStateLine",
-      "reason": "T310c test-only seam: the desktop state-line renderer pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "renderHitlPrompt",
-      "reason": "T310c test-only seam: the HITL prompt renderer pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
-    },
-    {
-      "file": "src/omp/t310c-surfaces.ts",
-      "name": "renderProgramStatus",
-      "reason": "T310c test-only seam: the program-status renderer pinned by test/omp/t310c-surfaces.test.ts; Phase 71 wiring removes this entry"
     },
     {
       "file": "src/realm/compose.ts",
@@ -1213,81 +1018,6 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/omp/advisory-render.ts",
-      "name": "ADVISORY_WIDGET_KEY",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "AdvisoryPlanState",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "AdvisoryResponse",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "CONTINUES_LINE",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "MATRIX_VERIFIED_LINE",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "WARNING_LINE",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "renderAdvisory",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "renderAdvisoryResponse",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "renderFreshPlanLine",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "renderMatrixVerifiedLine",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "renderPollingLine",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "renderRestoreFailedLine",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "renderRestoringLine",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "renderResumeLine",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "renderStateFailure",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
       "file": "src/omp/status-render.ts",
       "name": "PaintedBucket",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
@@ -1295,11 +1025,6 @@
     {
       "file": "src/omp/status-render.ts",
       "name": "bucketOfPaint",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/omp/advisory-render.ts",
-      "name": "paintAdvisory",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
@@ -1436,11 +1161,6 @@
       "file": "src/host-context/gate.ts",
       "name": "logGateDecision",
       "reason": "Wave 3 U1 frozen decision-line surface; consumer in machine states lane"
-    },
-    {
-      "file": "src/omp/dormant.ts",
-      "name": "proveDormantLoad",
-      "reason": "Wave 4 U3 frozen dormancy proof; machine-free Omp load"
     },
     {
       "file": "src/validate/redact.ts",
