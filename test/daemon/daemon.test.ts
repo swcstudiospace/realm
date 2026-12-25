@@ -312,16 +312,15 @@ function awaitDone(daemon: StartedDaemon): Promise<void> {
 // Stops the daemon and waits for its done, each within a bound, so a teardown that does not finish fails here instead of hanging
 // the file. A case that holds a start releases it before this runs, so no teardown waits on a held call.
 async function cleanupDaemon(daemon: Readonly<Pick<StartedDaemon, "stop" | "done">>): Promise<void> {
-  // Signal disposal only through local references: never assign to the caller's
-  // handle, so a caller retaining it keeps its original stop function intact.
-  const stop = daemon.stop.bind(daemon);
-  const done = daemon.done;
+  // Call stop through the handle at cleanup time (not a bound capture): a
+  // harness that wrapped/reassigned daemon.stop must be honoured, exactly as
+  // a direct daemon.stop() call would honour it. No assignment to the handle.
   try {
-    await boundedWait(stop(), "daemon stop during cleanup");
+    await boundedWait(daemon.stop(), "daemon stop during cleanup");
   } catch {
     // A teardown that failed still leaves the daemon stopped; its failure is reported through done.
   }
-  await boundedWait(done, "daemon done during cleanup").catch(() => undefined);
+  await boundedWait(daemon.done, "daemon done during cleanup").catch(() => undefined);
 }
 
 function sendRawLine(socketPath: string, line: string): Promise<string> {
@@ -515,6 +514,20 @@ void test("RT-06: startDaemon with no owner binds the socket and answers status 
   assert.equal(down.id, "d1");
   assert.equal(snapshotStateOf(down), "unbound");
   await awaitDone(daemon);
+});
+
+void test("cleanupDaemon honours a reassigned daemon.stop", async (t) => {
+  const fixture = makeDirs();
+  const daemon = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(daemon));
+  let wrappedStops = 0;
+  const originalStop = daemon.stop.bind(daemon);
+  daemon.stop = () => {
+    wrappedStops += 1;
+    return originalStop();
+  };
+  await cleanupDaemon(daemon);
+  assert.equal(wrappedStops, 1, "cleanupDaemon called the wrapped stop through the handle");
 });
 
 void test("RT-06: a second startDaemon against the same state directory refuses with LOCK_CONFLICT (single owner)", async (t) => {
