@@ -216,7 +216,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     // The daemon-side git tool's production runner (P-SPE-26, ruling B): host git in the bound
     // workspace with the credential broker's stripped child environment, from the one
     // spawn-allowlisted host module. The environment is the entry edge's, never process.env read here.
-    runGit: (argv, cwd) => runHostGit(argv, cwd, options.env ?? {}),
+    runGit: (argv, cwd) => runHostGit(argv, cwd, options.env ?? {}, config.stateDir),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
     onAuditLine: () => {
       ledger.observe();
