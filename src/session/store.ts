@@ -333,6 +333,14 @@ export class SessionStore {
         const nowNamed = lstatIfPresent(destVia);
         return nowNamed === null || nowNamed.dev !== destIdentity.dev || nowNamed.ino !== destIdentity.ino;
       };
+      // Pre-source-unlink failures drop the dest link, but on the hard-link
+      // path dest and source share an inode whose mode was tightened to
+      // 0600: once the dest name is gone, restore the source mode (mirroring
+      // the stamp-failure restore). If the dest name survives, keep 0600.
+      const dropDestAndRestoreSourceMode = (): void => {
+        if (!unlinkDestIfOurs()) return;
+        if (copiedBytes === undefined) restoreSourceMode();
+      };
       if (copiedBytes !== undefined) {
         // The copy is not atomic like the link: prove it holds exactly the source bytes
         // captured above, and that the source itself did not change under the copy,
@@ -379,7 +387,7 @@ export class SessionStore {
         recheck === null || recheck.dev !== sourceStat.dev || recheck.ino !== sourceStat.ino ||
         destIdentity !== undefined && (destRecheck === null || destRecheck.dev !== destIdentity.dev || destRecheck.ino !== destIdentity.ino)
       ) {
-        unlinkDestIfOurs();
+        dropDestAndRestoreSourceMode();
         throw makeRealmError("LOCK_CONFLICT");
       }
       // F-69: for a hard link, destVia and sourceVia are the same inode, so
@@ -397,7 +405,7 @@ export class SessionStore {
       try {
         fsyncSync(quarantineFd);
       } catch {
-        unlinkDestIfOurs();
+        dropDestAndRestoreSourceMode();
         throw makeRealmError("CLEANUP_FAILED");
       }
       // F-47: if the source unlink fails, drop this attempt's dest copy before
@@ -406,7 +414,7 @@ export class SessionStore {
       try {
         unlinkSync(sourceVia);
       } catch {
-        unlinkDestIfOurs();
+        dropDestAndRestoreSourceMode();
         throw makeRealmError("CLEANUP_FAILED");
       }
       try {
@@ -426,6 +434,8 @@ export class SessionStore {
         try {
           const stamp = new Date();
           destFd = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          const destNow = fstatSync(destFd);
+          if (!destNow.isFile() || destIdentity === undefined || destNow.dev !== destIdentity.dev || destNow.ino !== destIdentity.ino) throw makeRealmError("LOCK_CONFLICT");
           futimesSync(destFd, stamp, stamp);
           fsyncSync(destFd);
           stamped = true;
@@ -447,6 +457,8 @@ export class SessionStore {
         // from the captured bytes. Any restore failure leaves the trace in place.
         try {
           if (copiedBytes === undefined) {
+            const destNowNamed = lstatIfPresent(destVia);
+            if (destIdentity === undefined || destNowNamed === null || destNowNamed.dev !== destIdentity.dev || destNowNamed.ino !== destIdentity.ino) throw makeRealmError("LOCK_CONFLICT");
             linkSync(destVia, sourceVia);
             try { futimesSync(opened.fd, sourceStat.atime, sourceStat.mtime); } catch { /* times best effort */ }
             // F-12: source and dest share an inode, so loosening the mode
@@ -667,22 +679,45 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     const named = lstatIfPresent(via);
     if (named === null || named.dev !== dev || named.ino !== ino || named.mtimeMs !== opened.mtimeMs || named.ctimeMs !== opened.ctimeMs) return false;
     const trash = join(dirname(via), `.prune-${randomUUID()}`);
+    let movedAway = false;
+    // On any post-rename failure, put the file back at its original name
+    // (when that name is still free) rather than stranding it under the
+    // random `.prune-*` name, which prune/list (`.json` only) never sees.
+    const moveBack = (): void => {
+      if (!movedAway) return;
+      movedAway = false;
+      try {
+        if (lstatIfPresent(via) === null) renameSync(trash, via);
+      } catch { /* best effort: a failed rename-back strands the trace */ }
+    };
     renameSync(via, trash);
+    movedAway = true;
     let movedFd: number;
     try {
       movedFd = openSync(trash, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     } catch {
+      moveBack();
       return false;
     }
     try {
       const moved = fstatSync(movedFd);
       if (!moved.isFile() || moved.dev !== dev || moved.ino !== ino || (mtimeMs !== undefined && moved.mtimeMs !== mtimeMs) || (ctimeMs !== undefined && moved.ctimeMs !== ctimeMs)) {
+        moveBack();
         return false;
       }
+    } catch {
+      moveBack();
+      throw new Error("post-rename identity recheck failed");
     } finally {
       try { closeSync(movedFd); } catch { /* best-effort close */ }
     }
-    unlinkSync(trash);
+    try {
+      unlinkSync(trash);
+    } catch {
+      moveBack();
+      return false;
+    }
+    movedAway = false;
     return true;
   } catch {
     return false;

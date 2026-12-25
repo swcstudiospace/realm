@@ -524,9 +524,6 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // F-1: a complete-bridge directory must also be the pairwise intersection
       // of these two processes: aggregate group sets alone merged two complete
       // stacks whose processes shared no directory, hiding a second stack.
-      const pairwiseDirs = new Set<string>();
-      for (const dir of aStore) if (bSocket.has(dir)) pairwiseDirs.add(dir);
-      for (const dir of bStore) if (aSocket.has(dir)) pairwiseDirs.add(dir);
       // Two already-complete groups are two distinct stacks even when they
       // cross-share one directory by store/socket: never bridge them, so only
       // a cross bridge can union a pair here.
