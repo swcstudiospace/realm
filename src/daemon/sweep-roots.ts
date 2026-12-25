@@ -78,6 +78,11 @@ export function sweepRootsOf(
       roots.push(candidate);
       continue;
     }
+    // F-9: re-dedupe at bind time by realPath: a candidate absent at filter
+    // time keyed raw: may have been created (or its spelling resolved) by
+    // now, giving the same place two spellings the retroactive splices
+    // keyed on realPath could double-drop. First bound spelling wins.
+    if (bound.some((earlier) => earlier.realPath === pinned.realPath)) continue;
     let covered = false;
     const pendingFailures: { covering: string; code: ErrorCode }[] = [];
     for (const earlier of bound) {

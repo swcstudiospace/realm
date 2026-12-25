@@ -62,10 +62,12 @@ function uninspectable(containerId: string): ReapCandidate {
 }
 
 // The store with each delete logged, so a test can order deletions against removals and the proof.
-function loggedStore(store: SessionStore, events: string[]): Pick<SessionStore, "list" | "load" | "delete"> {
+function loggedStore(store: SessionStore, events: string[]): Pick<SessionStore, "list" | "load" | "delete" | "save" | "loadWithHash"> {
   return {
     list: () => store.list(),
     load: (sessionId) => store.load(sessionId),
+    save: (record, expectedPriorSha256) => store.save(record, expectedPriorSha256),
+    loadWithHash: (sessionId) => store.loadWithHash(sessionId),
     delete: (sessionId) => {
       events.push(`delete:${sessionId}`);
       store.delete(sessionId);

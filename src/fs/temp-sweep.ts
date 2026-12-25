@@ -31,7 +31,7 @@ import {
   type Stats,
   unlinkSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { assertDirectoryPinned, pinDirectory, TEMP_NAME_PATTERN } from "./atomic-write.js";
@@ -172,7 +172,10 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
           let cur = dirname(dir);
           for (;;) {
             try {
-              return [dir, join(realpathSync(cur), rest)];
+              // F-11: resolve() normalizes any `..`/`.` segments from a
+              // relative or `..`-bearing excluded dir, so the fallback
+              // spelling can match childPath built from the pinned root.
+              return [dir, resolve(join(realpathSync(cur), rest))];
             } catch {
               const parent = dirname(cur);
               if (parent === cur) return [dir];

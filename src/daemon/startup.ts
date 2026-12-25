@@ -129,7 +129,9 @@ export type StartupReapSeams = Omit<SelectiveReapDeps<RemovalCause>, "store"> & 
 };
 
 interface StartupMaintenanceDeps {
-  readonly store: Pick<SessionStore, "list" | "load" | "delete"> & Partial<Pick<SessionStore, "quarantine" | "pruneQuarantine">>;
+  // F-4: save/loadWithHash required (the reap's disposition persist); only
+  // quarantine/pruneQuarantine stay optional seams.
+  readonly store: Pick<SessionStore, "list" | "load" | "delete" | "save" | "loadWithHash"> & Partial<Pick<SessionStore, "quarantine" | "pruneQuarantine">>;
   // The reap's container seams: the listing, the verdict, the removal and the removal proof.
   readonly reap: StartupReapSeams;
   // Hydrates the container of one adopted session and resolves with the session's snapshot.
@@ -577,8 +579,12 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
               deadlineMs: boundedDeadlineMs,
-              deadlineAt: boundedDeadlineAt,
-              monotonicNow: deps.monotonicNow,
+              // F-10: shift the clock so the sweep's internal anchor (read
+              // at call time) is ~0: deadlineMs is then measured from the
+              // same anchor as deadlineAt, and neither can run past
+              // deadline-1 by the anchor skew.
+              deadlineAt: boundedDeadlineAt - boundedNow,
+              monotonicNow: () => deps.monotonicNow() - boundedNow,
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               excludeDirs: boundedExcludeDirs,
               audit,

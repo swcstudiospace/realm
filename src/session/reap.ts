@@ -15,11 +15,10 @@
 //
 // This module imports no runtime module (D-50). The listing, inspection, verdict and removal arrive as function arguments.
 
-import { createHash } from "node:crypto";
 import type { SessionRecord } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
-import { orderedFields, type SessionStore } from "./store.js";
+import type { SessionStore } from "./store.js";
 import { bindingLockPathOf } from "./paths.js";
 import { bindingIsLive } from "./workspace-binding.js";
 // Bound for the whole selective reap: the listing, the inspections, every verdict, every removal and the proving listing.
@@ -57,7 +56,9 @@ export interface InspectedCandidate {
 export type ReapVerdict<Property extends string = string> = { readonly ok: true } | { readonly ok: false; readonly property: Property; readonly causeCode: ErrorCode };
 
 export interface SelectiveReapDeps<Property extends string = string> {
-  readonly store: Pick<SessionStore, "list" | "load" | "delete">;
+  // F-4: save/loadWithHash are REQUIRED, not an optional cast probe: the
+  // security-disposition persist below must be guaranteed by the type.
+  readonly store: Pick<SessionStore, "list" | "load" | "delete" | "save" | "loadWithHash">;
   // Quarantines one record instead of deleting it (SessionStore.quarantine in production), but
   // only for the "no-container" cause: the container is simply gone (possibly removed by the
   // driver's adoption in the same boot, a driver verdict not a session verdict), so the record
@@ -139,33 +140,15 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   // Returns true only when the record is durably marked containerId=null (or
   // already was): a security-failed record left with a string containerId
   // would be quarantined as benign no-container on the next boot.
+  // F-4: save/loadWithHash are in the required store type, so this never
+  // probes an optional cast: a store that cannot persist returns false /
+  // throws here and the caller must not delete-then-resurrect (below).
   const persistSecurityDisposition = (sessionId: string): boolean => {
-    const savable = deps.store as Pick<SessionStore, "list" | "load" | "delete"> & Partial<Pick<SessionStore, "save" | "loadWithHash">>;
-    if (typeof savable.save !== "function") return false;
-    if (typeof savable.loadWithHash === "function") {
-      const loaded = savable.loadWithHash(sessionId);
-      if (loaded.record === null || loaded.record.containerId === null || loaded.record.containerId === undefined) return true;
-      savable.save({ ...loaded.record, containerId: null }, loaded.sha256);
-      // Verify the disposition actually landed: a save double that returns
-      // without writing must not report the record safe for next boot.
-      const after = savable.loadWithHash(sessionId);
-      return after.record === null || after.record.containerId === null || after.record.containerId === undefined;
-    }
-    // No loadWithHash: fall back to the always-present load seam so a store
-    // with save is not treated as unable to persist the disposition.
-    const record = savable.load(sessionId);
-    if (record === null || record.containerId === null || record.containerId === undefined) return true;
-    // F-5: null is the expected hash for a non-existent record, so an
-    // existing record must be saved against the hash of its stored bytes.
-    // SessionStore stores orderedFields(record) as pretty JSON plus a
-    // newline; recomputing that hash is the only prior-hash a load-only
-    // store can supply.
-    // F-10: reuse SessionStore's orderedFields (single source of truth for
-    // stored bytes) instead of a hand-built field order that drifts.
-    const expected = createHash("sha256").update(`${JSON.stringify(orderedFields(record), null, 2)}\n`, "utf8").digest("hex");
-    savable.save({ ...record, containerId: null }, expected);
-    const afterRecord = savable.load(sessionId);
-    return afterRecord === null || afterRecord.containerId === null || afterRecord.containerId === undefined;
+    const loaded = deps.store.loadWithHash(sessionId);
+    if (loaded.record === null || loaded.record.containerId === null || loaded.record.containerId === undefined) return true;
+    deps.store.save({ ...loaded.record, containerId: null }, loaded.sha256);
+    const after = deps.store.loadWithHash(sessionId);
+    return after.record === null || after.record.containerId === null || after.record.containerId === undefined;
   };
   for (const entry of plan.deleted) {
     try {
@@ -176,8 +159,10 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         deps.quarantine(entry.sessionId);
         quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
       } else {
-        if (entry.cause === "verdict-failed") {
-          try { persistSecurityDisposition(entry.sessionId); } catch { /* delete attempt below still applies */ }
+        if (entry.cause === "verdict-failed" && !persistSecurityDisposition(entry.sessionId)) {
+          // F-4: never delete (or leave) a security-failed record whose
+          // disposition is not durable: the retry loop below re-persists.
+          throw makeRealmError("CLEANUP_FAILED");
         }
         deps.store.delete(entry.sessionId);
         deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
@@ -199,7 +184,10 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         for (let attempt = 0; attempt < 3 && !deleteRetried; attempt += 1) {
           let persisted = false;
           try { persisted = persistSecurityDisposition(entry.sessionId); } catch { persisted = false; }
-          if (!persisted && attempt < 2) continue;
+          // F-4: no round deletes without a durable disposition; a record
+          // that never persists is reported failed below, never deleted past
+          // a string containerId that next boot would quarantine as benign.
+          if (!persisted) continue;
           try {
             deps.store.delete(entry.sessionId);
             deleted.push({ sessionId: entry.sessionId, cause: entry.cause });

@@ -82,7 +82,7 @@ class SurvivorLibpod implements LifecycleLibpod {
   }
 
   stopContainer(): Promise<void> {
-    return Promise.reject(makeRealmError("SCHEMA_INVALID"));
+    return Promise.resolve();
   }
 
   // An adoption never creates or removes a volume, and no volume exists, so the listing is empty and an inspect finds none.
@@ -389,7 +389,7 @@ void test("a stopped conforming survivor is adopted: live-process properties are
   assert.ok(h.libpod.containers.has(containerId));
 });
 
-void test("F-3: delete refuses a waived (unproven) adoption until restartAdopted re-verifies it", async () => {
+void test("F-2: delete ALLOWS a waived (unproven) adoption (cleanup path) while stop stays gated", async () => {
   const h = harnessOf();
   const made = madeSandbox(h, "project-stopped-unproven");
   const containerId = addContainer(h, made, (inspect) => {
@@ -397,8 +397,30 @@ void test("F-3: delete refuses a waived (unproven) adoption until restartAdopted
   });
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
   assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
-  await assert.rejects(h.lifecycle.delete(made.sandboxName), isRealmError("REALM_NOT_ACTIVE"));
-  assert.ok(h.libpod.containers.has(containerId), "the refused delete removed nothing");
+  await assert.rejects(h.lifecycle.stop(made.sandboxName), isRealmError("REALM_NOT_ACTIVE"));
+  await h.lifecycle.delete(made.sandboxName);
+  assert.equal(h.libpod.containers.has(containerId), false, "delete removed the waived adoption");
+});
+
+void test("F-3: a raw all-zero KernelCaps does not suppress host-evidenced bad caps", async () => {
+  const config = driverConfig();
+  const libpod = new SurvivorLibpod();
+  const lifecycle = new DriverLifecycle({
+    libpod,
+    sandboxStateRoot: config.sandboxStateRoot,
+    secretRoot: config.secretRoot,
+    readOciConfig: ociReaderOf(RUNTIME_OCI_CONFIG_TEXT),
+    readProcStatus: () => procStatusOf({ CapBnd: "0000000000000001" }),
+  });
+  const h: Harness = { config, libpod, lifecycle, roots: { workspaceStateDir: config.stateDir, workspaceCeiling: config.workspaceRoot, image: config.sandboxImage } };
+  const made = madeSandbox(h, "project-stopped-rawzero-caps");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: PID };
+    inspect.KernelCaps = { CapInh: "0000000000000000", CapPrm: "0000000000000000", CapEff: "0000000000000000", CapBnd: "0000000000000000", CapAmb: "0000000000000000" };
+  });
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+  assert.deepEqual(adoption.adopted, []);
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
 });
 
 void test("a stopped survivor is adopted on Running===false alone, whatever its Pid and Status spellings", async () => {

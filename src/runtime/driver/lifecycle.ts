@@ -399,7 +399,10 @@ export class DriverLifecycle {
   // its secret directory, and that directory when empty.
   async delete(sandboxName: string): Promise<void> {
     this.requireSwept();
-    this.requireProvenAdopted(sandboxName);
+    // F-2: delete is the destructive cleanup path for an adopted sandbox, so
+    // it is NOT gated on proven adoption: a waived stopped adoption whose
+    // container is gone must still be removable, or it wedges permanently
+    // when restartAdopted cannot succeed. Create/stop remain gated.
     const dir = sandboxDirOf(this.sandboxStateRoot, sandboxName);
     const dirExists = sandboxDirExists(dir);
     // The secret directory follows the same name rule. Its entries are checked here, before any container is touched, so a
@@ -449,11 +452,10 @@ export class DriverLifecycle {
     await this.libpod.stopContainer(sandboxName, STOP_GRACE_MS);
   }
 
-  // F-3: refuses to act on a sandbox adopted on waived live proof until
-  // restartAdopted's startAndVerify has re-proven it. Every public path
-  // that acts on an adopted sandbox (create, delete, stop) checks here, so
-  // serving never depends on a caller happening to go through
-  // restartAdopted first.
+  // F-3 (as amended by F-2): refuses to SERVE a sandbox adopted on waived
+  // live proof until restartAdopted's startAndVerify has re-proven it.
+  // Create and stop check here; delete deliberately does not, as it is the
+  // cleanup path that must remain available for a wedged adoption.
   private requireProvenAdopted(sandboxName: string): void {
     if (this.unprovenAdopted.has(sandboxName)) {
       throw makeRealmError("REALM_NOT_ACTIVE");
@@ -481,8 +483,8 @@ export class DriverLifecycle {
       await prepare();
       await this.startAndVerify(sandboxName, binding);
     } catch (error: unknown) {
-      // A failed re-verification keeps the unproven mark: create, stop
-      // and delete stay gated until a restart actually re-proves it.
+      // A failed re-verification keeps the unproven mark: create and stop
+      // stay gated until a restart actually re-proves it (delete does not).
       throw error;
     }
     this.unprovenAdopted.delete(sandboxName);
@@ -721,11 +723,11 @@ export class DriverLifecycle {
               !(typeof entry === "string" && entry.trim() === ""),
           );
           if (!hasCapField) return false;
-          // F-12: evidenced iff a cap bit was actually observed set (any
-          // cap field present with a non-all-zero value). A complete
-          // all-zero record is evidenced-good (handled as proven below,
-          // not as a waiver); an empty/partial all-zero record observes
-          // no bit and is unevidenced.
+          // F-3: a COMPLETE all-zero record is evidenced (good) proof, never
+          // an unevidenced placeholder an attacker can use to erase a live
+          // failure; only an empty/partial all-zero record is unevidenced.
+          const capFields = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"];
+          if (capFields.every((f) => typeof value[f] === "string" && /^0+$/.test((value[f] as string).trim()))) return true;
           return Object.entries(value).some(
             ([name, entry]) =>
               /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
@@ -763,10 +765,10 @@ export class DriverLifecycle {
           // never a real Cap value, so a real value on either source is
           // evidence and fails closed, while a placeholder or a complete
           // all-zero record is not evidence.
-          return (
-            capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) ||
-            capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect)
-          );
+          // F-3: only the HOST-ATTACHED record counts. The raw inspect
+          // KernelCaps is engine/attacker-controllable (attach strips it)
+          // and must never evidence, good or bad, on its own.
+          return capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached);
         }
         const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;
         if (field === undefined) {
@@ -839,7 +841,9 @@ export class DriverLifecycle {
       // failure nor a waiver (no restart re-verification is forced).
       const capCompleteGood = (value: unknown, present: boolean): boolean =>
         present && isRecord(value) && ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every((f) => typeof value[f] === "string" && /^0+$/.test(value[f].trim()));
-      const capGood = capCompleteGood(attached["KernelCaps"], "KernelCaps" in attached) || capCompleteGood(inspect["KernelCaps"], "KernelCaps" in inspect);
+      // F-3: attached-only (see evidenced above): a raw all-zero KernelCaps
+      // must not suppress a failure the host evidence actually proves.
+      const capGood = capCompleteGood(attached["KernelCaps"], "KernelCaps" in attached);
       const provenGood = (entry: { readonly property: LifecycleProperty; readonly live: boolean; readonly fromVerify: boolean }): boolean =>
         capGood && entry.property === "cap-drop" && entry.live && !entry.fromVerify;
       const waived = (entry: { readonly property: LifecycleProperty; readonly live: boolean; readonly fromVerify: boolean }): boolean =>

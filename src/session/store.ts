@@ -215,7 +215,9 @@ export class SessionStore {
       // that copy -- never a replacement trace another quarantine left at destVia.
       let destIdentity: { readonly dev: number; readonly ino: number } | undefined;
       const readAllOpened = (): Buffer => { const chunks: Buffer[] = []; let off = 0; for (;;) { const chunk = Buffer.alloc(65_536); const n = readSync(opened.fd, chunk, 0, chunk.length, off); if (n <= 0) break; chunks.push(chunk.subarray(0, n)); off += n; if (off > 1_048_576) throw makeRealmError("SCHEMA_INVALID"); } return Buffer.concat(chunks); };
-      const sourceHashAtLink = sha256Hex(readAllOpened());
+      // F-5: recomputed per successful link attempt below: a retry after
+      // EEXIST may link a source that changed since a pre-loop hash.
+      let sourceHashAtLink = "";
       for (let attempt = 0; attempt < MAX_QUARANTINE_ATTEMPTS; attempt += 1) {
         // The retry separator is '~', outside the session-id charset, so a retry
         // trace can never be mistaken for a legitimate id ending in -<digits>.
@@ -226,6 +228,7 @@ export class SessionStore {
         destIdentity = undefined;
         try {
           linkSync(sourceVia, destVia);
+          sourceHashAtLink = sha256Hex(readAllOpened());
           // F-5: identity of the inode our link actually created at destVia,
           // captured before any mismatch check: if sourceVia was swapped
           // between the lstat check and linkSync, destVia names the
@@ -406,7 +409,9 @@ export class SessionStore {
         // quarantine copy is not loosened beside the failed quarantine.
         if (copiedBytes === undefined) {
           if (dropped) restoreSourceMode();
-          else { try { fchmodSync(opened.fd, 0o600); } catch { throw makeRealmError("CLEANUP_FAILED"); } }
+          // F-5: best-effort only: throwing here would mask the caller's
+          // LOCK_CONFLICT; the surviving dest keeps its inode at 0600.
+          else { try { fchmodSync(opened.fd, 0o600); } catch { /* keep the original failure */ } }
         }
       };
       if (copiedBytes !== undefined) {
@@ -737,7 +742,12 @@ export class SessionStore {
       // one only through this callback; the removed count alone cannot say so.
         if (deadlineTruncated) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
       return removed;
-    } catch {
+    } catch (error: unknown) {
+      // F-6: a quarantine dir swapped mid-scan must surface PATH_ESCAPE, not
+      // a partial count read as a successful truncated prune.
+      if (error instanceof RealmError && error.code === "PATH_ESCAPE") throw error;
+      const nowNamed = lstatIfPresent(dir);
+      if (nowNamed === null || nowNamed.isSymbolicLink() || !nowNamed.isDirectory() || nowNamed.dev !== stats.dev || nowNamed.ino !== stats.ino) throw makeRealmError("PATH_ESCAPE");
       // A mid-scan failure must not lose the count of removals already made
       // (they stay made): return what this call removed and report the
       // incomplete scan through onTruncated, so startup counts both the

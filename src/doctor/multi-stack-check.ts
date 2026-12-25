@@ -302,7 +302,13 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // Single-occurrence tuples from attacker continuations are not admitted.
   const tupleOf = (m: RegExpExecArray | null | undefined): string => (m == null ? "" : m.slice(1).map((s) => s.length).join(","));
   const admittedTuples = new Set<string>();
-  if (firstMatch != null) admittedTuples.add(tupleOf(firstMatch));
+  // F-7: admit the after-header tuple and every tuple the table repeats
+  // (>=2 among after-header matches), never a lone first-match fragment:
+  // a 1-occurrence continuation tuple must not collapse real records.
+  if (afterHeader != null) admittedTuples.add(tupleOf(afterHeader));
+  for (const [tuple, count] of widthCounts) if (count >= 2) admittedTuples.add(tuple);
+  if (admittedTuples.size === 0 && majorityMatch != null) admittedTuples.add(tupleOf(majorityMatch));
+  if (admittedTuples.size === 0 && firstMatch != null) admittedTuples.add(tupleOf(firstMatch));
   if (admittedTuples.size === 0) admittedTuples.add("16,8,8,8,4,2");
   const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
   const shapes = [...admittedTuples].map((tuple) => { const widths = tuple.split(",").map(Number); return `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`; });
@@ -554,9 +560,27 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // that no original per-process pair shared. All unordered pairs are
   // candidates; the bridge tests below decide on current aggregates.
   const computeCandidatePairs = (): readonly string[] => {
+    // F-8: index by directory instead of enumerating all O(n^2) pairs (the
+    // per-pair group rescans made this O(n^3)): only processes sharing a
+    // store/socket directory can bridge, and a group-aggregate intersection
+    // is always witnessed by such a member pair unioning the two groups.
+    const byDir = new Map<string, number[]>();
+    processes.forEach((_p, i) => {
+      for (const dir of [...(storeDirs[i] ?? new Set<string>()), ...(socketDirs[i] ?? new Set<string>())]) {
+        const list = byDir.get(dir) ?? [];
+        list.push(i);
+        byDir.set(dir, list);
+      }
+    });
+    const seen = new Set<string>();
     const pairs: string[] = [];
-    for (let a = 0; a < processes.length; a += 1) {
-      for (let b = a + 1; b < processes.length; b += 1) pairs.push(`${String(a)}:${String(b)}`);
+    for (const list of byDir.values()) {
+      for (let a = 0; a < list.length; a += 1) {
+        for (let b = a + 1; b < list.length; b += 1) {
+          const code = `${String(list[a])}:${String(list[b])}`;
+          if (!seen.has(code)) { seen.add(code); pairs.push(code); }
+        }
+      }
     }
     return pairs;
   };
