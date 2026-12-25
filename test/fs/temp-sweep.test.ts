@@ -429,6 +429,25 @@ void test("a root that does not bind is counted and the other roots are still sw
   assert.equal(result.removed.length, 1);
 });
 
+void test("F-2: a spent budget on a throwing clock truncates before binding, so unbindable and empty roots are unfinished", (t) => {
+  const { base, root } = setup(t);
+  const missing = join(base, "missing");
+  const audit: TempSweepAuditEntry[] = [];
+  const options = sweepOptions(audit, {
+    deadlineMs: 0,
+    deadlineAt: 0,
+    monotonicNow: () => { throw new Error("clock broke"); },
+  });
+  const result = sweepOrphanTempFiles([missing, root], options);
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.unfinishedRoots, [missing, root], "a root that never reaches walk is still unfinished");
+  assert.deepEqual(result.removed, []);
+  assert.equal(result.skipped, 0, "no root was bound once the budget was spent");
+  const noRoots = sweepOrphanTempFiles([], options);
+  assert.equal(noRoots.truncated, false, "an empty root list has no work to leave unfinished");
+  assert.deepEqual(noRoots.unfinishedRoots, []);
+});
+
 void test("F-7: a throwing monotonicNow without deadlineAt is never read and does not truncate", (t) => {
   const { root } = setup(t);
   const orphan = join(root, `.target.txt.realm-tmp-${HEX}`);

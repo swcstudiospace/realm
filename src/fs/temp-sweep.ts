@@ -223,6 +223,14 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
       unfinishedRoots.push(root);
       continue;
     }
+    // F-2: a spent budget truncates before binding, so a root that would
+    // fail to bind/pin/open (never reaching walk's deadline check) is still
+    // unfinished instead of silently finished.
+    if (pastDeadline(state)) {
+      state.truncated = true;
+      unfinishedRoots.push(root);
+      continue;
+    }
     sweepRoot(root, state);
     if (sweepTruncated(state)) {
       unfinishedRoots.push(root);
