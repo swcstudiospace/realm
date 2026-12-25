@@ -665,26 +665,30 @@ export class DriverLifecycle {
       // deferral is not a waiver: an adopted stopped container is restarted through
       // restartAdopted, whose startAndVerify runs the full check set on the running container.
       const explicitlyStopped = isExplicitlyStoppedInspect(inspect);
-      const kernelStatus: unknown = attached[KERNEL_STATUS_FIELD];
       const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
       const capProofEvidenced = (value: unknown, present: boolean): boolean => {
         if (!present) return false;
+        // F-4: null/undefined is absence on either source (libpod spells a
+        // stopped container's missing caps null), never corrupt evidence.
+        if (value === undefined || value === null) return false;
         // F-5: an array is never a capability record (isRecord excludes
         // arrays); a present array is malformed proof, evidenced fail-closed
         // like any other non-record value below, never unevidenced.
         if (Array.isArray(value)) return true;
         if (isRecord(value)) {
           const hasCapField = Object.entries(value).some(
-            ([name, entry]) => /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) && entry !== undefined,
+            ([name, entry]) =>
+              /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
+              entry !== undefined &&
+              entry !== null &&
+              !(typeof entry === "string" && entry.trim() === ""),
           );
-          // A non-empty record with no cap fields is corrupt evidence, not an
-          // absent proof: evidenced (fail-closed), like liveCapabilityFailures.
-          if (!hasCapField) return Object.keys(value).length > 0;
+          if (!hasCapField) return false;
           // A complete all-zero record is good proof, not evidence of failure: it must
           // not block the waiver when the failure came only from the synthesized empty
           // attached placeholder. A partial/malformed/bad record is evidenced.
           const completeGood = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every(
-            (fieldName) => typeof value[fieldName] === "string" && /^0+$/.test(value[fieldName]),
+            (fieldName) => typeof value[fieldName] === "string" && /^0+$/.test(value[fieldName].trim()),
           );
           return !completeGood;
         }
@@ -693,7 +697,7 @@ export class DriverLifecycle {
         // waiving it for a stopped container would adopt on corrupt inspect
         // evidence. Fail closed (evidenced) for any non-empty/non-null value;
         // only an absent, null or empty-string placeholder is unevidenced.
-        return typeof value === "string" ? value.trim() !== "" : value !== undefined && value !== null;
+        return typeof value === "string" ? value.trim() !== "" : true;
       };
       const evidenced = (property: LifecycleProperty): boolean => {
         if (property === "cap-drop") {
@@ -712,6 +716,13 @@ export class DriverLifecycle {
           // placeholder as an absent one (libpod may report {} for a stopped
           // container with no caps to report); do not fail closed on its
           // mere presence.
+          // Both sources count under the one reading in capProofEvidenced:
+          // the attached KernelCaps (derived from the init pid's /proc
+          // status) and the raw inspect record. A stopped container's stale
+          // pid can only produce the empty placeholder (no Cap lines read),
+          // never a real Cap value, so a real value on either source is
+          // evidence and fails closed, while a placeholder or a complete
+          // all-zero record is not evidence.
           return (
             capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) ||
             capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect)
@@ -729,11 +740,12 @@ export class DriverLifecycle {
           if (!isRecord(record) || !(field in record)) return false;
           const entry: unknown = record[field];
           const good = field === "Seccomp" ? "2" : "1";
+          // F-3: null/undefined is absence on either source, never evidence.
           return typeof entry === "string"
             ? entry.trim() !== "" && entry.trim() !== good
             : entry !== undefined && entry !== null;
         };
-        if (fieldEvidenced(kernelStatus) || fieldEvidenced(rawKernelStatus)) {
+        if (fieldEvidenced(rawKernelStatus)) {
           return true;
         }
         // A malformed non-record KernelStatus in either source is evidence too, even
@@ -745,9 +757,11 @@ export class DriverLifecycle {
           if (!(KERNEL_STATUS_FIELD in source)) return false;
           const entry: unknown = source[KERNEL_STATUS_FIELD];
           if (isRecord(entry)) return false;
+          // F-3: null/undefined KernelStatus is absence (common libpod
+          // spelling for stopped containers), not corrupt evidence.
           return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
         };
-        if (presentValue(attached) || presentValue(inspect)) {
+        if (presentValue(inspect)) {
           return true;
         }
         return false;

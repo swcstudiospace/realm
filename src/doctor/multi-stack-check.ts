@@ -127,7 +127,7 @@ function isRealmSocketName(name: string): boolean {
   // a -, _ or . boundary (driver-renamed.sock). A bare prefix would qualify
   // unrelated sockets such as driver2.sock, realms.sock or controlled.sock --
   // and myrealm.sock -- and bridge two stacks into one.
-  if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME) return true;
+  if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME || name === "realm.sock") return true;
   if (!name.endsWith(".sock")) return false;
   const stem = name.slice(0, -".sock".length);
   // F-43: the generic realm- prefix qualified unrelated sockets such as
@@ -154,12 +154,14 @@ function keyOf(target: string, deletedIdentity?: string): string | null {
     // caller) is absent when it cannot be read, so the stripped path is the fallback scope.
     const stripped = target.slice(0, -DELETED_SUFFIX.length);
     // Kernel shape for a deleted unix socket: `socket:[<inode>] (deleted)`.
-    // No path survives in the descriptor, so key by the socket inode itself,
-    // inode-scoped like a deleted store: holders of the same socket share a
-    // key, distinct deleted sockets stay distinct, and neither merges with a
-    // live socket recreated at the old bound path.
+    // No path survives in the descriptor. The inode NUMBER in the string is
+    // not identity: the kernel recycles socket inodes, so two unrelated
+    // deleted sockets can carry the same number. Only the caller's statted
+    // descriptor identity (dev:ino) proves two holders share one socket;
+    // without it the target keys nothing and each holder falls back to its
+    // per-process key (F-10).
     if (/^socket:\[\d+\]$/.test(stripped)) {
-      return `socket-deleted:${stripped}`;
+      return deletedIdentity === undefined ? null : `socket-deleted:${stripped}:${deletedIdentity}`;
     }
     const deletedName = basename(stripped);
     if (STORE_NAMES.has(deletedName)) {
@@ -256,7 +258,11 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // F-2: the address width is not guaranteed (32-bit kernels and %pK printing
   // pad differently), so accept 1-16 hex digits; requiring exactly 16 made
   // every real record a continuation of the header and collapsed resolution.
-  const RECORD_START = /^\s*[0-9a-fA-F]{16}:\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{8}\s+[0-9a-fA-F]{4}\s+[0-9a-fA-F]{2}\s+\d+(?:\s|$)/;
+  // F-8: kernel addresses are pointer-width (8 hex digits on 32-bit, 16 on
+  // 64-bit; %pK zero-pads to the same width) at column 0 -- a short-address
+  // fragment such as "abc: 1 2 3 4 5 6 7 /path" in a newline-containing
+  // bound path is a continuation, never a fake record start.
+  const RECORD_START = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}): [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +\d+(?:\s|$)/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -280,11 +286,15 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
       if (last !== undefined) records[records.length - 1] = `${last}\n${line}`;
     }
   }
+  const ambiguousInodes = new Set<string>();
   for (const line of records) {
     // Greedy remainder after exactly one separator: trailing spaces in the
     // path are preserved, and a path joined from continuation lines is used
     // whole (exact inode match), not truncated to its first fragment.
-    const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+) ([\s\S]*)$/.exec(line);
+    // F-8: parse with the same strict kernel shape that starts a record
+    // (8/16-hex address, hex fields, decimal inode, one separator), never a
+    // loose \S+ token scan that a newline fragment of a bound path can satisfy.
+    const match = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}): [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{8} [0-9a-fA-F]{4} [0-9a-fA-F]{2} +(\d+) ([\s\S]*)$/.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
     // F-3: a newline-joined path resolves by its exact inode to the whole
@@ -292,6 +302,12 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     // Truncated-fragment bridging is prevented by the strict RECORD_START
     // joining above, not by dropping newline paths.
     if (inode === undefined || path === undefined || path === "" || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {
+      continue;
+    }
+    if (ambiguousInodes.has(inode)) continue;
+    if (paths.has(inode)) {
+      paths.delete(inode);
+      ambiguousInodes.add(inode);
       continue;
     }
     paths.set(inode, path);
@@ -329,6 +345,12 @@ async function keysOf(
     // kernel shape; unresolved, keyOf keys the bare socket inode.
     const resolvedTarget = resolved === undefined ? target : socketDeleted ? `${resolved}${DELETED_SUFFIX}` : resolved;
     let deletedIdentity: string | undefined;
+    // Deleted targets (sockets included): identity comes only from statting
+    // the descriptor itself, which reports the target's dev:ino. The inode
+    // number spelled in a deleted socket's target string is not identity --
+    // the kernel recycles socket inodes, so two unrelated deleted sockets
+    // can carry the same number and must not merge on it (F-10). A failed
+    // stat leaves identity undefined and the key falls back to per-process.
     if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
       try {
         const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
@@ -404,56 +426,89 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // its gateway to that socket's holder. Two sockets merely sharing a directory (two stacks
   // reusing one run directory under different socket names) never merge on directory alone.
   const storeDirs = processes.map((process) => storeDirsOf(process.keys));
-  // A renamed socket (a `socket:` key, never a canonical driver/control name)
-  // bridges by directory only when the same socket is held by more than one
-  // process: a lone renamed socket beside a store may be foreign (F-3), but a
-  // socket shared by a stack's own driver and daemon is that stack's socket,
-  // and its directory bridges to the store beside it. The generic realm.sock
-  // never bridges by directory (F-4), shared or not.
-  const socketKeyHolders = new Map<string, number>();
-  for (const process of processes) {
-    for (const key of new Set(process.keys)) {
-      if (key.startsWith("socket:")) socketKeyHolders.set(key, (socketKeyHolders.get(key) ?? 0) + 1);
-    }
-  }
-  const socketDirs = processes.map((process) => {
-    const dirs = new Set(socketDirsOf(process.keys));
-    for (const key of process.keys) {
-      if (!key.startsWith("socket:") || (socketKeyHolders.get(key) ?? 0) < 2) continue;
-      const path = key.slice("socket:".length);
-      const name = basename(path);
-      if (!isRealmSocketName(name) || name === "realm.sock") continue;
-      const dir = dirname(path);
-      if (dir !== path) dirs.add(dir);
-    }
-    return dirs;
-  });
+  // Renamed sockets never bridge by directory, even when >=2 processes hold
+  // the same one: holder count does not authenticate a shared stack, and a
+  // foreign shared socket beside a store would hide a second stack. Exact
+  // socket: keys still group holders of that same socket.
+  const socketDirs = processes.map((process) => socketDirsOf(process.keys));
+  // Completeness counts every socket key a process holds, including a renamed
+  // `socket:` key that socketDirsOf excludes from the directory bridge: a group
+  // holding a store plus its exact-grouped renamed socket is already complete.
+  const hasSocketKey = processes.map((process) =>
+    process.keys.some((key) => {
+      const kind = key.slice(0, key.indexOf(":"));
+      return kind === "driver" || kind === "control" || kind === "socket" || kind === "driver-deleted" || kind === "control-deleted" || kind === "socket-deleted";
+    }),
+  );
   // F-8/F-10: bridge only incomplete groups (store-only with socket-only, by exact-key group);
-  // two already-complete stacks reusing one directory never merge on directory alone. The
-  // flags are recomputed from the current union-find roots for every pair: a snapshot taken
-  // before the loop goes stale after the first merge, letting a third socket-only process
-  // (a second stack reusing the same directory) bridge transitively into the merged group.
-  const currentFlags = (root: number): { readonly storeOnly: boolean; readonly socketOnly: boolean; readonly complete: boolean; readonly store: ReadonlySet<string>; readonly socket: ReadonlySet<string> } => {
-    const flags = { hasStore: false, hasSocket: false };
-    const store = new Set<string>();
-    const socket = new Set<string>();
+  // two already-complete stacks reusing one directory never merge on directory alone. Group
+  // flags are kept per union-find root and merged on each bridge, so a pair reads the current
+  // flags in O(1) instead of rescanning every process (a snapshot taken before the loop goes
+  // stale after the first merge, letting a third socket-only process bridge transitively).
+  // Only pairs sharing a directory cross-kind can bridge, so candidate pairs are indexed by
+  // directory (in the original pair order) and processes holding no store/socket directory
+  // are never visited: the phase is no longer an all-pairs scan of the host's processes.
+  const flagsByRoot = new Map<number, { hasStore: boolean; hasSocket: boolean }>();
+  processes.forEach((_p, i) => {
+    const root = find(i);
+    const flags = flagsByRoot.get(root) ?? { hasStore: false, hasSocket: false };
+    if ((storeDirs[i]?.size ?? 0) > 0) flags.hasStore = true;
+    if (hasSocketKey[i] === true) flags.hasSocket = true;
+    flagsByRoot.set(root, flags);
+  });
+  // F-7: flags are recomputed from the current union-find roots on every
+  // read, never from the pre-loop snapshot: find() path compression and
+  // earlier bridges in this loop change roots, and a group that became
+  // complete must read complete here or it bridges a second time.
+  const rawFlagsOf = (root: number): { readonly hasStore: boolean; readonly hasSocket: boolean } => {
+    let hasStore = false;
+    let hasSocket = false;
     processes.forEach((_p, i) => {
-      if (find(i) !== root) return;
-      if ((storeDirs[i]?.size ?? 0) > 0) flags.hasStore = true;
-      if ((socketDirs[i]?.size ?? 0) > 0) flags.hasSocket = true;
-      storeDirs[i]?.forEach((dir) => store.add(dir));
-      socketDirs[i]?.forEach((dir) => socket.add(dir));
+      if (find(i) === root) {
+        if ((storeDirs[i]?.size ?? 0) > 0) hasStore = true;
+        if (hasSocketKey[i] === true) hasSocket = true;
+      }
     });
-    return { storeOnly: flags.hasStore && !flags.hasSocket, socketOnly: flags.hasSocket && !flags.hasStore, complete: flags.hasStore && flags.hasSocket, store, socket };
+    return { hasStore, hasSocket };
+  };
+  const flagsOf = (root: number): { readonly storeOnly: boolean; readonly socketOnly: boolean } => {
+    const { hasStore, hasSocket } = rawFlagsOf(root);
+    return { storeOnly: hasStore && !hasSocket, socketOnly: hasSocket && !hasStore };
   };
   // F-3: a group that already bridged by directory in this phase never bridges
   // again: pair order must not let a store-only group absorb a second
   // socket-only stack (or a newly complete group bridge to a second complete
-  // stack) reusing the same directory.
-  const bridgedMembers = new Set<number>();
-  const isBridgedRoot = (root: number): boolean => processes.some((_p, i) => find(i) === root && bridgedMembers.has(i));
-  processes.forEach((_process, index) => {
-    for (let other = index + 1; other < processes.length; other += 1) {
+  // stack) reusing the same directory. Tracked by current root, updated on union.
+  const bridgedRoots = new Set<number>();
+  const storeHoldersByDir = new Map<string, number[]>();
+  const socketHoldersByDir = new Map<string, number[]>();
+  processes.forEach((_p, i) => {
+    storeDirs[i]?.forEach((dir) => {
+      const holders = storeHoldersByDir.get(dir) ?? [];
+      holders.push(i);
+      storeHoldersByDir.set(dir, holders);
+    });
+    socketDirs[i]?.forEach((dir) => {
+      const holders = socketHoldersByDir.get(dir) ?? [];
+      holders.push(i);
+      socketHoldersByDir.set(dir, holders);
+    });
+  });
+  const processCount = processes.length;
+  const candidateCodes = new Set<number>();
+  for (const [dir, storeHolders] of storeHoldersByDir) {
+    const socketHolders = socketHoldersByDir.get(dir);
+    if (socketHolders === undefined) continue;
+    for (const i of storeHolders) {
+      for (const j of socketHolders) {
+        if (i !== j) candidateCodes.add(Math.min(i, j) * processCount + Math.max(i, j));
+      }
+    }
+  }
+  const candidatePairs = [...candidateCodes].sort((x, y) => x - y);
+  for (const pairCode of candidatePairs) {
+    const index = Math.floor(pairCode / processCount);
+    const other = pairCode % processCount;
       const aStore = storeDirs[index];
       const bStore = storeDirs[other];
       const aSocket = socketDirs[index];
@@ -463,9 +518,9 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       }
       const ra = find(index);
       const rb = find(other);
-      if (ra === rb || isBridgedRoot(ra) || isBridgedRoot(rb)) continue;
-      const a = currentFlags(ra);
-      const b = currentFlags(rb);
+      if (ra === rb || bridgedRoots.has(ra) || bridgedRoots.has(rb)) continue;
+      const a = flagsOf(ra);
+      const b = flagsOf(rb);
       const crossOnly = (a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly);
       // F-5: two already-complete groups (e.g. combined gateway+driver
       // processes holding both a store and a socket, so neither is
@@ -477,9 +532,6 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // F-1: a complete-bridge directory must also be the pairwise intersection
       // of these two processes: aggregate group sets alone merged two complete
       // stacks whose processes shared no directory, hiding a second stack.
-      const pairwiseDirs = new Set<string>();
-      for (const dir of aStore) if (bSocket.has(dir)) pairwiseDirs.add(dir);
-      for (const dir of bStore) if (aSocket.has(dir)) pairwiseDirs.add(dir);
       // Two already-complete groups are two distinct stacks even when they
       // cross-share one directory by store/socket: never bridge them, so only
       // a cross bridge can union a pair here.
@@ -493,21 +545,41 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // opposite direction from bridging, and a storeOnly group holds no
       // sockets (a socketOnly group no stores), so the aggregate sets cannot
       // smuggle in the opposite direction.
-      const pairBridge =
-        intersects(aStore, bSocket) || intersects(bStore, aSocket);
+      // F-7: bridge on the GROUPS' aggregate directories, not the iterated
+      // pair's own: in a multi-process group the intersecting members need
+      // not be the pair being visited. Aggregates are recomputed from the
+      // current roots, so an earlier union in this loop is seen.
+      const groupDirs = (root: number, perProcess: readonly ReadonlySet<string>[]): ReadonlySet<string> => {
+        const dirs = new Set<string>();
+        processes.forEach((_p, i) => {
+          if (find(i) === root) perProcess[i]?.forEach((dir) => dirs.add(dir));
+        });
+        return dirs;
+      };
+      const raStore = groupDirs(ra, storeDirs);
+      const raSocket = groupDirs(ra, socketDirs);
+      const rbStore = groupDirs(rb, storeDirs);
+      const rbSocket = groupDirs(rb, socketDirs);
       const crossBridge =
         crossOnly &&
-        pairBridge &&
-        ((a.storeOnly && intersects(a.store, b.socket)) ||
-          (b.storeOnly && intersects(b.store, a.socket)));
+        ((a.storeOnly && intersects(raStore, rbSocket)) ||
+          (b.storeOnly && intersects(rbStore, raSocket)));
       if (!crossBridge) continue;
       // F-10: union by the roots resolved for this pair, not by raw indices
       // whose root may have changed during earlier inner-loop unions.
+      const mergedFlags = {
+        hasStore: rawFlagsOf(ra).hasStore || rawFlagsOf(rb).hasStore,
+        hasSocket: rawFlagsOf(ra).hasSocket || rawFlagsOf(rb).hasSocket,
+      };
       union(ra, rb);
       const bridgedRoot = find(index);
-      processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });
-    }
-  });
+      flagsByRoot.delete(ra);
+      flagsByRoot.delete(rb);
+      flagsByRoot.set(bridgedRoot, mergedFlags);
+      bridgedRoots.delete(ra);
+      bridgedRoots.delete(rb);
+      bridgedRoots.add(bridgedRoot);
+  }
   const groups = new Map<number, MultiStackObservation[]>();
   processes.forEach((process, index) => {
     const root = find(index);
@@ -543,7 +615,7 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
   for (const key of keys) {
     const kind = key.slice(0, key.indexOf(":"));
     const path = key.slice(key.indexOf(":") + 1);
-    if (kind === "driver" || kind === "control" || kind === "driver-deleted" || kind === "control-deleted") {
+    if (kind === "driver" || kind === "control" || kind === "driver-deleted" || kind === "control-deleted" || kind === "socket-deleted") {
       // A deleted-socket key carries a trailing :dev:ino identity suffix after
       // the path; strip it when the suffixed basename is not a realm socket name.
       let effectivePath = path;
@@ -555,9 +627,14 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
           name = basename(effectivePath);
         }
       }
-      // F-4: generic realm.sock never bridges by directory; only the canonical
-      // driver/control sockets do (realm.sock still groups by exact key).
-      if (isRealmSocketName(name) && name !== "realm.sock") {
+      // F-4: a live generic realm.sock never bridges by directory; only the
+      // canonical driver/control sockets do. A deleted canonical realm.sock
+      // (socket-deleted kind) does bridge: its holder is socketOnly yet
+      // would otherwise contribute no socket directory and split one stack.
+      // A deleted renamed socket (socket-deleted kind, e.g. driver-renamed.sock)
+      // does not bridge either, exactly like its live `socket:` equivalent:
+      // only the exact canonical names, plus the deleted realm.sock case above.
+      if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME || (kind === "socket-deleted" && name === "realm.sock")) {
         const dir = dirname(effectivePath);
         if (dir !== effectivePath) dirs.add(dir);
       }
@@ -605,7 +682,7 @@ async function defaultProbe(options: MultiStackCheckOptions, procDir: string, re
       try {
         namespaceKey = await withTimeout(readLinkOf(options)(join(procDir, pid, "net")), readTimeoutMs, "TOOL_TIMEOUT");
       } catch {
-        namespaceKey = "";
+        namespaceKey = `unscoped:${pid}`;
       }
       let pending = unixCache.get(namespaceKey);
       if (pending === undefined) {

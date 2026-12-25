@@ -510,6 +510,20 @@ void test("an explicitly stopped survivor with a malformed (non-string) KernelSt
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
   assert.deepEqual(adoption.adopted, []);
   assert.deepEqual(adoption.removed, [{ containerId, cause: "live-seccomp" }]);
+  assert.equal(h.libpod.containers.has(containerId), false, "the malformed-status container was actually removed");
+});
+
+void test("F-3/F-4: a stopped survivor with null KernelStatus/KernelCaps (libpod absence spelling) is adopted on Running===false", async () => {
+  const h = harnessOf();
+  const made = madeSandbox(h, "project-stopped-null-evidence");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: 0 };
+    inspect.KernelStatus = null;
+    inspect.KernelCaps = null;
+  });
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
+  assert.deepEqual(adoption.removed, []);
 });
 
 void test("an explicitly stopped survivor whose attached capability proof is an empty placeholder is adopted on Running===false alone (F-53/F-65)", async () => {
@@ -534,8 +548,9 @@ void test("an explicitly stopped survivor whose attached capability proof is an 
     inspect.KernelCaps = { CapInh: "0000000000000000", CapPrm: "0000000000000000", CapEff: "0000000000000000", CapBnd: "0000000000000000", CapAmb: "0000000000000000" };
   });
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
-  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }], "an empty placeholder from a stopped container's stale pid is unevidenced, not proof (F-65)");
+  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }], "a readable status with no Cap lines attaches an empty placeholder: unevidenced like the raw empty record, adopted pending restartAdopted");
   assert.deepEqual(adoption.removed, []);
+  assert.ok(libpod.containers.has(containerId));
 });
 
 void test("F-5: a stopped survivor with array or oddly-spelled KernelCaps proof is removed with cause cap-drop", async () => {
@@ -549,5 +564,33 @@ void test("F-5: a stopped survivor with array or oddly-spelled KernelCaps proof 
     const adoption = await h.lifecycle.adoptSurvivors(h.roots);
     assert.deepEqual(adoption.adopted, [], `${name} KernelCaps is evidenced, not waived on Running===false`);
     assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
+    assert.equal(h.libpod.containers.has(containerId), false, `${name} KernelCaps container was actually removed`);
   }
+});
+
+void test("F-1/F-10: a stopped survivor whose readable status has no capability lines is removed with cause cap-drop, not waived as an empty placeholder", async () => {
+  const config = driverConfig();
+  const libpod = new SurvivorLibpod();
+  const lifecycle = new DriverLifecycle({
+    libpod,
+    sandboxStateRoot: config.sandboxStateRoot,
+    secretRoot: config.secretRoot,
+    readOciConfig: ociReaderOf(RUNTIME_OCI_CONFIG_TEXT),
+    readProcStatus: () => "Name:\tinit\nSeccomp:\t2\nNoNewPrivs:\t1\nCapBnd:\t0000000000000001\n",
+  });
+  const h: Harness = {
+    config,
+    libpod,
+    lifecycle,
+    roots: { workspaceStateDir: config.stateDir, workspaceCeiling: config.workspaceRoot, image: config.sandboxImage },
+  };
+  const made = madeSandbox(h, "project-stopped-bad-bnd-status");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: PID };
+    inspect.KernelCaps = { CapInh: "0000000000000000", CapPrm: "0000000000000000", CapEff: "0000000000000000", CapBnd: "0000000000000000", CapAmb: "0000000000000000" };
+  });
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+  assert.deepEqual(adoption.adopted, [], "bad CapBnd in the readable stale-pid status is evidenced, not waived");
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
+  assert.equal(libpod.containers.has(containerId), false);
 });

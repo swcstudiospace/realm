@@ -7,8 +7,9 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import {
@@ -167,6 +168,8 @@ export class SessionStore {
       if (!openedDir.isDirectory() || namedDir === null || namedDir.isSymbolicLink() || !namedDir.isDirectory() || openedDir.dev !== namedDir.dev || openedDir.ino !== namedDir.ino) {
         throw makeRealmError("PATH_ESCAPE");
       }
+      // The opened quarantine dir must be the one inside the pinned sessions root, not a swapped-in dir elsewhere.
+      if (realpathSync(quarantineViaSessions) !== quarantineDir) throw makeRealmError("PATH_ESCAPE");
     } catch (error: unknown) {
       if (quarantineFd !== undefined) { try { closeSync(quarantineFd); } catch { /* keep the failure */ } }
       closeSync(sessionsFd);
@@ -248,14 +251,20 @@ export class SessionStore {
                 // F-7: read from absolute position 0 on the pinned fd; the
                 // offset may have advanced (header read / prior attempt), so
                 // a sequential readFileSync(fd) could capture a truncated copy.
-                const buf = Buffer.alloc(sourceStat.size);
+                // F-5: read to EOF in chunks instead of allocating the
+                // stale initial size, so growth is captured (and then
+                // rejected by the size rechecks) rather than silently
+                // truncated into a torn copy that can pass them.
+                const chunks: Buffer[] = [];
                 let readOff = 0;
-                while (readOff < buf.length) {
-                  const n = readSync(opened.fd, buf, readOff, buf.length - readOff, readOff);
+                for (;;) {
+                  const chunk = Buffer.alloc(65_536);
+                  const n = readSync(opened.fd, chunk, 0, chunk.length, readOff);
                   if (n <= 0) break;
+                  chunks.push(chunk.subarray(0, n));
                   readOff += n;
                 }
-                copiedBytes = buf.subarray(0, readOff);
+                copiedBytes = Buffer.concat(chunks);
                 // Re-stat after the read: a size change under the copy fails
                 // the comparison below (LOCK_CONFLICT) rather than unlinking
                 // the source over a short copy.
@@ -320,19 +329,20 @@ export class SessionStore {
       // Unlink destVia only while it is still the copy this attempt created.
       const unlinkDestIfOurs = (): boolean => {
         if (destIdentity === undefined) return true;
+        // Only unlink while still our inode (opened O_NOFOLLOW); never fall back
+        // to an unconditional by-name unlink on a transient identity failure.
         if (unlinkIfIdentity(destVia, destIdentity.dev, destIdentity.ino)) return true;
-        // F-11: a swallowed unlinkIfIdentity failure must not leave our dest
-        // copy listed as a quarantined trace beside the live record. If the
-        // entry at destVia is still our inode, unlink it directly; if it is
-        // gone or a different inode, there is nothing of ours to drop.
         const nowNamed = lstatIfPresent(destVia);
-        if (nowNamed === null || nowNamed.dev !== destIdentity.dev || nowNamed.ino !== destIdentity.ino) return true;
-        try {
-          unlinkSync(destVia);
-          return true;
-        } catch {
-          return false;
-        }
+        return nowNamed === null || nowNamed.dev !== destIdentity.dev || nowNamed.ino !== destIdentity.ino;
+      };
+      // Pre-source-unlink failures drop the dest link, but on the hard-link
+      // path dest and source share an inode whose mode was tightened to
+      // 0600: once the dest name is gone, restore the source mode (mirroring
+      // the stamp-failure restore). If the dest name survives, keep 0600.
+      const dropDestAndRestoreSourceMode = (): void => {
+        unlinkDestIfOurs();
+        // Hard-link dest shares the source inode tightened to 0600: always restore the live source's original mode on failure, even if the dest name survives.
+        if (copiedBytes === undefined) restoreSourceMode();
       };
       if (copiedBytes !== undefined) {
         // The copy is not atomic like the link: prove it holds exactly the source bytes
@@ -354,10 +364,12 @@ export class SessionStore {
         // Re-read source bytes now: catches same-size in-place rewrites that
         // restored mtime/ctime would otherwise hide from the stat checks.
         try {
-          const buf = Buffer.alloc(fstatSync(opened.fd).size);
+          // F-5: re-read to EOF too, so a source grown past the fstat size
+          // used for a fixed allocation cannot hash-match the copy.
+          const chunks: Buffer[] = [];
           let off = 0;
-          while (off < buf.length) { const n = readSync(opened.fd, buf, off, buf.length - off, off); if (n <= 0) break; off += n; }
-          if (sha256Hex(buf.subarray(0, off)) !== sha256Hex(copiedBytes)) { unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); }
+          for (;;) { const chunk = Buffer.alloc(65_536); const n = readSync(opened.fd, chunk, 0, chunk.length, off); if (n <= 0) break; chunks.push(chunk.subarray(0, n)); off += n; }
+          if (sha256Hex(Buffer.concat(chunks)) !== sha256Hex(copiedBytes)) { unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); }
         } catch (e: unknown) { if (e instanceof RealmError) throw e; unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); }
         const sourceAgain = fstatSync(opened.fd);
         if (
@@ -378,7 +390,7 @@ export class SessionStore {
         recheck === null || recheck.dev !== sourceStat.dev || recheck.ino !== sourceStat.ino ||
         destIdentity !== undefined && (destRecheck === null || destRecheck.dev !== destIdentity.dev || destRecheck.ino !== destIdentity.ino)
       ) {
-        unlinkDestIfOurs();
+        dropDestAndRestoreSourceMode();
         throw makeRealmError("LOCK_CONFLICT");
       }
       // F-69: for a hard link, destVia and sourceVia are the same inode, so
@@ -396,7 +408,7 @@ export class SessionStore {
       try {
         fsyncSync(quarantineFd);
       } catch {
-        unlinkDestIfOurs();
+        dropDestAndRestoreSourceMode();
         throw makeRealmError("CLEANUP_FAILED");
       }
       // F-47: if the source unlink fails, drop this attempt's dest copy before
@@ -405,7 +417,7 @@ export class SessionStore {
       try {
         unlinkSync(sourceVia);
       } catch {
-        unlinkDestIfOurs();
+        dropDestAndRestoreSourceMode();
         throw makeRealmError("CLEANUP_FAILED");
       }
       try {
@@ -425,6 +437,8 @@ export class SessionStore {
         try {
           const stamp = new Date();
           destFd = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+          const destNow = fstatSync(destFd);
+          if (!destNow.isFile() || destIdentity === undefined || destNow.dev !== destIdentity.dev || destNow.ino !== destIdentity.ino) throw makeRealmError("LOCK_CONFLICT");
           futimesSync(destFd, stamp, stamp);
           fsyncSync(destFd);
           stamped = true;
@@ -446,10 +460,20 @@ export class SessionStore {
         // from the captured bytes. Any restore failure leaves the trace in place.
         try {
           if (copiedBytes === undefined) {
+            const destNowNamed = lstatIfPresent(destVia);
+            if (destIdentity === undefined || destNowNamed === null || destNowNamed.dev !== destIdentity.dev || destNowNamed.ino !== destIdentity.ino) throw makeRealmError("LOCK_CONFLICT");
             linkSync(destVia, sourceVia);
             try { futimesSync(opened.fd, sourceStat.atime, sourceStat.mtime); } catch { /* times best effort */ }
-            restoreSourceMode();
-            if (!unlinkDestIfOurs()) { try { unlinkSync(destVia); } catch { /* duplicate trace left; throw below reports */ } }
+            // F-12: source and dest share an inode, so loosening the mode
+            // before dropping the dest name would leave a surviving
+            // duplicate trace world-readable. Drop the dest name first;
+            // only then restore the source mode. If the drop fails,
+            // re-tighten the shared inode to 0600 instead.
+            if (unlinkDestIfOurs()) {
+              restoreSourceMode();
+            } else {
+              try { fchmodSync(opened.fd, 0o600); } catch { /* best effort */ }
+            }
           } else {
             let restoredFd: number | undefined;
             try {
@@ -460,13 +484,17 @@ export class SessionStore {
                 if (written <= 0) throw makeRealmError("CLEANUP_FAILED");
                 offset += written;
               }
-              fchmodSync(restoredFd, 0o600);
+              fchmodSync(restoredFd, sourceMode);
               fsyncSync(restoredFd);
             } catch (restoreError: unknown) {
-              if (restoredFd !== undefined) { try { closeSync(restoredFd); } catch { /* keep failure */ } restoredFd = undefined; try { unlinkSync(sourceVia); } catch { /* partial source left */ } }
+              // Never unlink sourceVia by name: if the exclusive create failed
+              // (e.g. EEXIST) that name is not a partial copy of ours. Leaving
+              // a partial restore preserves information; dest trace also stays.
+              if (restoredFd !== undefined) { try { closeSync(restoredFd); } catch { /* keep failure */ } restoredFd = undefined; }
               throw restoreError;
             }
             closeSync(restoredFd);
+            try { fsyncSync(sessionsFd); } catch { /* restored name already linked */ }
             unlinkDestIfOurs();
           }
           try { fsyncSync(sessionsFd); } catch { /* restored name already linked */ }
@@ -579,29 +607,37 @@ export class SessionStore {
     try {
       const viaDir = join(PROC_FD_DIR, String(fd));
       let examined = 0;
-      const dirHandle = opendirSync(viaDir, { bufferSize: 64 });
-      let truncated = false;
+      const dirHandle = opendirSync(viaDir, { bufferSize: 1 });
+      let deadlineTruncated = false;
       try {
         for (;;) {
-          { let pastDeadline = performance.now() - startedAt >= 2_000; try { pastDeadline = isPastDeadline() || pastDeadline; } catch { pastDeadline = true; } if (pastDeadline) { truncated = true; break; } }
+          // F-10: the internal 2s cap applies only when the caller supplied
+          // no deadline; with a caller deadline it must not truncate inside
+          // the caller's share. F-6: ANY truncation (caller deadline,
+          // entry bound, internal cap) reports through onTruncated.
+          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { deadlineTruncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) break;
-          // F-13: truncation only when a further entry exists beyond the bound;
+          // F-13/F-6: truncation only when a further entry exists beyond the bound;
           // exactly maxEntries entries ends on null above, not spurious.
-          if (examined >= maxEntries) { truncated = true; break; }
+          if (examined >= maxEntries) { deadlineTruncated = true; break; }
           examined += 1;
           if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
           const via = join(viaDir, entry.name);
           const stale = lstatIfPresent(via);
           if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
-          if (nowMs - stale.mtimeMs > maxAgeMs && unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs, stale.ctimeMs)) {
-            removed += 1;
+          if (nowMs - stale.mtimeMs > maxAgeMs) {
+            // Re-check the caller deadline before each entry's unlink work, not only per read batch.
+            let pastNow = false;
+            if (budget?.isPastDeadline !== undefined) { try { pastNow = isPastDeadline(); } catch { pastNow = true; } }
+            if (pastNow || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000)) { deadlineTruncated = true; break; }
+            if (unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs, stale.ctimeMs)) removed += 1;
           }
         }
       } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
-      // F-8: a bound-truncated prune is distinguishable from a complete one
-      // only through this callback; the removed count alone cannot say so.
-        if (truncated || examined >= maxEntries) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
+      // F-8: a caller-deadline-truncated prune is distinguishable from a complete
+      // one only through this callback; the removed count alone cannot say so.
+        if (deadlineTruncated) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
       return removed;
     } catch (error: unknown) {
       // F-4: a scan failure must surface as counted failure, not success with a
@@ -632,14 +668,13 @@ export class SessionStore {
   }
 }
 
-// F-54/F-9: unlinks `via` only after opening the entry O_NOFOLLOW and proving
-// the opened descriptor is the expected inode (and mtime, when given). This
-// narrows but does not close the race: the unlink is still by pathname
-// through the pinned directory, so a writer with write access to that
-// directory who renames a different file over the entry between the fstat
-// and the unlink can have the replacement removed while the checked inode
-// survives under its new name. Node exposes no unlinkat, so that residual
-// TOCTOU is accepted here rather than claimed closed.
+// F-54/F-9/F-3: unlinks only the inode examined. Node exposes no unlinkat, so
+// the checked entry is first renamed (through the pinned directory) to a
+// fresh random name only this call knows, its identity re-proved at that
+// name through a new O_NOFOLLOW descriptor, and only then unlinked. A writer
+// who swaps a replacement over `via` between the first check and the rename
+// merely moves the replacement to the random name, where the re-proof fails
+// and nothing is unlinked; the examined inode keeps its place under `via`.
 function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: number, ctimeMs?: number): boolean {
   let fd: number;
   try {
@@ -654,7 +689,50 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     }
     const named = lstatIfPresent(via);
     if (named === null || named.dev !== dev || named.ino !== ino || named.mtimeMs !== opened.mtimeMs || named.ctimeMs !== opened.ctimeMs) return false;
-    unlinkSync(via);
+    const trash = join(dirname(via), `.prune-${randomUUID()}`);
+    let movedAway = false;
+    // On any post-rename failure, put the file back at its original name
+    // (when that name is still free) rather than stranding it under the
+    // random `.prune-*` name, which prune/list (`.json` only) never sees.
+    const moveBack = (): void => {
+      if (!movedAway) return;
+      movedAway = false;
+      try {
+        if (lstatIfPresent(via) === null) renameSync(trash, via);
+      } catch { /* best effort: a failed rename-back strands the trace */ }
+    };
+    renameSync(via, trash);
+    movedAway = true;
+    let movedFd: number;
+    try {
+      movedFd = openSync(trash, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch {
+      moveBack();
+      return false;
+    }
+    try {
+      const moved = fstatSync(movedFd);
+      // No ctime comparison after the rename: renaming a file updates its
+      // ctime, so the moved descriptor's ctime never equals the pre-rename
+      // one. Device, inode and mtime are rename-invariant and carry the
+      // identity proof here.
+      if (!moved.isFile() || moved.dev !== dev || moved.ino !== ino || (mtimeMs !== undefined && moved.mtimeMs !== mtimeMs)) {
+        moveBack();
+        return false;
+      }
+    } catch {
+      moveBack();
+      throw new Error("post-rename identity recheck failed");
+    } finally {
+      try { closeSync(movedFd); } catch { /* best-effort close */ }
+    }
+    try {
+      unlinkSync(trash);
+    } catch {
+      moveBack();
+      return false;
+    }
+    movedAway = false;
     return true;
   } catch {
     return false;

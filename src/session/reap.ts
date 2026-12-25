@@ -93,11 +93,13 @@ export interface SelectiveReapResult<Property extends string = string> {
   readonly kept: readonly { readonly sessionId: string; readonly state: SessionRecord["state"] }[];
   // Records quarantined instead of deleted (cause "no-container", when the quarantine seam is
   // present). They are not counted in deleted: nothing was destroyed.
-  readonly quarantined: readonly { readonly sessionId: string; readonly cause: string }[];
+  readonly quarantined?: readonly { readonly sessionId: string; readonly cause: string }[];
   // Per-entry delete/quarantine failures isolated by the reap loop (present only when non-empty, so
   // a clean reap's result shape is unchanged). A failed entry is neither deleted nor quarantined.
   readonly failures?: readonly { readonly sessionId: string; readonly code?: ErrorCode }[];
-  readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number; readonly quarantined: number; readonly failures?: number };
+  // quarantined is optional (F-4): older callers constructing this shape may omit it;
+  // readers fall back to quarantined.length.
+  readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number; readonly quarantined?: number; readonly failures?: number };
 }
 
 interface StoredRecord {

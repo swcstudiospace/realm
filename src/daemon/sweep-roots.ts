@@ -35,7 +35,13 @@ export function sweepRootsOf(
   // splices (keyed on realPath) could drop belonging to a different root.
   const seenCandidates = new Set<string>();
   const candidates = rawCandidates.filter((candidate) => {
-    const key = canonicalOr(candidate);
+    // F-6: only a resolvable candidate dedupes by canonical spelling. An
+    // absent/unresolvable candidate keeps its own spelling as its key, so
+    // distinct absent roots (whose canonicalOr fallback via parent+basename
+    // can collide through a final-element symlink) never collapse, and each
+    // spelling's bind failure is counted under that spelling.
+    const canonical = tryCanonical(candidate);
+    const key = canonical ?? canonicalOr(candidate);
     if (seenCandidates.has(key)) return false;
     seenCandidates.add(key);
     return true;
@@ -111,7 +117,16 @@ export function sweepRootsOf(
           const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
           if (entryCanon !== null && isInsideRoot(earlier, entryCanon) && !bound.some((b) => b.realPath === entryCanon)) {
             const rel = deviceRelation(effectiveDeviceOf, pinned.realPath, entryCanon);
-            if (rel.known && rel.same) failureByRoot.splice(i, 1);
+            if (rel.known && rel.same) {
+              failureByRoot.splice(i, 1);
+              // Drop the nested failed root from roots too: the failed-root
+              // retro-drop below iterates failureByRoot, from which this entry
+              // is now gone, so it would never remove the roots entry and the
+              // covered failed root would leak into the sweep (and its bind
+              // failure be counted again).
+              const nestedRidx = entryRoot === undefined ? -1 : roots.indexOf(entryRoot);
+              if (nestedRidx >= 0) roots.splice(nestedRidx, 1);
+            }
           }
         }
         // failureCodes stays 1:1 with failureByRoot, in order: rebuild it from the
@@ -174,8 +189,11 @@ export function sweepRootsOf(
 
 // The canonical spelling of a root that did not bind, so the same root names the same failure in every scope.
 export function canonicalOr(candidate: string): string {
+  // F-11: normalize spelling variants (trailing slash, redundant separators,
+  // "." segments) so the same unresolvable place dedupes to one key.
+  const normalized = candidate.length > 1 ? candidate.replace(/\/+$/, "") : candidate;
   try {
-    return realpathSync(candidate);
+    return realpathSync(normalized);
   } catch {
     // F-8: an unresolvable candidate still dedupes by its resolvable parent:
     // spelling the same place through a symlinked parent and through the
@@ -227,3 +245,5 @@ function deviceRelation(deviceOf: (path: string) => number, covering: string, ne
     return { known: false, failure: codeOf(error) };
   }
 }
+
+// The notice text (D-1404): present only when the startup maintenance destroyed a container or a session record, or adopted a

@@ -31,7 +31,7 @@ import {
   type Stats,
   unlinkSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { assertDirectoryPinned, pinDirectory, TEMP_NAME_PATTERN } from "./atomic-write.js";
@@ -88,9 +88,10 @@ export interface TempSweepOptions {
   readonly excludeDirs?: readonly string[];
   // Overrides /proc/self/fd, as in atomic-write.ts.
   readonly procFdDir?: string;
-  // Absolute deadline on the caller's monotonic clock (F-3). When present it takes precedence over
-  // deadlineMs, so a share computed on the injected clock is enforced on that same clock, not on
-  // performance.now from this call's start.
+  // Absolute deadline on the caller's monotonic clock (F-3). Enforced together with the
+  // deadlineMs wall budget: both must hold, so neither clock can disable the other. Supply
+  // monotonicNow with it; without it deadlineAt is read on performance.now (this module's own
+  // monotonic clock) and the deadlineMs budget still bounds the walk.
   readonly deadlineAt?: number;
   readonly monotonicNow?: () => number;
 }
@@ -117,6 +118,10 @@ export interface TempSweepResult {
   readonly failed: number;
   readonly errors: readonly ErrorCode[];
   readonly truncated: boolean;
+  // True when a finite maxDepth left directories unentered below the bound (F-5):
+  // that residue was deliberately not walked, so the callers must not read the
+  // walk as covering the roots in full.
+  readonly depthTruncated?: boolean;
   readonly unfinishedRoots: readonly string[];
 }
 
@@ -133,6 +138,7 @@ interface SweepState {
   failed: number;
   readonly errors: ErrorCode[];
   truncated: boolean;
+  depthTruncated: boolean;
   entries: number;
   readonly deadlineAt: number | undefined;
   readonly monotonicNow: (() => number) | undefined;
@@ -153,8 +159,7 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
           return [dir, realpathSync(dir)];
         } catch {
           try {
-            const { basename: bn, dirname: dn, join: jn } = { basename: (p: string) => p.split("/").pop() ?? p, dirname: (p: string) => p.split("/").slice(0, -1).join("/") || "/", join };
-            return [dir, jn(realpathSync(dn(dir)), bn(dir))];
+            return [dir, join(realpathSync(dirname(dir)), basename(dir))];
           } catch {
             return [dir];
           }
@@ -162,12 +167,21 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
       }),
     ),
     deadlineMs: options.deadlineMs ?? DEFAULT_SWEEP_DEADLINE_MS,
-    startedAt: performance.now(),
+    // F-1: anchor deadlineMs on the same clock that reads deadlineAt, so the
+    // two budgets are commensurate even on a caller epoch (e.g. Date.now).
+    startedAt: ((): number => {
+      try {
+        return (options.monotonicNow ?? ((): number => performance.now()))();
+      } catch {
+        return Number.NaN;
+      }
+    })(),
     removed: [],
     skipped: 0,
     failed: 0,
     errors: [],
     truncated: false,
+    depthTruncated: false,
     entries: 0,
     deadlineAt: options.deadlineAt,
     monotonicNow: options.monotonicNow,
@@ -189,6 +203,7 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     failed: state.failed,
     errors: state.errors,
     truncated: state.truncated,
+    depthTruncated: state.depthTruncated,
     unfinishedRoots,
   };
 }
@@ -206,15 +221,21 @@ function pastDeadline(state: SweepState): boolean {
   // Enforce BOTH clocks: the injected absolute deadline and the wall
   // performance.now budget, so a fake clock that never advances cannot
   // disable the deadlineMs safety net (and vice versa).
-  if (performance.now() - state.startedAt >= state.deadlineMs) return true;
-  if (state.deadlineAt !== undefined && state.monotonicNow !== undefined) {
-    try {
-      return state.monotonicNow() >= state.deadlineAt;
-    } catch {
-      return true;
-    }
+  // F-1: read both budgets on ONE clock (the caller's monotonicNow when
+  // supplied, else performance.now -- the same clock that anchored
+  // startedAt), so deadlineMs is commensurate with deadlineAt even when
+  // the caller's epoch differs from performance.now's.
+  const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
+  let current: number;
+  try {
+    current = monotonicNow();
+  } catch {
+    return true;
   }
-  return false;
+  if (state.deadlineAt !== undefined && current >= state.deadlineAt) return true;
+  // F-8: without monotonicNow, deadlineAt may be on a Date.now epoch (~1e12) while current is performance.now (small); honour it on its own epoch instead of silently ignoring it.
+  if (state.monotonicNow === undefined && state.deadlineAt !== undefined && state.deadlineAt > 1e11 && Date.now() >= state.deadlineAt) return true;
+  return current - state.startedAt >= state.deadlineMs;
 }
 
 // The catalogue code a caught error carries. A raw Node error carries none, so the site's fallback code is used.
@@ -331,6 +352,10 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState, d
       if (entry.isDirectory()) {
         if (depth < state.maxDepth) {
           enterDirectory(viaDir, dirPath, entry.name, rootDev, state, depth);
+        } else if (Number.isFinite(state.maxDepth) && !state.excludeDirs.has(join(dirPath, entry.name))) {
+          // An excluded directory at the bound is walked by the covering
+          // (full) scope, so it is not depth-truncated residue of this walk.
+          state.depthTruncated = true;
         }
       } else if (entry.isFile() && TEMP_NAME_PATTERN.test(entry.name)) {
         considerFile(viaDir, dirPath, entry.name, state);

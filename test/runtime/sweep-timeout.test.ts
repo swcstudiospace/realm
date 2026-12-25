@@ -390,6 +390,21 @@ void test("temp-sweep excludeDirs: an excluded subtree is not entered, siblings 
   assert.deepEqual(result.errors, []);
 });
 
+void test("temp-sweep: an excluded directory at maxDepth does not set depthTruncated (F-1)", async (t) => {
+  const fs = await import("node:fs");
+  const { sweepOrphanTempFiles } = await import("../../src/fs/temp-sweep.js");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-sweep-depth-excluded-")));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const excluded = join(root, "a", "b", "c");
+  fs.mkdirSync(join(excluded, "d"), { recursive: true });
+  const result = sweepOrphanTempFiles([root], {
+    now: Date.now(), minAgeMs: 60_000, ownerUid: process.getuid?.() ?? 0, audit: () => {},
+    maxDepth: 2, excludeDirs: [excluded],
+  });
+  assert.equal(result.depthTruncated, false, "the excluded subtree is walked by the covering full scope, so it is no depth-truncated residue");
+  assert.equal(result.truncated, false);
+});
+
 void test("startup maintenanceComplete: bounded ceiling walk reaching its depth bound is complete", async (t) => {
   const fs = await import("node:fs");
   const { performance } = await import("node:perf_hooks");
@@ -428,9 +443,82 @@ void test("startup maintenanceComplete: bounded ceiling walk reaching its depth 
   } as unknown as Parameters<typeof runStartupMaintenance>[0];
   await runStartupMaintenance(deps);
   assert.ok(report);
+  assert.equal(report.maintenanceComplete, false, "residue deeper than the depth bound belongs to no other scope, so maintenance is not complete (F-5)");
+  assert.equal(report.truncated, false);
+  assert.deepEqual(report.unfinishedSweepRoots, [ceiling]);
+  assert.equal(fs.existsSync(atBound), false);
+  assert.equal(fs.existsSync(beyond), true);
+});
+
+void test("temp-sweep deadlineAt without monotonicNow still enforces deadlineMs wall budget (F-1)", async (t) => {
+  const fs = await import("node:fs");
+  const { sweepOrphanTempFiles } = await import("../../src/fs/temp-sweep.js");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-sweep-deadlineat-")));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const file = join(root, ".x.realm-tmp-0123456789abcdef");
+  fs.writeFileSync(file, "partial");
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  fs.utimesSync(file, hourAgo, hourAgo);
+  const result = sweepOrphanTempFiles([root], {
+    now: Date.now(), minAgeMs: 60_000, ownerUid: process.getuid?.() ?? 0, audit: () => {},
+    deadlineMs: 0, deadlineAt: Date.now() + 3_600_000,
+  });
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.unfinishedRoots, [root]);
+  assert.equal(fs.existsSync(file), true);
+});
+
+void test("temp-sweep F-1: deadlineMs is measured on the caller's monotonic clock, not performance.now", async (t) => {
+  const fs = await import("node:fs");
+  const { sweepOrphanTempFiles } = await import("../../src/fs/temp-sweep.js");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-sweep-f1-")));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const file = join(root, ".x.realm-tmp-0123456789abcdef");
+  fs.writeFileSync(file, "partial");
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  fs.utimesSync(file, hourAgo, hourAgo);
+  // Date.now-epoch fake clock advancing 6s per read: deadlineAt is an hour
+  // ahead on that epoch, but the 5s deadlineMs budget is spent on it at once.
+  let fakeNow = 1_700_000_000_000;
+  const result = sweepOrphanTempFiles([root], {
+    now: Date.now(), minAgeMs: 60_000, ownerUid: process.getuid?.() ?? 0, audit: () => {},
+    deadlineMs: 5_000, deadlineAt: fakeNow + 3_600_000,
+    monotonicNow: () => { fakeNow += 6_000; return fakeNow; },
+  });
+  assert.equal(result.truncated, true);
+  assert.equal(fs.existsSync(file), true);
+});
+
+void test("startup maintenanceComplete: an unrelated unreadable record does not force completed bounded roots unfinished (F-3)", async (t) => {
+  const fs = await import("node:fs");
+  const { performance } = await import("node:perf_hooks");
+  const { runStartupMaintenance } = await import("../../src/daemon/startup.js");
+  type StartupReport = import("../../src/daemon/startup.js").StartupReport;
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-unreadable-")));
+  t.after(() => { rmSync(base, { recursive: true, force: true }); });
+  const stateDir = join(base, "state");
+  const ceiling = join(base, "ceiling");
+  for (const dir of [join(stateDir, "sessions"), join(stateDir, "runtime"), join(stateDir, "audit"), ceiling]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  let report: StartupReport | undefined;
+  const deps = {
+    store: { list: () => ["session-bad"], load: () => null, delete: () => {}, quarantine: () => {} },
+    reap: { listCandidates: () => Promise.resolve([]), verdict: () => Promise.resolve({}), remove: () => Promise.resolve(), listSurvivors: () => Promise.resolve([]) },
+    hydrate: () => Promise.reject(new Error("no adopted sessions")),
+    serve: () => {},
+    pending: new Set<string>(),
+    policy: { workspaceRoots: [ceiling], startupBudgetMs: 1_000 },
+    stateDir,
+    now: () => Date.now(),
+    monotonicNow: () => performance.now(),
+    budgetMs: 10_000,
+    onReport: (value: StartupReport) => { report = value; },
+  } as unknown as Parameters<typeof runStartupMaintenance>[0];
+  await runStartupMaintenance(deps);
+  assert.ok(report);
+  assert.equal(report.unattributedRecords, 1);
   assert.equal(report.maintenanceComplete, true);
   assert.equal(report.truncated, false);
   assert.deepEqual(report.unfinishedSweepRoots, []);
-  assert.equal(fs.existsSync(atBound), false);
-  assert.equal(fs.existsSync(beyond), true);
 });

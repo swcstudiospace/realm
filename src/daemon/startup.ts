@@ -58,7 +58,7 @@ export interface StartupReport {
   // Records the reap quarantined instead of deleting (their containers were gone at startup).
   // They survive under the sessions directory's quarantine subdirectory and are recoverable.
   readonly recordsQuarantined?: number;
-  // Quarantined records the startup prune removed past retention. Always set (0 when none).
+  // Quarantined records the startup prune removed past retention. Always set (0 when none) by startup itself.
   readonly quarantinePruned?: number;
   // The sessions the reap adopted: their containers and records were kept. Each is hydrated after the gate opens.
   readonly adopted: number;
@@ -228,7 +228,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   let quarantinePruned = 0;
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
-  const pruneFn: ((nowMs?: number, maxAgeMs?: number, budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean }) => number | undefined) | undefined = deps.store.pruneQuarantine;
+  const pruneFn: ((nowMs?: number, maxAgeMs?: number, budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean; readonly onTruncated?: () => void }) => number | undefined) | undefined = deps.store.pruneQuarantine;
   if (pruneFn !== undefined) {
     // F-7: a throwing injected clock on this pre-check must count as a spent
     // budget, not escape runStartupMaintenance outside the prune try.
@@ -246,7 +246,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // F-4: record whether the callback observed the spent budget during the
       // call, so a prune that returns early on the deadline is the promised
       // STARTUP_BUDGET_EXCEEDED failure, not an uncounted skip.
-      const pruneState = { hitDeadline: false };
+      const pruneState = { hitDeadline: false, truncated: false };
       try {
         // The prune re-checks the shared deadline between entries (F-38), not only here.
         if (typeof pruneFn !== "function") throw makeRealmError("SCHEMA_INVALID");
@@ -254,7 +254,19 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // without default-parameter semantics would propagate undefined as
         // NaN comparisons and silently prune nothing while reporting 0.
         const pruned = pruneFn.call(deps.store, Date.now(), QUARANTINE_RETENTION_MS, {
-          onTruncated: () => { pruneState.hitDeadline = true; },
+          // Only the reserved prune deadline counts: a prune truncated by its
+          // entry bound or internal cap, inside this share, is not a budget miss.
+          onTruncated: () => {
+            // F-6/F-10: ANY truncation (caller deadline, entry bound or the
+            // prune's internal cap) leaves stale traces for a later start;
+            // it must be reported below, not counted as a complete prune.
+            pruneState.truncated = true;
+            try {
+              if (deps.monotonicNow() >= pruneDeadline) pruneState.hitDeadline = true;
+            } catch {
+              pruneState.hitDeadline = true;
+            }
+          },
           isPastDeadline: () => {
             let past: boolean;
             try {
@@ -275,13 +287,16 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // instead of failing maintenance where an absent prune counts none.
         if (pruned !== undefined && (typeof pruned !== "number" || !Number.isFinite(pruned) || pruned < 0)) throw makeRealmError("SCHEMA_INVALID");
         quarantinePruned = pruned ?? 0;
-        if (pruneState.hitDeadline) {
+        // F-6/F-10: ANY truncation (caller deadline, entry bound or internal
+        // cap) leaves stale traces for a later start, so it is reported as a
+        // STARTUP_BUDGET_EXCEEDED failure, never a complete successful prune.
+        if (pruneState.hitDeadline || pruneState.truncated) {
           failures += 1;
           failureCodes.push("STARTUP_BUDGET_EXCEEDED");
         }
       } catch (error: unknown) {
         failures += 1;
-        failureCodes.push(pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
+        failureCodes.push(pruneState.hitDeadline || pruneState.truncated ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
       }
     } else {
       failures += 1;
@@ -454,16 +469,22 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-16: dedupe every outcome by path across scopes, not only "ok":
         // a path attempted in both scopes (exclusion mismatch) must not
         // double-count unattributed files or audit lines.
+        // F-2: include the path -- two hardlinked names share dev:ino but
+        // are distinct removals (unlinking one leaves the other), so each
+        // path audits and counts separately.
         const key = entry.dev !== undefined && entry.ino !== undefined
-          ? `${entry.outcome}:${String(entry.dev)}:${String(entry.ino)}:${String(entry.bytes)}`
-          : `${entry.outcome}:${entry.path}:${canonicalOr(entry.path)}:${String(entry.bytes)}`;
+          ? `${canonicalOr(entry.path)}:${String(entry.dev)}:${String(entry.ino)}`
+          : `${entry.path}:${canonicalOr(entry.path)}`;
         if (seenOkPaths.has(key)) return;
-        seenOkPaths.add(key);
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
+          seenOkPaths.add(key);
           unattributedTempFiles += 1;
           return;
         }
+        // Record the dedupe key only after the audit line lands: a refused line
+        // keeps the file in this scope, so a second scope must retry the audit
+        // (and attribution) instead of deduping it away unaudited.
         appendAudit(deps.stateDir, {
           sessionId,
           tool: entry.tool,
@@ -471,6 +492,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           path: entry.path,
           bytes: entry.bytes,
         });
+        seenOkPaths.add(key);
       };
       const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
         now: deps.now(),
@@ -481,9 +503,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         monotonicNow: deps.monotonicNow,
         audit,
       });
-      // Dedup is by inode (dev:ino) across scopes and is NOT cleared: the
-      // same inode cannot be removed twice; a recreated file has a new inode
-      // and is counted again. No clear() between scopes.
+      // Dedup is by canonical path + inode (dev:ino) across scopes and is
+      // NOT cleared: the same path again in the second scope is one removal,
+      // but hardlinked names share an inode yet are distinct removals.
+      // No clear() between scopes.
       const boundedNow = deps.monotonicNow();
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - boundedNow));
       // Reserve at least 1ms for audit reconciliation after the bounded sweep.
@@ -491,13 +514,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       const boundedDeadlineAt = boundedNow + boundedDeadlineMs;
       const sweptBounded =
         boundedRoots.length === 0 || boundedDeadlineMs === 0
-          ? { removed: [], truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: [] as readonly ErrorCode[] }
+          ? { removed: [], truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: [] as readonly ErrorCode[] }
           : sweepOrphanTempFiles(boundedRoots, {
               now: deps.now(),
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
               deadlineMs: boundedDeadlineMs,
-              deadlineAt: boundedDeadlineAt < deadline ? boundedDeadlineAt : boundedNow + Math.max(0, boundedRemainingMs - 1),
+              deadlineAt: boundedDeadlineAt,
               monotonicNow: deps.monotonicNow,
               maxDepth: POLICY_SWEEP_MAX_DEPTH,
               excludeDirs: boundedExcludeDirs,
@@ -507,18 +530,23 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         const seenRemoved = new Set<string>();
         let counted = 0;
         for (const r of [...sweptFull.removed, ...sweptBounded.removed]) {
-          const rk = r.dev !== undefined && r.ino !== undefined ? `${String(r.dev)}:${String(r.ino)}` : r.path;
+          const rk = r.dev !== undefined && r.ino !== undefined ? `${canonicalOr(r.path)}:${String(r.dev)}:${String(r.ino)}` : r.path;
           if (seenRemoved.has(rk)) continue;
           seenRemoved.add(rk); counted += 1;
         }
         tempFilesRemoved = counted;
       }
       truncated = sweptFull.truncated || sweptBounded.truncated;
-      unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots];
-      // An unreadable record is counted in unreadableRecords above; it does not
-      // make a completed sweep unfinished. The bounded scope reaching its depth
-      // bound is finished by the sweep's own contract (temp-sweep.ts), and a
-      // bounded walk that ran to completion covered every root it was given.
+      // F-5: residue deeper than POLICY_SWEEP_MAX_DEPTH belongs to no recorded
+      // workspace and no other scope, so a depth left-over makes the ceiling
+      // roots unfinished (maintenanceComplete false), not silently complete.
+      unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots, ...(sweptBounded.depthTruncated === true ? boundedRoots : [])];
+      // An unreadable record has no known workspace, so it cannot be tied to
+      // any bounded root: it is counted in unattributedRecords, not charged
+      // against roots the bounded walk actually completed. A bounded walk
+      // that finished within its depth bound is finished (see temp-sweep.ts),
+      // so maintenanceComplete reflects real ceiling coverage, not the mere
+      // presence of an unreadable record.
       sweepFinished = true;
       // Each failure the sweep counted carries its code in `errors`, and a refused audit line is one entry more.
       failures += sweptFull.errors.length + sweptBounded.errors.length;
@@ -600,7 +628,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     containerIds,
     containersRemoved: reaped.counts.removed,
     recordsDeleted: reaped.counts.deleted,
-    recordsQuarantined: reaped.counts.quarantined,
+    recordsQuarantined: reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0,
     quarantinePruned,
     adopted: reaped.counts.adopted,
     removedCauses: reaped.removed.map((removal) => `${removal.containerId} ${removal.cause}`),

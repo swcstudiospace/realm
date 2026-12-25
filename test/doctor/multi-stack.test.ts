@@ -366,11 +366,15 @@ void test("multi-stack: a renamed socket resolved through net/unix does not brid
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
 
-void test("multi-stack: a renamed socket resolved through net/unix groups its driver and daemon as one stack", async (t) => {
+void test("multi-stack: a renamed socket resolved through net/unix exact-groups its driver and daemon but does not directory-bridge to the gateway store (F-3)", async (t) => {
   const { root, procDir } = fixture(t);
   const state = join(root, "state");
   const store = join(state, "gateway", "openshell.db");
   const renamed = join(state, "gateway", "driver-renamed.sock");
+  // Driver and daemon exact-group on the shared `socket:` key, but a live
+  // renamed socket contributes no socket directory (socketDirsOf), so the
+  // gateway's store shares no key and no directory bridge with them: two
+  // stacks, exactly as for a single renamed holder in the preceding test.
   addProcess(procDir, "101", GATEWAY_ARGV, [store]);
   addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
   addProcess(procDir, "103", DAEMON_ARGV, ["socket:[42512]"]);
@@ -380,8 +384,23 @@ void test("multi-stack: a renamed socket resolved through net/unix groups its dr
     `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${renamed}\n`,
   );
   const result = await multiStackCheck({ procDir });
-  assert.equal(result.status, "pass");
-  assert.equal(result.detail, "1 Realm stack found");
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
+
+void test("multi-stack: a store plus its exact-grouped renamed socket is complete and does not directory-bridge to a canonical socket group (F-3)", async (t) => {
+  const { root, procDir } = fixture(t);
+  const dir = join(root, "state", "gateway");
+  const renamed = join(dir, "driver-renamed.sock");
+  // Combined gateway+driver holds the store and the renamed socket; its daemon
+  // exact-groups on the renamed socket, so the group is already complete.
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(dir, "openshell.db"), renamed]);
+  addProcess(procDir, "103", DAEMON_ARGV, [renamed]);
+  // A second stack's canonical-socket holder reuses the same directory.
+  addProcess(procDir, "202", DRIVER_ARGV, [join(dir, "driver.sock")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
 
 void test("multi-stack: an unrelated socket beside another stack's store does not bridge them", async (t) => {
@@ -407,6 +426,18 @@ void test("multi-stack: driver2/realms/controlled sockets beside a store do not 
   assert.equal(result.detail, "4 Realm stacks found, 4 of them share one account");
 });
 
+void test("multi-stack F-10: two holders of distinct deleted sockets at the same inode cannot be statted into one stack (unscoped fallback)", async (t) => {
+  const { procDir } = fixture(t);
+  // Both descriptors are the kernel's deleted-socket shape; the fd stat fails
+  // (the symlink targets do not exist), so identity is unscoped per pid and
+  // the holders must not merge into one stack.
+  addProcess(procDir, "101", DAEMON_ARGV, ["socket:[42599] (deleted)"]);
+  addProcess(procDir, "201", DAEMON_ARGV, ["socket:[42599] (deleted)"]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
+
 void test("multi-stack: a deleted descriptor target names no stack identity and falls back per-process", async (t) => {
   const { root, procDir } = fixture(t);
   const store = join(root, "state", "gateway", "openshell.db");
@@ -426,6 +457,29 @@ void test("multi-stack: a deleted-store holder bridges by directory to a live so
   const result = await multiStackCheck({ procDir });
   assert.equal(result.status, "pass");
   assert.equal(result.detail, "1 Realm stack found");
+});
+
+void test("multi-stack: a deleted generic realm.sock holder bridges by directory to its store holder (F-3)", async (t) => {
+  const { root, procDir } = fixture(t);
+  const dir = join(root, "state", "gateway");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(dir, "openshell.db")]);
+  addProcess(procDir, "103", DAEMON_ARGV, [`${join(dir, "realm.sock")} (deleted)`]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});
+
+void test("multi-stack: a deleted renamed socket beside a store does not bridge by directory (F-4)", async (t) => {
+  const { root, procDir } = fixture(t);
+  const dir = join(root, "state", "gateway");
+  // The deleted renamed holder keys as socket-deleted, like its live `socket:`
+  // equivalent, so socketDirsOf gives it no directory: it must not merge into
+  // the store beside it and hide a second stack.
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(dir, "openshell.db")]);
+  addProcess(procDir, "102", DRIVER_ARGV, [`${join(dir, "driver-renamed.sock")} (deleted)`]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
 
 void test("multi-stack: a third socket-only process reusing the directory does not bridge transitively into a merged group (F-10)", async (t) => {
@@ -473,6 +527,27 @@ void test("multi-stack F-3: a bound path with consecutive newlines (empty contin
   const result = await multiStackCheck({ procDir });
   assert.equal(result.status, "pass");
   assert.equal(result.detail, "1 Realm stack found");
+});
+
+void test("multi-stack F-8: a short-address fake record fragment in a newline path is a continuation, not a record", async (t) => {
+  const { root, procDir } = fixture(t);
+  const dir = join(root, "state\ngateway");
+  const otherSock = join(root, "other", "driver.sock");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(dir, "openshell.db")]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${join(dir, "driver.sock")}\nabc: 1 2 3 4 5 6 7 ${otherSock}\n`,
+  );
+  // The abc fragment is joined to the preceding record, so the resolved path
+  // ends in .../other/driver.sock and its dirname is not the gateway's store
+  // directory: no exact key and no directory bridge group the two processes.
+  // Had the fragment been taken as a fake record, inode 42512 would have
+  // resolved to the clean dir/driver.sock and wrongly passed as one stack.
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
 
 void test("multi-stack F-1: a deleted driver-socket holder bridges by directory to the live store holder beside it", async (t) => {
