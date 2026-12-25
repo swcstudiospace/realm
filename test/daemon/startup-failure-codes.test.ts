@@ -260,3 +260,33 @@ void test("startup: a real SessionStore's quarantine prune runs bound and remove
   assert.equal(report.failures, 0);
   assert.equal(existsSync(stale), false);
 });
+
+void test("startup: a throwing first monotonic clock read is a spent budget, not an escape (F-3)", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-clock-throw-")));
+  scratchDirs.push(base);
+  const ws = join(base, "ws");
+  const stateDir = join(base, "state");
+  mkdirSync(ws, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  const policyPath = join(base, "policy.json");
+  writeFileSync(policyPath, JSON.stringify({ mode: "advisory", workspaceRoots: [ws] }));
+  const reports: StartupReport[] = [];
+  let served = false;
+  await runStartupMaintenance({
+    store: { list: () => [], load: () => null, delete: () => {} },
+    reap: { listCandidates: () => Promise.resolve([]), verdict: () => ({ ok: true }), remove: () => Promise.resolve(), listSurvivors: () => Promise.resolve([]) },
+    hydrate: () => Promise.reject(new Error("no adopted sessions")),
+    serve: () => { served = true; },
+    pending: new Set<string>(),
+    policy: loadPolicyFile(policyPath),
+    stateDir,
+    now: () => Date.now(),
+    monotonicNow: () => { throw new Error("clock broke"); },
+    budgetMs: 60_000,
+    onReport: (report) => { reports.push(report); },
+  });
+  assert.equal(served, true, "the gate opened despite the throwing clock");
+  assert.equal(reports.length, 1, "the start reported despite the throwing clock");
+  assert.ok(reports[0]?.failureCodes.includes("STARTUP_BUDGET_EXCEEDED"), "the spent budget is counted");
+  assert.equal(reports[0]?.maintenanceComplete, false);
+});

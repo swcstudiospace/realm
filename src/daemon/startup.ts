@@ -216,8 +216,20 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   }
   // The deadline counts from the end of the reap, as the sweep and the reconciliation have always been bounded. The hydration
   // below has its own bound (the controller's startup budget), so it is not counted against this one.
-  const maintenanceNow = deps.monotonicNow();
-  const deadline = maintenanceNow + deps.budgetMs;
+  // F-3: a throwing first clock read is a spent budget (deadline already
+  // reached), counted like the guarded prune/sweep reads below, not an
+  // escape from runStartupMaintenance with no report.
+  let maintenanceNow: number;
+  let deadline: number;
+  try {
+    maintenanceNow = deps.monotonicNow();
+    deadline = maintenanceNow + deps.budgetMs;
+  } catch {
+    failures += 1;
+    failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+    maintenanceNow = 0;
+    deadline = 0;
+  }
   // F-9: reserve the second half of the shared budget for the sweep/audit:
   // the quarantine prune gets only the first half, so housekeeping cannot
   // consume the whole deadline and starve the essential sweep.
