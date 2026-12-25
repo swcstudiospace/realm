@@ -384,6 +384,21 @@ void test("multi-stack: a renamed socket resolved through net/unix groups its dr
   assert.equal(result.detail, "1 Realm stack found");
 });
 
+void test("multi-stack: a store plus its exact-grouped renamed socket is complete and does not directory-bridge to a canonical socket group (F-3)", async (t) => {
+  const { root, procDir } = fixture(t);
+  const dir = join(root, "state", "gateway");
+  const renamed = join(dir, "driver-renamed.sock");
+  // Combined gateway+driver holds the store and the renamed socket; its daemon
+  // exact-groups on the renamed socket, so the group is already complete.
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(dir, "openshell.db"), renamed]);
+  addProcess(procDir, "103", DAEMON_ARGV, [renamed]);
+  // A second stack's canonical-socket holder reuses the same directory.
+  addProcess(procDir, "202", DRIVER_ARGV, [join(dir, "driver.sock")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
+
 void test("multi-stack: an unrelated socket beside another stack's store does not bridge them", async (t) => {
   const { root, procDir } = fixture(t);
   const gatewayDir = join(root, "state", "gateway");

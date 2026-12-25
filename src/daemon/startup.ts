@@ -231,7 +231,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   let quarantinePruned = 0;
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
-  const pruneFn: ((nowMs?: number, maxAgeMs?: number, budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean }) => number | undefined) | undefined = deps.store.pruneQuarantine;
+  const pruneFn: ((nowMs?: number, maxAgeMs?: number, budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean; readonly onTruncated?: () => void }) => number | undefined) | undefined = deps.store.pruneQuarantine;
   if (pruneFn !== undefined) {
     // F-7: a throwing injected clock on this pre-check must count as a spent
     // budget, not escape runStartupMaintenance outside the prune try.
@@ -257,7 +257,15 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // without default-parameter semantics would propagate undefined as
         // NaN comparisons and silently prune nothing while reporting 0.
         const pruned = pruneFn.call(deps.store, Date.now(), QUARANTINE_RETENTION_MS, {
-          onTruncated: () => { pruneState.hitDeadline = true; },
+          // Only the reserved prune deadline counts: a prune truncated by its
+          // entry bound or internal cap, inside this share, is not a budget miss.
+          onTruncated: () => {
+            try {
+              if (deps.monotonicNow() >= pruneDeadline) pruneState.hitDeadline = true;
+            } catch {
+              pruneState.hitDeadline = true;
+            }
+          },
           isPastDeadline: () => {
             let past: boolean;
             try {
@@ -461,12 +469,15 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           ? `${entry.dev}:${entry.ino}:${String(entry.bytes)}`
           : `${entry.path}:${canonicalOr(entry.path)}:${String(entry.bytes)}`;
         if (seenOkPaths.has(key)) return;
-        seenOkPaths.add(key);
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
+          seenOkPaths.add(key);
           unattributedTempFiles += 1;
           return;
         }
+        // Record the dedupe key only after the audit line lands: a refused line
+        // keeps the file in this scope, so a second scope must retry the audit
+        // (and attribution) instead of deduping it away unaudited.
         appendAudit(deps.stateDir, {
           sessionId,
           tool: entry.tool,
@@ -474,6 +485,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           path: entry.path,
           bytes: entry.bytes,
         });
+        seenOkPaths.add(key);
       };
       const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
         now: deps.now(),

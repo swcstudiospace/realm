@@ -572,15 +572,18 @@ export class SessionStore {
       let examined = 0;
       const dirHandle = opendirSync(viaDir, { bufferSize: 64 });
       let exhausted = false;
-      let truncated = false;
+      let deadlineTruncated = false;
       try {
         for (;;) {
-          { let pastDeadline = performance.now() - startedAt >= 2_000; try { pastDeadline = isPastDeadline() || pastDeadline; } catch { pastDeadline = true; } if (pastDeadline) { truncated = true; break; } }
+          // Only the caller's deadline counts as deadline truncation: the entry
+          // bound and the internal 2s cap below still stop the scan, but they are
+          // not the caller's deadline and must not report through onTruncated.
+          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || performance.now() - startedAt >= 2_000; if (pastDeadline) { if (callerPast) deadlineTruncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) { exhausted = true; break; }
           // F-13: truncation only when a further entry exists beyond the bound;
           // exactly maxEntries entries ends on null above, not spurious.
-          if (examined >= maxEntries) { truncated = true; break; }
+          if (examined >= maxEntries) { break; }
           examined += 1;
           if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
           const via = join(viaDir, entry.name);
@@ -591,9 +594,9 @@ export class SessionStore {
           }
         }
       } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
-      // F-8: a bound-truncated prune is distinguishable from a complete one
-      // only through this callback; the removed count alone cannot say so.
-        if (truncated) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
+      // F-8: a caller-deadline-truncated prune is distinguishable from a complete
+      // one only through this callback; the removed count alone cannot say so.
+        if (deadlineTruncated) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
       return removed;
     } catch (error: unknown) {
       // F-4: a scan failure must surface as counted failure, not success with a

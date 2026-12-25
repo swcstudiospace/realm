@@ -198,6 +198,19 @@ void test("pruneQuarantine F-8: a deadline-truncated prune reports truncation vi
   assert.equal(truncated, true, "a truncated prune is distinguishable from a complete one");
 });
 
+void test("pruneQuarantine F-5: an entry-bound truncation inside the caller deadline does not report via onTruncated", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f5-")));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
+  const store = new SessionStore(stateDir);
+  const quarantineDir = join(stateDir, "sessions", "quarantine");
+  mkdirSync(quarantineDir, { recursive: true });
+  writeFileSync(join(quarantineDir, "a.json"), "stale\n");
+  writeFileSync(join(quarantineDir, "b.json"), "stale\n");
+  let truncated = false;
+  store.pruneQuarantine(Date.now(), 1_000, { maxEntries: 1, isPastDeadline: () => false, onTruncated: () => { truncated = true; } });
+  assert.equal(truncated, false, "the entry bound alone is not the caller deadline");
+});
+
 void test("quarantine F-2: a persistent stamp failure restores the live record and throws CLEANUP_FAILED", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f2-")));
   t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });

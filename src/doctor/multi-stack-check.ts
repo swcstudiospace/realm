@@ -429,6 +429,15 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // foreign shared socket beside a store would hide a second stack. Exact
   // socket: keys still group holders of that same socket.
   const socketDirs = processes.map((process) => socketDirsOf(process.keys));
+  // Completeness counts every socket key a process holds, including a renamed
+  // `socket:` key that socketDirsOf excludes from the directory bridge: a group
+  // holding a store plus its exact-grouped renamed socket is already complete.
+  const hasSocketKey = processes.map((process) =>
+    process.keys.some((key) => {
+      const kind = key.slice(0, key.indexOf(":"));
+      return kind === "driver" || kind === "control" || kind === "socket" || kind === "driver-deleted" || kind === "control-deleted" || kind === "socket-deleted";
+    }),
+  );
   // F-8/F-10: bridge only incomplete groups (store-only with socket-only, by exact-key group);
   // two already-complete stacks reusing one directory never merge on directory alone. The
   // flags are recomputed from the current union-find roots for every pair: a snapshot taken
@@ -441,7 +450,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
     processes.forEach((_p, i) => {
       if (find(i) !== root) return;
       if ((storeDirs[i]?.size ?? 0) > 0) flags.hasStore = true;
-      if ((socketDirs[i]?.size ?? 0) > 0) flags.hasSocket = true;
+      if (hasSocketKey[i] === true) flags.hasSocket = true;
       storeDirs[i]?.forEach((dir) => store.add(dir));
       socketDirs[i]?.forEach((dir) => socket.add(dir));
     });
