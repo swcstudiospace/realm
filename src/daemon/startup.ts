@@ -572,9 +572,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       try { boundedNow = deps.monotonicNow(); } catch { boundedClockThrew = true; boundedNow = deadline; }
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - boundedNow));
       // Reserve at least 1ms for audit reconciliation after the bounded sweep.
-      // F-6: any remaining millisecond runs the bounded scope (at least
-      // 1ms); only a fully spent budget (0ms) synthesizes truncation.
-      const boundedDeadlineMs = boundedRemainingMs < 1 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor((boundedRemainingMs - 1) / 2)));
+      // F-3: fewer than 2ms remaining cannot fund both the sweep (at least
+      // 1ms) and the reserve: boundedDeadlineAt capped at deadline-1 would
+      // reach the sweep's elapsed anchor immediately and truncate via
+      // pastDeadline with no budget code, unlike the 0ms synthetic result.
+      // Synthesize truncation (with STARTUP_BUDGET_EXCEEDED) for both 0ms
+      // and 1ms remaining so the code does not depend on the boundary.
+      const boundedDeadlineMs = boundedRemainingMs < 2 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor((boundedRemainingMs - 1) / 2)));
       const boundedDeadlineAt = Math.min(boundedNow + boundedDeadlineMs, Math.max(boundedNow, deadline - 1));
       const sweptBounded =
         boundedRoots.length === 0 || boundedDeadlineMs === 0
