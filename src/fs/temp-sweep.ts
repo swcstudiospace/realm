@@ -350,7 +350,9 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState, d
       if (entry.isDirectory()) {
         if (depth < state.maxDepth) {
           enterDirectory(viaDir, dirPath, entry.name, rootDev, state, depth);
-        } else if (Number.isFinite(state.maxDepth)) {
+        } else if (Number.isFinite(state.maxDepth) && !state.excludeDirs.has(join(dirPath, entry.name))) {
+          // An excluded directory at the bound is walked by the covering
+          // (full) scope, so it is not depth-truncated residue of this walk.
           state.depthTruncated = true;
         }
       } else if (entry.isFile() && TEMP_NAME_PATTERN.test(entry.name)) {

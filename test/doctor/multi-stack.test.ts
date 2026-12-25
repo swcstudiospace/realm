@@ -455,6 +455,16 @@ void test("multi-stack: a deleted-store holder bridges by directory to a live so
   assert.equal(result.detail, "1 Realm stack found");
 });
 
+void test("multi-stack: a deleted generic realm.sock holder bridges by directory to its store holder (F-3)", async (t) => {
+  const { root, procDir } = fixture(t);
+  const dir = join(root, "state", "gateway");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(dir, "openshell.db")]);
+  addProcess(procDir, "103", DAEMON_ARGV, [`${join(dir, "realm.sock")} (deleted)`]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});
+
 void test("multi-stack: a third socket-only process reusing the directory does not bridge transitively into a merged group (F-10)", async (t) => {
   const { root, procDir } = fixture(t);
   const gatewayDir = join(root, "state", "gateway");

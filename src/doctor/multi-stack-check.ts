@@ -610,7 +610,7 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
   for (const key of keys) {
     const kind = key.slice(0, key.indexOf(":"));
     const path = key.slice(key.indexOf(":") + 1);
-    if (kind === "driver" || kind === "control" || kind === "driver-deleted" || kind === "control-deleted") {
+    if (kind === "driver" || kind === "control" || kind === "driver-deleted" || kind === "control-deleted" || kind === "socket-deleted") {
       // A deleted-socket key carries a trailing :dev:ino identity suffix after
       // the path; strip it when the suffixed basename is not a realm socket name.
       let effectivePath = path;
@@ -622,9 +622,11 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
           name = basename(effectivePath);
         }
       }
-      // F-4: generic realm.sock never bridges by directory; only the canonical
-      // driver/control sockets do (realm.sock still groups by exact key).
-      if (isRealmSocketName(name) && name !== "realm.sock") {
+      // F-4: a live generic realm.sock never bridges by directory; only the
+      // canonical driver/control sockets do. A deleted canonical realm.sock
+      // (socket-deleted kind) does bridge: its holder is socketOnly yet
+      // would otherwise contribute no socket directory and split one stack.
+      if ((isRealmSocketName(name) && name !== "realm.sock") || (kind === "socket-deleted" && name === "realm.sock")) {
         const dir = dirname(effectivePath);
         if (dir !== effectivePath) dirs.add(dir);
       }

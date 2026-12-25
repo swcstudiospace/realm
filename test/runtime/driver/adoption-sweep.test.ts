@@ -548,9 +548,9 @@ void test("an explicitly stopped survivor whose attached capability proof is an 
     inspect.KernelCaps = { CapInh: "0000000000000000", CapPrm: "0000000000000000", CapEff: "0000000000000000", CapBnd: "0000000000000000", CapAmb: "0000000000000000" };
   });
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
-  assert.deepEqual(adoption.adopted, [], "a readable status attaching an empty cap record is present evidence, not absence (F-1)");
-  assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
-  assert.equal(libpod.containers.has(containerId), false);
+  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }], "a readable status with no Cap lines attaches an empty placeholder: unevidenced like the raw empty record, adopted pending restartAdopted");
+  assert.deepEqual(adoption.removed, []);
+  assert.ok(libpod.containers.has(containerId));
 });
 
 void test("F-5: a stopped survivor with array or oddly-spelled KernelCaps proof is removed with cause cap-drop", async () => {

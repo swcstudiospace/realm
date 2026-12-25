@@ -262,7 +262,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           onTruncated: () => {
             // F-6/F-10: ANY truncation (caller deadline, entry bound or the
             // prune's internal cap) leaves stale traces for a later start;
-            // it must be reported, not counted as a complete prune.
+            // it must be reported below, not counted as a complete prune.
             pruneState.truncated = true;
             try {
               if (deps.monotonicNow() >= pruneDeadline) pruneState.hitDeadline = true;
@@ -290,16 +290,16 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // instead of failing maintenance where an absent prune counts none.
         if (pruned !== undefined && (typeof pruned !== "number" || !Number.isFinite(pruned) || pruned < 0)) throw makeRealmError("SCHEMA_INVALID");
         quarantinePruned = pruned ?? 0;
-        if (pruneState.hitDeadline) {
+        // F-6/F-10: ANY truncation (caller deadline, entry bound or internal
+        // cap) leaves stale traces for a later start, so it is reported as a
+        // STARTUP_BUDGET_EXCEEDED failure, never a complete successful prune.
+        if (pruneState.hitDeadline || pruneState.truncated) {
           failures += 1;
           failureCodes.push("STARTUP_BUDGET_EXCEEDED");
         }
-        // F-9: an entry-bound/internal-cap truncation inside the caller's
-        // share is bounded, finished work (the remainder is next start's),
-        // not a maintenance failure; only a deadline miss above counts.
       } catch (error: unknown) {
         failures += 1;
-        failureCodes.push(pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
+        failureCodes.push(pruneState.hitDeadline || pruneState.truncated ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
       }
     } else {
       failures += 1;

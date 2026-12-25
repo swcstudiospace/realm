@@ -699,16 +699,19 @@ export class DriverLifecycle {
         if (Array.isArray(value)) return true;
         if (isRecord(value)) {
           const hasCapField = Object.entries(value).some(
-            ([name, entry]) => /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) && entry !== undefined,
+            ([name, entry]) =>
+              /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
+              entry !== undefined &&
+              entry !== null &&
+              !(typeof entry === "string" && entry.trim() === ""),
           );
-          void hasCapField;
-          // F-1: any attached record is present host evidence (attachRuntimeEvidence
-          // derived it from the readable /proc status): empty, partial, malformed,
-          // all-zero or bad, it evidences the live proof and must not waive -- a
-          // bad CapBnd in that status lands here, and an empty/all-zero record
-          // arriving beside a cap-drop failure is likewise not mere absence.
-          // Only a wholly absent attached record (no readable init pid) waives.
-          return true;
+          // An attached record with no actual Cap field values (empty, or
+          // partial with no cap* entries) is the placeholder synthesized
+          // when a readable (possibly stale/reused) pid status contains no
+          // Cap lines: unevidenced like the raw empty record, so a stopped
+          // container waives pending restartAdopted re-verification. Any
+          // real Cap value (bad, partial or all-zero) is present evidence.
+          return hasCapField;
         }
         // F-6/F-2: a malformed non-record KernelCaps is corrupt evidence, not
         // an absent proof: liveCapabilityFailures counts it as a failure, so

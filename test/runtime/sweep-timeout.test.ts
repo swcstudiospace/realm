@@ -390,6 +390,21 @@ void test("temp-sweep excludeDirs: an excluded subtree is not entered, siblings 
   assert.deepEqual(result.errors, []);
 });
 
+void test("temp-sweep: an excluded directory at maxDepth does not set depthTruncated (F-1)", async (t) => {
+  const fs = await import("node:fs");
+  const { sweepOrphanTempFiles } = await import("../../src/fs/temp-sweep.js");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-sweep-depth-excluded-")));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const excluded = join(root, "a", "b", "c");
+  fs.mkdirSync(join(excluded, "d"), { recursive: true });
+  const result = sweepOrphanTempFiles([root], {
+    now: Date.now(), minAgeMs: 60_000, ownerUid: process.getuid?.() ?? 0, audit: () => {},
+    maxDepth: 2, excludeDirs: [excluded],
+  });
+  assert.equal(result.depthTruncated, false, "the excluded subtree is walked by the covering full scope, so it is no depth-truncated residue");
+  assert.equal(result.truncated, false);
+});
+
 void test("startup maintenanceComplete: bounded ceiling walk reaching its depth bound is complete", async (t) => {
   const fs = await import("node:fs");
   const { performance } = await import("node:perf_hooks");
