@@ -236,11 +236,11 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   try {
     text = await withTimeout(readFileOf(options)(join(procDir, pid, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
   } catch {
-    // No fallback to the reader's /proc/net/unix: for a pid in another network
-    // namespace that table is a different namespace, so an inode from the
-    // target pid could resolve to an unrelated bound path here and falsely
-    // bridge distinct stacks. Fall back to per-process keys instead.
-    return new Map();
+    try {
+      text = await withTimeout(readFileOf(options)(join(procDir, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
+    } catch {
+      return new Map();
+    }
   }
   const paths = new Map<string, string>();
   // F-44/F-70: join continuation lines first (a bound path containing a newline spans
