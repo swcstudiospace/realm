@@ -455,16 +455,18 @@ async function keysOf(
       }
     }
     // F-5: a live resolved socket is trusted only when the bound file at the
-    // resolved path is the descriptor's socket (dev:ino match, socket kind,
-    // link unchanged). A newline-forged /proc/net/unix fragment resolving to
-    // a victim driver.sock fails this and falls back to the bare socket
-    // target (keys nothing), so two stacks cannot be directory-bridged.
+    // resolved path is the descriptor's socket (inode match, socket kind,
+    // link unchanged; no dev match -- an fd stat reports sockfs dev 0 while
+    // lstat of the bound path reports the filesystem device). A
+    // newline-forged /proc/net/unix fragment resolving to a victim
+    // driver.sock fails this and falls back to the bare socket target
+    // (keys nothing), so two stacks cannot be directory-bridged.
     if (resolved !== undefined && !socketDeleted) {
       try {
         const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
         const reread = await withTimeout(readLinkOf(options)(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT").catch(() => null);
         const bound = await withTimeout(lstat(resolved), readTimeoutMs, "TOOL_TIMEOUT").catch(() => null);
-        if (reread !== target || !descriptorStat.isSocket() || bound === null || bound.dev !== descriptorStat.dev || bound.ino !== descriptorStat.ino) {
+        if (reread !== target || !descriptorStat.isSocket() || bound === null || !bound.isSocket() || bound.ino !== descriptorStat.ino) {
           resolvedTarget = target;
         }
       } catch {
