@@ -443,9 +443,9 @@ void test("startup maintenanceComplete: bounded ceiling walk reaching its depth 
   } as unknown as Parameters<typeof runStartupMaintenance>[0];
   await runStartupMaintenance(deps);
   assert.ok(report);
-  assert.equal(report.maintenanceComplete, false, "residue deeper than the depth bound belongs to no other scope, so maintenance is not complete (F-5)");
+  assert.equal(report.maintenanceComplete, true, "a bounded walk reaching its depth bound is finished within its stated scope, not unfinished (F-3)");
   assert.equal(report.truncated, false);
-  assert.deepEqual(report.unfinishedSweepRoots, [ceiling]);
+  assert.deepEqual(report.unfinishedSweepRoots, []);
   assert.equal(fs.existsSync(atBound), false);
   assert.equal(fs.existsSync(beyond), true);
 });

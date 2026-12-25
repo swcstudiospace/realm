@@ -177,10 +177,10 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     // two budgets are commensurate even on a caller epoch (e.g. Date.now).
     startedAt: ((): number => {
       try {
-        return (options.monotonicNow ?? ((): number => performance.now()))();
-      } catch {
-        return Number.NaN;
-      }
+        const anchored = (options.monotonicNow ?? ((): number => performance.now()))();
+        if (Number.isFinite(anchored)) return anchored;
+      } catch { /* fall through to the performance.now anchor below */ }
+      try { return performance.now(); } catch { return Number.NaN; }
     })(),
     removed: [],
     skipped: 0,
@@ -242,7 +242,12 @@ function pastDeadline(state: SweepState): boolean {
   } catch {
     return true;
   }
-  if (state.deadlineAt !== undefined && current >= state.deadlineAt) return true;
+  if (!Number.isFinite(current) || !Number.isFinite(state.startedAt)) return true;
+  // deadlineAt is read on the caller's monotonic clock when supplied, else
+  // on Date.now (the epoch of options.now, the clock a caller computes a
+  // Date.now()+budget deadline on) -- never on performance.now, whose epoch
+  // a foreign-epoch deadline would never reach.
+  if (state.deadlineAt !== undefined && (state.monotonicNow !== undefined ? current : Date.now()) >= state.deadlineAt) return true;
   // Enforce deadlineMs only on its anchoring clock (the same current read):
   // cross-enforcing it on performance.now, and deadlineAt on Date.now when
   // no monotonicNow was supplied, truncates on a foreign epoch.

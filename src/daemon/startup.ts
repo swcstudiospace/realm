@@ -567,10 +567,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         tempFilesRemoved = counted;
       }
       truncated = sweptFull.truncated || sweptBounded.truncated;
-      // F-5: residue deeper than POLICY_SWEEP_MAX_DEPTH belongs to no recorded
-      // workspace and no other scope, so a depth left-over makes the ceiling
-      // roots unfinished (maintenanceComplete false), not silently complete.
-      unfinishedSweepRoots = [...new Set([...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots, ...(sweptBounded.depthTruncatedRoots ?? (sweptBounded.depthTruncated === true ? boundedRoots : []))])];
+      // A bounded walk reaching POLICY_SWEEP_MAX_DEPTH is finished within its
+      // stated scope (temp-sweep.ts): depth-truncated ceiling roots are not
+      // unfinished, or every start on such a ceiling reports incomplete forever.
+      unfinishedSweepRoots = [...new Set([...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots])];
       // An unreadable record has no known workspace, so it cannot be tied to
       // any bounded root: it is counted in unattributedRecords, not charged
       // against roots the bounded walk actually completed. A bounded walk

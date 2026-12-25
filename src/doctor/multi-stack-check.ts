@@ -236,11 +236,9 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   try {
     text = await withTimeout(readFileOf(options)(join(procDir, pid, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
   } catch {
-    try {
-      text = await withTimeout(readFileOf(options)(join(procDir, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
-    } catch {
-      return new Map();
-    }
+    // No cross-namespace fallback: <procDir>/net/unix is the reader's own
+    // namespace, whose socket inodes can resolve to unrelated paths.
+    return new Map();
   }
   const paths = new Map<string, string>();
   // F-44/F-70: join continuation lines first (a bound path containing a newline spans

@@ -290,6 +290,7 @@ export class SessionStore {
                   if (n <= 0) break;
                   chunks.push(chunk.subarray(0, n));
                   readOff += n;
+                  if (readOff > 1_048_576) throw makeRealmError("SCHEMA_INVALID");
                 }
                 copiedBytes = Buffer.concat(chunks);
                 // Re-stat after the read: a size change under the copy fails
@@ -408,7 +409,7 @@ export class SessionStore {
           // used for a fixed allocation cannot hash-match the copy.
           const chunks: Buffer[] = [];
           let off = 0;
-          for (;;) { const chunk = Buffer.alloc(65_536); const n = readSync(opened.fd, chunk, 0, chunk.length, off); if (n <= 0) break; chunks.push(chunk.subarray(0, n)); off += n; }
+          for (;;) { const chunk = Buffer.alloc(65_536); const n = readSync(opened.fd, chunk, 0, chunk.length, off); if (n <= 0) break; chunks.push(chunk.subarray(0, n)); off += n; if (off > 1_048_576) { unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); } }
           if (sha256Hex(Buffer.concat(chunks)) !== sha256Hex(copiedBytes)) { unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); }
         } catch (e: unknown) { if (e instanceof RealmError) throw e; unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); }
         const sourceAgain = fstatSync(opened.fd);
@@ -772,9 +773,12 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     const moveBack = (): boolean => {
       if (!movedAway) return true;
       try {
-        if (lstatIfPresent(via) !== null) return false;
-        renameSync(trash, via);
+        // Exclusive link, never rename: POSIX rename would overwrite a
+        // replacement record created at via since the check, destroying it
+        // and resurrecting the examined inode. linkSync fails EEXIST instead.
+        linkSync(trash, via);
         movedAway = false;
+        try { unlinkSync(trash); } catch { /* via restored; trash duplicate is pruned later */ }
         return true;
       } catch { return false; }
     };
