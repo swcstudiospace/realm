@@ -228,7 +228,18 @@ export class SessionStore {
         destIdentity = undefined;
         try {
           linkSync(sourceVia, destVia);
-          sourceHashAtLink = sha256Hex(readAllOpened());
+          // F-3: the dest link now exists but its mode is not yet tightened
+          // (the inner block below does that), so a hash-read failure here
+          // (source grown past the limit, or a read error) must drop our
+          // link -- only while it still names the source inode -- before
+          // the failure propagates, or a duplicate trace leaks. The shared
+          // inode's mode was not touched yet, so no mode restore is owed.
+          try {
+            sourceHashAtLink = sha256Hex(readAllOpened());
+          } catch (hashError: unknown) {
+            try { unlinkIfIdentity(destVia, sourceStat.dev, sourceStat.ino); } catch { /* keep the hash failure */ }
+            throw hashError;
+          }
           // F-5: identity of the inode our link actually created at destVia,
           // captured before any mismatch check: if sourceVia was swapped
           // between the lstat check and linkSync, destVia names the

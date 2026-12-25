@@ -284,7 +284,9 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // continuation fragment of a newline-containing bound path. Prefer the
   // line right after the header (the first real record); otherwise take the
   // most common width tuple among loose matches (earliest wins ties).
-  const headerIdx = unixLines.findIndex((l) => /^\s*Num\s/.test(l));
+  // F-2: the header is the canonical column line, matched once here; a bound
+  // path containing a newline can carry a " Num junk" fragment that is not it.
+  const headerIdx = unixLines.findIndex((l) => /^\s*Num\s+RefCount\s+Protocol\s+Flags\s+Type\s+St\s+Inode\s+Path(?:\s|$)/.test(l));
   const afterHeader = headerIdx >= 0 && headerIdx + 1 < unixLines.length ? LOOSE_START.exec(unixLines[headerIdx + 1] ?? "") : null;
   // F-11: never let a flood of fake continuation fragments out-vote the
   // table's own frame: widths come from the line after the header, else
@@ -327,7 +329,9 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   const records: string[] = [];
   const lines = unixLines;
   for (const [index, line] of lines.entries()) {
-    if (RECORD_STARTS.some((r) => r.test(line)) || /^\s*Num\s/.test(line)) {
+    // F-2: only the single header line (headerIdx) starts a non-record here;
+    // any later " Num ..." line continues the previous record's bound path.
+    if (RECORD_STARTS.some((r) => r.test(line)) || index === headerIdx) {
       records.push(line);
     } else if (records.length === 0) {
       // F-2: leading garbage before the first header/record is not a record;

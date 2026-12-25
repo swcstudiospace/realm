@@ -250,3 +250,32 @@ void test("pruneQuarantine: a stranded .prune-* trace is retained while fresh an
   assert.equal(store.pruneQuarantine(Date.now(), 1_000), 1, "a stale stranded .prune-* trace is removed instead of leaking forever");
   assert.deepEqual(readdirSync(quarantineDir), []);
 });
+
+void test("quarantine: a source grown past the limit during the post-link hash read drops the dest link (F-3)", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f3-")));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const record = join(sessions, "session-f3.json");
+  writeFileSync(record, "trace\n");
+  // Grow the live record between the size check and the hash read that follows
+  // linkSync, so readAllOpened hits SCHEMA_INVALID after the dest link exists.
+  const real = fs.linkSync;
+  let grew = false;
+  const mocked = t.mock.method(fsExports, "linkSync", (from: fs.PathLike, to: fs.PathLike): void => {
+    if (!grew && String(to).endsWith("session-f3.json")) {
+      grew = true;
+      fs.appendFileSync(record, "x".repeat(1_100_000));
+    }
+    real(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  assert.throws(
+    () => { store.quarantine("session-f3"); },
+    (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+  );
+  assert.equal(existsSync(record), true, "the live record remains");
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")), [], "no duplicate dest link leaks into quarantine");
+});

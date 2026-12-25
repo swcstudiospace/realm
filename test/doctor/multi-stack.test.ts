@@ -278,6 +278,34 @@ void test("multi-stack: a real /proc shape (socket descriptors read as socket:[i
   assert.equal(result.detail, "1 Realm stack found");
 });
 
+void test("multi-stack: a bound path with a newline followed by ' Num junk' does not resolve to the truncated driver.sock key (F-2)", async (t) => {
+  const { root, procDir } = fixture(t);
+  const state = join(root, "state");
+  const store = join(state, "gateway", "openshell.db");
+  const driverSock = join(state, "gateway", "driver.sock");
+  // The rogue socket is bound inside a directory named 'driver.sock' + newline +
+  // ' Num junk'; in the table its path spans two lines. Splitting at the " Num"
+  // continuation would resolve its inode to the truncated driverSock path and
+  // group the rogue driver into the legitimate stack.
+  const rogueSock = `${driverSock}\n Num junk/rogue.sock`;
+  addProcess(procDir, "101", GATEWAY_ARGV, [store]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  addProcess(procDir, "202", DRIVER_ARGV, ["socket:[42599]"]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    [
+      "Num       RefCount Protocol Flags    Type St Inode Path",
+      `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${driverSock}`,
+      `0000000000000000: 00000002 00000000 00010000 0001 01 42599 ${rogueSock}`,
+      "",
+    ].join("\n"),
+  );
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
+
 void test("multi-stack: a scratch stack beside a real-shaped stack under one account still fails", async (t) => {
   const { root, procDir } = fixture(t);
   const state = join(root, "state");
