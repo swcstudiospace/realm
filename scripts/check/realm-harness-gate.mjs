@@ -21,6 +21,12 @@ export const HARNESS_SUITES = [
   "dist/test/quality/realm-perf.test.js",
 ];
 
+/** @typedef {(file: string, args: string[], options: { encoding: "utf8" }) => { status: number | null }} Spawn */
+
+/**
+ * @param {string} [repoDir]
+ * @param {Spawn} [spawn]
+ */
 export function checkHarnessGate(repoDir = REPO, spawn = spawnSync) {
   const missing = HARNESS_SUITES.filter((suite) => !existsSync(join(repoDir, suite)));
   if (missing.length > 0) {
@@ -39,6 +45,11 @@ export function checkHarnessGate(repoDir = REPO, spawn = spawnSync) {
   return { ok: true, detail: `hermetic quality suites pass: ${HARNESS_SUITES.join(", ")}` };
 }
 
+/**
+ * @param {string[]} [argv]
+ * @param {string} [repoDir]
+ * @param {Spawn} [spawn]
+ */
 export function main(argv = process.argv.slice(2), repoDir = REPO, spawn = spawnSync) {
   if (argv.length > 0) {
     console.error("usage: node scripts/check/realm-harness-gate.mjs");

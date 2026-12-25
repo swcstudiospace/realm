@@ -1,0 +1,9 @@
+{
+  "name": "realm-ci-qwen-cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Locked install of the Qwen CLI used by .github/workflows/muse-review.yml.",
+  "dependencies": {
+    "@qwen-code/qwen-code": "0.28.6"
+  }
+}

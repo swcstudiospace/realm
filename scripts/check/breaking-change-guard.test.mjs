@@ -107,7 +107,7 @@ test("parseHeader reads the type, scope and breaking flag", () => {
     ["just a sentence", null],
     [" feat!: a", null],
   ];
-  for (const [subject, expected] of cases) {
+  for (const [subject, expected] of /** @type {Array<[string, object | null]>} */ (cases)) {
     assert.deepEqual(parseHeader(subject), expected, subject);
   }
 });
@@ -636,7 +636,7 @@ test("input errors exit 2 in report-only and enforce mode", () => {
     [[], { REALM_PR_JSON: '{"merge_method":"nope"}' }],
     [["positional"], {}],
   ];
-  for (const [argv, env] of cases) {
+  for (const [argv, env] of /** @type {Array<[string[], Record<string, string>]>} */ (cases)) {
     for (const extra of [[], ["--enforce"]]) {
       const result = guard(repo, [...argv, ...extra], env);
       assert.equal(result.code, 2, JSON.stringify([argv, env, extra]));
@@ -683,12 +683,12 @@ test("the module run as a program prints the header line and exits with the guar
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     }),
-    (error) => error.status === 1 && error.stdout.split("\n")[0].startsWith("breaking-change guard: violations "),
+    (/** @type {any} */ error) => error.status === 1 && error.stdout.split("\n")[0].startsWith("breaking-change guard: violations "),
   );
 
   assert.throws(
     () => execFileSync(process.execPath, [SCRIPT, "--bogus"], { cwd: repo.dir, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
-    (error) => error.status === 2 && error.stderr.startsWith("breaking-change guard: "),
+    (/** @type {any} */ error) => error.status === 2 && error.stderr.startsWith("breaking-change guard: "),
   );
 });
 

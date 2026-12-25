@@ -310,7 +310,7 @@ test("verifyImage rethrows a podman failure that is not an absent image", () => 
   };
   assert.throws(
     () => verifyImage("realm:test", imageExpected(), run),
-    (error) => !(error instanceof ImageNotFoundError) && error.message === "podman broke",
+    (/** @type {any} */ error) => !(error instanceof ImageNotFoundError) && error.message === "podman broke",
   );
 });
 

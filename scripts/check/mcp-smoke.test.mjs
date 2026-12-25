@@ -31,6 +31,7 @@ function toolResult(outcome, extra = {}) {
 }
 
 // The seven replies of main()'s session, as a conforming server answers them.
+/** @returns {Array<{ id: number, result?: any, error?: any }>} */
 function conformingReplies() {
   return [
     { id: 1, result: { protocolVersion: LEGACY_VERSION, capabilities: { tools: {} }, serverInfo: { name: "agent-realm", version: VERSION } } },

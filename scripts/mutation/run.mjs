@@ -353,7 +353,7 @@ export async function runCampaign(options = {}) {
 /**
  * Whether a campaign report breaches the survivor budget or is itself invalid.
  * `timedOut` mutants are neither killed nor survived and stay report-only.
- * @param {{ survived?: number, compileError?: number, baselineFailed?: number, error?: number }} report
+ * @param {{ survived?: number, timedOut?: number, compileError?: number, baselineFailed?: number, error?: number }} report
  * @param {number} [maxSurvived]
  * @returns {boolean}
  */
@@ -668,6 +668,7 @@ function compileSandbox(sandbox, timeoutMs) {
  */
 function runLimited(command, args, cwd, timeoutMs) {
   return new Promise((resolvePromise) => {
+    /** @type {NodeJS.ProcessEnv} */
     const env = {};
     for (const [key, value] of Object.entries(process.env)) {
       if (value === undefined || key.startsWith("NODE_TEST_")) {

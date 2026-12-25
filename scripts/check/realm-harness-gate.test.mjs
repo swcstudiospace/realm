@@ -46,7 +46,7 @@ void test("the gate fails when a hermetic suite regresses", async () => {
       await writeFile(path, "built", "utf8");
     }
     const calls = [];
-    const result = checkHarnessGate(dir, (file, args) => {
+    const result = checkHarnessGate(dir, (_file, args) => {
       calls.push(args);
       return { status: args.join(" ").includes("realm-e2e") ? 0 : 3 };
     });
