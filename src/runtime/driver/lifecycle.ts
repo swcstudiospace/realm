@@ -209,6 +209,10 @@ export class DriverLifecycle {
   private swept = false;
   // The sandbox names this start adopted. A create of such a name is refused until delete removes the sandbox.
   private readonly adopted = new Set<string>();
+  // F-8: adopted stopped containers whose live failures were waived on
+  // unevidenced live proof; cleared only by restartAdopted's full
+  // startAndVerify, so a waived adoption is never silently served as proven.
+  private readonly unprovenAdopted = new Set<string>();
 
   constructor(options: DriverLifecycleOptions) {
     if (!isAbsolute(options.sandboxStateRoot)) {
@@ -305,6 +309,13 @@ export class DriverLifecycle {
     // A container of this name is a live sandbox this create did not make, so it is refused and never removed. The
     // check is by name, so a container without the sandbox label is refused too. A sandbox this start adopted is refused
     // by name as well, even when its container is gone, until delete removes it.
+    // F-8 enforcement: an adopted stopped sandbox whose waived live
+    // failures have not been re-proven by restartAdopted (which clears
+    // unprovenAdopted) is not served: no create takes its name over and
+    // stop refuses until the restart re-verifies it.
+    if (this.unprovenAdopted.has(spec.sandboxName)) {
+      throw makeRealmError("REALM_NOT_ACTIVE");
+    }
     const existing = await this.libpod.inspectContainer(spec.sandboxName);
     if (existing !== null || this.adopted.has(spec.sandboxName)) {
       throw makeRealmError("SANDBOX_NAME_IN_USE");
@@ -406,6 +417,7 @@ export class DriverLifecycle {
     }
     // The sandbox's containers are gone, so an adopted record of the name no longer refuses a create of it.
     this.adopted.delete(sandboxName);
+    this.unprovenAdopted.delete(sandboxName);
     // The sandbox's scratch volume goes after its container, since a container holds its volume while it exists. The removal is
     // proven by a listing. An unproven removal keeps the sandbox's state directory and secret entries, so a retry of delete can finish.
     const volume = scratchVolumeOfSandbox(sandboxName);
@@ -431,6 +443,9 @@ export class DriverLifecycle {
   // delete removes it. A stop that fails is thrown to the caller.
   async stop(sandboxName: string): Promise<void> {
     this.requireSwept();
+    if (this.unprovenAdopted.has(sandboxName)) {
+      throw makeRealmError("REALM_NOT_ACTIVE");
+    }
     await this.libpod.stopContainer(sandboxName, STOP_GRACE_MS);
   }
 
@@ -453,6 +468,7 @@ export class DriverLifecycle {
     await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
     await prepare();
     await this.startAndVerify(sandboxName, binding);
+    this.unprovenAdopted.delete(sandboxName);
   }
 
   // Starts the created container and proves it conforms. The verifier runs first, then the live capability proof and the two
@@ -613,6 +629,7 @@ export class DriverLifecycle {
     if (failure !== undefined) {
       return { kind: "remove", containerId: container.id, cause: failure, sandboxName };
     }
+    if (isExplicitlyStoppedInspect(inspect)) this.unprovenAdopted.add(sandboxName);
     return { kind: "adopt", sandboxName, containerId: container.id };
   }
 
