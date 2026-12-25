@@ -233,11 +233,18 @@ const SOCKET_TARGET = /^socket:\[(\d+)\]( \(deleted\))?$/;
 // is bound to a filesystem path) in field 8. Abstract sockets (path starting with @) and unnamed
 // sockets name no stack identity and are skipped. An unreadable table gives an empty map: the
 // probe then groups by descriptor paths alone, exactly as it did before this resolution existed.
-async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string, pid: string, readTimeoutMs: number): Promise<ReadonlyMap<string, string>> {
+async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string, pid: string, readTimeoutMs: number, namespaceKey?: string, hostNamespaceKey?: string): Promise<ReadonlyMap<string, string>> {
   let text: string;
   try {
     text = await withTimeout(readFileOf(options)(join(procDir, pid, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
   } catch {
+    // F-4: fail closed for non-host namespaces: the root table is the
+    // reader's (host) namespace, so resolving a foreign net:[...] (or, when
+    // the host key is known, unscoped:<pid>) inode through it can assign a
+    // wrong bound path. Only the proven host namespace may fall back; when
+    // no host key is readable, only the legacy unscoped fixture shape may.
+    const allowRootFallback = hostNamespaceKey !== undefined ? namespaceKey === hostNamespaceKey : namespaceKey === undefined || namespaceKey.startsWith("unscoped:");
+    if (!allowRootFallback) return new Map();
     // Fall back to the table at the proc root: this check enumerates the
     // host's own processes through the host's /proc, where a pid's net/unix
     // and the root net/unix are the same per-namespace table. The doctor
@@ -433,7 +440,10 @@ async function keysOf(
           deletedIdentity = undefined;
         } else if (!isSocketTarget) {
           const strippedPath = resolvedTarget.slice(0, -DELETED_SUFFIX.length);
-          const live = await lstat(strippedPath).catch(() => null);
+          const live = await withTimeout(lstat(strippedPath), readTimeoutMs, "TOOL_TIMEOUT").catch((error: unknown) => {
+            if (error instanceof RealmError) throw error;
+            return null;
+          });
           if (live !== null && live.dev === descriptorStat.dev && live.ino === descriptorStat.ino) deletedIdentity = undefined;
         }
       } catch {
@@ -828,6 +838,11 @@ async function defaultProbe(options: MultiStackCheckOptions, procDir: string, re
   // Read and parse the unix table once per net namespace per probe, keyed by the pid's
   // net link (net:[ino]); pids whose link cannot be read share the fallback scope.
   const unixCache = new Map<string, Promise<ReadonlyMap<string, string>>>();
+  let hostNamespaceKeyPromise: Promise<string | undefined> | undefined;
+  const hostNamespaceKeyOf = (): Promise<string | undefined> => {
+    hostNamespaceKeyPromise ??= withTimeout(readLinkOf(options)(join(procDir, "self", "net")), readTimeoutMs, "TOOL_TIMEOUT").catch(() => undefined);
+    return hostNamespaceKeyPromise;
+  };
   const unixPathsForPid = (pid: string): Promise<ReadonlyMap<string, string>> => {
     const load = async (): Promise<ReadonlyMap<string, string>> => {
       let namespaceKey: string;
@@ -836,9 +851,10 @@ async function defaultProbe(options: MultiStackCheckOptions, procDir: string, re
       } catch {
         namespaceKey = `unscoped:${pid}`;
       }
+      const hostNamespaceKey = await hostNamespaceKeyOf();
       let pending = unixCache.get(namespaceKey);
       if (pending === undefined) {
-        pending = unixSocketPaths(options, procDir, pid, readTimeoutMs);
+        pending = unixSocketPaths(options, procDir, pid, readTimeoutMs, namespaceKey, hostNamespaceKey);
         unixCache.set(namespaceKey, pending);
       }
       return pending;

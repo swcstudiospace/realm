@@ -37,14 +37,6 @@ const WORKSPACE_REQUIRED_OPTIONS: readonly string[] = Object.freeze(["noexec", "
 
 export const LIVE_VERIFY_PROPERTIES: ReadonlySet<LifecycleProperty> = new Set(["live-seccomp", "live-no-new-privs"]);
 
-// True only when the inspect explicitly reports a stopped container: a present State record
-// whose Running is exactly false. A missing or malformed State, or any other Running value,
-// is unknown and fails closed in verificationFailure.
-export function isExplicitlyStoppedInspect(inspect: LibpodInspect): boolean {
-  const state: unknown = inspect["State"];
-  return isRecord(state) && state["Running"] === false;
-}
-
 // The catalogue code of a RealmError, or undefined for any other error.
 export function codeOf(error: unknown): ErrorCode | undefined {
   return error instanceof RealmError ? error.code : undefined;

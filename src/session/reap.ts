@@ -25,6 +25,10 @@ import { bindingIsLive } from "./workspace-binding.js";
 // A reap that does not finish in time rejects with PODMAN_MACHINE_DOWN, the code D-53 gives a runtime socket timeout, before
 // any record is deleted; the next start reaps again.
 export const REAP_SWEEP_TIMEOUT_MS = 60_000;
+// F-2: aggregate bound on verdict-failed persist/delete retry sleep across
+// every record, not just per record: without it N failing records block
+// startup for ~0.8s each and the post-reap startup budget never limits it.
+export const REAP_RETRY_BUDGET_MS = 1_000;
 
 // ---- Selective reap (Phase 19, D19-1) ---------------------------------------------------------------------------------
 // A container that a session record names and that the caller's verdict accepts is adopted, and its record is kept. Every other
@@ -129,6 +133,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       throw error;
     },
   );
+  const retryDeadlineMs = performance.now() + REAP_RETRY_BUDGET_MS;
   const deleted: { sessionId: string; cause: string; containerId?: string | null }[] = [];
   const quarantined: { sessionId: string; cause: string }[] = [];
   const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
@@ -186,7 +191,9 @@ export async function reapStartupSelective<Property extends string>(deps: Select
           // transient, so both persist and delete can fail every round and
           // leave a string-containerId security record for the next boot to
           // quarantine as benign. Spacing rounds lets the transient clear.
-          sleepSyncMs(25 * 2 ** attempt);
+          const retryRemainingMs = retryDeadlineMs - performance.now();
+          if (retryRemainingMs <= 0) break;
+          sleepSyncMs(Math.min(25 * 2 ** attempt, retryRemainingMs));
           let persisted = false;
           try { persisted = persistSecurityDisposition(entry.sessionId); } catch { persisted = false; }
           // F-4: no round deletes without a durable disposition; a record
