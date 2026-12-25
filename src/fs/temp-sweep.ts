@@ -135,7 +135,8 @@ interface SweepState {
   readonly maxDepth: number;
   readonly excludeDirs: ReadonlySet<string>;
   readonly deadlineMs: number;
-  readonly startedAt: number;
+  readonly startedCallerAt: number | undefined;
+  readonly callerAnchorValid: boolean;
   readonly removed: TempSweepRemoved[];
   skipped: number;
   failed: number;
@@ -173,14 +174,22 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
       }),
     ),
     deadlineMs: options.deadlineMs ?? DEFAULT_SWEEP_DEADLINE_MS,
-    // F-1: anchor deadlineMs on the same clock that reads deadlineAt, so the
-    // two budgets are commensurate even on a caller epoch (e.g. Date.now).
-    startedAt: ((): number => {
+    // F-7: anchor the caller's clock only when an absolute deadlineAt on
+    // that clock was supplied. A caller that passes monotonicNow without
+    // deadlineAt never has that clock read here (a throwing/non-finite
+    // one cannot silently re-anchor deadlineMs on performance.now while
+    // later reads truncate); deadlineMs is then enforced on
+    // performance.now alone (startedPerfAt, enforced in pastDeadline).
+    ...((): { startedCallerAt: number | undefined; callerAnchorValid: boolean } => {
+      if (options.deadlineAt === undefined) return { startedCallerAt: undefined, callerAnchorValid: false };
       try {
-        const anchored = (options.monotonicNow ?? ((): number => performance.now()))();
-        if (Number.isFinite(anchored)) return anchored;
-      } catch { /* fall through to the performance.now anchor below */ }
-      try { return performance.now(); } catch { return Number.NaN; }
+        const anchored = (options.monotonicNow ?? ((): number => Date.now()))();
+        return Number.isFinite(anchored)
+          ? { startedCallerAt: anchored, callerAnchorValid: true }
+          : { startedCallerAt: undefined, callerAnchorValid: false };
+      } catch {
+        return { startedCallerAt: undefined, callerAnchorValid: false };
+      }
     })(),
     removed: [],
     skipped: 0,
@@ -224,34 +233,34 @@ function sweepTruncated(state: SweepState): boolean {
 }
 
 function pastDeadline(state: SweepState): boolean {
-  // F-8: when an absolute deadline on the caller's clock is given it takes
-  // precedence (its epoch differs from performance.now's, so enforcing both
-  // truncates on the wrong clock). A throwing injected clock is past-deadline
-  // (truncated), never propagated into sweepRoot's PATH_ESCAPE catch.
-  // Enforce BOTH clocks: the injected absolute deadline and the wall
-  // performance.now budget, so a fake clock that never advances cannot
-  // disable the deadlineMs safety net (and vice versa).
-  // F-1: read both budgets on ONE clock (the caller's monotonicNow when
-  // supplied, else performance.now -- the same clock that anchored
-  // startedAt), so deadlineMs is commensurate with deadlineAt even when
-  // the caller's epoch differs from performance.now's.
-  const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
+  // F-7/F-1: enforce deadlineMs on BOTH clocks, each on its own anchor, so
+  // neither clock can disable the other: on performance.now (startedPerfAt,
+  // always anchored) and -- only when a deadlineAt on the caller's clock
+  // was supplied -- on that clock (startedCallerAt). The caller's clock is
+  // never read when no deadlineAt was supplied, so a throwing/non-finite
+  // monotonicNow without deadlineAt cannot truncate a walk that
+  // performance.now still bounds. A throwing/non-finite clock that IS in
+  // force (or a failed caller anchor) is past-deadline, never propagated.
+  let perfNow: number;
+  try {
+    perfNow = performance.now();
+  } catch {
+    return true;
+  }
+  if (!Number.isFinite(perfNow) || !Number.isFinite(state.startedPerfAt)) return true;
+  if (perfNow - state.startedPerfAt >= state.deadlineMs) return true;
+  if (state.deadlineAt === undefined) return false;
+  if (!state.callerAnchorValid || state.startedCallerAt === undefined) return true;
+  const monotonicNow = state.monotonicNow ?? ((): number => Date.now());
   let current: number;
   try {
     current = monotonicNow();
   } catch {
     return true;
   }
-  if (!Number.isFinite(current) || !Number.isFinite(state.startedAt)) return true;
-  // deadlineAt is read on the caller's monotonic clock when supplied, else
-  // on Date.now (the epoch of options.now, the clock a caller computes a
-  // Date.now()+budget deadline on) -- never on performance.now, whose epoch
-  // a foreign-epoch deadline would never reach.
-  if (state.deadlineAt !== undefined && (state.monotonicNow !== undefined ? current : Date.now()) >= state.deadlineAt) return true;
-  // Enforce deadlineMs only on its anchoring clock (the same current read):
-  // cross-enforcing it on performance.now, and deadlineAt on Date.now when
-  // no monotonicNow was supplied, truncates on a foreign epoch.
-  if (current - state.startedAt >= state.deadlineMs) return true;
+  if (!Number.isFinite(current)) return true;
+  if (current >= state.deadlineAt) return true;
+  if (current - state.startedCallerAt >= state.deadlineMs) return true;
   return false;
 }
 

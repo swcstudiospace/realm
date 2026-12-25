@@ -513,9 +513,16 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         const pathKey = `path:${canonPath}`;
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
+          // F-4: dedupe per path in either order -- a failure entry first
+          // (no dev/ino, stored identity "") must not let a later ok entry
+          // with a real identityKey count the same path again. Upgrade the
+          // stored identity when a real one arrives, but count once.
           const priorIdentity = unattributedByPath.get(pathKey);
-          if (priorIdentity !== undefined && (identityKey === undefined || priorIdentity === identityKey)) return;
-          unattributedByPath.set(pathKey, identityKey ?? priorIdentity ?? "");
+          if (priorIdentity !== undefined) {
+            if (identityKey !== undefined) unattributedByPath.set(pathKey, identityKey);
+            return;
+          }
+          unattributedByPath.set(pathKey, identityKey ?? "");
           unattributedTempFiles += 1;
           return;
         }

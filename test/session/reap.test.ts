@@ -504,3 +504,42 @@ void test("F-2: with the quarantine seam, a null-containerId record is hard-dele
   assert.deepEqual(quarantinedIds, []);
   assert.deepEqual(store.list(), []);
 });
+
+void test("F-2: transient persist+delete failures are retried until the disposition is durable, then the next boot hard-deletes", async (t) => {
+  const { stateDir, store } = await startFixture(t);
+  store.save(recordFor(stateDir, "session-retry", "c-refused"), null);
+  const events: string[] = [];
+  let saveCalls = 0;
+  let deleteCalls = 0;
+  const flakyStore = {
+    list: () => store.list(),
+    load: (sessionId: string) => store.load(sessionId),
+    loadWithHash: (sessionId: string) => store.loadWithHash(sessionId),
+    save: (record: SessionRecord, expected: string | null) => {
+      saveCalls += 1;
+      if (saveCalls <= 2) throw makeRealmError("LOCK_CONFLICT");
+      store.save(record, expected);
+    },
+    delete: (sessionId: string) => {
+      deleteCalls += 1;
+      if (deleteCalls <= 2) throw makeRealmError("CLEANUP_FAILED");
+      store.delete(sessionId);
+    },
+  };
+  const quarantinedIds: string[] = [];
+  const deps = selectiveDeps({ store, events, candidates: [candidate("c-refused")], refuse: { "c-refused": "privileged" } });
+  const result = await reapStartupSelective({
+    ...deps,
+    store: flakyStore,
+    quarantine: (sessionId) => { quarantinedIds.push(sessionId); },
+  });
+  assert.deepEqual(result.failures, [{ sessionId: "session-retry", code: "CLEANUP_FAILED" }]);
+  assert.equal(store.load("session-retry")?.containerId, null, "the verified null disposition is durable after retries");
+  const second = await reapStartupSelective({
+    ...selectiveDeps({ store, events: [], candidates: [] }),
+    quarantine: (sessionId) => { quarantinedIds.push(sessionId); },
+  });
+  assert.deepEqual(second.deleted, [{ sessionId: "session-retry", cause: "no-container" }]);
+  assert.deepEqual(quarantinedIds, [], "the next boot hard-deletes instead of quarantining as benign");
+  assert.deepEqual(store.list(), []);
+});

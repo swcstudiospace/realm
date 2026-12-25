@@ -239,6 +239,9 @@ export class DriverLifecycle {
   async adoptSurvivors(roots: AdoptionRoots): Promise<DriverAdoption> {
     this.swept = false;
     this.adopted.clear();
+    // F-3: a fresh adoption re-judges every survivor; a stale waived
+    // verdict from an earlier adoption must not block a now-proven one.
+    this.unprovenAdopted.clear();
     const listed = await bounded(listRealmContainers(this.libpod));
     const secretDirs = secretDirsUnder(this.secretRoot);
     const info = await bounded(this.libpod.info());
@@ -313,9 +316,7 @@ export class DriverLifecycle {
     // failures have not been re-proven by restartAdopted (which clears
     // unprovenAdopted) is not served: no create takes its name over and
     // stop refuses until the restart re-verifies it.
-    if (this.unprovenAdopted.has(spec.sandboxName)) {
-      throw makeRealmError("REALM_NOT_ACTIVE");
-    }
+    this.requireProvenAdopted(spec.sandboxName);
     const existing = await this.libpod.inspectContainer(spec.sandboxName);
     if (existing !== null || this.adopted.has(spec.sandboxName)) {
       throw makeRealmError("SANDBOX_NAME_IN_USE");
@@ -398,6 +399,12 @@ export class DriverLifecycle {
   // its secret directory, and that directory when empty.
   async delete(sandboxName: string): Promise<void> {
     this.requireSwept();
+    // F-3: delete acts on the adopted container (stop/remove it and its
+    // directories); it is checked like create/stop. restartAdopted is the
+    // only path that clears an unproven adoption (and clears it on a
+    // failed re-verification too, whose refusal already discarded the
+    // container), so teardown stays reachable through that path.
+    this.requireProvenAdopted(sandboxName);
     const dir = sandboxDirOf(this.sandboxStateRoot, sandboxName);
     const dirExists = sandboxDirExists(dir);
     // The secret directory follows the same name rule. Its entries are checked here, before any container is touched, so a
@@ -443,10 +450,19 @@ export class DriverLifecycle {
   // delete removes it. A stop that fails is thrown to the caller.
   async stop(sandboxName: string): Promise<void> {
     this.requireSwept();
+    this.requireProvenAdopted(sandboxName);
+    await this.libpod.stopContainer(sandboxName, STOP_GRACE_MS);
+  }
+
+  // F-3: refuses to act on a sandbox adopted on waived live proof until
+  // restartAdopted's startAndVerify has re-proven it. Every public path
+  // that acts on an adopted sandbox (create, delete, stop) checks here, so
+  // serving never depends on a caller happening to go through
+  // restartAdopted first.
+  private requireProvenAdopted(sandboxName: string): void {
     if (this.unprovenAdopted.has(sandboxName)) {
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
-    await this.libpod.stopContainer(sandboxName, STOP_GRACE_MS);
   }
 
   // Restarts an adopted sandbox's container and proves it conforms again. The runtime in a container stays bound to the host supervisor that
@@ -467,7 +483,15 @@ export class DriverLifecycle {
     }
     await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
     await prepare();
-    await this.startAndVerify(sandboxName, binding);
+    try {
+      await this.startAndVerify(sandboxName, binding);
+    } catch (error: unknown) {
+      // F-3: a failed re-verification already discarded the container in
+      // refuse(); clearing here keeps teardown (delete) reachable for the
+      // remains -- create/stop still refuse an adopted name/container.
+      this.unprovenAdopted.delete(sandboxName);
+      throw error;
+    }
     this.unprovenAdopted.delete(sandboxName);
   }
 

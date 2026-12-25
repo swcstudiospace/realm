@@ -224,6 +224,13 @@ export class SessionStore {
         destIdentity = undefined;
         try {
           linkSync(sourceVia, destVia);
+          // F-5: identity of the inode our link actually created at destVia,
+          // captured before any mismatch check: if sourceVia was swapped
+          // between the lstat check and linkSync, destVia names the
+          // replacement inode, and cleanup below must unlink by THAT
+          // identity (unlinking by the source identity can never remove
+          // it, stranding our dest link with the replacement's loose mode).
+          let linkedIdentity: { readonly dev: number; readonly ino: number } | undefined;
           // F-12: bind dest identity to the inode actually linked, opened
           // through destVia, and require it to be the source inode before
           // fchmodding or retaining it: a destination name swapped between
@@ -234,6 +241,7 @@ export class SessionStore {
             const destFdNow = openSync(destVia, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
             try {
               const destNow = fstatSync(destFdNow);
+              linkedIdentity = { dev: destNow.dev, ino: destNow.ino };
               if (!destNow.isFile() || destNow.dev !== sourceStat.dev || destNow.ino !== sourceStat.ino) throw makeRealmError("LOCK_CONFLICT");
               destIdentity = { dev: destNow.dev, ino: destNow.ino };
               fchmodSync(destFdNow, 0o600);
@@ -244,9 +252,14 @@ export class SessionStore {
             // Restore the source mode only once our dest link is gone (or
             // the name no longer names our inode); while it survives, keep
             // the shared inode tightened at 0600.
-            const dropped = unlinkIfIdentity(destVia, sourceStat.dev, sourceStat.ino);
+            // F-5: unlink the copy our link created (linkedIdentity),
+            // falling back to the source identity when the dest could not
+            // be opened at all (our link to the source inode may still be
+            // the name's identity then).
+            const cleanupIdentity = linkedIdentity ?? { dev: sourceStat.dev, ino: sourceStat.ino };
+            const dropped = unlinkIfIdentity(destVia, cleanupIdentity.dev, cleanupIdentity.ino);
             const namedNow = lstatIfPresent(destVia);
-            if (dropped || namedNow === null || namedNow.dev !== sourceStat.dev || namedNow.ino !== sourceStat.ino) {
+            if (dropped || namedNow === null || namedNow.dev !== cleanupIdentity.dev || namedNow.ino !== cleanupIdentity.ino) {
               restoreSourceMode();
             } else {
               try { fchmodSync(opened.fd, 0o600); } catch { /* best effort */ }
@@ -751,7 +764,7 @@ export class SessionStore {
 // who swaps a replacement over `via` between the first check and the rename
 // merely moves the replacement to the random name, where the re-proof fails
 // and nothing is unlinked; the examined inode keeps its place under `via`.
-function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: number, ctimeMs?: number): boolean {
+function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: number, ctimeMs?: number, allowStrandedDrop = true): boolean {
   let fd: number;
   try {
     fd = openSync(via, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -778,9 +791,26 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
         // and resurrecting the examined inode. linkSync fails EEXIST instead.
         linkSync(trash, via);
         movedAway = false;
-        try { unlinkSync(trash); } catch { /* via restored; trash duplicate is pruned later */ }
+        try { unlinkSync(trash); } catch {
+          // F-6: the restored inode's duplicate at trash must not strand
+          // either (in the sessions directory no listing/prune sees a
+          // .prune-* name): drop it by identity, once.
+          if (allowStrandedDrop) { try { unlinkIfIdentity(trash, dev, ino, mtimeMs, undefined, false); } catch { /* left for retention prune */ } }
+        }
         return true;
-      } catch { return false; }
+      } catch {
+        // F-6: link-back failed (a replacement occupies via). The examined
+        // inode must not strand under the random .prune-* name -- in the
+        // sessions directory that name matches no record suffix and no
+        // sweep pattern, so the record would vanish from the live store
+        // and leak forever. Drop the stranded examined inode by identity
+        // (recursive rename-and-reprove at the trash name, once); the
+        // replacement at via stays the live, loadable record. Without
+        // mtime/ctime equality to the pre-rename values (rename bumps
+        // ctime), the recursive call reproves dev/ino/mtime alone.
+        if (allowStrandedDrop) { try { unlinkIfIdentity(trash, dev, ino, mtimeMs, undefined, false); } catch { /* left for retention prune */ } }
+        return false;
+      }
     };
     renameSync(via, trash);
     movedAway = true;

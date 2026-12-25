@@ -428,3 +428,17 @@ void test("a root that does not bind is counted and the other roots are still sw
   assert.equal(existsSync(orphan), false);
   assert.equal(result.removed.length, 1);
 });
+
+void test("F-7: a throwing monotonicNow without deadlineAt is never read and does not truncate", (t) => {
+  const { root } = setup(t);
+  const orphan = join(root, `.target.txt.realm-tmp-${HEX}`);
+  plant(orphan, OLD_MS);
+  let reads = 0;
+  const audit: TempSweepAuditEntry[] = [];
+  const result = sweepOrphanTempFiles([root], sweepOptions(audit, {
+    monotonicNow: () => { reads += 1; throw new Error("clock broke"); },
+  }));
+  assert.equal(reads, 0, "the injected clock is not read without a deadlineAt");
+  assert.equal(result.truncated, false);
+  assert.equal(existsSync(orphan), false);
+});
