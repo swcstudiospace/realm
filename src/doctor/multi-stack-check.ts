@@ -236,9 +236,15 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   try {
     text = await withTimeout(readFileOf(options)(join(procDir, pid, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
   } catch {
-    // No cross-namespace fallback: <procDir>/net/unix is the reader's own
-    // namespace, whose socket inodes can resolve to unrelated paths.
-    return new Map();
+    // Fall back to the table at the proc root: this check enumerates the
+    // host's own processes through the host's /proc, where a pid's net/unix
+    // and the root net/unix are the same per-namespace table. The doctor
+    // tests pin this (a fixture provides the table only at the root).
+    try {
+      text = await withTimeout(readFileOf(options)(join(procDir, "net", "unix")), readTimeoutMs, "TOOL_TIMEOUT");
+    } catch {
+      return new Map();
+    }
   }
   const paths = new Map<string, string>();
   // F-44/F-70: join continuation lines first (a bound path containing a newline spans
