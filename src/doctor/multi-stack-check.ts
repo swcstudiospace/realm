@@ -416,12 +416,18 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       if (key.startsWith("socket:")) socketKeyHolders.set(key, (socketKeyHolders.get(key) ?? 0) + 1);
     }
   }
-  void socketKeyHolders;
-  // Renamed sockets never bridge by directory, even when >=2 processes hold
-  // the same one: holder count does not authenticate a shared stack, and a
-  // foreign shared socket beside a store would hide a second stack. Exact
-  // socket: keys still group holders of that same socket.
-  const socketDirs = processes.map((process) => socketDirsOf(process.keys));
+  const socketDirs = processes.map((process) => {
+    const dirs = new Set(socketDirsOf(process.keys));
+    for (const key of process.keys) {
+      if (!key.startsWith("socket:") || (socketKeyHolders.get(key) ?? 0) < 2) continue;
+      const path = key.slice("socket:".length);
+      const name = basename(path);
+      if (!isRealmSocketName(name) || name === "realm.sock") continue;
+      const dir = dirname(path);
+      if (dir !== path) dirs.add(dir);
+    }
+    return dirs;
+  });
   // F-8/F-10: bridge only incomplete groups (store-only with socket-only, by exact-key group);
   // two already-complete stacks reusing one directory never merge on directory alone. The
   // flags are recomputed from the current union-find roots for every pair: a snapshot taken

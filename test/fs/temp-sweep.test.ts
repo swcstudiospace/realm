@@ -77,8 +77,10 @@ void test("the sweep removes an aged exact-pattern file and audits it before the
   });
   assert.equal(existsSync(orphan), false);
   assert.equal(existedAtAudit, true, "the audit line is written while the file still exists");
-  assert.deepEqual(result.removed, [{ path: orphan, bytes: 12 }]);
-  assert.deepEqual(audit, [{ tool: "temp-sweep", outcome: "ok", path: orphan, bytes: 12 }]);
+  assert.deepEqual(result.removed.map(({ path, bytes }) => ({ path, bytes })), [{ path: orphan, bytes: 12 }]);
+  assert.equal(typeof result.removed[0]?.dev, "number");
+  assert.equal(typeof result.removed[0]?.ino, "number");
+  assert.deepEqual(audit.map(({ tool, outcome, path, bytes }) => ({ tool, outcome, path, bytes })), [{ tool: "temp-sweep", outcome: "ok", path: orphan, bytes: 12 }]);
   assert.equal(result.skipped, 0);
   assert.equal(result.failed, 0);
   assert.equal(result.truncated, false);
@@ -325,7 +327,7 @@ void test("a failed unlink appends a second CLEANUP_FAILED line (D-1402)", (t) =
       rmSync(orphan, { force: true });
     },
   });
-  assert.deepEqual(audit, [
+  assert.deepEqual(audit.map(({ tool, outcome, path, bytes }) => ({ tool, outcome, path, bytes })), [
     { tool: "temp-sweep", outcome: "ok", path: orphan, bytes: 3 },
     { tool: "temp-sweep", outcome: "CLEANUP_FAILED", path: orphan, bytes: 3 },
   ]);

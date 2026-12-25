@@ -124,17 +124,17 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       throw error;
     },
   );
-  const deleted: { sessionId: string; cause: string }[] = [];
+  const deleted: { sessionId: string; cause: string; containerId?: string | null }[] = [];
   const quarantined: { sessionId: string; cause: string }[] = [];
   const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
   for (const entry of plan.deleted) {
     try {
-      if (deps.quarantine !== undefined && entry.cause === "no-container" && typeof entry.containerId === "string" && entry.containerId !== "") {
+      if (deps.quarantine !== undefined && entry.cause === "no-container") {
         deps.quarantine(entry.sessionId);
-        quarantined.push(entry);
+        quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
       } else {
         deps.store.delete(entry.sessionId);
-        deleted.push(entry);
+        deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
       }
     } catch (error: unknown) {
       // A throw is a failure even when the record is already gone from the live
@@ -215,7 +215,7 @@ async function judge<Property extends string>(
   const named = new Set<string>();
   const adopted: { sessionId: string; containerId: string }[] = [];
   const removed = new Map<string, Property | "no-record">();
-  const deleted: { sessionId: string; cause: string }[] = [];
+  const deleted: { sessionId: string; cause: string; containerId?: string | null }[] = [];
   const kept: { sessionId: string; state: SessionRecord["state"] }[] = [];
   for (const { sessionId, record } of records) {
     // Cross-process binding precondition (CBIND, D-87 extended): a session with a live binder is kept.

@@ -567,6 +567,12 @@ export class SessionStore {
       assertDirectoryPinned(fd, dir, PROC_FD_DIR);
     } catch {
       if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
+      // F-8: the directory itself is gone, or still stands with the inode the
+      // lstat named -- the lost race the comment above describes; nothing was
+      // unlinked, so the prune counts zero. A directory standing with a
+      // different inode is a swap, and the escape stands.
+      const standing = lstatIfPresent(dir);
+      if (standing === null || (standing.dev === stats.dev && standing.ino === stats.ino)) return 0;
       throw makeRealmError("PATH_ESCAPE");
     }
     let removed = 0;
@@ -574,13 +580,12 @@ export class SessionStore {
       const viaDir = join(PROC_FD_DIR, String(fd));
       let examined = 0;
       const dirHandle = opendirSync(viaDir, { bufferSize: 64 });
-      let exhausted = false;
       let truncated = false;
       try {
         for (;;) {
           { let pastDeadline = performance.now() - startedAt >= 2_000; try { pastDeadline = isPastDeadline() || pastDeadline; } catch { pastDeadline = true; } if (pastDeadline) { truncated = true; break; } }
           const entry = dirHandle.readSync();
-          if (entry === null) { exhausted = true; break; }
+          if (entry === null) break;
           // F-13: truncation only when a further entry exists beyond the bound;
           // exactly maxEntries entries ends on null above, not spurious.
           if (examined >= maxEntries) { truncated = true; break; }

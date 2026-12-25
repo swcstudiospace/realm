@@ -103,10 +103,16 @@ for (const stage of STAGES) {
       },
     });
     assert.deepEqual(orphans(dir), []);
-    assert.deepEqual(result.removed, [{ path: orphanPath, bytes: Buffer.byteLength(REPLACEMENT) }]);
-    assert.deepEqual(audit, [
-      { tool: "temp-sweep", outcome: "ok", path: orphanPath, bytes: Buffer.byteLength(REPLACEMENT) },
-    ]);
+    assert.deepEqual(
+      result.removed.map(({ path, bytes }) => ({ path, bytes })),
+      [{ path: orphanPath, bytes: Buffer.byteLength(REPLACEMENT) }],
+    );
+    assert.ok(result.removed.every((entry) => typeof entry.dev === "number" && typeof entry.ino === "number"));
+    assert.deepEqual(
+      audit.map(({ tool, outcome, path, bytes }) => ({ tool, outcome, path, bytes })),
+      [{ tool: "temp-sweep", outcome: "ok", path: orphanPath, bytes: Buffer.byteLength(REPLACEMENT) }],
+    );
+    assert.ok(audit.every((entry) => typeof entry.dev === "number" && typeof entry.ino === "number"));
     assert.equal(readFileSync(target, "utf8"), ORIGINAL);
   });
 }
