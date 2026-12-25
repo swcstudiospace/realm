@@ -292,8 +292,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-7: a void-returning pruneQuarantine double (Partial store seam,
         // JS caller) pruned nothing we can count; treat undefined as 0
         // instead of failing maintenance where an absent prune counts none.
-        if (typeof pruned !== "number" || !Number.isInteger(pruned) || pruned < 0) throw makeRealmError("SCHEMA_INVALID");
-        quarantinePruned = pruned;
+        const prunedCount: unknown = pruned;
+        if (prunedCount === undefined) {
+          quarantinePruned = 0;
+        } else {
+          if (typeof prunedCount !== "number" || !Number.isInteger(prunedCount) || prunedCount < 0) throw makeRealmError("SCHEMA_INVALID");
+          quarantinePruned = prunedCount;
+        }
         // F-6/F-10: ANY truncation (caller deadline, entry bound or internal
         // cap) leaves stale traces for a later start, so it is reported as a
         // STARTUP_BUDGET_EXCEEDED failure, never a complete successful prune.

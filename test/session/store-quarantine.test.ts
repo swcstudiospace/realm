@@ -301,6 +301,21 @@ void test("pruneQuarantine: a stranded .prune-* trace is retained while fresh an
   assert.deepEqual(readdirSync(quarantineDir), []);
 });
 
+void test("pruneQuarantine F-4: a stranded .prune-* trace in the sessions directory is retained while fresh and removed past retention", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-sessions-prune-")));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const stranded = join(sessions, ".prune-01234567-89ab-cdef-0123-456789abcdef");
+  writeFileSync(stranded, "stranded\n");
+  assert.equal(store.pruneQuarantine(Date.now(), 1_000), 0, "a freshly stranded sessions .prune-* trace is retained");
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(stranded, old, old);
+  assert.equal(store.pruneQuarantine(Date.now(), 1_000), 1, "a stale stranded sessions .prune-* trace is removed instead of leaking invisibly");
+  assert.equal(existsSync(stranded), false);
+});
+
 void test("quarantine: a source grown past the limit during the post-link hash read drops the dest link (F-3)", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f3-")));
   t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });

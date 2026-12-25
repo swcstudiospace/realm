@@ -163,7 +163,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       // judge() gives both a null-containerId record and a record whose named container is
       // gone the cause "no-container"; only the latter (containerId is a string) is
       // quarantined. A null-containerId record never had a container and is hard-deleted.
-      if (deps.quarantine !== undefined && entry.cause === "no-container") {
+      if (deps.quarantine !== undefined && entry.cause === "no-container" && typeof entry.containerId === "string") {
         deps.quarantine(entry.sessionId);
         quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
       } else {

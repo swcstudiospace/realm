@@ -672,6 +672,72 @@ export class SessionStore {
     } catch (error: unknown) { if (error instanceof RealmError) throw error; throw makeRealmError("PATH_ESCAPE"); } finally { try { closeSync(fd); } catch { /* a failed close must not discard the listing */ } }
   }
 
+  // F-4: removes `.prune-*` traces stranded in the sessions directory
+  // itself past retention: unlinkIfIdentity renames the live source to
+  // `.prune-<uuid>` in that directory during quarantine, and a failed
+  // move-back strands it there, where neither the quarantine-dir scan
+  // nor listing ever looks. Pinned and identity-bound like the
+  // quarantine scan, under the caller's remaining entry/deadline bound;
+  // a fresh trace is retained. A lost pin race (absent, swapped or
+  // unpinnable directory) skips the sweep instead of failing the prune.
+  private pruneStrandedSessionsTraces(
+    nowMs: number,
+    maxAgeMs: number,
+    budget: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean; readonly onTruncated?: () => void } | undefined,
+    startedAt: number,
+    examinedSoFar: number,
+  ): { readonly removed: number; readonly examined: number; readonly truncated: boolean } {
+    const sessionsDir = sessionsDirOf(this.stateDir);
+    const stats = lstatIfPresent(sessionsDir);
+    if (stats === null || !stats.isDirectory() || stats.isSymbolicLink()) {
+      return { removed: 0, examined: examinedSoFar, truncated: false };
+    }
+    const maxEntries = budget?.maxEntries ?? 10_000;
+    let fd: number | undefined;
+    let pinned = false;
+    try {
+      fd = pinDirectory(sessionsDir, PROC_FD_DIR);
+      const opened = fstatSync(fd);
+      pinned = opened.dev === stats.dev && opened.ino === stats.ino;
+      if (pinned) assertDirectoryPinned(fd, sessionsDir, PROC_FD_DIR);
+    } catch {
+      pinned = false;
+    }
+    if (!pinned || fd === undefined) {
+      if (fd !== undefined) { try { closeSync(fd); } catch { /* best-effort close */ } }
+      return { removed: 0, examined: examinedSoFar, truncated: false };
+    }
+    let removed = 0;
+    let examined = examinedSoFar;
+    let truncated = false;
+    try {
+      const viaDir = join(PROC_FD_DIR, String(fd));
+      const dirHandle = opendirSync(viaDir, { bufferSize: 1 });
+      try {
+        for (;;) {
+          const entry = dirHandle.readSync();
+          if (entry === null) break;
+          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = budget.isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { truncated = true; break; } }
+          if (examined >= maxEntries) { truncated = true; break; }
+          examined += 1;
+          if (!entry.isFile() || !entry.name.startsWith(".prune-")) continue;
+          const via = join(viaDir, entry.name);
+          const stale = lstatIfPresent(via);
+          if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
+          if (nowMs - stale.mtimeMs > maxAgeMs) {
+            let pastNow = false;
+            if (budget?.isPastDeadline !== undefined) { try { pastNow = budget.isPastDeadline(); } catch { pastNow = true; } }
+            if (pastNow || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000)) { truncated = true; break; }
+            if (unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs, stale.ctimeMs)) removed += 1;
+          }
+        }
+      } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
+    } catch {
+      truncated = true;
+    } finally { try { closeSync(fd); } catch { /* keep the removed count */ } }
+    return { removed, examined, truncated };
+  }
+
   // Removes quarantined records older than the retention bound, so quarantine does not
   // accumulate without limit across boots (F8). Returns how many were removed.
   pruneQuarantine(
@@ -682,7 +748,12 @@ export class SessionStore {
     const dir = join(sessionsDirOf(this.stateDir), "quarantine");
     const stats = lstatIfPresent(dir);
     if (stats === null) {
-      return 0;
+      // F-4: no quarantine directory yet, but a `.prune-*` trace stranded
+      // in the sessions directory by a failed quarantine still falls to
+      // this retention prune; sweep for it before reporting nothing.
+      const stranded = this.pruneStrandedSessionsTraces(nowMs, maxAgeMs, budget, performance.now(), 0);
+      if (stranded.truncated) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
+      return stranded.removed;
     }
     if (!stats.isDirectory() || stats.isSymbolicLink()) {
       throw makeRealmError("PATH_ESCAPE");
@@ -761,6 +832,16 @@ export class SessionStore {
           }
         }
       } finally { try { dirHandle.closeSync(); } catch { /* keep the removed count */ } }
+      // F-4: also sweep the sessions directory itself for a `.prune-*`
+      // trace stranded there (unlinkIfIdentity's trash for the live source
+      // during quarantine, which the quarantine-dir scan below never
+      // looks at), under the same remaining bound, so the trace the
+      // fallback paths leave "for the retention prune" is reached here.
+      if (!deadlineTruncated) {
+        const stranded = this.pruneStrandedSessionsTraces(nowMs, maxAgeMs, budget, startedAt, examined);
+        removed += stranded.removed;
+        if (stranded.truncated) deadlineTruncated = true;
+      }
       // F-8: a caller-deadline-truncated prune is distinguishable from a complete
       // one only through this callback; the removed count alone cannot say so.
         if (deadlineTruncated) { try { budget?.onTruncated?.(); } catch { /* count still returned */ } }
@@ -826,7 +907,8 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     const trash = join(dirname(via), `.prune-${randomUUID()}`);
     // On any post-rename failure, put the file back at its original name
     // (when that name is still free) rather than stranding it under the
-    // random `.prune-*` name, which prune/list (`.json` only) never sees.
+    // random `.prune-*` name, which listing never sees and the retention
+    // prune reaches only past retention (in either directory).
     const moveBack = (): boolean => {
       if (!movedAway) return true;
       try {
