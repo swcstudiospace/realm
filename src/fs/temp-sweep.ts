@@ -165,10 +165,20 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
         try {
           return [dir, realpathSync(dir)];
         } catch {
-          try {
-            return [dir, join(realpathSync(dirname(dir)), basename(dir))];
-          } catch {
-            return [dir];
+          // Absent dir: resolve the longest existing ancestor and keep the
+          // remaining segments literal, so a symlinked ancestor spells the
+          // same place the walk's pinned realPath childPath will name.
+          let rest = basename(dir);
+          let cur = dirname(dir);
+          for (;;) {
+            try {
+              return [dir, join(realpathSync(cur), rest)];
+            } catch {
+              const parent = dirname(cur);
+              if (parent === cur) return [dir];
+              rest = join(basename(cur), rest);
+              cur = parent;
+            }
           }
         }
       }),

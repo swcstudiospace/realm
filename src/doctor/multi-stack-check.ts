@@ -17,7 +17,7 @@
 // read, while it is being scanned is skipped; only a process directory that cannot be listed at
 // all fails the item. Stale state from a dead stack is not a running stack and is not counted.
 
-import { readdir, readFile, readlink, stat } from "node:fs/promises";
+import { lstat, readdir, readFile, readlink, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
@@ -303,7 +303,6 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   const tupleOf = (m: RegExpExecArray | null | undefined): string => (m == null ? "" : m.slice(1).map((s) => s.length).join(","));
   const admittedTuples = new Set<string>();
   if (firstMatch != null) admittedTuples.add(tupleOf(firstMatch));
-  for (const [tuple, count] of widthCounts) if (count >= 2) admittedTuples.add(tuple);
   if (admittedTuples.size === 0) admittedTuples.add("16,8,8,8,4,2");
   const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
   const shapes = [...admittedTuples].map((tuple) => { const widths = tuple.split(",").map(Number); return `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`; });
@@ -408,6 +407,20 @@ async function keysOf(
         // F-8: dev:ino alone groups holders; ctime/birthtime vary between
         // stat calls on some filesystems and would split one inode.
         deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;
+        // Descriptor reuse/race guard: the fd must still name the target
+        // read above and the statted kind must match it, and a path target
+        // whose live/recreated file now carries the statted identity is
+        // not the deleted inode. Any mismatch drops the identity so the
+        // holder falls back to its per-process unscoped key.
+        const reread = await withTimeout(readLinkOf(options)(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT").catch(() => null);
+        const isSocketTarget = socket !== null;
+        if (reread !== target || (isSocketTarget ? !descriptorStat.isSocket() : !descriptorStat.isFile())) {
+          deletedIdentity = undefined;
+        } else if (!isSocketTarget) {
+          const strippedPath = resolvedTarget.slice(0, -DELETED_SUFFIX.length);
+          const live = await lstat(strippedPath).catch(() => null);
+          if (live !== null && live.dev === descriptorStat.dev && live.ino === descriptorStat.ino) deletedIdentity = undefined;
+        }
       } catch {
         deletedIdentity = undefined;
       }
@@ -536,25 +549,21 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // repeat until no union lands, so an enabling earlier union is seen.
   // Stack processes are few (gateway/driver/daemon instances), so the
   // all-pairs pass is cheap; non-bridging pairs skip on flags/dirs.
-  const candidateCodes = new Set<string>();
-  {
-    const storeHolders = new Map<string, number[]>();
-    const socketHolders = new Map<string, number[]>();
-    processes.forEach((process, index) => {
-      for (const dir of storeDirsOf(process.keys)) storeHolders.set(dir, [...(storeHolders.get(dir) ?? []), index]);
-      for (const dir of socketDirsOf(process.keys)) socketHolders.set(dir, [...(socketHolders.get(dir) ?? []), index]);
-    });
-    for (const [dir, stores] of storeHolders) {
-      for (const a of stores) for (const b of socketHolders.get(dir) ?? []) {
-        if (a === b) continue;
-        candidateCodes.add(a < b ? `${String(a)}:${String(b)}` : `${String(b)}:${String(a)}`);
-      }
+  // Recompute candidates from current group aggregates on every pass:
+  // an intermediate union can create a group-level directory intersection
+  // that no original per-process pair shared. All unordered pairs are
+  // candidates; the bridge tests below decide on current aggregates.
+  const computeCandidatePairs = (): readonly string[] => {
+    const pairs: string[] = [];
+    for (let a = 0; a < processes.length; a += 1) {
+      for (let b = a + 1; b < processes.length; b += 1) pairs.push(`${String(a)}:${String(b)}`);
     }
-  }
-  const candidatePairs = [...candidateCodes].sort((x, y) => { const [ax, bx] = x.split(":").map(Number); const [ay, by] = y.split(":").map(Number); return (ax ?? 0) - (ay ?? 0) || (bx ?? 0) - (by ?? 0); });
+    return pairs;
+  };
   let changedInPass = true;
   while (changedInPass) {
     changedInPass = false;
+    const candidatePairs = computeCandidatePairs();
   for (const pairCode of candidatePairs) {
     const [index = -1, other = -1] = pairCode.split(":").map(Number);
       const aStore = storeDirs[index];

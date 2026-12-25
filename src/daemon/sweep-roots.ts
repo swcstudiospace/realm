@@ -200,8 +200,13 @@ export function sweepRootsOf(
   // F-5: failureCodes/failureByRoot must not diverge from roots: a failure
   // whose root was retroactively dropped (spelling mismatch vs canonical)
   // is dropped with its root, so callers never double-count it.
-  const sweptCanon = new Set(roots.map((root) => tryCanonical(root) ?? root));
-  const keptFailures = failureByRoot.filter((failure) => roots.includes(failure.root) || sweptCanon.has(tryCanonical(failure.root) ?? failure.root));
+  const sweptCanon = new Set(roots.map((root) => tryCanonical(root)).filter((root): root is string => root !== null));
+  const rootSpellings = new Set(roots);
+  const keptFailures = failureByRoot.filter((failure) => {
+    if (rootSpellings.has(failure.root)) return true;
+    const canon = tryCanonical(failure.root);
+    return canon !== null && (rootSpellings.has(canon) || sweptCanon.has(canon));
+  });
   return { roots, failureCodes: keptFailures.map((failure) => failure.code), failureByRoot: keptFailures };
 }
 

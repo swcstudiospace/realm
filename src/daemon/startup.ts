@@ -520,14 +520,17 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           const priorIdentity = unattributedByPath.get(pathKey);
           if (priorIdentity !== undefined) {
             if (identityKey !== undefined) unattributedByPath.set(pathKey, identityKey);
+            seenOkPaths.add(pathKey);
+            if (identityKey !== undefined) seenOkPaths.add(identityKey);
             return;
           }
           unattributedByPath.set(pathKey, identityKey ?? "");
+          seenOkPaths.add(pathKey);
+          if (identityKey !== undefined) seenOkPaths.add(identityKey);
           unattributedTempFiles += 1;
           return;
         }
-        const key = entry.outcome === "ok" ? (identityKey ?? pathKey) : `${entry.outcome}:${identityKey ?? pathKey}`;
-        if (seenOkPaths.has(key)) return;
+        if (seenOkPaths.has(pathKey) || (identityKey !== undefined && seenOkPaths.has(identityKey))) return;
         // Record the dedupe key only after the audit line lands: a refused line
         // keeps the file in this scope, so a second scope must retry the audit
         // (and attribution) instead of deduping it away unaudited.
@@ -538,7 +541,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           path: entry.path,
           bytes: entry.bytes,
         });
-        seenOkPaths.add(key);
+        seenOkPaths.add(pathKey);
+        if (identityKey !== undefined) seenOkPaths.add(identityKey);
       };
       const sweptFull = sweepOrphanTempFiles(fullRoots.roots, {
         now: deps.now(),
@@ -556,17 +560,19 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // F-3: a throwing clock here spends the bounded budget (0ms path below),
       // preserving the full sweep's results instead of aborting to the outer catch.
       let boundedNow: number;
-      try { boundedNow = deps.monotonicNow(); } catch { boundedNow = deadline; }
+      let boundedClockThrew = false;
+      try { boundedNow = deps.monotonicNow(); } catch { boundedClockThrew = true; boundedNow = deadline; }
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - boundedNow));
       // Reserve at least 1ms for audit reconciliation after the bounded sweep.
       // F-6: any remaining millisecond runs the bounded scope (at least
       // 1ms); only a fully spent budget (0ms) synthesizes truncation.
       const boundedDeadlineMs = boundedRemainingMs < 1 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor((boundedRemainingMs - 1) / 2)));
-      const boundedDeadlineAt = boundedNow + boundedDeadlineMs;
+      const boundedDeadlineAt = Math.min(boundedNow + boundedDeadlineMs, Math.max(boundedNow, deadline - 1));
       const sweptBounded =
         boundedRoots.length === 0 || boundedDeadlineMs === 0
-          ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedRoots.length > 0 && boundedDeadlineMs === 0 ? ["STARTUP_BUDGET_EXCEEDED"] : []) as readonly ErrorCode[] }
+          ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedRoots.length > 0 && boundedDeadlineMs === 0 ? (boundedClockThrew && sweptFull.truncated ? [] : ["STARTUP_BUDGET_EXCEEDED"]) : []) as readonly ErrorCode[] }
           : sweepOrphanTempFiles(boundedRoots, {
+              // (bounded scope) deadlineAt above reserves the audit share
               now: deps.now(),
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
               ownerUid,
