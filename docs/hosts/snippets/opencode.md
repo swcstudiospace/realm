@@ -42,7 +42,7 @@ Each command prints one JSON line. `install` and `uninstall` print `{ id, status
 of `planned`, `installed`, `noop` or `removed` and each action `{ path, action, bytes }` (`path` relative to the config
 home, no content). `status` prints `{ id, status, entries, launch }`: each entry is a path and one of `ok`, `drifted`
 (the file parses and the owned entry differs or is absent), `missing` (the recorded file is gone) or `unreadable` (a
-symlink, a file over 1 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
+symlink, a JSON file over 16 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
 `on-path` or `not-on-path` and says whether `realm` resolves on the `PATH` that `realm host status` sees, which is not
 necessarily OpenCode's own.
 
@@ -117,7 +117,7 @@ build lists the V1 entry; that OpenCode's start timeout outlasts a cold first bo
   comments out, or put the entry in by hand from the fence above. `opencode.jsonc` is never read or changed. Because
   OpenCode merges `opencode.json` and `opencode.jsonc` in one directory, a missing `opencode.json` is created beside an
   existing `opencode.jsonc`; which of the two wins for a same-named server is not documented (OQ-24-07).
-- A file over 1 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
+- A JSON file over 16 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
   `concurrent-change`: run it again (residual R-24-02).
 - Only the global file is written. Project scope, `/etc/opencode` and `OPENCODE_CONFIG_DIR` are never written.
 

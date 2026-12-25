@@ -11,36 +11,32 @@
 //   - ctx.cwd selects the workspace; ctx.ui.setWidget paints the status in the additional-UI region
 //     (ADR-0002, US-113): the under-bar ctx.ui.setStatus surface is never used after the merge.
 //   - Managed timers are cleared by the host at shutdown and by the plugin when it ends the session.
-//   - pi.registerCommand registers retry; pi.registerTool registers the ten Realm tools. When the
+//   - pi.registerCommand registers retry; pi.registerTool registers the Realm tools. When the
 //     persisted toggle (bounds.enabled, ADR-0001) is off, the plugin registers 0 tools and paints 0 times.
 //   - getAllTools/getActiveTools/setActiveTools maintain the fail-closed allowlist.
-// bash remains on the allowlist and the tool_call backstop refuses it. Neither removal nor
+// bash on the allowlist is the Realm bash, which runs in the realm (src/omp/tools.ts). Neither removal nor
 // the hook covers every host path (OQ-P5-02). The host fails closed on hook errors or timeouts.
 // One status item carries label, reason and time (P5-D5); changes are polled without a push channel.
 // The daemon owns policy; the startup budget default (BOOT_BOUNDS.startupBudgetMs in src/host/boot.ts) mirrors its default. Bounded
 // re-attach adds no handshake (O4). Every bound, code list, the sub-state table and the jitter function live in src/host/boot.ts.
 
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
-import type { MutationDenyCode } from "../core/policy.js";
 import type { DaemonClient, DaemonStatus } from "../daemon/client.js";
 import { SentRequestError } from "../daemon/channel.js";
 import type { PolicyMode } from "../contract/validate.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import {
-  PASS_THROUGH_HOST_TOOLS,
-  isPluginToolAllowed,
-  REALM_WRITE_NAME,
-  REALM_EDIT_NAME,
-  REALM_ROLLBACK_NAME,
-  REALM_CHECKPOINT_CREATE_NAME, REALM_CHECKPOINT_RESTORE_NAME,
+  planHostTools,
   REALM_TOOL_NAMES,
   realmToolDefinitions,
+  sameToolNames,
   type DaemonCall,
+  type HostPosture,
   type HostToolDefinition,
 } from "./tools.js";
+import { armTimer, codeOfError, disarmTimer, guardHostToolCall, readStatus, reassertLastMode, reportLinkLoss } from "./guard.js";
 import {
   BOOT_BOUNDS,
-  backstopVerdict,
   equalJitterDelayMs,
   isLinkLostCode,
   isRetryableAttachCode,
@@ -51,11 +47,12 @@ import {
 } from "../host/boot.js";
 import { hostToolSetOf, modeOf, setHostMode, type HostToolSet } from "./host-tools.js";
 import { nowIso, notifyPaintTransition, paint, paintError, paintRefusal, paintSandboxOff, paintStatusRead, shownBySession } from "./status-render.js";
+export { guardHostToolCall, GUARDED_HOST_TOOLS } from "./guard.js";
 import { LIFECYCLE_CONTRACT_VERSION } from "../core/lifecycle-contract.js";
 
 // Status rendering lives in ./status-render.js (extracted to keep this module under the size
 // ratchet); the names below stay importable from here, unchanged.
-export { REALM_STATUS_KEY, REALM_WIDGET_KEY, PLUGIN_TOGGLE_WIDGET_KEY, renderRealmStatus, paintToggleOnce } from "./status-render.js";
+export { REALM_STATUS_KEY, REALM_WIDGET_KEY, PLUGIN_TOGGLE_WIDGET_KEY, renderRealmStatus } from "./status-render.js";
 
 // ---- Verified host surface (minimal structural reads) ----------------------
 // Each interface names only members the plugin calls. A richer host object is
@@ -138,11 +135,20 @@ export interface RealmPluginOptions {
   // Starts the registration in sandbox-off (P105): the edge sets it from REALM_OMP_SANDBOX=off or the marker file. Absent, the plugin
   // starts sandboxed, as before. A sandbox-off session attaches nothing and polls nothing until /realm-on or /realm-up.
   readonly startSandboxOff?: boolean;
+  // The operator's sandbox switch, shared by every registration that receives the same object. Omp runs the extension factory again
+  // for each subagent, so the edge hands all of them one object. Absent, this registration has its own.
+  readonly sandboxSwitch?: SandboxSwitch;
   // Plugin tool patterns kept callable in fail-closed mode (P107). Absent, the MCP tools (`mcp__*`) only. The edge builds this from REALM_OMP_ALLOW_TOOLS.
   readonly pluginTools?: readonly string[];
   // Sends `down` for the workspace to the daemon (the /realm-down command). Rejects with the daemon's catalogue code. Absent, the
   // command refuses and the sandbox stays as it is. The plugin reads no socket itself: the edge builds this.
   readonly bringDown?: (workspaceRoot: string) => Promise<void>;
+}
+
+// What the operator last chose with /realm-off, /realm-down, /realm-on or /realm-up: true is off, false is on, null is no choice yet,
+// so startSandboxOff decides.
+export interface SandboxSwitch {
+  operator: boolean | null;
 }
 
 // What one settled attach reports: the state the daemon reported, or the catalogue code that failed it. Never a path or daemon text.
@@ -221,38 +227,8 @@ const REALM_ON_COMMAND = "realm-on";
 // the plugin (bounds.enabled false returns before any handler exists, AC-37); the off line stays as-is.
 export const PLUGIN_TOGGLE_TARGET = Object.freeze({ widthPx: 48, heightPx: 28 });
 export function pluginToggleLine(enabled: boolean): string {
-  return enabled ? `Realm plugin on — ${String(REALM_TOOL_NAMES.length)} tools registered` : "Realm plugin off — 0 tools registered, status hidden";
-}
-
-// The guarded host-tool name: edit. Since Phase 91 the Realm edit shares that name and, registered as an extension
-// tool, replaces the built-in edit (spike S1), so a model edit call is the Realm edit: the guard below treats it like
-// the Realm write (never hidden, daemon decides) once a session exists. This list therefore only bites on the
-// no-session path, where an edit call is refused before any daemon exists. The Realm write likewise replaces the
-// built-in write (spike S1), reaches the daemon in every state, and the daemon decides it
-// (advisory: the write lands with its warning; fail-closed: refused). The names in PASS_THROUGH_HOST_TOOLS pass the guard; in
-// fail-closed mode the backstop refuses every other tool name.
-export const GUARDED_HOST_TOOLS: readonly string[] = Object.freeze(["edit"]);
-
-// ---- Managed timers ----------------------------------------------------------
-// Every timer the plugin arms goes through these two helpers, so the session can clear them all.
-// onExpiry runs when the timer fires; onEnd runs when the session ends first, so a pending wait
-// settles instead of hanging after shutdown.
-
-function armTimer(session: ActiveSession, ms: number, onExpiry: () => void, onEnd: () => void): unknown {
-  const handle: unknown = session.ctx.setTimeout(() => {
-    session.timers.delete(handle);
-    onExpiry();
-  }, ms);
-  session.timers.set(handle, onEnd);
-  return handle;
-}
-
-// Clears a timer whose wait has settled. A handle already fired or cleared is not in the map, so
-// it is never cleared twice.
-function disarmTimer(session: ActiveSession, handle: unknown): void {
-  if (session.timers.delete(handle)) {
-    session.ctx.clearTimer(handle);
-  }
+  // The Realm tools and the Realm bash.
+  return enabled ? `Realm plugin on — ${String(REALM_TOOL_NAMES.length + 1)} tools registered` : "Realm plugin off — 0 tools registered, status hidden";
 }
 
 // Moves the sub-state when the move is legal. An illegal move is refused, named in a notice, and applies nothing.
@@ -276,19 +252,6 @@ function cancelWait(session: ActiveSession): void {
   if (session.wait !== null) {
     disarmTimer(session, session.wait.handle);
     session.wait = null;
-  }
-}
-
-// The catalogue code of a failed call. A failure that is not a RealmError reads as a daemon that did not answer, as refusalOf does.
-function codeOfError(error: unknown): string {
-  return error instanceof RealmError ? error.code : "REALM_NOT_ACTIVE";
-}
-
-// Reports a loss of the client the session holds. A failure from a client the session no longer holds is ignored, so a stale
-// failure never tears down a newer link.
-function reportLinkLoss(session: ActiveSession, code: string, isCurrent: () => boolean): void {
-  if (session.onLinkLost !== null && isLinkLostCode(code) && isCurrent()) {
-    session.onLinkLost(code);
   }
 }
 
@@ -361,10 +324,11 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
   // after shutdown, or after a newer attach started, releases its client and paints nothing.
   let live: ActiveSession | null = null;
   let attempt = 0;
-  // Whether the sandbox is switched off (P105). It belongs to the registration, not to one session: the host tool set it restores is
-  // shared by every session of the process, so a new session starts the way the last one left it. Only an explicit operator action
-  // changes it (the load-time opt-out, /realm-off, /realm-down, /realm-on, /realm-up); a daemon failure or an external `realm down` never does.
-  let sandboxOff = options.startSandboxOff === true;
+  // Whether the sandbox is switched off (P105). It belongs to the process, not to one session: a new session and a subagent start the
+  // way the operator last left it. Only an explicit operator action changes it (the load-time opt-out, /realm-off, /realm-down,
+  // /realm-on, /realm-up); a daemon failure or an external `realm down` never does.
+  const sandboxSwitch: SandboxSwitch = options.sandboxSwitch ?? { operator: null };
+  const isOff = (): boolean => sandboxSwitch.operator ?? options.startSandboxOff === true;
   // The re-attach policy, or null while re-attach is off (the default). The plugin reads no environment: the edge passes the switch.
   const reattachOption = options.reattach;
   const reattach = reattachOption !== undefined && reattachOption.enabled ? { random: reattachOption.random } : null;
@@ -731,7 +695,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (session === null) {
       return "realm not started";
     }
-    if (session.sandboxOff) {
+    if (isOff()) {
       return "realm sandbox is OFF; run /realm-on to use the realm";
     }
     return rebind(session, "retry");
@@ -741,7 +705,8 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
   const armPoll = (session: ActiveSession): void => {
     session.poll = {
       handle: session.ctx.setInterval(() => {
-        runDetached(session, repaint(session));
+        // A switch changed by another registration is followed here too: a removed built-in can never trigger tool_call.
+        runDetached(session, followSwitch() ?? repaint(session));
       }, bounds.statusPollMs),
     };
   };
@@ -752,7 +717,6 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
   // catalogue code that stopped the restore, or null when the host tool set read back as restored. Calling it again re-runs the restore.
   const settleOff = async (session: ActiveSession): Promise<string | null> => {
     attempt += 1;
-    sandboxOff = true;
     session.sandboxOff = true;
     cancelWait(session);
     if (session.poll !== null) {
@@ -766,7 +730,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     session.link = "off";
     paintSandboxOff(session);
     try {
-      await setHostMode(session.tools, "advisory", () => live === session && session.sandboxOff);
+      await setHostMode(session.tools, "off", () => live === session && session.sandboxOff);
       return null;
     } catch (error: unknown) {
       return codeOfError(error);
@@ -776,7 +740,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
   // Leaves sandbox-off: the next attach re-applies the daemon's mode, fail-closed removal included. The link goes to "failed", the one
   // sub-state the table lets an attach leave without a wait, so the shared rebind path runs unchanged.
   const leaveOff = (session: ActiveSession): void => {
-    sandboxOff = false;
+    sandboxSwitch.operator = false;
     session.sandboxOff = false;
     session.link = reattach === null ? "off" : "failed";
     if (session.poll === null) {
@@ -784,7 +748,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     }
   };
 
-  const OFF_DONE = "realm sandbox OFF: host tools restored and no longer refused; Realm tools refuse with REALM_SANDBOX_OFF; /realm-on returns to the sandbox";
+  const OFF_DONE = "realm sandbox OFF: host tools restored and no longer refused; read, write and bash run natively and the other Realm tools refuse with REALM_SANDBOX_OFF; /realm-on returns to the sandbox";
   const offReply = (failure: string | null): string =>
     failure === null ? OFF_DONE : `realm sandbox OFF, but the host tools could not be restored (${failure}); run /realm-off again`;
 
@@ -794,6 +758,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (session === null) {
       return "realm not started";
     }
+    sandboxSwitch.operator = true;
     return offReply(await settleOff(session));
   };
 
@@ -804,7 +769,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (session === null) {
       return "realm not started";
     }
-    if (session.sandboxOff) {
+    if (isOff()) {
       return "realm sandbox is already OFF; run /realm-on to use the realm";
     }
     const bringDown = options.bringDown;
@@ -819,6 +784,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (live !== session) {
       return "realm down superseded";
     }
+    sandboxSwitch.operator = true;
     const failure = await settleOff(session);
     return failure === null ? `realm down: ${OFF_DONE}` : `realm down: ${offReply(failure)}`;
   };
@@ -830,7 +796,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (session === null) {
       return "realm not started";
     }
-    if (!session.sandboxOff) {
+    if (!isOff()) {
       return "realm sandbox is already ON";
     }
     leaveOff(session);
@@ -842,7 +808,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     if (session === null) {
       return "realm not started";
     }
-    if (session.sandboxOff) {
+    if (isOff()) {
       leaveOff(session);
     }
     return rebind(session, "up");
@@ -856,7 +822,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       ctx,
       attachedCwd: ctx.cwd,
       tools: hostTools,
-      sandboxOff,
+      sandboxOff: isOff(),
       client: null,
       mode: null,
       timers: new Map(),
@@ -872,7 +838,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       },
     };
     live = session;
-    if (sandboxOff) {
+    if (session.sandboxOff) {
       // A session that starts in sandbox-off arms no poll and attaches nothing; it only restores whatever an earlier session removed.
       ctx.ui.notify("realm sandbox OFF at session start; /realm-on to use the realm");
       runDetached(
@@ -886,6 +852,12 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       return;
     }
     armPoll(session);
+    // The Realm tools that register inactive are switched on now, not after the attach, so the first turn already has them.
+    const active = pi.getActiveTools();
+    const plan = planHostTools("start", pi.getAllTools().map((tool) => tool.name), active, hostTools.removed, hostTools.plugins);
+    if (!sameToolNames(active, plan.wanted)) {
+      runDetached(session, setHostMode(hostTools, "start", () => live === session && !session.sandboxOff));
+    }
     // Detached: the handler returns while the attach runs, and the outcome paints itself.
     if (reattach === null) {
       runDetached(session, attachAndReport(session));
@@ -919,7 +891,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
   const callDaemon: DaemonCall = async (call) => {
     const session = live;
     const client = session?.client ?? null;
-    if (session !== null && session.sandboxOff) {
+    if (session !== null && isOff()) {
       // No Realm tool reaches the daemon while the sandbox is off, so nothing is written under the realm's name and none is refused as a lost link.
       throw makeRealmError("REALM_SANDBOX_OFF");
     }
@@ -943,11 +915,51 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
     }
     return outcome;
   };
-  for (const tool of realmToolDefinitions(callDaemon)) {
+  // Which calls the Realm read, write and bash hand to the native built-in they replace.
+  const posture = async (advisoryMatters: boolean): Promise<HostPosture> => {
+    if (isOff()) {
+      return "off";
+    }
+    const session = live;
+    // Native delegation under advisory needs a mode confirmed now, at execute time: an approval prompt can sit between the
+    // guard's read and this call. Anything but a fresh advisory falls through to the daemon's own decision. The tool set is
+    // left to the guard and the poll, so parallel calls never queue host tool changes here.
+    if (!advisoryMatters || session === null || session.client === null || session.mode !== "advisory") {
+      return "sandboxed";
+    }
+    const client = session.client;
+    try {
+      const status = await readStatus(session, bounds.guardStatusBudgetMs);
+      return live === session && session.client === client && status.mode === "advisory" ? "advisory" : "sandboxed";
+    } catch {
+      return "sandboxed";
+    }
+  };
+  for (const tool of realmToolDefinitions(callDaemon, posture, () => live?.attachedCwd ?? null)) {
     pi.registerTool(tool);
   }
 
-  pi.on("tool_call", (call) => guardHostToolCall(call.toolName, live, hostTools, bounds));
+  // Brings a session in step with a switch that another registration changed (a subagent and its parent share it). Null when
+  // there is nothing to do.
+  const followSwitch = (): Promise<unknown> | null => {
+    const session = live;
+    if (session === null || session.sandboxOff === isOff()) {
+      return null;
+    }
+    if (isOff()) {
+      return settleOff(session);
+    }
+    leaveOff(session);
+    runDetached(session, rebind(session, "on"));
+    return null;
+  };
+
+  pi.on("tool_call", (call) => {
+    const change = followSwitch();
+    return change === null
+      ? guardHostToolCall(call.toolName, live, hostTools, bounds)
+      : change.then(() => guardHostToolCall(call.toolName, live, hostTools, bounds));
+  });
 
   pi.registerCommand(REALM_RETRY_COMMAND, {
     description: "Retry the realm startup through the daemon attach path.",
@@ -1016,201 +1028,4 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
 // Registers the plugin and returns only the host tool set it shares, for a host or a test that reads what the plugin owes.
 export function registerRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptions): HostToolSet {
   return createRealmPlugin(pi, options).tools;
-}
-
-// ---- tool_call guard (OMP-05; P5-D6; OMPX-03 backstop) ----------------------
-// Residual risk (OQ-P5-02): the block holds inside the extension pipeline. The tool_call hook
-// returns { block: true } and the host fails closed on error or timeout. Any host path that
-// bypasses the extension pipeline (launch-time tool flags, SDK sessions, or a host that ignores the
-// hook) is NOT covered by this guard and must not be claimed as covered. Required mode is the
-// fail-closed policy mode (the default); advisory mode, set explicitly in the policy file, warns and lets the call through.
-//
-// The Realm tools pass the guard. read, list, exec and status reach the daemon, whose dispatcher waits out connecting and
-// runs the mutation gate. The Realm write reaches the daemon in every state (B1 to B3); checkpoint_create and checkpoint_restore
-// read the status here as the write does (to keep the host tool set in step); the daemon decides each call.
-//
-// Edit is the mutation check. It reads the daemon status: the state decides, and the mode decides a non-active state
-// (advisory warns, fail-closed blocks). It mirrors decideMutation (src/core/policy.ts) and the gate outcomes of
-// src/lifecycle/mutation-gate.ts; the mirror adds no rule of its own. Every other host tool reads the status too and is
-// decided by the mode it reports: fail-closed refuses it, advisory passes it. The backstop (OMPX-03) refuses every other
-// tool name in fail-closed mode and while no mode is known, with the catalogue code POLICY_DENIED. Removal is the primary control:
-// Omp refuses a removed tool before this hook runs. bash is the one built-in fail-closed keeps active, so this hook is what refuses
-// it, with a catalogue code Omp's own refusal lacks.
-//
-// The state comes from a daemon status read bounded by the guardStatusBudgetMs bound. When the status cannot be read, a guarded call
-// (edit) is refused in every mode (CR-01): the advisory allowance needs a reachable daemon, which an unreadable status does not
-// confirm. The Realm write, checkpoint_create and checkpoint_restore are refused under advisory and otherwise reach the daemon, which decides them. Any other host tool
-// whose status cannot be read is refused, because its mode is unconfirmed.
-
-export async function guardHostToolCall(
-  toolName: unknown,
-  session: ActiveSession | null,
-  tools: HostToolSet,
-  bounds: ResolvedBoot = BOOT_BOUNDS,
-): Promise<HostToolVerdict | undefined> {
-  if (typeof toolName !== "string") {
-    // A call the guard cannot classify is refused, never waved through (LOW-01).
-    return backstopVerdict(toolName, null, PASS_THROUGH_HOST_TOOLS);
-  }
-  if (isPluginToolAllowed(toolName, tools.plugins)) {
-    // An allowed plugin tool is out of the realm by the operator's choice (P107): the guard neither reads the daemon nor refuses it.
-    return undefined;
-  }
-  if (session === null) {
-    if (GUARDED_HOST_TOOLS.includes(toolName)) {
-      return { block: true, reason: "realm not started" };
-    }
-    return backstopVerdict(toolName, null, PASS_THROUGH_HOST_TOOLS);
-  }
-  if (session.sandboxOff) {
-    // The operator switched the sandbox off (P105): host tools run natively. The Realm tools that share a built-in's name still reach
-    // callDaemon, which refuses them with REALM_SANDBOX_OFF, so nothing is mistaken for a sandboxed write.
-    return undefined;
-  }
-  if (PASS_THROUGH_HOST_TOOLS.includes(toolName) && toolName !== REALM_WRITE_NAME && toolName !== REALM_EDIT_NAME && toolName !== REALM_ROLLBACK_NAME && toolName !== REALM_CHECKPOINT_CREATE_NAME && toolName !== REALM_CHECKPOINT_RESTORE_NAME) {
-    return undefined;
-  }
-  // Any other host tool is decided by the mode the daemon reports now, so the status is read here, not taken from an earlier read.
-  const client = session.client;
-  // The session can move to another client while this guard awaits (a retry, a reattach or a shutdown). Any verdict built on
-  // the earlier client is stale, so a moved session refuses the call with REALM_NOT_ACTIVE instead.
-  const moved = (): boolean => session.client !== client;
-  const isCurrent = (): boolean => session.client === client;
-  let status: DaemonStatus;
-  try {
-    status = await readStatus(session, bounds.guardStatusBudgetMs);
-  } catch (error: unknown) {
-    if (moved()) {
-      return { block: true, reason: "REALM_NOT_ACTIVE" };
-    }
-    try {
-      await reassertLastMode(session, isCurrent);
-    } catch {
-      if (!moved()) {
-        paintRefusal(session, "POLICY_DENIED");
-      }
-      return { block: true, reason: "POLICY_DENIED" };
-    }
-    if (moved()) {
-      return { block: true, reason: "REALM_NOT_ACTIVE" };
-    }
-    if (client !== null) {
-      paintRefusal(session, codeOfError(error));
-    }
-    reportLinkLoss(session, codeOfError(error), isCurrent);
-    if ((toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME || toolName === REALM_CHECKPOINT_CREATE_NAME || toolName === REALM_CHECKPOINT_RESTORE_NAME) && session.mode !== "advisory") {
-      // Fail-closed never hides the Realm write, so the daemon decides it. With no client the daemon call is refused there (B2).
-      return undefined;
-    }
-    if (toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME || toolName === REALM_CHECKPOINT_CREATE_NAME || toolName === REALM_CHECKPOINT_RESTORE_NAME || GUARDED_HOST_TOOLS.includes(toolName)) {
-      // Advisory is the exception: its allowance needs a reachable daemon, which an unreadable status does not confirm.
-      return unreadableVerdict(error);
-    }
-    return { block: true, reason: "POLICY_DENIED" };
-  }
-  if (moved()) {
-    return { block: true, reason: "REALM_NOT_ACTIVE" };
-  }
-  try {
-    await setHostMode(tools, modeOf(status), isCurrent);
-  } catch {
-    // Verdict reason stays bare POLICY_DENIED (fails closed, terminal).
-    if (!moved()) {
-      paintRefusal(session, "POLICY_DENIED");
-    }
-    return { block: true, reason: "POLICY_DENIED" };
-  }
-  // setHostMode resolves without a change when its turn comes after the session moved, so the check runs again here.
-  if (moved()) {
-    return { block: true, reason: "REALM_NOT_ACTIVE" };
-  }
-  // The mode is published only once the tool set has taken it (P16 b): a refused change leaves the last published mode in place.
-  session.mode = status.mode;
-  paintStatusRead(session, status.snapshot);
-  if (toolName === REALM_WRITE_NAME || toolName === REALM_EDIT_NAME || toolName === REALM_ROLLBACK_NAME || toolName === REALM_CHECKPOINT_CREATE_NAME || toolName === REALM_CHECKPOINT_RESTORE_NAME) {
-    return undefined;
-  }
-  if (GUARDED_HOST_TOOLS.includes(toolName)) {
-    const verdict = stateVerdict(session, status.mode, status.snapshot.state);
-    if (verdict !== undefined) {
-      return verdict;
-    }
-  }
-  // Fail-closed refuses a tool outside the allowlist, edit included, even with an active realm. Advisory passes it.
-  return status.mode === "advisory" ? undefined : { block: true, reason: "POLICY_DENIED" };
-}
-
-// The realm cannot be read, so it counts as disconnected. The tool set still follows the last published mode, so a drift is
-// restored (P16 c). The Realm write is never hidden (B9).
-function reassertLastMode(session: ActiveSession, isCurrent: () => boolean): Promise<void> {
-  if (session.mode === null) {
-    return Promise.resolve();
-  }
-  return setHostMode(session.tools, session.mode, isCurrent);
-}
-
-// One status read under a managed timer. The timer expiry rejects with TOOL_TIMEOUT, so a hung
-// daemon can never hold the host's tool call. Session shutdown rejects with REALM_NOT_ACTIVE, so an
-// in-flight read never outlives its session.
-function readStatus(session: ActiveSession, budgetMs: number): Promise<DaemonStatus> {
-  const client = session.client;
-  if (client === null) {
-    return Promise.reject(makeRealmError("REALM_NOT_ACTIVE"));
-  }
-  return new Promise<DaemonStatus>((resolve, reject) => {
-    const timer = armTimer(
-      session,
-      budgetMs,
-      () => {
-        reject(makeRealmError("TOOL_TIMEOUT"));
-      },
-      () => {
-        reject(makeRealmError("REALM_NOT_ACTIVE"));
-      },
-    );
-    Promise.resolve()
-      .then(() => client.status())
-      .then(
-        (value) => {
-          disarmTimer(session, timer);
-          resolve(value);
-        },
-        (error: unknown) => {
-          disarmTimer(session, timer);
-          reject(error instanceof Error ? error : makeRealmError("REALM_NOT_ACTIVE"));
-        },
-      );
-  });
-}
-
-function unreadableVerdict(error: unknown): HostToolVerdict {
-  const code = error instanceof RealmError ? error.code : "REALM_NOT_ACTIVE";
-  return { block: true, reason: code };
-}
-
-function stateVerdict(
-  session: ActiveSession,
-  mode: PolicyMode,
-  state: StateSnapshot["state"],
-): HostToolVerdict | undefined {
-  if (state === "active") {
-    return undefined;
-  }
-  if (mode === "advisory") {
-    session.ctx.ui.notify(`realm is ${state}; the write proceeds under advisory policy`);
-    return undefined;
-  }
-  return { block: true, reason: denyCodeFor(state) };
-}
-
-function denyCodeFor(state: Exclude<StateSnapshot["state"], "active">): MutationDenyCode {
-  switch (state) {
-    case "unbound":
-      return "REALM_UNBOUND";
-    case "stopping":
-      return "REALM_STOPPING";
-    case "connecting":
-    case "error":
-      return "REALM_NOT_ACTIVE";
-  }
 }

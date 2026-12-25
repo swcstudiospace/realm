@@ -39,7 +39,7 @@ Each command prints one JSON line. `install` and `uninstall` print `{ id, status
 of `planned`, `installed`, `noop` or `removed` and each action `{ path, action, bytes }` (`path` relative to the home
 that holds the file, no content). `status` prints `{ id, status, entries, launch }`: each entry is a path and one of the
 states `ok`, `drifted` (the file parses and the owned entry differs or is absent), `missing` (the recorded file is
-gone) or `unreadable` (the file is a symlink, over 1 MiB, not valid UTF-8 or not valid JSON: a reinstall cannot fix
+gone) or `unreadable` (the file is a symlink, over 16 MiB, not valid UTF-8 or not valid JSON: a reinstall cannot fix
 that); `launch` is `on-path` or `not-on-path` and says whether the command `realm` resolves as an executable file in an
 absolute directory of the `PATH` that the `realm host status` process sees. It is not Claude's own `PATH` (a launcher or
 service may differ).
@@ -105,7 +105,7 @@ cold first boot of up to 230 s (OQ-24-06; no recipe writes a timeout).
 
 ## Known limits
 
-- A `~/.claude.json` over 1 MiB is refused as `unparseable`, and `status` says `unreadable`. Fallback: run the manual
+- A `~/.claude.json` over 16 MiB is refused as `too-large`, and `status` says `unreadable`. Fallback: run the manual
   command in the section above; it is the host's own writer.
 - Claude rewrites the file at any time. A change during install is refused as `concurrent-change` (`WRITE_NOT_ATOMIC`)
   and nothing is lost: run the command again. The window between the final hash check and the rename cannot be closed

@@ -192,7 +192,7 @@ export async function runAnchor(args: AnchorArgs, deps: AnchorRunDeps): Promise<
     return { exitCode: 0, stdout: `${JSON.stringify(out)}\n`, stderr: "" };
   } catch (error) {
     if (error instanceof AnchorError) {
-      return { exitCode: 1, stdout: "", stderr: `realm anchor: ${error.message} (${error.code})\n` };
+      return { exitCode: 1, stdout: `${error.code}\n`, stderr: `realm anchor: ${error.message} (${error.code})\n` };
     }
     throw error;
   }
@@ -214,7 +214,7 @@ export function runAnchorKey(deps: { readonly stateDir: string }): AnchorRunResu
     return { exitCode: 0, stdout: `${JSON.stringify(out)}\n`, stderr: "" };
   } catch (error) {
     if (error instanceof AnchorError) {
-      return { exitCode: 1, stdout: "", stderr: `realm anchor key: ${error.message} (${error.code})\n` };
+      return { exitCode: 1, stdout: `${error.code}\n`, stderr: `realm anchor key: ${error.message} (${error.code})\n` };
     }
     throw error;
   }

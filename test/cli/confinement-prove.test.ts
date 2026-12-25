@@ -16,6 +16,7 @@ import {
   type ConfinementProofInput,
 } from "../../src/core/confinement-proof.js";
 import type { ControlReply, ControlRequest } from "../../src/daemon/channel.js";
+import { DaemonAbsentError } from "../../src/daemon/channel.js";
 import { selectionOf } from "../../src/daemon/client.js";
 
 const GITHUB = { host: "github.com", port: 443 };
@@ -88,7 +89,7 @@ function parsed(text: string): Record<string, unknown> {
   return JSON.parse(text) as Record<string, unknown>;
 }
 
-const ABSENT = (): Promise<ControlReply> => Promise.reject(Object.assign(new Error("connect ENOENT"), { code: "ENOENT" }));
+const ABSENT = (): Promise<ControlReply> => Promise.reject(new DaemonAbsentError());
 
 void test("E16: a PASS proof from the daemon is printed as a summary and exits 0, asking for the workspace's session", async (t) => {
   const s = scratch(t, answers(PASS));
@@ -124,33 +125,31 @@ void test("E16: a reply that is not a proof that verifies is refused before anyt
   const tampered = { ...PASS, sessionId: "pffffffffffff" };
   for (const reply of [tampered, { not: "a proof" }, null, "PASS"]) {
     const s = scratch(t, answers(reply));
-    assert.deepEqual(await runConfinementCommand(["prove"], s.deps), { exitCode: 1, stdout: "", stderr: "realm confinement: SCHEMA_INVALID\n" });
+    assert.deepEqual(await runConfinementCommand(["prove"], s.deps), { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: "realm confinement: SCHEMA_INVALID\n" });
   }
 });
 
 void test("E16: a daemon refusal is reported with its code and no local proof stands in for it", async (t) => {
   const s = scratch(t, (request) => Promise.resolve({ id: request.id, error: { code: "POLICY_DENIED" } }));
-  assert.deepEqual(await runConfinementCommand(["prove"], s.deps), { exitCode: 1, stdout: "", stderr: "realm confinement: POLICY_DENIED\n" });
+  assert.deepEqual(await runConfinementCommand(["prove"], s.deps), { exitCode: 1, stdout: "POLICY_DENIED\n", stderr: "realm confinement: POLICY_DENIED\n" });
   assert.equal(s.sent.length, 1);
 });
 
 void test("E16: with no daemon the proof is built from the policy file and every live item is unproven, never PASS", async (t) => {
-  for (const rejection of [{ code: "ENOENT" }, { code: "ECONNREFUSED" }]) {
-    const s = scratch(t, () => Promise.reject(Object.assign(new Error("connect"), rejection)));
-    const result = await runConfinementCommand(["prove", "--json"], s.deps);
-    assert.equal(result.exitCode, 1);
-    const proof = JSON.parse(result.stdout) as ConfinementProof;
-    assert.equal(verifyConfinementProof(proof).accepted, true);
-    assert.equal(proof.verdict, "UNPROVEN");
-    assert.equal(proof.sessionId, selectionOf(s.dir).sessionId);
-    assert.equal(proof.issuedAt, NOW.toISOString());
-    assert.equal(proof.imageDigest, "a".repeat(64));
-    const byId = Object.fromEntries(proof.checks.map((check) => [check.id, `${check.status}:${check.detail}`]));
-    assert.equal(byId["sandbox"], "unproven:no-daemon");
-    assert.equal(byId["egress"], "unproven:no-live-session");
-    assert.equal(byId["break-glass"], "unproven:no-daemon");
-    assert.equal(byId["comparison"]?.startsWith("pass:"), true);
-  }
+  const s = scratch(t, ABSENT);
+  const result = await runConfinementCommand(["prove", "--json"], s.deps);
+  assert.equal(result.exitCode, 1);
+  const proof = JSON.parse(result.stdout) as ConfinementProof;
+  assert.equal(verifyConfinementProof(proof).accepted, true);
+  assert.equal(proof.verdict, "UNPROVEN");
+  assert.equal(proof.sessionId, selectionOf(s.dir).sessionId);
+  assert.equal(proof.issuedAt, NOW.toISOString());
+  assert.equal(proof.imageDigest, "a".repeat(64));
+  const byId = Object.fromEntries(proof.checks.map((check) => [check.id, `${check.status}:${check.detail}`]));
+  assert.equal(byId["sandbox"], "unproven:no-daemon");
+  assert.equal(byId["egress"], "unproven:no-live-session");
+  assert.equal(byId["break-glass"], "unproven:no-daemon");
+  assert.equal(byId["comparison"]?.startsWith("pass:"), true);
 });
 
 void test("E16: --verify checks a saved proof offline: a sound one is accepted, a tampered or malformed one is refused", async (t) => {
@@ -169,10 +168,12 @@ void test("E16: --verify checks a saved proof offline: a sound one is accepted, 
   const tampered = await runConfinementCommand(["prove", "--verify", save("tampered.json", { ...UNPROVEN, verdict: "PASS" })], s.deps);
   assert.equal(tampered.exitCode, 1);
   assert.equal(parsed(tampered.stdout)["reason"], "digest-mismatch");
-  for (const bad of [save("bad.json", "{"), save("shape.json", { not: "a proof" }), join(s.dir, "missing.json")]) {
-    const result = await runConfinementCommand(["prove", "--verify", bad], s.deps);
-    assert.equal(result.exitCode, 1);
-    assert.equal(result.stdout === "" || parsed(result.stdout)["accepted"] === false, true);
+  const shape = await runConfinementCommand(["prove", "--verify", save("shape.json", { not: "a proof" })], s.deps);
+  assert.equal(shape.exitCode, 1);
+  assert.equal(parsed(shape.stdout)["accepted"], false);
+  for (const unreadable of [save("bad.json", "{"), join(s.dir, "missing.json")]) {
+    const result = await runConfinementCommand(["prove", "--verify", unreadable], s.deps);
+    assert.deepEqual(result, { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: "realm confinement: SCHEMA_INVALID\n" });
   }
   assert.deepEqual(s.sent, [], "verification contacts no daemon");
 });

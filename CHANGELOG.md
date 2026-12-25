@@ -4,6 +4,58 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.66] - 2026-12-25
+
+### Fixed
+- fix(cli)!: opt-in host wiring, consistent CLI contract and per-host binding receipts (#481) (570e930b)
+- fix(muse-ssh)!: grant confined startup config and refuse sessions the kernel cannot confine (#386) (b845c37b)
+- fix(tools)!: run host git confined under a daemon-owned repository configuration (#461) (4548e975)
+
+## [0.18.65] - 2026-12-25
+
+### Added
+- feat: add OpenWiki generation workflow (#485) (58247bcf)
+
+## [0.18.64] - 2026-12-24
+
+### Changed
+- No user-facing changes recorded.
+
+## [0.18.63] - 2026-12-24
+
+### Fixed
+- fix(omp)!: native pass-through when off, realm bash and fail-closed shim (#470) (bd764a91)
+
+## [0.18.62] - 2026-12-24
+
+### Maintenance
+- build(deps): move the docs site to a patched Vite (#483) (acca9230)
+
+## [0.18.61] - 2026-12-24
+
+### Fixed
+- fix(confinement): probe the Landlock unix CONNECT right instead of inferring it from the ABI (#462) (e55d4880)
+
+## [0.18.60] - 2026-12-24
+
+### Maintenance
+- ci(review): restore the five-bot review stages with admin dispositions (#480) (e77a76fb)
+
+## [0.18.59] - 2026-12-24
+
+### Maintenance
+- build(deps): refresh dev tooling and pull patched cross-spawn and minimatch (#473) (c7c3ee4c)
+
+## [0.18.58] - 2026-12-24
+
+### Fixed
+- fix(security): the review step ignores PR-supplied Bun config (#472) (75afe5ec)
+
+## [0.18.57] - 2026-12-24
+
+### Maintenance
+- ci(review): pin the reviewer that honours repository-admin finding dispositions (#471) (666255ac)
+
 ## [0.18.56] - 2026-12-20
 
 ### Maintenance

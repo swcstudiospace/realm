@@ -38,7 +38,7 @@ Each command prints one JSON line. `install` and `uninstall` print `{ id, status
 of `planned`, `installed`, `noop` or `removed` and each action `{ path, action, bytes }` (`path` relative to the config
 home, no content). `status` prints `{ id, status, entries, launch }`: each entry is a path and one of `ok`, `drifted`
 (the file parses and the owned entry differs or is absent), `missing` (the recorded file is gone) or `unreadable` (a
-symlink, a file over 1 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
+symlink, a JSON file over 16 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
 `on-path` or `not-on-path` and says whether `realm` resolves on the `PATH` that `realm host status` sees, which is not
 necessarily Cline's own.
 
@@ -92,7 +92,7 @@ does not launch them.
   `unreadable`). Realm's JSON engine is strict. Move the comments out, or put the entry in by hand.
 - A `realm` entry in the nested `transport` shape, or any other different `realm` value, is `foreign-content` (see
   above).
-- A file over 1 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
+- A JSON file over 16 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
   `concurrent-change`: run it again.
 - A drifted entry makes `realm host uninstall cline` refuse rather than guess: edit `mcpServers.realm` back to the fence
   above or delete it, then uninstall.

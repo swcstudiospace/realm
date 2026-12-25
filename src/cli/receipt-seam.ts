@@ -5,7 +5,7 @@
 // recorded does not hand out the verdict (the caller refuses), so an accepted presentation is always in the chain.
 
 import { appendAudit, type AuditEntryInput } from "../audit/log.js";
-import type { BindingReceipt } from "../core/binding-receipt.js";
+import { BINDING_RECEIPT_DEFAULT_HOST, type BindingReceipt } from "../core/binding-receipt.js";
 import type { EventEmitter } from "../events/emitter.js";
 import { createEventFabric, emitReceiptVerdict, type ReceiptVerdictReport } from "../events/fabric.js";
 import { newCorrelationId } from "../observe/ids.js";
@@ -36,7 +36,13 @@ function auditOf(deps: SeamRecordDeps): ((entry: AuditEntryInput) => void) | und
 // audit sink exists.
 export function appendSeamPair(
   deps: SeamRecordDeps,
-  line: { readonly sessionId: string; readonly tool: "binding.issue" | "binding.verify"; readonly refused: boolean; readonly digest: string | null },
+  line: {
+    readonly sessionId: string;
+    readonly tool: "binding.issue" | "binding.verify";
+    readonly refused: boolean;
+    readonly digest: string | null;
+    readonly host?: string | undefined;
+  },
 ): string | undefined {
   const correlationId = newCorrelationId();
   const audit = auditOf(deps);
@@ -46,7 +52,7 @@ export function appendSeamPair(
   const base = {
     sessionId: line.sessionId,
     tool: line.tool,
-    host: "muse-ssh",
+    host: line.host ?? BINDING_RECEIPT_DEFAULT_HOST,
     correlationId,
     ...(line.digest === null ? {} : { sha256: line.digest }),
   };
@@ -72,8 +78,9 @@ export function withSeamEvents(deps: SeamRecordDeps, emit: (events: EventEmitter
 
 // Records one presentation of a receipt: the audit pair, then the verdict event. Returns false when the audit chain refused, in
 // which case the caller refuses the presentation.
-export function recordSeamVerdict(deps: SeamRecordDeps, report: Omit<ReceiptVerdictReport, "correlationId">): boolean {
+export function recordSeamVerdict(deps: SeamRecordDeps, report: Omit<ReceiptVerdictReport, "correlationId">, host?: string): boolean {
   const correlationId = appendSeamPair(deps, {
+    host,
     sessionId: report.sessionId,
     tool: "binding.verify",
     refused: !report.accepted,
@@ -86,6 +93,15 @@ export function recordSeamVerdict(deps: SeamRecordDeps, report: Omit<ReceiptVerd
     emitReceiptVerdict(events, { ...report, correlationId });
   });
   return true;
+}
+
+// The host a presented value names, when it is a bounded id; for the audit line, as presentedDigestOf.
+export function presentedHostOf(value: unknown): string | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const host = (value as Partial<BindingReceipt>).host;
+  return typeof host === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(host) ? host : undefined;
 }
 
 // The digest a presented value carries when it has one, for the audit line: any 64-hex digest member, never the body.

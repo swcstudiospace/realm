@@ -227,6 +227,16 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   `shellEnabled` to `true` or to pass that argv form. Containment comes from
   the sandbox, not from this gate.
 
+## `allowUnrestrictedUnixSockets`
+
+- **Type:** `boolean`; no default (`src/core/policy.schema.json`, `Policy.allowUnrestrictedUnixSockets`).
+- **Effect:** `realm ssh-session` (muse-ssh) refuses with `POLICY_DENIED` on a kernel whose Landlock cannot
+  restrict unix-socket connect (ABI below 9, every kernel before Linux 7.1), because the confined agent could
+  then dial any unix socket the user can, the daemon control socket and container engine sockets included.
+  `true` accepts that reduced profile. **Such a session is not a host boundary:** the agent can run code
+  outside the confinement through those sockets (`systemd-run --user`, for example). The admission audit line
+  records `landlockConnect: false` and `hostBoundary: false`.
+
 ## `startupBudgetMs`
 
 - **Type:** `integer`, minimum 1, maximum 200000 (the `startupBudgetMs` property of
@@ -316,7 +326,7 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     (`src/capability/host-identity.ts`), created on first use.
   - `ttlSeconds`: `integer`, minimum 60, maximum 86400.
   - `profiles`: an object whose keys are host ids and whose values are arrays of
-    unique capability names. The host ids are exactly the 23 entries of
+    unique capability names. The host ids are exactly the 24 entries of
     `HOST_IDS` (`src/host/types.ts`). The capability names are exactly the six of
     the `mcp-config` ceiling (`integrationCeiling`, `src/host/capabilities.ts`):
     `daemon.attach`, `fs.read`, `fs.write`, `fs.list`, `exec.argv` and
@@ -668,8 +678,8 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     a phase; reading the phase never needs one) must also present a binding receipt, as `realm preflight` issues it
     (`realm confinement phase --to <phase> --receipt <receipt file>`, the frame member `bindingReceipt`), on top of the
     lease fence and the capability token. The daemon verifies it as every phase seam does
-    (`src/daemon/switch-receipt.ts`): signed by the daemon's anchor key, naming this workspace, session and the supported
-    host, inside its window with the 30 s leeway, naming the session's binding instance as it is now (a down and up, a
+    (`src/daemon/switch-receipt.ts`): signed by the daemon's anchor key, naming this workspace and session, carrying its host's
+    check set, inside its window with the 30 s leeway, naming the session's binding instance as it is now (a down and up, a
     reap, a reset recreate or a lease fence since issuance supersedes it), recorded in the daemon's own issuance register
     (a receipt the issuer has no record of is refused, and one older than its ttl plus the leeway on the monotonic clock
     is expired whatever the wall clock reads), and the session active. A switch with no
@@ -1185,7 +1195,7 @@ Example. The digest is a placeholder of 64 zeros. It is not a real image, and th
 
 ## realm init
 
-- Syntax: `realm init --image <name@sha256:64-hex-digest> [--workspace <absolute path>] [--state-dir <absolute path>]`. It runs before any config is read, because it writes the config. Each flag may appear once; an unknown flag, a repeated flag or a missing value is a usage error (exit 2).
+- Syntax: `realm init --image <name@sha256:64-hex-digest> [--workspace <absolute path>] [--state-dir <absolute path>] [--hosts]`. It runs before any config is read, because it writes the config. Each flag may appear once; an unknown flag, a repeated flag or a missing value is a usage error (exit 2).
 - `--image` is required. Realm does not look up a digest: pass the digest the driver runs (`REALM_DRIVER_SANDBOX_IMAGE`). A tag-only or malformed reference is refused, by the same rule as the runtime configuration loader.
 - `--workspace` defaults to the current directory. It must be an existing directory owned by this account; a symbolic link and `/` are refused.
 - `--state-dir` defaults to `$XDG_STATE_HOME/realm` when `XDG_STATE_HOME` is absolute, else `$HOME/.local/state/realm`. When neither base is absolute and the flag is absent, init refuses.
@@ -1201,6 +1211,7 @@ Example. The digest is a placeholder of 64 zeros. It is not a real image, and th
   - an existing config directory that is not an account-owned real directory, or a missing or non-directory parent;
   - a state directory inside the workspace (`POLICY_DENIED`), a workspace inside the state directory, or a config file inside the workspace;
   - a daemon socket path over 107 bytes (the control socket, the channel control socket or the ssh socket): pass a shorter `--state-dir`.
+- Host entries are opt-in. Without `--hosts`, init writes no host configuration (register hosts later with `realm host setup`). With `--hosts`, init registers Realm with every detected host among `muse-code`, `claude`, `codex`, `grok-build`, `hermes` and `omp`, one stderr line per host; a host that fails does not fail init. The entries launch the bare command `realm`, so `--hosts` is refused (`POLICY_DENIED`, nothing written) unless an executable `realm` is in an absolute `PATH` directory.
 - Output: on success, one JSON line on stdout with `config`, `policy`, `stateDir` and `mode` (`"fail-closed"`). A refusal prints its catalogue code on stdout and the reason on stderr.
 - Does not provision Podman, the OpenShell gateway, the host supervisor, the compute driver or the image. Those are outside this repository (`docs/integration/openshell.md`). Init does not check for them, and `realm up` still needs them.
 - Exit codes: 0 written; 1 a catalogue-coded refusal or write failure; 2 usage.

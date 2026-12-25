@@ -26,8 +26,8 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
-# Every job runs on a GitHub-hosted runner (ubuntu-24.04). The omega-ci self-hosted pool was removed from this repository's
-# workflows on 2026-11-16.
+# Both jobs produce or deploy the published site, so they always run on GitHub-hosted ubuntu-24.04; no variable selects
+# their runner.
 jobs:
   build:
     name: Build site
@@ -159,7 +159,7 @@ jobs:
         uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: dist/site
 
