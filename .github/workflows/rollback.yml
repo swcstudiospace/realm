@@ -23,8 +23,7 @@ concurrency:
   group: rollback
   cancel-in-progress: false
 
-# Every job runs on a GitHub-hosted runner (ubuntu-24.04). The omega-ci self-hosted pool was removed from this repository's
-# workflows on 2026-11-16.
+# This job holds write grants, so it always runs on GitHub-hosted ubuntu-24.04; no variable selects its runner.
 jobs:
   rollback:
     name: Mark release as prerelease and publish known-good docs

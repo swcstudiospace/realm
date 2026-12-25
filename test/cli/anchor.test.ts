@@ -254,7 +254,7 @@ void test("realm anchor fails as SCHEMA_INVALID before any RPC call when the ses
   const node = fakeNode();
   const result = await runAnchor(parsed(["--session", SESSION]), depsFor(stateDir, node, undefined));
   assert.equal(result.exitCode, 1);
-  assert.equal(result.stdout, "");
+  assert.equal(result.stdout, "SCHEMA_INVALID\n");
   assert.equal(result.stderr, "realm anchor: anchor graph id is not a safe id (SCHEMA_INVALID)\n");
   assert.deepEqual(node.methods, []);
   assert.deepEqual(node.urls, []);
@@ -266,7 +266,7 @@ void test("realm anchor fails with exitCode 1 and a stderr line when the session
   const node = fakeNode();
   const result = await runAnchor(parsed(["--session", SESSION]), depsFor(stateDir, node, undefined));
   assert.equal(result.exitCode, 1);
-  assert.equal(result.stdout, "");
+  assert.equal(result.stdout, "SCHEMA_INVALID\n");
   assert.equal(result.stderr, `realm anchor: no audit log exists for session ${SESSION} (SCHEMA_INVALID)\n`);
   assert.deepEqual(node.methods, []);
 });
@@ -276,7 +276,7 @@ void test("realm anchor fails with exitCode 1 and a stderr line when the audit f
   const node = fakeNode();
   const result = await runAnchor(parsed(["--session", SESSION]), depsFor(stateDir, node, undefined));
   assert.equal(result.exitCode, 1);
-  assert.equal(result.stdout, "");
+  assert.equal(result.stdout, "SCHEMA_INVALID\n");
   assert.equal(result.stderr, `realm anchor: audit log for session ${SESSION} has no lines (SCHEMA_INVALID)\n`);
   assert.deepEqual(node.methods, []);
 });
@@ -294,7 +294,7 @@ void test("realm anchor turns a failing audit read into exitCode 1 with a fixed 
   });
   assert.ok(attemptedPath !== undefined, "the injected reader was used");
   assert.equal(result.exitCode, 1);
-  assert.equal(result.stdout, "");
+  assert.equal(result.stdout, "SCHEMA_INVALID\n");
   assert.equal(result.stderr, `realm anchor: audit log for session ${SESSION} could not be read (SCHEMA_INVALID)\n`);
   assert.equal(result.stderr.includes(stateDir), false, "no host path in the output");
   assert.deepEqual(node.methods, []);
@@ -306,7 +306,7 @@ void test("realm anchor reports a directory where the audit file is expected as 
   const node = fakeNode();
   const result = await runAnchor(parsed(["--session", SESSION]), depsFor(stateDir, node, undefined));
   assert.equal(result.exitCode, 1);
-  assert.equal(result.stdout, "");
+  assert.equal(result.stdout, "PATH_ESCAPE\n");
   assert.equal(result.stderr, `realm anchor: audit log for session ${SESSION} is not a regular file (PATH_ESCAPE)\n`);
   assert.equal(result.stderr.includes(stateDir), false, "no host path in the output");
   assert.deepEqual(node.methods, []);
@@ -317,7 +317,7 @@ void test("realm anchor --publish without any key fails before any RPC call, nam
   const node = fakeNode({});
   const result = await runAnchor(parsed(["--session", SESSION, "--publish"]), depsFor(stateDir, node, undefined));
   assert.equal(result.exitCode, 1);
-  assert.equal(result.stdout, "");
+  assert.equal(result.stdout, "POLICY_DENIED\n");
   assert.equal(
     result.stderr,
     "realm anchor: no anchor key is configured; run realm anchor key --pubkey to create the daemon keypair and fund its pubkey with devnet SOL, or set REALM_ANCHOR_KEY_FILE (POLICY_DENIED)\n",
@@ -410,7 +410,7 @@ void test("realm anchor --publish refuses a non-devnet endpoint with exitCode 1,
   const node = fakeNode({ genesis: MAINNET_GENESIS });
   const result = await runAnchor(parsed(["--session", SESSION, "--publish"]), depsFor(stateDir, node, signing.keyFile));
   assert.equal(result.exitCode, 1);
-  assert.equal(result.stdout, "");
+  assert.equal(result.stdout, "POLICY_DENIED\n");
   assert.equal(
     result.stderr,
     "realm anchor: refusing to publish: the endpoint's genesis hash is not the expected cluster; nothing was sent (POLICY_DENIED)\n",

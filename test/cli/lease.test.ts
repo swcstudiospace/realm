@@ -8,6 +8,7 @@ import { runLeaseCommand } from "../../src/cli/lease.js";
 import { makeRealmError } from "../../src/core/errors.js";
 import { issueReapReceipt, reapReceiptDigest, type ReapReceipt } from "../../src/core/lease-contract.js";
 import type { ControlReply, ControlRequest } from "../../src/daemon/channel.js";
+import { DaemonAbsentError } from "../../src/daemon/channel.js";
 import { selectionOf } from "../../src/daemon/client.js";
 
 type LeaseDeps = Parameters<typeof runLeaseCommand>[1];
@@ -128,7 +129,7 @@ void test("E5: a daemon refusal exits 1 with its catalogue code on stdout; a mis
   assert.match(held.stderr, /^realm lease: /);
   const refused = await runLeaseCommand(["release", "--holder", "driver-b", "--token", "2", "--workspace", ws], deps({ id: 1, error: { code: "LEASE_STALE_TOKEN" } }).deps);
   assert.equal(refused.stdout, "LEASE_STALE_TOKEN\n");
-  const down = await runLeaseCommand(["status", "--workspace", ws], deps(Object.assign(new Error("connect ENOENT"), { code: "ENOENT" })).deps);
+  const down = await runLeaseCommand(["status", "--workspace", ws], deps(new DaemonAbsentError()).deps);
   assert.equal(down.exitCode, 1);
   assert.equal(down.stdout, "REALM_NOT_ACTIVE\n");
   const missing = await runLeaseCommand(["status", "--workspace", join(ws, "absent")], deps({ id: 1, result: {} }).deps);

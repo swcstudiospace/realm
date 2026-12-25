@@ -7,7 +7,7 @@
 //    nothing at all (no host file, no receipt, no audit line) and logs one plan event.
 //
 // Reads are async and bounded by withTimeout. The writes are synchronous (atomicWriteFile cannot be
-// interrupted by a timer), so the write phase is bounded by the file sizes (1 MiB cap per file)
+// interrupted by a timer), so the write phase is bounded by the file sizes (1 MiB cap per file, 16 MiB for a JSON host file)
 // rather than by a clock. No process.env, no Date.now() and no Math.random(): the context carries
 // `now` and `newCorrelationId`.
 
@@ -36,9 +36,12 @@ import {
   type PlannedChange,
 } from "./recipe.js";
 import { readReceipt, removeReceipt, serializeReceipt, writeReceipt, type Receipt, type ReceiptEntry, type ReceiptRead } from "./receipt.js";
-import { HOST_IDS, type HostId, type InstallRecipe } from "./types.js";
+import type { HostId, InstallRecipe } from "./types.js";
 
 export type HostOperation = HostOperationKind;
+
+// How far a JSON host file is read: a host's settings file (~/.claude.json) also holds its own state and passes 1 MiB.
+const MAX_JSON_FILE_BYTES = 16 * 1024 * 1024;
 
 export interface HostFileInfo {
   readonly isFile: boolean;
@@ -54,7 +57,7 @@ export interface HostFsReader {
   realpath(path: string): Promise<string | null>;
   lstat(path: string): Promise<HostFileInfo | null>;
   stat(path: string): Promise<HostFileInfo | null>;
-  // Reads a regular file without following a symlink. More than maxBytes is an unparseable refusal.
+  // Reads a regular file without following a symlink. More than maxBytes is a too-large refusal.
   readFile(path: string, maxBytes: number): Promise<Uint8Array>;
   readdir(path: string): Promise<readonly string[]>;
 }
@@ -112,12 +115,13 @@ export const defaultHostReader: HostFsReader = Object.freeze({
         throw makeRealmError("PATH_ESCAPE");
       }
       if (stats.size > maxBytes) {
-        throw new HostRefusal("unparseable");
+        throw new HostRefusal("too-large");
       }
-      const buffer = Buffer.alloc(maxBytes + 1);
-      const { bytesRead } = await handle.read(buffer, 0, maxBytes + 1, 0);
-      if (bytesRead > maxBytes) {
-        throw new HostRefusal("unparseable");
+      // Sized to the file, with one spare byte that shows it grew since the stat.
+      const buffer = Buffer.alloc(stats.size + 1);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      if (bytesRead > stats.size) {
+        throw new HostRefusal("concurrent-change");
       }
       return new Uint8Array(buffer.subarray(0, bytesRead));
     } finally {
@@ -166,6 +170,8 @@ export interface HostOperationRequest {
   // resolves the recipe's bare agent name through PATH before planning, so the forced
   // line and the receipt entry record the absolute path the confined spawn execs).
   readonly resolvedAgent?: string;
+  // The resolved absolute realm CLI path for the same install.
+  readonly resolvedCommand?: string;
 }
 
 export interface HostPlan {
@@ -252,7 +258,8 @@ export async function readHostFile(
   if (!info.isFile) {
     throw new HostRefusal("foreign-content");
   }
-  const bytes = await bounded(ctx, ctx.reader.readFile(target, MAX_FILE_BYTES));
+  // A JSON merge target is the host's whole settings file, which can grow far past what Realm itself writes (~/.claude.json).
+  const bytes = await bounded(ctx, ctx.reader.readFile(target, target.endsWith(".json") ? MAX_JSON_FILE_BYTES : MAX_FILE_BYTES));
   try {
     // ignoreBOM keeps a leading U+FEFF in the text (the default decoder drops it), so a BOM file is never rewritten without it.
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -309,6 +316,7 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
     (request.workspace !== undefined || request.keyLine !== undefined || request.resolvedAgent !== undefined)
       ? {
           ...declared,
+          command: request.resolvedCommand ?? declared.command,
           workspace: request.workspace ?? declared.workspace,
           keyLine: request.keyLine ?? declared.keyLine,
           ...(request.resolvedAgent === undefined
@@ -388,26 +396,6 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
       }
     }
   }
-  // The settings companion may supersede an entry another host's receipt owns:
-  // gather those receipts (an unreadable one simply cannot prove ownership).
-  let otherReceipts: readonly Receipt[] | undefined;
-  if (!uninstall && recipe.kind === "ssh-forced-command" && recipe.settings !== undefined) {
-    const others: Receipt[] = [];
-    for (const id of HOST_IDS) {
-      if (id === request.hostId) {
-        continue;
-      }
-      try {
-        const other = await readReceipt(ctx.stateDir, id, ctx.readTimeoutMs);
-        if (other !== null) {
-          others.push(other.receipt);
-        }
-      } catch {
-        continue;
-      }
-    }
-    otherReceipts = others;
-  }
   const plan = planRecipe(recipe, {
     operation: request.op,
     files,
@@ -415,7 +403,6 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
     listings,
     receipt: priorEntries,
     bundle: request.bundle,
-    ...(otherReceipts === undefined ? {} : { otherReceipts }),
   });
   const entries =
     supersedeForcedAbsPath !== null && prior !== null && recipe.kind === "ssh-forced-command"

@@ -22,9 +22,12 @@
 // The module reads no process.env: words arrive parsed, the socket path and the send function arrive in VerifyCleanDeps.
 
 import { readFileSync } from "node:fs";
+import type { HostIdentity } from "../capability/host-identity.js";
+import { attachCapability } from "../daemon/client.js";
+import { refusalResult } from "./outcome.js";
 import { auditAnchorOf } from "../audit/receipt-anchor.js";
 import { isCleanRoomReceiptShape, verifyCleanRoomReceipt, type CleanRoomReceipt } from "../core/clean-room-receipt.js";
-import { RealmError, makeRealmError } from "../core/errors.js";
+import { makeRealmError } from "../core/errors.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { selectionOf } from "../daemon/client.js";
 import { isCleanRoomSource, type CleanRoomSource } from "../session/clean-room-stage.js";
@@ -38,6 +41,9 @@ interface VerifyCleanDeps {
   readonly timeoutMs: number | undefined;
   // Test seam: reads a receipt file. Defaults to readFileSync.
   readonly readReceiptFile?: (path: string) => string;
+  // The SIWS signing identity of the --host the CLI attaches as, called only when a room names a host. Absent, the attach is
+  // bare, which a siws daemon refuses.
+  readonly loadSiwsIdentity?: (host: string) => HostIdentity;
 }
 
 const VERIFY_CLEAN_USAGE =
@@ -127,41 +133,33 @@ function parseVerifyCleanArgs(words: readonly string[]): VerifyCleanArgs | undef
 // The capability token of the host the CLI attaches as, or undefined when capability tokens are off. The token is held in this
 // call's closure only and is never printed.
 async function tokenFor(host: string, selection: ReturnType<typeof selectionOf>, deps: VerifyCleanDeps): Promise<string | undefined> {
-  const reply = await deps.send(deps.socketPath, { id: 1, method: "capability-attach", params: { selection, host } }, CONTROL_TIMEOUT_MS["capability-attach"]);
-  if (reply.error !== undefined) {
-    throw makeRealmError(reply.error.code, reply.error.causeCode);
-  }
-  const result: unknown = reply.result;
-  if (typeof result === "object" && result !== null && "mode" in result) {
-    if (result.mode === "off") {
-      return undefined;
-    }
-    if (result.mode === "enforce" && "token" in result && typeof result.token === "string") {
-      return result.token;
-    }
-  }
-  throw makeRealmError("SCHEMA_INVALID");
-}
-
-function refusal(error: unknown): CliResult {
-  if (error instanceof RealmError) {
-    return { exitCode: 1, stdout: `${error.code}\n`, stderr: `realm verify-clean: ${error.reason}\n` };
-  }
-  const code =
-    typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
-  const message = error instanceof Error ? error.message : "unknown failure";
-  if (code === "ENOENT" || code === "ECONNREFUSED") {
-    return { exitCode: 1, stdout: "REALM_NOT_ACTIVE\n", stderr: `realm verify-clean: ${message}\n` };
-  }
-  return { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: `realm verify-clean: ${message}\n` };
+  const { loadSiwsIdentity } = deps;
+  const granted = await attachCapability(
+    async (params) => {
+      const reply = await deps.send(deps.socketPath, { id: 1, method: "capability-attach", params }, CONTROL_TIMEOUT_MS["capability-attach"]);
+      if (reply.error !== undefined) {
+        throw makeRealmError(reply.error.code, reply.error.causeCode);
+      }
+      return reply.result;
+    },
+    { selection, host },
+    loadSiwsIdentity === undefined ? undefined : () => loadSiwsIdentity(host),
+  );
+  return granted?.token;
 }
 
 function runVerify(file: string, offline: boolean, deps: VerifyCleanDeps): CliResult {
+  let raw: string;
+  try {
+    raw = (deps.readReceiptFile ?? ((path) => readFileSync(path, "utf8")))(file);
+  } catch {
+    return { exitCode: 2, stdout: "", stderr: `realm verify-clean: the receipt file could not be read: ${file}\n` };
+  }
   let parsed: unknown;
   try {
-    parsed = JSON.parse((deps.readReceiptFile ?? ((path) => readFileSync(path, "utf8")))(file)) as unknown;
-  } catch (error: unknown) {
-    return refusal(error instanceof SyntaxError ? makeRealmError("SCHEMA_INVALID") : error);
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    return refusalResult("verify-clean", makeRealmError("SCHEMA_INVALID"));
   }
   const verdict = verifyCleanRoomReceipt(parsed);
   // The audit chain of the receipt's workspace session holds the result line the daemon wrote when it issued the receipt.
@@ -179,7 +177,7 @@ async function runRoom(args: Extract<VerifyCleanArgs, { mode: "run" }>, deps: Ve
   try {
     selection = selectionOf(args.workspace);
   } catch (error: unknown) {
-    return refusal(error);
+    return refusalResult("verify-clean", error);
   }
   try {
     const token = args.host === undefined ? undefined : await tokenFor(args.host, selection, deps);
@@ -221,7 +219,7 @@ async function runRoom(args: Extract<VerifyCleanArgs, { mode: "run" }>, deps: Ve
       stderr: reasons.length === 0 ? "" : `realm verify-clean: ${reasons.join("; ")}\n`,
     };
   } catch (error: unknown) {
-    return refusal(error);
+    return refusalResult("verify-clean", error);
   }
 }
 

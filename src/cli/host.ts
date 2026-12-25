@@ -1,8 +1,9 @@
-// realm host (HOST-07): list, detect, status, install, setup and uninstall for the 23 hosts of the plugin contract
+// realm host (HOST-07): list, detect, status, install, setup and uninstall for the 24 hosts of the plugin contract
 // (src/host), and token status and token rotate for the capability keyring (CAPT-08, D-32-12). The commands never need a
 // running daemon and never spawn a process. Arguments are parsed before
 // any file is read, so a usage error changes nothing. Exit codes follow the other subcommands: 0 success (one
-// JSON line on stdout), 1 a catalogue refusal (the code on stdout, a fixed reason on stderr), 2 a usage error.
+// JSON line on stdout), 1 a catalogue refusal (the code on stdout, a fixed reason on stderr) or a setup with a failed row (the
+// rows on stdout), 2 a usage error.
 //
 // detect needs no state directory. status, install and uninstall resolve it from the runtime config the way
 // `realm audit` does, because receipts, the audit chain and host.log live under it. No file content, config
@@ -409,6 +410,7 @@ async function runSetup(args: SetupArgs, ports: Ports): Promise<CliResult> {
     targets = detected;
   }
   const rows: unknown[] = [];
+  let failures = 0;
   for (const id of targets) {
     const adapter = adapterOf(id, ports);
     let installed: HostOperationDetail;
@@ -418,6 +420,7 @@ async function runSetup(args: SetupArgs, ports: Ports): Promise<CliResult> {
       const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
       const reason = error instanceof HostRefusal ? error.refusal : code;
       rows.push({ id, status: "failed", code, reason });
+      failures += 1;
       continue;
     }
     let verified: string;
@@ -427,15 +430,20 @@ async function runSetup(args: SetupArgs, ports: Ports): Promise<CliResult> {
       const code: ErrorCode = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
       const reason = error instanceof HostRefusal ? error.refusal : code;
       rows.push({ id, status: "failed", code, reason });
+      failures += 1;
       continue;
     }
     if (verified !== "installed") {
       rows.push({ id, status: "failed", code: "POLICY_DENIED", reason: "verify-failed", verified });
+      failures += 1;
       continue;
     }
     rows.push({ id, status: installed.outcome, actions: installed.actions.map((action) => ({ path: action.path, action: action.action, bytes: action.bytes })), verified });
   }
-  return success(rows);
+  if (failures === 0) {
+    return success(rows);
+  }
+  return { exitCode: 1, stdout: `${JSON.stringify(rows)}\n`, stderr: `realm host setup: ${String(failures)} host(s) failed\n` };
 }
 
 // The mode the policy sets for capability tokens, or unknown when the policy cannot be loaded: the policy-file doctor item

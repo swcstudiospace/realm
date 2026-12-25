@@ -1,7 +1,7 @@
 {
   "contract": "1.0.0",
   "flavor": "core",
-  "milestone": "v12.0 — The sandbox joins the loop",
+  "milestone": "v18.0 — Remote Muse connector",
   "phases": [
     {
       "number": "1",
@@ -335,9 +335,9 @@
     }
   ],
   "next": {
-    "command": "/gsd-discuss-phase",
-    "label": "Discuss the first phase",
-    "reason": "Project initialized — plan your first phase"
+    "command": "/gsd-progress --next",
+    "label": "Advance to the next step",
+    "reason": "Phase 86 of 88 · 69% · executing"
   },
-  "updated_at": "2026-12-04T15:12:55.195Z"
+  "updated_at": "2026-12-24T23:08:59.945Z"
 }

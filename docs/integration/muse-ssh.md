@@ -29,11 +29,21 @@ The conjunction, in order:
    the policy's workspace roots; pin discovery does not bypass that gate.
 3. The confinement ruleset builds and the Landlock launcher binary sits
    beside its module. Absent means refuse, never launch unconfined. The
-   Landlock ABI is probed from the host kernel, never assumed.
+   Landlock ABI is probed from the host kernel, never assumed. A kernel
+   that cannot restrict unix-socket connect (ABI below 9) is refused with
+   `POLICY_DENIED` unless the policy sets
+   `allowUnrestrictedUnixSockets` to `true`, and the session is then not a
+   host boundary (below).
 4. One audit admission line is appended.
 
 Only then is the agent spawned, confined, with every inherited `REALM_*`
 variable scrubbed from its environment. This verb never sends `down`.
+
+The agent gets two private per-session directories, removed when it exits:
+`TMPDIR`, the only temporary space it can write (not the shared `/tmp`), and
+`XDG_CONFIG_HOME`, which links the account's configuration files and holds
+its own `muse/settings.json` with the `muse-ssh` realm entry. The rules reach
+the launcher over an inherited descriptor, never through a file.
 
 Two command forms name the workspace:
 
@@ -45,18 +55,63 @@ Two command forms name the workspace:
   (see "Pin file" below). The entry supplies the process cwd; without
   one the pin form is a usage refusal and the explicit form is unaffected.
 
-The broker is the byte proxy between the confined agent and the daemon
+When the resolved agent is a Muse binary (`muse`, `muse-launcher` or
+`muse-bin*`), its confined argv carries the probe-skip flag `--disable-sandbox`,
+inserted by `ssh-session` at spawn, ahead of the caller's own args and
+never duplicated when the caller already passed it. Other agents are spawned
+with their arguments unchanged. Inside Landlock
+confinement the agent's inner bwrap probe cannot write `uid_map`
+(EACCES), so the probe is skipped; realm's Landlock rules remain the
+confinement for the session. The flag exists only on this confined
+muse-ssh path: the install recipe rendering and every unconfined host
+launch are unchanged.
+
+The broker relays between the confined agent and the daemon
 (Phase 101 revised, `src/cli/ssh-broker.ts`). The trusted `ssh-session`
 process listens on a per-session socket and, for every accepted
-connection, dials the daemon control socket and pipes the bytes both
-ways. Nothing is parsed: the daemon's per-frame capability gate stays
-the only protocol check. On Landlock ABI 5 or later the confined agent
-holds a unix CONNECT grant for the broker path only, never for the
-daemon socket, so the broker process, outside the confined tree, is the
-sole dialer of the daemon. Below ABI 5 there is no CONNECT leg and the
-broker is advisory only; the admission audit line records the probed ABI
-and `landlockConnect: false`, so the reduced profile is visible, never
-silent. A broker start failure fails the session closed.
+connection, dials the daemon control socket. It fails closed on requests:
+it reads them as control frames (one JSON object per line, at most 1 MiB)
+and forwards unchanged only what the agent's `realm mcp` or `realm acp`
+child sends for the session's own workspace:
+
+- `status`, `tool` and `capability-attach` (as host `muse-ssh`);
+- `up`, naming the workspace root only;
+- `lease` with `status`, `acquire`, `renew` or `release` (not `recover`);
+- `host-boot`, which names no workspace.
+
+Every other request, including `down`, `break-glass-approve`, any other
+control method and any request naming another workspace, never reaches the
+daemon. It is answered `POLICY_DENIED` when its id can be read, after the
+replies already owed, and the connection is closed; an unreadable or
+oversize line closes the connection without a reply. Daemon replies pass
+unchanged, and the daemon's per-frame capability gate still applies. Where the kernel can restrict unix-socket connect
+(Landlock ABI 9, Linux 7.1 or later, confirmed by a probe of the right
+itself) the confined agent holds a CONNECT grant for the broker path only,
+never for the daemon socket, so the broker process, outside the confined
+tree, is the sole dialer of the daemon; other unix sockets created outside
+the confined tree, by path, are refused. A broker start failure or a failed
+probe fails the session closed.
+
+On a kernel without that right (every kernel before 7.1) the session is
+refused with `POLICY_DENIED` unless the policy sets
+`allowUnrestrictedUnixSockets` to `true`. **A session accepted that way is
+NOT a host boundary.** There is no CONNECT leg, so the confined agent can
+reach the user's sockets, and through them run code outside the confinement
+(for example `systemd-run --user`, a container engine or the daemon
+socket). Its admission audit line records the probed ABI,
+`landlockConnect: false` and `hostBoundary: false`.
+
+On Landlock ABI 6 (Linux 6.12) or later the launcher also scopes signals
+and abstract unix sockets to the confined tree, with or without the CONNECT
+leg: the agent cannot signal a process outside it. Below ABI 6 it can, so
+every long-lived Realm host process ignores `SIGUSR1`, which would otherwise
+open the Node inspector; other Node processes of the same user are not
+protected there.
+
+The launcher sets `no_new_privs` before it applies the ruleset, which
+Landlock requires of an unprivileged process. Nothing in the session gains
+privilege through a setuid or file-capability binary, so `sudo` does not
+work inside it.
 
 ## Operator setup
 
@@ -78,19 +133,21 @@ server configuration or a global forced command.
    operator's.
 3. Explicit form via the installer: run
    `realm host install muse-ssh --workspace ABSOLUTE_PATH --key-line KEY_LINE`.
-   The installer writes the one `authorized_keys` line Realm owns, with
-   the absolute path to the `realm` binary resolved at install time and
-   the explicit `--workspace` forced command below. If `realm` is not
-   on PATH, install or link the binary first, or use its absolute path.
+   The installer writes the one `authorized_keys` line Realm owns: the
+   explicit `--workspace` form, with the absolute paths of `realm` and the
+   agent resolved from the installing shell's PATH (it refuses when `realm`
+   is not on it). The forced command runs in a shell, so these paths and
+   the workspace may hold only letters, digits and `_ / . , : = @ % + -`.
+   An interactive agent needs a terminal, so the line does not refuse pty.
 4. Pin form by hand: the installer writes only the explicit form, so a
    pin-form deployment is a hand-written line in `authorized_keys`:
 
    ```
-   command="realm ssh-session -- muse",no-port-forwarding,no-pty,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3... muse-ssh
+   command="/absolute/path/to/realm ssh-session -- muse",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAAC3... muse-ssh
    ```
 
-   Substitute the absolute path to the `realm` binary if it is not on
-   PATH, and the operator's own key. The forced command refuses anything
+   Substitute the absolute path to the `realm` binary (sshd's PATH usually
+   misses per-user installs) and the operator's own key. The forced command refuses anything
    else presented on that key.
 5. Policy roots: the workspace (explicit, empty-pin directory, or the
    path a pin names) must be covered by the policy's workspace roots.
@@ -138,8 +195,8 @@ not canonicalize refuses the session.
   default; reaching a tailnet service from inside the sandbox needs an
   exact `egressAllow` rule naming the literal tailnet address and port
   (see the `muse-ssh` snippet and `docs/policy-reference.md`). The
-  confined agent's only unix-socket CONNECT grant is the broker path on
-  ABI 5 or later. Tailnet peers, including the machine running the Muse
+  confined agent's only unix-socket CONNECT grant is the broker path,
+  where the kernel can restrict unix-socket connect. Tailnet peers, including the machine running the Muse
   app, are reachable from the host side of this flow, never from inside
   the sandbox unless an exact egress rule names them.
 - Residual, stated in the snippet and unchanged by the pin form:
@@ -149,6 +206,22 @@ not canonicalize refuses the session.
   the bound workspace root are allowed by design. Audit tamper by a
   same-uid process outside the confined tree remains possible; inside
   the tree Landlock denies write to the audit directory.
+- Terminal device: the confined agent holds read-write on the exact
+  `/dev/tty` device file (muse-ssh sessions only). Without it, the
+  agent's teardown open of its controlling terminal RDWR answers
+  Landlock EACCES and crashes the session, where ENXIO (no controlling
+  terminal) is tolerated. The grant names only that one device file —
+  never `/dev` and never a `/dev/pts` subtree — and the launcher skips
+  the rule when no terminal device can be opened at launch, so a host
+  without one still starts the session. Accepted risk, stated plainly:
+  a confined same-uid agent can write arbitrary bytes, escape
+  sequences included, to the user's terminal through this grant.
+  The grant carries no device ioctl: on Landlock ABI 5 or later a
+  `/dev/tty` opened inside the confinement refuses `TIOCSTI` and every
+  other terminal ioctl. The terminal descriptors the agent inherits
+  from the session, and hosts below ABI 5, are not covered by Landlock;
+  there only the kernel setting `dev.tty.legacy_tiocsti=0` blocks
+  keystroke injection.
 
 ## Verification checklist
 
@@ -157,7 +230,7 @@ not canonicalize refuses the session.
   exists. An install receipt alone never reads as active.
 - `~/.ssh/authorized_keys` holds exactly the intended forced line for
   the Muse key (explicit form from the installer, or the hand-written
-  pin-form line), with port forwarding, pty, agent forwarding, and X11
+  pin-form line), with port forwarding, agent forwarding, and X11
   forwarding refused.
 - A `.realm-muse-pin` sits in the intended workspace: empty if the
   folder itself is the workspace, or holding the single-line canonical
