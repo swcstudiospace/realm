@@ -146,11 +146,9 @@ export class SessionStore {
     // after the check cannot redirect the move.
     const quarantineViaSessions = join(PROC_FD_DIR, String(sessionsFd), "quarantine");
     const existing = lstatIfPresent(quarantineViaSessions);
-    let createdQuarantineDir = false;
     if (existing === null) {
       try {
         mkdirSync(quarantineViaSessions, { mode: DIRECTORY_MODE });
-        createdQuarantineDir = true;
       } catch (error: unknown) {
         if (errnoOf(error) !== "EEXIST") {
           closeSync(sessionsFd);
@@ -203,9 +201,8 @@ export class SessionStore {
       }
       // F-7: always restore the documented 0700 invariant on the pinned
       // quarantine directory, including one pre-created loose (0755) by an
-      // attacker or a prior boot: createdQuarantineDir alone let a planted
-      // loose directory leak names/timing forever.
-      void createdQuarantineDir;
+      // attacker or a prior boot, so a planted loose directory cannot leak
+      // names/timing forever.
       fchmodSync(quarantineFd, DIRECTORY_MODE);
       const stem = fileName.slice(0, -RECORD_SUFFIX.length);
       const MAX_QUARANTINE_ATTEMPTS = 100;
