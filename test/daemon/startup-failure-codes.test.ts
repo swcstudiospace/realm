@@ -199,7 +199,7 @@ void test("startup: a quarantine prune truncated by its entry bound (not the dea
     pruneQuarantine: (_now?: number, _maxAge?: number, budget?: { onTruncated?: () => void }) => { budget?.onTruncated?.(); return 1; },
   };
   await runStartupMaintenance({
-    store: store as unknown as SessionStore,
+    store,
     reap: { listCandidates: () => Promise.resolve([]), verdict: () => ({ ok: true }), remove: () => Promise.resolve(), listSurvivors: () => Promise.resolve([]) },
     hydrate: () => Promise.reject(new Error("no adopted sessions")),
     serve: () => undefined,
@@ -211,9 +211,11 @@ void test("startup: a quarantine prune truncated by its entry bound (not the dea
     budgetMs: 60_000,
     onReport: (report) => { reports.push(report); },
   });
-  assert.equal(reports[0]?.quarantinePruned, 1);
-  assert.equal(reports[0]?.failures, 1, "entry-bound truncation leaves stale traces and is a budget miss");
-  assert.deepEqual(reports[0]?.failureCodes, ["STARTUP_BUDGET_EXCEEDED"]);
+  const report = reports[0];
+  assert.ok(report !== undefined, "the maintenance reported once");
+  assert.equal(report.quarantinePruned, 1);
+  assert.equal(report.failures, 1, "entry-bound truncation leaves stale traces and is a budget miss");
+  assert.deepEqual(report.failureCodes, ["STARTUP_BUDGET_EXCEEDED"]);
 });
 
 void test("startup: a real SessionStore's quarantine prune runs bound and removes stale traces", async () => {
