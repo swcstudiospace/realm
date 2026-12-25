@@ -467,8 +467,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // F-20: one shared sweep deadline (half the remaining budget) for BOTH
       // scopes, so the bounded sweep cannot re-spend the full remaining budget
       // after the full sweep and starve the audit reconciliation that follows.
-      const sweepNow = deps.monotonicNow();
+      // F-3: one clock reading anchors both deadlineMs and deadlineAt for the
+      // full sweep; a throwing clock spends the budget (0ms, truncated and
+      // unfinished roots) instead of aborting the whole sweep to the outer catch.
+      let sweepNow: number;
+      try { sweepNow = deps.monotonicNow(); } catch { sweepNow = deadline; }
       const sweepDeadline = sweepNow + Math.max(0, Math.floor((deadline - sweepNow) / 2));
+      const fullDeadlineMs = Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(sweepDeadline - sweepNow)));
       // F-55: the bounded scope gets its own guaranteed slice of what remains
       // after the full sweep (half the rest, at least 1ms while any remains),
       // never the spent shared deadline's 0, so its roots are walked or named
@@ -511,7 +516,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         now: deps.now(),
         minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
         ownerUid,
-        deadlineMs: Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(0, Math.floor(sweepDeadline - deps.monotonicNow()))),
+        deadlineMs: fullDeadlineMs,
         deadlineAt: sweepDeadline,
         monotonicNow: deps.monotonicNow,
         audit,
@@ -520,14 +525,17 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // NOT cleared: the same path again in the second scope is one removal,
       // but hardlinked names share an inode yet are distinct removals.
       // No clear() between scopes.
-      const boundedNow = deps.monotonicNow();
+      // F-3: a throwing clock here spends the bounded budget (0ms path below),
+      // preserving the full sweep's results instead of aborting to the outer catch.
+      let boundedNow: number;
+      try { boundedNow = deps.monotonicNow(); } catch { boundedNow = deadline; }
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - boundedNow));
       // Reserve at least 1ms for audit reconciliation after the bounded sweep.
       const boundedDeadlineMs = boundedRemainingMs < 2 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor((boundedRemainingMs - 1) / 2)));
       const boundedDeadlineAt = boundedNow + boundedDeadlineMs;
       const sweptBounded =
         boundedRoots.length === 0 || boundedDeadlineMs === 0
-          ? { removed: [], truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: [] as readonly ErrorCode[] }
+          ? { removed: [], truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: [] as readonly ErrorCode[] }
           : sweepOrphanTempFiles(boundedRoots, {
               now: deps.now(),
               minAgeMs: ORPHAN_TEMP_MIN_AGE_MS,
@@ -553,7 +561,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // F-5: residue deeper than POLICY_SWEEP_MAX_DEPTH belongs to no recorded
       // workspace and no other scope, so a depth left-over makes the ceiling
       // roots unfinished (maintenanceComplete false), not silently complete.
-      unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots, ...(sweptBounded.depthTruncated === true ? boundedRoots : [])];
+      unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots, ...(sweptBounded.depthTruncatedRoots ?? (sweptBounded.depthTruncated === true ? boundedRoots : []))];
       // An unreadable record has no known workspace, so it cannot be tied to
       // any bounded root: it is counted in unattributedRecords, not charged
       // against roots the bounded walk actually completed. A bounded walk

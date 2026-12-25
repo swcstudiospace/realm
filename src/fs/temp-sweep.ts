@@ -122,6 +122,9 @@ export interface TempSweepResult {
   // that residue was deliberately not walked, so the callers must not read the
   // walk as covering the roots in full.
   readonly depthTruncated?: boolean;
+  // The roots (as passed in) that hit the depth bound, so callers can name
+  // exactly those roots unfinished instead of every bounded root (F-5).
+  readonly depthTruncatedRoots?: readonly string[];
   readonly unfinishedRoots: readonly string[];
 }
 
@@ -139,6 +142,8 @@ interface SweepState {
   readonly errors: ErrorCode[];
   truncated: boolean;
   depthTruncated: boolean;
+  readonly depthTruncatedRoots: string[];
+  depthRoot: string | undefined;
   entries: number;
   readonly deadlineAt: number | undefined;
   readonly monotonicNow: (() => number) | undefined;
@@ -183,6 +188,8 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     errors: [],
     truncated: false,
     depthTruncated: false,
+    depthTruncatedRoots: [],
+    depthRoot: undefined,
     entries: 0,
     deadlineAt: options.deadlineAt,
     monotonicNow: options.monotonicNow,
@@ -206,6 +213,7 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     errors: state.errors,
     truncated: state.truncated,
     depthTruncated: state.depthTruncated,
+    depthTruncatedRoots: state.depthTruncatedRoots,
     unfinishedRoots,
   };
 }
@@ -314,6 +322,7 @@ function sweepRoot(root: string, state: SweepState): void {
       recordExclusion(state, "PATH_ESCAPE", realPath, 0);
       return;
     }
+    state.depthRoot = root;
     walk(fd, realPath, dev, state, 0);
   } catch (error: unknown) {
     countFailure(state, codeOfError(error, "PATH_ESCAPE"), realPath, 0);
@@ -364,6 +373,7 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState, d
           // An excluded directory at the bound is walked by the covering
           // (full) scope, so it is not depth-truncated residue of this walk.
           state.depthTruncated = true;
+          if (state.depthRoot !== undefined && !state.depthTruncatedRoots.includes(state.depthRoot)) state.depthTruncatedRoots.push(state.depthRoot);
         }
       } else if (entry.isFile() && TEMP_NAME_PATTERN.test(entry.name)) {
         considerFile(viaDir, dirPath, entry.name, state);
