@@ -568,8 +568,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // F-3: a throwing clock here spends the bounded budget (0ms path below),
       // preserving the full sweep's results instead of aborting to the outer catch.
       let boundedNow: number;
-      let boundedClockThrew = false;
-      try { boundedNow = deps.monotonicNow(); } catch { boundedClockThrew = true; boundedNow = deadline; }
+      try { boundedNow = deps.monotonicNow(); } catch { boundedNow = deadline; }
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - boundedNow));
       // Reserve at least 1ms for audit reconciliation after the bounded sweep.
       // F-6: any remaining millisecond runs the bounded scope (at least
