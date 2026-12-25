@@ -3,6 +3,7 @@
 Native launcher for designated (session-wide) Muse SSH sessions. It applies a Landlock
 ruleset built by the pure TypeScript rules in ../landlock-rules.ts, then execs the wrapped command
 under it. Every descendant inherits the restrictions, including children the agent spawns itself.
+The daemon's host git runs under the same launcher (`src/daemon/git-confinement.ts`).
 
 ## Build
 
@@ -19,9 +20,13 @@ refused at runtime when the running kernel predates Landlock ABI 9 (Linux 7.1).
 
 ## Use
 
-    landlock-launch RULES_FILE COMMAND [ARGS...]
+    landlock-launch [--no-exec] RULES_FILE COMMAND [ARGS...]
     landlock-launch --probe-abi
     landlock-launch --probe-connect-unix
+
+`--no-exec` additionally installs a seccomp filter that lets COMMAND start and then refuses every
+further `execve`/`execveat` (EPERM), so neither it nor its forks can run a program. x86-64 and
+arm64 only; elsewhere it exits 97.
 
 `--probe-abi` prints the host kernel's Landlock ABI (the
 `LANDLOCK_CREATE_RULESET_VERSION` result) as a decimal integer on stdout and exits 0,
