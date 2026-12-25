@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { BROKER_USAGE, runBrokerCommand } from "../../src/cli/broker.js";
 import { runCli } from "../../src/cli/main.js";
 import { CONTROL_TIMEOUT_MS, type ControlReply } from "../../src/daemon/channel.js";
+import { DaemonAbsentError } from "../../src/daemon/channel.js";
 import { selectionOf } from "../../src/daemon/client.js";
 
 function workspace(t: TestContext): string {
@@ -86,7 +87,7 @@ void test("broker list honours an explicit timeout, and refusals name the catalo
 
 void test("broker list with no daemon listening reports REALM_NOT_ACTIVE, and a workspace that cannot be resolved is refused", async (t) => {
   const ws = workspace(t);
-  const absent = sendFor(Object.assign(new Error("connect ENOENT"), { code: "ENOENT" }));
+  const absent = sendFor(new DaemonAbsentError());
   const result = await runBrokerCommand(["list", "--workspace", ws], { socketPath: "/tmp/s.sock", send: absent.send, timeoutMs: undefined });
   assert.deepEqual([result.exitCode, result.stdout], [1, "REALM_NOT_ACTIVE\n"]);
   const { send, seen } = sendFor({ id: 1, result: STATUS });

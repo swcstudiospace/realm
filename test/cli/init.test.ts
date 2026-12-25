@@ -21,7 +21,8 @@ import fs, {
 import { tmpdir } from "node:os";
 import { syncBuiltinESMExports } from "node:module";
 import { dirname, join } from "node:path";
-import { CLI_COMMANDS, runCli, type CliResult } from "../../src/cli/main.js";
+import { CLI_COMMANDS } from "../../src/cli/argv.js";
+import { runCli, type CliResult } from "../../src/cli/main.js";
 import { autoInstallHosts, InitRefusal, parseInitArgs, runInit as runInitDirect, runInitWithHosts } from "../../src/cli/init.js";
 import { ERROR_CATALOGUE } from "../../src/core/errors.js";
 import { loadPolicyFileDetailed } from "../../src/core/policy.js";
@@ -973,6 +974,12 @@ function fixtureHome(f: Fixture): string {
   return join(f.root, "home");
 }
 
+// --hosts needs `realm` on PATH: the fixture's otherwise empty bin directory gets an executable of that name.
+function hostsArgs(f: Fixture): { readonly image: string; readonly workspace: string; readonly stateDir: string; readonly hosts: true } {
+  writeFileSync(join(f.root, "empty-bin", "realm"), "#!/bin/sh\n", { mode: 0o755 });
+  return { image: IMAGE, workspace: f.workspace, stateDir: f.stateDir, hosts: true };
+}
+
 void test("init auto-installs the detected CLI hosts and skips the undetected ones (ONB-01)", async () => {
   const f = fixture();
   const home = fixtureHome(f);
@@ -980,7 +987,7 @@ void test("init auto-installs the detected CLI hosts and skips the undetected on
   mkdirSync(join(home, ".claude"));
   mkdirSync(join(home, ".codex"));
   const { summary, notes } = await runInitWithHosts(
-    { image: IMAGE, workspace: f.workspace, stateDir: f.stateDir },
+    hostsArgs(f),
     { env: f.env, cwd: f.root },
   );
   assert.deepEqual(summary, { config: f.configPath, policy: f.policyPath, stateDir: f.stateDir, mode: "fail-closed" });
@@ -997,7 +1004,7 @@ void test("init still succeeds with no detected CLI hosts (ONB-01)", async () =>
   const home = fixtureHome(f);
   mkdirSync(home, { recursive: true });
   const { summary, notes } = await runInitWithHosts(
-    { image: IMAGE, workspace: f.workspace, stateDir: f.stateDir },
+    hostsArgs(f),
     { env: f.env, cwd: f.root },
   );
   assert.equal(summary.stateDir, f.stateDir);
@@ -1012,7 +1019,7 @@ void test("one host's install failure is a note and leaves the others installed 
   mkdirSync(join(home, ".claude"));
   mkdirSync(join(home, ".codex"));
   const { summary, notes } = await runInitWithHosts(
-    { image: IMAGE, workspace: f.workspace, stateDir: f.stateDir },
+    hostsArgs(f),
     {
       env: f.env,
       cwd: f.root,
@@ -1030,7 +1037,7 @@ void test("a second host pass is a silent no-op: the installer receipt makes it 
   mkdirSync(home, { recursive: true });
   mkdirSync(join(home, ".codex"));
   const { summary } = await runInitWithHosts(
-    { image: IMAGE, workspace: f.workspace, stateDir: f.stateDir },
+    hostsArgs(f),
     { env: f.env, cwd: f.root },
   );
   const second = await autoInstallHosts({ env: f.env, stateDir: summary.stateDir });
@@ -1038,21 +1045,26 @@ void test("a second host pass is a silent no-op: the installer receipt makes it 
   assert.match(readFileSync(join(home, ".codex", "config.toml"), "utf8"), /\[mcp_servers\.realm\]/);
 });
 
-void test("--no-hosts parses and skips the host auto-install step (ONB-01)", async () => {
+void test("init writes no host entry without --hosts, and --hosts writes nothing while realm is not on PATH (ONB-01)", async () => {
   const f = fixture();
   const home = fixtureHome(f);
   mkdirSync(home, { recursive: true });
   mkdirSync(join(home, ".claude"));
-  const args = parseInitArgs([...explicitArgs(f), "--no-hosts"]);
+  const args = parseInitArgs([...explicitArgs(f), "--hosts"]);
   assert.ok(args, "the valueless flag parses");
-  assert.equal(args.noHosts, true);
-  const { summary, notes } = await runInitWithHosts(args, { env: f.env, cwd: f.root });
+  assert.equal(args.hosts, true);
+  await assert.rejects(
+    runInitWithHosts(args, { env: { ...f.env, PATH: "" }, cwd: f.root }),
+    (error: unknown) => error instanceof InitRefusal && error.code === "POLICY_DENIED",
+  );
+  assertNothingWritten(f);
+  const { summary, notes } = await runInitWithHosts({ ...args, hosts: false }, { env: f.env, cwd: f.root });
   assert.equal(summary.stateDir, f.stateDir);
   assert.deepEqual(notes, []);
-  assert.equal(existsSync(join(home, ".claude.json")), false, "no host entry is written with --no-hosts");
+  assert.equal(existsSync(join(home, ".claude.json")), false, "no host entry is written without --hosts");
   const usageCases: string[][] = [
-    ["--no-hosts", "--no-hosts"],
-    ["--no-hosts", "extra"],
+    ["--hosts", "--hosts"],
+    ["--hosts", "extra"],
   ];
   for (const tail of usageCases) {
     const other = fixture();

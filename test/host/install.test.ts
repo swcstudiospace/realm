@@ -251,10 +251,12 @@ void test("a refusal during planning logs host.<op>.refused and appends no audit
   }
 });
 
-void test("a host file over 1 MiB, and one that is not UTF-8, are refused as unparseable", async (t) => {
+void test("a JSON host file over 16 MiB is refused as too-large, one past 1 MiB is merged, and one that is not UTF-8 is unparseable", async (t) => {
   const r = rig(t);
-  writeAt(join(r.host.configHome, "settings.json"), " ".repeat(1024 * 1024 + 1));
-  await assert.rejects(run(r, "install", fixtureRecipe("json-merge")), refusedWith("unparseable", "SCHEMA_INVALID"));
+  writeAt(join(r.host.configHome, "settings.json"), " ".repeat(16 * 1024 * 1024 + 1));
+  await assert.rejects(run(r, "install", fixtureRecipe("json-merge")), refusedWith("too-large", "SCHEMA_INVALID"));
+  writeFileSync(join(r.host.configHome, "settings.json"), JSON.stringify({ pad: "x".repeat(2 * 1024 * 1024) }));
+  await run(r, "install", fixtureRecipe("json-merge"));
   writeFileSync(join(r.host.configHome, "settings.json"), Buffer.from([0x7b, 0xff, 0xfe, 0x7d]));
   await assert.rejects(run(r, "install", fixtureRecipe("json-merge")), refusedWith("unparseable", "SCHEMA_INVALID"));
 });

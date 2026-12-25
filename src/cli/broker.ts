@@ -10,7 +10,8 @@
 // The module reads no process environment: the words arrive parsed and the socket path and the send function arrive in
 // BrokerCliDeps.
 
-import { RealmError, makeRealmError } from "../core/errors.js";
+import { makeRealmError } from "../core/errors.js";
+import { refusalResult } from "./outcome.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { selectionOf } from "../daemon/client.js";
 import type { CliResult, SendControlRequest } from "./main.js";
@@ -36,18 +37,6 @@ function workspaceOf(words: readonly string[]): string | undefined {
   return workspace;
 }
 
-function refusal(error: unknown): CliResult {
-  if (error instanceof RealmError) {
-    return { exitCode: 1, stdout: `${error.code}\n`, stderr: `realm broker: ${error.reason}\n` };
-  }
-  const code =
-    typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
-  if (code === "ENOENT" || code === "ECONNREFUSED") {
-    return { exitCode: 1, stdout: "REALM_NOT_ACTIVE\n", stderr: "realm broker: the daemon is not running\n" };
-  }
-  return { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: "realm broker: the daemon answer could not be read\n" };
-}
-
 export async function runBrokerCommand(words: readonly string[], deps: BrokerCliDeps): Promise<CliResult> {
   const workspace = workspaceOf(words);
   if (workspace === undefined) {
@@ -64,6 +53,6 @@ export async function runBrokerCommand(words: readonly string[], deps: BrokerCli
     }
     return { exitCode: 0, stdout: `${JSON.stringify(reply.result)}\n`, stderr: "" };
   } catch (error: unknown) {
-    return refusal(error);
+    return refusalResult("broker", error);
   }
 }

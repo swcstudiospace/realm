@@ -334,6 +334,17 @@ export const HOST_REGISTRY: Readonly<Record<HostId, RegistryRecord>> = Object.fr
     },
     deferral: null,
   }),
+  // Claude Duet (realm-audit Q13): a host id for attribution and receipts; no MCP configuration file is documented for it.
+  duet: record({
+    id: "duet",
+    family: "none",
+    suites: [],
+    snippet: "deferred-hosts.md",
+    live: null,
+    t2: null,
+    t3: DEFERRED_T3,
+    deferral: { reason: "no MCP configuration file is documented for Claude Duet; it launches realm mcp --host duet itself", openQuestion: "OQ-DUET-01" },
+  }),
 });
 
 // The source text without block comments and without full-line double-slash comments, so a source check never matches a comment (a lesson of

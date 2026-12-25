@@ -1,5 +1,5 @@
 // CAPT-09, D-32-02, D-32-13 item 8: the recipes and the default manifests stay bare. The capability token reaches a host process
-// through the daemon at attach, never through a host-owned file, so the 22 default mcp-config manifests launch `realm mcp --host ID`
+// through the daemon at attach, never through a host-owned file, so the 23 default mcp-config manifests launch `realm mcp --host ID`
 // with no env member, the 19 install recipes register that same bare value (muse-ssh excepted: its ssh-forced-command recipe registers
 // no launcher argv, only the one authorized_keys line its purpose-built suite covers), and nothing an install writes or records carries an
 // env, token or key member. Adding an environment delivery later fails here first. Rows come from the real tables at run time.
@@ -63,8 +63,8 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-void test("CAPT-09: the 22 default mcp-config manifests launch the bare value with no env, cwd, token or key member", (t) => {
-  assert.equal(MCP_CONFIG.length, 22, "the table holds 22 mcp-config hosts");
+void test("CAPT-09: the 23 default mcp-config manifests launch the bare value with no env, cwd, token or key member", (t) => {
+  assert.equal(MCP_CONFIG.length, 23, "the table holds 23 mcp-config hosts");
   t.diagnostic(`mcp-config manifests checked: ${String(MCP_CONFIG.length)}`);
   for (const id of MCP_CONFIG) {
     const manifest = defaultManifestFor(id, VERSION);
@@ -80,12 +80,12 @@ void test("CAPT-09: the 22 default mcp-config manifests launch the bare value wi
   }
 });
 
-void test("CAPT-09: the table holds exactly 19 mcp-config recipes, 3 recipe-pending mcp-config rows and one extension row (omp)", (t) => {
+void test("CAPT-09: the table holds exactly 19 mcp-config recipes, 4 recipe-pending mcp-config rows and one extension row (omp)", (t) => {
   const pending = MCP_CONFIG.filter((id) => HOST_RUNTIMES[id].recipe === null);
   const extensions = HOST_IDS.filter((id) => HOST_RUNTIMES[id].integration === "extension");
   t.diagnostic(`mcp-config recipes: ${String(WITH_RECIPE.length)}, pending: ${String(pending.length)}, extension: ${extensions.join(",")}`);
   assert.equal(WITH_RECIPE.length, 19, `recipes: ${WITH_RECIPE.join(",")}`);
-  assert.equal(pending.length, 3, `pending: ${pending.join(",")}`);
+  assert.equal(pending.length, 4, `pending: ${pending.join(",")}`);
   assert.deepEqual(extensions, ["omp"]);
 });
 

@@ -20,7 +20,7 @@ export type HostRefusalReason =
   | "foreign-content"
   | "drifted"
   | "symlink"
-  | "unparseable"
+  | "unparseable" | "too-large"
   | "config-home-missing"
   | "concurrent-change"
   | "extension-unbuilt"
@@ -33,7 +33,7 @@ const REFUSAL_CODE: Readonly<Record<HostRefusalReason, ErrorCode>> = Object.free
   "foreign-content": "POLICY_DENIED",
   drifted: "POLICY_DENIED",
   symlink: "PATH_ESCAPE",
-  unparseable: "SCHEMA_INVALID",
+  unparseable: "SCHEMA_INVALID", "too-large": "SCHEMA_INVALID",
   "config-home-missing": "POLICY_DENIED",
   "concurrent-change": "WRITE_NOT_ATOMIC",
   "extension-unbuilt": "POLICY_DENIED",
@@ -48,7 +48,7 @@ const HOST_REFUSAL_TEXT: Readonly<Record<HostRefusalReason, string>> = Object.fr
   "foreign-content": "the host configuration holds content that Realm does not own",
   drifted: "content that Realm owns was changed after it was written",
   symlink: "a symlink lies on the path to a host file",
-  unparseable: "a host file cannot be parsed safely",
+  unparseable: "a host file cannot be parsed safely", "too-large": "a host file is larger than Realm reads",
   "config-home-missing": "the host config home does not exist",
   "concurrent-change": "a host file changed while the operation ran",
   "extension-unbuilt": "the Realm extension entry is not built; run npm run build in the Realm package",
@@ -56,7 +56,7 @@ const HOST_REFUSAL_TEXT: Readonly<Record<HostRefusalReason, string>> = Object.fr
   "unsupported-path": "the Realm package path holds a backslash that Node cannot import; move the package to a path without one and build it there",
 });
 
-// A catalogue error plus one of eleven fixed reasons. `refusal` names the reason; `reason` stays the
+// A catalogue error plus one of twelve fixed reasons. `refusal` names the reason; `reason` stays the
 // catalogue text of the code, as on every RealmError. `fix` is a fixed hint, set for `symlink` only.
 export class HostRefusal extends RealmError {
   readonly refusal: HostRefusalReason;

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Realm CLI (CLI-01, CLI-02; P6-D1, P6-D5, P6-D7, P6-D9, P6-D12, P6-D13). One module
-// parses argv into up, down, status, doctor, mcp, and acp; dials the control socket with every
+// Realm CLI (CLI-01, CLI-02; P6-D1, P6-D5, P6-D7, P6-D9, P6-D12, P6-D13). This module
+// runs what src/cli/argv.ts parses; it dials the control socket with every
 // request bounded by its CONTROL_TIMEOUT_MS; spawns the detached daemon with node:child_process
 // argv form (no shell) when no daemon answers; probes Podman first on up with a bounded
 // wait and never spawns on probe failure; and serves the Phase 5 MCP server over stdio for
@@ -38,9 +38,9 @@ import { runHeal } from "../doctor/heal.js";
 import { runtimeChecks } from "../doctor/runtime-checks.js";
 import type { createMcpServer } from "../mcp/server.js";
 import { loadRuntimeConfig, retiredKeyNotes, type RuntimeConfig } from "../runtime/config.js";
+import { helpResult, isAbsoluteWorkspace, parseArgv, USAGE } from "./argv.js";
 import { readRuntimeConfigFile } from "../runtime/config-file.js";
 import { defaultPolicyPath, isDirectEntry, resolveConfigPath } from "../runtime/host-paths.js";
-import { HOST_RUNTIMES } from "../host/runtimes.js";
 import { systemTimers } from "../host/boot-driver.js";
 import { HOST_IDS, type HostId, type HostRuntimeEntry, type HostTimers } from "../host/types.js";
 import { resolveSkillDirs } from "../knowledge/local.js";
@@ -73,11 +73,6 @@ import { runStdioHost, type StdioHostFormat, type StdioSignal, type StdioSignals
 import { runSshSession, sshSessionEntryOptions } from "./ssh-session.js";
 import { INIT_USAGE, InitRefusal, parseInitArgs, runInitWithHosts } from "./init.js";
 
-export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "heal", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback", "preflight", "broker", "events", "confinement", "lease", "reset", "drift", "verify-clean", "break-glass", "crew"] as const;
-export type CliCommand = (typeof CLI_COMMANDS)[number];
-
-const USAGE =
-  "Usage: realm <init|up|down|status|doctor|heal|mcp|acp|ssh-session|anchor|audit|metrics|checkpoint|host|rollback|preflight|broker|events|confinement|lease|reset|drift|verify-clean|break-glass|crew> (realm init --image <name@sha256:digest> [--workspace <absolute path>] [--state-dir <absolute path>]; realm up|down|metrics [--workspace <absolute path>]; realm status [--workspace <absolute path>] [--minimal]; realm mcp|acp [--workspace <absolute path>] [--host <id>] [--reattach]; realm ssh-session --workspace <absolute path> -- <agent argv...>; realm doctor [--workspace <absolute path> | --fix [--dry-run]]; realm heal [--workspace <absolute path>] [--dry-run]; realm anchor --session <id> [--publish] [--rpc <url>] | realm anchor key --pubkey; realm audit verify [--file <path> | --session <id>] [--head <seq>:<sha256>] [--anchor <record.json>] | realm audit proof --session <id> --seq <n> [--anchor <record.json>]; realm checkpoint create|restore --workspace <absolute path> --id <checkpointId>; realm host <list|detect|status|install|uninstall|setup> [<host> ...] [--dry-run] [--config-home <absolute path>] [--workspace <absolute path> --key-line <key line>]; realm host token <status|rotate> [--revoke-previous]; realm rollback --workspace <absolute path> --to <seq> [--yes <digest>]; realm preflight --workspace <absolute path> [--ttl-seconds <seconds>] | realm preflight --verify <receipt file> --workspace <absolute path>; realm broker list --workspace <absolute path>; realm events tail [--since <seq>] [--session <id>] [--json]; realm confinement derive --graph <file> [--json] | realm confinement phase [--workspace <absolute path>] [--to <phase>] | realm confinement prove [--workspace <absolute path>] [--json] | realm confinement prove --verify <proof file>; realm lease <status|acquire|renew|release|verify> ...; realm reset plan|run|rollback|status --session <id> [--confirm <inventory digest>]; realm drift [--json] [--workspace <absolute path>]; realm verify-clean --workspace <absolute path> (--checkpoint <id> | --ref <git ref>) [--timeout-ms <ms>] -- <argv...> | realm verify-clean --verify <receipt file>; realm break-glass request --grant <host:port|absolute path> --reason <text> --ttl <seconds> | approve <request-id> [--ttl <seconds>] | list | status | revoke <request-id> | realm crew create --member <role>=<absolute workspace path> ... | realm crew status [--crew <id>] | realm crew handoff --crew <id> --token <fencing token> | realm crew dissolve --crew <id> | realm crew verify <receipt file>)";
 const RETRY_INTERVAL_MS = 25;
 const MCP_POLL_INTERVAL_MS = 100;
 
@@ -93,139 +88,6 @@ const PROCESS_SIGNALS: StdioSignals = {
     process.exit(code);
   },
 };
-
-function isCliCommand(value: string): value is CliCommand {
-  return (CLI_COMMANDS as readonly string[]).includes(value);
-}
-
-interface ParsedArgv {
-  readonly command: CliCommand;
-  readonly workspace: string | undefined;
-  // The words after `init`, `doctor`, `anchor`, `audit`, `checkpoint`, `host`, `rollback`, `preflight`, `broker`, `events`, `confinement`, `lease`, `reset`, `drift`, `verify-clean` or `crew`; empty for every other command.
-  readonly words: readonly string[];
-  // realm mcp and realm acp only: the canonical mcp-config host id of --host, and whether --reattach was given.
-  readonly host: HostId | undefined;
-  readonly reattach: boolean;
-  // realm status only: --minimal (the two-state external view, Phase 93).
-  readonly minimal: boolean;
-}
-
-// The canonical ids a stdio session may name with --host: the mcp-config hosts. An alias, a differently cased name, an unknown id
-// and an extension host (omp, whose markers its plugin writes) all fail here.
-function stdioHostOf(value: string): HostId | undefined {
-  return HOST_IDS.find((id) => id === value && HOST_RUNTIMES[id].integration === "mcp-config");
-}
-
-// realm mcp and realm acp take --workspace <path>, --host <id> and --reattach in any order, each at most once.
-function parseStdioArgv(command: "mcp" | "acp", rest: readonly string[]): ParsedArgv | undefined {
-  let workspace: string | undefined;
-  let host: HostId | undefined;
-  let reattach = false;
-  for (let index = 0; index < rest.length; index += 1) {
-    const flag = rest[index];
-    if (flag === "--reattach") {
-      if (reattach) {
-        return undefined;
-      }
-      reattach = true;
-      continue;
-    }
-    const value = rest[index + 1];
-    if (value === undefined) {
-      return undefined;
-    }
-    if (flag === "--workspace" && workspace === undefined) {
-      workspace = value;
-    } else if (flag === "--host" && host === undefined) {
-      host = stdioHostOf(value);
-      if (host === undefined) {
-        return undefined;
-      }
-    } else {
-      return undefined;
-    }
-    index += 1;
-  }
-  return { command, workspace, words: [], host, reattach, minimal: false };
-}
-
-// `up`, `down` and `metrics` take no arguments or `--workspace <path>`; `status` also takes `--minimal`, each flag at most
-// once in any order. `mcp` and `acp` also take `--host <id>` and `--reattach`. `init`, `anchor`, `audit`, `checkpoint`,
-// `host`, `rollback`, `preflight`, `broker`, `events`, `confinement`, `lease`, `reset`, `drift`, `verify-clean` and `crew` take their own words. `doctor` takes --workspace <path>, --fix [--dry-run], or no flags.
-function parseArgv(argv: readonly string[]): ParsedArgv | undefined {
-  const [command, ...rest] = argv;
-  if (command === undefined || !isCliCommand(command)) {
-    return undefined;
-  }
-  if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback" || command === "preflight" || command === "broker" || command === "events" || command === "confinement" || command === "lease" || command === "reset" || command === "drift" || command === "verify-clean" || command === "break-glass" || command === "crew" || command === "ssh-session") {
-    return { command, workspace: undefined, words: rest, host: undefined, reattach: false, minimal: false };
-  }
-  if (command === "mcp" || command === "acp") {
-    return parseStdioArgv(command, rest);
-  }
-  if (command === "doctor") {
-    if (rest.length === 0 || (rest[0] === "--fix" && (rest.length === 1 || (rest.length === 2 && rest[1] === "--dry-run")))) {
-      return { command, workspace: undefined, words: rest, host: undefined, reattach: false, minimal: false };
-    }
-    if (rest.length === 2 && rest[0] === "--workspace" && rest[1] !== undefined) {
-      return { command, workspace: rest[1], words: [], host: undefined, reattach: false, minimal: false };
-    }
-    return undefined;
-  }
-  if (command === "heal") {
-    // realm heal takes --workspace <path> and --dry-run, each at most once in any order.
-    let workspace: string | undefined;
-    let dryRun = false;
-    for (let index = 0; index < rest.length; index += 1) {
-      const flag = rest[index];
-      if (flag === "--dry-run") {
-        if (dryRun) {
-          return undefined;
-        }
-        dryRun = true;
-        continue;
-      }
-      const value = rest[index + 1];
-      if (flag === "--workspace" && workspace === undefined && value !== undefined) {
-        workspace = value;
-        index += 1;
-        continue;
-      }
-      return undefined;
-    }
-    return { command, workspace, words: dryRun ? ["--dry-run"] : [], host: undefined, reattach: false, minimal: false };
-  }
-  if (command === "status") {
-    let workspace: string | undefined;
-    let minimal = false;
-    for (let index = 0; index < rest.length; index += 1) {
-      const flag = rest[index];
-      if (flag === "--minimal") {
-        if (minimal) {
-          return undefined;
-        }
-        minimal = true;
-        continue;
-      }
-      const value = rest[index + 1];
-      if (flag === "--workspace" && workspace === undefined && value !== undefined) {
-        workspace = value;
-        index += 1;
-        continue;
-      }
-      return undefined;
-    }
-    return { command, workspace, words: [], host: undefined, reattach: false, minimal };
-  }
-  if (rest.length === 0) {
-    return { command, workspace: undefined, words: [], host: undefined, reattach: false, minimal: false };
-  }
-  const [flag, value] = rest;
-  if (rest.length === 2 && flag === "--workspace" && value !== undefined) {
-    return { command, workspace: value, words: [], host: undefined, reattach: false, minimal: false };
-  }
-  return undefined;
-}
 
 export type SendControlRequest = (
   socketPath: string,
@@ -895,9 +757,20 @@ export async function runCli(argv: readonly string[], deps: CliDeps): Promise<Cl
 }
 
 async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliResult> {
+  const help = helpResult(argv);
+  if (help !== undefined) {
+    return help;
+  }
   const parsed = parseArgv(argv);
   if (parsed === undefined) {
     return { exitCode: 2, stdout: "", stderr: `${USAGE}\n` };
+  }
+  if (parsed.workspace !== undefined && !isAbsoluteWorkspace(parsed.workspace)) {
+    return {
+      exitCode: 2,
+      stdout: "",
+      stderr: `realm ${parsed.command}: the workspace root must be an absolute path (use --workspace <path>)\n`,
+    };
   }
   if (parsed.command === "audit") {
     return runAuditCommand(parsed.words, () => auditStateDir(deps));
@@ -1030,24 +903,30 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
     case "lease":
       return runLeaseCommand(parsed.words, { socketPath, stateDir, send: resolved.send, timeoutMs: resolved.timeoutMs });
     case "verify-clean":
-      return runVerifyCleanCommand(parsed.words, { socketPath, stateDir, send: resolved.send, timeoutMs: resolved.timeoutMs });
+      return runVerifyCleanCommand(parsed.words, {
+        socketPath,
+        stateDir,
+        send: resolved.send,
+        timeoutMs: resolved.timeoutMs,
+        loadSiwsIdentity: (host) => {
+          const id = HOST_IDS.find((known) => known === host);
+          if (id === undefined) {
+            throw new RealmError("SCHEMA_INVALID");
+          }
+          return loadOrCreateHostIdentityFile(defaultHostIdentityPath(deps.env, id));
+        },
+      });
     case "crew":
       return runCrewCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
   }
 }
 
-// An absolute workspace root by string operations (node:path is outside the P6-D7 allowlist): rooted, at least one
-// segment, no `..` segment.
-function isAbsoluteWorkspace(root: string): boolean {
-  const segments = root.split("/");
-  return root.startsWith("/") && segments.some((part) => part !== "") && !segments.includes("..");
-}
-
-// Resolves once text has been handed to the stream, so its bytes have left this process before the caller goes on.
+// Resolves once text has been handed to the stream, so its bytes have left this process before the caller goes on. A write
+// that failed only because the reader went away resolves too: the command's exit code still stands.
 function flushTo(stream: NodeJS.WriteStream, text: string): Promise<void> {
   return new Promise<void>((resolve, reject) => {
-    stream.write(text, (error) => {
-      if (error) {
+    stream.write(text, (error: NodeJS.ErrnoException | null | undefined) => {
+      if (error && error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") {
         reject(error);
       } else {
         resolve();
@@ -1056,9 +935,27 @@ function flushTo(stream: NodeJS.WriteStream, text: string): Promise<void> {
   });
 }
 
+// An output stream that fails emits 'error', which unhandled would end the process before any teardown. A stdio session
+// treats a failed stdout as a hangup, so its lease and presence marker are released by the SIGHUP teardown; a one-shot command
+// goes on to its exit. A failed stderr only loses diagnostics. ssh-session keeps its own stream handling.
+function guardOutputs(command: string | undefined): void {
+  if (command === "ssh-session") {
+    return;
+  }
+  let hungUp = false;
+  process.stdout.on("error", () => {
+    if (!hungUp && (command === "mcp" || command === "acp")) {
+      hungUp = true;
+      process.emit("SIGHUP", "SIGHUP");
+    }
+  });
+  process.stderr.on("error", () => undefined);
+}
+
 export async function main(): Promise<void> {
   refuseInspectorSignal();
   const argv = process.argv.slice(2);
+  guardOutputs(argv[0]);
   // The only host environment read in this module: the entry edge hands it to
   // runCli, which never reads it itself.
   const result = await runCli(argv, {

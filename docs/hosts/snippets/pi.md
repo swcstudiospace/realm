@@ -41,7 +41,7 @@ Each command prints one JSON line. `install` and `uninstall` print `{ id, status
 of `planned`, `installed`, `noop` or `removed` and each action `{ path, action, bytes }` (`path` relative to the config
 home, no content). `status` prints `{ id, status, entries, launch }`: each entry is a path and one of `ok`, `drifted`
 (the file parses and the owned entry differs or is absent), `missing` (the recorded file is gone) or `unreadable` (a
-symlink, a file over 1 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
+symlink, a JSON file over 16 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
 `on-path` or `not-on-path` and says whether `realm` resolves on the `PATH` that `realm host status` sees, which is not
 necessarily Pi's own.
 
@@ -90,7 +90,7 @@ enabled server, so it launches the registered command.
 - An `mcp.json` with comments or a trailing comma is refused as `unparseable` and nothing is written (`status` says
   `unreadable`). Realm's JSON engine is strict, and Pi's own file is strict JSON too (`pi mcp add` refuses a commented
   file). Move the comments out, or put the entry in by hand.
-- A file over 1 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
+- A JSON file over 16 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
   `concurrent-change`: run it again.
 - pi older than 1.3: the install writes the file and the host ignores it. Upgrade pi, or `realm host uninstall pi`.
 - A drifted entry makes `realm host uninstall pi` refuse rather than guess: edit `mcpServers.realm` back to the fence
