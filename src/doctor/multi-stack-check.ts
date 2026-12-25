@@ -343,9 +343,11 @@ async function keysOf(
     // kernel shape; unresolved, keyOf keys the bare socket inode.
     const resolvedTarget = resolved === undefined ? target : socketDeleted ? `${resolved}${DELETED_SUFFIX}` : resolved;
     let deletedIdentity: string | undefined;
-    // Deleted socket: identity is the socket inode in the target itself; statting the fd path follows "(deleted)" to a nonexistent path and never yields it, splitting holders of one socket per-pid.
-    if (socket !== null && socketDeleted && socket[1] !== undefined) deletedIdentity = `socket:${socket[1]}`;
-    else if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
+    // Deleted target (including a bare socket:[inode]): identity comes from statting the
+    // descriptor. The parsed socket inode must not stand in for it: distinct deleted
+    // sockets can reuse one inode number during the scan, and an unstatable descriptor
+    // must fall back to the per-process unscoped key below instead of merging holders.
+    if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
       try {
         const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
         deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;

@@ -691,7 +691,7 @@ export class DriverLifecycle {
                 /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
                 entry !== undefined &&
                 entry !== null &&
-                !(typeof entry === "string" && entry.trim() === ""),
+                !(typeof entry === "string" && (entry.trim() === "" || /^0+$/.test(entry.trim()))),
             );
           }
           return true;
@@ -706,7 +706,7 @@ export class DriverLifecycle {
               /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
               entry !== undefined &&
               entry !== null &&
-              !(typeof entry === "string" && entry.trim() === ""),
+              !(typeof entry === "string" && (entry.trim() === "" || /^0+$/.test(entry.trim()))),
           );
           // An attached record with no actual Cap field values (empty, or
           // partial with no cap* entries) is the placeholder synthesized
@@ -740,8 +740,10 @@ export class DriverLifecycle {
           // placeholder as an absent one (libpod may report {} for a stopped
           // container with no caps to report); do not fail closed on its
           // mere presence.
-          // Attached KernelCaps derives from the init pid's /proc status, which for a stopped container may be a stale/reused pid: it must not supply evidence either way. Only the raw inspect record counts.
-          return capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect, true);
+          // Attached evidence counts too: a bit set in the attached sets is positive proof and
+          // is never waived. An empty or all-zero record on either source proves no bit set
+          // and stays unevidenced, like an absent one.
+          return capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect, true) || capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached);
         }
         const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;
         if (field === undefined) {
@@ -763,6 +765,9 @@ export class DriverLifecycle {
         if (fieldEvidenced(rawKernelStatus, true)) {
           return true;
         }
+        if (fieldEvidenced(attached[KERNEL_STATUS_FIELD])) {
+          return true;
+        }
         // A malformed non-record KernelStatus in either source is evidence too, even
         // when the other source is a record without the field (e.g. a synthesized
         // empty record): check the non-record values before the record check can
@@ -777,6 +782,9 @@ export class DriverLifecycle {
           return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
         };
         if (presentValue(inspect, true)) {
+          return true;
+        }
+        if (presentValue(attached)) {
           return true;
         }
         return false;

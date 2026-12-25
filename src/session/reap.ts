@@ -156,13 +156,13 @@ export async function reapStartupSelective<Property extends string>(deps: Select
     removed: plan.removed,
     deleted,
     kept: plan.kept,
-    ...(quarantined.length === 0 ? {} : { quarantined }),
+    quarantined,
     ...(entryFailures.length === 0 ? {} : { failures: entryFailures }),
     counts: {
       adopted: plan.adopted.length,
       removed: plan.removed.length,
       deleted: deleted.length,
-      ...(quarantined.length === 0 ? {} : { quarantined: quarantined.length }),
+      quarantined: quarantined.length,
       ...(entryFailures.length === 0 ? {} : { failures: entryFailures.length }),
     },
   };
