@@ -987,7 +987,7 @@ void test("MULTI-03: a startup removes a leftover registry entry and record, and
   const startup = h.lines.map(entryOf).find((value) => value["event"] === "daemon.startup");
   assert.ok(startup !== undefined, "the startup line is written");
   assert.equal(startup["registryEntriesRemoved"], 1);
-  assert.equal(startup["recordsDeleted"], 1);
+  assert.equal(startup["recordsDeleted"], 0);
   assert.equal(startup["recordsQuarantined"], 1);
   assert.equal(startup["unattributedTempFiles"], 0);
   assert.equal(startup["unattributedRecords"], 0);

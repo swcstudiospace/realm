@@ -264,11 +264,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
             // prune's internal cap) leaves stale traces for a later start;
             // it must be reported below, not counted as a complete prune.
             pruneState.truncated = true;
-            try {
-              if (deps.monotonicNow() >= pruneDeadline) pruneState.hitDeadline = true;
-            } catch {
-              pruneState.hitDeadline = true;
-            }
+            pruneState.hitDeadline = true;
           },
           isPastDeadline: () => {
             let past: boolean;
@@ -630,7 +626,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   deps.onReport({
     containerIds,
     containersRemoved: reaped.counts.removed,
-    recordsDeleted: reaped.counts.deleted + (reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0),
+    recordsDeleted: reaped.counts.deleted,
     recordsQuarantined: reaped.quarantined?.length ?? reaped.counts.quarantined ?? 0,
     quarantinePruned,
     adopted: reaped.counts.adopted,
@@ -673,7 +669,7 @@ function failedStartReport(failure: {
   return {
     containerIds: failure.containerIds,
     containersRemoved: failure.reaped?.counts.removed ?? failure.containerIds.length,
-    recordsDeleted: (failure.reaped?.counts.deleted ?? 0) + (failure.reaped?.quarantined?.length ?? failure.reaped?.counts.quarantined ?? 0),
+    recordsDeleted: failure.reaped?.counts.deleted ?? 0,
     recordsQuarantined: failure.reaped?.quarantined?.length ?? failure.reaped?.counts.quarantined ?? 0,
     quarantinePruned: 0,
     adopted: failure.reaped?.counts.adopted ?? 0,

@@ -623,6 +623,7 @@ export class SessionStore {
           { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { deadlineTruncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) { exhausted = true; break; }
+          if (entry.name.startsWith(".prune-")) continue;
           // F-13/F-6: truncation only when a further entry exists beyond the bound;
           // exactly maxEntries entries ends on null above, not spurious.
           if (examined >= maxEntries) { deadlineTruncated = true; break; }
@@ -694,7 +695,7 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     }
     const named = lstatIfPresent(via);
     if (named === null || named.dev !== dev || named.ino !== ino || named.mtimeMs !== opened.mtimeMs || named.ctimeMs !== opened.ctimeMs) return false;
-    const trash = join(dirname(via), `.prune-${randomUUID()}${RECORD_SUFFIX}`);
+    const trash = join(dirname(via), `.prune-${randomUUID()}`);
     let movedAway = false;
     // On any post-rename failure, put the file back at its original name
     // (when that name is still free) rather than stranding it under the

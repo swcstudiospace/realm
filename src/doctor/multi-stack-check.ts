@@ -456,18 +456,9 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // Only pairs sharing a directory cross-kind can bridge, so candidate pairs are indexed by
   // directory (in the original pair order) and processes holding no store/socket directory
   // are never visited: the phase is no longer an all-pairs scan of the host's processes.
-  const flagsByRoot = new Map<number, { hasStore: boolean; hasSocket: boolean }>();
-  processes.forEach((_p, i) => {
-    const root = find(i);
-    const flags = flagsByRoot.get(root) ?? { hasStore: false, hasSocket: false };
-    if ((storeDirs[i]?.size ?? 0) > 0) flags.hasStore = true;
-    if (hasSocketKey[i] === true) flags.hasSocket = true;
-    flagsByRoot.set(root, flags);
-  });
-  // F-7: flags are recomputed from the current union-find roots on every
-  // read, never from the pre-loop snapshot: find() path compression and
-  // earlier bridges in this loop change roots, and a group that became
-  // complete must read complete here or it bridges a second time.
+  // Flags are always recomputed from the current union-find roots: exact-key
+  // unions and path compression change roots without any bridge update, so a
+  // cached per-root snapshot goes stale and can bridge a second complete stack.
   const rawFlagsOf = (root: number): { readonly hasStore: boolean; readonly hasSocket: boolean } => {
     let hasStore = false;
     let hasSocket = false;
@@ -480,14 +471,15 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
     return { hasStore, hasSocket };
   };
   const flagsOf = (root: number): { readonly storeOnly: boolean; readonly socketOnly: boolean } => {
-    const { hasStore, hasSocket } = flagsByRoot.get(root) ?? rawFlagsOf(root);
+    const { hasStore, hasSocket } = rawFlagsOf(root);
     return { storeOnly: hasStore && !hasSocket, socketOnly: hasSocket && !hasStore };
   };
   // F-3: a group that already bridged by directory in this phase never bridges
   // again: pair order must not let a store-only group absorb a second
   // socket-only stack (or a newly complete group bridge to a second complete
   // stack) reusing the same directory. Tracked by current root, updated on union.
-  const bridgedRoots = new Set<number>();
+  const bridgedMembers = new Set<number>();
+  const groupBridged = (root: number): boolean => processes.some((_p, i) => find(i) === root && bridgedMembers.has(i));
   const storeHoldersByDir = new Map<string, number[]>();
   const socketHoldersByDir = new Map<string, number[]>();
   processes.forEach((_p, i) => {
@@ -525,7 +517,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       }
       const ra = find(index);
       const rb = find(other);
-      if (ra === rb || bridgedRoots.has(ra) || bridgedRoots.has(rb)) continue;
+      if (ra === rb || groupBridged(ra) || groupBridged(rb)) continue;
       const a = flagsOf(ra);
       const b = flagsOf(rb);
       const crossOnly = (a.storeOnly && b.socketOnly) || (b.storeOnly && a.socketOnly);
@@ -574,21 +566,12 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       if (!crossBridge) continue;
       // F-10: union by the roots resolved for this pair, not by raw indices
       // whose root may have changed during earlier inner-loop unions.
-      const mergedFlags = {
-        hasStore: rawFlagsOf(ra).hasStore || rawFlagsOf(rb).hasStore,
-        hasSocket: rawFlagsOf(ra).hasSocket || rawFlagsOf(rb).hasSocket,
-      };
       const curRa = find(index);
       const curRb = find(other);
-      if (curRa === curRb || bridgedRoots.has(curRa) || bridgedRoots.has(curRb)) continue;
+      if (curRa === curRb || groupBridged(curRa) || groupBridged(curRb)) continue;
       union(curRa, curRb);
       const bridgedRoot = find(index);
-      flagsByRoot.delete(curRa);
-      flagsByRoot.delete(curRb);
-      flagsByRoot.set(bridgedRoot, mergedFlags);
-      bridgedRoots.add(curRa);
-      bridgedRoots.add(curRb);
-      bridgedRoots.add(bridgedRoot);
+      processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });
   }
   const groups = new Map<number, MultiStackObservation[]>();
   processes.forEach((process, index) => {

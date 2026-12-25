@@ -706,7 +706,7 @@ export class DriverLifecycle {
               /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
               entry !== undefined &&
               entry !== null &&
-              !(typeof entry === "string" && (entry.trim() === "" || /^0+$/.test(entry.trim()))),
+              !(typeof entry === "string" && entry.trim() === ""),
           );
           // An attached record with no actual Cap field values (empty, or
           // partial with no cap* entries) is the placeholder synthesized
