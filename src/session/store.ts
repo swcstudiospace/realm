@@ -186,6 +186,11 @@ export class SessionStore {
       if (!sourceStat.isFile()) {
         throw makeRealmError("PATH_ESCAPE");
       }
+      // F-9: session records are small JSON; refuse an oversize planted
+      // file before any whole-record buffering (hash/copy reads below).
+      if (sourceStat.size > 1_048_576) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
       const sourceMode = sourceStat.mode & 0o777;
       const restoreSourceMode = (): void => { try { fchmodSync(opened.fd, sourceMode); } catch { /* best effort */ } };
       const sourceVia = join(PROC_FD_DIR, String(sessionsFd), fileName);
@@ -207,7 +212,7 @@ export class SessionStore {
       // hard link, the new inode for an EXDEV copy), so a later cleanup unlinks only
       // that copy -- never a replacement trace another quarantine left at destVia.
       let destIdentity: { readonly dev: number; readonly ino: number } | undefined;
-      const readAllOpened = (): Buffer => { const chunks: Buffer[] = []; let off = 0; for (;;) { const chunk = Buffer.alloc(65_536); const n = readSync(opened.fd, chunk, 0, chunk.length, off); if (n <= 0) break; chunks.push(chunk.subarray(0, n)); off += n; } return Buffer.concat(chunks); };
+      const readAllOpened = (): Buffer => { const chunks: Buffer[] = []; let off = 0; for (;;) { const chunk = Buffer.alloc(65_536); const n = readSync(opened.fd, chunk, 0, chunk.length, off); if (n <= 0) break; chunks.push(chunk.subarray(0, n)); off += n; if (off > 1_048_576) throw makeRealmError("SCHEMA_INVALID"); } return Buffer.concat(chunks); };
       const sourceHashAtLink = sha256Hex(readAllOpened());
       for (let attempt = 0; attempt < MAX_QUARANTINE_ATTEMPTS; attempt += 1) {
         // The retry separator is '~', outside the session-id charset, so a retry
@@ -668,7 +673,7 @@ export class SessionStore {
           // no deadline; with a caller deadline it must not truncate inside
           // the caller's share. F-6: ANY truncation (caller deadline,
           // entry bound, internal cap) reports through onTruncated.
-          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { deadlineTruncated = true; break; } }
+          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || performance.now() - startedAt >= 2_000; if (pastDeadline) { deadlineTruncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) break;
           // F-13/F-6: truncation only when a further entry exists beyond the bound;
@@ -687,7 +692,7 @@ export class SessionStore {
             // Re-check the caller deadline before each entry's unlink work, not only per read batch.
             let pastNow = false;
             if (budget?.isPastDeadline !== undefined) { try { pastNow = isPastDeadline(); } catch { pastNow = true; } }
-            if (pastNow || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000)) { deadlineTruncated = true; break; }
+            if (pastNow || performance.now() - startedAt >= 2_000) { deadlineTruncated = true; break; }
             if (unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs, stale.ctimeMs)) removed += 1;
           }
         }

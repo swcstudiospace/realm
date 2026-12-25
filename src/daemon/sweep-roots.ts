@@ -79,15 +79,27 @@ export function sweepRootsOf(
       continue;
     }
     let covered = false;
+    let coveredBy: string | undefined;
     const pendingFailures: { covering: string; code: ErrorCode }[] = [];
     for (const earlier of bound) {
       if (!isInsideRoot(earlier, pinned.realPath)) continue;
       const relation = deviceRelation(effectiveDeviceOf, earlier.realPath, pinned.realPath);
       if (!relation.known) {
         pendingFailures.push({ covering: earlier.realPath, code: relation.failure });
-      } else if (relation.same) { covered = true; break; }
+      } else if (relation.same) { covered = true; coveredBy = earlier.realPath; break; }
     }
     if (covered) {
+      // F-6: an unreadable relation to a different earlier root is still a
+      // failure (D-1401) even though this root is covered same-device by
+      // coveredBy: record it once against coveredBy unless coveredBy
+      // already carries that code, instead of losing it on continue.
+      for (const pf of pendingFailures) {
+        const already = coveredBy !== undefined && failureByRoot.some((f) => f.code === pf.code && tryCanonical(f.root) === coveredBy);
+        if (!already) {
+          failureCodes.push(pf.code);
+          failureByRoot.push({ root: coveredBy ?? candidate, code: pf.code });
+        }
+      }
       // F-1: same-device coverage by another bound root already reaches this
       // root, so a pending unreadable relation to a different earlier root
       // adds no failure for the covered child: where that earlier root also

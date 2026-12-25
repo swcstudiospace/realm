@@ -229,6 +229,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
   const pruneFn: ((nowMs?: number, maxAgeMs?: number, budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean; readonly onTruncated?: () => void }) => number | undefined) | undefined = deps.store.pruneQuarantine;
+  // F-5: an absent prune (Partial store seam) never prunes quarantine
+  // traces from prior boots: count it and keep maintenance incomplete.
+  const pruneAbsent = pruneFn === undefined;
+  if (pruneAbsent) {
+    failures += 1;
+    failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+  }
   if (pruneFn !== undefined) {
     // F-7: a throwing injected clock on this pre-check must count as a spent
     // budget, not escape runStartupMaintenance outside the prune try.
@@ -481,9 +488,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-2: include the path -- two hardlinked names share dev:ino but
         // are distinct removals (unlinking one leaves the other), so each
         // path audits and counts separately.
+        // F-7: dedupe on the resolvable canonical spelling only; an
+        // unresolvable path keys by its own spelling, never canonicalOr's
+        // parent+basename fallback, which distinct absent paths can share.
+        const canonPath = tryCanonical(entry.path) ?? entry.path;
         const key = entry.dev !== undefined && entry.ino !== undefined
-          ? `${canonicalOr(entry.path)}:${String(entry.dev)}:${String(entry.ino)}`
-          : `${entry.path}:${canonicalOr(entry.path)}`;
+          ? `${canonPath}:${String(entry.dev)}:${String(entry.ino)}`
+          : `${entry.path}:${canonPath}`;
         if (seenOkPaths.has(key)) return;
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
@@ -539,7 +550,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         const seenRemoved = new Set<string>();
         let counted = 0;
         for (const r of [...sweptFull.removed, ...sweptBounded.removed]) {
-          const rk = r.dev !== undefined && r.ino !== undefined ? `${canonicalOr(r.path)}:${String(r.dev)}:${String(r.ino)}` : r.path;
+          const rk = r.dev !== undefined && r.ino !== undefined ? `${tryCanonical(r.path) ?? r.path}:${String(r.dev)}:${String(r.ino)}` : r.path;
           if (seenRemoved.has(rk)) continue;
           seenRemoved.add(rk); counted += 1;
         }
@@ -649,7 +660,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     unfinishedSweepRoots,
     unfinishedAuditFiles,
     auditListingTruncated,
-    maintenanceComplete: sweepFinished && unfinishedSweepRoots.length === 0 && auditComplete,
+    maintenanceComplete: sweepFinished && unfinishedSweepRoots.length === 0 && auditComplete && !pruneAbsent,
     unattributedTempFiles,
     unattributedRecords: unreadableRecords,
     unattributedRecordCodes: unreadableRecordCodes,

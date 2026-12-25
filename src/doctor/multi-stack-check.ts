@@ -161,7 +161,10 @@ function keyOf(target: string, deletedIdentity?: string): string | null {
     // without it the target keys nothing and each holder falls back to its
     // per-process key (F-10).
     if (/^socket:\[\d+\]$/.test(stripped)) {
-      return deletedIdentity === undefined ? `socket-deleted:${stripped}` : `socket-deleted:${stripped}:${deletedIdentity}`;
+      // F-3: never embed the recyclable bracket inode: without the statted
+      // descriptor identity this keys nothing (per-process fallback); with
+      // it, that identity alone scopes the key, stable across scans.
+      return deletedIdentity === undefined ? null : `socket-deleted:${deletedIdentity}`;
     }
     const deletedName = basename(stripped);
     if (STORE_NAMES.has(deletedName)) {
@@ -277,12 +280,18 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // most common width tuple among loose matches (earliest wins ties).
   const headerIdx = unixLines.findIndex((l) => /^\s*Num\s/.test(l));
   const afterHeader = headerIdx >= 0 && headerIdx + 1 < unixLines.length ? LOOSE_START.exec(unixLines[headerIdx + 1] ?? "") : null;
-  const looseMatches = unixLines.map((l) => LOOSE_START.exec(l)).filter((m) => m !== null);
+  // F-11: never let a flood of fake continuation fragments out-vote the
+  // table's own frame: widths come from the line after the header, else
+  // the first loose match after the header (the first real record), else
+  // majority among after-header matches only -- pre-header garbage and
+  // later continuations cannot fix the widths.
+  const looseMatches = unixLines.map((l, idx) => ({ idx, match: LOOSE_START.exec(l) })).filter((e) => e.match !== null);
+  const afterHeaderMatches = headerIdx >= 0 ? looseMatches.filter((e) => e.idx > headerIdx) : looseMatches;
   const widthCounts = new Map<string, number>();
-  for (const m of looseMatches) { const k = m.slice(1).map((s) => s.length).join(","); widthCounts.set(k, (widthCounts.get(k) ?? 0) + 1); }
+  for (const e of afterHeaderMatches) { const k = e.match?.slice(1).map((s) => s.length).join(",") ?? ""; widthCounts.set(k, (widthCounts.get(k) ?? 0) + 1); }
   const bestWidths = [...widthCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-  const firstMatch = afterHeader ?? looseMatches.find((m) => bestWidths !== undefined && m.slice(1).map((s) => s.length).join(",") === bestWidths) ?? looseMatches[0];
-  const widths = firstMatch !== undefined ? firstMatch.slice(1).map((s) => s.length) : [16, 8, 8, 8, 4, 2];
+  const firstMatch = afterHeader ?? afterHeaderMatches[0]?.match ?? afterHeaderMatches.find((e) => bestWidths !== undefined && e.match?.slice(1).map((s) => s.length).join(",") === bestWidths)?.match ?? looseMatches[0]?.match;
+  const widths = firstMatch != null ? firstMatch.slice(1).map((s) => s.length) : [16, 8, 8, 8, 4, 2];
   const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
   const fieldsShape = `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`;
   const RECORD_START = new RegExp(`^${fieldsShape} +\\d+(?:\\s|$)`);
@@ -325,7 +334,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     // joined path; skipping it split one stack into per-process fallbacks.
     // Truncated-fragment bridging is prevented by the strict RECORD_START
     // joining above, not by dropping newline paths.
-    if (inode === undefined || path === undefined || path === "" || path.startsWith("@") || path.endsWith(DELETED_SUFFIX)) {
+    if (inode === undefined || path === undefined || path === "" || path.startsWith("@")) {
       continue;
     }
     if (ambiguousInodes.has(inode)) continue;
@@ -334,7 +343,10 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
       ambiguousInodes.add(inode);
       continue;
     }
-    paths.set(inode, path);
+    // F-2: a deleted bound socket's table entry carries its path (cleaned
+    // of the deleted suffix here; keysOf re-appends it), so the holder can
+    // bridge by directory instead of falling back bare.
+    paths.set(inode, path.endsWith(DELETED_SUFFIX) ? path.slice(0, -DELETED_SUFFIX.length) : path);
   }
   return paths;
 }
@@ -376,7 +388,11 @@ async function keysOf(
     if (resolvedTarget.endsWith(DELETED_SUFFIX)) {
       try {
         const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
-        deletedIdentity = socket?.[1] !== undefined && descriptorStat.ino !== Number(socket[1]) ? undefined : `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;
+        // F-3: the statted descriptor identity stands alone; the bracket
+        // socket inode is a different namespace (and recyclable), so a
+        // stat ino unequal to it is still this holder's identity, shared
+        // by every holder of the same deleted socket.
+        deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;
       } catch {
         deletedIdentity = undefined;
       }
@@ -499,31 +515,22 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // stack reusing the same directory is not absorbed and hidden.
   const bridgeExhausted = new Set<number>();
   const groupBridgeExhausted = (root: number): boolean => processes.some((_p, i) => find(i) === root && bridgeExhausted.has(i));
-  const storeHoldersByDir = new Map<string, number[]>();
-  const socketHoldersByDir = new Map<string, number[]>();
-  processes.forEach((_p, i) => {
-    storeDirs[i]?.forEach((dir) => {
-      const holders = storeHoldersByDir.get(dir) ?? [];
-      holders.push(i);
-      storeHoldersByDir.set(dir, holders);
-    });
-    socketDirs[i]?.forEach((dir) => {
-      const holders = socketHoldersByDir.get(dir) ?? [];
-      holders.push(i);
-      socketHoldersByDir.set(dir, holders);
-    });
-  });
+  // F-10: candidates are every pair, recomputed against current group
+  // aggregates inside the loop (groupDirs below): a pair sharing a
+  // directory only through group aggregates is considered, and passes
+  // repeat until no union lands, so an enabling earlier union is seen.
+  // Stack processes are few (gateway/driver/daemon instances), so the
+  // all-pairs pass is cheap; non-bridging pairs skip on flags/dirs.
   const candidateCodes = new Set<string>();
-  for (const [dir, storeHolders] of storeHoldersByDir) {
-    const socketHolders = socketHoldersByDir.get(dir);
-    if (socketHolders === undefined) continue;
-    for (const i of storeHolders) {
-      for (const j of socketHolders) {
-        if (i !== j) candidateCodes.add(`${String(Math.min(i, j))}:${String(Math.max(i, j))}`);
-      }
+  for (let i = 0; i < processes.length; i += 1) {
+    for (let j = i + 1; j < processes.length; j += 1) {
+      candidateCodes.add(`${String(i)}:${String(j)}`);
     }
   }
   const candidatePairs = [...candidateCodes].sort((x, y) => { const [ax, bx] = x.split(":").map(Number); const [ay, by] = y.split(":").map(Number); return (ax ?? 0) - (ay ?? 0) || (bx ?? 0) - (by ?? 0); });
+  let changedInPass = true;
+  while (changedInPass) {
+    changedInPass = false;
   for (const pairCode of candidatePairs) {
     const [index = -1, other = -1] = pairCode.split(":").map(Number);
       const aStore = storeDirs[index];
@@ -602,6 +609,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       const curRb = find(other);
       if (curRa === curRb) continue;
       union(curRa, curRb);
+      changedInPass = true;
       const bridgedRoot = find(index);
       processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });
       // F-3: an absorption via bridgedBridge exhausts the merged group's one
@@ -609,6 +617,7 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       if (bridgedBridge && !crossBridge) {
         processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgeExhausted.add(i); });
       }
+  }
   }
   const groups = new Map<number, MultiStackObservation[]>();
   processes.forEach((process, index) => {
