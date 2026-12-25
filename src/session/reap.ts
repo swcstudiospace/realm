@@ -233,7 +233,7 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         // attempt so a record surviving the budget never keeps a string
         // containerId that the next boot would read as benign no-container
         // (a durable containerId=null record hard-deletes there instead).
-        if (!deleteRetried) { try { persistSecurityDisposition(entry.sessionId); } catch { /* reported failed below */ } }
+        try { persistSecurityDisposition(entry.sessionId); } catch { /* reported failed below */ }
       }
       // A throw is a failure even when the record is already gone from the live
       // store (a quarantine that moved the trace but then failed its stamp

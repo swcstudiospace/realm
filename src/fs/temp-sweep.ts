@@ -450,7 +450,7 @@ function enterDirectory(viaDir: string, dirPath: string, name: string, rootDev: 
   // symlink-spelled root (and vice versa), so a spelling mismatch must
   // not bypass the exclusion into a double unlink in the other scope.
   if (state.excludeDirs.has(childPath)) return;
-  { let canonChild: string | null = null; try { canonChild = realpathSync(childPath); } catch { canonChild = null; } if (canonChild !== null && state.excludeDirs.has(canonChild)) return; }
+  { let canonChild: string | null; try { canonChild = realpathSync(childPath); } catch { canonChild = null; } if (canonChild !== null && state.excludeDirs.has(canonChild)) return; }
   let fd: number;
   try {
     fd = openSync(

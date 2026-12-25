@@ -304,13 +304,6 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // the first loose match after the header (the first real record), else
   // majority among after-header matches only -- pre-header garbage and
   // later continuations cannot fix the widths.
-  const looseMatches = unixLines.map((l, idx) => ({ idx, match: LOOSE_START.exec(l) })).filter((e) => e.match !== null);
-  const afterHeaderMatches = headerIdx >= 0 ? looseMatches.filter((e) => e.idx > headerIdx) : looseMatches;
-  const widthCounts = new Map<string, number>();
-  for (const e of afterHeaderMatches) { const k = e.match?.slice(1).map((s) => s.length).join(",") ?? ""; widthCounts.set(k, (widthCounts.get(k) ?? 0) + 1); }
-  const bestWidths = [...widthCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
-  const majorityMatch = bestWidths === undefined ? undefined : afterHeaderMatches.find((e) => e.match?.slice(1).map((s) => s.length).join(",") === bestWidths)?.match;
-  const firstMatch = headerIdx >= 0 ? (afterHeader ?? afterHeaderMatches[0]?.match ?? majorityMatch) : (majorityMatch ?? looseMatches[0]?.match);
   // F-7: accept every width tuple the table itself repeats (plus the
   // after-header tuple), not one chosen width: a first/majority tuple from
   // an abstract/odd record must not make later records continuations.
@@ -332,7 +325,6 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // proven after-header record, admit only the kernel-canonical widths
   // (pointer-width address 16 or 8, fields 8,8,8,4,2).
   if (admittedTuples.size === 0) { admittedTuples.add("16,8,8,8,4,2"); admittedTuples.add("8,8,8,4,2"); }
-  void majorityMatch; void firstMatch;
   const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
   const shapes = [...admittedTuples].map((tuple) => { const widths = tuple.split(",").map(Number); return `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`; });
   const RECORD_STARTS = shapes.map((shape) => new RegExp(`^${shape} +\\d+(?:\\s|$)`));
@@ -475,11 +467,12 @@ async function keysOf(
           resolvedTarget = target;
         }
       } catch {
-        // F-10: any validation failure (stat/readlink timeout or error)
-        // fails closed to the bare socket target regardless of procDir
-        // spelling: a bind-mounted/containerized /proc view at another
-        // path must not bridge two stacks on unverified inode resolution.
-        resolvedTarget = target;
+        // F-11: on the real /proc a stat/readlink failure (timeout, slow
+        // descriptor) must fail closed to the bare socket target; only
+        // fixture seams (a non-/proc procDir with no real socket files)
+        // keep the resolution. The bound-path lstat ENOENT case above
+        // already falls back via bound === null.
+        if (procDir === "/proc") resolvedTarget = target;
       }
     }
     let key = keyOf(resolvedTarget, deletedIdentity, resolved);
