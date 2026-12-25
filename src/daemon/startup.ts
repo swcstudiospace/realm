@@ -223,14 +223,25 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // escape from runStartupMaintenance with no report.
   let maintenanceNow: number;
   let deadline: number;
+  // F-4: a throwing first clock read spent the budget once. Retry once so a
+  // transient throw does not zero a 60s budget; if it throws again, count
+  // the single spent-budget failure here and set budgetCountedAtStart so
+  // the prune pre-check and both sweep scopes do not count it again.
+  let budgetCountedAtStart = false;
   try {
     maintenanceNow = deps.monotonicNow();
     deadline = maintenanceNow + deps.budgetMs;
   } catch {
-    failures += 1;
-    failureCodes.push("STARTUP_BUDGET_EXCEEDED");
-    maintenanceNow = 0;
-    deadline = 0;
+    try {
+      maintenanceNow = deps.monotonicNow();
+      deadline = maintenanceNow + deps.budgetMs;
+    } catch {
+      failures += 1;
+      failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+      budgetCountedAtStart = true;
+      maintenanceNow = 0;
+      deadline = 0;
+    }
   }
   // F-9: reserve the second half of the shared budget for the sweep/audit:
   // the quarantine prune gets only the first half, so housekeeping cannot
@@ -243,7 +254,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
   const pruneFn = deps.store.pruneQuarantine?.bind(deps.store);
-  if (pruneFn !== undefined) {
+  if (pruneFn !== undefined && !budgetCountedAtStart) {
     // F-7: a throwing injected clock on this pre-check must count as a spent
     // budget, not escape runStartupMaintenance outside the prune try.
     let clockThrew = false;
@@ -480,6 +491,12 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // Without a uid the owner rule cannot be applied, so nothing is removed; the report counts the gap and every root is unwalked.
       failures += 1;
       unfinishedSweepRoots = sweepRootList;
+    } else if (budgetCountedAtStart) {
+      // F-4: the spent budget was already counted at the first clock read;
+      // running both scopes at deadline 0 would synthesize further
+      // STARTUP_BUDGET_EXCEEDED entries for the same failure. Leave every
+      // root unfinished without counting it again.
+      unfinishedSweepRoots = sweepRootList;
     } else {
       // F-20: one shared sweep deadline (half the remaining budget) for BOTH
       // scopes, so the bounded sweep cannot re-spend the full remaining budget
@@ -576,13 +593,15 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       try { boundedNow = deps.monotonicNow(); } catch { boundedNow = deadline; }
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - boundedNow));
       // Reserve at least 1ms for audit reconciliation after the bounded sweep.
-      // F-3: fewer than 2ms remaining cannot fund both the sweep (at least
-      // 1ms) and the reserve: boundedDeadlineAt capped at deadline-1 would
-      // reach the sweep's elapsed anchor immediately and truncate via
-      // pastDeadline with no budget code, unlike the 0ms synthetic result.
-      // Synthesize truncation (with STARTUP_BUDGET_EXCEEDED) for both 0ms
-      // and 1ms remaining so the code does not depend on the boundary.
-      const boundedDeadlineMs = boundedRemainingMs < 2 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor((boundedRemainingMs - 1) / 2)));
+      // F-3/F-7: fewer than 3ms remaining cannot fund both the sweep (at
+      // least 1ms, its half-share at least 1ms) and the 1ms reserve:
+      // boundedDeadlineAt capped at deadline-1 would reach the sweep's
+      // elapsed anchor immediately and truncate via pastDeadline with no
+      // budget code, unlike the 0ms synthetic result. At exactly 2ms the
+      // formula funded 1ms ending at deadline-1, leaving zero reserve.
+      // Synthesize truncation (with STARTUP_BUDGET_EXCEEDED) for 0-2ms
+      // remaining so the code does not depend on the boundary.
+      const boundedDeadlineMs = boundedRemainingMs < 3 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor((boundedRemainingMs - 1) / 2)));
       const boundedDeadlineAt = Math.min(boundedNow + boundedDeadlineMs, Math.max(boundedNow, deadline - 1));
       const sweptBounded =
         boundedRoots.length === 0 || boundedDeadlineMs === 0
