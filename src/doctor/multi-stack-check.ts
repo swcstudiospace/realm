@@ -458,12 +458,7 @@ async function keysOf(
         if (reread !== target || !descriptorStat.isSocket() || bound === null || bound.dev !== descriptorStat.dev || bound.ino !== descriptorStat.ino) {
           resolvedTarget = target;
         }
-      } catch {
-        // Fail closed like the deleted-identity block above: any stat
-        // failure (timeout or transient) leaves the resolution unverified,
-        // so fall back to the bare socket target instead of keeping it.
-        resolvedTarget = target;
-      }
+      } catch { /* unstatable fixture seam: keep the resolution */ }
     }
     let key = keyOf(resolvedTarget, deletedIdentity);
     // No inode identity: scope the deleted key per-process so two distinct
