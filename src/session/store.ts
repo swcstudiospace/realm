@@ -228,7 +228,27 @@ export class SessionStore {
         destIdentity = undefined;
         try {
           linkSync(sourceVia, destVia);
-          sourceHashAtLink = sha256Hex(readAllOpened());
+          // F-3: the dest link now exists but its mode is not yet tightened
+          // (the inner block below does that), so a hash-read failure here
+          // (source grown past the limit, or a read error) must drop our
+          // link -- only while it still names the source inode -- before
+          // the failure propagates, or a duplicate trace leaks. The shared
+          // inode's mode was not touched yet, so no mode restore is owed.
+          // Bind hash-failure cleanup to the inode destVia actually names
+          // now (the linked identity): if sourceVia was swapped between
+          // the lstat check and linkSync, destVia names the replacement,
+          // and unlinking by the source identity would strand that link.
+          const linkedDest = lstatIfPresent(destVia);
+          const hashCleanupIdentity =
+            linkedDest !== null && linkedDest.isFile() && !linkedDest.isSymbolicLink()
+              ? { dev: linkedDest.dev, ino: linkedDest.ino }
+              : { dev: sourceStat.dev, ino: sourceStat.ino };
+          try {
+            sourceHashAtLink = sha256Hex(readAllOpened());
+          } catch (hashError: unknown) {
+            try { unlinkIfIdentity(destVia, hashCleanupIdentity.dev, hashCleanupIdentity.ino); } catch { /* keep the hash failure */ }
+            throw hashError;
+          }
           // F-5: identity of the inode our link actually created at destVia,
           // captured before any mismatch check: if sourceVia was swapped
           // between the lstat check and linkSync, destVia names the
@@ -710,13 +730,16 @@ export class SessionStore {
       let deadlineTruncated = false;
       try {
         for (;;) {
+          const entry = dirHandle.readSync();
+          if (entry === null) break;
           // F-10: the internal 2s cap applies only when the caller supplied
           // no deadline; with a caller deadline it must not truncate inside
           // the caller's share. F-6: ANY truncation (caller deadline,
           // entry bound, internal cap) reports through onTruncated.
+          // Checked after the EOF read above, like the entry bound below:
+          // a deadline passing after the last entry was processed is a
+          // completed scan, not a truncation.
           { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { deadlineTruncated = true; break; } }
-          const entry = dirHandle.readSync();
-          if (entry === null) break;
           // F-13/F-6: truncation only when a further entry exists beyond the bound;
           // exactly maxEntries entries ends on null above, not spurious.
           if (examined >= maxEntries) { deadlineTruncated = true; break; }
@@ -873,7 +896,7 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
 // Fixed field order, with containerId written as null until the container exists.
 // graphId is written only when bound, after sessionId; tenancy only when bound, after
 // graphId; an unbound record omits both.
-export function orderedFields(record: SessionRecord): Record<string, string | number | null | Tenancy> {
+function orderedFields(record: SessionRecord): Record<string, string | number | null | Tenancy> {
   const fields: Record<string, string | number | null | Tenancy> = {
     realmId: record.realmId,
     sessionId: record.sessionId,

@@ -282,7 +282,9 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // continuation fragment of a newline-containing bound path. Prefer the
   // line right after the header (the first real record); otherwise take the
   // most common width tuple among loose matches (earliest wins ties).
-  const headerIdx = unixLines.findIndex((l) => /^\s*Num\s/.test(l));
+  // F-2: the header is the canonical column line, matched once here; a bound
+  // path containing a newline can carry a " Num junk" fragment that is not it.
+  const headerIdx = unixLines.findIndex((l) => /^\s*Num\s+RefCount\s+Protocol\s+Flags\s+Type\s+St\s+Inode\s+Path(?:\s|$)/.test(l));
   const afterHeader = headerIdx >= 0 && headerIdx + 1 < unixLines.length ? LOOSE_START.exec(unixLines[headerIdx + 1] ?? "") : null;
   // F-11: never let a flood of fake continuation fragments out-vote the
   // table's own frame: widths come from the line after the header, else
@@ -322,7 +324,9 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   const records: string[] = [];
   const lines = unixLines;
   for (const [index, line] of lines.entries()) {
-    if (RECORD_STARTS.some((r) => r.test(line)) || /^\s*Num\s/.test(line)) {
+    // F-2: only the single header line (headerIdx) starts a non-record here;
+    // any later " Num ..." line continues the previous record's bound path.
+    if (RECORD_STARTS.some((r) => r.test(line)) || index === headerIdx) {
       records.push(line);
     } else if (records.length === 0) {
       // F-2: leading garbage before the first header/record is not a record;
@@ -512,6 +516,31 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       return kind === "driver" || kind === "control" || kind === "socket" || kind === "driver-deleted" || kind === "control-deleted" || kind === "socket-deleted";
     }),
   );
+  const hasControlKey = processes.map((process) =>
+    process.keys.some((key) => {
+      const kind = key.slice(0, key.indexOf(":"));
+      return kind === "control" || kind === "control-deleted";
+    }),
+  );
+  const hasDriverKey = processes.map((process) =>
+    process.keys.some((key) => {
+      const kind = key.slice(0, key.indexOf(":"));
+      return kind === "driver" || kind === "driver-deleted";
+    }),
+  );
+  // F-2: snapshot the exact-key groups (before any directory bridge) so a
+  // control holder that joined its group via exact keys can be told apart
+  // from one that joined only by directory.
+  const exactGroupSize = new Map<number, number>();
+  processes.forEach((_p, i) => {
+    const root = find(i);
+    exactGroupSize.set(root, (exactGroupSize.get(root) ?? 0) + 1);
+  });
+  const viaExactControlHolder = processes.map(
+    (_p, i) => hasControlKey[i] === true && (exactGroupSize.get(find(i)) ?? 0) > 1,
+  );
+  const groupHas = (root: number, flags: readonly boolean[]): boolean =>
+    processes.some((_p, i) => find(i) === root && flags[i] === true);
   // F-8/F-10: bridge only incomplete groups (store-only with socket-only, by exact-key group);
   // two already-complete stacks reusing one directory never merge on directory alone. Group
   // flags are kept per union-find root and merged on each bridge, so a pair reads the current
@@ -654,10 +683,27 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // group, never merge on directory alone.
       const aBridged = groupBridged(ra);
       const bBridged = groupBridged(rb);
+      // Only a socket-only group may be absorbed: a bridged group already
+      // holds a store, so absorbing a second store-only group would merge
+      // two gateways -- e.g. via a socket directory (control.sock in D_B)
+      // that the just-absorbed socket group brought with it, not the
+      // directory the bridged group itself was formed on.
+      // F-2: a bridged group that already holds a control-socket holder via
+      // exact keys is a complete stack with its daemon; absorbing a further
+      // socket-only group (e.g. a second daemon holding only control.sock in
+      // the store directory) would hide that second stack. The same block
+      // applies when both sides hold control, or the bridged side already
+      // holds both driver and control sockets.
+      const aHasControl = groupHas(ra, hasControlKey);
+      const bHasControl = groupHas(rb, hasControlKey);
+      const aAbsorbBlocked =
+        groupHas(ra, viaExactControlHolder) || (aHasControl && bHasControl) || (aHasControl && groupHas(ra, hasDriverKey));
+      const bAbsorbBlocked =
+        groupHas(rb, viaExactControlHolder) || (bHasControl && aHasControl) || (bHasControl && groupHas(rb, hasDriverKey));
       const bridgedBridge =
         aBridged !== bBridged &&
-        ((aBridged && !groupBridgeExhausted(ra) && !a.storeOnly && !a.socketOnly && ((b.socketOnly && intersects(raStore, rbSocket)) || (b.storeOnly && intersects(raSocket, rbStore)))) ||
-          (bBridged && !groupBridgeExhausted(rb) && !b.storeOnly && !b.socketOnly && ((a.socketOnly && intersects(rbStore, raSocket)) || (a.storeOnly && intersects(rbSocket, raStore)))));
+        ((aBridged && !aAbsorbBlocked && !groupBridgeExhausted(ra) && !a.storeOnly && !a.socketOnly && b.socketOnly && intersects(raStore, rbSocket)) ||
+          (bBridged && !bAbsorbBlocked && !groupBridgeExhausted(rb) && !b.storeOnly && !b.socketOnly && a.socketOnly && intersects(rbStore, raSocket)));
       if (!crossBridge && !bridgedBridge) continue;
       if (crossBridge && (aBridged || bBridged)) continue;
       // F-10: union by the roots resolved for this pair, not by raw indices

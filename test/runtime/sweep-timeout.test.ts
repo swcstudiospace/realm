@@ -405,7 +405,7 @@ void test("temp-sweep: an excluded directory at maxDepth does not set depthTrunc
   assert.equal(result.truncated, false);
 });
 
-void test("startup maintenanceComplete: bounded ceiling walk reaching its depth bound is complete", async (t) => {
+void test("startup maintenanceComplete: bounded ceiling walk reaching its depth bound names the root unfinished (F-2)", async (t) => {
   const fs = await import("node:fs");
   const { performance } = await import("node:perf_hooks");
   const { runStartupMaintenance } = await import("../../src/daemon/startup.js");
@@ -443,9 +443,9 @@ void test("startup maintenanceComplete: bounded ceiling walk reaching its depth 
   } as unknown as Parameters<typeof runStartupMaintenance>[0];
   await runStartupMaintenance(deps);
   assert.ok(report);
-  assert.equal(report.maintenanceComplete, true, "a bounded walk reaching its depth bound is finished within its stated scope, not unfinished (F-3)");
+  assert.equal(report.maintenanceComplete, false, "residue deeper than POLICY_SWEEP_MAX_DEPTH is never walked by any scope without a recorded session, so it must not read as complete (F-2)");
   assert.equal(report.truncated, false);
-  assert.deepEqual(report.unfinishedSweepRoots, []);
+  assert.deepEqual(report.unfinishedSweepRoots, [ceiling]);
   assert.equal(fs.existsSync(atBound), false);
   assert.equal(fs.existsSync(beyond), true);
 });
