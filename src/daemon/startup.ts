@@ -297,10 +297,11 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         failures += 1;
         failureCodes.push(pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
       }
-    } else {
-      failures += 1;
-      failureCodes.push("STARTUP_BUDGET_EXCEEDED");
     }
+    // Already past the prune share (reap consumed it, or a zero/tiny budget):
+    // defer the prune to a later start without counting a failure. The sweep
+    // half of the budget remains, and housekeeping that never ran is not a
+    // failed maintenance step; an in-flight truncation still counts above.
   }
   // The reap deleted the records of every session it did not adopt or keep, so no registry entry of those sessions is live:
   // each is removed. An adopted session's entry is written again by its hydration. A kept session's entry must also survive:
@@ -867,7 +868,11 @@ export function sweepRootsOf(
           const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
           if (entryCanon !== null && isInsideRoot(earlier, entryCanon) && !bound.some((b) => b.realPath === entryCanon)) {
             const rel = deviceRelation(effectiveDeviceOf, pinned.realPath, entryCanon);
-            if (rel.known && rel.same) {
+            // Exact entry for the covered root itself drops unconditionally:
+            // the outer relation already proved pinned covers earlier on the
+            // same device, so re-proving it (which may be unknown/flaky) must
+            // not leave the dropped root's failure double-counted.
+            if (entryCanon === earlier.realPath || (rel.known && rel.same)) {
               failureByRoot.splice(i, 1);
               // Drop the nested failed root from roots too: the failed-root
               // retro-drop below iterates failureByRoot, from which this entry

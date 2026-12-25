@@ -691,6 +691,7 @@ export class DriverLifecycle {
                 /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
                 entry !== undefined &&
                 entry !== null &&
+                entry !== 0 &&
                 !(typeof entry === "string" && (entry.trim() === "" || /^0+$/.test(entry.trim()))),
             );
           }

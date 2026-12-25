@@ -631,7 +631,12 @@ export class SessionStore {
       // errnoOf never sees it. A directory deleted between the lstat above and
       // the pin is the lost race this best-effort path tolerates: if the path
       // is now absent, return 0 instead of a spurious startup failure.
-      if (error instanceof RealmError && error.code === "PATH_ESCAPE") return 0;
+      if (error instanceof RealmError && error.code === "PATH_ESCAPE") {
+        const nowNamed = lstatIfPresent(dir);
+        if (nowNamed === null) return 0;
+        if (!nowNamed.isSymbolicLink() && nowNamed.isDirectory() && nowNamed.dev === stats.dev && nowNamed.ino === stats.ino) return 0;
+        throw makeRealmError("PATH_ESCAPE");
+      }
       throw makeRealmError("PATH_ESCAPE");
     }
     let removed = 0;
@@ -720,6 +725,7 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
   } catch {
     return false;
   }
+  let movedAway = false;
   try {
     const opened = fstatSync(fd);
     if (!opened.isFile() || opened.dev !== dev || opened.ino !== ino || (mtimeMs !== undefined && opened.mtimeMs !== mtimeMs) || (ctimeMs !== undefined && opened.ctimeMs !== ctimeMs)) {
@@ -728,16 +734,17 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     const named = lstatIfPresent(via);
     if (named === null || named.dev !== dev || named.ino !== ino || named.mtimeMs !== opened.mtimeMs || named.ctimeMs !== opened.ctimeMs) return false;
     const trash = join(dirname(via), `.prune-${randomUUID()}`);
-    let movedAway = false;
     // On any post-rename failure, put the file back at its original name
     // (when that name is still free) rather than stranding it under the
     // random `.prune-*` name, which prune/list (`.json` only) never sees.
-    const moveBack = (): void => {
-      if (!movedAway) return;
-      movedAway = false;
+    const moveBack = (): boolean => {
+      if (!movedAway) return true;
       try {
-        if (lstatIfPresent(via) === null) renameSync(trash, via);
-      } catch { /* best effort: a failed rename-back strands the trace */ }
+        if (lstatIfPresent(via) !== null) return false;
+        renameSync(trash, via);
+        movedAway = false;
+        return true;
+      } catch { return false; }
     };
     renameSync(via, trash);
     movedAway = true;
@@ -745,30 +752,33 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     try {
       movedFd = openSync(trash, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     } catch {
-      moveBack();
+      if (!moveBack()) throw new Error("post-rename restore failed");
       return false;
     }
     try {
       const moved = fstatSync(movedFd);
       if (!moved.isFile() || moved.dev !== dev || moved.ino !== ino || (mtimeMs !== undefined && moved.mtimeMs !== mtimeMs) || (ctimeMs !== undefined && moved.ctimeMs !== ctimeMs)) {
-        moveBack();
+        if (!moveBack()) throw new Error("post-rename restore failed");
         return false;
       }
     } catch {
-      moveBack();
-      throw new Error("post-rename identity recheck failed");
+      if (!moveBack()) throw new Error("post-rename restore failed");
+      return false;
     } finally {
       try { closeSync(movedFd); } catch { /* best-effort close */ }
     }
     try {
       unlinkSync(trash);
     } catch {
-      moveBack();
+      if (!moveBack()) throw new Error("post-rename restore failed");
       return false;
     }
     movedAway = false;
     return true;
-  } catch {
+  } catch (error: unknown) {
+    // A failed rename-back strands the trace under .prune-* where
+    // listQuarantined never sees it: surface it instead of swallowing to false.
+    if (movedAway) throw error instanceof Error ? error : new Error("post-rename restore failed");
     return false;
   } finally {
     try { closeSync(fd); } catch { /* best-effort close */ }

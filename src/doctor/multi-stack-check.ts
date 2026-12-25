@@ -269,7 +269,17 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // printing a field at a different width made every real record a
   // continuation under fixed widths, collapsing socket resolution.
   const LOOSE_START = /^([0-9a-fA-F]+): ([0-9a-fA-F]+) ([0-9a-fA-F]+) ([0-9a-fA-F]+) ([0-9a-fA-F]+) ([0-9a-fA-F]+) +\d+(?:\s|$)/;
-  const firstMatch = unixLines.map((l) => LOOSE_START.exec(l)).find((m) => m !== null);
+  // F-5: never fix widths from an arbitrary first loose match, which may be a
+  // continuation fragment of a newline-containing bound path. Prefer the
+  // line right after the header (the first real record); otherwise take the
+  // most common width tuple among loose matches (earliest wins ties).
+  const headerIdx = unixLines.findIndex((l) => /^\s*Num\s/.test(l));
+  const afterHeader = headerIdx >= 0 && headerIdx + 1 < unixLines.length ? LOOSE_START.exec(unixLines[headerIdx + 1] ?? "") : null;
+  const looseMatches = unixLines.map((l) => LOOSE_START.exec(l)).filter((m) => m !== null);
+  const widthCounts = new Map<string, number>();
+  for (const m of looseMatches) { const k = m.slice(1).map((s) => (s as string).length).join(","); widthCounts.set(k, (widthCounts.get(k) ?? 0) + 1); }
+  const bestWidths = [...widthCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  const firstMatch = afterHeader ?? looseMatches.find((m) => bestWidths !== undefined && m.slice(1).map((s) => (s as string).length).join(",") === bestWidths) ?? looseMatches[0];
   const widths = firstMatch !== undefined ? firstMatch.slice(1).map((s) => (s as string).length) : [16, 8, 8, 8, 4, 2];
   const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
   const fieldsShape = `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`;
