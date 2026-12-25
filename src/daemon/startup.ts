@@ -181,10 +181,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     owners = captured.owners;
     unreadableRecords = captured.unreadable;
     unreadableRecordCodes = captured.unreadableCodes;
-    const quarantineFn = deps.store.quarantine;
+    const quarantineFn = deps.store.quarantine?.bind(deps.store);
     reaped = await reapStartupSelective({
       store: deps.store,
-      ...(quarantineFn === undefined ? {} : { quarantine: (sessionId: string): void => { if (typeof quarantineFn !== "function") throw makeRealmError("SCHEMA_INVALID"); quarantineFn.call(deps.store, sessionId); } }),
+      ...(quarantineFn === undefined ? {} : { quarantine: quarantineFn }),
       stateDir: deps.stateDir,
       listCandidates: deps.reap.listCandidates,
       verdict: deps.reap.verdict,
@@ -242,7 +242,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
   let quarantinePruned = 0;
   // Retention pruning is wall-clock housekeeping, not sweep work: it takes Date.now(), never the injected
   // maintenance clock, so a failing sweep clock is charged to the sweep step alone (D-1409).
-  const pruneFn: ((nowMs?: number, maxAgeMs?: number, budget?: { readonly maxEntries?: number; readonly isPastDeadline?: () => boolean; readonly onTruncated?: () => void }) => number | undefined) | undefined = deps.store.pruneQuarantine;
+  const pruneFn = deps.store.pruneQuarantine?.bind(deps.store);
   if (pruneFn !== undefined) {
     // F-7: a throwing injected clock on this pre-check must count as a spent
     // budget, not escape runStartupMaintenance outside the prune try.
@@ -263,11 +263,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       const pruneState = { hitDeadline: false, truncated: false };
       try {
         // The prune re-checks the shared deadline between entries (F-38), not only here.
-        if (typeof pruneFn !== "function") throw makeRealmError("SCHEMA_INVALID");
         // F-6: pass explicit numbers, never undefined -- a prune double
         // without default-parameter semantics would propagate undefined as
         // NaN comparisons and silently prune nothing while reporting 0.
-        const pruned = pruneFn.call(deps.store, Date.now(), QUARANTINE_RETENTION_MS, {
+        const pruned = pruneFn(Date.now(), QUARANTINE_RETENTION_MS, {
           onTruncated: () => {
             // F-2: ANY truncation (caller deadline, entry bound or internal
             // cap) leaves stale traces for a later start; the post-call
@@ -606,16 +605,13 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         tempFilesRemoved = counted;
       }
       truncated = sweptFull.truncated || sweptBounded.truncated;
-      // A bounded walk reaching POLICY_SWEEP_MAX_DEPTH is finished within its
-      // stated scope (temp-sweep.ts): depth-truncated ceiling roots are not
-      // unfinished, or every start on such a ceiling reports incomplete forever.
-      unfinishedSweepRoots = [...new Set([...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots])];
-      // An unreadable record has no known workspace, so it cannot be tied to
-      // any bounded root: it is counted in unattributedRecords, not charged
-      // against roots the bounded walk actually completed. A bounded walk
-      // that finished within its depth bound is finished (see temp-sweep.ts),
-      // so maintenanceComplete reflects real ceiling coverage, not the mere
-      // presence of an unreadable record.
+      // F-2: residue below POLICY_SWEEP_MAX_DEPTH under a ceiling root is
+      // never walked by this bounded scope, and no other scope covers it
+      // unless a recorded session's workspace does (such subtrees are
+      // excluded above and never set depthTruncated). Name exactly the
+      // depth-truncated roots unfinished: maintenanceComplete then stays
+      // false and the residue is signalled instead of reported complete.
+      unfinishedSweepRoots = [...new Set([...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots, ...(sweptBounded.depthTruncatedRoots ?? [])])];
       sweepFinished = true;
       // Each failure the sweep counted carries its code in `errors`, and a refused audit line is one entry more.
       failures += sweptFull.errors.length + sweptBounded.errors.length;

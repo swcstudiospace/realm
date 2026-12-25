@@ -179,8 +179,8 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         // F-9: bounded persist-then-delete rounds with no early break: a
         // persisted disposition whose delete transiently fails retries in
         // the next round (the loop is synchronous; no interleaving), and a
-        // delete is not attempted until the disposition is durable (last
-        // round excepted), so a surviving record never loses its marking.
+        // delete is not attempted until the disposition is durable, so a
+        // surviving record never loses its marking.
         for (let attempt = 0; attempt < 5 && !deleteRetried; attempt += 1) {
           // Back off between rounds: a tight synchronous loop outlasts no
           // transient, so both persist and delete can fail every round and
@@ -192,23 +192,11 @@ export async function reapStartupSelective<Property extends string>(deps: Select
           // F-4: no round deletes without a durable disposition; a record
           // that never persists is reported failed below, never deleted past
           // a string containerId that next boot would quarantine as benign.
-          if (!persisted) {
-            // F-13: on the final round, hard-delete anyway rather than
-            // leaving a string-containerId security record for the next
-            // boot to quarantine as benign no-container. The container is
-            // already proven gone this boot, so deleting is fail-closed.
-            if (attempt === 4) {
-              sleepSyncMs(100);
-              try {
-                if (deps.store.loadWithHash(entry.sessionId).record !== null) {
-                  deps.store.delete(entry.sessionId);
-                  deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
-                }
-                deleteRetried = true;
-              } catch { /* reported failed below */ }
-            }
-            continue;
-          }
+          // F-5: never hard-delete on a round whose containerId=null
+          // disposition is not durable, not even the final one: the record
+          // survives and is counted failed by the outer catch below,
+          // exactly once, instead of vanishing on a non-durable state.
+          if (!persisted) continue;
           try {
             // F-12: a concurrently-deleted record (persist saw it null) is
             // not counted as deleted by this reap.

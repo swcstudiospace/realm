@@ -522,3 +522,27 @@ void test("F-2: a verdict-failed record whose persist and delete transiently fai
   assert.deepEqual(store.list(), []);
 });
 
+void test("F-5: a verdict-failed record whose disposition never persists is kept and counted failed once, never hard-deleted", async (t) => {
+  const { stateDir, store } = await startFixture(t);
+  store.save(recordFor(stateDir, "session-unpersisted", "c-refused"), null);
+  const unpersistingStore: Pick<SessionStore, "list" | "load" | "delete" | "save" | "loadWithHash"> = {
+    list: () => store.list(),
+    load: (sessionId) => store.load(sessionId),
+    loadWithHash: (sessionId) => store.loadWithHash(sessionId),
+    save: () => { throw makeRealmError("CLEANUP_FAILED"); },
+    delete: (sessionId) => store.delete(sessionId),
+  };
+  const events: string[] = [];
+  const quarantinedIds: string[] = [];
+  const result = await reapStartupSelective({
+    ...selectiveDeps({ store, events, candidates: [candidate("c-refused")], refuse: { "c-refused": "privileged" } }),
+    store: unpersistingStore,
+    quarantine: (sessionId) => { quarantinedIds.push(sessionId); },
+  });
+  assert.deepEqual(result.deleted, []);
+  assert.deepEqual(result.failures, [{ sessionId: "session-unpersisted", code: "CLEANUP_FAILED" }]);
+  assert.deepEqual(result.counts, { adopted: 0, removed: 1, deleted: 0, quarantined: 0, failures: 1 });
+  assert.deepEqual(quarantinedIds, []);
+  assert.deepEqual(store.list(), ["session-unpersisted"]);
+});
+

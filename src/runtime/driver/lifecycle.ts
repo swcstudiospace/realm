@@ -386,10 +386,11 @@ export class DriverLifecycle {
   // its secret directory, and that directory when empty.
   async delete(sandboxName: string): Promise<void> {
     this.requireSwept();
-    // F-2: delete is the destructive cleanup path for an adopted sandbox, so
-    // it is NOT gated on proven adoption: a waived stopped adoption whose
-    // container is gone must still be removable, or it wedges permanently
-    // when restartAdopted cannot succeed. Create/stop remain gated.
+    // F-4: delete is gated only on requireSwept() above, never on
+    // this.adopted.has(sandboxName) (the checks create and restartAdopted
+    // apply): a waived stopped adoption whose container is gone must still
+    // be removable, or it wedges permanently when restartAdopted cannot
+    // succeed.
     const dir = sandboxDirOf(this.sandboxStateRoot, sandboxName);
     const dirExists = sandboxDirExists(dir);
     // The secret directory follows the same name rule. Its entries are checked here, before any container is touched, so a
@@ -454,15 +455,9 @@ export class DriverLifecycle {
     if (typeof binding === "string") {
       throw makeRealmError("OPENSHELL_START_FAILED");
     }
-    try {
-      await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
-      await prepare();
-      await this.startAndVerify(sandboxName, binding);
-    } catch (error: unknown) {
-      // A failed re-verification keeps the unproven mark: create and stop
-      // stay gated until a restart actually re-proves it (delete does not).
-      throw error;
-    }
+    await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
+    await prepare();
+    await this.startAndVerify(sandboxName, binding);
   }
 
   // Starts the created container and proves it conforms. The verifier runs first, then the live capability proof and the two
