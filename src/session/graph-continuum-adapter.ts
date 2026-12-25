@@ -45,7 +45,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -255,7 +255,6 @@ export function planKernelEvents(input: GraphTransitionLike, at: string = now())
 
 interface AdapterConfig {
   outboxPath: string;
-  kernelPackage: string;
   bendsql: string;
   passFile: string;
   python: string;
@@ -289,11 +288,11 @@ function defaultConfig(): AdapterConfig {
   const env = process.env;
   const home = homedir();
   return {
-    outboxPath: env.CONTINUUM_OUTBOX ?? join(tmpdir(), "realm-continuum-outbox.jsonl"),
-    kernelPackage: env.CONTINUUM_KERNEL_PACKAGE ?? join(home, "src/wave3/continuum-kernel/package"),
-    bendsql: env.CONTINUUM_BENDSQL ?? join(home, "src/wave3/continuum-tools/bendsql"),
+    // Under the user's own directory: a fixed name in the shared temp directory could be pre-planted by another user.
+    outboxPath: env.CONTINUUM_OUTBOX ?? join(home, ".continuum", "realm-continuum-outbox.jsonl"),
+    bendsql: env.CONTINUUM_BENDSQL ?? "bendsql",
     passFile: env.CONTINUUM_PASS_FILE ?? join(home, ".continuum/databend-omega.pass"),
-    python: env.CONTINUUM_PYTHON ?? join(home, "src/wave3/continuum-tools/.venv/bin/python"),
+    python: env.CONTINUUM_PYTHON ?? "python3",
     natsUrl: env.CONTINUUM_NATS_URL ?? "nats://127.0.0.1:4422",
     publishScript: siblingFile("graph-continuum-publish.py"),
     schemaFile: siblingFile("graph-continuum-schema.sql"),
@@ -317,21 +316,20 @@ export function continuumReady(): boolean {
   return config !== undefined && isEnabled();
 }
 
+// Loaded only when the mirror is on: xstate is an optional dependency and the adapter is off by default.
 function loadKernel(): KernelModule {
   if (kernel) return kernel;
   if (kernelLoadError) throw new Error(kernelLoadError);
-  const cfg = config ?? defaultConfig();
   try {
     const req = createRequire(import.meta.url);
-    const index = req(join(cfg.kernelPackage, "dist/src/index.js")) as {
+    const machine = req(siblingFile("continuum/phase-state.machine.mjs")) as {
       phaseStateMachine: unknown;
-      KERNEL_VERSION: string;
       PHASE_MACHINE_VERSION: string;
     };
-    const xstate = req(join(cfg.kernelPackage, "node_modules/xstate/dist/xstate.esm.js")) as {
+    const xstate = req("xstate") as {
       createActor: KernelModule["createActor"];
     };
-    kernel = { ...index, createActor: xstate.createActor };
+    kernel = { ...machine, KERNEL_VERSION: "1.0.0", createActor: xstate.createActor };
     return kernel;
   } catch (error) {
     kernelLoadError = `continuum kernel load failed: ${error instanceof Error ? error.message : String(error)}`;
@@ -344,12 +342,12 @@ function dsn(cfg: AdapterConfig): string {
   return `databend://omega_prime:${pass}@127.0.0.1:18000/default?sslmode=disable`;
 }
 
+// The DSN carries the password, so it goes in the environment: an argv is readable by every local user.
 function sql(cfg: AdapterConfig, query: string): string {
-  return execFileSync(
-    cfg.bendsql,
-    ["--dsn", dsn(cfg), `--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`],
-    { encoding: "utf8" },
-  );
+  return execFileSync(cfg.bendsql, [`--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], {
+    encoding: "utf8",
+    env: { ...process.env, BENDSQL_DSN: dsn(cfg) },
+  });
 }
 
 function sqlRows(cfg: AdapterConfig, query: string): string[][] {
@@ -363,12 +361,17 @@ function unquoteField(raw: string): string {
 }
 
 function publish(cfg: AdapterConfig, subject: string, payload: unknown): string {
-  const file = join(tmpdir(), `continuum-realm-pub-${process.pid}.json`);
-  writeFileSync(file, JSON.stringify(payload));
-  return execFileSync(cfg.python, [cfg.publishScript, subject, file], {
-    encoding: "utf8",
-    env: { ...process.env, CONTINUUM_NATS_URL: cfg.natsUrl },
-  }).trim();
+  const dir = mkdtempSync(join(tmpdir(), "continuum-realm-pub-"));
+  try {
+    const file = join(dir, "payload.json");
+    writeFileSync(file, JSON.stringify(payload));
+    return execFileSync(cfg.python, [cfg.publishScript, subject, file], {
+      encoding: "utf8",
+      env: { ...process.env, CONTINUUM_NATS_URL: cfg.natsUrl },
+    }).trim();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown): void {
@@ -379,6 +382,7 @@ function toOutbox(cfg: AdapterConfig, op: string, args: unknown, error: unknown)
     error: error instanceof Error ? error.message : String(error),
   });
   try {
+    mkdirSync(dirname(cfg.outboxPath), { recursive: true, mode: 0o700 });
     appendFileSync(cfg.outboxPath, `${line}\n`);
   } catch {
     // The outbox itself is best-effort; the warning below still fires.

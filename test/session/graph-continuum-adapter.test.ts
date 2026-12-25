@@ -6,12 +6,17 @@
 // mirror is inert and appendEvent's hook changes nothing.
 
 import assert from "node:assert/strict";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import {
   GRAPH_STATES,
   deriveNodeId,
+  initContinuumAdapter,
   isEnabled,
   kernelStateFor,
+  mirrorEvent,
   mirrorGraphTransition,
   planKernelEvents,
   sanitiseSegment,
@@ -186,5 +191,43 @@ test("disabled adapter: mirrorGraphTransition is a no-op refusal and never throw
     } else {
       process.env.REALM_CONTINUUM_ADAPTER = saved;
     }
+  }
+});
+
+test("enabled: only legal transitions with resolved evidence reach the ledger, and the password never reaches argv", () => {
+  const dir = mkdtempSync(join(tmpdir(), "realm-continuum-test-"));
+  const log = join(dir, "argv.log");
+  const script = (name: string, body: string): string => {
+    const path = join(dir, name);
+    writeFileSync(path, `#!/bin/sh\n${body}\n`);
+    chmodSync(path, 0o755);
+    return path;
+  };
+  writeFileSync(join(dir, "pass"), "pw-only-in-env");
+  const env: Record<string, string> = {
+    REALM_CONTINUUM_ADAPTER: "1",
+    CONTINUUM_BENDSQL: script("bendsql", `printf '%s\\n' "$*" >> '${log}'`),
+    CONTINUUM_PYTHON: script("python", "echo seq=1"),
+    CONTINUUM_PASS_FILE: join(dir, "pass"),
+    CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
+  };
+  const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  try {
+    assert.equal(initContinuumAdapter(), true);
+    const node = `test-${process.pid}/wt`;
+    const at = "2026-12-23T00:00:00.000Z";
+    assert.equal(mirrorEvent(node, { type: "GATE_APPROVE", at }).refused, true);
+    assert.deepEqual({ ...mirrorEvent(node, { type: "ACTIVATE", at }), seq: undefined }, { nodeId: node, event: "ACTIVATE", refused: false, seq: undefined, toState: "active" });
+    assert.match(mirrorEvent(node, { type: "LAND", at, evidenceRef: "ledger://receipts/none" }).why ?? "", /does not resolve/);
+    const argv = readFileSync(log, "utf8");
+    assert.equal(argv.match(/INSERT INTO continuum_transitions/g)?.length, 1);
+    assert.doesNotMatch(argv, /pw-only-in-env/);
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(dir, { recursive: true, force: true });
   }
 });

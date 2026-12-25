@@ -71,6 +71,9 @@
     "release:sync": "node scripts/release/sync-version.mjs",
     "release:changelog": "node scripts/release/changelog.mjs"
   },
+  "optionalDependencies": {
+    "xstate": "5.33.5"
+  },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "@types/node": "22.20.7",
