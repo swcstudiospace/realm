@@ -399,12 +399,10 @@ export class DriverLifecycle {
   // its secret directory, and that directory when empty.
   async delete(sandboxName: string): Promise<void> {
     this.requireSwept();
-    // F-3: delete acts on the adopted container (stop/remove it and its
-    // directories); it is checked like create/stop. restartAdopted is the
-    // only path that clears an unproven adoption (and clears it on a
-    // failed re-verification too, whose refusal already discarded the
-    // container), so teardown stays reachable through that path.
-    this.requireProvenAdopted(sandboxName);
+    // F-2: delete is the destructive cleanup path, so it is NOT gated on
+    // proven adoption: a waived stopped adoption whose container is gone
+    // must still be removable, or it wedges permanently when
+    // restartAdopted cannot succeed. Create and stop stay gated.
     const dir = sandboxDirOf(this.sandboxStateRoot, sandboxName);
     const dirExists = sandboxDirExists(dir);
     // The secret directory follows the same name rule. Its entries are checked here, before any container is touched, so a
@@ -454,11 +452,11 @@ export class DriverLifecycle {
     await this.libpod.stopContainer(sandboxName, STOP_GRACE_MS);
   }
 
-  // F-3: refuses to act on a sandbox adopted on waived live proof until
-  // restartAdopted's startAndVerify has re-proven it. Every public path
-  // that acts on an adopted sandbox (create, delete, stop) checks here, so
-  // serving never depends on a caller happening to go through
-  // restartAdopted first.
+  // F-3: refuses to serve a sandbox adopted on waived live proof until
+  // restartAdopted's startAndVerify has re-proven it. The serving paths
+  // (create, stop) check here, so serving never depends on a caller
+  // happening to go through restartAdopted first. Delete is the cleanup
+  // path and is not gated (see delete).
   private requireProvenAdopted(sandboxName: string): void {
     if (this.unprovenAdopted.has(sandboxName)) {
       throw makeRealmError("REALM_NOT_ACTIVE");
