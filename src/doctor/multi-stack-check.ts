@@ -289,7 +289,10 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     // Greedy remainder after exactly one separator: trailing spaces in the
     // path are preserved, and a path joined from continuation lines is used
     // whole (exact inode match), not truncated to its first fragment.
-    const match = /^\s*\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+\S+\s+(\d+) ([\s\S]*)$/.exec(line);
+    // F-8: parse with the same strict kernel shape that starts a record
+    // (8/16-hex address, hex fields, decimal inode, one separator), never a
+    // loose \S+ token scan that a newline fragment of a bound path can satisfy.
+    const match = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}):[ \t]+[0-9a-fA-F]+[ \t]+[0-9a-fA-F]+[ \t]+[0-9a-fA-F]+[ \t]+[0-9a-fA-F]+[ \t]+[0-9a-fA-F]+[ \t]+(\d+) ([\s\S]*)$/.exec(line);
     const inode = match?.[1];
     const path = match?.[2];
     // F-3: a newline-joined path resolves by its exact inode to the whole
@@ -445,10 +448,23 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
     if (hasSocketKey[i] === true) flags.hasSocket = true;
     flagsByRoot.set(root, flags);
   });
+  // F-7: flags are recomputed from the current union-find roots on every
+  // read, never from the pre-loop snapshot: find() path compression and
+  // earlier bridges in this loop change roots, and a group that became
+  // complete must read complete here or it bridges a second time.
+  const rawFlagsOf = (root: number): { readonly hasStore: boolean; readonly hasSocket: boolean } => {
+    let hasStore = false;
+    let hasSocket = false;
+    processes.forEach((_p, i) => {
+      if (find(i) === root) {
+        if ((storeDirs[i]?.size ?? 0) > 0) hasStore = true;
+        if (hasSocketKey[i] === true) hasSocket = true;
+      }
+    });
+    return { hasStore, hasSocket };
+  };
   const flagsOf = (root: number): { readonly storeOnly: boolean; readonly socketOnly: boolean } => {
-    const flags = flagsByRoot.get(root);
-    const hasStore = flags?.hasStore === true;
-    const hasSocket = flags?.hasSocket === true;
+    const { hasStore, hasSocket } = rawFlagsOf(root);
     return { storeOnly: hasStore && !hasSocket, socketOnly: hasSocket && !hasStore };
   };
   // F-3: a group that already bridged by directory in this phase never bridges
@@ -547,8 +563,8 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // F-10: union by the roots resolved for this pair, not by raw indices
       // whose root may have changed during earlier inner-loop unions.
       const mergedFlags = {
-        hasStore: flagsByRoot.get(ra)?.hasStore === true || flagsByRoot.get(rb)?.hasStore === true,
-        hasSocket: flagsByRoot.get(ra)?.hasSocket === true || flagsByRoot.get(rb)?.hasSocket === true,
+        hasStore: rawFlagsOf(ra).hasStore || rawFlagsOf(rb).hasStore,
+        hasSocket: rawFlagsOf(ra).hasSocket || rawFlagsOf(rb).hasSocket,
       };
       union(ra, rb);
       const bridgedRoot = find(index);

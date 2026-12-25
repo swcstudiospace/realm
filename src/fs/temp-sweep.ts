@@ -118,6 +118,10 @@ export interface TempSweepResult {
   readonly failed: number;
   readonly errors: readonly ErrorCode[];
   readonly truncated: boolean;
+  // True when a finite maxDepth left directories unentered below the bound (F-5):
+  // that residue was deliberately not walked, so the callers must not read the
+  // walk as covering the roots in full.
+  readonly depthTruncated?: boolean;
   readonly unfinishedRoots: readonly string[];
 }
 
@@ -134,6 +138,7 @@ interface SweepState {
   failed: number;
   readonly errors: ErrorCode[];
   truncated: boolean;
+  depthTruncated: boolean;
   entries: number;
   readonly deadlineAt: number | undefined;
   readonly monotonicNow: (() => number) | undefined;
@@ -176,6 +181,7 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     failed: 0,
     errors: [],
     truncated: false,
+    depthTruncated: false,
     entries: 0,
     deadlineAt: options.deadlineAt,
     monotonicNow: options.monotonicNow,
@@ -197,6 +203,7 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     failed: state.failed,
     errors: state.errors,
     truncated: state.truncated,
+    depthTruncated: state.depthTruncated,
     unfinishedRoots,
   };
 }
@@ -343,6 +350,8 @@ function walk(fd: number, dirPath: string, rootDev: number, state: SweepState, d
       if (entry.isDirectory()) {
         if (depth < state.maxDepth) {
           enterDirectory(viaDir, dirPath, entry.name, rootDev, state, depth);
+        } else if (Number.isFinite(state.maxDepth)) {
+          state.depthTruncated = true;
         }
       } else if (entry.isFile() && TEMP_NAME_PATTERN.test(entry.name)) {
         considerFile(viaDir, dirPath, entry.name, state);

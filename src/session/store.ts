@@ -7,8 +7,9 @@
 // change to the field set or the location needs a migration, so the record carries
 // exactly the frozen fields and no token, secret, or environment value.
 
-import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, closeSync, constants, fchmodSync, fsyncSync, fstatSync, futimesSync, linkSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { dirname, join } from "node:path";
 import { validate, type SessionRecord, type Tenancy } from "../contract/validate.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import {
@@ -644,14 +645,13 @@ export class SessionStore {
   }
 }
 
-// F-54/F-9: unlinks `via` only after opening the entry O_NOFOLLOW and proving
-// the opened descriptor is the expected inode (and mtime, when given). This
-// narrows but does not close the race: the unlink is still by pathname
-// through the pinned directory, so a writer with write access to that
-// directory who renames a different file over the entry between the fstat
-// and the unlink can have the replacement removed while the checked inode
-// survives under its new name. Node exposes no unlinkat, so that residual
-// TOCTOU is accepted here rather than claimed closed.
+// F-54/F-9/F-3: unlinks only the inode examined. Node exposes no unlinkat, so
+// the checked entry is first renamed (through the pinned directory) to a
+// fresh random name only this call knows, its identity re-proved at that
+// name through a new O_NOFOLLOW descriptor, and only then unlinked. A writer
+// who swaps a replacement over `via` between the first check and the rename
+// merely moves the replacement to the random name, where the re-proof fails
+// and nothing is unlinked; the examined inode keeps its place under `via`.
 function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: number, ctimeMs?: number): boolean {
   let fd: number;
   try {
@@ -666,7 +666,23 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     }
     const named = lstatIfPresent(via);
     if (named === null || named.dev !== dev || named.ino !== ino || named.mtimeMs !== opened.mtimeMs || named.ctimeMs !== opened.ctimeMs) return false;
-    unlinkSync(via);
+    const trash = join(dirname(via), `.prune-${randomUUID()}`);
+    renameSync(via, trash);
+    let movedFd: number;
+    try {
+      movedFd = openSync(trash, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch {
+      return false;
+    }
+    try {
+      const moved = fstatSync(movedFd);
+      if (!moved.isFile() || moved.dev !== dev || moved.ino !== ino || (mtimeMs !== undefined && moved.mtimeMs !== mtimeMs) || (ctimeMs !== undefined && moved.ctimeMs !== ctimeMs)) {
+        return false;
+      }
+    } finally {
+      try { closeSync(movedFd); } catch { /* best-effort close */ }
+    }
+    unlinkSync(trash);
     return true;
   } catch {
     return false;

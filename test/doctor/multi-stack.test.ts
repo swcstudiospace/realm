@@ -422,6 +422,18 @@ void test("multi-stack: driver2/realms/controlled sockets beside a store do not 
   assert.equal(result.detail, "4 Realm stacks found, 4 of them share one account");
 });
 
+void test("multi-stack F-10: two holders of distinct deleted sockets at the same inode cannot be statted into one stack (unscoped fallback)", async (t) => {
+  const { procDir } = fixture(t);
+  // Both descriptors are the kernel's deleted-socket shape; the fd stat fails
+  // (the symlink targets do not exist), so identity is unscoped per pid and
+  // the holders must not merge into one stack.
+  addProcess(procDir, "101", DAEMON_ARGV, ["socket:[42599] (deleted)"]);
+  addProcess(procDir, "201", DAEMON_ARGV, ["socket:[42599] (deleted)"]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
+
 void test("multi-stack: a deleted descriptor target names no stack identity and falls back per-process", async (t) => {
   const { root, procDir } = fixture(t);
   const store = join(root, "state", "gateway", "openshell.db");

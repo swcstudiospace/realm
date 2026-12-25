@@ -293,10 +293,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         if (pruneState.hitDeadline) {
           failures += 1;
           failureCodes.push("STARTUP_BUDGET_EXCEEDED");
-        } else if (pruneState.truncated) {
-          failures += 1;
-          failureCodes.push("CLEANUP_FAILED");
         }
+        // F-9: an entry-bound/internal-cap truncation inside the caller's
+        // share is bounded, finished work (the remainder is next start's),
+        // not a maintenance failure; only a deadline miss above counts.
       } catch (error: unknown) {
         failures += 1;
         failureCodes.push(pruneState.hitDeadline ? "STARTUP_BUDGET_EXCEEDED" : codeOf(error));
@@ -540,7 +540,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         tempFilesRemoved = counted;
       }
       truncated = sweptFull.truncated || sweptBounded.truncated;
-      unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots];
+      // F-5: residue deeper than POLICY_SWEEP_MAX_DEPTH belongs to no recorded
+      // workspace and no other scope, so a depth left-over makes the ceiling
+      // roots unfinished (maintenanceComplete false), not silently complete.
+      unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots, ...(sweptBounded.depthTruncated === true ? boundedRoots : [])];
       // An unreadable record has no known workspace, so it cannot be tied to
       // any bounded root: it is counted in unattributedRecords, not charged
       // against roots the bounded walk actually completed. A bounded walk
@@ -628,7 +631,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     containerIds,
     containersRemoved: reaped.counts.removed,
     recordsDeleted: reaped.counts.deleted,
-    recordsQuarantined: reaped.counts.quarantined,
+    recordsQuarantined: reaped.counts.quarantined ?? reaped.quarantined.length,
     quarantinePruned,
     adopted: reaped.counts.adopted,
     removedCauses: reaped.removed.map((removal) => `${removal.containerId} ${removal.cause}`),
@@ -671,7 +674,7 @@ function failedStartReport(failure: {
     containerIds: failure.containerIds,
     containersRemoved: failure.reaped?.counts.removed ?? failure.containerIds.length,
     recordsDeleted: failure.reaped?.counts.deleted ?? 0,
-    recordsQuarantined: failure.reaped?.counts.quarantined ?? 0,
+    recordsQuarantined: failure.reaped?.counts.quarantined ?? failure.reaped?.quarantined.length ?? 0,
     quarantinePruned: 0,
     adopted: failure.reaped?.counts.adopted ?? 0,
     removedCauses: removed.map((removal) => `${removal.containerId} ${removal.cause}`),
@@ -773,9 +776,15 @@ export function sweepRootsOf(
   // splices (keyed on realPath) could drop belonging to a different root.
   const seenCandidates = new Set<string>();
   const candidates = rawCandidates.filter((candidate) => {
-    const canonical = canonicalOr(candidate);
-    if (seenCandidates.has(canonical)) return false;
-    seenCandidates.add(canonical);
+    // F-6: only a resolvable candidate dedupes by canonical spelling. An
+    // absent/unresolvable candidate keeps its own spelling as its key, so
+    // distinct absent roots (whose canonicalOr fallback via parent+basename
+    // can collide through a final-element symlink) never collapse, and each
+    // spelling's bind failure is counted under that spelling.
+    const canonical = tryCanonical(candidate);
+    const key = canonical ?? candidate;
+    if (seenCandidates.has(key)) return false;
+    seenCandidates.add(key);
     return true;
   });
   const bound: PinnedRoot[] = [];

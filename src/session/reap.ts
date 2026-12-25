@@ -97,7 +97,9 @@ export interface SelectiveReapResult<Property extends string = string> {
   // Per-entry delete/quarantine failures isolated by the reap loop (present only when non-empty, so
   // a clean reap's result shape is unchanged). A failed entry is neither deleted nor quarantined.
   readonly failures?: readonly { readonly sessionId: string; readonly code?: ErrorCode }[];
-  readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number; readonly quarantined: number; readonly failures?: number };
+  // quarantined is optional (F-4): older callers constructing this shape may omit it;
+  // readers fall back to quarantined.length.
+  readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number; readonly quarantined?: number; readonly failures?: number };
 }
 
 interface StoredRecord {
@@ -129,7 +131,10 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
   for (const entry of plan.deleted) {
     try {
-      if (deps.quarantine !== undefined && entry.cause === "no-container") {
+      // F-2: only a record naming a (now-gone) container id may quarantine: a
+      // null/missing/malformed containerId cannot be proven a benign driver
+      // adoption loss, so it is hard-deleted like verdict-failed/unreadable.
+      if (deps.quarantine !== undefined && entry.cause === "no-container" && typeof entry.containerId === "string" && entry.containerId !== "") {
         deps.quarantine(entry.sessionId);
         quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
       } else {
