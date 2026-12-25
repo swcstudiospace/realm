@@ -512,6 +512,19 @@ void test("an explicitly stopped survivor with a malformed (non-string) KernelSt
   assert.deepEqual(adoption.removed, [{ containerId, cause: "live-seccomp" }]);
 });
 
+void test("F-3/F-4: a stopped survivor with null KernelStatus/KernelCaps (libpod absence spelling) is adopted on Running===false", async () => {
+  const h = harnessOf();
+  const made = madeSandbox(h, "project-stopped-null-evidence");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: 0 };
+    inspect.KernelStatus = null;
+    inspect.KernelCaps = null;
+  });
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
+  assert.deepEqual(adoption.removed, []);
+});
+
 void test("an explicitly stopped survivor whose attached capability proof is an empty placeholder is adopted on Running===false alone (F-53/F-65)", async () => {
   const config = driverConfig();
   const libpod = new SurvivorLibpod();

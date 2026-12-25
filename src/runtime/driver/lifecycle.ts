@@ -678,7 +678,12 @@ export class DriverLifecycle {
       const rawKernelStatus: unknown = inspect[KERNEL_STATUS_FIELD];
       const capProofEvidenced = (value: unknown, present: boolean, isRaw = false): boolean => {
         if (!present) return false;
+        // F-4: null/undefined is absence on either source (libpod spells a
+        // stopped container's missing caps null), never corrupt evidence.
+        if (value === undefined || value === null) return false;
         if (isRaw) {
+          if (typeof value === "string") return value.trim() !== "";
+          if (Array.isArray(value)) return value.length > 0;
           if (isRecord(value)) {
             if (Object.keys(value).length === 0) return false;
             const completeGoodRaw = ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"].every(
@@ -748,9 +753,10 @@ export class DriverLifecycle {
           if (!isRecord(record) || !(field in record)) return false;
           const entry: unknown = record[field];
           const good = field === "Seccomp" ? "2" : "1";
+          // F-3: null/undefined is absence on either source, never evidence.
           return typeof entry === "string"
-            ? entry.trim() !== good && (isRaw || entry.trim() !== "")
-            : entry !== undefined && entry !== null || isRaw;
+            ? entry.trim() !== "" && entry.trim() !== good
+            : entry !== undefined && entry !== null;
         };
         if (fieldEvidenced(kernelStatus) || fieldEvidenced(rawKernelStatus, true)) {
           return true;
@@ -764,7 +770,9 @@ export class DriverLifecycle {
           if (!(KERNEL_STATUS_FIELD in source)) return false;
           const entry: unknown = source[KERNEL_STATUS_FIELD];
           if (isRecord(entry)) return false;
-          return typeof entry === "string" ? isRaw || entry.trim() !== "" : entry !== undefined && entry !== null || isRaw;
+          // F-3: null/undefined KernelStatus is absence (common libpod
+          // spelling for stopped containers), not corrupt evidence.
+          return typeof entry === "string" ? entry.trim() !== "" : entry !== undefined && entry !== null;
         };
         if (presentValue(attached) || presentValue(inspect, true)) {
           return true;

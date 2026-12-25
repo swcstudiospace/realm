@@ -162,7 +162,15 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
       }),
     ),
     deadlineMs: options.deadlineMs ?? DEFAULT_SWEEP_DEADLINE_MS,
-    startedAt: performance.now(),
+    // F-1: anchor deadlineMs on the same clock that reads deadlineAt, so the
+    // two budgets are commensurate even on a caller epoch (e.g. Date.now).
+    startedAt: ((): number => {
+      try {
+        return (options.monotonicNow ?? ((): number => performance.now()))();
+      } catch {
+        return Number.NaN;
+      }
+    })(),
     removed: [],
     skipped: 0,
     failed: 0,
@@ -206,21 +214,19 @@ function pastDeadline(state: SweepState): boolean {
   // Enforce BOTH clocks: the injected absolute deadline and the wall
   // performance.now budget, so a fake clock that never advances cannot
   // disable the deadlineMs safety net (and vice versa).
-  if (state.deadlineAt !== undefined) {
-    // deadlineAt is read on the caller's monotonicNow when supplied, else on
-    // this module's own performance.now. Either way fall through to the
-    // deadlineMs wall budget below: enforcing both clocks means a caller
-    // supplying only deadlineAt (even on a non-performance epoch, where the
-    // fallback comparison may never fire) still gets a bounded walk.
-    const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
-    try {
-      if (monotonicNow() >= state.deadlineAt) return true;
-    } catch {
-      return true;
-    }
+  // F-1: read both budgets on ONE clock (the caller's monotonicNow when
+  // supplied, else performance.now -- the same clock that anchored
+  // startedAt), so deadlineMs is commensurate with deadlineAt even when
+  // the caller's epoch differs from performance.now's.
+  const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
+  let current: number;
+  try {
+    current = monotonicNow();
+  } catch {
+    return true;
   }
-  if (performance.now() - state.startedAt >= state.deadlineMs) return true;
-  return false;
+  if (state.deadlineAt !== undefined && current >= state.deadlineAt) return true;
+  return current - state.startedAt >= state.deadlineMs;
 }
 
 // The catalogue code a caught error carries. A raw Node error carries none, so the site's fallback code is used.

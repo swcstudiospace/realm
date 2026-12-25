@@ -453,6 +453,27 @@ void test("temp-sweep deadlineAt without monotonicNow still enforces deadlineMs 
   assert.equal(fs.existsSync(file), true);
 });
 
+void test("temp-sweep F-1: deadlineMs is measured on the caller's monotonic clock, not performance.now", async (t) => {
+  const fs = await import("node:fs");
+  const { sweepOrphanTempFiles } = await import("../../src/fs/temp-sweep.js");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-sweep-f1-")));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const file = join(root, ".x.realm-tmp-0123456789abcdef");
+  fs.writeFileSync(file, "partial");
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  fs.utimesSync(file, hourAgo, hourAgo);
+  // Date.now-epoch fake clock advancing 6s per read: deadlineAt is an hour
+  // ahead on that epoch, but the 5s deadlineMs budget is spent on it at once.
+  let fakeNow = 1_700_000_000_000;
+  const result = sweepOrphanTempFiles([root], {
+    now: Date.now(), minAgeMs: 60_000, ownerUid: process.getuid?.() ?? 0, audit: () => {},
+    deadlineMs: 5_000, deadlineAt: fakeNow + 3_600_000,
+    monotonicNow: () => { fakeNow += 6_000; return fakeNow; },
+  });
+  assert.equal(result.truncated, true);
+  assert.equal(fs.existsSync(file), true);
+});
+
 void test("startup maintenanceComplete: an unrelated unreadable record does not force completed bounded roots unfinished (F-3)", async (t) => {
   const fs = await import("node:fs");
   const { performance } = await import("node:perf_hooks");

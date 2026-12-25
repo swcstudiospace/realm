@@ -249,7 +249,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // F-4: record whether the callback observed the spent budget during the
       // call, so a prune that returns early on the deadline is the promised
       // STARTUP_BUDGET_EXCEEDED failure, not an uncounted skip.
-      const pruneState = { hitDeadline: false };
+      const pruneState = { hitDeadline: false, truncated: false };
       try {
         // The prune re-checks the shared deadline between entries (F-38), not only here.
         if (typeof pruneFn !== "function") throw makeRealmError("SCHEMA_INVALID");
@@ -260,6 +260,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           // Only the reserved prune deadline counts: a prune truncated by its
           // entry bound or internal cap, inside this share, is not a budget miss.
           onTruncated: () => {
+            // F-6/F-10: ANY truncation (caller deadline, entry bound or the
+            // prune's internal cap) leaves stale traces for a later start;
+            // it must be reported, not counted as a complete prune.
+            pruneState.truncated = true;
             try {
               if (deps.monotonicNow() >= pruneDeadline) pruneState.hitDeadline = true;
             } catch {
@@ -289,6 +293,9 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         if (pruneState.hitDeadline) {
           failures += 1;
           failureCodes.push("STARTUP_BUDGET_EXCEEDED");
+        } else if (pruneState.truncated) {
+          failures += 1;
+          failureCodes.push("CLEANUP_FAILED");
         }
       } catch (error: unknown) {
         failures += 1;
@@ -465,8 +472,11 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-16: dedupe every outcome by path across scopes, not only "ok":
         // a path attempted in both scopes (exclusion mismatch) must not
         // double-count unattributed files or audit lines.
+        // F-2: include the path -- two hardlinked names share dev:ino but
+        // are distinct removals (unlinking one leaves the other), so each
+        // path audits and counts separately.
         const key = entry.dev !== undefined && entry.ino !== undefined
-          ? `${entry.dev}:${entry.ino}`
+          ? `${canonicalOr(entry.path)}:${entry.dev}:${entry.ino}`
           : `${entry.path}:${canonicalOr(entry.path)}`;
         if (seenOkPaths.has(key)) return;
         const sessionId = ownerOfPath(owners, entry.path);
@@ -496,9 +506,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         monotonicNow: deps.monotonicNow,
         audit,
       });
-      // Dedup is by inode (dev:ino) across scopes and is NOT cleared: the
-      // same inode cannot be removed twice; a recreated file has a new inode
-      // and is counted again. No clear() between scopes.
+      // Dedup is by canonical path + inode (dev:ino) across scopes and is
+      // NOT cleared: the same path again in the second scope is one removal,
+      // but hardlinked names share an inode yet are distinct removals.
+      // No clear() between scopes.
       const boundedNow = deps.monotonicNow();
       const boundedRemainingMs = Math.max(0, Math.floor(deadline - boundedNow));
       // Reserve at least 1ms for audit reconciliation after the bounded sweep.
@@ -522,7 +533,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         const seenRemoved = new Set<string>();
         let counted = 0;
         for (const r of [...sweptFull.removed, ...sweptBounded.removed]) {
-          const rk = r.dev !== undefined && r.ino !== undefined ? `${r.dev}:${r.ino}` : r.path;
+          const rk = r.dev !== undefined && r.ino !== undefined ? `${canonicalOr(r.path)}:${r.dev}:${r.ino}` : r.path;
           if (seenRemoved.has(rk)) continue;
           seenRemoved.add(rk); counted += 1;
         }
@@ -910,8 +921,11 @@ export function sweepRootsOf(
 
 // The canonical spelling of a root that did not bind, so the same root names the same failure in every scope.
 function canonicalOr(candidate: string): string {
+  // F-11: normalize spelling variants (trailing slash, redundant separators,
+  // "." segments) so the same unresolvable place dedupes to one key.
+  const normalized = candidate.length > 1 ? candidate.replace(/\/+$/, "") : candidate;
   try {
-    return realpathSync(candidate);
+    return realpathSync(normalized);
   } catch {
     // F-8: an unresolvable candidate still dedupes by its resolvable parent:
     // spelling the same place through a symlinked parent and through the

@@ -490,6 +490,22 @@ void test("multi-stack F-3: a bound path with consecutive newlines (empty contin
   assert.equal(result.detail, "1 Realm stack found");
 });
 
+void test("multi-stack F-8: a short-address fake record fragment in a newline path is a continuation, not a record", async (t) => {
+  const { root, procDir } = fixture(t);
+  const dir = join(root, "state\ngateway");
+  const otherSock = join(root, "other", "driver.sock");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(dir, "openshell.db")]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${join(dir, "driver.sock")}\nabc: 1 2 3 4 5 6 7 ${otherSock}\n`,
+  );
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "pass");
+  assert.equal(result.detail, "1 Realm stack found");
+});
+
 void test("multi-stack F-1: a deleted driver-socket holder bridges by directory to the live store holder beside it", async (t) => {
   const { root, procDir } = fixture(t);
   const gatewayDir = join(root, "state", "gateway");

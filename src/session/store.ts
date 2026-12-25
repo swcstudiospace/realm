@@ -248,14 +248,20 @@ export class SessionStore {
                 // F-7: read from absolute position 0 on the pinned fd; the
                 // offset may have advanced (header read / prior attempt), so
                 // a sequential readFileSync(fd) could capture a truncated copy.
-                const buf = Buffer.alloc(sourceStat.size);
+                // F-5: read to EOF in chunks instead of allocating the
+                // stale initial size, so growth is captured (and then
+                // rejected by the size rechecks) rather than silently
+                // truncated into a torn copy that can pass them.
+                const chunks: Buffer[] = [];
                 let readOff = 0;
-                while (readOff < buf.length) {
-                  const n = readSync(opened.fd, buf, readOff, buf.length - readOff, readOff);
+                for (;;) {
+                  const chunk = Buffer.alloc(65_536);
+                  const n = readSync(opened.fd, chunk, 0, chunk.length, readOff);
                   if (n <= 0) break;
+                  chunks.push(chunk.subarray(0, n));
                   readOff += n;
                 }
-                copiedBytes = buf.subarray(0, readOff);
+                copiedBytes = Buffer.concat(chunks);
                 // Re-stat after the read: a size change under the copy fails
                 // the comparison below (LOCK_CONFLICT) rather than unlinking
                 // the source over a short copy.
@@ -346,10 +352,12 @@ export class SessionStore {
         // Re-read source bytes now: catches same-size in-place rewrites that
         // restored mtime/ctime would otherwise hide from the stat checks.
         try {
-          const buf = Buffer.alloc(fstatSync(opened.fd).size);
+          // F-5: re-read to EOF too, so a source grown past the fstat size
+          // used for a fixed allocation cannot hash-match the copy.
+          const chunks: Buffer[] = [];
           let off = 0;
-          while (off < buf.length) { const n = readSync(opened.fd, buf, off, buf.length - off, off); if (n <= 0) break; off += n; }
-          if (sha256Hex(buf.subarray(0, off)) !== sha256Hex(copiedBytes)) { unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); }
+          for (;;) { const chunk = Buffer.alloc(65_536); const n = readSync(opened.fd, chunk, 0, chunk.length, off); if (n <= 0) break; chunks.push(chunk.subarray(0, n)); off += n; }
+          if (sha256Hex(Buffer.concat(chunks)) !== sha256Hex(copiedBytes)) { unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); }
         } catch (e: unknown) { if (e instanceof RealmError) throw e; unlinkDestIfOurs(); throw makeRealmError("LOCK_CONFLICT"); }
         const sourceAgain = fstatSync(opened.fd);
         if (
@@ -440,8 +448,16 @@ export class SessionStore {
           if (copiedBytes === undefined) {
             linkSync(destVia, sourceVia);
             try { futimesSync(opened.fd, sourceStat.atime, sourceStat.mtime); } catch { /* times best effort */ }
-            restoreSourceMode();
-            if (!unlinkDestIfOurs()) { /* duplicate trace left; throw below reports; never unlink dest by name unchecked */ }
+            // F-12: source and dest share an inode, so loosening the mode
+            // before dropping the dest name would leave a surviving
+            // duplicate trace world-readable. Drop the dest name first;
+            // only then restore the source mode. If the drop fails,
+            // re-tighten the shared inode to 0600 instead.
+            if (unlinkDestIfOurs()) {
+              restoreSourceMode();
+            } else {
+              try { fchmodSync(opened.fd, 0o600); } catch { /* best effort */ }
+            }
           } else {
             let restoredFd: number | undefined;
             try {
@@ -575,15 +591,16 @@ export class SessionStore {
       let deadlineTruncated = false;
       try {
         for (;;) {
-          // Only the caller's deadline counts as deadline truncation: the entry
-          // bound and the internal 2s cap below still stop the scan, but they are
-          // not the caller's deadline and must not report through onTruncated.
-          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || performance.now() - startedAt >= 2_000; if (pastDeadline) { if (callerPast) deadlineTruncated = true; break; } }
+          // F-10: the internal 2s cap applies only when the caller supplied
+          // no deadline; with a caller deadline it must not truncate inside
+          // the caller's share. F-6: ANY truncation (caller deadline,
+          // entry bound, internal cap) reports through onTruncated.
+          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { deadlineTruncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) { exhausted = true; break; }
-          // F-13: truncation only when a further entry exists beyond the bound;
+          // F-13/F-6: truncation only when a further entry exists beyond the bound;
           // exactly maxEntries entries ends on null above, not spurious.
-          if (examined >= maxEntries) { break; }
+          if (examined >= maxEntries) { deadlineTruncated = true; break; }
           examined += 1;
           if (!entry.isFile() || !entry.name.endsWith(RECORD_SUFFIX)) continue;
           const via = join(viaDir, entry.name);

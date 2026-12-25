@@ -256,7 +256,11 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // F-2: the address width is not guaranteed (32-bit kernels and %pK printing
   // pad differently), so accept 1-16 hex digits; requiring exactly 16 made
   // every real record a continuation of the header and collapsed resolution.
-  const RECORD_START = /^\s*[0-9a-fA-F]{1,16}:\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+\d+(?:\s|$)/;
+  // F-8: kernel addresses are pointer-width (8 hex digits on 32-bit, 16 on
+  // 64-bit; %pK zero-pads to the same width) at column 0 -- a short-address
+  // fragment such as "abc: 1 2 3 4 5 6 7 /path" in a newline-containing
+  // bound path is a continuation, never a fake record start.
+  const RECORD_START = /^(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{16}):\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+[0-9a-fA-F]+\s+\d+(?:\s|$)/;
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -520,10 +524,25 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // opposite direction from bridging, and a storeOnly group holds no
       // sockets (a socketOnly group no stores), so the aggregate sets cannot
       // smuggle in the opposite direction.
+      // F-7: bridge on the GROUPS' aggregate directories, not the iterated
+      // pair's own: in a multi-process group the intersecting members need
+      // not be the pair being visited. Aggregates are recomputed from the
+      // current roots, so an earlier union in this loop is seen.
+      const groupDirs = (root: number, perProcess: readonly ReadonlySet<string>[]): ReadonlySet<string> => {
+        const dirs = new Set<string>();
+        processes.forEach((_p, i) => {
+          if (find(i) === root) perProcess[i]?.forEach((dir) => dirs.add(dir));
+        });
+        return dirs;
+      };
+      const raStore = groupDirs(ra, storeDirs);
+      const raSocket = groupDirs(ra, socketDirs);
+      const rbStore = groupDirs(rb, storeDirs);
+      const rbSocket = groupDirs(rb, socketDirs);
       const crossBridge =
         crossOnly &&
-        ((a.storeOnly && intersects(aStore, bSocket)) ||
-          (b.storeOnly && intersects(bStore, aSocket)));
+        ((a.storeOnly && intersects(raStore, rbSocket)) ||
+          (b.storeOnly && intersects(rbStore, raSocket)));
       if (!crossBridge) continue;
       // F-10: union by the roots resolved for this pair, not by raw indices
       // whose root may have changed during earlier inner-loop unions.
