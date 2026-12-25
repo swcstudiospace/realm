@@ -227,6 +227,11 @@ export class SessionStore {
         // dest identity: cleanup for this attempt unlinks only its own copy.
         destIdentity = undefined;
         try {
+          // F-6: hash the source BEFORE linkSync, so a concurrent in-place
+          // rewrite after the link cannot hash to itself and pass: the
+          // post-link re-read below compares against this pre-link hash
+          // (the EXDEV path already compares against its captured bytes).
+          sourceHashAtLink = sha256Hex(readAllOpened());
           linkSync(sourceVia, destVia);
           // F-3: the dest link now exists but its mode is not yet tightened
           // (the inner block below does that), so a hash-read failure here
@@ -244,7 +249,7 @@ export class SessionStore {
               ? { dev: linkedDest.dev, ino: linkedDest.ino }
               : { dev: sourceStat.dev, ino: sourceStat.ino };
           try {
-            sourceHashAtLink = sha256Hex(readAllOpened());
+            if (sha256Hex(readAllOpened()) !== sourceHashAtLink) throw makeRealmError("LOCK_CONFLICT");
           } catch (hashError: unknown) {
             try { unlinkIfIdentity(destVia, hashCleanupIdentity.dev, hashCleanupIdentity.ino); } catch { /* keep the hash failure */ }
             throw hashError;

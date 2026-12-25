@@ -770,9 +770,26 @@ export class DriverLifecycle {
           // never a real Cap value, so a real value on either source is
           // evidence and fails closed, while a placeholder or a complete
           // all-zero record is not evidence.
+          // F-2: a live cap-drop failure proved by attached host evidence is
+          // evidenced even when a complete all-zero (raw or attached) record
+          // reads as good proof under capProofEvidenced's trimmed/masked
+          // comparison: liveCapabilityFailures is the ground truth for the
+          // attached proof, so any cap field present there with a live
+          // failure fails closed instead of being waived.
+          const attachedCaps: unknown = attached["KernelCaps"];
+          const attachedHasCapField =
+            isRecord(attachedCaps) &&
+            Object.entries(attachedCaps).some(
+              ([name, entry]) =>
+                /^cap(?:inh|prm|eff|bnd|amb)$/i.test(name) &&
+                entry !== undefined &&
+                entry !== null &&
+                !(typeof entry === "string" && entry.trim() === ""),
+            );
           return (
             capProofEvidenced(attached["KernelCaps"], "KernelCaps" in attached) ||
-            capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect)
+            capProofEvidenced(inspect["KernelCaps"], "KernelCaps" in inspect) ||
+            (attachedHasCapField && liveCapabilityFailures(attached).length > 0)
           );
         }
         const field = property === "live-seccomp" ? "Seccomp" : property === "live-no-new-privs" ? "NoNewPrivs" : undefined;

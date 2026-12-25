@@ -140,7 +140,7 @@ function isRealmSocketName(name: string): boolean {
   );
 }
 
-function keyOf(target: string, deletedIdentity?: string): string | null {
+function keyOf(target: string, deletedIdentity?: string, resolvedPath?: string): string | null {
   // F-60/F-16/F-64: a deleted target names a since-unlinked inode, and a live
   // file may have been recreated at the same path (un-determinable from the
   // string alone). Keying a deleted store by its path would merge its holder
@@ -152,7 +152,7 @@ function keyOf(target: string, deletedIdentity?: string): string | null {
     // holder of a recreated live store (store:<path>) never merges with it, and distinct
     // deleted inodes stay distinct. deletedIdentity (dev:ino of the descriptor, from the
     // caller) is absent when it cannot be read, so the stripped path is the fallback scope.
-    const stripped = target.slice(0, -DELETED_SUFFIX.length);
+    let stripped = target.slice(0, -DELETED_SUFFIX.length);
     // Kernel shape for a deleted unix socket: `socket:[<inode>] (deleted)`.
     // No path survives in the descriptor. The inode NUMBER in the string is
     // not identity: the kernel recycles socket inodes, so two unrelated
@@ -161,10 +161,16 @@ function keyOf(target: string, deletedIdentity?: string): string | null {
     // without it the target keys nothing and each holder falls back to its
     // per-process key (F-10).
     if (/^socket:\[\d+\]$/.test(stripped)) {
-      // F-3: never embed the recyclable bracket inode: without the statted
-      // descriptor identity this keys nothing (per-process fallback); with
-      // it, that identity alone scopes the key, stable across scans.
-      return deletedIdentity === undefined ? null : `socket-deleted:${deletedIdentity}`;
+      // F-3: never embed the recyclable bracket inode: with the statted
+      // descriptor identity, that identity alone scopes the key, stable
+      // across scans. Without it, a real bound path resolved through
+      // /proc/net/unix still scopes the key below (driver/control/socket-
+      // deleted branches, then the caller's per-process unscoped suffix),
+      // so holders of one deleted socket can bridge by directory instead
+      // of falling back per-process; only with neither keys nothing.
+      if (deletedIdentity !== undefined) return `socket-deleted:${deletedIdentity}`;
+      if (resolvedPath === undefined) return null;
+      stripped = resolvedPath;
     }
     const deletedName = basename(stripped);
     if (STORE_NAMES.has(deletedName)) {
@@ -460,7 +466,7 @@ async function keysOf(
         }
       } catch { /* unstatable fixture seam: keep the resolution */ }
     }
-    let key = keyOf(resolvedTarget, deletedIdentity);
+    let key = keyOf(resolvedTarget, deletedIdentity, resolved);
     // No inode identity: scope the deleted key per-process so two distinct
     // deleted inodes at the same path never merge (directory bridging still
     // works via dirname of the stripped path).

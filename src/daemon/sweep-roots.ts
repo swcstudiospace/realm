@@ -41,11 +41,18 @@ export function sweepRootsOf(
     // can collide through a final-element symlink) never collapse, and each
     // spelling's bind failure is counted under that spelling.
     const canonical = tryCanonical(candidate);
-    // Unresolvable candidates key by their own spelling (namespaced so it
-    // cannot collide with a resolvable candidate's canonical spelling),
-    // never by canonicalOr's parent+basename fallback, which two distinct
-    // absent roots through different symlinked parents can share.
-    const key = canonical !== null ? `canon:${canonical}` : `raw:${normalize(candidate)}`;
+    // F-5: a candidate that is itself a symlink keys by its own spelling,
+    // not its canonical target: bindRoot on the symlink spelling pins/fails
+    // differently from the target spelling, so canon-deduping it would
+    // silently drop its failureByRoot entry (failureCodes under-report).
+    // Unresolvable candidates likewise key by their own spelling
+    // (namespaced so it cannot collide with a resolvable candidate's
+    // canonical spelling), never by canonicalOr's parent+basename fallback,
+    // which two distinct absent roots through different symlinked parents
+    // can share.
+    let candidateIsSymlink = false;
+    try { candidateIsSymlink = lstatSync(candidate).isSymbolicLink(); } catch { candidateIsSymlink = false; }
+    const key = canonical !== null && !candidateIsSymlink ? `canon:${canonical}` : `raw:${normalize(candidate)}`;
     if (seenCandidates.has(key)) return false;
     seenCandidates.add(key);
     return true;
