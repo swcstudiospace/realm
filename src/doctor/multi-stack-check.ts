@@ -320,8 +320,11 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // F-7: admit the after-header tuple and every tuple the table repeats
   // (>=2 among after-header matches), never a lone first-match fragment:
   // a 1-occurrence continuation tuple must not collapse real records.
+  // F-12: admit only the single after-header tuple exclusively (majority
+  // below only when there is no header record): admitting every repeated
+  // tuple lets a crafted bound path with two fake newline fragments forge
+  // a second admitted shape alongside the real one.
   if (afterHeader != null) admittedTuples.add(tupleOf(afterHeader));
-  for (const [tuple, count] of widthCounts) if (count >= 2) admittedTuples.add(tuple);
   if (admittedTuples.size === 0 && majorityMatch != null) admittedTuples.add(tupleOf(majorityMatch));
   if (admittedTuples.size === 0 && firstMatch != null) admittedTuples.add(tupleOf(firstMatch));
   if (admittedTuples.size === 0) admittedTuples.add("16,8,8,8,4,2");
@@ -464,7 +467,14 @@ async function keysOf(
         if (reread !== target || !descriptorStat.isSocket() || bound === null || bound.dev !== descriptorStat.dev || bound.ino !== descriptorStat.ino) {
           resolvedTarget = target;
         }
-      } catch { /* unstatable fixture seam: keep the resolution */ }
+      } catch {
+        // F-11: on the real /proc a stat/readlink failure (timeout, slow
+        // descriptor) must fail closed to the bare socket target; only
+        // fixture seams (a non-/proc procDir with no real socket files)
+        // keep the resolution. The bound-path lstat ENOENT case above
+        // already falls back via bound === null.
+        if (procDir === "/proc") resolvedTarget = target;
+      }
     }
     let key = keyOf(resolvedTarget, deletedIdentity, resolved);
     // No inode identity: scope the deleted key per-process so two distinct

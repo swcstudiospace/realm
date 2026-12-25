@@ -149,14 +149,21 @@ export async function reapStartupSelective<Property extends string>(deps: Select
   // save/loadWithHash are optional store seams: a store that cannot
   // persist returns false here and the caller must not
   // delete-then-resurrect (below).
+  const canPersistSecurityDisposition =
+    typeof deps.store.save === "function" && typeof deps.store.loadWithHash === "function";
   const persistSecurityDisposition = (sessionId: string): boolean => {
     const { save, loadWithHash } = deps.store;
     if (typeof save !== "function" || typeof loadWithHash !== "function") return false;
     const loaded = loadWithHash.call(deps.store, sessionId);
-    if (loaded.record === null || loaded.record.containerId === null || loaded.record.containerId === undefined) return true;
+    // F-5: a null record (absent/unreadable between judge() and here) is NOT
+    // a durable containerId=null marking: report not-persisted so the entry
+    // fails and its registry entry survives, instead of counting a delete
+    // of an already-vanished record as a successful hard-delete.
+    if (loaded.record === null) return false;
+    if (loaded.record.containerId === null || loaded.record.containerId === undefined) return true;
     save.call(deps.store, { ...loaded.record, containerId: null }, loaded.sha256);
     const after = loadWithHash.call(deps.store, sessionId);
-    return after.record === null || after.record.containerId === null || after.record.containerId === undefined;
+    return after.record !== null && (after.record.containerId === null || after.record.containerId === undefined);
   };
   for (const entry of plan.deleted) {
     try {
@@ -176,7 +183,10 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
       }
     } catch (error: unknown) {
-      if (entry.cause === "verdict-failed") {
+      // F-6: a store that can never persist (no save/loadWithHash) fails
+      // immediately below; retrying it would only burn the shared retry
+      // budget sleeping against a permanently unpersistable store.
+      if (entry.cause === "verdict-failed" && canPersistSecurityDisposition) {
         // F-2: one persist retry is not enough -- a transient failure that
         // consumes the pre-delete persist and the first catch persist (and
         // the interleaved deletes) would leave a string-containerId record

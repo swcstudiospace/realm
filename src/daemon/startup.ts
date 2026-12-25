@@ -11,7 +11,7 @@ import type { Policy, SessionRecord } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { withTimeout } from "../core/timeout.js";
-import { DEFAULT_SWEEP_DEADLINE_MS, ORPHAN_TEMP_MIN_AGE_MS, sweepOrphanTempFiles, type TempSweepAuditEntry } from "../fs/temp-sweep.js";
+import { DEFAULT_SWEEP_DEADLINE_MS, ORPHAN_TEMP_MIN_AGE_MS, sweepOrphanTempFiles, type TempSweepAuditEntry, type TempSweepResult } from "../fs/temp-sweep.js";
 import { hydrateAdopted } from "../lifecycle/adoption.js";
 import { storedPinOf } from "../lifecycle/session-state.js";
 import type { Logger } from "../observe/logger.js";
@@ -54,6 +54,8 @@ export interface StartupReport {
   // The ids of the realm containers the reap removed and proved gone, in removal order.
   readonly containerIds: readonly string[];
   readonly containersRemoved: number;
+  // Hard-deleted records only (F-15): quarantined records are not counted
+  // here; log consumers keyed on the total gone must add recordsQuarantined.
   readonly recordsDeleted: number;
   // Records the reap quarantined instead of deleting (their containers were gone at startup).
   // They survive under the sessions directory's quarantine subdirectory and are recoverable.
@@ -603,9 +605,11 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // remaining so the code does not depend on the boundary.
       const boundedDeadlineMs = boundedRemainingMs < 3 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor((boundedRemainingMs - 1) / 2)));
       const boundedDeadlineAt = Math.min(boundedNow + boundedDeadlineMs, Math.max(boundedNow, deadline - 1));
-      const sweptBounded =
+      // F-14: typed as TempSweepResult so the synthetic literal cannot drift
+      // from the sweep result shape (depthTruncatedRoots included).
+      const sweptBounded: TempSweepResult =
         boundedRoots.length === 0 || boundedDeadlineMs === 0
-          ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedRoots.length > 0 && boundedDeadlineMs === 0 ? ["STARTUP_BUDGET_EXCEEDED"] : []) as readonly ErrorCode[] }
+          ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedRoots.length > 0 && boundedDeadlineMs === 0 ? ["STARTUP_BUDGET_EXCEEDED"] : []) }
           : sweepOrphanTempFiles(boundedRoots, {
               // (bounded scope) deadlineAt above reserves the audit share
               now: deps.now(),

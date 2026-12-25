@@ -93,6 +93,8 @@ export interface TempSweepOptions {
   // monotonicNow with it; without it deadlineAt is read on performance.now (this module's own
   // monotonic clock) and the deadlineMs budget still bounds the walk.
   readonly deadlineAt?: number;
+  // F-13: monotonicNow alone (without deadlineAt) is never read: deadlineMs
+  // is then enforced on performance.now(). Supply both, or neither.
   readonly monotonicNow?: () => number;
 }
 

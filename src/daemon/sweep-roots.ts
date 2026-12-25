@@ -3,7 +3,7 @@
 // canonical spelling, with the catalogue code of each failure met on the way.
 
 import { lstatSync, realpathSync, statSync } from "node:fs";
-import { join, normalize } from "node:path";
+import { join } from "node:path";
 import type { ErrorCode } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { bindRoot, isInsideRoot, type PinnedRoot } from "../fs/root.js";
@@ -52,7 +52,11 @@ export function sweepRootsOf(
     // can share.
     let candidateIsSymlink: boolean;
     try { candidateIsSymlink = lstatSync(candidate).isSymbolicLink(); } catch { candidateIsSymlink = false; }
-    const key = canonical !== null && !candidateIsSymlink ? `canon:${canonical}` : `raw:${normalize(candidate)}`;
+    // F-3: raw keys use the un-normalized spelling: normalize() collapses
+    // `..` segments lexically, so distinct candidates ('/x/../y' vs '/y',
+    // different places when /x is a symlink) would share a key and one
+    // would be dropped before its failure code is ever recorded.
+    const key = canonical !== null && !candidateIsSymlink ? `canon:${canonical}` : `raw:${candidate}`;
     if (seenCandidates.has(key)) return false;
     seenCandidates.add(key);
     return true;
@@ -131,7 +135,7 @@ export function sweepRootsOf(
           // spelling may lexically fall inside the dropped root without
           // naming the same place.
           const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
-          if (entryCanon !== null && isInsideRoot(earlier, entryCanon) && !bound.some((b) => b.realPath === entryCanon)) {
+          if (entryCanon !== null && isInsideRoot(earlier, entryCanon) && !bound.some((b) => b !== earlier && b.realPath === entryCanon)) {
             const rel = deviceRelation(effectiveDeviceOf, pinned.realPath, entryCanon);
             // Exact entry for the covered root itself drops unconditionally:
             // the outer relation already proved pinned covers earlier on the

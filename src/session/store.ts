@@ -287,13 +287,20 @@ export class SessionStore {
             // falling back to the source identity when the dest could not
             // be opened at all (our link to the source inode may still be
             // the name's identity then).
-            const cleanupIdentity = linkedIdentity ?? { dev: sourceStat.dev, ino: sourceStat.ino };
-            // No verified dest identity (the open failed first): never
-            // unlink by the source identity -- the name may now carry a
-            // concurrent quarantine's copy of the same source inode.
-            const dropped = linkedIdentity === undefined ? false : unlinkIfIdentity(destVia, cleanupIdentity.dev, cleanupIdentity.ino);
+            // F-7: when openSync(destVia) itself failed, linkedIdentity is
+            // unknown here, but the dest hard link just created must not be
+            // stranded: bind cleanup to the post-link lstat identity (as
+            // the hash-failure path above does) and unlink by it.
+            const postLink = linkedIdentity === undefined ? lstatIfPresent(destVia) : null;
+            const cleanupIdentity =
+              linkedIdentity ??
+              (postLink !== null && postLink.isFile() && !postLink.isSymbolicLink()
+                ? { dev: postLink.dev, ino: postLink.ino }
+                : undefined);
+            const dropped =
+              cleanupIdentity === undefined ? postLink === null : unlinkIfIdentity(destVia, cleanupIdentity.dev, cleanupIdentity.ino);
             const namedNow = lstatIfPresent(destVia);
-            if (dropped || namedNow === null || namedNow.dev !== cleanupIdentity.dev || namedNow.ino !== cleanupIdentity.ino) {
+            if (dropped || cleanupIdentity === undefined || namedNow === null || namedNow.dev !== cleanupIdentity.dev || namedNow.ino !== cleanupIdentity.ino) {
               restoreSourceMode();
             } else {
               try { fchmodSync(opened.fd, 0o600); } catch { /* best effort */ }
@@ -778,7 +785,9 @@ export class SessionStore {
       // during quarantine, which the quarantine-dir scan below never
       // looks at), under the same remaining bound, so the trace the
       // fallback paths leave "for the retention prune" is reached here.
-      if (!deadlineTruncated) {
+      // F-8: run the sessions-dir stranded sweep even when the quarantine
+      // scan truncated; it bounds itself per entry by the same deadline.
+      {
         const stranded = pruneStrandedSessionsTraces(this.stateDir, nowMs, maxAgeMs, budget, startedAt, examined);
         removed += stranded.removed;
         if (stranded.truncated) deadlineTruncated = true;
