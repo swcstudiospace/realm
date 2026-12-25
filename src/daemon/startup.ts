@@ -839,7 +839,16 @@ export function sweepRootsOf(
           const entryCanon = entryRoot === undefined ? null : tryCanonical(entryRoot);
           if (entryCanon !== null && isInsideRoot(earlier, entryCanon) && !bound.some((b) => b.realPath === entryCanon)) {
             const rel = deviceRelation(effectiveDeviceOf, pinned.realPath, entryCanon);
-            if (rel.known && rel.same) failureByRoot.splice(i, 1);
+            if (rel.known && rel.same) {
+              failureByRoot.splice(i, 1);
+              // Drop the nested failed root from roots too: the failed-root
+              // retro-drop below iterates failureByRoot, from which this entry
+              // is now gone, so it would never remove the roots entry and the
+              // covered failed root would leak into the sweep (and its bind
+              // failure be counted again).
+              const nestedRidx = entryRoot === undefined ? -1 : roots.indexOf(entryRoot);
+              if (nestedRidx >= 0) roots.splice(nestedRidx, 1);
+            }
           }
         }
         // failureCodes stays 1:1 with failureByRoot, in order: rebuild it from the

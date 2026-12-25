@@ -205,14 +205,18 @@ function pastDeadline(state: SweepState): boolean {
   // Enforce BOTH clocks: the injected absolute deadline and the wall
   // performance.now budget, so a fake clock that never advances cannot
   // disable the deadlineMs safety net (and vice versa).
-  if (state.deadlineAt !== undefined && state.monotonicNow !== undefined) {
-    let monotonicPast = false;
+  if (state.deadlineAt !== undefined) {
+    // deadlineAt alone is enforced on this module's own monotonic clock
+    // (performance.now): it takes precedence over deadlineMs, so the wall
+    // budget below must not silently replace it. With both clocks supplied
+    // the deadlineMs wall budget remains as a safety net.
+    const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
     try {
-      monotonicPast = state.monotonicNow() >= state.deadlineAt;
+      if (monotonicNow() >= state.deadlineAt) return true;
     } catch {
       return true;
     }
-    if (monotonicPast) return true;
+    if (state.monotonicNow === undefined) return false;
   }
   if (performance.now() - state.startedAt >= state.deadlineMs) return true;
   return false;
