@@ -481,9 +481,9 @@ export class DriverLifecycle {
     if (typeof binding === "string") {
       throw makeRealmError("OPENSHELL_START_FAILED");
     }
-    await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
-    await prepare();
     try {
+      await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
+      await prepare();
       await this.startAndVerify(sandboxName, binding);
     } catch (error: unknown) {
       // F-3: a failed re-verification already discarded the container in

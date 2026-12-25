@@ -15,6 +15,7 @@
 //
 // This module imports no runtime module (D-50). The listing, inspection, verdict and removal arrive as function arguments.
 
+import { createHash } from "node:crypto";
 import type { SessionRecord } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
@@ -154,7 +155,21 @@ export async function reapStartupSelective<Property extends string>(deps: Select
     // with save is not treated as unable to persist the disposition.
     const record = savable.load(sessionId);
     if (record === null || record.containerId === null || record.containerId === undefined) return true;
-    savable.save({ ...record, containerId: null }, null);
+    // F-5: null is the expected hash for a non-existent record, so an
+    // existing record must be saved against the hash of its stored bytes.
+    // SessionStore stores orderedFields(record) as pretty JSON plus a
+    // newline; recomputing that hash is the only prior-hash a load-only
+    // store can supply.
+    const ordered: Record<string, unknown> = { realmId: record.realmId, sessionId: record.sessionId };
+    if (record.graphId !== undefined) ordered["graphId"] = record.graphId;
+    if (record.tenancy !== undefined) ordered["tenancy"] = record.tenancy;
+    ordered["workspaceRoot"] = record.workspaceRoot;
+    ordered["state"] = record.state;
+    ordered["controlSocketPath"] = record.controlSocketPath;
+    ordered["containerId"] = record.containerId ?? null;
+    if (record.generation !== undefined) ordered["generation"] = record.generation;
+    const expected = createHash("sha256").update(`${JSON.stringify(ordered, null, 2)}\n`, "utf8").digest("hex");
+    savable.save({ ...record, containerId: null }, expected);
     const afterRecord = savable.load(sessionId);
     return afterRecord === null || afterRecord.containerId === null || afterRecord.containerId === undefined;
   };
@@ -185,7 +200,16 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         let deleteRetried = false;
         for (let attempt = 0; attempt < 3 && !persisted && !deleteRetried; attempt += 1) {
           try { persisted = persistSecurityDisposition(entry.sessionId); } catch { persisted = false; }
-          if (persisted) break;
+          if (persisted) {
+            // F-4: the disposition is durable, so finish the hard delete in
+            // this boot instead of falling through to a spurious failure.
+            try {
+              deps.store.delete(entry.sessionId);
+              deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
+              deleteRetried = true;
+            } catch { /* disposition is durable; reported as failure below */ }
+            break;
+          }
           try {
             deps.store.delete(entry.sessionId);
             deleted.push({ sessionId: entry.sessionId, cause: entry.cause });

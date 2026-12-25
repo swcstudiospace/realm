@@ -183,7 +183,7 @@ export function sweepOrphanTempFiles(roots: readonly string[], options: TempSwee
     ...((): { startedCallerAt: number | undefined; callerAnchorValid: boolean } => {
       if (options.deadlineAt === undefined) return { startedCallerAt: undefined, callerAnchorValid: false };
       try {
-        const anchored = (options.monotonicNow ?? ((): number => Date.now()))();
+        const anchored = (options.monotonicNow ?? ((): number => performance.now()))();
         return Number.isFinite(anchored)
           ? { startedCallerAt: anchored, callerAnchorValid: true }
           : { startedCallerAt: undefined, callerAnchorValid: false };
@@ -251,7 +251,7 @@ function pastDeadline(state: SweepState): boolean {
   if (perfNow - state.startedPerfAt >= state.deadlineMs) return true;
   if (state.deadlineAt === undefined) return false;
   if (!state.callerAnchorValid || state.startedCallerAt === undefined) return true;
-  const monotonicNow = state.monotonicNow ?? ((): number => Date.now());
+  const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
   let current: number;
   try {
     current = monotonicNow();
