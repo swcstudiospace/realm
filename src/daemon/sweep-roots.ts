@@ -50,7 +50,7 @@ export function sweepRootsOf(
     // canonical spelling), never by canonicalOr's parent+basename fallback,
     // which two distinct absent roots through different symlinked parents
     // can share.
-    let candidateIsSymlink = false;
+    let candidateIsSymlink: boolean;
     try { candidateIsSymlink = lstatSync(candidate).isSymbolicLink(); } catch { candidateIsSymlink = false; }
     const key = canonical !== null && !candidateIsSymlink ? `canon:${canonical}` : `raw:${normalize(candidate)}`;
     if (seenCandidates.has(key)) return false;
