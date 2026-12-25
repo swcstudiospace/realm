@@ -188,7 +188,11 @@ export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sess
   readonly startupMaintenanceBudgetMs?: number;
   // Monotonic clock for that budget, in milliseconds. Defaults to performance.now(); a test injects its own.
   readonly monotonicNow?: () => number;
-  readonly store?: Pick<SessionStore, "list" | "load" | "delete"> & Partial<Pick<SessionStore, "quarantine" | "pruneQuarantine">>;
+  // save/loadWithHash are required (not Partial) so the reap's
+  // security-disposition persist is always available at daemon startup:
+  // without them a verdict-failed record would survive with a string
+  // containerId and be quarantined as benign on the next boot (F-2).
+  readonly store?: Pick<SessionStore, "list" | "load" | "delete" | "save" | "loadWithHash"> & Partial<Pick<SessionStore, "quarantine" | "pruneQuarantine">>;
   readonly socketDirDeps?: SocketDirDeps;
   // Bound for one socket operation and for draining in-flight requests on down.
   readonly timeoutMs?: number;

@@ -479,14 +479,15 @@ export class DriverLifecycle {
     if (typeof binding === "string") {
       throw makeRealmError("OPENSHELL_START_FAILED");
     }
+    // F-4: only a failure in startAndVerify (whose refuse() discarded the
+    // container) clears unprovenAdopted. A stop/prepare failure leaves the
+    // container undiscarded, so the waived adoption stays gated: create/stop
+    // still refuse until a restart actually re-verifies (or discards) it.
+    await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
+    await prepare();
     try {
-      await bounded(this.libpod.stopContainer(sandboxName, ADOPTION_RESTART_GRACE_MS));
-      await prepare();
       await this.startAndVerify(sandboxName, binding);
     } catch (error: unknown) {
-      // F-3: a failed re-verification already discarded the container in
-      // refuse(); clearing here keeps teardown (delete) reachable for the
-      // remains -- create/stop still refuse an adopted name/container.
       this.unprovenAdopted.delete(sandboxName);
       throw error;
     }

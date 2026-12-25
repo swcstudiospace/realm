@@ -131,7 +131,7 @@ export type StartupReapSeams = Omit<SelectiveReapDeps<RemovalCause>, "store"> & 
 interface StartupMaintenanceDeps {
   // F-4: save/loadWithHash required (the reap's disposition persist); only
   // quarantine/pruneQuarantine stay optional seams.
-  readonly store: Pick<SessionStore, "list" | "load" | "delete"> & Partial<Pick<SessionStore, "quarantine" | "pruneQuarantine" | "save" | "loadWithHash">>;
+  readonly store: Pick<SessionStore, "list" | "load" | "delete" | "save" | "loadWithHash"> & Partial<Pick<SessionStore, "quarantine" | "pruneQuarantine">>;
   // The reap's container seams: the listing, the verdict, the removal and the removal proof.
   readonly reap: StartupReapSeams;
   // Hydrates the container of one adopted session and resolves with the session's snapshot.
@@ -502,7 +502,9 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // F-7: dedupe on the resolvable canonical spelling only; an
         // unresolvable path keys by its own spelling, never canonicalOr's
         // parent+basename fallback, which distinct absent paths can share.
-        const canonPath = tryCanonical(entry.path) ?? entry.path;
+        // F-6: an ok entry's file was just unlinked, so re-canonicalizing it
+        // always fails; entry.path is already the sweep's pinned real path.
+        const canonPath = entry.dev !== undefined && entry.ino !== undefined ? entry.path : (tryCanonical(entry.path) ?? entry.path);
         const identityKey = entry.dev !== undefined && entry.ino !== undefined
           ? `${canonPath}:${String(entry.dev)}:${String(entry.ino)}`
           : undefined;
@@ -576,7 +578,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       const boundedDeadlineAt = Math.min(boundedNow + boundedDeadlineMs, Math.max(boundedNow, deadline - 1));
       const sweptBounded =
         boundedRoots.length === 0 || boundedDeadlineMs === 0
-          ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedRoots.length > 0 && boundedDeadlineMs === 0 ? (boundedClockThrew && sweptFull.truncated ? [] : ["STARTUP_BUDGET_EXCEEDED"]) : []) as readonly ErrorCode[] }
+          ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedRoots.length > 0 && boundedDeadlineMs === 0 ? ["STARTUP_BUDGET_EXCEEDED"] : []) as readonly ErrorCode[] }
           : sweepOrphanTempFiles(boundedRoots, {
               // (bounded scope) deadlineAt above reserves the audit share
               now: deps.now(),
@@ -597,7 +599,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         const seenRemoved = new Set<string>();
         let counted = 0;
         for (const r of [...sweptFull.removed, ...sweptBounded.removed]) {
-          const rk = r.dev !== undefined && r.ino !== undefined ? `${tryCanonical(r.path) ?? r.path}:${String(r.dev)}:${String(r.ino)}` : r.path;
+          // F-6: r.path is the sweep's pinned real path captured before unlink; re-canonicalizing the deleted path always falls back raw and misses cross-spelling dedupe.
+          const rk = r.dev !== undefined && r.ino !== undefined ? `${r.path}:${String(r.dev)}:${String(r.ino)}` : r.path;
           if (seenRemoved.has(rk)) continue;
           seenRemoved.add(rk); counted += 1;
         }

@@ -408,7 +408,7 @@ async function keysOf(
     // A deleted socket resolved through net/unix keeps its deleted scope, so
     // keyOf reaches the driver/control/socket-deleted branches for the real
     // kernel shape; unresolved, keyOf keys the bare socket inode.
-    const resolvedTarget = resolved === undefined ? target : socketDeleted ? `${resolved}${DELETED_SUFFIX}` : resolved;
+    let resolvedTarget = resolved === undefined ? target : socketDeleted ? `${resolved}${DELETED_SUFFIX}` : resolved;
     let deletedIdentity: string | undefined;
     // Deleted target (including a bare socket:[inode]): identity comes from statting the
     // descriptor. The parsed socket inode must not stand in for it: distinct deleted
@@ -444,6 +444,21 @@ async function keysOf(
       } catch {
         deletedIdentity = undefined;
       }
+    }
+    // F-5: a live resolved socket is trusted only when the bound file at the
+    // resolved path is the descriptor's socket (dev:ino match, socket kind,
+    // link unchanged). A newline-forged /proc/net/unix fragment resolving to
+    // a victim driver.sock fails this and falls back to the bare socket
+    // target (keys nothing), so two stacks cannot be directory-bridged.
+    if (resolved !== undefined && !socketDeleted) {
+      try {
+        const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
+        const reread = await withTimeout(readLinkOf(options)(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT").catch(() => null);
+        const bound = await withTimeout(lstat(resolved), readTimeoutMs, "TOOL_TIMEOUT").catch(() => null);
+        if (reread !== target || !descriptorStat.isSocket() || bound === null || bound.dev !== descriptorStat.dev || bound.ino !== descriptorStat.ino) {
+          resolvedTarget = target;
+        }
+      } catch { /* unstatable fixture seam: keep the resolution */ }
     }
     let key = keyOf(resolvedTarget, deletedIdentity);
     // No inode identity: scope the deleted key per-process so two distinct
