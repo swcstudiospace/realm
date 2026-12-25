@@ -26,8 +26,8 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
-# Every job runs on a GitHub-hosted runner (ubuntu-24.04). The omega-ci self-hosted pool was removed from this repository's
-# workflows on 2026-11-16.
+# Both jobs produce or deploy the published site, so they always run on GitHub-hosted ubuntu-24.04; no variable selects
+# their runner.
 jobs:
   build:
     name: Build site
