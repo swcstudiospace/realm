@@ -389,6 +389,18 @@ void test("a stopped conforming survivor is adopted: live-process properties are
   assert.ok(h.libpod.containers.has(containerId));
 });
 
+void test("F-3: delete refuses a waived (unproven) adoption until restartAdopted re-verifies it", async () => {
+  const h = harnessOf();
+  const made = madeSandbox(h, "project-stopped-unproven");
+  const containerId = addContainer(h, made, (inspect) => {
+    inspect.State = { Status: "exited", Running: false, Pid: 0 };
+  });
+  const adoption = await h.lifecycle.adoptSurvivors(h.roots);
+  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
+  await assert.rejects(h.lifecycle.delete(made.sandboxName), isRealmError("REALM_NOT_ACTIVE"));
+  assert.ok(h.libpod.containers.has(containerId), "the refused delete removed nothing");
+});
+
 void test("a stopped survivor is adopted on Running===false alone, whatever its Pid and Status spellings", async () => {
   const h = harnessOf();
   const made = madeSandbox(h, "project-stopped-variant");

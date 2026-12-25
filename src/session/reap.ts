@@ -145,14 +145,18 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       const loaded = savable.loadWithHash(sessionId);
       if (loaded.record === null || loaded.record.containerId === null || loaded.record.containerId === undefined) return true;
       savable.save({ ...loaded.record, containerId: null }, loaded.sha256);
-      return true;
+      // Verify the disposition actually landed: a save double that returns
+      // without writing must not report the record safe for next boot.
+      const after = savable.loadWithHash(sessionId);
+      return after.record === null || after.record.containerId === null || after.record.containerId === undefined;
     }
     // No loadWithHash: fall back to the always-present load seam so a store
     // with save is not treated as unable to persist the disposition.
     const record = savable.load(sessionId);
     if (record === null || record.containerId === null || record.containerId === undefined) return true;
     savable.save({ ...record, containerId: null }, null);
-    return true;
+    const afterRecord = savable.load(sessionId);
+    return afterRecord === null || afterRecord.containerId === null || afterRecord.containerId === undefined;
   };
   for (const entry of plan.deleted) {
     try {
@@ -171,18 +175,24 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       }
     } catch (error: unknown) {
       if (entry.cause === "verdict-failed") {
+        // F-2: one persist retry is not enough -- a transient failure that
+        // consumes the pre-delete persist and the first catch persist (and
+        // the interleaved deletes) would leave a string-containerId record
+        // for the next boot to quarantine as benign. Bounded rounds of
+        // persist-then-delete: the disposition is durable (verified null)
+        // or the record is gone before this entry is reported failed.
         let persisted = false;
-        try { persisted = persistSecurityDisposition(entry.sessionId); } catch { /* failure entry below reports it */ }
-        if (!persisted) {
-          // The disposition could not be marked: retry the hard delete once
-          // so a transient failure does not leave a string-containerId record
-          // for the next boot's quarantine seam to move as benign.
+        let deleteRetried = false;
+        for (let attempt = 0; attempt < 3 && !persisted && !deleteRetried; attempt += 1) {
+          try { persisted = persistSecurityDisposition(entry.sessionId); } catch { persisted = false; }
+          if (persisted) break;
           try {
             deps.store.delete(entry.sessionId);
             deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
-            continue;
-          } catch { /* failure entry below reports it */ }
+            deleteRetried = true;
+          } catch { /* next round retries persist + delete */ }
         }
+        if (deleteRetried) continue;
       }
       // A throw is a failure even when the record is already gone from the live
       // store (a quarantine that moved the trace but then failed its stamp
