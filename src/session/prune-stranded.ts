@@ -51,10 +51,11 @@ export function pruneStrandedSessionsTraces(
       for (;;) {
         const entry = dirHandle.readSync();
         if (entry === null) break;
+        // Per-entry deadline check before the .prune-* filter (as in pruneQuarantine): a directory flooded with non-.prune entries is deadline-bounded, not only maxEntries-bounded.
+        { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = budget.isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { truncated = true; break; } }
         if (examined >= maxEntries) { truncated = true; break; }
         examined += 1;
         if (!entry.isFile() || !entry.name.startsWith(".prune-")) continue;
-        { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = budget.isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { truncated = true; break; } }
         const via = join(viaDir, entry.name);
         const stale = lstatIfPresent(via);
         if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
@@ -111,7 +112,18 @@ export function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?
           // F-6: the restored inode's duplicate at trash must not strand
           // either (in the sessions directory no listing/prune sees a
           // .prune-* name): drop it by identity, once.
-          if (allowStrandedDrop) { try { unlinkIfIdentity(trash, dev, ino, mtimeMs, undefined, false); } catch { /* left for retention prune */ } }
+          let dropped = false;
+          if (allowStrandedDrop) { try { dropped = unlinkIfIdentity(trash, dev, ino, mtimeMs, undefined, false); } catch { dropped = false; } }
+          if (!dropped) { try { unlinkSync(trash); dropped = lstatIfPresent(trash) === null; } catch { dropped = false; } }
+          if (!dropped) {
+            // Both names hard-link the same inode (re-proved at via): renaming the duplicate onto the restored name collapses them to one name instead of stranding an invisible duplicate.
+            try {
+              const restored = lstatIfPresent(via);
+              if (restored !== null && restored.dev === dev && restored.ino === ino) { renameSync(trash, via); dropped = lstatIfPresent(trash) === null; }
+            } catch { dropped = false; }
+          }
+          // Not cleanly restored while the duplicate survives: report false instead of true.
+          if (!dropped) return false;
         }
         return true;
       } catch {

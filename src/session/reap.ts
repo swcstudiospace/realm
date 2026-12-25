@@ -170,11 +170,12 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       // judge() gives both a null-containerId record and a record whose named container is
       // gone the cause "no-container"; only the latter (containerId is a string) is
       // quarantined. A null-containerId record never had a container and is hard-deleted.
-      if (deps.quarantine !== undefined && entry.cause === "no-container") {
+      if (deps.quarantine !== undefined && entry.cause === "no-container" && typeof entry.containerId === "string") {
         deps.quarantine(entry.sessionId);
         quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
       } else {
-        if (entry.cause === "verdict-failed" && !persistSecurityDisposition(entry.sessionId)) {
+        // A store without save/loadWithHash cannot persist the disposition (F-3): hard-delete as before instead of failing it on every boot.
+        if (entry.cause === "verdict-failed" && canPersistSecurityDisposition && !persistSecurityDisposition(entry.sessionId)) {
           // F-4: never delete (or leave) a security-failed record whose
           // disposition is not durable: the retry loop below re-persists.
           throw makeRealmError("CLEANUP_FAILED");
