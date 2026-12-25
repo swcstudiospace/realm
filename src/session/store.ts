@@ -332,8 +332,7 @@ export class SessionStore {
               linkSync(tempVia, destVia);
               destIdentity = created;
               try {
-                if (created !== undefined) unlinkIfIdentity(tempVia, created.dev, created.ino);
-                else unlinkSync(tempVia);
+                unlinkIfIdentity(tempVia, created.dev, created.ino);
               } catch { /* stranded .prune-* temp is pruned past retention; dest is published */ }
             } catch (copyError: unknown) {
               // Drop only this attempt's temp copy: by identity when bound, else
