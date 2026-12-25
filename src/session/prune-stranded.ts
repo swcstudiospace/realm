@@ -51,11 +51,10 @@ export function pruneStrandedSessionsTraces(
       for (;;) {
         const entry = dirHandle.readSync();
         if (entry === null) break;
-        // Per-entry deadline check before the .prune-* filter (as in pruneQuarantine): a directory flooded with non-.prune entries is deadline-bounded, not only maxEntries-bounded.
-        { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = budget.isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { truncated = true; break; } }
         if (examined >= maxEntries) { truncated = true; break; }
         examined += 1;
         if (!entry.isFile() || !entry.name.startsWith(".prune-")) continue;
+        { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = budget.isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { truncated = true; break; } }
         const via = join(viaDir, entry.name);
         const stale = lstatIfPresent(via);
         if (stale === null || !stale.isFile() || stale.isSymbolicLink()) continue;
