@@ -625,11 +625,14 @@ export class DriverLifecycle {
     if (typeof binding === "string") {
       return { kind: "remove", containerId: container.id, cause: binding, sandboxName };
     }
-    const failure = this.verificationFailure(inspect, binding);
+    const { cause: failure, waivedLive } = this.verificationFailure(inspect, binding);
     if (failure !== undefined) {
       return { kind: "remove", containerId: container.id, cause: failure, sandboxName };
     }
-    if (isExplicitlyStoppedInspect(inspect)) this.unprovenAdopted.add(sandboxName);
+    // F-7: only a stopped adoption that actually waived a live failure is
+    // unproven; a stopped container that passed every evidenced check (no
+    // failure waived) keeps the ordinary adopted error contract.
+    if (waivedLive) this.unprovenAdopted.add(sandboxName);
     return { kind: "adopt", sandboxName, containerId: container.id };
   }
 
@@ -670,7 +673,7 @@ export class DriverLifecycle {
   // The first failed property of a survivor against its rebuilt binding, with the checks create runs after start: the verifier, the live
   // capability proof, and the workspace and terminal checks. Undefined when it conforms. A check that throws fails the survivor with the
   // code its error carries.
-  private verificationFailure(inspect: LibpodInspect, binding: HardeningBinding): AdoptionCause | undefined {
+  private verificationFailure(inspect: LibpodInspect, binding: HardeningBinding): { readonly cause: AdoptionCause | undefined; readonly waivedLive: boolean } {
     try {
       const attached = attachRuntimeEvidence(inspect, this.readOciConfig, this.readProcStatus);
       // The live-process properties read the init process's /proc status. Only an explicitly
@@ -812,12 +815,13 @@ export class DriverLifecycle {
       for (const property of liveCapabilityFailures(attached)) addEntry(property, true);
       for (const property of postCreateFailures(inspect)) addEntry(property, false);
       const entries: readonly { readonly property: LifecycleProperty; readonly live: boolean }[] = [...byProperty.values()];
+      const waivedLive = explicitlyStopped && entries.some((entry) => entry.live && !evidenced(entry.property));
       const failed = entries
         .filter((entry) => !(explicitlyStopped && entry.live && !evidenced(entry.property)))
         .map((entry) => entry.property);
-      return failed[0];
+      return { cause: failed[0], waivedLive };
     } catch (error: unknown) {
-      return asRealmError(error).code;
+      return { cause: asRealmError(error).code, waivedLive: false };
     }
   }
 

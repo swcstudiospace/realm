@@ -660,7 +660,10 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     unfinishedSweepRoots,
     unfinishedAuditFiles,
     auditListingTruncated,
-    maintenanceComplete: sweepFinished && unfinishedSweepRoots.length === 0 && auditComplete && !pruneAbsent,
+    // Every prune that did not finish (absent, skipped for the spent share, a
+    // throwing clock, truncated, or thrown as STARTUP_BUDGET_EXCEEDED) charges
+    // that code above, so its presence also leaves maintenance incomplete.
+    maintenanceComplete: sweepFinished && unfinishedSweepRoots.length === 0 && auditComplete && !pruneAbsent && !failureCodes.includes("STARTUP_BUDGET_EXCEEDED"),
     unattributedTempFiles,
     unattributedRecords: unreadableRecords,
     unattributedRecordCodes: unreadableRecordCodes,
