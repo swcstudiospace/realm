@@ -448,6 +448,36 @@ void test("F-2: a spent budget on a throwing clock truncates before binding, so 
   assert.deepEqual(noRoots.unfinishedRoots, []);
 });
 
+void test("F-12: a caller clock that throws mid-sweep counts one coded clock failure and truncates", (t) => {
+  const { root } = setup(t);
+  const orphan = join(root, `.target.txt.realm-tmp-${HEX}`);
+  plant(orphan, OLD_MS);
+  let reads = 0;
+  const audit: TempSweepAuditEntry[] = [];
+  const result = sweepOrphanTempFiles([root], sweepOptions(audit, {
+    deadlineAt: 1_000_000_000,
+    monotonicNow: () => { reads += 1; if (reads === 1) return 1_000; throw new Error("clock broke mid-sweep"); },
+  }));
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.unfinishedRoots, [root]);
+  assert.equal(result.failed, 1, "the clock failure is counted once");
+  assert.deepEqual(result.errors, ["STARTUP_BUDGET_EXCEEDED"]);
+  assert.equal(existsSync(orphan), true, "nothing is removed once the clock fails");
+});
+
+void test("F-12: a caller clock that goes non-finite mid-sweep counts one coded clock failure and truncates", (t) => {
+  const { root } = setup(t);
+  let reads = 0;
+  const audit: TempSweepAuditEntry[] = [];
+  const result = sweepOrphanTempFiles([root], sweepOptions(audit, {
+    deadlineAt: 1_000_000_000,
+    monotonicNow: () => { reads += 1; return reads === 1 ? 1_000 : Number.NaN; },
+  }));
+  assert.equal(result.truncated, true);
+  assert.equal(result.failed, 1);
+  assert.deepEqual(result.errors, ["STARTUP_BUDGET_EXCEEDED"]);
+});
+
 void test("F-7: a throwing monotonicNow without deadlineAt is never read and does not truncate", (t) => {
   const { root } = setup(t);
   const orphan = join(root, `.target.txt.realm-tmp-${HEX}`);
