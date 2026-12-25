@@ -7,7 +7,7 @@
 //    nothing at all (no host file, no receipt, no audit line) and logs one plan event.
 //
 // Reads are async and bounded by withTimeout. The writes are synchronous (atomicWriteFile cannot be
-// interrupted by a timer), so the write phase is bounded by the file sizes (1 MiB cap per file)
+// interrupted by a timer), so the write phase is bounded by the file sizes (1 MiB cap per file, 16 MiB for a JSON host file)
 // rather than by a clock. No process.env, no Date.now() and no Math.random(): the context carries
 // `now` and `newCorrelationId`.
 
@@ -40,6 +40,9 @@ import type { HostId, InstallRecipe } from "./types.js";
 
 export type HostOperation = HostOperationKind;
 
+// How far a JSON host file is read: a host's settings file (~/.claude.json) also holds its own state and passes 1 MiB.
+const MAX_JSON_FILE_BYTES = 16 * 1024 * 1024;
+
 export interface HostFileInfo {
   readonly isFile: boolean;
   readonly isDirectory: boolean;
@@ -54,7 +57,7 @@ export interface HostFsReader {
   realpath(path: string): Promise<string | null>;
   lstat(path: string): Promise<HostFileInfo | null>;
   stat(path: string): Promise<HostFileInfo | null>;
-  // Reads a regular file without following a symlink. More than maxBytes is an unparseable refusal.
+  // Reads a regular file without following a symlink. More than maxBytes is a too-large refusal.
   readFile(path: string, maxBytes: number): Promise<Uint8Array>;
   readdir(path: string): Promise<readonly string[]>;
 }
@@ -112,12 +115,13 @@ export const defaultHostReader: HostFsReader = Object.freeze({
         throw makeRealmError("PATH_ESCAPE");
       }
       if (stats.size > maxBytes) {
-        throw new HostRefusal("unparseable");
+        throw new HostRefusal("too-large");
       }
-      const buffer = Buffer.alloc(maxBytes + 1);
-      const { bytesRead } = await handle.read(buffer, 0, maxBytes + 1, 0);
-      if (bytesRead > maxBytes) {
-        throw new HostRefusal("unparseable");
+      // Sized to the file, with one spare byte that shows it grew since the stat.
+      const buffer = Buffer.alloc(stats.size + 1);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      if (bytesRead > stats.size) {
+        throw new HostRefusal("concurrent-change");
       }
       return new Uint8Array(buffer.subarray(0, bytesRead));
     } finally {
@@ -254,7 +258,8 @@ export async function readHostFile(
   if (!info.isFile) {
     throw new HostRefusal("foreign-content");
   }
-  const bytes = await bounded(ctx, ctx.reader.readFile(target, MAX_FILE_BYTES));
+  // A JSON merge target is the host's whole settings file, which can grow far past what Realm itself writes (~/.claude.json).
+  const bytes = await bounded(ctx, ctx.reader.readFile(target, target.endsWith(".json") ? MAX_JSON_FILE_BYTES : MAX_FILE_BYTES));
   try {
     // ignoreBOM keeps a leading U+FEFF in the text (the default decoder drops it), so a BOM file is never rewritten without it.
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);

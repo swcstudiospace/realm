@@ -9,7 +9,7 @@ import type { ErrorCode, RealmError } from "../core/errors.js";
 import type { State } from "../core/states.js";
 import type { EnvironmentLike } from "../session/paths.js";
 
-// The 23 hosts: the Omp reference, the 18 GSD Core installer flags, the three Realm-only hosts of Phase 40
+// The 24 hosts: Claude Duet, the Omp reference, the 18 GSD Core installer flags, the three Realm-only hosts of Phase 40
 // (muse-code, prime-agent, grok-build) and muse-ssh (Phase 88, HITL 2026-12-10: the muse.ai SSH profile as a config-only
 // host; unproven tier, no live claim is made for it).
 export const HOST_IDS = Object.freeze([
@@ -36,6 +36,7 @@ export const HOST_IDS = Object.freeze([
   "muse-ssh",
   "prime-agent",
   "grok-build",
+  "duet",
 ] as const);
 export type HostId = (typeof HOST_IDS)[number];
 

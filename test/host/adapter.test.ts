@@ -95,7 +95,7 @@ function binaryIn(dir: string, mode: number): void {
   chmodSync(file, mode);
 }
 
-void test("every table entry builds an adapter with no file system access, and install refuses as recipe-pending for the 3 hosts without a recipe", async (t) => {
+void test("every table entry builds an adapter with no file system access, and install refuses as recipe-pending for the 4 hosts without a recipe", async (t) => {
   const host = makeFixtureHost(t);
   const log = captureLog();
   const forbidden = (): never => {
@@ -103,7 +103,7 @@ void test("every table entry builds an adapter with no file system access, and i
   };
   const reader: HostFsReader = { realpath: forbidden, lstat: forbidden, stat: forbidden, readFile: forbidden, readdir: forbidden };
   const adapters = HOST_IDS.map((id) => createHostAdapter(HOST_RUNTIMES[id], defaultManifestFor(id, "1.2.3"), deps(host, log, { reader })));
-  assert.equal(adapters.length, 23);
+  assert.equal(adapters.length, 24);
   assert.deepEqual(adapters.map((adapter) => adapter.id), [...HOST_IDS]);
   for (const adapter of adapters) {
     assert.equal(adapter.tier, HOST_RUNTIMES[adapter.id].tier);
@@ -116,8 +116,8 @@ void test("every table entry builds an adapter with no file system access, and i
   }
   const before = treeHash(host.root);
   const pending = adapters.filter((adapter) => HOST_RUNTIMES[adapter.id].recipe === null);
-  assert.equal(pending.length, 3);
-  assert.deepEqual(pending.map((adapter) => adapter.id), ["windsurf", "trae", "zcode"], "the three hosts deferred by decision (25-CONTEXT D-25-02)");
+  assert.equal(pending.length, 4);
+  assert.deepEqual(pending.map((adapter) => adapter.id), ["windsurf", "trae", "zcode", "duet"], "the hosts with no documented config file");
   for (const adapter of pending) {
     for (const dryRun of [false, true]) {
       // The recipe check comes before any read of host files, so a reader that throws is never reached.
@@ -567,8 +567,8 @@ void test("status: a refused or unparseable owned file is unreadable, a parseabl
   assert.deepEqual(await stateOf(), ["drifted", "unreadable", "installed receipt, 0 of 1 entries intact, 1 unreadable"]);
   rmSync(file);
 
-  // (c) a 2 MiB file.
-  writeFileSync(file, JSON.stringify({ pad: "x".repeat(2 * 1024 * 1024) }));
+  // (c) a file past the 16 MiB a JSON host file is read up to.
+  writeFileSync(file, JSON.stringify({ pad: "x".repeat(16 * 1024 * 1024) }));
   assert.equal((await stateOf())[1], "unreadable");
 
   // (d) invalid UTF-8.

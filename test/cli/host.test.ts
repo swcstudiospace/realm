@@ -203,11 +203,11 @@ void test("HOST-07: muse-ssh install requires --workspace and --key-line as a us
 
 // ---- list -------------------------------------------------------------------------------------------------------------------
 
-void test("HOST-07: list needs no config, no HOME and no file system, and names the 23 hosts, recipe ready for the 20 hosts with a recipe and pending for windsurf, trae and zcode", async () => {
+void test("HOST-07: list needs no config, no HOME and no file system, and names the 24 hosts, recipe ready for the 20 hosts with a recipe and pending for windsurf, trae, zcode and duet", async () => {
   const result = await runCli(["host", "list"], { env: {}, readConfig: () => { throw new Error("list must not read the config"); } });
   const rows = json(result) as { id: string; flag: string; aliases: string[]; tier: string; integration: string; homeVerified: boolean; recipe: string }[];
   assert.deepEqual(rows.map((row) => row.id), [...HOST_IDS]);
-  assert.equal(rows.length, 23);
+  assert.equal(rows.length, 24);
   const ready: readonly HostId[] = [
     "omp", "claude", "opencode", "codex", "kimi", "kimi-code",
     "cursor", "copilot", "qwen", "augment", "pi", "cline", "antigravity", "kilo", "codebuddy", "hermes",
@@ -215,8 +215,8 @@ void test("HOST-07: list needs no config, no HOME and no file system, and names 
   ];
   assert.ok(rows.every((row) => row.recipe === (ready.includes(row.id as HostId) ? "ready" : "pending")));
   assert.equal(rows.filter((row) => row.recipe === "ready").length, 20);
-  assert.equal(rows.filter((row) => row.recipe === "pending").length, 3);
-  assert.deepEqual(rows.filter((row) => row.recipe === "pending").map((row) => row.id), ["windsurf", "trae", "zcode"]);
+  assert.equal(rows.filter((row) => row.recipe === "pending").length, 4);
+  assert.deepEqual(rows.filter((row) => row.recipe === "pending").map((row) => row.id), ["windsurf", "trae", "zcode", "duet"]);
   assert.deepEqual(Object.keys(rows[0] ?? {}), ["id", "flag", "aliases", "tier", "integration", "homeVerified", "recipe"]);
   const windsurf = rows.find((row) => row.id === "windsurf");
   assert.deepEqual(windsurf?.aliases, ["devin-desktop"]);
@@ -303,9 +303,9 @@ void test("HOST-07: status, install and uninstall exit 1 with the catalogue code
 
 // ---- The real table ---------------------------------------------------------------------------------------------------------
 
-void test("HOST-07: on the real table the 3 hosts without a recipe (windsurf, trae, zcode) refuse install as recipe-pending (POLICY_DENIED) and change no home file, with or without --dry-run; status and uninstall change nothing either, and the alias devin-desktop still names windsurf", async (t) => {
+void test("HOST-07: on the real table the 4 hosts without a recipe (windsurf, trae, zcode, duet) refuse install as recipe-pending (POLICY_DENIED) and change no home file, with or without --dry-run; status and uninstall change nothing either, and the alias devin-desktop still names windsurf", async (t) => {
   const fx = makeFixtureHost(t);
-  for (const home of [".codeium/windsurf", ".trae", ".zcode"]) {
+  for (const home of [".codeium/windsurf", ".trae", ".zcode", ".duet-loop"]) {
     mkdirSync(join(fx.home, home), { recursive: true });
     writeFileSync(join(fx.home, home, "settings.json"), '{"keep":true}\n');
   }
@@ -316,7 +316,7 @@ void test("HOST-07: on the real table the 3 hosts without a recipe (windsurf, tr
   };
   const before = treeHash(fx.home);
   const pending = HOST_IDS.filter((host) => HOST_RUNTIMES[host].recipe === null);
-  assert.deepEqual(pending, ["windsurf", "trae", "zcode"]);
+  assert.deepEqual(pending, ["windsurf", "trae", "zcode", "duet"]);
   for (const id of pending) {
     for (const flags of [[], ["--dry-run"]]) {
       const result = await runCli(["host", "install", id, ...flags], deps);
@@ -742,7 +742,7 @@ void test("BOOT-05: the all-hosts status keeps the exact row for a host with no 
   const r = rig(t);
   writePresence(r.host.stateDir, "claude", { pid: process.pid, ...MARKER });
   const rows = json(await realmHost(r, "status")) as { id: string }[];
-  assert.equal(rows.length, 23);
+  assert.equal(rows.length, 24);
   for (const row of rows) {
     const keys = Object.keys(row).sort();
     if (row.id === "claude") {
@@ -880,7 +880,10 @@ void test("HOST-07-SETUP: a recipe-pending host is reported failed with its code
   const m = multiSetupRig(t);
   mkdirSync(m.homes.claude, { recursive: true });
   mkdirSync(m.homes.windsurf, { recursive: true });
-  const rows = json(await setupJson(m.deps, "claude", "windsurf")) as SetupRow[];
+  const result = await setupJson(m.deps, "claude", "windsurf");
+  assert.equal(result.exitCode, 1, "a failed row fails the setup");
+  assert.equal(result.stderr, "realm host setup: 1 host(s) failed\n");
+  const rows = JSON.parse(result.stdout) as SetupRow[];
   assert.deepEqual(rows.map((row) => [row.id, row.status]), [["claude", "installed"], ["windsurf", "failed"]]);
   const healthy = rows.find((row) => row.id === "claude");
   assert.equal(healthy?.verified, "installed");

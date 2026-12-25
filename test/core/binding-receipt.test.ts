@@ -115,8 +115,19 @@ void test("issuance refuses a malformed binding identity (SPE-51387)", () => {
   assert.throws(() => issue({ workspace: "relative/path" }), /workspace/);
   assert.throws(() => issue({ workspace: "/root/../etc" }), /workspace/);
   assert.throws(() => issue({ sessionId: "not a session" }), /session id/);
-  assert.throws(() => issue({ host: "Muse_SSH" }), /supported host/);
-  assert.throws(() => issue({ host: "omp" }), /supported host/);
+  assert.throws(() => issue({ host: "Muse_SSH" }), /host id/);
+});
+
+void test("a receipt carries its own host's check set: another host is accepted unless the seam names a different one", () => {
+  const checks: readonly BindingCheck[] = [
+    { id: "daemon-session-active", outcome: "pass" },
+    { id: "host-presence-live", outcome: "pass" },
+  ];
+  const receipt = issue({ host: "duet", checks });
+  assert.equal(present(receipt).reason, "accepted");
+  assert.equal(present(receipt, { host: "duet" }).reason, "accepted");
+  assert.equal(present(receipt, { host: "muse-ssh" }).reason, "binding-mismatch");
+  assert.equal(present(issue({ host: "duet" })).reason, "binding-mismatch", "muse-ssh checks do not bind another host");
 });
 
 void test("a valid receipt presented inside its window over a live binding is accepted (SPE-51387)", () => {
