@@ -222,7 +222,7 @@ function holdEventLoop(t: TestContext): void {
   });
 }
 
-void test("a child that exits is started again after the delay, at most maxRestarts times, and never after stop", async (t) => {
+void test("a child that exits is started again after the delay, is held past maxRestarts, and is never started after stop", async (t) => {
   holdEventLoop(t);
   const processes: Fake[] = [];
   let announce: (() => void) | undefined;
@@ -253,7 +253,8 @@ void test("a child that exits is started again after the delay, at most maxResta
   assert.equal(processes.length, 3, "one start plus two restarts");
   processes.at(-1)?.exit();
   await new Promise<void>((resolve) => setTimeout(resolve, NO_FURTHER_START_MS));
-  assert.equal(processes.length, 3, "it gives up after maxRestarts");
+  assert.equal(processes.length, 3, "a held relay waits its long delay");
+  assert.deepEqual(relay.status(), { held: true, restarts: 3 });
   relay.stop();
   relay.start();
   assert.equal(processes.length, 4, "a start after stop begins again");
@@ -261,6 +262,36 @@ void test("a child that exits is started again after the delay, at most maxResta
   processes.at(-1)?.exit();
   await new Promise<void>((resolve) => setTimeout(resolve, NO_FURTHER_START_MS));
   assert.equal(processes.length, 4, "no restart after stop");
+});
+
+void test("a child that stays up clears the restart count before the relay is ever held", async (t) => {
+  holdEventLoop(t);
+  const processes: Fake[] = [];
+  let announce: (() => void) | undefined;
+  const relay = createGitBrokerRelay({
+    sessionId: "sess-relay",
+    broker: fixedBroker(),
+    startRelay: (argv) => {
+      const child = spawner(processes)(argv);
+      announce?.();
+      return child;
+    },
+    restartDelayMs: 1,
+    maxRestarts: 2,
+    stableMs: 5,
+  });
+  t.after(() => {
+    relay.stop();
+  });
+  relay.start();
+  const next = new Promise<void>((resolve) => {
+    announce = resolve;
+  });
+  processes[0]?.exit();
+  await next;
+  assert.equal(relay.status().restarts, 1);
+  await new Promise<void>((resolve) => setTimeout(resolve, NO_FURTHER_START_MS));
+  assert.deepEqual(relay.status(), { held: false, restarts: 0 });
 });
 
 void test("a spawn that throws is retried like an exit and never escapes start", async (t) => {
@@ -290,6 +321,40 @@ void test("a spawn that throws is retried like an exit and never escapes start",
   await third;
   await new Promise<void>((resolve) => setTimeout(resolve, NO_FURTHER_START_MS));
   assert.equal(attempts, 3, "the first attempt and two retries");
+});
+
+void test("a held relay is still restarted, and reports itself held once", async (t) => {
+  holdEventLoop(t);
+  let attempts = 0;
+  const held: number[] = [];
+  let announce: (() => void) | undefined;
+  const fifth = new Promise<void>((resolve) => {
+    announce = resolve;
+  });
+  const relay = createGitBrokerRelay({
+    sessionId: "sess-relay",
+    broker: fixedBroker(),
+    startRelay: () => {
+      attempts += 1;
+      if (attempts === 5) {
+        announce?.();
+      }
+      throw new Error("spawn failed");
+    },
+    restartDelayMs: 1,
+    heldDelayMs: 1,
+    maxRestarts: 2,
+    onHeld: (restarts) => {
+      held.push(restarts);
+    },
+  });
+  t.after(() => {
+    relay.stop();
+  });
+  relay.start();
+  await fifth;
+  assert.deepEqual(held, [3]);
+  assert.equal(relay.status().held, true);
 });
 
 // ---- End to end: the real helper script as relay and as git credential helper -----------------------------------------------

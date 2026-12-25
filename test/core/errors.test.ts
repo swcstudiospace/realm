@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  stackFramesOf,
   ERROR_CATALOGUE,
   ERROR_CODES,
   makeRealmError,
@@ -55,6 +56,7 @@ const EXPECTED_CODES: readonly ErrorCode[] = [
   "CREW_REFUSED",
   "CREW_HANDOFF_ROLLED_BACK",
   "CREW_ROLLBACK_FAILED",
+  "INTERNAL_ERROR",
 ];
 
 // D-10: retryable true for these codes. AUDIT_WRITE_FAILED is retryable because the tool call did not run.
@@ -109,12 +111,13 @@ const RETRYABLE_FALSE: readonly ErrorCode[] = [
   "CREW_REFUSED",
   "CREW_HANDOFF_ROLLED_BACK",
   "CREW_ROLLBACK_FAILED",
+  "INTERNAL_ERROR",
 ];
 
 const sorted = (xs: readonly string[]): string[] => [...xs].sort();
 
 // The size of the catalogue. Adding a code is a one-line edit here plus one entry in EXPECTED_CODES.
-const CATALOGUE_SIZE = 45;
+const CATALOGUE_SIZE = 46;
 
 void test("the catalogue holds exactly the expected codes: the 20 D-10 codes, PODMAN_UNSUPPORTED_VERSION, AUDIT_WRITE_FAILED, the three 2026-10-22 closure codes, MCP_INPUT_FAILED, CLEANUP_FAILED, DAEMON_START_TIMEOUT, SANDBOX_NAME_IN_USE, AUDIT_OUTCOME_UNKNOWN, OPENSHELL_GATEWAY_LOST, ROLLBACK_REFUSED, ROLLBACK_STORE_FAILED, DAEMON_CONFINED, REALM_SANDBOX_OFF, BUDGET_EXCEEDED, the four lease codes, the four Great-Reset codes, and the three loop-crew codes", () => {
   assert.equal(EXPECTED_CODES.length, CATALOGUE_SIZE);
@@ -273,4 +276,15 @@ void test("causeCode round-trips for every primary and cause code pair, and no r
       assert.equal(err.reason.includes(cause), false, `${code} reason must not contain cause ${cause}`);
     }
   }
+});
+
+void test("stack frames keep names and positions and leave out every directory, spaces and parentheses included", () => {
+  const error = new Error("secret /home/owner");
+  error.stack = [
+    "Error: secret /home/owner",
+    "    at run (/home/a b/My (old) Projects/realm/src/x.ts:1:2)",
+    "    at async /home/a b/src/y.ts:3:4",
+    "    at file:///opt/realm/z.js:5:6",
+  ].join("\n");
+  assert.deepEqual(stackFramesOf(error), ["at run (x.ts:1:2)", "at async y.ts:3:4", "at z.js:5:6"]);
 });

@@ -1,8 +1,11 @@
-// The daemon's stop of every admitted session: sequential, each session under the teardown bound.
+// The daemon's stop of every admitted session: a bounded number at a time, each session under the teardown bound.
 
 import { RealmError, type ErrorCode } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
 import { codeOf, type SessionEntry } from "./sessions.js";
+
+// How many sessions are stopped at once, so that a slow one does not add its whole bound to the others'.
+const TEARDOWN_CONCURRENCY = 4;
 
 export interface StopSessionsResult {
   readonly failure: ErrorCode | undefined;
@@ -13,29 +16,36 @@ export interface StopSessionsResult {
   readonly failedTeardowns: number;
 }
 
-// Stops each entry in iteration order: its health loop first, then its controller under boundMs. The wait is bounded; expiry is
-// REALM_STOPPING, the code the controller reports for its own teardown bound (the catalogue has no teardown-timeout code), and a
-// stage that ran out of its own bound reports that stage's code. A rejection adds one to failedTeardowns and the first code is kept.
+// Stops the entries, at most TEARDOWN_CONCURRENCY at once: each one's health loop first, then its controller under boundMs.
+// The wait is bounded; expiry is REALM_STOPPING, the code the controller reports for its own teardown bound (the catalogue
+// has no teardown-timeout code), and a stage that ran out of its own bound reports that stage's code. A rejection adds one to
+// failedTeardowns, and the first failed entry in iteration order names the code.
 export async function stopSessions(
   entries: Iterable<Pick<SessionEntry, "health" | "handle">>,
   boundMs: number,
 ): Promise<StopSessionsResult> {
-  let failure: ErrorCode | undefined;
-  let causeCode: ErrorCode | undefined;
-  let failedTeardowns = 0;
-  for (const entry of entries) {
+  const all = [...entries];
+  for (const entry of all) {
     entry.health.dispose();
-    try {
-      await withTimeout(entry.handle.controller.stop(), boundMs, "REALM_STOPPING");
-    } catch (error: unknown) {
-      // Callers that stop the daemon without awaiting the stop discard its result; daemon.stopped carries the first failure code and the count.
-      const code = codeOf(error);
-      failedTeardowns += 1;
-      if (failure === undefined) {
-        failure = code;
-        causeCode = error instanceof RealmError ? error.causeCode : undefined;
+  }
+  const failures: ({ readonly error: unknown } | undefined)[] = all.map(() => undefined);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (let index = next++; index < all.length; index = next++) {
+      try {
+        await withTimeout<unknown>(all[index]?.handle.controller.stop() ?? Promise.resolve(), boundMs, "REALM_STOPPING");
+      } catch (error: unknown) {
+        // Callers that stop the daemon without awaiting the stop discard its result; daemon.stopped carries the first failure code and the count.
+        failures[index] = { error };
       }
     }
-  }
-  return { failure, causeCode, failedTeardowns };
+  };
+  await Promise.all(Array.from({ length: Math.min(TEARDOWN_CONCURRENCY, all.length) }, worker));
+  const failed = failures.filter((failure) => failure !== undefined);
+  const first = failed[0]?.error;
+  return {
+    failure: failed.length === 0 ? undefined : codeOf(first),
+    causeCode: first instanceof RealmError ? first.causeCode : undefined,
+    failedTeardowns: failed.length,
+  };
 }

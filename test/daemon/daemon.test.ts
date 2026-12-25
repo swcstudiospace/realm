@@ -882,7 +882,7 @@ void test("D-1401: the sweep roots return the code of a root that does not bind 
     }
     return 7;
   });
-  assert.deepEqual(result.failureCodes, ["POLICY_DENIED", "SCHEMA_INVALID"], "a root that does not bind, then a device that cannot be read");
+  assert.deepEqual(result.failureCodes, ["POLICY_DENIED", "INTERNAL_ERROR"], "a root that does not bind, then a device that cannot be read");
   assert.deepEqual(result.roots, [fixture.ws, refused, child, sessions, runtime, audit], "every failed root is kept and walked");
 });
 
@@ -1705,6 +1705,10 @@ void test("QUAL-01: a down whose socket file cannot be removed answers SCHEMA_IN
     (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
     "a socket file that cannot be removed fails done",
   );
+  // The state directory's ownership is released all the same: the next start takes it.
+  rmSync(daemon.socketPath, { recursive: true });
+  const next = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(next));
 });
 
 void test("QUAL-01: a failed start whose socket file cannot be removed keeps its code and names the removal cause", async () => {
@@ -1729,7 +1733,7 @@ void test("QUAL-01: a failed start whose socket file cannot be removed keeps its
   );
 });
 
-void test("QUAL-01: a reply that cannot be encoded is answered SCHEMA_INVALID, not a silent close", async (t) => {
+void test("QUAL-01: a reply that cannot be encoded is answered INTERNAL_ERROR, not a silent close", async (t) => {
   const fixture = makeDirs();
   const { options } = daemonParts(fixture);
   const daemon = await startDaemon(options);
@@ -1739,7 +1743,7 @@ void test("QUAL-01: a reply that cannot be encoded is answered SCHEMA_INVALID, n
   await sendRequest(daemon.socketPath, { id: "up-1", method: "up", params: { workspaceRoot: fixture.ws } });
   recordDispatcherCalls(entryOf(daemon, fixture), () => Promise.resolve(unencodable as ToolOutcome));
   const reply = await sendRequest(daemon.socketPath, { id: "big-1", method: "tool", params: { ...selectedBy(fixture.ws), tool: { status: {} } } });
-  assert.deepEqual(reply, { id: "big-1", error: { code: "SCHEMA_INVALID" } });
+  assert.deepEqual(reply, { id: "big-1", error: { code: "INTERNAL_ERROR" } });
 });
 
 void test("QUAL-01: a listening server that fails stops the daemon, and done rejects with that error's code", async (t) => {
@@ -3066,6 +3070,33 @@ function destroyedNoticeOf(containers: number, records: number): string {
 function adoptedNoticeOf(sessions: number): string {
   return `${String(sessions)} session(s) from the previous daemon were adopted and kept. Their records were kept and each was brought back while the daemon served; a session that did not come back is in error.`;
 }
+
+void test("a start that fails after hydrating a survivor releases the survivor's handle", async () => {
+  const fixture = makeDirs();
+  const released: string[] = [];
+  const parts = daemonParts(fixture, {
+    ...survivorOptionsOf(fixture),
+    onStartup: () => {
+      throw makeRealmError("SCHEMA_INVALID");
+    },
+    buildHandle: (handleOptions) => {
+      const handle = buildDaemonHandle(handleOptions);
+      return {
+        ...handle,
+        release: () => {
+          released.push(handleOptions.sessionId);
+          handle.release();
+        },
+      };
+    },
+  });
+  await seedSurvivor(fixture, parts, fixture.ws);
+  await boundedWait(
+    assert.rejects(startDaemon(parts.options), (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID"),
+    "the failed start",
+  );
+  assert.deepEqual(released, [sessionOf(fixture)]);
+});
 
 void test("startup with a verified survivor: the session is adopted, its record and registry entry are kept, its controller reaches active, its container is not removed", async (t) => {
   const fixture = makeDirs();

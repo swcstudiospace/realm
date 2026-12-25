@@ -7,7 +7,8 @@
 // the operator configured for the CLI that spawned it (Phase 96). REALM_SUBSTRATE_MCP_URL and
 // REALM_SUBSTRATE_TOKEN are kept for the substrate bridge the daemon entry resolves (Phase 97):
 // the token is the one credential exception — a loopback bearer the daemon-side client sends
-// only to that loopback URL and never logs or audits.
+// only to that loopback URL and never logs or audits. REALM_ANCHOR_KEY_FILE (a path) and REALM_ANCHOR_RPC_URL are kept so an
+// auto-started daemon publishes anchors as the operator configured them; the URL is never logged.
 
 import type { EnvironmentLike } from "../session/paths.js";
 
@@ -27,6 +28,8 @@ const ALLOWED_EXACT: Readonly<Record<string, true>> = {
   REALM_SUBSTRATE_MCP_URL: true,
   REALM_SUBSTRATE_TOKEN: true,
   REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: true,
+  REALM_ANCHOR_KEY_FILE: true,
+  REALM_ANCHOR_RPC_URL: true,
 };
 
 const HOST_PIN_PREFIX = "REALM_HOST_PIN_";

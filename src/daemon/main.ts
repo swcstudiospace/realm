@@ -21,7 +21,7 @@ import {
 import type { AnchorPublisher } from "../audit/checkpoint-chain.js";
 import type { DoctorDigestEntry } from "../audit/anchor-digests.js";
 import { readAuditHead } from "../audit/chain.js";
-import { RealmError, type ErrorCode } from "../core/errors.js";
+import { RealmError, stackFramesOf, type ErrorCode } from "../core/errors.js";
 import { loadRuntimeConfig, runtimeRootsOf } from "../runtime/config.js";
 import { defaultPolicyPath, isDirectEntry, podmanSocketPath, readHostRuntime } from "../runtime/host-paths.js";
 import { createOpenShellAgentOsDriver } from "../runtime/agentos-driver.js";
@@ -263,8 +263,13 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
               writeStderr,
             ),
           ]);
+    // The signals are watched before the start, so a signal that arrives while the daemon is starting stops it.
+    const stops = watchSignals({ onSignal: deps.onSignal ?? registerSignal, writeStderr: entry.write });
     try {
       started = await start({
+        onStoppable: (stop) => {
+          stops.stoppable(stop);
+        },
         stateDir,
         runtimeInput,
         policyPath: defaultPolicyPath(stateDir),
@@ -310,22 +315,20 @@ export async function runDaemon(deps: DaemonDeps): Promise<number> {
       });
     } catch (error: unknown) {
       closeRequestLog();
-      emitFailure(entry.write, codeOf(error));
+      stops.off();
+      emitFailure(entry.write, codeOf(error), error);
       closeEntryLog();
       return 1;
     }
     try {
-      const code = await awaitStop(started, {
-        onSignal: deps.onSignal ?? registerSignal,
-        writeStderr: entry.write,
-      });
-      return code;
+      stops.stoppable(() => started.stop());
+      return await stops.outcome(started);
     } finally {
       closeRequestLog();
       closeEntryLog();
     }
   } catch (error: unknown) {
-    emitFailure(writeStderr, codeOf(error));
+    emitFailure(writeStderr, codeOf(error), error);
     return 1;
   }
 }
@@ -454,57 +457,82 @@ function requestLogger(
   return { logger, close: () => file.close() };
 }
 
-// Resolves once the daemon has stopped. A signal stops the daemon in process and settles with the outcome of that stop. A stop
-// that arrives over the control channel completes done, and the process drains.
-function awaitStop(started: StartedDaemon, wiring: StopWiring): Promise<number> {
-  return new Promise<number>((resolve) => {
-    const unregister: (() => void)[] = [];
-    let shutdownRequested = false;
-    let settled = false;
-    const settle = (code: number): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      for (const off of unregister) {
-        off();
-      }
-      resolve(code);
-    };
-    const shutdown = async (): Promise<number> => {
-      await started.stop();
-      return 0;
-    };
-    for (const signal of SIGNALS) {
-      unregister.push(
-        wiring.onSignal(signal, () => {
-          if (shutdownRequested) {
-            return;
-          }
-          shutdownRequested = true;
-          void shutdown().then(settle, (error: unknown) => {
-            emitFailure(wiring.writeStderr, codeOf(error));
-            settle(1);
-          });
-        }),
-      );
-    }
-    void started.done.then(
+interface SignalWatch {
+  // Names how to stop the daemon; the first one given is used. A signal that already arrived stops it at once.
+  stoppable(stop: () => Promise<void>): void;
+  // Resolves with the exit code once the daemon has stopped.
+  outcome(started: StartedDaemon): Promise<number>;
+  off(): void;
+}
+
+// A signal stops the daemon in process and settles with the outcome of that stop. A stop that arrives over the control channel
+// completes done, and the process drains.
+function watchSignals(wiring: StopWiring): SignalWatch {
+  let stopDaemon: (() => Promise<void>) | undefined;
+  let requested = false;
+  let settle!: (code: number) => void;
+  const settled = new Promise<number>((resolve) => {
+    settle = resolve;
+  });
+  const shutdown = (stop: () => Promise<void>): void => {
+    void stop().then(
       () => {
-        // A signal-initiated shutdown reports its own outcome, so done alone never settles it.
-        if (!shutdownRequested) {
-          settle(0);
-        }
+        settle(0);
       },
       (error: unknown) => {
-        // The listening server failed: its code is the stop reason, and the daemon exits nonzero.
-        if (!shutdownRequested) {
-          emitFailure(wiring.writeStderr, codeOf(error));
-          settle(1);
-        }
+        emitFailure(wiring.writeStderr, codeOf(error), error);
+        settle(1);
       },
     );
-  });
+  };
+  const unregister = SIGNALS.map((signal) =>
+    wiring.onSignal(signal, () => {
+      if (requested) {
+        return;
+      }
+      requested = true;
+      if (stopDaemon !== undefined) {
+        shutdown(stopDaemon);
+      }
+    }),
+  );
+  const off = (): void => {
+    for (const unregisterOne of unregister) {
+      unregisterOne();
+    }
+  };
+  return {
+    stoppable: (stop) => {
+      if (stopDaemon !== undefined) {
+        return;
+      }
+      stopDaemon = stop;
+      if (requested) {
+        shutdown(stop);
+      }
+    },
+    outcome: async (started) => {
+      void started.done.then(
+        () => {
+          // A signal-initiated shutdown reports its own outcome, so done alone never settles it.
+          if (!requested) {
+            settle(0);
+          }
+        },
+        (error: unknown) => {
+          // The listening server failed: its code is the stop reason, and the daemon exits nonzero.
+          if (!requested) {
+            emitFailure(wiring.writeStderr, codeOf(error), error);
+            settle(1);
+          }
+        },
+      );
+      const code = await settled;
+      off();
+      return code;
+    },
+    off,
+  };
 }
 
 export async function main(): Promise<void> {
@@ -525,7 +553,7 @@ export function installFailureHandlers(
 ): void {
   for (const event of FAILURE_EVENTS) {
     register(event, (error: unknown) => {
-      emitFailure(writeStderr, codeOf(error));
+      emitFailure(writeStderr, codeOf(error), error);
       process.exitCode = 1;
       exit(1);
     });
@@ -540,15 +568,17 @@ function exitProcess(code: number): void {
   process.exit(code);
 }
 
-// A non-RealmError maps to SCHEMA_INVALID. For a crash that is the fallback: the catalogue has no generic crash code.
+// A non-RealmError maps to INTERNAL_ERROR.
 function codeOf(error: unknown): ErrorCode {
-  return error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+  return error instanceof RealmError ? error.code : "INTERNAL_ERROR";
 }
 
 // The entry's failure line goes through the logger: one JSON object with ts, level, event and code, redacted like the
 // request lines. The ensure parser reads it back by event and code (ensure.ts).
-function emitFailure(writeStderr: (line: string) => void, code: ErrorCode): void {
-  entryLogger(writeStderr).error(FAILURE_EVENT, { code });
+function emitFailure(writeStderr: (line: string) => void, code: ErrorCode, error?: unknown): void {
+  // An unexpected error also names where it was thrown; a catalogue error says enough with its code.
+  const frames = error instanceof RealmError ? [] : stackFramesOf(error);
+  entryLogger(writeStderr).error(FAILURE_EVENT, { code, ...(frames.length === 0 ? {} : { frames }) });
 }
 
 function writeLine(line: string): void {

@@ -121,6 +121,8 @@ export interface BuildDaemonHandleOptions {
   // Told, for each brokered request policy admitted, whether the credential source answered (the health monitor's broker SLI). Set
   // per session by startDaemon.
   readonly onBrokerOutcome?: (ok: boolean) => void;
+  // Told when the session's credential relay becomes held. Set per session by startDaemon.
+  readonly onRelayHeld?: (restarts: number) => void;
 }
 
 // The egress rules widened by the session's live break-glass grants (Realm 20, E20), read on every call so an expired grant is gone
@@ -165,6 +167,9 @@ export interface StatusResult extends StatusReport {
   // The confinement phase in force (Realm 20 E10), with the phase the sandbox's network policy was rendered from and whether it is
   // the phase in force's. Present only for a session whose policy merged a confinement overlay.
   readonly egressPhase?: { readonly phase: string; readonly sandboxPhase: string | null; readonly appliedToSandbox: boolean };
+  // The session's credential relay, reported only while it is held (git-broker-relay.ts): it keeps failing and is being
+  // restarted with a backoff, so brokered credentials are not answered.
+  readonly gitRelay?: { readonly state: "held"; readonly restarts: number };
 }
 
 export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: string | undefined): StatusReport {

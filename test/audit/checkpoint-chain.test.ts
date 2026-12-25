@@ -16,12 +16,12 @@ import { RealmError } from "../../src/core/errors.js";
 import { appendAudit, type AuditEntryInput } from "../../src/audit/log.js";
 import {
   CheckpointLedger,
-  anchorRetryDelayMs,
   distillCheckpointDraft,
   receiptIdForAnchor,
   verifyCheckpointChain,
   type AuditPairLine,
 } from "../../src/audit/checkpoint-chain.js";
+import { anchorRetryDelayMs } from "../../src/audit/anchor-publish.js";
 import { makeHarness, SESSION, WORKLOAD } from "../support/fake-tools.js";
 
 const SID = "s3-ledger";

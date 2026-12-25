@@ -423,6 +423,10 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   answered with the credential. Any refusal reaches the sandbox as "no
   credential" with no code, and git falls through exactly as if no helper existed. `store` and `erase`
   do nothing.
+  - A relay child that exits or does not start is started again. After five such failures in a row the
+    relay is held: the daemon keeps restarting it, with a delay that doubles from 30 seconds to 5
+    minutes, logs `git_relay.held`, and `realm status` carries `gitRelay` (`state: "held"`, `restarts`)
+    until it stays up again.
   - The credential is never written to disk: not in the sandbox (the helper and relay hold it in
     memory and the helper's stdout to git), not on the host (the daemon holds it in a local variable).
     It is never logged. The audit chain gets an admission and a result line per request with the tool

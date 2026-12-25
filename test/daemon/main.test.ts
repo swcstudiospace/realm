@@ -123,6 +123,11 @@ function harness(env: EnvironmentLike, overrides: Partial<Omit<DaemonDeps, "env"
   return { deps, lines, handlers, registered };
 }
 
+// An unexpected error adds its stack frames to the line; the frames are not part of the compared shape.
+function withoutFrames(entry: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(entry).filter(([key]) => key !== "frames"));
+}
+
 void test("a missing config returns 1 and reports SCHEMA_INVALID without starting", async (t) => {
   const dir = tempDir(t);
   let starts = 0;
@@ -689,14 +694,15 @@ void test("a start rejecting with a RealmError returns 1 and writes its code", a
   assert.deepEqual(h.lines.map(entryOf), [failed("LOCK_CONFLICT")]);
 });
 
-void test("a start rejecting with a non-RealmError is reported as SCHEMA_INVALID", async (t) => {
+void test("a start rejecting with a non-RealmError is reported as INTERNAL_ERROR without its message", async (t) => {
   const dir = tempDir(t);
   const h = harness(writeConfig(dir, validConfig(dir)), {
     start: () => Promise.reject(new Error("raw detail that must not print")),
   });
 
   assert.equal(await runDaemon(h.deps), 1);
-  assert.deepEqual(h.lines.map(entryOf), [failed("SCHEMA_INVALID")]);
+  assert.deepEqual(h.lines.map((line) => withoutFrames(entryOf(line))), [failed("INTERNAL_ERROR")]);
+  assert.ok(!h.lines.join("").includes("raw detail"));
 });
 
 void test("a signal stops the started daemon in process and resolves 0, with no socket line", async (t) => {
@@ -896,14 +902,14 @@ void test("uncaught: each failure event writes one daemon.failed line with its c
   for (const event of ["uncaughtException", "unhandledRejection"]) {
     for (const [error, code] of [
       [makeRealmError("LOCK_CONFLICT"), "LOCK_CONFLICT"],
-      [new Error("not a catalogue error"), "SCHEMA_INVALID"],
+      [new Error("not a catalogue error"), "INTERNAL_ERROR"],
     ] as const) {
       const run = installFailureRun();
       const listener = run.listeners.get(event);
       assert.ok(listener !== undefined, `${event} has a handler`);
       process.exitCode = 0;
       listener(error);
-      assert.deepEqual(run.lines.map(entryOf), [failed(code)]);
+      assert.deepEqual(run.lines.map((line) => withoutFrames(entryOf(line))), [failed(code)]);
       assert.equal(process.exitCode, 1);
       assert.deepEqual(run.exits, [1]);
     }
