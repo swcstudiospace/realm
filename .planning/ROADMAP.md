@@ -388,6 +388,8 @@ Post-phase follow-ons on the 0.18.x line (landed after the phase records above; 
 - [ ] **Phase 114: Snapshots, lineage, determinism and reset** - Realm 20 E2+E8 (#417, SPE-51398, SPE-51399): phase-boundary snapshots and the hash-chained checkpoint lineage graph (realm checkpoint boundary|lineage|verify); E17 (#416, SPE-51400): deterministic sandbox image manifests, the two-build comparator and check:image-determinism; E18 (#425, SPE-51402): journaled single-session Great-Reset with a digest-bound confirm, preservation inventory, rollback and receipt (hermetic fake-driver proof only; a full-estate reset stays an owner operation). Code merged on main, CI reported green by the merging sessions (unverified here); not deployed, no live proof; all reviewed partial (SPE-52494, SPE-52493, SPE-52497, SPE-52502 High).
 - [ ] **Phase 115: Capacity, health, clean rooms, events and crews** - Realm 20 E7+E11+E12+E14 (#425, SPE-51404, SPE-52110, SPE-52107, SPE-51412): warm sandbox pool inside the unchanged cap, env-parity drift sentinel, SLO health monitor with bounded self-healing, clean-room verification sandboxes (realm verify-clean); E15+E19 (#419, SPE-51414, SPE-51416): per-sandbox budgets and the versioned event spool (realm events tail); E13 (#428, SPE-52108): multi-sandbox loop crews with fenced checkpoint handoff (realm crew; no crash-recovery journal in v1). Code merged on main, CI reported green by the merging sessions (unverified here); not deployed, no live proof; reviewed partial (SPE-52508, SPE-52517, SPE-52518, SPE-52521, SPE-52526 High).
 - [ ] **Phase 116: Realm 20 review and fix-forward** - Deliverable B (SPE-51418) delivered as 116-DELIVERABLE-B.md: 20 additional Bot/Agent same-directory features, 66 fix-forward findings (15 High, 35 Medium, 16 Low; a split rating counts at its higher band), reported filed as Linear SPE-52462 to SPE-52527 under SPE-51386 (tracker state not verifiable from this repository), and the accounting for E1-E20 (SPE-52109): 1 landed / 16 partial / 0 not-landed with E13, E16 and E20 in flight when written (E16+E20 merged afterwards in #427, E13 merged afterwards in #428, squash b12b7bb8). The review itself changed no code; the fix-forward then landed on main in PRs #430-#445 (all 66 findings addressed, every PR merged on green CI, Muse Code Review waived by the owner; nine remain partial with reasons in 116-SUMMARY.md, still In Progress in Linear; deploy and live proof owed). v18.0 milestone audit written as a DRAFT (v18.0-MILESTONE-AUDIT-DRAFT.md); the milestone is NOT completed or archived, which awaits owner approval.
+- [x] **Phase 117: Omp subagents work under Realm** - Subagent sessions keep `yield` and `task`, run `bash` in the realm, accept absolute workspace paths, and get native tools when the sandbox is off; merged as #470 and deployed, with live checks in both sandbox modes.
+- [ ] **Phase 118: Realm hardening pull requests to 5/5** - Land the open hardening pull requests (#386, #461, #463-#466, #469, #475-#479, #481, #482) with the review at 5/5 or a recorded owner decision.
 
 
 
@@ -1604,3 +1606,21 @@ Plans:
   2. The conformance check passes here and fails on a fixture repo with floors present-but-unenforced.
   3. One other stack repo's adoption is at least fixture-proven.
 **Plans**: TBD
+
+### Phase 117: Omp subagents work under Realm
+
+**Goal:** Omp subagent sessions work under Realm: they return results, run commands in the realm or natively when the sandbox is off, and reach workspace files by relative or absolute path. Complete: merged as #470 and deployed.
+**Requirements**: TBD
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 117 to break down)
+
+### Phase 118: Realm hardening pull requests to 5/5
+
+**Goal:** Every open hardening pull request reaches main through the review gate at 5/5, or the owner records a decision for it.
+**Requirements**: TBD
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 118 to break down)
