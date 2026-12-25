@@ -466,8 +466,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         // a path attempted in both scopes (exclusion mismatch) must not
         // double-count unattributed files or audit lines.
         const key = entry.dev !== undefined && entry.ino !== undefined
-          ? `${entry.dev}:${entry.ino}:${String(entry.bytes)}`
-          : `${entry.path}:${canonicalOr(entry.path)}:${String(entry.bytes)}`;
+          ? `${entry.dev}:${entry.ino}`
+          : `${entry.path}:${canonicalOr(entry.path)}`;
         if (seenOkPaths.has(key)) return;
         const sessionId = ownerOfPath(owners, entry.path);
         if (sessionId === undefined) {
@@ -522,7 +522,7 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
         const seenRemoved = new Set<string>();
         let counted = 0;
         for (const r of [...sweptFull.removed, ...sweptBounded.removed]) {
-          const rk = r.dev !== undefined && r.ino !== undefined ? `${r.dev}:${r.ino}:${r.bytes}` : r.path;
+          const rk = r.dev !== undefined && r.ino !== undefined ? `${r.dev}:${r.ino}` : r.path;
           if (seenRemoved.has(rk)) continue;
           seenRemoved.add(rk); counted += 1;
         }
@@ -530,13 +530,12 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       }
       truncated = sweptFull.truncated || sweptBounded.truncated;
       unfinishedSweepRoots = [...sweptFull.unfinishedRoots, ...sweptBounded.unfinishedRoots];
-      // F-1: deep residue under a ceiling root whose recorded workspace is
-      // unreadable (or spelling/device-mismatched so coveredByFull missed it)
-      // is NOT walked by the bounded scope; report it unfinished, never complete.
-      if (unreadableRecords > 0 && boundedRoots.length > 0) {
-        truncated = true;
-        unfinishedSweepRoots = [...new Set([...unfinishedSweepRoots, ...boundedRoots])];
-      }
+      // An unreadable record has no known workspace, so it cannot be tied to
+      // any bounded root: it is counted in unattributedRecords, not charged
+      // against roots the bounded walk actually completed. A bounded walk
+      // that finished within its depth bound is finished (see temp-sweep.ts),
+      // so maintenanceComplete reflects real ceiling coverage, not the mere
+      // presence of an unreadable record.
       sweepFinished = true;
       // Each failure the sweep counted carries its code in `errors`, and a refused audit line is one entry more.
       failures += sweptFull.errors.length + sweptBounded.errors.length;

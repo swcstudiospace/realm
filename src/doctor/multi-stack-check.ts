@@ -411,19 +411,6 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
   // its gateway to that socket's holder. Two sockets merely sharing a directory (two stacks
   // reusing one run directory under different socket names) never merge on directory alone.
   const storeDirs = processes.map((process) => storeDirsOf(process.keys));
-  // A renamed socket (a `socket:` key, never a canonical driver/control name)
-  // bridges by directory only when the same socket is held by more than one
-  // process: a lone renamed socket beside a store may be foreign (F-3), but a
-  // socket shared by a stack's own driver and daemon is that stack's socket,
-  // and its directory bridges to the store beside it. The generic realm.sock
-  // never bridges by directory (F-4), shared or not.
-  const socketKeyHolders = new Map<string, number>();
-  for (const process of processes) {
-    for (const key of new Set(process.keys)) {
-      if (key.startsWith("socket:")) socketKeyHolders.set(key, (socketKeyHolders.get(key) ?? 0) + 1);
-    }
-  }
-  void socketKeyHolders;
   // Renamed sockets never bridge by directory, even when >=2 processes hold
   // the same one: holder count does not authenticate a shared stack, and a
   // foreign shared socket beside a store would hide a second stack. Exact

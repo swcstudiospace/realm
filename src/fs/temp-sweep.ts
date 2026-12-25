@@ -88,9 +88,10 @@ export interface TempSweepOptions {
   readonly excludeDirs?: readonly string[];
   // Overrides /proc/self/fd, as in atomic-write.ts.
   readonly procFdDir?: string;
-  // Absolute deadline on the caller's monotonic clock (F-3). When present it takes precedence over
-  // deadlineMs, so a share computed on the injected clock is enforced on that same clock, not on
-  // performance.now from this call's start.
+  // Absolute deadline on the caller's monotonic clock (F-3). Enforced together with the
+  // deadlineMs wall budget: both must hold, so neither clock can disable the other. Supply
+  // monotonicNow with it; without it deadlineAt is read on performance.now (this module's own
+  // monotonic clock) and the deadlineMs budget still bounds the walk.
   readonly deadlineAt?: number;
   readonly monotonicNow?: () => number;
 }
@@ -206,17 +207,17 @@ function pastDeadline(state: SweepState): boolean {
   // performance.now budget, so a fake clock that never advances cannot
   // disable the deadlineMs safety net (and vice versa).
   if (state.deadlineAt !== undefined) {
-    // deadlineAt alone is enforced on this module's own monotonic clock
-    // (performance.now): it takes precedence over deadlineMs, so the wall
-    // budget below must not silently replace it. With both clocks supplied
-    // the deadlineMs wall budget remains as a safety net.
+    // deadlineAt is read on the caller's monotonicNow when supplied, else on
+    // this module's own performance.now. Either way fall through to the
+    // deadlineMs wall budget below: enforcing both clocks means a caller
+    // supplying only deadlineAt (even on a non-performance epoch, where the
+    // fallback comparison may never fire) still gets a bounded walk.
     const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
     try {
       if (monotonicNow() >= state.deadlineAt) return true;
     } catch {
       return true;
     }
-    if (state.monotonicNow === undefined) return false;
   }
   if (performance.now() - state.startedAt >= state.deadlineMs) return true;
   return false;

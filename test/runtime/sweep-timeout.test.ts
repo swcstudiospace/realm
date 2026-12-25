@@ -434,3 +434,55 @@ void test("startup maintenanceComplete: bounded ceiling walk reaching its depth 
   assert.equal(fs.existsSync(atBound), false);
   assert.equal(fs.existsSync(beyond), true);
 });
+
+void test("temp-sweep deadlineAt without monotonicNow still enforces deadlineMs wall budget (F-1)", async (t) => {
+  const fs = await import("node:fs");
+  const { sweepOrphanTempFiles } = await import("../../src/fs/temp-sweep.js");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-sweep-deadlineat-")));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
+  const file = join(root, ".x.realm-tmp-0123456789abcdef");
+  fs.writeFileSync(file, "partial");
+  const hourAgo = new Date(Date.now() - 3_600_000);
+  fs.utimesSync(file, hourAgo, hourAgo);
+  const result = sweepOrphanTempFiles([root], {
+    now: Date.now(), minAgeMs: 60_000, ownerUid: process.getuid?.() ?? 0, audit: () => {},
+    deadlineMs: 0, deadlineAt: Date.now() + 3_600_000,
+  });
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.unfinishedRoots, [root]);
+  assert.equal(fs.existsSync(file), true);
+});
+
+void test("startup maintenanceComplete: an unrelated unreadable record does not force completed bounded roots unfinished (F-3)", async (t) => {
+  const fs = await import("node:fs");
+  const { performance } = await import("node:perf_hooks");
+  const { runStartupMaintenance } = await import("../../src/daemon/startup.js");
+  type StartupReport = import("../../src/daemon/startup.js").StartupReport;
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-startup-unreadable-")));
+  t.after(() => { rmSync(base, { recursive: true, force: true }); });
+  const stateDir = join(base, "state");
+  const ceiling = join(base, "ceiling");
+  for (const dir of [join(stateDir, "sessions"), join(stateDir, "runtime"), join(stateDir, "audit"), ceiling]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  let report: StartupReport | undefined;
+  const deps = {
+    store: { list: () => ["session-bad"], load: () => null, delete: () => {}, quarantine: () => {} },
+    reap: { listCandidates: () => Promise.resolve([]), verdict: () => Promise.resolve({}), remove: () => Promise.resolve(), listSurvivors: () => Promise.resolve([]) },
+    hydrate: () => Promise.reject(new Error("no adopted sessions")),
+    serve: () => {},
+    pending: new Set<string>(),
+    policy: { workspaceRoots: [ceiling], startupBudgetMs: 1_000 },
+    stateDir,
+    now: () => Date.now(),
+    monotonicNow: () => performance.now(),
+    budgetMs: 10_000,
+    onReport: (value: StartupReport) => { report = value; },
+  } as unknown as Parameters<typeof runStartupMaintenance>[0];
+  await runStartupMaintenance(deps);
+  assert.ok(report);
+  assert.equal(report.unattributedRecords, 1);
+  assert.equal(report.maintenanceComplete, true);
+  assert.equal(report.truncated, false);
+  assert.deepEqual(report.unfinishedSweepRoots, []);
+});
