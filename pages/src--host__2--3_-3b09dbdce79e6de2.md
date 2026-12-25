@@ -1,47 +1,47 @@
-<!-- openwiki:v1 {"module":"src/host (2/3)","sourcesHash":"c67aad25136e8a263f833da726cf6bfc424e2684f8a22e2796f3aab553d37c1f","sourceSha":"b845c37beed783e9de8020f24a32017270168346","sources":["src/host/install.ts","src/host/manifest.ts","src/host/presence.ts","src/host/receipt.ts","src/host/recipe.ts","src/host/refusal-hint.ts","src/host/runtimes.ts","src/host/toml-owned.ts"]} -->
+<!-- openwiki:v1 {"module":"src/host (2/3)","sourcesHash":"b4b8f608b999b58a8627f8288f4ff62e6fe893a1c6f9773aa6337ae3c02c8622","sourceSha":"570e930baf268ec118ae669e0c5dd266141f9aec","sources":["src/host/install.ts","src/host/manifest.ts","src/host/presence.ts","src/host/receipt.ts","src/host/recipe.ts","src/host/refusal-hint.ts","src/host/runtimes.ts","src/host/toml-owned.ts"]} -->
 # src/host (2/3)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase plans, applies, records, and reports Realm's installation into external host tools.
+This part of the codebase plans and applies host installs and uninstalls, validates host plugin manifests and ownership receipts, tracks host presence markers, and provides the host runtime table.
 
 ## Interface
 
-- `src/host/install.ts` exports `planHostOperation`, `applyHostOperation`, `runHostOperation`, and `readHostFile`, plus `HostFsReader`, `defaultHostReader`, `HostEngineContext`, `HostOperationRequest`, `HostPlan`, `ChangeSummary`, and `HostOperationOutcome`; `runHostOperation` calls `planHostOperation` then `applyHostOperation`.
-- `src/host/recipe.ts` exports the pure planner `planRecipe`, `recipeTargetPaths`, `receiptDirPaths`, `ownedPart`, `isSshForcedPath`, `HostRefusal`, path and hashing helpers including `isSafeRelPath`, `sha256Text`, and `canonicalJson`, and constants `MAX_FILE_BYTES` and `MAX_BUNDLE_FILES`; `src/host/install.ts` calls it after reading files.
-- `src/host/receipt.ts` exports `parseReceipt`, `serializeReceipt`, `receiptPath`, `readReceipt`, `writeReceipt`, `removeReceipt`, `Receipt`, `ReceiptEntry`, `ReceiptRead`, and `DEFAULT_READ_TIMEOUT_MS`.
-- `src/host/manifest.ts` exports `parseHostPluginManifest` and `defaultManifestFor`; the latter builds its result through the former.
-- `src/host/runtimes.ts` exports `HOST_RUNTIMES`, `HOST_ALIASES`, `resolveHostId`, `recipePending`, `checkedShadows`, `resolveHomeSpecs`, and `resolveHomes`.
-- `src/host/presence.ts` exports `writePresence`, `removePresence`, `readPresence`, `readAllPresence`, `PresenceCounts`, and `HostPresenceReport`.
-- `src/host/refusal-hint.ts` exports `createRefusalHint` and `RefusalHint`, with `observe` and `observeReport` methods.
+- `src/host/install.ts` exports `planHostOperation`, `applyHostOperation`, `runHostOperation`, `readHostFile`, `defaultHostReader`, and types `HostOperation`, `HostFsReader`, `HostEngineContext`, `HostOperationRequest`, `HostPlan`, `ChangeSummary`, `HostOperationOutcome`, `ApplyOptions`. Within these sources `runHostOperation` calls `planHostOperation` then `applyHostOperation`.
+- `src/host/recipe.ts` exports the pure planner `planRecipe`, plus `recipeTargetPaths`, `receiptDirPaths`, `ownedPart`, `isSshForcedPath`, `HostRefusal`, path and hash helpers (`isSafeRelPath`, `isSafeKeySegment`, `requireRelPath`, `sha256Text`, `canonicalJson`), change constructors, and types `PlanState`, `PlannedChange`, `RecipePlan`, `BundleFile`, `HostOperationKind`. `src/host/install.ts` calls `planRecipe`, `recipeTargetPaths`, `receiptDirPaths`, and `ownedPart`.
+- `src/host/receipt.ts` exports `parseReceipt`, `serializeReceipt`, `readReceipt`, `writeReceipt`, `removeReceipt`, `receiptPath`, `DEFAULT_READ_TIMEOUT_MS`, and types `Receipt`, `ReceiptEntry`, `ReceiptRead`, `SupersedeRecord`, `WriteReceiptOptions`. `src/host/install.ts` calls the read, write, remove, and serialize functions.
+- `src/host/manifest.ts` exports `parseHostPluginManifest` and `defaultManifestFor`; `defaultManifestFor` calls `parseHostPluginManifest` on its constructed input.
+- `src/host/presence.ts` exports `writePresence`, `removePresence`, `readPresence`, `readAllPresence`, and types `PresenceCounts` and `HostPresenceReport`. `readAllPresence` calls `readPresence` per host id.
+- `src/host/runtimes.ts` exports `HOST_RUNTIMES`, `HOST_ALIASES`, `checkedShadows`, `resolveHostId`, `recipePending`, `resolveHomeSpecs`, and `resolveHomes`.
 - `src/host/toml-owned.ts` exports `planTomlTableInstall`, `planTomlTableUninstall`, and `ownedTomlTablePart`, called from `src/host/recipe.ts`.
+- `src/host/refusal-hint.ts` exports `createRefusalHint` and type `RefusalHint` with `observe` and `observeReport` methods.
 
 ## Contracts
 
-- `src/host/recipe.ts` receives file contents, directories, listings, receipt entries, and bundle files in `PlanState` and returns changes and receipt entries; it throws `HostRefusal` with reasons mapped to fixed `ErrorCode` values, `SCHEMA_INVALID` via `makeRealmError`, and refuses differing unowned content as `foreign-content` and changed owned content as `drifted`.
-- `src/host/install.ts` bounds asynchronous reads with `withTimeout` and `ctx.readTimeoutMs`; `readHostFile` walks ancestors with `lstat`, throws `HostRefusal` for symlinks and non-directories or non-files, checks the target stays under the home, and rejects undecodable UTF-8 as `unparseable`; `defaultHostReader.readFile` opens with `O_NOFOLLOW`, requires a regular file, and rejects content over the supplied byte limit.
-- `src/host/install.ts` `applyHostOperation` writes nothing and returns `planned` for a dry run, settles without host writes or audit for an all-`noop` plan, otherwise records an admission audit line before `writeChanges`; admission failure prevents writes, a failure after changes are applied is classified and a result line is attempted, and result-audit failure after success throws `AUDIT_WRITE_FAILED`.
-- `src/host/receipt.ts` accepts only listed keys, `schemaVersion` 1, known host and recipe kinds, absolute `configHome`, bounded entries and hashes matching its patterns; `writeReceipt` and `removeReceipt` compare `expectedPriorSha256` or the supplied hash and surface lock conflicts as `WRITE_NOT_ATOMIC`.
-- `src/host/manifest.ts` accepts only listed keys, rejects prototype keys, bounds capabilities, arguments, scope and entry length, requires version and command patterns, enforces capability ceilings, and requires `launch` without `entry` for `mcp-config` and `entry` without `launch` for `extension`; all failures throw `SchemaInvalidError` with one fixed message.
-- `src/host/presence.ts` validates pid, timestamp, session id, attach value, and error code against file name and exact key order; `readPresence` examines at most 64 matching names and records over 4096 bytes are counted `unreadable`; `readAllPresence` returns per-host errors instead of throwing for a single host.
-- `src/host/runtimes.ts` freezes table entries and recipes, rejects invalid `envBase` and shadow definitions, and `resolveHomeSpecs` rejects a non-absolute home or empty or relative override values.
-- `src/host/refusal-hint.ts` writes at most one line per created hint, shared between `observe` for a refused `POLICY_DENIED` outcome and `observeReport`.
+- `src/host/recipe.ts` planning does no file-system access in the code shown; it consumes `PlanState.files`, `dirs`, `listings`, `receipt`, and `bundle`, and returns `changes` and `entries`. A missing entry in `files` for a queried path raises `SCHEMA_INVALID` via `currentOf`.
+- `HostRefusal` maps each reason to a fixed `ErrorCode` and fixed message text; only `symlink` carries an optional `fix` suffix in the shown constructor.
+- `src/host/install.ts` reads through `HostFsReader` bounded by `withTimeout` with `TOOL_TIMEOUT`. `readHostFile` lstat-walks each directory segment, refuses symbolic links and non-directories, refuses a non-file target as `foreign-content`, and caps reads at `MAX_FILE_BYTES`, or 16 MiB for paths ending `.json`. `defaultHostReader.readFile` opens with `O_NOFOLLOW`, refuses `ELOOP` as `symlink`, refuses size over the cap as `too-large`, and refuses growth after stat as `concurrent-change`.
+- `applyHostOperation` writes nothing on dry run, only logging `host.<​op>.plan`. An all-`noop` plan calls `settleWithoutChange` and logs a plan event, with no admission or result audit call in that path. Otherwise it records an admission audit line before `writeChanges`, and a result line after; a failed admission throws before `writeChanges` runs.
+- Installs write a `pending` receipt before changes and an `installed` receipt after, both via `writeReceipt` with `expectedPriorSha256`. Uninstall calls `removeReceipt` with the prior hash. `writeReceipt` and `removeReceipt` in `src/host/receipt.ts` compare the expected hash, and `writeReceipt` maps `LOCK_CONFLICT` to `WRITE_NOT_ATOMIC`.
+- `parseReceipt` and `parseHostPluginManifest` reject unknown keys and out-of-range values with `SCHEMA_INVALID` and a fixed message; neither echoes input text in the thrown error shown.
+- `src/host/presence.ts` examines at most 64 names matching its pid file pattern, treats records over 4096 bytes, wrong key sets, type mismatches, unknown codes, or pid/filename mismatch as `unreadable`, and returns counts rather than throwing for content in `classify`. Symlinked or non-directory `hosts` or per-host paths raise `PATH_ESCAPE` in `readPresence`, `writePresence`, and `removePresence`.
 
 ## Connections
 
-- `src/host/install.ts` depends on `src/host/recipe.ts`, `src/host/receipt.ts`, and `src/host/host-audit.ts`, and on core errors and timeout, atomic file writes, path canonicalisation helpers, and logger and audit types.
-- `src/host/recipe.ts` depends on `src/host/toml-owned.ts`, `src/host/yaml-owned.ts`, `src/host/receipt.ts` types, core errors, and Node hashing and path modules; `src/host/toml-owned.ts` depends on helpers from `src/host/recipe.ts` and `locateTomlTable` from `src/host/toml-table.ts`.
-- `src/host/manifest.ts` depends on `src/host/capabilities.ts`, `src/host/runtimes.ts`, host types, and contract validation; `src/host/runtimes.ts` depends on `isSafeRelPath` from `src/host/recipe.ts` and host types.
-- `src/host/presence.ts` depends on atomic writes, canonicalisation helpers, session path validation, core timeout and errors, and `DEFAULT_READ_TIMEOUT_MS` from `src/host/receipt.ts`.
-- `src/host/refusal-hint.ts` depends on tool outcome types and `museSshDesignatedHint` from `src/host/boot-report.ts`.
+- `src/host/install.ts` depends on `../core/errors.js`, `../core/timeout.js`, `../fs/atomic-write.js`, `../fs/canonicalize.js`, `../observe/logger.js`, `../audit/log.js`, `./host-audit.js`, `./recipe.js`, `./receipt.js`, and `./types.js`.
+- `src/host/recipe.ts` depends on `../core/errors.js`, `./receipt.js`, `./toml-owned.js`, `./yaml-owned.js`, and `./types.js`.
+- `src/host/receipt.ts` depends on `../core/errors.js`, `../contract/validate.js`, `../core/timeout.js`, `../fs/atomic-write.js`, `../fs/canonicalize.js`, `./recipe.js`, and `./types.js`.
+- `src/host/manifest.ts` depends on `../contract/validate.js`, `./capabilities.js`, `./runtimes.js`, and `./types.js`. `src/host/runtimes.ts` depends on `../contract/validate.js`, `./recipe.js`, and `./types.js`.
+- `src/host/presence.ts` depends on `../core/errors.js`, `../core/timeout.js`, `../fs/atomic-write.js`, `../fs/canonicalize.js`, `../session/paths.js`, `./receipt.js`, and `./types.js`.
+- `src/host/refusal-hint.ts` depends on `../tools/dispatch.js`, `./boot-report.js`, and `./types.js`.
 
 ## Review notes
 
-- Check that any new recipe kind is handled in `planRecipe`, `recipeTargetPaths`, receipt kind lists, and `ownedPart`, and that install and uninstall stay symmetric in `src/host/recipe.ts` and its owned-format modules.
-- Check that new filesystem reads in `src/host/install.ts` go through `HostFsReader` and `bounded`, and that synchronous writes in `applyChange` still verify prior hashes and path containment.
-- Check that receipt, manifest, and presence parsers keep strict key sets, size and count bounds, and fixed error messages when fields are added.
-- Check that changes to audit ordering in `applyHostOperation` preserve admission-before-write and that receipt state transitions between `pending` and `installed` remain hash-chained.
-- Check that new hosts in `src/host/runtimes.ts` keep `HOST_RUNTIMES` exhaustive over `HostId`, with integration derived from the host id and recipes deeply frozen.
+- Check any change to refusal reasons keeps `REFUSAL_CODE` and `HOST_REFUSAL_TEXT` in `src/host/recipe.ts` aligned, and that new reasons are handled by callers that read `HostRefusal.refusal`.
+- Check size caps, timeout wrapping, and the `O_NOFOLLOW` read path stay consistent between `src/host/install.ts`, `src/host/receipt.ts`, and `src/host/presence.ts`.
+- Check receipt entry fields stay in sync across `src/host/receipt.ts` serialization and strict parsing, `src/host/recipe.ts` entry construction, and the supersede handling in `src/host/install.ts`.
+- Check that changes to `recipeTargetPaths` still supply every path `planRecipe` queries, since `currentOf` fails on absent map keys.
+- Check manifest ceiling, capability, and boot bound changes against both `parseHostPluginManifest` validation and the values `defaultManifestFor` constructs.
 
 <!-- openwiki:generated -->
 
