@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.65] - 2026-12-25
+
+### Added
+- feat: add OpenWiki generation workflow (#485) (58247bcf)
+
 ## [0.18.64] - 2026-12-24
 
 ### Changed

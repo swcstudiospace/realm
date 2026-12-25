@@ -16,6 +16,7 @@ import { dialWithin } from "../core/timeout.js";
 import { ERROR_CATALOGUE, ERROR_CODES, RealmError, type ErrorCode } from "../core/errors.js";
 import { STATUS_LABELS } from "../core/status.js";
 import { packageVersion } from "../core/package-version.js";
+import { refuseInspectorSignal } from "../core/inspector-signal.js";
 import {
   isControlErrorDetail,
   sendRequest,
@@ -952,6 +953,7 @@ function guardOutputs(command: string | undefined): void {
 }
 
 export async function main(): Promise<void> {
+  refuseInspectorSignal();
   const argv = process.argv.slice(2);
   guardOutputs(argv[0]);
   // The only host environment read in this module: the entry edge hands it to

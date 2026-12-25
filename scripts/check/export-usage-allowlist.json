@@ -219,11 +219,6 @@
     },
     {
       "file": "src/daemon/channel.ts",
-      "name": "MAX_CONTROL_LINE_BYTES",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/daemon/channel.ts",
       "name": "decodeReply",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
