@@ -192,7 +192,9 @@ export class SessionStore {
         throw makeRealmError("SCHEMA_INVALID");
       }
       const sourceMode = sourceStat.mode & 0o777;
-      const restoreSourceMode = (): void => { try { fchmodSync(opened.fd, sourceMode); } catch { /* best effort */ } };
+      // F-4: a failed mode restore is surfaced (CLEANUP_FAILED), never
+      // silently swallowed leaving the live record at 0600 unreported.
+      const restoreSourceMode = (): void => { try { fchmodSync(opened.fd, sourceMode); } catch { throw makeRealmError("CLEANUP_FAILED"); } };
       const sourceVia = join(PROC_FD_DIR, String(sessionsFd), fileName);
       const named = lstatIfPresent(sourceVia);
       if (named === null || named.isSymbolicLink() || !named.isFile() || named.dev !== sourceStat.dev || named.ino !== sourceStat.ino) {
@@ -376,7 +378,13 @@ export class SessionStore {
       if (destVia === "") throw makeRealmError("CLEANUP_FAILED");
       // Unlink destVia only while it is still the copy this attempt created.
       const unlinkDestIfOurs = (): boolean => {
-        if (destIdentity === undefined) return false;
+        if (destIdentity === undefined) {
+          // F-4: no dest identity bound yet -- the dest name is ours-gone
+          // when it no longer names the source inode, so mode restore
+          // must not be skipped (and 0600 re-tightened) on this path.
+          const namedDest = lstatIfPresent(destVia);
+          return namedDest === null || namedDest.dev !== sourceStat.dev || namedDest.ino !== sourceStat.ino;
+        }
         // Only unlink while still our inode (opened O_NOFOLLOW); never fall back
         // to an unconditional by-name unlink on a transient identity failure.
         if (unlinkIfIdentity(destVia, destIdentity.dev, destIdentity.ino)) return true;
@@ -395,7 +403,7 @@ export class SessionStore {
         // quarantine copy is not loosened beside the failed quarantine.
         if (copiedBytes === undefined) {
           if (dropped) restoreSourceMode();
-          else { try { fchmodSync(opened.fd, 0o600); } catch { /* best effort */ } }
+          else { try { fchmodSync(opened.fd, 0o600); } catch { throw makeRealmError("CLEANUP_FAILED"); } }
         }
       };
       if (copiedBytes !== undefined) {
@@ -698,7 +706,7 @@ export class SessionStore {
           // no deadline; with a caller deadline it must not truncate inside
           // the caller's share. F-6: ANY truncation (caller deadline,
           // entry bound, internal cap) reports through onTruncated.
-          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000); if (pastDeadline) { deadlineTruncated = true; break; } }
+          { let callerPast = false; if (budget?.isPastDeadline !== undefined) { try { callerPast = isPastDeadline(); } catch { callerPast = true; } } const pastDeadline = callerPast || performance.now() - startedAt >= 2_000; if (pastDeadline) { deadlineTruncated = true; break; } }
           const entry = dirHandle.readSync();
           if (entry === null) break;
           // F-13/F-6: truncation only when a further entry exists beyond the bound;
@@ -717,7 +725,7 @@ export class SessionStore {
             // Re-check the caller deadline before each entry's unlink work, not only per read batch.
             let pastNow = false;
             if (budget?.isPastDeadline !== undefined) { try { pastNow = isPastDeadline(); } catch { pastNow = true; } }
-            if (pastNow || (budget?.isPastDeadline === undefined && performance.now() - startedAt >= 2_000)) { deadlineTruncated = true; break; }
+            if (pastNow || performance.now() - startedAt >= 2_000) { deadlineTruncated = true; break; }
             if (unlinkIfIdentity(via, stale.dev, stale.ino, stale.mtimeMs, stale.ctimeMs)) removed += 1;
           }
         }
@@ -799,16 +807,11 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
         }
         return true;
       } catch {
-        // F-6: link-back failed (a replacement occupies via). The examined
-        // inode must not strand under the random .prune-* name -- in the
-        // sessions directory that name matches no record suffix and no
-        // sweep pattern, so the record would vanish from the live store
-        // and leak forever. Drop the stranded examined inode by identity
-        // (recursive rename-and-reprove at the trash name, once); the
-        // replacement at via stays the live, loadable record. Without
-        // mtime/ctime equality to the pre-rename values (rename bumps
-        // ctime), the recursive call reproves dev/ino/mtime alone.
-        if (allowStrandedDrop) { try { unlinkIfIdentity(trash, dev, ino, mtimeMs, undefined, false); } catch { /* left for retention prune */ } }
+        // F-3: link-back failed (a replacement occupies via). Preserve the
+        // examined inode at the random trash name for the operator /
+        // retention prune instead of destroying the only trace of the
+        // record this call examined; the replacement at via is never
+        // adopted silently as proven -- callers see false and fail.
         return false;
       }
     };
@@ -857,7 +860,7 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
 // Fixed field order, with containerId written as null until the container exists.
 // graphId is written only when bound, after sessionId; tenancy only when bound, after
 // graphId; an unbound record omits both.
-function orderedFields(record: SessionRecord): Record<string, string | number | null | Tenancy> {
+export function orderedFields(record: SessionRecord): Record<string, string | number | null | Tenancy> {
   const fields: Record<string, string | number | null | Tenancy> = {
     realmId: record.realmId,
     sessionId: record.sessionId,

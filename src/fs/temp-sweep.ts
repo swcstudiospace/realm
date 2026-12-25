@@ -233,14 +233,28 @@ function sweepTruncated(state: SweepState): boolean {
 }
 
 function pastDeadline(state: SweepState): boolean {
-  // F-7/F-1: enforce deadlineMs on BOTH clocks, each on its own anchor, so
-  // neither clock can disable the other: on performance.now (startedPerfAt,
-  // always anchored) and -- only when a deadlineAt on the caller's clock
-  // was supplied -- on that clock (startedCallerAt). The caller's clock is
-  // never read when no deadlineAt was supplied, so a throwing/non-finite
-  // monotonicNow without deadlineAt cannot truncate a walk that
-  // performance.now still bounds. A throwing/non-finite clock that IS in
-  // force (or a failed caller anchor) is past-deadline, never propagated.
+  // F-11: exactly one clock governs deadlineMs. When the caller supplied
+  // deadlineAt on its own monotonic clock, that clock alone enforces both
+  // deadlineAt and deadlineMs (from its own anchor), so the caller's
+  // half-budget split is honoured deterministically; performance.now must
+  // not veto independently (it may run fast/slow vs the injected clock).
+  // Without deadlineAt, performance.now alone enforces deadlineMs, and a
+  // monotonicNow supplied without deadlineAt is never read. A throwing/
+  // non-finite clock that IS in force is past-deadline, never propagated.
+  if (state.deadlineAt !== undefined) {
+    if (!state.callerAnchorValid || state.startedCallerAt === undefined) return true;
+    const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
+    let current: number;
+    try {
+      current = monotonicNow();
+    } catch {
+      return true;
+    }
+    if (!Number.isFinite(current)) return true;
+    if (current >= state.deadlineAt) return true;
+    if (current - state.startedCallerAt >= state.deadlineMs) return true;
+    return false;
+  }
   let perfNow: number;
   try {
     perfNow = performance.now();
@@ -249,18 +263,6 @@ function pastDeadline(state: SweepState): boolean {
   }
   if (!Number.isFinite(perfNow) || !Number.isFinite(state.startedPerfAt)) return true;
   if (perfNow - state.startedPerfAt >= state.deadlineMs) return true;
-  if (state.deadlineAt === undefined) return false;
-  if (!state.callerAnchorValid || state.startedCallerAt === undefined) return true;
-  const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
-  let current: number;
-  try {
-    current = monotonicNow();
-  } catch {
-    return true;
-  }
-  if (!Number.isFinite(current)) return true;
-  if (current >= state.deadlineAt) return true;
-  if (current - state.startedCallerAt >= state.deadlineMs) return true;
   return false;
 }
 

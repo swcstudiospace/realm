@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import type { SessionRecord } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
-import type { SessionStore } from "./store.js";
+import { orderedFields, type SessionStore } from "./store.js";
 import { bindingLockPathOf } from "./paths.js";
 import { bindingIsLive } from "./workspace-binding.js";
 // Bound for the whole selective reap: the listing, the inspections, every verdict, every removal and the proving listing.
@@ -160,15 +160,9 @@ export async function reapStartupSelective<Property extends string>(deps: Select
     // SessionStore stores orderedFields(record) as pretty JSON plus a
     // newline; recomputing that hash is the only prior-hash a load-only
     // store can supply.
-    const ordered: Record<string, unknown> = { realmId: record.realmId, sessionId: record.sessionId };
-    if (record.graphId !== undefined) ordered["graphId"] = record.graphId;
-    if (record.tenancy !== undefined) ordered["tenancy"] = record.tenancy;
-    ordered["workspaceRoot"] = record.workspaceRoot;
-    ordered["state"] = record.state;
-    ordered["controlSocketPath"] = record.controlSocketPath;
-    ordered["containerId"] = record.containerId ?? null;
-    if (record.generation !== undefined) ordered["generation"] = record.generation;
-    const expected = createHash("sha256").update(`${JSON.stringify(ordered, null, 2)}\n`, "utf8").digest("hex");
+    // F-10: reuse SessionStore's orderedFields (single source of truth for
+    // stored bytes) instead of a hand-built field order that drifts.
+    const expected = createHash("sha256").update(`${JSON.stringify(orderedFields({ ...record, containerId: null }), null, 2)}\n`, "utf8").digest("hex");
     savable.save({ ...record, containerId: null }, expected);
     const afterRecord = savable.load(sessionId);
     return afterRecord === null || afterRecord.containerId === null || afterRecord.containerId === undefined;
@@ -196,20 +190,16 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         // for the next boot to quarantine as benign. Bounded rounds of
         // persist-then-delete: the disposition is durable (verified null)
         // or the record is gone before this entry is reported failed.
-        let persisted = false;
         let deleteRetried = false;
-        for (let attempt = 0; attempt < 3 && !persisted && !deleteRetried; attempt += 1) {
+        // F-9: bounded persist-then-delete rounds with no early break: a
+        // persisted disposition whose delete transiently fails retries in
+        // the next round (the loop is synchronous; no interleaving), and a
+        // delete is not attempted until the disposition is durable (last
+        // round excepted), so a surviving record never loses its marking.
+        for (let attempt = 0; attempt < 3 && !deleteRetried; attempt += 1) {
+          let persisted = false;
           try { persisted = persistSecurityDisposition(entry.sessionId); } catch { persisted = false; }
-          if (persisted) {
-            // F-4: the disposition is durable, so finish the hard delete in
-            // this boot instead of falling through to a spurious failure.
-            try {
-              deps.store.delete(entry.sessionId);
-              deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
-              deleteRetried = true;
-            } catch { /* disposition is durable; reported as failure below */ }
-            break;
-          }
+          if (!persisted && attempt < 2) continue;
           try {
             deps.store.delete(entry.sessionId);
             deleted.push({ sessionId: entry.sessionId, cause: entry.cause });

@@ -197,7 +197,12 @@ export function sweepRootsOf(
     bound.push(pinned);
     roots.push(pinned.realPath);
   }
-  return { roots, failureCodes: failureByRoot.map((failure) => failure.code), failureByRoot };
+  // F-5: failureCodes/failureByRoot must not diverge from roots: a failure
+  // whose root was retroactively dropped (spelling mismatch vs canonical)
+  // is dropped with its root, so callers never double-count it.
+  const sweptCanon = new Set(roots.map((root) => tryCanonical(root) ?? root));
+  const keptFailures = failureByRoot.filter((failure) => roots.includes(failure.root) || sweptCanon.has(tryCanonical(failure.root) ?? failure.root));
+  return { roots, failureCodes: keptFailures.map((failure) => failure.code), failureByRoot: keptFailures };
 }
 
 export function tryCanonical(candidate: string): string | null {

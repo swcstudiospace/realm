@@ -296,11 +296,19 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   const bestWidths = [...widthCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
   const majorityMatch = bestWidths === undefined ? undefined : afterHeaderMatches.find((e) => e.match?.slice(1).map((s) => s.length).join(",") === bestWidths)?.match;
   const firstMatch = headerIdx >= 0 ? (afterHeader ?? afterHeaderMatches[0]?.match ?? majorityMatch) : (majorityMatch ?? looseMatches[0]?.match);
-  const widths = firstMatch != null ? firstMatch.slice(1).map((s) => s.length) : [16, 8, 8, 8, 4, 2];
+  // F-7: accept every width tuple the table itself repeats (plus the
+  // after-header tuple), not one chosen width: a first/majority tuple from
+  // an abstract/odd record must not make later records continuations.
+  // Single-occurrence tuples from attacker continuations are not admitted.
+  const tupleOf = (m: RegExpExecArray | null | undefined): string => (m == null ? "" : m.slice(1).map((s) => s.length).join(","));
+  const admittedTuples = new Set<string>();
+  if (firstMatch != null) admittedTuples.add(tupleOf(firstMatch));
+  for (const [tuple, count] of widthCounts) if (count >= 2) admittedTuples.add(tuple);
+  if (admittedTuples.size === 0) admittedTuples.add("16,8,8,8,4,2");
   const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
-  const fieldsShape = `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`;
-  const RECORD_START = new RegExp(`^${fieldsShape} +\\d+(?:\\s|$)`);
-  const RECORD_PARSE = new RegExp(`^${fieldsShape} +(\\d+) ([\\s\\S]*)$`);
+  const shapes = [...admittedTuples].map((tuple) => { const widths = tuple.split(",").map(Number); return `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`; });
+  const RECORD_STARTS = shapes.map((shape) => new RegExp(`^${shape} +\\d+(?:\\s|$)`));
+  const RECORD_PARSES = shapes.map((shape) => new RegExp(`^${shape} +(\\d+) ([\\s\\S]*)$`));
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -309,7 +317,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   const records: string[] = [];
   const lines = unixLines;
   for (const [index, line] of lines.entries()) {
-    if (RECORD_START.test(line) || /^\s*Num\s/.test(line)) {
+    if (RECORD_STARTS.some((r) => r.test(line)) || /^\s*Num\s/.test(line)) {
       records.push(line);
     } else if (records.length === 0) {
       // F-2: leading garbage before the first header/record is not a record;
@@ -332,7 +340,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     // F-8: parse with the same strict kernel shape that starts a record
     // (8/16-hex address, hex fields, decimal inode, one separator), never a
     // loose \S+ token scan that a newline fragment of a bound path can satisfy.
-    const match = RECORD_PARSE.exec(line);
+    const match = RECORD_PARSES.map((r) => r.exec(line)).find((m) => m !== null) ?? null;
     const inode = match?.[1];
     const path = match?.[2];
     // F-3: a newline-joined path resolves by its exact inode to the whole
@@ -397,7 +405,9 @@ async function keysOf(
         // socket inode is a different namespace (and recyclable), so a
         // stat ino unequal to it is still this holder's identity, shared
         // by every holder of the same deleted socket.
-        deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}:${String(Math.round(descriptorStat.ctimeMs))}:${String(Math.round(descriptorStat.birthtimeMs))}`;
+        // F-8: dev:ino alone groups holders; ctime/birthtime vary between
+        // stat calls on some filesystems and would split one inode.
+        deletedIdentity = `${String(descriptorStat.dev)}:${String(descriptorStat.ino)}`;
       } catch {
         deletedIdentity = undefined;
       }
@@ -703,7 +713,10 @@ function dirsOfKind(keys: readonly string[], wanted: string): ReadonlySet<string
     if (separator <= 0 || key.slice(0, separator) !== wanted) {
       continue;
     }
-    const path = key.slice(separator + 1);
+    // F-8: strip deleted-identity / unscoped suffixes (as socketDirsOf
+    // does) so store/socket deleted holders bridge by the same directory.
+    const rawPath = key.slice(separator + 1);
+    const path = wanted.endsWith("-deleted") ? rawPath.replace(/:(?:\d+:\d+(?::\d+){0,2}|unscoped:\d+)$/, "") : rawPath;
     const dir = dirname(path);
     if (dir !== path) {
       dirs.add(dir);
