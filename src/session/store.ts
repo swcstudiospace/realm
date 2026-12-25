@@ -371,6 +371,10 @@ export class SessionStore {
                 else { try { unlinkSync(tempVia); } catch { /* pruned past retention */ } }
               }
               if (errnoOf(copyError) === "EEXIST") {
+                // F-9: never reuse copiedBytes across attempts: the source
+                // may have changed since it was read, so the next attempt
+                // re-reads it from the pinned descriptor.
+                copiedBytes = undefined;
                 if (attempt === MAX_QUARANTINE_ATTEMPTS - 1) throw makeRealmError("CLEANUP_FAILED");
                 continue;
               }
@@ -806,6 +810,17 @@ function unlinkIfIdentity(via: string, dev: number, ino: number, mtimeMs?: numbe
     // random `.prune-*` name, which prune/list (`.json` only) never sees.
     const moveBack = (): boolean => {
       if (!movedAway) return true;
+      // F-10: never link back a swapped-in replacement: prove the moved
+      // inode is still the examined one before restoring it at via. On
+      // mismatch the replacement stays at the random trash name (never
+      // resurrected at via) and the caller sees false.
+      try {
+        const trashFd = openSync(trash, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+        try {
+          const trashStat = fstatSync(trashFd);
+          if (!trashStat.isFile() || trashStat.dev !== dev || trashStat.ino !== ino || (mtimeMs !== undefined && trashStat.mtimeMs !== mtimeMs)) return false;
+        } finally { closeSync(trashFd); }
+      } catch { return false; }
       try {
         // Exclusive link, never rename: POSIX rename would overwrite a
         // replacement record created at via since the check, destroying it

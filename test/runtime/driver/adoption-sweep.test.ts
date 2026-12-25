@@ -81,7 +81,13 @@ class SurvivorLibpod implements LifecycleLibpod {
     return Promise.reject(makeRealmError("SCHEMA_INVALID"));
   }
 
-  stopContainer(): Promise<void> {
+  // F-23: stopping a stopped container succeeds (as libpod does), but a
+  // stop failure is injectable per container so delete's stop-failure path
+  // stays covered instead of being masked by an always-succeeding fake.
+  readonly stopFails = new Set<string>();
+
+  stopContainer(id?: string): Promise<void> {
+    if (id !== undefined && this.stopFails.has(id)) return Promise.reject(makeRealmError("CLEANUP_FAILED"));
     return Promise.resolve();
   }
 
@@ -375,7 +381,7 @@ void test("a sandbox with no adopted container has its secret entries removed on
   assert.equal(existsSync(orphanDir), false);
 });
 
-void test("a stopped conforming survivor is adopted: live-process properties are unprovable without an init process and are proven at its restart", async () => {
+void test("F-2: a stopped survivor without host live proof fails closed and is removed, not adopted on Running===false", async () => {
   const h = harnessOf();
   const made = madeSandbox(h, "project-stopped");
   const containerId = addContainer(h, made, (inspect) => {
@@ -384,22 +390,30 @@ void test("a stopped conforming survivor is adopted: live-process properties are
 
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
 
-  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
-  assert.deepEqual(adoption.removed, []);
-  assert.ok(h.libpod.containers.has(containerId));
+  assert.deepEqual(adoption.adopted, []);
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "live-seccomp" }]);
+  assert.equal(h.libpod.containers.has(containerId), false);
 });
 
-void test("F-2: delete ALLOWS a waived (unproven) adoption (cleanup path) while stop stays gated", async () => {
+void test("F-2/F-23: a stopped survivor is removed fail-closed; delete still cleans up a running adoption, and a stop failure propagates", async () => {
   const h = harnessOf();
   const made = madeSandbox(h, "project-stopped-unproven");
   const containerId = addContainer(h, made, (inspect) => {
     inspect.State = { Status: "exited", Running: false, Pid: 0 };
   });
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
-  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
-  await assert.rejects(h.lifecycle.stop(made.sandboxName), isRealmError("REALM_NOT_ACTIVE"));
+  assert.deepEqual(adoption.adopted, []);
   await h.lifecycle.delete(made.sandboxName);
-  assert.equal(h.libpod.containers.has(containerId), false, "delete removed the waived adoption");
+  assert.equal(h.libpod.containers.has(containerId), false, "delete removed the stopped survivor");
+  // Stop-failure coverage (F-23): delete of a live owned container whose
+  // stop fails must reject instead of silently removing it.
+  const h2 = harnessOf();
+  const made2 = madeSandbox(h2, "project-live-stop-fails");
+  const containerId2 = addContainer(h2, made2);
+  await h2.lifecycle.adoptSurvivors(h2.roots);
+  h2.libpod.stopFails.add(containerId2);
+  await assert.rejects(h2.lifecycle.delete(made2.sandboxName), isRealmError("CLEANUP_FAILED"));
+  assert.equal(h2.libpod.containers.has(containerId2), true, "container survives a failed stop in delete");
 });
 
 void test("F-3: a raw all-zero KernelCaps does not suppress host-evidenced bad caps", async () => {
@@ -423,7 +437,7 @@ void test("F-3: a raw all-zero KernelCaps does not suppress host-evidenced bad c
   assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
 });
 
-void test("a stopped survivor is adopted on Running===false alone, whatever its Pid and Status spellings", async () => {
+void test("F-2: a stopped survivor is not adopted on Running===false alone, whatever its Pid and Status spellings", async () => {
   const h = harnessOf();
   const made = madeSandbox(h, "project-stopped-variant");
   const containerId = addContainer(h, made, (inspect) => {
@@ -432,8 +446,9 @@ void test("a stopped survivor is adopted on Running===false alone, whatever its 
 
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
 
-  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
-  assert.deepEqual(adoption.removed, []);
+  assert.deepEqual(adoption.adopted, []);
+  assert.equal(adoption.removed.length, 1);
+  assert.equal(adoption.removed[0]?.containerId, containerId);
 });
 
 void test("a stopped survivor that fails a static property is still removed with that property's cause", async () => {
@@ -529,8 +544,11 @@ void test("an explicitly stopped survivor with a malformed non-record KernelCaps
 
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
 
+  // F-3: fail-closed (F-2): with Pid 0 there is no host proof at all, so the
+  // first live failure (live-seccomp) is the cause; the raw KernelCaps
+  // string is engine-controlled and never counts as evidence either way.
   assert.deepEqual(adoption.adopted, []);
-  assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "live-seccomp" }]);
   assert.equal(h.libpod.containers.has(containerId), false);
 });
 
@@ -547,7 +565,7 @@ void test("an explicitly stopped survivor with a malformed (non-string) KernelSt
   assert.equal(h.libpod.containers.has(containerId), false, "the malformed-status container was actually removed");
 });
 
-void test("F-3/F-4: a stopped survivor with null KernelStatus/KernelCaps (libpod absence spelling) is adopted on Running===false", async () => {
+void test("F-2/F-4: a stopped survivor with null KernelStatus/KernelCaps fails closed (null is absence, never a waiver)", async () => {
   const h = harnessOf();
   const made = madeSandbox(h, "project-stopped-null-evidence");
   const containerId = addContainer(h, made, (inspect) => {
@@ -556,11 +574,11 @@ void test("F-3/F-4: a stopped survivor with null KernelStatus/KernelCaps (libpod
     inspect.KernelCaps = null;
   });
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
-  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }]);
-  assert.deepEqual(adoption.removed, []);
+  assert.deepEqual(adoption.adopted, []);
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "live-seccomp" }]);
 });
 
-void test("an explicitly stopped survivor whose attached capability proof is an empty placeholder is adopted on Running===false alone (F-53/F-65)", async () => {
+void test("F-4: a stopped survivor whose attached capability proof is an empty placeholder fails closed with cap-drop, not adopted", async () => {
   const config = driverConfig();
   const libpod = new SurvivorLibpod();
   const lifecycle = new DriverLifecycle({
@@ -582,9 +600,9 @@ void test("an explicitly stopped survivor whose attached capability proof is an 
     inspect.KernelCaps = { CapInh: "0000000000000000", CapPrm: "0000000000000000", CapEff: "0000000000000000", CapBnd: "0000000000000000", CapAmb: "0000000000000000" };
   });
   const adoption = await h.lifecycle.adoptSurvivors(h.roots);
-  assert.deepEqual(adoption.adopted, [{ sandboxName: made.sandboxName, containerId }], "a readable status with no Cap lines attaches an empty placeholder: unevidenced like the raw empty record, adopted pending restartAdopted");
-  assert.deepEqual(adoption.removed, []);
-  assert.ok(libpod.containers.has(containerId));
+  assert.deepEqual(adoption.adopted, [], "a readable status with no Cap lines attaches an empty placeholder: unevidenced, fail-closed");
+  assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
+  assert.equal(libpod.containers.has(containerId), false);
 });
 
 void test("F-5: a stopped survivor with array or oddly-spelled KernelCaps proof is removed with cause cap-drop", async () => {
@@ -596,8 +614,8 @@ void test("F-5: a stopped survivor with array or oddly-spelled KernelCaps proof 
       inspect.KernelCaps = caps;
     });
     const adoption = await h.lifecycle.adoptSurvivors(h.roots);
-    assert.deepEqual(adoption.adopted, [], `${name} KernelCaps is evidenced, not waived on Running===false`);
-    assert.deepEqual(adoption.removed, [{ containerId, cause: "cap-drop" }]);
+    assert.deepEqual(adoption.adopted, [], `${name} KernelCaps fails closed, not waived on Running===false`);
+    assert.deepEqual(adoption.removed, [{ containerId, cause: "live-seccomp" }]);
     assert.equal(h.libpod.containers.has(containerId), false, `${name} KernelCaps container was actually removed`);
   }
 });

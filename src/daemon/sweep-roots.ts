@@ -25,7 +25,24 @@ export function sweepRootsOf(
   deviceOf: ((path: string) => number) | undefined = (path) => statSync(path).dev,
   includeStateRoots = true,
 ): SweepRoots {
-  const effectiveDeviceOf: (path: string) => number = deviceOf;
+  // F-18: memoize device lookups within this call (retro-drop re-evaluates
+  // the same pairs repeatedly); a cached failure rethrows the same error.
+  const deviceCache = new Map<string, { readonly dev: number } | { readonly error: unknown }>();
+  const effectiveDeviceOf: (path: string) => number = (path) => {
+    const cached = deviceCache.get(path);
+    if (cached !== undefined) {
+      if ("error" in cached) throw cached.error;
+      return cached.dev;
+    }
+    try {
+      const dev = deviceOf(path);
+      deviceCache.set(path, { dev });
+      return dev;
+    } catch (error: unknown) {
+      deviceCache.set(path, { error });
+      throw error;
+    }
+  };
   const rawCandidates = includeStateRoots
     ? [...workspaceRoots, sessionsDirOf(stateDir), join(stateDir, "runtime"), join(stateDir, "audit")]
     : [...workspaceRoots];

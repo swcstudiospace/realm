@@ -271,11 +271,11 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
           // Only the reserved prune deadline counts: a prune truncated by its
           // entry bound or internal cap, inside this share, is not a budget miss.
           onTruncated: () => {
-            // F-6/F-10: ANY truncation (caller deadline, entry bound or the
-            // prune's internal cap) leaves stale traces for a later start;
-            // it must be reported below, not counted as a complete prune.
+            // F-7: entry-bound/internal-cap truncation inside the reserved
+            // share is progress, not a budget miss: record truncation for
+            // reporting, but only the caller-deadline check below (which
+            // sets hitDeadline) counts STARTUP_BUDGET_EXCEEDED.
             pruneState.truncated = true;
-            pruneState.hitDeadline = true;
           },
           isPastDeadline: () => {
             let past: boolean;
@@ -569,7 +569,9 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
       // F-6: any remaining millisecond runs the bounded scope (at least
       // 1ms); only a fully spent budget (0ms) synthesizes truncation.
       const boundedDeadlineMs = boundedRemainingMs < 1 ? 0 : Math.min(DEFAULT_SWEEP_DEADLINE_MS, Math.max(1, Math.floor((boundedRemainingMs - 1) / 2)));
-      const boundedDeadlineAt = Math.min(boundedNow + boundedDeadlineMs, Math.max(boundedNow, deadline - 1));
+      // F-6: preserve the at-least-1ms guarantee: never let deadline-1 pull
+      // the absolute deadline at/below boundedNow when a slice was granted.
+      const boundedDeadlineAt = Math.min(boundedNow + boundedDeadlineMs, Math.max(boundedNow + 1, deadline - 1));
       const sweptBounded =
         boundedRoots.length === 0 || boundedDeadlineMs === 0
           ? { removed: [], skipped: 0, failed: 0, truncated: boundedRoots.length > 0 && boundedDeadlineMs === 0, depthTruncated: false, depthTruncatedRoots: [] as readonly string[], unfinishedRoots: boundedRoots.length > 0 && boundedDeadlineMs === 0 ? boundedRoots : ([] as readonly string[]), errors: (boundedRoots.length > 0 && boundedDeadlineMs === 0 ? (boundedClockThrew && sweptFull.truncated ? [] : ["STARTUP_BUDGET_EXCEEDED"]) : []) as readonly ErrorCode[] }

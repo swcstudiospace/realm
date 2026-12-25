@@ -420,11 +420,10 @@ export class DriverLifecycle {
         await this.libpod.removeContainer(container.id, { force: true });
       }
     }
-    // The sandbox's containers are gone, so an adopted record of the name no longer refuses a create of it.
-    this.adopted.delete(sandboxName);
-    this.unprovenAdopted.delete(sandboxName);
     // The sandbox's scratch volume goes after its container, since a container holds its volume while it exists. The removal is
     // proven by a listing. An unproven removal keeps the sandbox's state directory and secret entries, so a retry of delete can finish.
+    // F-24: clear the adopted/unproven marks only after that proof, so a
+    // failed volume removal cannot free the name for reuse over a live volume.
     const volume = scratchVolumeOfSandbox(sandboxName);
     if (volume !== undefined) {
       const removeCause = await this.discardVolume(volume);
@@ -432,6 +431,8 @@ export class DriverLifecycle {
         throw makeRealmError("CLEANUP_FAILED", removeCause);
       }
     }
+    this.adopted.delete(sandboxName);
+    this.unprovenAdopted.delete(sandboxName);
     if (dirExists) {
       try {
         this.removeDirectory(dir);
@@ -846,8 +847,15 @@ export class DriverLifecycle {
       const capGood = capCompleteGood(attached["KernelCaps"], "KernelCaps" in attached);
       const provenGood = (entry: { readonly property: LifecycleProperty; readonly live: boolean; readonly fromVerify: boolean }): boolean =>
         capGood && entry.property === "cap-drop" && entry.live && !entry.fromVerify;
-      const waived = (entry: { readonly property: LifecycleProperty; readonly live: boolean; readonly fromVerify: boolean }): boolean =>
-        explicitlyStopped && entry.live && !provenGood(entry) && !evidenced(entry.property);
+      // F-2/F-3/F-4: fail closed on missing live evidence. Engine-reported
+      // Running===false alone never waives a live failure (the inspect is
+      // engine-controlled, and an unevidenced/partial attached placeholder
+      // must never erase a failure): a stopped survivor without host live
+      // proof is removed, not adopted. `evidenced` is retained only as the
+      // documented classification; it no longer waives anything.
+      void evidenced;
+      void explicitlyStopped;
+      const waived = (_entry: { readonly property: LifecycleProperty; readonly live: boolean; readonly fromVerify: boolean }): boolean => false;
       const waivedLive = entries.some(waived);
       const failed = entries.filter((entry) => !provenGood(entry) && !waived(entry)).map((entry) => entry.property);
       return { cause: failed[0], waivedLive };

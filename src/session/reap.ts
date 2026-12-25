@@ -187,8 +187,26 @@ export async function reapStartupSelective<Property extends string>(deps: Select
           // F-4: no round deletes without a durable disposition; a record
           // that never persists is reported failed below, never deleted past
           // a string containerId that next boot would quarantine as benign.
-          if (!persisted) continue;
+          if (!persisted) {
+            // F-13: on the final round, hard-delete anyway rather than
+            // leaving a string-containerId security record for the next
+            // boot to quarantine as benign no-container. The container is
+            // already proven gone this boot, so deleting is fail-closed.
+            if (attempt === 2) {
+              try {
+                if (deps.store.loadWithHash(entry.sessionId).record !== null) {
+                  deps.store.delete(entry.sessionId);
+                  deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
+                }
+                deleteRetried = true;
+              } catch { /* reported failed below */ }
+            }
+            continue;
+          }
           try {
+            // F-12: a concurrently-deleted record (persist saw it null) is
+            // not counted as deleted by this reap.
+            if (deps.store.loadWithHash(entry.sessionId).record === null) { deleteRetried = true; continue; }
             deps.store.delete(entry.sessionId);
             deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
             deleteRetried = true;

@@ -135,8 +135,10 @@ function isRealmSocketName(name: string): boolean {
   // stack by directory and potentially hiding a second stack. Only the exact
   // realm.sock qualifies generically; driver-/control- keep the renamed-socket
   // boundary (driver-renamed.sock), which the directory bridge is for.
+  // F-16: no `.` boundary: driver.metrics.sock is an unrelated tool's
+  // socket, not a renamed realm socket, and must not key/bridge as one.
   return ["driver", "control"].some(
-    (prefix) => stem === prefix || stem.startsWith(`${prefix}-`) || stem.startsWith(`${prefix}_`) || stem.startsWith(`${prefix}.`),
+    (prefix) => stem === prefix || stem.startsWith(`${prefix}-`) || stem.startsWith(`${prefix}_`),
   );
 }
 
@@ -306,7 +308,10 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   // (>=2 among after-header matches), never a lone first-match fragment:
   // a 1-occurrence continuation tuple must not collapse real records.
   if (afterHeader != null) admittedTuples.add(tupleOf(afterHeader));
-  for (const [tuple, count] of widthCounts) if (count >= 2) admittedTuples.add(tuple);
+  // F-14: a >=2 repetition threshold is attacker-controllable (two bound
+  // paths with newlines can repeat a fake shape), so no later tuple is
+  // admitted on table content alone; only the after-header tuple (and the
+  // majority/canonical fallbacks below) count.
   if (admittedTuples.size === 0 && majorityMatch != null) admittedTuples.add(tupleOf(majorityMatch));
   if (admittedTuples.size === 0 && firstMatch != null) admittedTuples.add(tupleOf(firstMatch));
   if (admittedTuples.size === 0) admittedTuples.add("16,8,8,8,4,2");
@@ -671,7 +676,9 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgedMembers.add(i); });
       // F-3: an absorption via bridgedBridge exhausts the merged group's one
       // directory bridge; a crossBridge-created group is not yet exhausted.
-      if (bridgedBridge && !crossBridge) {
+      // F-15: any bridgedBridge absorption exhausts the merged group, even
+      // when the pair also qualified as crossBridge, so it cannot absorb again.
+      if (bridgedBridge) {
         processes.forEach((_p, i) => { if (find(i) === bridgedRoot) bridgeExhausted.add(i); });
       }
   }

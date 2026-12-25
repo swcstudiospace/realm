@@ -254,8 +254,11 @@ function pastDeadline(state: SweepState): boolean {
   // Without deadlineAt, performance.now alone enforces deadlineMs, and a
   // monotonicNow supplied without deadlineAt is never read. A throwing/
   // non-finite clock that IS in force is past-deadline, never propagated.
-  if (state.deadlineAt !== undefined) {
-    if (!state.callerAnchorValid || state.startedCallerAt === undefined) return true;
+  // F-5: an invalid caller anchor (the anchor read threw) falls through to
+  // the performance.now deadlineMs enforcement below instead of truncating
+  // immediately; the caller's absolute deadlineAt is simply not enforceable
+  // on a clock that cannot be read.
+  if (state.deadlineAt !== undefined && state.callerAnchorValid && state.startedCallerAt !== undefined) {
     const monotonicNow = state.monotonicNow ?? ((): number => performance.now());
     let current: number;
     try {
