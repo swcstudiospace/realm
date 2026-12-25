@@ -1,8 +1,8 @@
 // The disk-budget monitor of the daemon (Realm 20, E15, FF-H-3). One timer observes the footprint of every active session that
 // has a diskMb budget and folds it into the session's gate (observeDisk), so the soft and hard reports and the burn forecast
 // fire from the daemon's own clock, not from whichever client happens to poll status. A tick never throws: a measurement that
-// fails or runs long is a log line and the next tick tries again. A session whose measurement is still running is skipped, so
-// a slow walk of a large workspace never stacks walks on top of each other.
+// fails or runs long is a log line and the next tick tries again. A session whose measurement is still running is skipped,
+// even after the tick has stopped waiting for it, so a slow walk of a large workspace never stacks walks on top of each other.
 
 import { RealmError } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
@@ -40,15 +40,19 @@ export function startDiskMonitor(deps: DiskMonitorDeps): DiskMonitor {
       return;
     }
     inFlight.add(session.sessionId);
+    const measuring = (async () => session.measureBytes())();
+    // The deadline stops the wait, not the walk, so the session stays marked until the walk itself settles.
+    const settled = (): void => {
+      inFlight.delete(session.sessionId);
+    };
+    void measuring.then(settled, settled);
     try {
-      session.gate.observeDisk(await withTimeout(session.measureBytes(), MEASURE_DEADLINE_MS, "TOOL_TIMEOUT"));
+      session.gate.observeDisk(await withTimeout(measuring, MEASURE_DEADLINE_MS, "TOOL_TIMEOUT"));
     } catch (error: unknown) {
       deps.logger.warn("budget.disk_observe_failed", {
         sessionId: session.sessionId,
         code: error instanceof RealmError ? error.code : "SCHEMA_INVALID",
       });
-    } finally {
-      inFlight.delete(session.sessionId);
     }
   };
   const tick = async (): Promise<void> => {

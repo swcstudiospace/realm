@@ -29,6 +29,8 @@ export interface AnchorReading {
   readonly cadencePending?: number;
   readonly publicKey: string | undefined;
   readonly corrupt: boolean;
+  // Queue files that are there and could not be read: their jobs are in none of the counts. Absent reads as zero.
+  readonly unreadable?: number;
 }
 
 export type AnchorProbe = () => AnchorReading;
@@ -47,10 +49,15 @@ function defaultProbe(stateDir: string, keyOptions: AnchorKeyOptions | undefined
     let failed = 0;
     let cadencePending = 0;
     let anchored = 0;
+    let unreadable = 0;
     let names: string[];
     try {
       names = readdirSync(join(stateDir, LEDGER_DIR));
-    } catch {
+    } catch (error: unknown) {
+      // Only a ledger directory that does not exist is empty; any other failure reaches the check as an unreadable queue.
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+        throw error;
+      }
       names = [];
     }
     for (const name of names) {
@@ -62,6 +69,7 @@ function defaultProbe(stateDir: string, keyOptions: AnchorKeyOptions | undefined
       try {
         jobs = anchorJobsOf(stateDir, sessionId);
       } catch {
+        unreadable += 1;
         continue;
       }
       for (const job of jobs) {
@@ -89,7 +97,7 @@ function defaultProbe(stateDir: string, keyOptions: AnchorKeyOptions | undefined
         throw error;
       }
     }
-    return { pending, failed, anchored, cadencePending, publicKey, corrupt };
+    return { pending, failed, anchored, cadencePending, publicKey, corrupt, unreadable };
   };
 }
 
@@ -117,6 +125,15 @@ export function anchorCheck(options: AnchorCheckOptions): CheckResult {
       status: "fail",
       detail: `the daemon anchor keypair is corrupt or has wrong permissions (${counts}); anchoring is refused`,
       fix: "repair its permissions to 0600 in a 0700 directory, or remove it to rotate (deletion regenerates via realm anchor key --pubkey), then re-run realm doctor",
+    };
+  }
+  const unreadable = reading.unreadable ?? 0;
+  if (unreadable > 0) {
+    return {
+      id: ID,
+      status: "warn",
+      detail: `${String(unreadable)} anchor queue file(s) cannot be read (${counts} in the rest)`,
+      fix: "repair the permissions or the content of the ledger queue files under the state directory, then re-run realm doctor",
     };
   }
   if (reading.failed > 0) {

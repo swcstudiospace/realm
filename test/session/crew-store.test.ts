@@ -39,20 +39,31 @@ void test("E13: a record is written atomically into a private directory and read
   const store = new CrewStore(dir);
   assert.equal(store.read("crew-000000000001"), null, "a crew that was never created is absent, not an error");
   const first = record("crew-000000000001", "1");
-  store.write(first);
+  store.write(first, null);
   assert.deepEqual(store.read("crew-000000000001"), first);
   assert.equal(statSync(join(dir, "crews")).mode & 0o777, 0o700);
   assert.equal(statSync(join(dir, "crews", "crew-000000000001.crew.json")).mode & 0o777, 0o600);
   const next = dissolvedRecord(first, "2026-12-02T00:00:00.000Z");
-  store.write(next);
+  store.write(next, store.load("crew-000000000001").sha256);
   assert.deepEqual(store.read("crew-000000000001"), next, "a write replaces the record");
+});
+
+void test("E13: a record changed since it was loaded is not overwritten", (t) => {
+  const store = new CrewStore(state(t));
+  const first = record("crew-000000000001", "1");
+  store.write(first, null);
+  const stale = store.load("crew-000000000001").sha256;
+  const dissolved = dissolvedRecord(first, "2026-12-02T00:00:00.000Z");
+  store.write(dissolved, stale);
+  assert.equal(codeOf(() => { store.write(first, stale); }), "WRITE_NOT_ATOMIC");
+  assert.deepEqual(store.read("crew-000000000001"), dissolved);
 });
 
 void test("E13: only the members of an active crew are listed as taken, and each names its crew", (t) => {
   const store = new CrewStore(state(t));
-  store.write(record("crew-000000000001", "1"));
-  store.write(dissolvedRecord(record("crew-000000000002", "2"), "2026-12-02T00:00:00.000Z"));
-  store.write(record("crew-000000000003", "3"));
+  store.write(record("crew-000000000001", "1"), null);
+  store.write(dissolvedRecord(record("crew-000000000002", "2"), "2026-12-02T00:00:00.000Z"), null);
+  store.write(record("crew-000000000003", "3"), null);
   const taken = store.activeMembers();
   assert.deepEqual([...taken.keys()].sort(), ["p1a", "p1b", "p3a", "p3b"]);
   assert.equal(taken.get("p3b"), "crew-000000000003");
@@ -62,7 +73,7 @@ void test("E13: only the members of an active crew are listed as taken, and each
 void test("E13: a record that is not a record is refused by read, named by list, and fails the membership question closed", (t) => {
   const dir = state(t);
   const store = new CrewStore(dir);
-  store.write(record("crew-000000000001", "1"));
+  store.write(record("crew-000000000001", "1"), null);
   const files: readonly [string, string][] = [
     ["crew-000000000002", "{ corrupt"],
     ["crew-000000000003", JSON.stringify({ ...record("crew-000000000003", "3"), extra: true })],
@@ -80,11 +91,11 @@ void test("E13: a record that is not a record is refused by read, named by list,
 void test("E13: a crew directory that is not a private real directory is refused, for read and write", (t) => {
   const dir = state(t);
   const store = new CrewStore(dir);
-  store.write(record("crew-000000000001", "1"));
+  store.write(record("crew-000000000001", "1"), null);
   chmodSync(join(dir, "crews"), 0o755);
   assert.equal(codeOf(() => store.read("crew-000000000001")), "SCHEMA_INVALID");
   assert.equal(codeOf(() => store.list()), "SCHEMA_INVALID");
-  assert.equal(codeOf(() => { store.write(record("crew-000000000002", "2")); }), "SCHEMA_INVALID");
+  assert.equal(codeOf(() => { store.write(record("crew-000000000002", "2"), null); }), "SCHEMA_INVALID");
   chmodSync(join(dir, "crews"), 0o700);
   const other = state(t);
   mkdirSync(join(other, "real"), { mode: 0o700 });

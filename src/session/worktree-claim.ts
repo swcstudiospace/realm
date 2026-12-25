@@ -37,6 +37,7 @@ import {
 import { join } from "node:path";
 import { makeRealmError, type RealmError } from "../core/errors.js";
 import { errnoOf, openVerified } from "../fs/canonicalize.js";
+import { removeSeenLock } from "./checkpoint-lock.js";
 import { currentBootId, startTicksOf } from "./proc-identity.js";
 
 // Worktree ids become file names, so they are limited to the safe session id set.
@@ -157,10 +158,8 @@ export async function acquireWorktreeClaim(
     for (;;) {
       const probe = probeClaimLock(lockPath, cache);
       if (probe === "gone") {
-        try {
-          unlinkSync(lockPath);
-        } catch {
-          throw makeRealmError("LOCK_CONFLICT");
+        if (cache.current !== undefined) {
+          removeSeenLock(lockPath, cache.current.key.ino);
         }
         cache.current = undefined;
         takeovers += 1;
@@ -365,8 +364,10 @@ function removeTempFile(path: string): RealmError | undefined {
 // so the caller keeps polling until its wait budget expires. A malformed owner record
 // throws LOCK_CONFLICT and is never taken over.
 function takeOverIfGone(lockPath: string): boolean {
+  // The inode is taken before the owner is read, so a lock published after the read is never the one removed.
+  const seen = lstatSync(lockPath, { throwIfNoEntry: false });
   const text = readLockFile(lockPath);
-  if (text === undefined) {
+  if (seen === undefined || text === undefined) {
     return true;
   }
   const owner = parseOwner(text);
@@ -376,12 +377,7 @@ function takeOverIfGone(lockPath: string): boolean {
   if (!ownerProvablyGone(owner)) {
     return false;
   }
-  try {
-    unlinkSync(lockPath);
-  } catch {
-    throw makeRealmError("LOCK_CONFLICT");
-  }
-  return true;
+  return removeSeenLock(lockPath, seen.ino);
 }
 
 // Reads the lock file through openVerified, on the real path of the lock. Returns

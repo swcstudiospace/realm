@@ -144,3 +144,34 @@ void test("a stopping daemon is not measured", async () => {
     monitor.stop();
   }
 });
+
+void test("a walk the tick gave up on is not started again while it runs", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let walks = 0;
+  let finish: (bytes: number) => void = () => undefined;
+  const session: MonitoredDisk = {
+    sessionId: "s1",
+    gate: gateWith(100, []),
+    measureBytes: () => {
+      walks += 1;
+      return new Promise<number>((resolve) => {
+        finish = resolve;
+      });
+    },
+  };
+  const monitor = startDiskMonitor({ intervalMs: 3_600_000, sessions: () => [session], logger: recordingLogger([]) });
+  try {
+    const first = monitor.tick();
+    t.mock.timers.tick(60_000);
+    await first;
+    await monitor.tick();
+    assert.equal(walks, 1);
+    finish(1);
+    await new Promise((resolve) => setImmediate(resolve));
+    void monitor.tick();
+    assert.equal(walks, 2);
+    finish(1);
+  } finally {
+    monitor.stop();
+  }
+});

@@ -597,7 +597,9 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   - `pids`: `integer`, 32 to 512. The container's process limit; the profile's limit is 512.
   - `diskMb`: `integer`, minimum 1. The session's footprint in MiB: the logical bytes under its workspace plus the
     bytes under its checkpoint directory (`sessionFootprintBytes`, `src/budgets/footprint.ts`), so build output and
-    anything an `exec` writes into the workspace count, and so does every snapshot of it. It does not bound the
+    anything an `exec` writes into the workspace count, and so does every snapshot of it. A link counts as itself, not
+    as its target. A directory that cannot be read fails the measurement (`POLICY_DENIED`) instead of counting as empty; the
+    disk monitor alone judges the readable remainder and logs `budget.disk_unreadable`. It does not bound the
     sandbox's own writable layer in container storage (no container storage quota is set) or the tmpfs the
     hardening profile caps.
   - `execWallMs`: `integer`, 1000 to 28000. The wall clock of one `exec` or `run_code` call: it narrows the

@@ -40,6 +40,7 @@ import {
 import { join } from "node:path";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import { errnoOf, openVerified } from "../fs/canonicalize.js";
+import { removeSeenLock } from "./checkpoint-lock.js";
 import { currentBootId, startTicksOf } from "./proc-identity.js";
 import { bindingsDirOf, bindingLockPathOf } from "./paths.js";
 
@@ -191,10 +192,8 @@ async function acquireInner(
     for (;;) {
       const probe = probeBindingLock(lockPath, cache);
       if (probe === "gone") {
-        try {
-          unlinkSync(lockPath);
-        } catch {
-          throw makeRealmError("LOCK_CONFLICT");
+        if (cache.current !== undefined) {
+          removeSeenLock(lockPath, cache.current.key.ino);
         }
         cache.current = undefined;
         takeovers += 1;
@@ -399,8 +398,10 @@ function removeTempFile(path: string): RealmError | undefined {
 // (absent, or taken over); false while a live or unprovable owner holds it, so the caller keeps polling
 // until its wait budget expires. A malformed owner record is LOCK_CONFLICT, never taken over.
 function takeOverProvablyGone(lockPath: string): boolean {
+  // The inode is taken before the owner is read, so a lock published after the read is never the one removed.
+  const seen = lstatSync(lockPath, { throwIfNoEntry: false });
   const text = readLockFile(lockPath);
-  if (text === undefined) {
+  if (seen === undefined || text === undefined) {
     return true;
   }
   const owner = parseOwner(text);
@@ -410,12 +411,7 @@ function takeOverProvablyGone(lockPath: string): boolean {
   if (!ownerProvablyGone(owner)) {
     return false;
   }
-  try {
-    unlinkSync(lockPath);
-  } catch {
-    throw makeRealmError("LOCK_CONFLICT");
-  }
-  return true;
+  return removeSeenLock(lockPath, seen.ino);
 }
 
 // Reads the lock file through openVerified, on the real path of the lock. Returns undefined when the lock
