@@ -510,6 +510,22 @@ void test("multi-stack: a deleted renamed socket beside a store does not bridge 
   assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
 });
 
+void test("multi-stack F-3: a bridged gateway+socket group does not absorb a second store-only gateway via the socket group's own second directory", async (t) => {
+  const { root, procDir } = fixture(t);
+  const dA = join(root, "a", "gateway");
+  const dB = join(root, "b", "gateway");
+  // Stack A: gateway holds only its store in D_A.
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(dA, "openshell.db")]);
+  // Stack B: driver+daemon socket-only group, driver.sock in D_A, control.sock in D_B.
+  addProcess(procDir, "202", DRIVER_ARGV, [join(dA, "driver.sock")]);
+  addProcess(procDir, "203", DAEMON_ARGV, [join(dA, "driver.sock"), join(dB, "control.sock")]);
+  // Stack B's gateway holds only its store in D_B.
+  addProcess(procDir, "201", GATEWAY_ARGV, [join(dB, "openshell.db")]);
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
+
 void test("multi-stack: a daemon holding only its control socket in the gateway directory bridges to the bridged gateway+driver group (F-4)", async (t) => {
   const { root, procDir } = fixture(t);
   const gatewayDir = join(root, "state", "gateway");

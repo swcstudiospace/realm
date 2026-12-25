@@ -663,10 +663,15 @@ function groupStacks(processes: readonly MultiStackObservation[]): readonly Mult
       // group, never merge on directory alone.
       const aBridged = groupBridged(ra);
       const bBridged = groupBridged(rb);
+      // Only a socket-only group may be absorbed: a bridged group already
+      // holds a store, so absorbing a second store-only group would merge
+      // two gateways -- e.g. via a socket directory (control.sock in D_B)
+      // that the just-absorbed socket group brought with it, not the
+      // directory the bridged group itself was formed on.
       const bridgedBridge =
         aBridged !== bBridged &&
-        ((aBridged && !groupBridgeExhausted(ra) && !a.storeOnly && !a.socketOnly && ((b.socketOnly && intersects(raStore, rbSocket)) || (b.storeOnly && intersects(raSocket, rbStore)))) ||
-          (bBridged && !groupBridgeExhausted(rb) && !b.storeOnly && !b.socketOnly && ((a.socketOnly && intersects(rbStore, raSocket)) || (a.storeOnly && intersects(rbSocket, raStore)))));
+        ((aBridged && !groupBridgeExhausted(ra) && !a.storeOnly && !a.socketOnly && b.socketOnly && intersects(raStore, rbSocket)) ||
+          (bBridged && !groupBridgeExhausted(rb) && !b.storeOnly && !b.socketOnly && a.socketOnly && intersects(rbStore, raSocket)));
       if (!crossBridge && !bridgedBridge) continue;
       if (crossBridge && (aBridged || bBridged)) continue;
       // F-10: union by the roots resolved for this pair, not by raw indices

@@ -181,7 +181,12 @@ export async function reapStartupSelective<Property extends string>(deps: Select
         // the next round (the loop is synchronous; no interleaving), and a
         // delete is not attempted until the disposition is durable (last
         // round excepted), so a surviving record never loses its marking.
-        for (let attempt = 0; attempt < 3 && !deleteRetried; attempt += 1) {
+        for (let attempt = 0; attempt < 5 && !deleteRetried; attempt += 1) {
+          // Back off between rounds: a tight synchronous loop outlasts no
+          // transient, so both persist and delete can fail every round and
+          // leave a string-containerId security record for the next boot to
+          // quarantine as benign. Spacing rounds lets the transient clear.
+          sleepSyncMs(25 * 2 ** attempt);
           let persisted = false;
           try { persisted = persistSecurityDisposition(entry.sessionId); } catch { persisted = false; }
           // F-4: no round deletes without a durable disposition; a record
@@ -192,7 +197,8 @@ export async function reapStartupSelective<Property extends string>(deps: Select
             // leaving a string-containerId security record for the next
             // boot to quarantine as benign no-container. The container is
             // already proven gone this boot, so deleting is fail-closed.
-            if (attempt === 2) {
+            if (attempt === 4) {
+              sleepSyncMs(100);
               try {
                 if (deps.store.loadWithHash(entry.sessionId).record !== null) {
                   deps.store.delete(entry.sessionId);
@@ -372,6 +378,15 @@ async function removeAndProve(deps: SelectiveReapDeps, containerIds: readonly st
     }
   }
   return failures;
+}
+
+// Synchronous sleep for the security-disposition retry backoff (as in
+// events/spool.ts). A throwing wait (no Atomics in this runtime) degrades
+// to an immediate retry rather than masking the disposition failure.
+function sleepSyncMs(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch { /* retry immediately */ }
 }
 
 // The catalogue code of a RealmError, or undefined for any other error.

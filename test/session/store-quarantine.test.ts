@@ -213,6 +213,56 @@ void test("pruneQuarantine F-6: an entry-bound truncation inside the caller dead
   assert.equal(truncated, true, "entry-bound truncation leaves stale traces and must report, not pass as complete");
 });
 
+void test("pruneQuarantine: a deadline passing after the last entry is a completed scan, not a truncation (F-4)", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f4-")));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
+  const store = new SessionStore(stateDir);
+  const quarantineDir = join(stateDir, "sessions", "quarantine");
+  mkdirSync(quarantineDir, { recursive: true });
+  writeFileSync(join(quarantineDir, "fresh.json"), "fresh\n");
+  let calls = 0;
+  let truncated = false;
+  const removed = store.pruneQuarantine(Date.now(), 60_000, {
+    isPastDeadline: () => { calls += 1; return calls > 1; },
+    onTruncated: () => { truncated = true; },
+  });
+  assert.equal(removed, 0);
+  assert.equal(truncated, false, "the scan reached EOF before the deadline check that would have fired");
+});
+
+void test("quarantine: a hash-read failure after a swapped source link drops the dest link by its linked identity (F-5)", (t) => {
+  const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f5-")));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
+  const store = new SessionStore(stateDir);
+  const sessions = join(stateDir, "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const record = join(sessions, "session-f5.json");
+  writeFileSync(record, "trace\n");
+  const real = fs.linkSync;
+  let swapped = false;
+  const mocked = t.mock.method(fsExports, "linkSync", (from: fs.PathLike, to: fs.PathLike): void => {
+    if (!swapped && String(to).endsWith("session-f5.json")) {
+      swapped = true;
+      // Grow the pinned original past the hash limit, then swap the source
+      // name for a replacement inode so destVia names the replacement.
+      fs.appendFileSync(record, "x".repeat(1_100_000));
+      const replacement = join(sessions, "session-f5-replacement.tmp");
+      writeFileSync(replacement, "replacement\n", { mode: 0o644 });
+      rmSync(record);
+      fs.renameSync(replacement, record);
+    }
+    real(from, to);
+  });
+  syncBuiltinESMExports();
+  t.after(() => { mocked.mock.restore(); syncBuiltinESMExports(); });
+  assert.throws(
+    () => { store.quarantine("session-f5"); },
+    (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
+  );
+  assert.equal(readFileSync(record, "utf8"), "replacement\n", "the live replacement record remains");
+  assert.deepEqual(readdirSync(join(sessions, "quarantine")), [], "no dest link to the replacement is stranded in quarantine");
+});
+
 void test("quarantine F-2: a persistent stamp failure restores the live record and throws CLEANUP_FAILED", (t) => {
   const stateDir = realpathSync(mkdtempSync(join(tmpdir(), "realm-quarantine-f2-")));
   t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
