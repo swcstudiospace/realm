@@ -145,6 +145,36 @@ void test("a stopping daemon is not measured", async () => {
   }
 });
 
+void test("a walk that finishes after the deadline still reaches the gate", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let finish: (bytes: number) => void = () => undefined;
+  const reports: BudgetBreach[] = [];
+  const warns: string[] = [];
+  const session: MonitoredDisk = {
+    sessionId: "s1",
+    gate: gateWith(100, reports),
+    measureBytes: () =>
+      new Promise<number>((resolve) => {
+        finish = resolve;
+      }),
+  };
+  const monitor = startDiskMonitor({ intervalMs: 3_600_000, sessions: () => [session], logger: recordingLogger(warns) });
+  try {
+    const first = monitor.tick();
+    t.mock.timers.tick(60_000);
+    await first;
+    assert.deepEqual(warns, ["budget.disk_observe_failed"]);
+    finish(101 * MIB);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(reports, [{ dimension: "diskMb", level: "hard", limit: 100, observed: 101, unit: "MiB" }]);
+    assert.throws(() => {
+      session.gate.checkWrite(1);
+    });
+  } finally {
+    monitor.stop();
+  }
+});
+
 void test("a walk the tick gave up on is not started again while it runs", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let walks = 0;

@@ -132,7 +132,7 @@ void test("a checkpoint dir with no session record surfaces bound=false with che
 
 void test("fake seams read absent stack dirs as zero and never throw", async () => {
   const missing: FsSeams = {
-    readdir: () => Promise.reject(new Error("ENOENT")),
+    readdir: () => Promise.reject(Object.assign(new Error("absent"), { code: "ENOENT" })),
     stat: () => Promise.resolve(undefined),
     removeDir: () => Promise.resolve(),
   };
@@ -142,6 +142,27 @@ void test("fake seams read absent stack dirs as zero and never throw", async () 
   assert.deepEqual(inventory.sessions, []);
   assert.equal(inventory.totalBytes, 0);
   assert.ok(Object.values(inventory.stacks).every((bytes) => bytes === 0));
+});
+
+void test("listCheckpointRecords refuses what it cannot read instead of reporting fewer checkpoints", async () => {
+  const fail = (): Promise<never> => Promise.reject(Object.assign(new Error("too many open files"), { code: "EMFILE" }));
+  const removeDir = (): Promise<void> => Promise.resolve();
+  const entry = (name: string, isDirectory: boolean): Promise<readonly { name: string; isDirectory: boolean }[]> =>
+    Promise.resolve([{ name, isDirectory }]);
+  const sessionDirUnreadable: FsSeams = { readdir: fail, stat: () => Promise.resolve(undefined), removeDir };
+  const manifestUnreadable: FsSeams = {
+    readdir: (dir) => (dir.endsWith("c1") ? Promise.resolve([]) : entry("c1", true)),
+    stat: fail,
+    removeDir,
+  };
+  const checkpointUnreadable: FsSeams = {
+    readdir: (dir) => (dir.endsWith("c1") ? fail() : entry("c1", true)),
+    stat: () => Promise.resolve({ bytes: 1, mtimeMs: 1 }),
+    removeDir,
+  };
+  for (const seams of [sessionDirUnreadable, manifestUnreadable, checkpointUnreadable]) {
+    await assert.rejects(listCheckpointRecords("/state", "s", seams), { code: "POLICY_DENIED" });
+  }
 });
 
 void test("SPE-51270: duBytes sums a wide tree with directory reads in flight in parallel", async () => {

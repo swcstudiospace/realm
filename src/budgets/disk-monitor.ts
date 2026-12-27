@@ -3,6 +3,7 @@
 // fire from the daemon's own clock, not from whichever client happens to poll status. A tick never throws: a measurement that
 // fails or runs long is a log line and the next tick tries again. A session whose measurement is still running is skipped,
 // even after the tick has stopped waiting for it, so a slow walk of a large workspace never stacks walks on top of each other.
+// The deadline bounds only that wait: a walk that finishes later still hands its footprint to the gate.
 
 import { RealmError } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
@@ -40,14 +41,16 @@ export function startDiskMonitor(deps: DiskMonitorDeps): DiskMonitor {
       return;
     }
     inFlight.add(session.sessionId);
-    const measuring = (async () => session.measureBytes())();
     // The deadline stops the wait, not the walk, so the session stays marked until the walk itself settles.
-    const settled = (): void => {
-      inFlight.delete(session.sessionId);
-    };
-    void measuring.then(settled, settled);
+    const observed = (async () => session.measureBytes())()
+      .then((bytes) => {
+        session.gate.observeDisk(bytes);
+      })
+      .finally(() => {
+        inFlight.delete(session.sessionId);
+      });
     try {
-      session.gate.observeDisk(await withTimeout(measuring, MEASURE_DEADLINE_MS, "TOOL_TIMEOUT"));
+      await withTimeout(observed, MEASURE_DEADLINE_MS, "TOOL_TIMEOUT");
     } catch (error: unknown) {
       deps.logger.warn("budget.disk_observe_failed", {
         sessionId: session.sessionId,

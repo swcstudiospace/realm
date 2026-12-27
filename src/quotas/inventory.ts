@@ -167,8 +167,21 @@ async function statIfReadable(seams: FsSeams, path: string): Promise<FileStat | 
   }
 }
 
+// For a limit: a path that is there but cannot be inspected is POLICY_DENIED, never absent.
+async function statOrRefuse(seams: FsSeams, path: string): Promise<FileStat | undefined> {
+  try {
+    return await seams.stat(path);
+  } catch (error: unknown) {
+    if (isAbsent(error)) {
+      return undefined;
+    }
+    throw makeRealmError("POLICY_DENIED");
+  }
+}
+
 // The committed checkpoints of one session, oldest mtime first. A session without a
 // checkpoint directory reports none. Sizes are logical file bytes, not disk blocks.
+// The caps are enforced on this list, so anything there but unreadable is POLICY_DENIED.
 export async function listCheckpointRecords(
   stateDir: string,
   sessionId: string,
@@ -178,8 +191,11 @@ export async function listCheckpointRecords(
   let entries: readonly DirEntry[];
   try {
     entries = await seams.readdir(sessionDir);
-  } catch {
-    return [];
+  } catch (error: unknown) {
+    if (isAbsent(error)) {
+      return [];
+    }
+    throw makeRealmError("POLICY_DENIED");
   }
   const records: CheckpointRecord[] = [];
   for (const entry of entries) {
@@ -188,8 +204,8 @@ export async function listCheckpointRecords(
     }
     const dir = join(sessionDir, entry.name);
     const [bytes, manifest] = await Promise.all([
-      duBytes(dir, seams),
-      statIfReadable(seams, join(dir, "manifest.json")),
+      duBytes(dir, seams, { strict: true }),
+      statOrRefuse(seams, join(dir, "manifest.json")),
     ]);
     const dirStat = await statIfReadable(seams, dir);
     records.push({

@@ -153,10 +153,32 @@ void test("a state-bytes breach refuses: eviction cannot free the whole state", 
   });
   await rejectsDenied(enforceSnapshotQuota("p1", 10, quota, seamsOf({
     records: [record("c1", 100, 1000), record("c2", 100, 2000)],
-    stateBytes: 100,
+    stateBytes: 300,
     active: false,
   }, evicted)));
   assert.ok(!evicted.includes("c2"), "the newest checkpoint is never evicted");
+});
+
+void test("the state cap counts the snapshot about to be taken", async () => {
+  const quota = resolveQuotaLimits({ maxStateBytes: 100 });
+  await assert.rejects(
+    enforceSnapshotQuota("p1", 50, quota, seamsOf({ records: [], stateBytes: 90, active: false }, [])),
+    (error: unknown) =>
+      error instanceof RealmError && error.code === "POLICY_DENIED" &&
+      (error as RealmError & { quota: QuotaBreach }).quota.scope === "state-bytes",
+  );
+});
+
+void test("the state cap counts the bytes the planned evictions free", async () => {
+  const evicted: string[] = [];
+  const quota = resolveQuotaLimits({ maxStateBytes: 100 });
+  // State 110 minus the evicted c1 (50) plus the snapshot (10) is 70.
+  await enforceSnapshotQuota("p1", 10, quota, seamsOf({
+    records: [record("c1", 50, 1000), record("c2", 10, 2000)],
+    stateBytes: 110,
+    active: false,
+  }, evicted));
+  assert.deepEqual(evicted, ["c1"]);
 });
 
 void test("the same over-cap input carries operator advice naming the key", () => {
