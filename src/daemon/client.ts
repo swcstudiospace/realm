@@ -172,6 +172,41 @@ function isToolOutcome(value: unknown): value is ToolOutcome {
   return false;
 }
 
+// Node's JSON form of a Buffer spends at most four characters a byte, so content up to this size fits one reply line in it.
+const MAX_NUMBER_ARRAY_BYTES = 250_000;
+
+// The wire form of a done tool outcome, as the daemon replies it. A found read too large for Node's JSON form of a Buffer
+// (a number array) crosses as base64; a smaller one keeps that form, which a client that predates base64 can still read.
+export function wireOutcome(outcome: Extract<ToolOutcome, { readonly outcome: "done" }>): unknown {
+  if (outcome.tool !== "read" || outcome.value.status !== "found" || outcome.value.content.byteLength <= MAX_NUMBER_ARRAY_BYTES) {
+    return outcome;
+  }
+  const { buffer, byteOffset, byteLength } = outcome.value.content;
+  const data = Buffer.from(buffer, byteOffset, byteLength).toString("base64");
+  return { ...outcome, value: { ...outcome.value, content: { type: "Base64", data } } };
+}
+
+// The other half: the bytes of a { type: "Base64", data } content are handed on as a Buffer. Any other content passes
+// through: the presenters read the Buffer JSON form an older daemon sends and refuse the rest.
+function withReadBytes(outcome: ToolOutcome): ToolOutcome {
+  if (outcome.outcome !== "done" || outcome.tool !== "read") {
+    return outcome;
+  }
+  const value: unknown = outcome.value;
+  if (!isRecord(value) || outcome.value.status !== "found") {
+    return outcome;
+  }
+  const content: unknown = value["content"];
+  if (!isRecord(content) || content["type"] !== "Base64") {
+    return outcome;
+  }
+  const data = content["data"];
+  if (typeof data !== "string") {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return { ...outcome, value: { ...outcome.value, content: Buffer.from(data, "base64") } };
+}
+
 function isReplayStep(value: unknown): value is { kind: string; seq: number; correlationId: string; path: string } {
   return (
     isRecord(value) &&
@@ -564,7 +599,7 @@ export function connectDaemon(
       if (!isToolOutcome(result)) {
         throw makeRealmError("SCHEMA_INVALID");
       }
-      return result;
+      return withReadBytes(result);
     },
     async lease(leaseRequest: LeaseClientRequest): Promise<LeaseClientReply> {
       const params = { ...selected, ...leaseRequest };

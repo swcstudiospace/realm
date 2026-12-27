@@ -79,6 +79,8 @@ The journal is one file per session, `<state>/resets/<session id>.json`, publish
 - `rolled-back`: a step failed and the rollback restored the session. `failure` names the step and the catalogue code.
 - `rollback-failed`: a step failed and the rollback itself failed (`rollbackError`). The journal and the pre-reset snapshot are kept; `realm reset rollback` retries.
 
+While any session's journal is `running` or `rollback-failed`, the daemon does not stop itself when a `down` leaves no session: the reset's own stop step is such a `down`, and the steps after it and the rollback need the daemon. After an interrupted reset, `realm down` therefore leaves the daemon running until the reset is resumed or rolled back. A journal that cannot be read does not keep the daemon up.
+
 Each write names the content it replaces by hash, so two runs on one session cannot both advance: the second write is refused (`LOCK_CONFLICT`). A journal is parsed strictly on read, its inventory digest recomputed, and a journal that fails any check is `SCHEMA_INVALID`; it must name the session whose file it was read from. The file proves what the machinery recorded, not who wrote it.
 
 ### Resume

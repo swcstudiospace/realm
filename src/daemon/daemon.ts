@@ -48,6 +48,7 @@ import {
 import type { MonotonicSource } from "../session/lease.js";
 import { acquireSessionLock, releaseSessionLock } from "../session/checkpoint-lock.js";
 import { controlSocketPath, sessionIdOfWorkspace } from "../session/paths.js";
+import { listResetJournals } from "../session/reset-journal.js";
 import { SessionStore } from "../session/store.js";
 import { writeWorkspacePin } from "../session/workspace-pin.js";
 import { readWorkspaceEntry, removeWorkspaceEntry, writeWorkspaceEntry } from "../session/workspace-registry.js";
@@ -81,6 +82,7 @@ import { startDirectoryGrants, type DirectoryGrantsOptions } from "./directory-g
 import { directoryGrantsSessionOf, runDirectoryGrants, runDirectoryGrantsAdmin } from "./directory-grants-control.js";
 import { runConfinementProof, sandboxEvidenceOver, type ConfinementProofDeps } from "./confinement-proof.js";
 import type { CallLease } from "../tools/dispatch.js";
+import { wireOutcome } from "./client.js";
 import { createControlAdmission } from "./control-fence.js";
 import { egressStatusFragment, runEgressPhase } from "./egress-phase.js";
 import { switchReceiptCheckFor } from "./switch-receipt.js";
@@ -828,6 +830,16 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     }
   };
 
+  // Ends the session-lifetime directory grants of a session taken down. A failure is logged and does not undo the down: the
+  // grant stays bounded by its expiresAt.
+  const retireGrants = (sessionId: string): void => {
+    try {
+      directoryGrants.retireSessionGrants(sessionId);
+    } catch (error: unknown) {
+      logger.warn("directory-grants.retire_failed", { sessionId, code: codeOf(error) });
+    }
+  };
+
   // The bookkeeping that follows a proven destroy: the session's workspace entry, admission slot, registry entry, verified
   // session and audit head, and the disposal of its entry. A down and a clean room's teardown (E14) both end a session this way.
   const discardSession = (sessionId: string, entry: SessionEntry): void => {
@@ -840,6 +852,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     // The verified session ends with the session (n2-2): its records are dropped and its session_end line lands
     // in the same audit file, before the destroy line below.
     capabilityGate?.close(sessionId);
+    retireGrants(sessionId);
     // The destroy of the session is one line in its own audit file, written before the head of that file is read.
     appendAudit(stateDir, { sessionId, tool: "session.destroy", outcome: "ok", ...(sessionTenancy === undefined ? {} : { tenancy: sessionTenancy }) });
     // After the audit lines, so the handle's ledger has derived from all of them before it ends.
@@ -881,9 +894,21 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     discardSession(sessionId, entry);
   };
 
+  // A reset stops its session with its own `down` and then needs this daemon for the next step or for its rollback, so an
+  // unfinished journal keeps the daemon up. Journals that cannot be read do not: the daemon stops as with none.
+  const resetUnfinished = (): boolean => {
+    try {
+      return listResetJournals(stateDir).some(({ state }) => state === "running" || state === "rollback-failed");
+    } catch (error: unknown) {
+      logger.warn("reset.journal_unreadable", { code: codeOf(error) });
+      return false;
+    }
+  };
+
   // The release of a session, run under the lock of its id. A down of an id with no entry replies the unbound snapshot and
   // destroys nothing. A down of an entry ends it (destroyEntry). After a successful destroy, or for a down that names no live
-  // session, the daemon stops once its reply is written when no session is live and no admission is in flight.
+  // session, the daemon stops once its reply is written when no session is live, no admission is in flight and no reset is
+  // unfinished.
   const releaseSession = async (selection: ControlSelection, waiter: boolean, dispatchedAt: number): Promise<StatusResult> => {
     const resolved = resolveTarget(selection);
     const { entry, pinned, sessionId } = resolved;
@@ -895,8 +920,10 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
         }
       }
       await destroyEntry(entry, sessionId);
+    } else {
+      retireGrants(sessionId);
     }
-    if (!downRequested && registry.size === 0 && ledger.reservedCount() === 0) {
+    if (!downRequested && registry.size === 0 && ledger.reservedCount() === 0 && !resetUnfinished()) {
       // Set under the lock, so an up queued behind this down is refused with REALM_STOPPING when it is granted.
       downRequested = true;
       stopAfterReply = true;
@@ -1076,7 +1103,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
           }
           metricsOf(sessionId).recordTool(toolName, "done", elapsed);
           logToolResult(logger, scope, { correlationId, tool: toolName, outcome: "done", durationMs: elapsed });
-          return { id, result: outcome };
+          return { id, result: wireOutcome(outcome) };
         } catch (error: unknown) {
           reportInternal("tool", error);
           const elapsed = Math.round(performance.now() - startedAt);

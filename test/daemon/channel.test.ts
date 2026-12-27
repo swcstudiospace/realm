@@ -547,7 +547,7 @@ void test("RT-06: chmodSocket applies mode 0600 after listen, and the injected s
   });
 });
 
-void test("RT-06: a reply longer than MAX_CONTROL_LINE_BYTES is refused with SCHEMA_INVALID, and its socket closes (P6-D2)", async (t) => {
+void test("RT-06: a reply longer than twice MAX_CONTROL_LINE_BYTES is refused with SCHEMA_INVALID, and its socket closes (P6-D2)", async (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "realm-reply-cap-")));
   t.after(() => {
     rmSync(dir, { recursive: true, force: true });

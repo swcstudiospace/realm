@@ -840,14 +840,14 @@ async function readBounded(socket: Socket, timeoutMs: number): Promise<string> {
       socket.off("error", onError);
       socket.off("close", onClose);
     };
-    // A reply is capped like a request line. The bytes before its newline are counted chunk by chunk, so an
-    // oversized reply is refused and its socket closed without the whole line ever being held.
+    // A reply is capped at twice a request line: a read of 1 MiB crosses as base64. The bytes are counted chunk by chunk, so
+    // an oversized reply is refused and its socket closed without the whole line ever being held.
     const onData = (chunk: unknown): void => {
       const bytes: Buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       const end = bytes.indexOf(0x0a);
       const take = end === -1 ? bytes.length : end;
       size += take;
-      if (size > MAX_CONTROL_LINE_BYTES) {
+      if (size > 2 * MAX_CONTROL_LINE_BYTES) {
         cleanup();
         socket.destroy();
         reject(makeRealmError("SCHEMA_INVALID"));

@@ -47,6 +47,9 @@ import { HEALTH_PROBE_INTERVAL_MS, type SessionEntry } from "../../src/daemon/se
 import type { CheckResult } from "../../src/doctor/checks.js";
 import { createLogger, nullLogger, type Logger } from "../../src/observe/logger.js";
 import { connectDaemon } from "../../src/daemon/client.js";
+import { buildInventory, resetIdOf } from "../../src/core/reset-contract.js";
+import { PENDING_STEPS, ResetJournalStore, type ResetState } from "../../src/session/reset-journal.js";
+import { resetJournalPathOf, resetsDirOf } from "../../src/session/paths.js";
 import { ERROR_CATALOGUE } from "../../src/core/errors.js";
 import { renameSync } from "node:fs";
 import { SessionStore } from "../../src/session/store.js";
@@ -2646,6 +2649,82 @@ void test("T2 (e): a down of the last session makes done resolve", async (t) => 
   await sendRequest(daemon.socketPath, upRequest("e-up", fixture.ws));
   await sendRequest(daemon.socketPath, { id: "e-down", method: "down", params: selectedBy(fixture.ws) });
   await awaitDone(daemon);
+});
+
+function writeResetJournal(fixture: Fixture, store: ResetJournalStore, state: ResetState): void {
+  const sessionId = sessionOf(fixture);
+  const inventory = buildInventory({
+    sessionId,
+    workspaceRoot: fixture.ws,
+    workspace: { digest: "a".repeat(64), entries: 1, coverage: "covered" },
+    lineage: { records: 1, head: "b".repeat(64), priorReceiptDigest: null },
+    audit: { head: null },
+    policySha256: "d".repeat(64),
+    image: IMAGE,
+    scratch: [],
+  });
+  const at = "2026-01-01T00:00:00.000Z";
+  store.write({
+    schema: 1,
+    resetId: resetIdOf(sessionId, inventory.digest),
+    sessionId,
+    state,
+    inventory,
+    sandboxWasActive: true,
+    steps: PENDING_STEPS,
+    audit: { begin: false, end: false },
+    startedAt: at,
+    updatedAt: at,
+  });
+}
+
+void test("a down of the last session keeps the daemon serving while a reset journal is unfinished", async (t) => {
+  const fixture = makeDirs();
+  const daemon = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(daemon));
+  const journal = new ResetJournalStore(fixture.stateDir, sessionOf(fixture));
+  for (const state of ["running", "rollback-failed"] as const) {
+    writeResetJournal(fixture, journal, state);
+    await sendRequest(daemon.socketPath, upRequest(`r-up-${state}`, fixture.ws));
+    const down = await sendRequest(daemon.socketPath, { id: `r-down-${state}`, method: "down", params: selectedBy(fixture.ws) });
+    assert.equal(down.error, undefined);
+    const status = await sendRequest(daemon.socketPath, { id: `r-status-${state}`, method: "status", params: selectedBy(fixture.ws) });
+    assert.equal(status.error, undefined, `the daemon still answers while the reset is ${state}`);
+  }
+  writeResetJournal(fixture, journal, "rolled-back");
+  await sendRequest(daemon.socketPath, { id: "r-down-end", method: "down", params: selectedBy(fixture.ws) });
+  await awaitDone(daemon);
+});
+
+void test("an unreadable reset journal does not keep the daemon up after the last down", async (t) => {
+  const fixture = makeDirs();
+  const daemon = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(daemon));
+  await sendRequest(daemon.socketPath, upRequest("u-up", fixture.ws));
+  mkdirSync(resetsDirOf(fixture.stateDir), { recursive: true });
+  writeFileSync(resetJournalPathOf(fixture.stateDir, sessionOf(fixture)), "{not json");
+  await sendRequest(daemon.socketPath, { id: "u-down", method: "down", params: selectedBy(fixture.ws) });
+  await awaitDone(daemon);
+});
+
+void test("a read of the largest maxBytes crosses the control socket byte for byte", async (t) => {
+  const fixture = makeDirs();
+  // Every byte value, so the content is not valid UTF-8 and nothing can pass it on as text.
+  const content = Buffer.alloc(1_048_576, Buffer.from(Array.from({ length: 256 }, (_, byte) => byte)));
+  writeFileSync(join(fixture.ws, "big.bin"), content);
+  const daemon = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(daemon));
+  await sendRequest(daemon.socketPath, upRequest("big-up", fixture.ws));
+  const client = connectDaemon(daemon.socketPath, selectionOf(fixture.ws));
+  t.after(() => {
+    client.close();
+  });
+  const outcome = await client.call({ read: { path: "big.bin", maxBytes: 1_048_576 } });
+  if (outcome.outcome !== "done" || outcome.tool !== "read" || outcome.value.status !== "found") {
+    assert.fail(`expected a found read, got ${outcome.outcome}`);
+  }
+  assert.equal(outcome.value.truncated, false);
+  assert.ok(content.equals(outcome.value.content));
 });
 
 void test("T2 (f): stop() on StartedDaemon with two sessions calls controller.stop for each and sends no control request", async (t) => {
