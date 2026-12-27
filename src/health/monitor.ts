@@ -411,6 +411,8 @@ export function startHealthMonitor(deps: HealthMonitorDeps): HealthMonitor {
       logger.warn("drift.observe_failed", { sessionId, code: codeOf(error) });
       container = UNOBSERVED;
     }
+    // A session that went down while this pass ran has no environment to judge.
+    if (!deps.sessions().some((held) => held.sessionId === sessionId && held.state === "active")) return;
     const report = evaluateDrift(sessionId, new Date(now).toISOString(), deps.driftIntervalMs, sentinel.baseline, {
       ...container,
       policyDigest: sentinel.policyDigestNow(),

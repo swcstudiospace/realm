@@ -354,6 +354,15 @@ function policyFileCheck(options: DoctorOptions): CheckResult {
         fix: "Correct the policy file so it satisfies the schema at the location named in the detail, then rerun the check. The value is never reported.",
       };
     }
+    // The loader's other refusals: a declaration it compiles itself, or a file the policy names.
+    if (error instanceof RealmError && error.code === "SCHEMA_INVALID") {
+      return {
+        id,
+        status: "fail",
+        detail: "SCHEMA_INVALID: a declaration in the policy file, or a file it names, is malformed (brokers, breakGlass.ceiling or a confinement input)",
+        fix: "Correct the policy file, or the file it names, then rerun the check. The value is never reported.",
+      };
+    }
     if (error instanceof RealmError && error.code === "POLICY_DENIED") {
       return {
         id,

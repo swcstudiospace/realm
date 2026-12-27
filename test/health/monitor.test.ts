@@ -715,6 +715,26 @@ void test("two sessions are judged and observed independently, in session id ord
   assert.deepEqual(r.drift.observed.map((session) => session.sessionId), ["p0", "p1"]);
 });
 
+void test("a session that goes down while a pass runs is not judged: no drift line and no report", async (t) => {
+  const sessions: { current: MonitoredSession[] | undefined } = { current: undefined };
+  const observer: DriftObserver = {
+    observe: (session) => {
+      if (session.sessionId === "p0") return Promise.resolve(CLEAN);
+      // p1 is brought down while the pass is on it: its container is gone, so the reading differs everywhere.
+      assert.ok(sessions.current);
+      sessions.current[0] = { sessionId: "p1", state: "unbound", workspaceRoot: "/srv/work" };
+      return Promise.resolve({ ...CLEAN, imageDigest: "sha256:other", hardeningFailures: ["privileged"] });
+    },
+  };
+  const r = rig(t, { observer });
+  sessions.current = r.sessions;
+  r.sessions.push({ sessionId: "p0", state: "active", workspaceRoot: "/srv/other" });
+  await r.monitor.observeDrift();
+  assert.deepEqual(r.audits, []);
+  assert.equal(r.drift.persisted.length, 1, "only the session still up has a report");
+  assert.equal(r.monitor.summaryOf("p1").drift, undefined);
+});
+
 // ---- Timers -----------------------------------------------------------------------------------------------------------------------
 
 void test("the monitor arms exactly two timers at its cadences, neither holds the process open, and stop clears both", async (t) => {

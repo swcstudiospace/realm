@@ -107,6 +107,24 @@ void test("eventSpoolFinding: a directory or file open to other users warns", (t
   assert.match(fileFinding.detail, /accessible/);
 });
 
+void test(
+  "quotaCheck: an events directory that cannot be searched warns instead of rejecting",
+  { skip: process.getuid?.() === 0 ? "root searches any directory" : false },
+  async (t) => {
+    const dir = newStateDir(t);
+    const events = healthySpool(dir);
+    chmodSync(events, 0o000);
+    try {
+      const result = await quotaCheck({ stateDir: dir, inventory: emptyInventory(dir) });
+      assert.equal(result.status, "warn");
+      assert.match(result.detail, /events directory cannot be inspected/);
+    } finally {
+      // The state directory removal cannot delete an unsearchable directory.
+      chmodSync(events, 0o700);
+    }
+  },
+);
+
 const PASS: CheckResult = { id: "disk-quotas", status: "pass", detail: "state total: 0 B", fix: null };
 const WARN_FINDING: EventSpoolFinding = { status: "warn", detail: "event spool: open", fix: "chmod it" };
 const FAIL_FINDING: EventSpoolFinding = { status: "fail", detail: "event spool: dropping", fix: "free space" };
