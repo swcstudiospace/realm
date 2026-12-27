@@ -93,8 +93,8 @@ rest are kept. A slot holds no container, so a restart cannot strand one.
 ## Observability
 
 - Request log: `warm.fill`, `warm.fill_failed`, `warm.evict` (with the reason), `warm.adopt`, `warm.cleanup_failed`.
-- Metrics (`realm metrics`, key `warmPool`): `fills`, `fillFailures`, `claims` (always 0: no path claims a slot; the
-  key is kept so the snapshot's shape does not change), `evictions`, `adopted`, `reaped`.
+- Metrics (`realm metrics`, key `warmPool`): `fills`, `fillFailures`, `evictions`, `adopted`, `reaped`. No path claims
+  a slot, so there is no `claims` counter; a snapshot from an older daemon that still carries it validates.
 - Audit: each capacity eviction writes an admission line then a result line (`warm.evict`, one correlation id) into
   the requesting session's audit file. An eviction that loses its slot to a concurrent consumer ends its pair with
   `LOCK_CONFLICT`.
