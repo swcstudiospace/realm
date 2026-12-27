@@ -4,7 +4,7 @@
 // primitive). The entry is the trust anchor for turning a sandbox name into a host path: a read
 // refuses any entry whose id, path or identity does not derive from the requested id.
 
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, closeSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, closeSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import {
@@ -111,6 +111,10 @@ export function listWorkspaceEntryIds(stateDir: string): readonly string[] {
   const dir = workspaceRegistryDirOf(stateDir);
   if (!existsSync(dir)) {
     return [];
+  }
+  // A file where the directory belongs is a malformed registry, not an internal fault.
+  if (!statSync(dir).isDirectory()) {
+    throw makeRealmError("SCHEMA_INVALID");
   }
   const ids: string[] = [];
   for (const entry of readdirSync(dir, { withFileTypes: true })) {

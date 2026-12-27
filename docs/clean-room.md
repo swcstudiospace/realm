@@ -58,8 +58,8 @@ request is refused; at the cap with nothing to evict the request fails closed wi
 
 The room is destroyed and its copy removed on success, on a failing or timed-out command and on a failed start. A
 teardown that cannot be proven fails the call with `CLEANUP_FAILED` and issues no receipt; the cap slot stays held as
-unproven until the daemon's next start reaps it. A daemon that crashes mid-room leaves the room adopted as an ordinary
-session whose workspace is under `.realm-clean-rooms`; `realm down --workspace <that path>` ends it. A stage that
+unproven until the daemon's next start reaps it. A daemon that crashes mid-room leaves a room that the next start never adopts: the reap removes it.
+A stage that
 outlives its 120 s bound fails the call with `TOOL_TIMEOUT`; the copy it finishes later is removed when the stage settles,
 and the daemon start removes any `.realm-clean-rooms/*` copy that no adopted or kept session owns, before it serves.
 
