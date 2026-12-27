@@ -11,6 +11,7 @@
 // is recorded as tooLarge and its step replays as unrestorable, never half-stored)
 // and a per-session byte quota with oldest-first eviction (an evicted step replays
 // as unrestorable with its metadata kept, so the plan names it instead of hiding it).
+// A record cap removes the oldest captures whole, so the directory stays bounded.
 //
 // Layout per session: <stateDir>/rollback/<sessionId>/<correlationId>.json (metadata)
 // plus <correlationId>.bytes (raw pre-image, present only when the target existed,
@@ -28,9 +29,9 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmSync,
   lstatSync,
   statSync,
-  unlinkSync,
   writeFileSync,
   type PathLike,
 } from "node:fs";
@@ -54,6 +55,10 @@ export const ROLLBACK_FILE_MAX_BYTES = 8 * 1024 * 1024;
 // The quota of stored pre-image bytes per session. Past it, the oldest captures
 // evict first (metadata kept, bytes dropped, step unrestorable).
 const ROLLBACK_STORE_MAX_BYTES = 64 * 1024 * 1024;
+
+// The most captures kept per session, stored or not, so the per-write scan stays bounded. It stays well above the
+// replay's 100-step cap: only the newest captures can be replay steps, and a longer range must still refuse.
+const ROLLBACK_STORE_MAX_RECORDS = 400;
 
 const STORE_DIR_MODE = 0o700;
 const STORE_FILE_MODE = 0o600;
@@ -159,89 +164,48 @@ function readRecord(file: string): PreImageRecord | undefined {
   }
 }
 
-// Current stored byte usage of one session: the sum of live .bytes files. A
-// scan per capture keeps no index file that could disagree with the directory.
-function storedBytes(dir: string): number {
-  let entries: string[];
-  try {
-    entries = readdirSync(dir);
-  } catch {
-    return 0;
-  }
-  let total = 0;
-  for (const name of entries) {
-    if (!name.endsWith(".bytes")) {
-      continue;
-    }
-    // A crash between the .bytes and .json writes leaves an orphan .bytes
-    // file with no tracked stored record; it must not count against quota.
-    const record = readRecord(join(dir, `${name.slice(0, -".bytes".length)}.json`));
-    if (record === undefined || record.status !== "stored") {
-      continue;
-    }
-    try {
-      total += statSync(join(dir, name)).size;
-    } catch {
-      continue;
-    }
-  }
-  return total;
+function removeCapture(dir: string, correlationId: string): void {
+  rmSync(bytesPath(dir, correlationId), { force: true });
+  rmSync(join(dir, `${correlationId}.json`), { force: true });
 }
 
-// Evicts oldest-first until `needed` bytes fit under quota. Order comes from the
-// record's capturedAt (fallback: directory order). Eviction drops the .bytes file
-// and rewrites the record as evicted; the metadata stays so the plan can name it.
-function evictFor(dir: string, needed: number, quota: number): void {
-  let entries: string[];
-  try {
-    entries = readdirSync(dir).filter((name) => name.endsWith(".json")).sort();
-  } catch {
-    return;
-  }
-  const records: Array<{ readonly file: string; readonly record: PreImageRecord }> = [];
-  for (const name of entries) {
-    const rec = readRecord(join(dir, name));
-    if (rec !== undefined && rec.status === "stored") {
-      records.push({ file: join(dir, name), record: rec });
-    }
-  }
-  records.sort((a, b) => (a.record.capturedAt < b.record.capturedAt ? -1 : 1));
-  // Orphan .bytes files (crash between the .bytes and .json writes) have no
-  // tracked stored record, so the eviction loop below would never reach them.
-  // Remove them here so they are evictable instead of lingering forever.
-  const tracked = new Set(records.map(({ record }) => `${record.correlationId}.bytes`));
-  let orphanNames: string[];
-  try {
-    orphanNames = readdirSync(dir);
-  } catch {
-    orphanNames = [];
-  }
-  for (const name of orphanNames) {
-    if (!name.endsWith(".bytes") || tracked.has(name)) {
+// Makes room for one new capture holding `needed` bytes, in one pass over the directory (no index file that could
+// disagree with it). Past the record cap the oldest captures of any status are removed whole; then the oldest stored
+// ones give up their .bytes until `needed` fits under quota, keeping the metadata so the plan can name them. Orphan
+// .bytes files (a crash between the .bytes and .json writes) have no stored record and are removed.
+function makeRoom(dir: string, needed: number, quota: number): void {
+  const names = readdirSync(dir);
+  const records: Array<{ readonly correlationId: string; readonly record: PreImageRecord }> = [];
+  for (const name of names) {
+    if (!name.endsWith(".json")) {
       continue;
     }
-    try {
-      unlinkSync(join(dir, name));
-    } catch {
-      continue;
+    const record = readRecord(join(dir, name));
+    if (record !== undefined) {
+      records.push({ correlationId: name.slice(0, -".json".length), record });
     }
   }
-  let usage = storedBytes(dir);
-  for (const { file, record } of records) {
+  records.sort((a, b) => (a.record.capturedAt < b.record.capturedAt ? -1 : a.record.capturedAt > b.record.capturedAt ? 1 : 0));
+  for (const { correlationId } of records.splice(0, Math.max(0, records.length - ROLLBACK_STORE_MAX_RECORDS + 1))) {
+    removeCapture(dir, correlationId);
+  }
+  const stored = records.filter(({ record }) => record.status === "stored");
+  const tracked = new Set(stored.map(({ correlationId }) => `${correlationId}.bytes`));
+  for (const name of names) {
+    if (name.endsWith(".bytes") && !tracked.has(name)) {
+      rmSync(join(dir, name), { force: true });
+    }
+  }
+  let usage = 0;
+  for (const { correlationId } of stored) {
+    usage += statSync(bytesPath(dir, correlationId), { throwIfNoEntry: false })?.size ?? 0;
+  }
+  for (const { correlationId, record } of stored) {
     if (usage + needed <= quota) {
       break;
     }
-    try {
-      unlinkSync(bytesPath(dir, record.correlationId));
-    } catch {
-      continue;
-    }
-    const evicted: PreImageRecord = { ...record, status: "evicted" };
-    try {
-      writeFileAtomic(file, JSON.stringify(evicted));
-    } catch {
-      continue;
-    }
+    rmSync(bytesPath(dir, correlationId), { force: true });
+    writeFileAtomic(recordPath(dir, correlationId), JSON.stringify({ ...record, status: "evicted" } satisfies PreImageRecord));
     usage -= record.bytes;
   }
 }
@@ -269,6 +233,11 @@ export function capturePreImage(input: CaptureInput, now: string = new Date().to
   if (existing !== undefined) {
     return existing;
   }
+  const preImage =
+    input.existed && !input.tooLarge && input.preImage !== null && input.preImage.length <= ROLLBACK_FILE_MAX_BYTES
+      ? input.preImage
+      : null;
+  makeRoom(dir, preImage?.length ?? 0, maxBytesOverride ?? ROLLBACK_STORE_MAX_BYTES);
   if (!input.existed) {
     const created: PreImageRecord = {
       sessionId: input.sessionId,
@@ -283,7 +252,7 @@ export function capturePreImage(input: CaptureInput, now: string = new Date().to
     writeFileAtomic(file, JSON.stringify(created));
     return created;
   }
-  if (input.tooLarge || input.preImage === null || input.preImage.length > ROLLBACK_FILE_MAX_BYTES) {
+  if (preImage === null) {
     const skipped: PreImageRecord = {
       sessionId: input.sessionId,
       correlationId: input.correlationId,
@@ -297,10 +266,9 @@ export function capturePreImage(input: CaptureInput, now: string = new Date().to
     writeFileAtomic(file, JSON.stringify(skipped));
     return skipped;
   }
-  const bytes = input.preImage.length;
-  evictFor(dir, bytes, maxBytesOverride ?? ROLLBACK_STORE_MAX_BYTES);
-  const sha256 = createHash("sha256").update(input.preImage).digest("hex");
-  writeFileAtomic(bytesPath(dir, input.correlationId), input.preImage);
+  const bytes = preImage.length;
+  const sha256 = createHash("sha256").update(preImage).digest("hex");
+  writeFileAtomic(bytesPath(dir, input.correlationId), preImage);
   const stored: PreImageRecord = {
     sessionId: input.sessionId,
     correlationId: input.correlationId,

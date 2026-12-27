@@ -5,13 +5,15 @@ edits from pre-images captured before each write. The chain (`src/audit/checkpoi
 orders the replay; the pre-image store (`src/rollback/store.ts`) holds the past.
 The audit log never rolls back: every restore travels through the dispatcher as a
 new write, so replay writes are chained calls themselves, and the receipt is
-audited. Undo of undo works.
+audited. Undo of undo works for restores; a file a replay deleted has no
+pre-image, so a later replay stops at that delete.
 
 Capture is always on: the dispatcher snapshots the target's bytes before every
 admitted workspace write. A file over 8 MiB is recorded as too large and its step
 replays as unrestorable. A per-session quota (64 MiB) evicts the oldest captures
 first; an evicted step replays as unrestorable with its metadata kept, so the
-plan names it instead of hiding it. A write that creates its file records no
+plan names it instead of hiding it. A session keeps at most 400 captures; the
+oldest are removed. A write that creates its file records no
 bytes: replay deletes the file instead of restoring it.
 
 ## Commands
@@ -54,6 +56,9 @@ invocation with a fresh plan.
 | `write` over an existing file, pre-image stored | Restore the stored bytes through the dispatcher (policy, locks, credentials, audit, and fresh pre-images apply), conditional on the content the file was verified to hold. |
 | `write` that created its file | Delete the file under the workspace guards (canonicalize, credential check, session lock, unlink). An already-absent target counts as done. |
 | `write` with no, oversized, evicted, or unreadable pre-image | Unrestorable: the walk stops here. |
+| `write` whose correlation id another write in the chain also used | Unrestorable (the pre-image is ambiguous): the walk stops here. |
+| A `rollback` call itself (dry run, refusal or execution) | Skipped: its restores and deletes are recorded on their own. |
+| A file a replay deleted | No pre-image: the walk stops here. |
 | Any other tool (`exec`, `read`, `list`, `status`, `retry`) | No inverse: the walk stops here. |
 
 Before any step changes a file, replay checks that the file still holds what the

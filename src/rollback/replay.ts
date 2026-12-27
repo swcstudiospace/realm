@@ -4,11 +4,13 @@
 // classifies every record: a write with a stored pre-image restores bytes, a write
 // that created its file deletes it, and anything else (exec, read, list, status,
 // retry, a write with no/expired/oversized pre-image) is unrestorable and ends the
-// walk. Execution replays the restorable prefix in order and stops at the first
+// walk. The audit pair around a rollback call itself changes no file and is skipped.
+// Execution replays the restorable prefix in order and stops at the first
 // failure or the first unrestorable step, emitting a receipt that names done,
 // blockedAt, and pending. The audit ledger never rolls back: replay writes travel
 // through the dispatcher, so each restore is itself a chained call (undo of undo
-// works), and delete steps write their own admission/result lines.
+// works). Delete steps write their own admission/result pair, which chains as a
+// pathed rollback record: a delete has no pre-image, so a later replay stops there.
 //
 // The plan carries a digest. Execution re-derives the plan and refuses when the
 // digest differs (ROLLBACK_REFUSED): a write between plan and execute changes the
@@ -26,7 +28,7 @@ import type { AuditEntryInput } from "../audit/log.js";
 import { verifyAnchorRecord } from "../audit/anchor.js";
 import { checkAuditFile } from "../audit/chain.js";
 import {
-  anchorJobsOf,
+  anchorJobsOfKind,
   readCheckpointRecords,
   verifyCheckpointChain,
   writeCallDigestOf,
@@ -131,6 +133,11 @@ function canonicalJson(value: unknown): string {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
 }
 
+// The call digest of the audit pair around a rollback call (dry run, refusal or execution): it names no path, so its
+// canonical payload is the tool name alone. What such a call changed is chained on its own (restore writes, delete pairs),
+// so the plan walks past it. A delete step's record carries a path, has another digest, and still ends the walk.
+const OUTER_ROLLBACK_CALL = createHash("sha256").update(canonicalJson({ tool: "rollback" }), "utf8").digest("hex");
+
 function planDigestOf(plan: Omit<RollbackPlan, "digest">): string {
   return createHash("sha256").update(canonicalJson(plan), "utf8").digest("hex");
 }
@@ -159,7 +166,19 @@ export function planRollback(input: PlanInput): RollbackPlan {
   // ignored: the chain may have grown between verification and this read, and
   // only the verified prefix authorizes execution.
   const inRange = records.filter((record) => record.seq > input.toSeq && record.seq <= headSeq).sort((a, b) => b.seq - a.seq);
+  // The correlation id is caller supplied and keys the pre-image, and the capture precedes the write: a second write record
+  // under one id, of any outcome and anywhere in the chain, means the stored capture may belong to the other call.
+  const writeIds = new Set<string>();
+  const reusedIds = new Set<string>();
+  for (const record of records) {
+    if (record.seq <= headSeq && record.tool === "write") {
+      (writeIds.has(record.correlationId) ? reusedIds : writeIds).add(record.correlationId);
+    }
+  }
   for (const record of inRange) {
+    if (record.tool === "rollback" && record.call === OUTER_ROLLBACK_CALL) {
+      continue;
+    }
     if (blockedAt !== null) {
       pending.push(record.seq);
       continue;
@@ -176,13 +195,22 @@ export function planRollback(input: PlanInput): RollbackPlan {
       };
       continue;
     }
+    if (reusedIds.has(record.correlationId)) {
+      blockedAt = {
+        seq: record.seq,
+        correlationId: record.correlationId,
+        tool: record.tool,
+        reason: "pre-image ambiguous: more than one write used this correlation id",
+      };
+      continue;
+    }
     const pre = readPreImage(input.stateDir, input.sessionId, record.correlationId);
     if (pre === undefined) {
       blockedAt = {
         seq: record.seq,
         correlationId: record.correlationId,
         tool: record.tool,
-        reason: "no pre-image: the call predates capture",
+        reason: "no pre-image: the call predates capture, or its record was pruned",
       };
       continue;
     }
@@ -256,10 +284,12 @@ function auditedSha256Of(deps: ReplayDeps, path: string, callDigest: string): st
 
 // Deletes a created file under the workspace guards: canonicalize in write mode,
 // credential check, session lock, verify the file is still what the audited write
-// created, unlink, release. An already-absent target is done (idempotent replay).
+// created, unlink inside an admission/result pair, release. The pair is what puts the
+// delete on the checkpoint chain. An already-absent target is done (idempotent replay).
 // Returns a reason when the file changed since the audited write and was left in
 // place; every failure throws a RealmError.
-function deleteCreated(deps: ReplayDeps, sessionId: string, path: string, callDigest: string): string | undefined {
+function deleteCreated(deps: ReplayDeps, sessionId: string, step: ReplayStep, callDigest: string): string | undefined {
+  const { path, correlationId } = step;
   const gate = deps.mutationGate();
   if (gate.outcome === "refused") {
     throw makeRealmError(gate.code);
@@ -274,7 +304,15 @@ function deleteCreated(deps: ReplayDeps, sessionId: string, path: string, callDi
     if (auditedSha256Of(deps, path, callDigest) === undefined) {
       return STATE_MISMATCH_REASON;
     }
-    unlinkSync(resolved.realPath);
+    const line = { sessionId, tool: "rollback" as const, path, correlationId };
+    deps.audit({ ...line, outcome: "ok", phase: "admission" });
+    try {
+      unlinkSync(resolved.realPath);
+    } catch (error: unknown) {
+      deps.audit({ ...line, outcome: "ROLLBACK_REFUSED", phase: "result" });
+      throw error;
+    }
+    deps.audit({ ...line, outcome: "ok", phase: "result" });
     return undefined;
   } finally {
     deps.locks.release(handle);
@@ -340,11 +378,12 @@ function emitReceipt(input: ExecuteInput, plan: RollbackPlan, receipt: Omit<Roll
 // authority); an anchored job with a missing audit file is a mismatch and
 // refuses. Superseded jobs' records are verified too: a superseded pending
 // record was never published, but its root still commits to its prefix, and
-// tampering anywhere it covers must refuse either way.
+// tampering anywhere it covers must refuse either way. Only "audit" jobs commit to a
+// log prefix: a cadence job's root is an event digest, so those are not verified here.
 export function assertRollbackAuditVerified(input: PlanInput): void {
   let jobs: AnchorJob[];
   try {
-    jobs = anchorJobsOf(input.stateDir, input.sessionId);
+    jobs = anchorJobsOfKind(input.stateDir, input.sessionId, "audit");
   } catch {
     throw makeRealmError("SCHEMA_INVALID");
   }
@@ -404,8 +443,31 @@ export async function executeRollback(input: ExecuteInput): Promise<RollbackRece
       planDigest: plan.digest,
       done,
       blockedAt,
-      pending: [...plan.steps.slice(done.length + 1).map((step) => step.seq), ...plan.pending],
+      pending: [...plan.steps.slice(done.length).filter((step) => step.seq !== blockedAt.seq).map((step) => step.seq), ...plan.pending],
     });
+  const unreadable = (step: ReplayStep): BlockedStep => ({
+    seq: step.seq,
+    correlationId: step.correlationId,
+    tool: "write",
+    reason: "pre-image unreadable at execute time",
+  });
+  // Every restore's bytes are read before the first mutation: each restore captures its own pre-image, and a store at
+  // quota evicts the oldest captures first, which newest-first replay needs last. The store quota bounds the memory.
+  const preImages = new Map<number, Buffer>();
+  for (const step of plan.steps) {
+    if (step.kind !== "restore") {
+      continue;
+    }
+    try {
+      const bytes = readPreImageBytes(input.stateDir, input.sessionId, step.correlationId);
+      if (bytes === null) {
+        return fail(unreadable(step));
+      }
+      preImages.set(step.seq, bytes);
+    } catch (error: unknown) {
+      return fail({ ...unreadable(step), reason: error instanceof Error ? error.message : "unknown failure" });
+    }
+  }
   for (const step of plan.steps) {
     try {
       const callDigest = callDigests.get(`${String(step.seq)}:${step.correlationId}`);
@@ -413,14 +475,9 @@ export async function executeRollback(input: ExecuteInput): Promise<RollbackRece
         return fail({ seq: step.seq, correlationId: step.correlationId, tool: "write", reason: "audited write record unreadable at execute time" });
       }
       if (step.kind === "restore") {
-        const bytes = readPreImageBytes(input.stateDir, input.sessionId, step.correlationId);
-        if (bytes === null) {
-          return fail({
-            seq: step.seq,
-            correlationId: step.correlationId,
-            tool: "write",
-            reason: "pre-image unreadable at execute time",
-          });
+        const bytes = preImages.get(step.seq);
+        if (bytes === undefined) {
+          return fail(unreadable(step));
         }
         // Fresh call id: the replay write is a new call that joins its own
         // audit pair. The step's original id stays on the plan for the join
@@ -431,18 +488,10 @@ export async function executeRollback(input: ExecuteInput): Promise<RollbackRece
         }
         await restoreBytes(input.deps, step.path, bytes, newCorrelationId(), current);
       } else {
-        const mismatch = deleteCreated(input.deps, input.sessionId, step.path, callDigest);
+        const mismatch = deleteCreated(input.deps, input.sessionId, step, callDigest);
         if (mismatch !== undefined) {
           return fail({ seq: step.seq, correlationId: step.correlationId, tool: "write", reason: mismatch });
         }
-        input.deps.audit({
-          sessionId: input.sessionId,
-          tool: "rollback",
-          outcome: "ok",
-          phase: "result",
-          path: step.path,
-          correlationId: step.correlationId,
-        });
       }
       done.push({ seq: step.seq, kind: step.kind });
     } catch (error: unknown) {

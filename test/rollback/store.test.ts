@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -111,6 +111,40 @@ void test("eviction drops the oldest bytes first and keeps the metadata", (t) =>
   assert.equal(readPreImageBytes(stateDir, SESSION, "old"), null);
   const fresh = readPreImage(stateDir, SESSION, "new");
   assert.equal(fresh?.status, "stored");
+});
+
+void test("the record cap removes the oldest captures of any status, bytes included", (t) => {
+  const stateDir = makeState(t);
+  const dir = join(stateDir, "rollback", SESSION);
+  mkdirSync(dir, { recursive: true });
+  // Seeded directly: 500 real captures would fsync a thousand times.
+  for (let index = 0; index < 500; index += 1) {
+    const correlationId = `seed-${String(index).padStart(3, "0")}`;
+    const status = index % 2 === 0 ? "stored" : "created";
+    writeFileSync(
+      join(dir, `${correlationId}.json`),
+      JSON.stringify({
+        sessionId: SESSION,
+        correlationId,
+        path: "doc.txt",
+        existed: status === "stored",
+        status,
+        bytes: status === "stored" ? 1 : 0,
+        sha256: null,
+        capturedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      }),
+    );
+    if (status === "stored") {
+      writeFileSync(join(dir, `${correlationId}.bytes`), "x");
+    }
+  }
+  capturePreImage({ stateDir, sessionId: SESSION, correlationId: "latest", path: "doc.txt", preImage: Buffer.from("new"), existed: true, tooLarge: false });
+  assert.equal(readdirSync(dir).filter((name) => name.endsWith(".json")).length, 400);
+  assert.equal(readPreImage(stateDir, SESSION, "seed-000"), undefined);
+  assert.equal(existsSync(join(dir, "seed-000.bytes")), false);
+  assert.equal(readPreImage(stateDir, SESSION, "seed-499")?.status, "created");
+  assert.deepEqual(readPreImageBytes(stateDir, SESSION, "seed-498"), Buffer.from("x"));
+  assert.deepEqual(readPreImageBytes(stateDir, SESSION, "latest"), Buffer.from("new"));
 });
 
 void test("a missing capture reads as undefined and its bytes as null", (t) => {
