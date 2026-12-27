@@ -95,6 +95,8 @@ export interface HarnessOptions {
   // The substrate endpoint the dispatcher's lessons_search source "substrate" runs
   // against (Phase 97). Absent, that source refuses POLICY_DENIED (not configured).
   readonly substrate?: SubstrateConfig;
+  // Passed through to the dispatcher's phase path scope seam. Absent, no phase scope applies.
+  readonly admitPath?: (relPath: string) => void;
 }
 
 // A lock table that reports each probe of isHeldBy. The workspace write probes twice: once before its
@@ -236,6 +238,7 @@ export function makeHarness(t: TestContext, options: HarnessOptions = {}): Harne
     ...(options.onAuditLine !== undefined ? { onAuditLine: options.onAuditLine } : {}),
     ...(options.heal !== undefined ? { heal: options.heal } : {}),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
+    ...(options.admitPath !== undefined ? { admitPath: options.admitPath } : {}),
     ...(options.gitRunner === undefined
       ? {}
       : {

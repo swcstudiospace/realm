@@ -9,6 +9,7 @@ import { makeRealmError } from "../core/errors.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { Logger } from "../observe/logger.js";
 import { executeRollback, planRollback } from "../rollback/replay.js";
+import type { CallLease } from "../tools/dispatch.js";
 import type { ControlId, ControlReply } from "./channel.js";
 import { enqueueRollbackReceiptDigest, refusalReply } from "./seams.js";
 import type { ResolvedSelection } from "./sessions.js";
@@ -20,8 +21,9 @@ export interface RollbackMethodContext {
   // Resolves a session id to the pseudonym its anchored digests are published under; absent, the enqueue is skipped.
   readonly pseudonymOf: ((sessionId: string) => string | undefined) | undefined;
   // Refuses (throws) when the session's lease fence does not admit a mutating call (Realm 20 E5), given the fencing token the
-  // frame presented (undefined when it carried none); absent, nothing is checked.
-  readonly fenceGuard?: (sessionId: string, fence: number | undefined, correlationId: string) => void;
+  // frame presented (undefined when it carried none), and returns the admitted lease so the replay can ask it again before
+  // each step; absent, nothing is checked.
+  readonly fenceGuard?: (sessionId: string, fence: number | undefined, correlationId: string) => CallLease | undefined;
 }
 
 export interface RollbackFrame {
@@ -76,7 +78,7 @@ export async function rollbackExecuteReply(
   }
   const correlationId = newCorrelationId();
   try {
-    context.fenceGuard?.(resolved.sessionId, rollback?.fence, correlationId);
+    const lease = context.fenceGuard?.(resolved.sessionId, rollback?.fence, correlationId);
     const receipt = await executeRollback({
       stateDir: context.stateDir,
       sessionId: resolved.sessionId,
@@ -89,8 +91,13 @@ export async function rollbackExecuteReply(
         audit: (line) => {
           appendAudit(context.stateDir, line);
         },
-        mutationGate: () => entry.handle.controller.mutationGate(),
-        dispatcherCall: (tool, callId) => entry.handle.dispatcher.call(tool, { correlationId: callId }),
+        // Delete steps ask the gate, so the lease is asked there too; restore steps carry it into their write.
+        mutationGate: () => {
+          lease?.recheck();
+          return entry.handle.controller.mutationGate();
+        },
+        dispatcherCall: (tool, callId) =>
+          entry.handle.dispatcher.call(tool, { correlationId: callId, ...(lease === undefined ? {} : { lease }) }),
       },
     });
     // Feature 9 (event-driven, not cadence-polled): a returned receipt enqueues its digest on this session's ledger. Enqueue

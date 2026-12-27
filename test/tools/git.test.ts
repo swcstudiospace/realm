@@ -716,3 +716,80 @@ void test("a rejected push does not move the tracking ref", async (t) => {
   assert.equal((await executeGitCall(deps, { op: "push" })).exitCode, 1);
   assert.ok(!runs.some((argv) => argv[0] === "update-ref"));
 });
+
+void test("a phase path scope holds git to paths inside it and refuses whole-tree operations", async (t) => {
+  const h = makeHarness(t, {
+    gitRunner: fakeRunner({}),
+    admitPath: (relPath) => {
+      if (relPath !== "sub" && !relPath.startsWith("sub/")) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+    },
+  });
+  for (const call of [
+    { git: { op: "status" } },
+    { git: { op: "checkout", name: "main" } },
+    { git: { op: "pull" } },
+    { git: { op: "diff", path: "doc.txt" } },
+    { git: { op: "add", paths: ["sub/a", "doc.txt"] } },
+  ]) {
+    assert.deepEqual(await h.dispatcher.call(call), refusal("git", "POLICY_DENIED", false), JSON.stringify(call));
+  }
+  assert.deepEqual(await h.dispatcher.call({ git: { op: "add", paths: [":!sub/a"] } }), refusal("git", "SCHEMA_INVALID", false));
+  assert.deepEqual(h.gitRuns, [], "a refused call runs no git");
+  const allowed = await h.dispatcher.call({ git: { op: "add", paths: ["sub/a"] } });
+  assert.equal(allowed.outcome, "done");
+});
+
+void test("a lease lost before a git subprocess stops the call", async (t) => {
+  const h = makeHarness(t, { gitRunner: fakeRunner({}) });
+  let checks = 0;
+  const outcome = await h.dispatcher.call(
+    { git: { op: "add", paths: ["doc.txt"] } },
+    {
+      lease: {
+        recheck: () => {
+          checks += 1;
+          if (checks > 1) {
+            throw makeRealmError("LEASE_STALE_TOKEN");
+          }
+        },
+        remainingMs: () => undefined,
+      },
+    },
+  );
+  assert.equal(outcome.outcome === "refused" ? outcome.code : outcome.outcome, "LEASE_STALE_TOKEN");
+  assert.deepEqual(
+    h.gitRuns,
+    [["--literal-pathspecs", "ls-files", "-z", "--modified", "--deleted", "--others", "--exclude-standard", "--", "doc.txt"]],
+    "the add never runs",
+  );
+});
+
+void test("a phase path scope leaves history and branch listing open", async (t) => {
+  const h = makeHarness(t, {
+    gitRunner: fakeRunner({}),
+    admitPath: (relPath) => {
+      if (relPath !== "sub") {
+        throw makeRealmError("POLICY_DENIED");
+      }
+    },
+  });
+  for (const op of ["log", "branch_list"] as const) {
+    assert.equal((await h.dispatcher.call({ git: { op } })).outcome, "done", op);
+  }
+});
+
+void test("a phase scope that admits the workspace root limits no git operation, and a broken scope check runs no git", async (t) => {
+  const open = makeHarness(t, { gitRunner: fakeRunner({}), admitPath: () => undefined });
+  assert.equal((await open.dispatcher.call({ git: { op: "status" } })).outcome, "done");
+
+  const broken = makeHarness(t, {
+    gitRunner: fakeRunner({}),
+    admitPath: () => {
+      throw new TypeError("scope unavailable");
+    },
+  });
+  await assert.rejects(broken.dispatcher.call({ git: { op: "status" } }), TypeError);
+  assert.deepEqual(broken.gitRuns, []);
+});
