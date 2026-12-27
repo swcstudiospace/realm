@@ -12,7 +12,7 @@
 // `now` and `newCorrelationId`.
 
 import { Buffer } from "node:buffer";
-import { constants, mkdirSync, realpathSync, rmdirSync, rmSync } from "node:fs";
+import { constants, mkdirSync, rmdirSync, rmSync } from "node:fs";
 import { lstat, open, readdir, realpath, stat, type FileHandle } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { makeRealmError, RealmError } from "../core/errors.js";
@@ -26,6 +26,7 @@ import {
   HostRefusal,
   isSshForcedPath,
   MAX_FILE_BYTES,
+  mergeDirs,
   ownedPart,
   planRecipe,
   receiptDirPaths,
@@ -184,6 +185,8 @@ export interface HostPlan {
   // The receipt entries Realm owns after an install.
   readonly entries: readonly ReceiptEntry[];
   readonly prior: ReceiptRead | null;
+  // What the prior receipt owns on disk now; a pending receipt carries it until the install finishes.
+  readonly owned: readonly ReceiptEntry[];
 }
 
 // A change without its content: what dry runs, logs and the CLI may show.
@@ -210,15 +213,9 @@ function bounded<T>(ctx: HostEngineContext, work: Promise<T>): Promise<T> {
   return withTimeout(work, ctx.readTimeoutMs, "TOOL_TIMEOUT");
 }
 
-// A symlinked directory component can be fixed by naming its real path as the home. A symlinked final file cannot: the file
-// is not a home, so its refusal carries no --config-home hint.
-async function symlinkRefusal(ctx: HostEngineContext, path: string, leaf: boolean): Promise<HostRefusal> {
-  if (leaf) {
-    return new HostRefusal("symlink");
-  }
-  const real = (await bounded(ctx, ctx.reader.realpath(path))) ?? path;
-  return new HostRefusal("symlink", `use --config-home ${real}`);
-}
+// The home itself is already resolved, so a symlinked directory below it has no --config-home remedy: naming its target
+// would apply the same relative path a second time. A symlinked final file gets no hint.
+const SYMLINKED_DIR_FIX = "replace the symlinked directory with a real one";
 
 // Reads the regular file at home/rel, walking each directory with lstat so a symlink anywhere below the home
 // is refused. Existing directories seen on the way are added to `dirs`. null: the file does not exist.
@@ -237,7 +234,7 @@ export async function readHostFile(
       return null;
     }
     if (info.isSymbolicLink) {
-      throw await symlinkRefusal(ctx, current, false);
+      throw new HostRefusal("symlink", SYMLINKED_DIR_FIX);
     }
     if (!info.isDirectory) {
       throw new HostRefusal("foreign-content");
@@ -253,7 +250,7 @@ export async function readHostFile(
     return null;
   }
   if (info.isSymbolicLink) {
-    throw await symlinkRefusal(ctx, target, true);
+    throw new HostRefusal("symlink");
   }
   if (!info.isFile) {
     throw new HostRefusal("foreign-content");
@@ -277,7 +274,7 @@ async function listCreatedDir(ctx: HostEngineContext, home: string, rel: string)
       return undefined;
     }
     if (info.isSymbolicLink) {
-      throw await symlinkRefusal(ctx, current, false);
+      throw new HostRefusal("symlink", SYMLINKED_DIR_FIX);
     }
     if (!info.isDirectory) {
       return undefined;
@@ -298,7 +295,37 @@ function summarizeChange(change: PlannedChange): ChangeSummary {
 }
 
 function emptyPlan(request: HostOperationRequest, prior: ReceiptRead | null): HostPlan {
-  return { op: request.op, hostId: request.hostId, recipeKind: request.recipe?.kind ?? null, configHome: null, changes: [], entries: [], prior };
+  return { op: request.op, hostId: request.hostId, recipeKind: request.recipe?.kind ?? null, configHome: null, changes: [], entries: [], prior, owned: [] };
+}
+
+// A pending receipt names what an install meant to write (`recorded`) and what the receipt before it owned
+// (`previous`). Per path, the entry whose owned part is on disk is the one Realm owns now. The directories either
+// entry created are kept.
+function ownedOnDisk(
+  recipe: InstallRecipe,
+  files: ReadonlyMap<string, string | null>,
+  recorded: readonly ReceiptEntry[],
+  previous: readonly ReceiptEntry[],
+): readonly ReceiptEntry[] {
+  if (previous.length === 0) {
+    return recorded;
+  }
+  const onDisk = (entry: ReceiptEntry): boolean => {
+    const content = files.get(entry.path) ?? null;
+    return content !== null && ownedPart(recipe, content, entry.ownedSha256).sha256 === (entry.ownedSha256 ?? entry.afterSha256);
+  };
+  const unmatched = new Map(previous.map((entry) => [entry.path, entry]));
+  const merged = recorded.map((entry) => {
+    const before = unmatched.get(entry.path);
+    if (before === undefined) {
+      return entry;
+    }
+    unmatched.delete(entry.path);
+    const kept = !onDisk(entry) && onDisk(before) ? before : entry;
+    const createdDirs = mergeDirs([...(entry.createdDirs ?? []), ...(before.createdDirs ?? [])]);
+    return createdDirs.length === 0 ? kept : { ...kept, createdDirs };
+  });
+  return [...merged, ...unmatched.values()];
 }
 
 // Resolves the home and reads every file the recipe and the receipt name. Nothing is written.
@@ -333,7 +360,9 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
   const homeInput = uninstall && prior !== null ? prior.receipt.configHome : request.home;
   const home = await bounded(ctx, ctx.reader.realpath(homeInput));
   const homeInfo = home === null ? null : await bounded(ctx, ctx.reader.lstat(home));
-  const priorEntries = prior?.receipt.entries ?? [];
+  const recorded = prior?.receipt.entries ?? [];
+  const previous = prior?.receipt.priorEntries ?? [];
+  const named = previous.length === 0 ? recorded : [...recorded, ...previous];
   const files = new Map<string, string | null>();
   const dirs = new Set<string>([""]);
   const listings = new Map<string, readonly string[]>();
@@ -343,15 +372,17 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
     if (!uninstall) {
       throw new HostRefusal("config-home-missing");
     }
-    for (const path of recipeTargetPaths(recipe, "uninstall", [], priorEntries)) {
+    for (const path of recipeTargetPaths(recipe, "uninstall", [], named)) {
       files.set(path, null);
     }
-    const changes = planRecipe(recipe, { operation: "uninstall", files, dirs, listings, receipt: priorEntries, bundle: [] }).changes;
-    return { op: request.op, hostId: request.hostId, recipeKind: recipe.kind, configHome: homeInput, changes, entries: [], prior };
+    const owned = ownedOnDisk(recipe, files, recorded, previous);
+    const changes = planRecipe(recipe, { operation: "uninstall", files, dirs, listings, receipt: owned, bundle: [] }).changes;
+    return { op: request.op, hostId: request.hostId, recipeKind: recipe.kind, configHome: homeInput, changes, entries: [], prior, owned };
   }
-  for (const path of recipeTargetPaths(recipe, request.op, request.bundle, priorEntries)) {
+  for (const path of recipeTargetPaths(recipe, request.op, request.bundle, named)) {
     files.set(path, await readHostFile(ctx, home, path, dirs));
   }
+  const priorEntries = ownedOnDisk(recipe, files, recorded, previous);
 
   // Legacy-home supersede (ssh-forced-command only): a prior receipt under the old
   // ".ssh" home names the same absolute file as the new install home when every
@@ -427,6 +458,11 @@ export async function planHostOperation(request: HostOperationRequest, ctx: Host
     changes: plan.changes,
     entries,
     prior,
+    // A superseded legacy home recorded the forced line relative to itself; a pending receipt is relative to the new home.
+    owned:
+      supersedeForcedAbsPath !== null && recipe.kind === "ssh-forced-command"
+        ? priorEntries.map((entry) => (isSshForcedPath(entry.path, recipe.file) ? { ...entry, path: recipe.file } : entry))
+        : priorEntries,
   };
 }
 
@@ -479,7 +515,7 @@ function realParentOrRefuse(home: string, rel: string, create: boolean): boolean
       continue;
     }
     if (stats.isSymbolicLink()) {
-      throw new HostRefusal("symlink", `use --config-home ${realpathSync(current)}`);
+      throw new HostRefusal("symlink", SYMLINKED_DIR_FIX);
     }
     if (!stats.isDirectory()) {
       throw new HostRefusal("foreign-content");
@@ -534,6 +570,7 @@ function buildReceipt(plan: HostPlan, state: Receipt["state"], createdAt: string
     configHome: plan.configHome,
     createdAt,
     entries: plan.entries,
+    ...(state === "pending" && plan.owned.length > 0 ? { priorEntries: plan.owned } : {}),
   };
 }
 
@@ -615,14 +652,29 @@ function writeChanges(plan: HostPlan, ctx: HostEngineContext, createdAt: string)
   let receiptSha = plan.prior?.sha256 ?? null;
   if (plan.op === "install") {
     receiptSha = writeReceipt(ctx.stateDir, buildReceipt(plan, "pending", createdAt), { expectedPriorSha256: receiptSha });
-    ctx.stageHook?.("after-pending-receipt", "");
   }
-  for (const change of plan.changes) {
-    if (change.action === "noop") {
-      continue;
+  try {
+    if (plan.op === "install") {
+      ctx.stageHook?.("after-pending-receipt", "");
     }
-    applyChange(home, change);
-    ctx.stageHook?.("after-change", change.path);
+    for (const change of plan.changes) {
+      if (change.action === "noop") {
+        continue;
+      }
+      applyChange(home, change);
+      ctx.stageHook?.("after-change", change.path);
+    }
+  } catch (error: unknown) {
+    // An upgrade that changed nothing leaves the receipt it found. Only the disk proves that: a write can fail after
+    // its rename landed.
+    if (
+      plan.op === "install" &&
+      plan.prior !== null &&
+      plan.changes.every((change) => change.action === "noop" || observeSha256(join(home, change.path)) === change.beforeSha256)
+    ) {
+      writeReceipt(ctx.stateDir, plan.prior.receipt, { expectedPriorSha256: receiptSha });
+    }
+    throw error;
   }
   if (plan.op === "install") {
     return writeReceipt(ctx.stateDir, buildReceipt(plan, "installed", createdAt), { expectedPriorSha256: receiptSha });

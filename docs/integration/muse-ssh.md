@@ -139,6 +139,11 @@ server configuration or a global forced command.
    is not on it). The forced command runs in a shell, so these paths and
    the workspace may hold only letters, digits and `_ / . , : = @ % + -`.
    An interactive agent needs a terminal, so the line does not refuse pty.
+   A wrapper script for the agent is followed to its target only when its
+   `exec` line passes nothing but `"$@"`. Installing again with another key
+   replaces the earlier line, so the old key loses access. The install
+   refuses as `foreign-content` when a line Realm does not own already holds
+   the key, whatever its options.
 4. Pin form by hand: the installer writes only the explicit form, so a
    pin-form deployment is a hand-written line in `authorized_keys`:
 

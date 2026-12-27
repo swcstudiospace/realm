@@ -72,6 +72,8 @@ export interface Receipt {
   readonly configHome: string;
   readonly createdAt: string;
   readonly entries: readonly ReceiptEntry[];
+  // Pending only: what the receipt before this install owned, so an upgrade that did not finish is still recognised.
+  readonly priorEntries?: readonly ReceiptEntry[];
 }
 
 export interface ReceiptRead {
@@ -125,7 +127,7 @@ function parseSettingsSupersede(value: unknown, recipeKind: string): SettingsSup
   }
   return { priorOwner, priorHostArg };
 }
-const RECEIPT_KEYS = ["schemaVersion", "hostId", "recipeKind", "state", "configHome", "createdAt", "entries"];
+const RECEIPT_KEYS = ["schemaVersion", "hostId", "recipeKind", "state", "configHome", "createdAt", "entries", "priorEntries"];
 
 function reject(): never {
   throw new SchemaInvalidError("host receipt is not valid");
@@ -239,6 +241,7 @@ export function parseReceipt(text: string): Receipt {
   const configHome = obj["configHome"];
   const createdAt = obj["createdAt"];
   const entries = obj["entries"];
+  const priorEntries = obj["priorEntries"];
   if (
     obj["schemaVersion"] !== 1 ||
     typeof hostId !== "string" ||
@@ -253,7 +256,8 @@ export function parseReceipt(text: string): Receipt {
     typeof createdAt !== "string" ||
     !TIMESTAMP.test(createdAt) ||
     !Array.isArray(entries) ||
-    entries.length > MAX_ENTRIES
+    entries.length > MAX_ENTRIES ||
+    (priorEntries !== undefined && (state !== "pending" || !Array.isArray(priorEntries) || priorEntries.length > MAX_ENTRIES))
   ) {
     return reject();
   }
@@ -265,6 +269,7 @@ export function parseReceipt(text: string): Receipt {
     configHome,
     createdAt,
     entries: entries.map((entry: unknown) => parseEntry(entry, recipeKind)),
+    ...(Array.isArray(priorEntries) ? { priorEntries: priorEntries.map((entry: unknown) => parseEntry(entry, recipeKind)) } : {}),
   };
 }
 
@@ -295,6 +300,7 @@ export function serializeReceipt(receipt: Receipt): string {
     configHome: receipt.configHome,
     createdAt: receipt.createdAt,
     entries: receipt.entries.map(entryRecord),
+    ...(receipt.priorEntries === undefined ? {} : { priorEntries: receipt.priorEntries.map(entryRecord) }),
   };
   return `${JSON.stringify(record, null, 2)}\n`;
 }

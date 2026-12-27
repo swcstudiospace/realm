@@ -78,6 +78,17 @@ void test("agent-path: exec with an argument-taking flag and a later literal hop
   assert.equal(resolveAgentPath(join(wrapperBin, "skipped"), []), launcher);
 });
 
+void test("agent-path: an exec line that passes more than the caller's arguments keeps the wrapper", () => {
+  const base = fixtureDir();
+  const interpreter = executable(join(base, "real"), "interpreter", "#!/bin/sh\nexit 0\n");
+  const bin = join(base, "bin");
+  const tails = ['MUSE_HOME=/x muse "$@"', '-m muse "$@"', '/opt/muse/real.sh "$@"', '"$@" --flag'];
+  for (const [index, tail] of tails.entries()) {
+    const wrapper = executable(bin, `muse-${String(index)}`, `#!/bin/sh\nexec ${interpreter} ${tail}\n`);
+    assert.equal(resolveAgentPath(wrapper, []), wrapper, tail);
+  }
+});
+
 void test("agent-path: an unresolvable agent refuses fail-closed", () => {
   const base = fixtureDir();
   const bin = join(base, "bin");

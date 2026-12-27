@@ -815,7 +815,8 @@ function planTextUninstall(recipe: Extract<InstallRecipe, { kind: "text-block" }
     return refuse("drifted");
   }
   let head = current.slice(0, location.beginStart);
-  if (entry.separatorAdded === true) {
+  // Text appended after the block needs the separator: without it the two foreign lines join.
+  if (entry.separatorAdded === true && location.endEnd === current.length) {
     if (head.endsWith("\r\n")) {
       head = head.slice(0, -2);
     } else if (head.endsWith("\n")) {
@@ -908,7 +909,7 @@ function planBundleInstall(recipe: Extract<InstallRecipe, { kind: "bundle-copy" 
   return { changes, entries };
 }
 
-function mergeDirs(dirs: readonly (readonly string[])[]): string[][] {
+export function mergeDirs(dirs: readonly (readonly string[])[]): string[][] {
   const seen = new Set<string>();
   const out: string[][] = [];
   for (const segments of dirs) {
@@ -1100,11 +1101,15 @@ function planSshForcedInstall(recipe: SshForcedRecipe, state: PlanState): Recipe
     (entry) => entry.kind === "ssh-forced-command" && isSshForcedPath(entry.path, file),
   );
   const lines = current === null ? [] : sshLines(current);
-  const matches = lines.filter((candidate) => sshLineKeyId(candidate.text) === rendered.keyId);
+  // sshd takes the first line that holds the key, whatever its options and spacing, so any non-comment line carrying the
+  // blob as a field counts: a false match only refuses.
+  const blob = rendered.keyId.slice(rendered.keyId.indexOf(" ") + 1);
+  const matches = lines.filter(({ text }) => !text.trimStart().startsWith("#") && text.split(/[ \t]+/).includes(blob));
   if (matches.length > 1) {
     throw new HostRefusal("foreign-content");
   }
-  const owned = matches[0];
+  // With no line for this key, the line the receipt owns (another key's) is replaced, so a rotated-out key keeps no access.
+  const owned = matches[0] ?? (prior === undefined ? undefined : lines.find(({ text }) => sha256Text(text) === prior.ownedSha256));
   if (owned !== undefined && current !== null) {
     if (owned.text === rendered.line) {
       if (prior !== undefined && prior.ownedSha256 === desiredHash) {
@@ -1201,19 +1206,20 @@ function planSshForcedUninstall(recipe: SshForcedRecipe, state: PlanState): Reci
   if (located === undefined) {
     throw new HostRefusal("drifted");
   }
-  let head = current.slice(0, located.start);
-  if (entryRef.separatorAdded === true) {
-    if (head.endsWith("\r\n")) {
-      head = head.slice(0, -2);
-    } else if (head.endsWith("\n")) {
-      head = head.slice(0, -1);
-    }
-  }
   let tail = current.slice(located.end);
   if (tail.startsWith("\r\n")) {
     tail = tail.slice(2);
   } else if (tail.startsWith("\n")) {
     tail = tail.slice(1);
+  }
+  let head = current.slice(0, located.start);
+  // A line appended after Realm's needs the separator: without it the two foreign lines join.
+  if (entryRef.separatorAdded === true && tail === "") {
+    if (head.endsWith("\r\n")) {
+      head = head.slice(0, -2);
+    } else if (head.endsWith("\n")) {
+      head = head.slice(0, -1);
+    }
   }
   const after = head + tail;
   if (entryRef.createdFile === true && after === "") {

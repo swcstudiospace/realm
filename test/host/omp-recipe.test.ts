@@ -445,7 +445,7 @@ void test("OMPB-05: a different index.js already in place is foreign content and
   assert.equal(readFileSync(r.shimPath, "utf8"), "export default () => {};\n");
 });
 
-void test("OMPB-05: a symlinked extensions directory is PATH_ESCAPE with the --config-home fix", async (t) => {
+void test("OMPB-05: a symlinked extensions directory is PATH_ESCAPE and asks for a real directory", async (t) => {
   const r = rig(t);
   const real = join(r.host.root, "real-extensions");
   mkdirSync(real);
@@ -455,7 +455,7 @@ void test("OMPB-05: a symlinked extensions directory is PATH_ESCAPE with the --c
     assert.ok(error instanceof HostRefusal);
     assert.equal(error.refusal, "symlink");
     assert.equal(error.code, "PATH_ESCAPE");
-    assert.match(error.fix ?? "", /^use --config-home /);
+    assert.equal(error.fix, "replace the symlinked directory with a real one");
     return true;
   });
   assert.equal(treeHash(r.host.root), before);

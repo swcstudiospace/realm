@@ -48,6 +48,16 @@ function codeOf(error: unknown): string | undefined {
   return error instanceof RealmError ? error.code : undefined;
 }
 
+void test("a pending receipt round trips the prior entries, and an installed one may not carry them", () => {
+  const prior = sample().entries;
+  const pending = sample({ state: "pending", priorEntries: prior });
+  assert.deepEqual(parseReceipt(serializeReceipt(pending)), pending);
+  assert.throws(
+    () => parseReceipt(serializeReceipt(sample({ priorEntries: prior }))),
+    (error: unknown) => error instanceof SchemaInvalidError && error.code === "SCHEMA_INVALID",
+  );
+});
+
 void test("a receipt round trips through serialize and parse, with a deterministic text", () => {
   const receipt = sample();
   const text = serializeReceipt(receipt);
