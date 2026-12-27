@@ -171,7 +171,8 @@ void test("E7: a smaller pool keeps the freshest slots, and a slot probed for an
   r.policy.size = 4;
   await r.pool.replenish();
   assert.equal(r.pool.count(), 4);
-  const newest = r.pool.slotIds()[3];
+  // The freshest slot is the one with the latest readiness time; slot ids and directory order say nothing about fill order.
+  const newest = scanWarmSlots(r.stateDir).valid.reduce((a, b) => (b.readyAtMs > a.readyAtMs ? b : a)).slotId;
   r.clock.now += 1_000;
   r.policy.size = 1;
   assert.deepEqual(r.pool.adopt(), { adopted: 1, reaped: 3 });
