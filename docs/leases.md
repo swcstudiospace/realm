@@ -55,7 +55,11 @@ is the owner's own CLI call and is held by the fence alone: a same-user process 
 stopped from a session that has no live lease (the socket's user-only directory is the boundary). `verify-clean` is the exception to the
 token-less owner call: the fence is checked first, and the clean room's own gate then requires an `exec.argv` token under capability tokens
 and limits a caller's rooms in flight (`docs/clean-room.md`). `up` and `down` are
-not fenced: `down` is the documented way out of a stuck session and ends the lease. Reads, listings, knowledge lookups,
+not fenced: `down` is the documented way out of a stuck session and ends the lease, and `up` is the lifecycle the fence
+stands on, not a mutation it governs: a held or fenced session must still start, so its state can be inspected and the
+recovery paths (expiry, reap, break-glass, a crew handoff) can run; the fence governs what a started session may change,
+which is where a second driver's damage would land. A crew is not fenced either: it spans sessions by construction, so
+no one session's lease can fence it, and its handoff carries its own token. Reads, listings, knowledge lookups,
 status and retry are not fenced. A tool frame
 carries the token as the optional `fence` member (`DaemonClient.call(tool, { fence })`); it is a positive integer. A
 `rollback-execute` frame carries it the same way (`DaemonClient.rollbackExecute(toSeq, digest, { fence })`, or
