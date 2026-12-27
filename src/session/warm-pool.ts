@@ -2,7 +2,8 @@
 // that binding a session claims a slot that is already proven instead of starting from nothing.
 //
 // What this pool is, and is not. It is a readiness-evidence pool, not a pool of pre-started sandboxes: it gives a claimant no
-// start-latency benefit beyond skipping one platform probe, it has no wait queue at the cap (a request at the cap evicts a slot
+// start-latency benefit (a claim records that the platform probed ready at fill time, and the bind re-probes the platform on
+// every up since FF-K-5, so stale slot evidence can never mask a typed platform refusal), it has no wait queue at the cap (a request at the cap evicts a slot
 // or is refused at once), and no cold-versus-warm timing is measured. The age of a slot is wall-clock time persisted in its
 // file, so it is validated rather than trusted: a slot dated in the future beyond a small skew, or ready before it was
 // created, is never offered, and the size policy is enforced on every replenishment and claim, not only at start.

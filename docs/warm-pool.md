@@ -1,16 +1,18 @@
 # Warm sandbox pool
 
 Realm 20, E7 (SPE-51404). The policy key `warmPool` (`docs/policy-reference.md`) lets the daemon keep up to `size`
-cap-counted readiness slots, so binding a session can reuse a platform probe that already passed instead of running
-another. It is a readiness-evidence pool, not a pool of pre-started sandboxes.
+cap-counted readiness slots, so the daemon holds recent evidence that the platform probed ready for the pinned image.
+Binding still probes the platform on every `up`: a slot is evidence and admission bookkeeping, never a substitute for
+the probe. It is a readiness-evidence pool, not a pool of pre-started sandboxes.
 
 ## What it does not give you
 
-- No start-latency benefit beyond skipping one platform probe on a claimed `up`. No container exists before the bind.
+- No start-latency benefit: a claimed `up` runs the same platform probe as a cold one (FF-K-5), so a stale slot can
+  never mask a platform refusal. No container exists before the bind.
 - No cold-versus-warm timing: nothing measures a warm bind against a cold one, and the metrics are counters only.
 - No fair wait queue at the cap: a request that meets the cap evicts a slot, or is refused at once with the existing
   capacity refusal.
-- Each slot occupies one of the daemon's sandbox slots, so a pool trades session capacity for that single probe.
+- Each slot occupies one of the daemon's sandbox slots, so a pool trades session capacity for that evidence.
   Leave `size` at 0 unless that trade is wanted.
 - A slot's age is wall-clock time read from its file and is validated, not authenticated: a same-user process can write
   a slot file (the record is not signed), and a claimed slot's evidence can be up to `maxAgeMs` plus the 30 s clock
@@ -42,7 +44,7 @@ current maximum in the schema, and a cap change is an owner decision.
 and was probed for the current image, and consumes it with an atomic rename of its file. Two concurrent claims never get
 the same slot: the second rename finds no file and the claimant moves on to the next slot or binds cold. A claimed
 slot hands its cap slot to the claimant's normal bind (the ledger reservation that follows) and its readiness evidence
-replaces that one `up`'s platform probe. Everything else is the cold path: the claimant's workspace is bound and pinned
+is recorded on the bind; the `up`'s platform probe runs regardless (FF-K-5). Everything else is the cold path: the claimant's workspace is bound and pinned
 as usual, its handle is built fresh, and its capability token is minted at attach, so nothing from the warm period can
 reach it. A failed bind does not return the slot; the background fill replaces it.
 

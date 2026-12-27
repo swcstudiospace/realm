@@ -668,8 +668,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         throw makeRealmError("STARTUP_BUDGET_EXCEEDED");
       }
     }
-    // A new session claims one warm slot first (E7): its cap slot and its proven platform readiness pass to this bind.
-    const claimed = entry === null && !ledger.isCommitted(sessionId) ? warm.claimFor(sessionId) : undefined;
+    // A new session claims one warm slot first (E7): its cap slot passes to this bind. The claim no longer replaces the
+    // platform probe (FF-K-5): the probe below runs on every bind, so slot evidence up to maxAgeMs old can never mask a
+    // typed platform refusal the cold path would have raised. The slot is readiness evidence and admission bookkeeping.
+    if (entry === null && !ledger.isCommitted(sessionId)) {
+      warm.claimFor(sessionId);
+    }
     const fresh = reserveAdmission(ledger, sessionId);
     // A reservation this request created is released when no container can exist for the id.
     const releaseFresh = (): void => {
@@ -678,7 +682,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       }
     };
     try {
-      const probeResult = claimed === undefined ? await probe() : { ok: true as const };
+      const probeResult = await probe();
       if (!probeResult.ok) {
         throw makeRealmError(probeResult.code);
       }
