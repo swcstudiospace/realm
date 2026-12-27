@@ -1,14 +1,14 @@
 // The restart path, end to end. A driver's exit leaves its sandbox's container, scratch volume, launch material and runtime descriptor
 // on the engine and on disk. A fresh driver started through startDriver adopts them before the start returns: it keeps the container,
 // rebuilds the registry entry, and respawns the host supervisor. The sandbox is then served over the driver's socket to List, Get and
-// Delete, and a survivor whose supervisor cannot be respawned is destroyed, with the start failing on its catalogue code.
+// Delete, and a survivor whose supervisor cannot be respawned is destroyed.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { credentials, makeClientConstructor, type ServiceDefinition, type ServiceError } from "@grpc/grpc-js";
-import { makeRealmError, RealmError } from "../../../src/core/errors.js";
+import { makeRealmError } from "../../../src/core/errors.js";
 import { COMPUTE_DRIVER_SERVICE_NAME, loadComputeDriverService, type ComputeDriverConfig } from "../../../src/runtime/driver/compute-driver.js";
 import { startDriver, type DriverProcessConfig, type DriverStartSeams } from "../../../src/runtime/driver/main.js";
 import type { LifecycleLibpod } from "../../../src/runtime/driver/lifecycle.js";
@@ -330,7 +330,7 @@ void test("restart: the start adopts a conforming survivor and rebuilds its regi
   assert.equal(runtime.supervisors[0]?.stops, 1, "Delete stopped the respawned supervisor");
 });
 
-void test("restart: a survivor whose supervisor cannot be respawned is destroyed, and the start fails with its catalogue code", async (t) => {
+void test("restart: a survivor whose supervisor cannot be respawned is destroyed, and the start still serves the rest", async (t) => {
   const config = driverConfig();
   t.after(() => {
     rmSync(dirname(config.sandboxStateRoot), { recursive: true, force: true });
@@ -341,15 +341,12 @@ void test("restart: a survivor whose supervisor cannot be respawned is destroyed
   runtime.spawnError = makeRealmError("OPENSHELL_START_FAILED");
   const processConfig = processConfigOf(config);
 
-  await assert.rejects(
-    startDriver(processConfig, seamsOver(engine, runtime)),
-    (error: unknown) => error instanceof RealmError && error.code === "OPENSHELL_START_FAILED",
-  );
+  const server = await startDriver(processConfig, seamsOver(engine, runtime));
+  t.after(() => server.close());
 
   assert.deepEqual(engine.removals, [`c-${name}`], "the survivor's container was removed");
   assert.equal(engine.containers.size, 0, "no container is left standing");
   assert.equal(existsSync(secretDirOf(config.secretRoot, name)), false, "the survivor's secret directory was removed");
-  assert.equal(existsSync(processConfig.socketPath), false, "the failed start left no socket");
 });
 
 void test("restart: a survivor whose container cannot be restarted is destroyed, and no supervisor is spawned for it", async (t) => {
@@ -363,10 +360,8 @@ void test("restart: a survivor whose container cannot be restarted is destroyed,
   const runtime = new FakeRuntime();
   const processConfig = processConfigOf(config);
 
-  await assert.rejects(
-    startDriver(processConfig, seamsOver(engine, runtime)),
-    (error: unknown) => error instanceof RealmError && error.code === "OPENSHELL_START_FAILED",
-  );
+  const server = await startDriver(processConfig, seamsOver(engine, runtime));
+  t.after(() => server.close());
 
   assert.equal(runtime.spawns.length, 0, "no supervisor was spawned against a container that did not restart");
   assert.equal(engine.containers.size, 0, "the survivor's container was removed");

@@ -10,6 +10,7 @@
 // output reaches an error or a log: a failed command is reported with its catalogue code only.
 
 import { execFile } from "node:child_process";
+import { performance } from "node:perf_hooks";
 import { connect as tlsConnect } from "node:tls";
 import {
   chmodSync,
@@ -213,9 +214,9 @@ export async function awaitRuntimeListener(
   trust: ListenerTrust,
   waitMs: number = SOCKET_WAIT_MS,
 ): Promise<void> {
-  const deadline = Date.now() + waitMs;
+  const deadline = performance.now() + waitMs;
   while (!(isSocket(controlSocket) && (await handshakeCompletes(controlSocket, trust, probeBudget(deadline))))) {
-    if (Date.now() >= deadline) {
+    if (performance.now() >= deadline) {
       throw makeRealmError("OPENSHELL_START_FAILED");
     }
     await sleep(SOCKET_POLL_MS);
@@ -231,7 +232,7 @@ function isSocket(path: string): boolean {
 
 // The time one handshake probe may take: the probe bound, and never past the deadline. It is at least one millisecond.
 function probeBudget(deadline: number): number {
-  return Math.max(1, Math.min(HANDSHAKE_PROBE_MS, deadline - Date.now()));
+  return Math.max(1, Math.min(HANDSHAKE_PROBE_MS, deadline - performance.now()));
 }
 
 // Dials the control socket with a TLS client that trusts only the given CA, and resolves true once the handshake completes. An

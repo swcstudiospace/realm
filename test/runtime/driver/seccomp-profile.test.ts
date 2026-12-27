@@ -220,8 +220,8 @@ void test("phase 9.6: the digest is the SHA-256 of the exact text, the prefix is
 
 // The vendored profile is a security control: a change to its content moves this digest and byte length, so it is a reviewed edit
 // of both values together with the docs/integration/openshell.md transformation text, never an incidental one (phase 9.7, A10 F4).
-const PINNED_PROFILE_SHA256 = "ed2525c01cd7377938a6027c64dda140c281a64b6937aaceac07fbb17b4885fa";
-const PINNED_PROFILE_BYTES = 18615;
+const PINNED_PROFILE_SHA256 = "b9ae747e98588ac13ddb9af11bd7fb830724a15370a858b97dd7d1fcd802e32b";
+const PINNED_PROFILE_BYTES = 18548;
 
 void test("phase 9.7: the vendored profile's content is pinned by digest and byte length", () => {
   assert.equal(SECCOMP_PROFILE_SHA256, PINNED_PROFILE_SHA256);
@@ -354,4 +354,15 @@ void test("phase 9.7: every deny rule added for namespaces, mounts, clone3 and c
   }
   const clone = rulesNaming("clone")[0];
   assert.ok(clone !== undefined && rules.indexOf(clone) > firstAllow);
+});
+
+void test("socket is allowed only for the unix, inet, inet6 and netlink families, each matched exactly, and socketcall by no rule", () => {
+  assert.deepEqual(rulesNaming("socketcall"), []);
+  const allowed = rulesNaming("socket").filter((rule) => rule.action === "SCMP_ACT_ALLOW");
+  const families = allowed.map((rule) => {
+    const family = rule.args?.find((argument) => argument.index === 0);
+    assert.equal(family?.op, "SCMP_CMP_EQ");
+    return family.value;
+  });
+  assert.deepEqual(families, [1, 2, 10, 16]);
 });

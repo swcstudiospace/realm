@@ -151,14 +151,14 @@ d. Remove a named volume (`removeVolume`).
 - Method and path: `DELETE /v<api-version>/libpod/volumes/{name}` (S1). The code's route is `DELETE /libpod/volumes/{id}`. Match.
 - Query parameters: `force` (boolean, default false, S1 and S2) and `timeout` (read by the handler, S2, but not in the swagger). The code sends neither, so `force` is false.
 - Responses: 204 on success (S2). 404 when the volume is not found, with `ErrNoSuchVolume` (S2, S5). 409 when the runtime returns `ErrVolumeBeingUsed` (S2). 500 otherwise (S2, S5).
-- The code treats 200 and 204 as success, and a 404 with cause `no such volume` as already removed. Any other status, including 409, is `SCHEMA_INVALID`, and the volume is never reported as removed. That matches the handler.
+- The code treats 200 and 204 as success, and a 404 with cause `no such volume` as already removed. A 5xx status is `PODMAN_REQUEST_FAILED` (retryable) and any other status, including 409, is `SCHEMA_INVALID`; in both cases the volume is never reported as removed. That matches the handler.
 - The in-use check: with `force` false, the runtime refuses to remove a volume that still has dependents (S7). The lines that wrap that refusal in `ErrVolumeBeingUsed` were cut off in the read. See O-5.
 
 ### Differences from the code and open questions
 
 The code was not changed. Each item below is an open question until it is confirmed on a live Podman 5.x host.
 
-- O-1. Duplicate-name create. `createVolume` in `libpod-client.ts` maps 409 to `SANDBOX_NAME_IN_USE`, with the comment "A volume of that name already present is a 409". Podman 5.7.1 answers a duplicate name with 500, not 409 (S2, S5, S7), and the create route lists no 409 (S1). As written, the 500 reaches `expectStatus`, which throws `SCHEMA_INVALID` (`libpod-client.ts`, `expectStatus`), so the `SANDBOX_NAME_IN_USE` path is not reached for this case. Confirm on a live host. Do not change the code under this record.
+- O-1. Duplicate-name create. `createVolume` in `libpod-client.ts` maps 409 to `SANDBOX_NAME_IN_USE`, with the comment "A volume of that name already present is a 409". Podman 5.7.1 answers a duplicate name with 500, not 409 (S2, S5, S7), and the create route lists no 409 (S1). As written, the 500 reaches `expectStatus`, which throws `PODMAN_REQUEST_FAILED` for a 5xx status (`libpod-client.ts`, `expectStatus`), so the `SANDBOX_NAME_IN_USE` path is not reached for this case. Confirm on a live host. Do not change the code under this record.
 - O-2. Label filter syntax. The swagger text (S1) says `label=<key>:<value>`. The implementation (S9, S11) splits on `=`, and so does the code. Open: whether the colon form is accepted at all. It is not tested.
 - O-3. Empty label value. The doc comment of `listVolumesByLabel` says it returns volumes whose label has "exactly the given value". The client does not reject an empty value. With an empty value the filter is `KEY=`, which matches any volume carrying `KEY` (S11). Open: whether an empty value can reach the client. If it can, the result differs from the comment.
 - O-4. Remove without `force`. The code sends no `force`, so Podman's default (false, S1 and S2) applies. This is consistent with the code's intent. The 409 path for an in-use volume is not confirmed. See O-5.

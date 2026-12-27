@@ -21,6 +21,9 @@ const ENOSYS = 38;
 const ALLOW_ACTION = "SCMP_ACT_ALLOW";
 const CLONE_SYSCALL = "clone";
 const MASKED_EQ = "SCMP_CMP_MASKED_EQ";
+const EQUAL = "SCMP_CMP_EQ";
+// AF_UNIX, AF_INET, AF_INET6 and AF_NETLINK, the families the vendored profile allows.
+const SOCKET_FAMILIES: readonly unknown[] = [1, 2, 10, 16];
 // CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID and NEWNET.
 const CLONE_NAMESPACE_MASK = 2114060288;
 
@@ -58,7 +61,12 @@ export function attachSeccompEvidence(inspect: LibpodInspect, readFile: (path: s
       return base;
     }
     const spec = JSON.parse(text) as unknown;
-    const verdict = keyringSyscallsDenied(spec) && isolationSyscallsDenied(spec) && cloneRuleConfined(spec) && defaultErrnoIsEnosys(spec);
+    const verdict =
+      keyringSyscallsDenied(spec) &&
+      isolationSyscallsDenied(spec) &&
+      cloneRuleConfined(spec) &&
+      socketFamiliesConfined(spec) &&
+      defaultErrnoIsEnosys(spec);
     return { ...base, [SECCOMP_EVIDENCE_FIELD]: verdict };
   } catch {
     return base;
@@ -138,6 +146,33 @@ export function cloneRuleConfined(spec: unknown): boolean {
     confined = true;
   }
   return confined;
+}
+
+// No rule allows `socketcall`, whose family a filter cannot read, and every rule allowing `socket` pins the address family
+// with an exact match on argument 0 that names one of SOCKET_FAMILIES. An inexact comparison is refused: the
+// kernel reads the family as 32 bits, the filter as 64.
+function socketFamiliesConfined(spec: unknown): boolean {
+  const seccomp = recordAt(recordAt(spec, "linux"), "seccomp");
+  if (seccomp === undefined || seccomp.defaultAction !== DENY_ACTION || !Array.isArray(seccomp.syscalls)) {
+    return false;
+  }
+  return (seccomp.syscalls as readonly unknown[]).every((rule) => {
+    if (!isRecord(rule) || rule.action === DENY_ACTION || !Array.isArray(rule.names)) {
+      return true;
+    }
+    const names = rule.names as readonly unknown[];
+    if (names.includes("socketcall")) {
+      return false;
+    }
+    if (!names.includes("socket")) {
+      return true;
+    }
+    const families = (Array.isArray(rule.args) ? (rule.args as readonly unknown[]) : []).filter(
+      (arg): arg is Readonly<Record<string, unknown>> => isRecord(arg) && arg.index === 0,
+    );
+    const [family] = families;
+    return families.length === 1 && family?.op === EQUAL && SOCKET_FAMILIES.includes(family.value);
+  });
 }
 
 // The applied default is ERRNO with errno 38 (ENOSYS), so glibc falls back for a syscall the profile does not know.

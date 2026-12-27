@@ -24,7 +24,7 @@ import { readAuditHead } from "../audit/chain.js";
 import { RealmError, stackFramesOf, type ErrorCode } from "../core/errors.js";
 import { refuseInspectorSignal } from "../core/inspector-signal.js";
 import { loadRuntimeConfig, runtimeRootsOf } from "../runtime/config.js";
-import { defaultPolicyPath, isDirectEntry, podmanSocketPath, readHostRuntime } from "../runtime/host-paths.js";
+import { defaultPolicyPath, isDirectEntry, podmanSocketPath, readHostRuntime, withRuntimeDirFallback } from "../runtime/host-paths.js";
 import { createOpenShellAgentOsDriver } from "../runtime/agentos-driver.js";
 import { productionRunnerChild } from "../runtime/agentos-workload.js";
 import type { AgentOsDriver } from "../runtime/agentos.js";
@@ -541,7 +541,7 @@ function watchSignals(wiring: StopWiring): SignalWatch {
 export async function main(): Promise<void> {
   refuseInspectorSignal();
   installFailureHandlers(writeLine, exitProcess);
-  const env: EnvironmentLike = { ...process.env };
+  const env = withRuntimeDirFallback({ ...process.env });
   process.exitCode = await runDaemon({ env });
 }
 

@@ -8,11 +8,11 @@
   },
   "agentosRunner": {
     "path": "/usr/local/lib/realm/agentos-runner.js",
-    "sha256": "af6dbf982858a4ac6c12fbae6e9de2ecc9c2e6011e8c1c802fbd2730cb2ed5b9"
+    "sha256": "2e747f6b336d66f6e03381fbaf3dc802cc8a88ac2d4f664d46bed0d93532ff42"
   },
   "agentosProbe": {
     "path": "/usr/local/lib/realm/agentos-probe.js",
-    "sha256": "524dcf1cc6a44088fc4d171276c177b03dad6436df1faaad1449f0d31e15aaed"
+    "sha256": "54e0e4b296b67edbd3e344e6430d6fe1eb6abb287b47598f5e8a77520c6736f5"
   },
   "runCode": {
     "path": "/usr/local/lib/realm/run-code",

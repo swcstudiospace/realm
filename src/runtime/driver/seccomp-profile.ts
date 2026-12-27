@@ -17,8 +17,11 @@
 // answers ENOSYS so glibc falls back to `clone`; `clone` is allowed only through upstream Docker and Podman's masked-equality rule,
 // so a clone with any namespace flag falls to the default action (ENOSYS). (3) A separate rule denies `ptrace`, `process_vm_writev`
 // and `pidfd_getfd` with EPERM; `process_vm_readv` and `pidfd_open` stay allowed. Every name moved into a deny rule or the clone
-// rule is removed from the main allow rule, so no syscall is named by two rules. Every other rule, the rule order, the
-// architectures and the default action (SCMP_ACT_ERRNO with errno 38) are upstream's.
+// rule is removed from the main allow rule, so no syscall is named by two rules. (4) Sockets: `socket` is allowed only for
+// AF_UNIX, AF_INET, AF_INET6 and AF_NETLINK (the audit protocol keeps upstream's EINVAL), each family matched exactly, in place
+// of upstream's capability-conditional rules; `socketcall` is removed from the main allow rule, because a filter cannot read
+// the family it carries. Every other rule, the rule order, the architectures and the default action (SCMP_ACT_ERRNO with errno
+// 38) are upstream's.
 //
 // The written text is JSON.stringify(profile, null, "\t") with no trailing newline, which is upstream's own formatting, so a text
 // diff against the upstream file shows only the transformation. The key order of every object below is upstream's.
@@ -231,7 +234,7 @@ export const SECCOMP_PROFILE: SeccompProfile = deepFreeze<SeccompProfile>({
         "setpgid", "setpriority", "setregid", "setregid32", "setresgid", "setresgid32", "setresuid", "setresuid32",
         "setreuid", "setreuid32", "setrlimit", "setsid", "setsockopt", "setuid", "setuid32", "setxattr", "shmat", "shmctl",
         "shmdt", "shmget", "shutdown", "sigaltstack", "signal", "signalfd", "signalfd4", "sigprocmask", "sigreturn",
-        "socketcall", "socketpair", "splice", "stat", "stat64", "statfs", "statfs64", "statx", "symlink", "symlinkat",
+        "socketpair", "splice", "stat", "stat64", "statfs", "statfs64", "statx", "symlink", "symlinkat",
         "sync", "sync_file_range", "syncfs", "sysinfo", "syslog", "tee", "tgkill", "time", "timer_create", "timer_delete",
         "timer_getoverrun", "timer_gettime", "timer_gettime64", "timer_settime", "timer_settime64", "timerfd_create",
         "timerfd_gettime", "timerfd_gettime64", "timerfd_settime", "timerfd_settime64", "times", "tkill", "truncate",
@@ -515,40 +518,29 @@ export const SECCOMP_PROFILE: SeccompProfile = deepFreeze<SeccompProfile>({
       ],
       comment: "",
       includes: {},
-      excludes: { caps: ["CAP_AUDIT_WRITE"] },
+      excludes: {},
       errnoRet: 22,
       errno: "EINVAL",
     },
-    {
+    // The address families a sandbox may open, each matched exactly: AF_UNIX, AF_INET, AF_INET6 and AF_NETLINK (without the
+    // audit protocol). Every other family gets the default action.
+    ...[1, 2, 10].map((family) => ({
       names: ["socket"],
       action: "SCMP_ACT_ALLOW",
-      args: [{ index: 2, value: 9, valueTwo: 0, op: "SCMP_CMP_NE" }],
+      args: [{ index: 0, value: family, valueTwo: 0, op: "SCMP_CMP_EQ" }],
       comment: "",
       includes: {},
-      excludes: { caps: ["CAP_AUDIT_WRITE"] },
-    },
+      excludes: {},
+    })),
     {
       names: ["socket"],
       action: "SCMP_ACT_ALLOW",
-      args: [{ index: 0, value: 16, valueTwo: 0, op: "SCMP_CMP_NE" }],
+      args: [
+        { index: 0, value: 16, valueTwo: 0, op: "SCMP_CMP_EQ" },
+        { index: 2, value: 9, valueTwo: 0, op: "SCMP_CMP_NE" },
+      ],
       comment: "",
       includes: {},
-      excludes: { caps: ["CAP_AUDIT_WRITE"] },
-    },
-    {
-      names: ["socket"],
-      action: "SCMP_ACT_ALLOW",
-      args: [{ index: 2, value: 9, valueTwo: 0, op: "SCMP_CMP_NE" }],
-      comment: "",
-      includes: {},
-      excludes: { caps: ["CAP_AUDIT_WRITE"] },
-    },
-    {
-      names: ["socket"],
-      action: "SCMP_ACT_ALLOW",
-      args: null,
-      comment: "",
-      includes: { caps: ["CAP_AUDIT_WRITE"] },
       excludes: {},
     },
     {
