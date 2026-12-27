@@ -23,7 +23,7 @@ import { sessionIdOfWorkspace } from "../../src/session/paths.js";
 import { collectStateInventory } from "../../src/quotas/inventory.js";
 import { startRealmDaemon, type RealmDaemonFixture } from "../support/realm-daemon-fixture.js";
 import { FakeLibpod } from "../support/fake-libpod.js";
-import { boundedWait, testTimeout } from "../support/timing.js";
+import { boundedWait, pollUntil, testTimeout } from "../support/timing.js";
 import { probePodman } from "../support/production-live.js";
 
 const probe = await probePodman();
@@ -155,7 +155,8 @@ void test(
     assert.match(String(quotas["detail"]), /2 checkpoints/);
     assert.doesNotMatch(String(quotas["detail"]), /\//, "doctor detail names no path");
 
-    // Past the tightened cap nothing evictable fits: refuse with the cap and the remedy.
+    // Past the tightened cap nothing evictable fits: refuse with the cap and the remedy. Evicting c2 alone would not make
+    // the create fit, and a create that does not commit removes nothing.
     writeFileSync(
       join(fx.configHome, "realm", "config.json"),
       JSON.stringify({ image: IMAGE, stateDir: fx.stateDir, workspaceRoot: fx.workspace, maxCheckpointsPerSession: 1 }),
@@ -165,8 +166,9 @@ void test(
     assert.match(refused.stdout, /POLICY_DENIED/);
     assert.match(refused.stderr, /maxCheckpointsPerSession/);
     assert.match(refused.stderr, /config\.json/);
-    assert.equal(existsSync(join(sessionCheckpoints, "c2")), false, "c2 is evicted oldest-first");
+    assert.equal(existsSync(join(sessionCheckpoints, "c2")), true, "the refused create evicts nothing: c2 is kept");
     assert.equal(existsSync(join(sessionCheckpoints, "c3")), true, "c3, the most recent, is never evicted");
+    assert.equal(existsSync(join(sessionCheckpoints, "c4")), false, "the refused create leaves no checkpoint");
 
     // The refusal corrupts nothing: the newest checkpoint restores byte-exact.
     writeFileSync(join(fx.workspace, "a.txt"), "edited\n");
@@ -190,9 +192,16 @@ void test(
       capabilityTokens: "off",
     });
     fx.daemons.push(second);
-    const idle = await runCli(["status", "--workspace", fx.workspace], deps);
-    assert.equal(idle.exitCode, 0, `status: ${idle.stderr}`);
-    assert.equal(statusUsage(idle.stdout)["checkpoints"], only.checkpoints.length);
+    // Both daemons run in this process, so they share the one-minute usage walk cache a real daemon process starts without:
+    // the clock is moved past it, and status is polled because a walk slower than the reply's wait serves the cached one.
+    const realNow = Date.now.bind(Date);
+    const clock = t.mock.method(Date, "now", () => realNow() + 60_000);
+    await pollUntil(async () => {
+      const idle = await runCli(["status", "--workspace", fx.workspace], deps);
+      assert.equal(idle.exitCode, 0, `status: ${idle.stderr}`);
+      return statusUsage(idle.stdout)["checkpoints"] === only.checkpoints.length;
+    }, "idle status reporting the checkpoints on disk");
+    clock.mock.restore();
     const upAgain = second.connectFor(fx.workspace);
     await upAgain.up();
     const activeAgain = await runCli(["status", "--workspace", fx.workspace], deps);
