@@ -239,6 +239,22 @@ void test("destroy waits for an orphaned create that is still in flight, then re
   assert.equal(store.load(SESSION), null);
 });
 
+void test("destroy removes the container of an abandoned create when the newer create failed", async (t) => {
+  const { workspace, store, exec, controller } = fixture(t, 500);
+  const release = exec.holdNext("create");
+  assert.equal((await controller.create(workspace)).reason, "STARTUP_BUDGET_EXCEEDED");
+  exec.failNext("create", "PODMAN_MACHINE_DOWN");
+  assert.equal((await controller.create(workspace)).reason, "PODMAN_MACHINE_DOWN");
+  release();
+  await exec.settled();
+
+  const destroyed = await controller.destroy();
+
+  assert.equal(destroyed.state, "unbound");
+  assert.equal(exec.resources().length, 0);
+  assert.equal(store.load(SESSION), null);
+});
+
 void test("an orphan whose destroy fails once is retried by the destroy that waits for it (C2, F2)", async (t) => {
   const { workspace, store, exec, controller } = fixture(t, 500);
   exec.setDelay("create", 2000);
