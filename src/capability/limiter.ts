@@ -6,12 +6,12 @@ const CAPACITY_LINES = 60;
 const MILLI = 1000;
 const CAPACITY = CAPACITY_LINES * MILLI;
 
-export interface Limiter {
+interface Limiter {
   // Takes one line from the bucket. False when the bucket holds less than one.
   take(): boolean;
 }
 
-export function createLimiter(nowMs: () => number): Limiter {
+function createLimiter(nowMs: () => number): Limiter {
   const state = { credit: CAPACITY, last: nowMs() };
   return {
     take: () => {
@@ -27,6 +27,22 @@ export function createLimiter(nowMs: () => number): Limiter {
       }
       state.credit -= MILLI;
       return true;
+    },
+  };
+}
+
+// One bucket per key, each with the bound above, so spending one key's credit leaves every other key's untouched.
+// The caller keeps the key space bounded.
+export function createKeyedLimiter(nowMs: () => number): { take(key: string): boolean } {
+  const buckets = new Map<string, Limiter>();
+  return {
+    take: (key) => {
+      let bucket = buckets.get(key);
+      if (bucket === undefined) {
+        bucket = createLimiter(nowMs);
+        buckets.set(key, bucket);
+      }
+      return bucket.take();
     },
   };
 }

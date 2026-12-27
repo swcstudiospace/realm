@@ -1023,7 +1023,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
           const denialId = callerCorrelationId ?? newCorrelationId();
           metrics.recordTool(verdict.tool, "refused", 0, "POLICY_DENIED");
           logToolResult(logger, scope, { correlationId: denialId, tool: verdict.tool, outcome: "refused", code: "POLICY_DENIED", durationMs: 0 });
-          return { id, error: { code: "POLICY_DENIED" } };
+          return { id, error: { code: "POLICY_DENIED", ...(verdict.causeCode === undefined ? {} : { causeCode: verdict.causeCode }) } };
         }
         if (!isRecord(tool)) {
           return { id, error: { code: "SCHEMA_INVALID" } };
@@ -1117,12 +1117,12 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
         if (capabilityGate === undefined) {
           return { id, result: { mode: "off" } };
         }
-        const host = isRecord(params) ? params["host"] : undefined;
+        const { host, client } = isRecord(params) ? params : {};
         const siws = siwsStepOf(params);
         try {
           const attached = capabilityGate.attach({
             sessionId: resolved.sessionId,
-            host: typeof host === "string" ? host : "",
+            host: typeof host === "string" ? host : "", ...(typeof client === "string" ? { client } : {}),
             ...(siws === undefined ? {} : { siws }),
           });
           return { id, result: { mode: "enforce", ...attached } };

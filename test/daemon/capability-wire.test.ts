@@ -336,29 +336,30 @@ void test("CAPT-07: two hosts on one session: each line carries its own verified
   assert.equal(lines.filter((line) => line["tool"] === "status").length, 0, "the frame with an extra key reached nothing");
 });
 
-void test("CAPT-07: 60 capability lines are the bound: the 61st refusal is still POLICY_DENIED, writes no line and raises the dropped count, and an attach at an empty bucket is POLICY_DENIED", testTimeout(60_000), async (t) => {
+void test("CAPT-07: 60 refusal lines are the bound: the 61st refusal is still POLICY_DENIED, writes no line and raises the dropped count, and an attach is unaffected", testTimeout(60_000), async (t) => {
   const rig = await startRig(t, { capabilityTokens: ENFORCE });
   await rig.up();
   await rig.attach("claude");
   const capabilityLines = (): number => rig.auditLines().filter((line) => line["phase"] === undefined).length;
   assert.equal(capabilityLines(), 1);
-  for (let index = 0; index < 59; index += 1) {
+  for (let index = 0; index < 60; index += 1) {
     const reply = await rig.tool(READ, { token: "x" });
     assert.deepEqual(reply.error, { code: "POLICY_DENIED" });
   }
-  assert.equal(capabilityLines(), 60);
+  assert.equal(capabilityLines(), 61);
   const dropped = (): Record<string, unknown>[] => rig.logLines().filter((line) => line["event"] === "capability.audit_dropped");
   assert.equal(dropped().length, 0);
   const over = await rig.tool(READ, { token: "x" });
   assert.deepEqual(over.error, { code: "POLICY_DENIED" });
-  assert.equal(capabilityLines(), 60, "the 61st line was not written");
+  assert.equal(capabilityLines(), 61, "the 61st refusal line was not written");
   assert.equal(dropped().length, 1);
   assert.equal(dropped()[0]?.["dropped"], 1);
   await rig.tool(READ, { token: "x" });
   assert.equal(dropped().at(-1)?.["dropped"], 2, "the count runs");
-  assert.deepEqual((await rig.attachReply("claude")).error, { code: "POLICY_DENIED" });
+  assert.equal((await rig.attachReply("claude")).error, undefined, "refusals do not spend the attach bound");
   rig.setNowMs(rig.nowMs() + 1000);
-  assert.equal((await rig.attachReply("claude")).error, undefined, "one second refills one line");
+  await rig.tool(READ, { token: "x" });
+  assert.equal(capabilityLines(), 63, "one second refills one refusal line");
 });
 
 void test("CAPT-06: with the explicit opt-out (mode off) a tokenless call is admitted, the attach answers mode off, no keyring is created and no capability line is written", testTimeout(60_000), async (t) => {

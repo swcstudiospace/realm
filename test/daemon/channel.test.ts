@@ -678,6 +678,12 @@ void test("CAPT-06: capability-attach carries exactly { selection, host } with a
     parseControlSelection("capability-attach", { selection: SELECTION, host: `a${"b".repeat(31)}` }),
     { selection: SELECTION },
   );
+  assert.deepEqual(parseControlSelection("capability-attach", { selection: SELECTION, host: "claude", client: "a1-B_2" }), {
+    selection: SELECTION,
+  });
+  for (const client of ["", "a".repeat(65), "a b", 7]) {
+    assertRefusesSchemaInvalid(() => parseControlSelection("capability-attach", { selection: SELECTION, host: "claude", client }));
+  }
   assertRefusesSchemaInvalid(() =>
     parseControlSelection("capability-attach", { selection: SELECTION, host: "claude", extra: 1 }),
   );

@@ -395,15 +395,15 @@ export function parseControlSelection(
   if (selection === undefined) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  // capability-attach names the host that attaches. This module checks the shape of the label only; membership in HOST_IDS
-  // is the daemon's check (the channel keeps its five-import allowlist).
+  // capability-attach names the host (shape only; HOST_IDS is the daemon's check) and, optionally, the client instance.
   if (method === "capability-attach") {
-    const bare = hasExactKeys(params, ["selection", "host"]);
-    const challenge = hasExactKeys(params, ["selection", "host", "address"]);
-    const confirm = hasExactKeys(params, ["selection", "host", "address", "requestId", "signature"]);
+    const { client, ...shape } = params;
+    const bare = hasExactKeys(shape, ["selection", "host"]);
+    const challenge = hasExactKeys(shape, ["selection", "host", "address"]);
+    const confirm = hasExactKeys(shape, ["selection", "host", "address", "requestId", "signature"]);
     if (
       (!bare && !challenge && !confirm) ||
-      !isHostLabel(params["host"]) ||
+      !isHostLabel(params["host"]) || (Object.hasOwn(params, "client") && (typeof client !== "string" || !SIWS_REQUEST_ID.test(client))) ||
       ((challenge || confirm) && (typeof params["address"] !== "string" || !SIWS_ADDRESS.test(params["address"]))) ||
       (confirm &&
         (typeof params["requestId"] !== "string" ||

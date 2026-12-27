@@ -1,8 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createLimiter } from "../../src/capability/limiter.js";
+import { createKeyedLimiter } from "../../src/capability/limiter.js";
 
 // The bound on capability audit lines (CAPT-07, D-32-10): 60 in a burst, one more per second, over an injected clock.
+
+// One bucket of the keyed limiter.
+function createLimiter(nowMs: () => number): { take(): boolean } {
+  const keyed = createKeyedLimiter(nowMs);
+  return { take: () => keyed.take("key") };
+}
 
 function drain(limiter: { take(): boolean }): number {
   let taken = 0;
@@ -57,4 +63,13 @@ void test("CAPT-07: a clock that stands still adds no credit", () => {
   const limiter = createLimiter(() => clock.ms);
   assert.equal(drain(limiter), 60);
   assert.equal(drain(limiter), 0);
+});
+
+void test("keyed buckets are independent: spending one key's credit leaves another's untouched", () => {
+  const limiter = createKeyedLimiter(() => 0);
+  for (let index = 0; index < 60; index += 1) {
+    assert.equal(limiter.take("a"), true);
+  }
+  assert.equal(limiter.take("a"), false);
+  assert.equal(limiter.take("b"), true);
 });

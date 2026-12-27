@@ -1,4 +1,4 @@
-// Typed error catalogue (D-10, spec n6). Exactly these 47 codes; no others.
+// Typed error catalogue (D-10, spec n6). Exactly these 48 codes; no others.
 // The 20 spec n6 codes plus PODMAN_UNSUPPORTED_VERSION (plan 01-06, explicit override), AUDIT_WRITE_FAILED,
 // and three codes from the 2026-10-22 closure: AGENTOS_NOT_CONFIGURED, AGENTOS_STOP_FAILED, OPENSHELL_LABEL_AMBIGUOUS.
 // MCP_INPUT_FAILED and CLEANUP_FAILED are catalogued after the closure codes, then DAEMON_START_TIMEOUT and SANDBOX_NAME_IN_USE,
@@ -13,6 +13,7 @@
 // then the three loop-crew codes (Realm 20 E13): CREW_REFUSED, CREW_HANDOFF_ROLLED_BACK and CREW_ROLLBACK_FAILED.
 // then INTERNAL_ERROR: a failure inside Realm that no other code describes, so it is not reported as a caller's malformed request.
 // then PODMAN_REQUEST_FAILED (a reachable Podman engine answered a request with a server error).
+// then CAPABILITY_SESSION_STALE, the cause code of a POLICY_DENIED whose token verified but is no longer a current session token.
 // Only this file defines retryable values or reasons. Every code surfaces to
 // MCP and ACP hosts, so renaming one is a costly change.
 
@@ -64,6 +65,7 @@ export const ERROR_CODES = Object.freeze([
   "CREW_ROLLBACK_FAILED",
   "INTERNAL_ERROR",
   "PODMAN_REQUEST_FAILED",
+  "CAPABILITY_SESSION_STALE",
 ] as const);
 
 // One of the catalogue codes listed in ERROR_CODES.
@@ -289,6 +291,10 @@ export const ERROR_CATALOGUE: Readonly<Record<ErrorCode, CatalogueEntry>> =
     },
     PODMAN_REQUEST_FAILED: {
       reason: "The Podman engine answered but failed the request with a server error.",
+      retryable: true,
+    },
+    CAPABILITY_SESSION_STALE: {
+      reason: "The capability token is no longer a current token of this session, so nothing ran; a fresh capability attach obtains a current one.",
       retryable: true,
     },
   });
