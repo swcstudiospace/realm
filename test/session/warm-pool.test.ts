@@ -107,7 +107,7 @@ void test("E7: the pool fills to its size and holds exactly that many slot recor
   assert.deepEqual(await r.pool.replenish(), { filled: 0, failed: false });
 });
 
-void test("E7: a slot record carries no workspace, path, pin or token: nothing from the warm period can reach a claimant", async (t) => {
+void test("E7: a slot record carries no workspace, path, pin or token: nothing from the warm period can reach a bound session", async (t) => {
   const r = rig(t, { size: 1 });
   await r.pool.replenish();
   const dir = warmPoolDirOf(r.stateDir);
@@ -143,47 +143,47 @@ void test("E7: a bound reservation that lands while the readiness probe is in fl
   assert.ok(r.pool.count() + r.bound.count <= 4);
 });
 
-void test("E7: a claim is exactly-once: two concurrent claimants never get the same slot, and an empty pool claims nothing", async (t) => {
+void test("E7: an eviction is exactly-once: two concurrent evictions never take the same slot, and an empty pool evicts nothing", async (t) => {
   const r = rig(t, { size: 1 });
   await r.pool.replenish();
-  const results = await Promise.all([Promise.resolve().then(() => r.pool.claim()), Promise.resolve().then(() => r.pool.claim())]);
-  assert.equal(results.filter((claim) => claim !== undefined).length, 1);
+  const results = await Promise.all([Promise.resolve().then(() => r.pool.evictOne()), Promise.resolve().then(() => r.pool.evictOne())]);
+  assert.equal(results.filter((slotId) => slotId !== undefined).length, 1);
   assert.equal(r.pool.count(), 0);
-  assert.equal(r.pool.claim(), undefined);
-  assert.equal(kinds(r.events, "claim"), 1);
+  assert.equal(r.pool.evictOne(), undefined);
+  assert.equal(r.events.filter((event) => event.kind === "evict" && event.reason === "capacity").length, 1);
 });
 
-void test("E7: two pool handles over one state directory (two processes) claim a slot exactly once between them", async (t) => {
+void test("E7: two pool handles over one state directory (two processes) consume a slot exactly once between them", async (t) => {
   const first = rig(t, { size: 2 });
   await first.pool.replenish();
   const second = rig(t, { size: 2, stateDir: first.stateDir });
-  const claims = [first.pool.claim(), second.pool.claim(), first.pool.claim(), second.pool.claim()];
-  const won = claims.filter((claim) => claim !== undefined);
+  const evictions = [first.pool.evictOne(), second.pool.evictOne(), first.pool.evictOne(), second.pool.evictOne()];
+  const won = evictions.filter((slotId) => slotId !== undefined);
   assert.equal(won.length, 2);
-  assert.notEqual(won[0]?.slotId, won[1]?.slotId);
+  assert.notEqual(won[0], won[1]);
   assert.equal(first.pool.count(), 0);
 });
 
-void test("E7: a claim offers the freshest slot, reports its age, and is never an expired or other-image slot", async (t) => {
+void test("E7: a smaller pool keeps the freshest slots, and a slot probed for another image is never kept", async (t) => {
   const r = rig(t, { size: 3, maxAgeMs: 10_000 });
   await r.pool.replenish();
   r.clock.now += 6_000;
   r.policy.size = 4;
   await r.pool.replenish();
   assert.equal(r.pool.count(), 4);
-  r.clock.now += 5_000;
-  // Three slots are now 11 s old (expired); the newest is 5 s old.
-  const claim = r.pool.claim();
-  assert.ok(claim !== undefined);
-  assert.equal(claim.ageMs, 5_000);
-  assert.equal(kinds(r.events, "evict"), 3, "the expired slots are reaped, not offered");
-  assert.equal(r.pool.claim(), undefined);
+  const newest = r.pool.slotIds()[3];
+  r.clock.now += 1_000;
+  r.policy.size = 1;
+  assert.deepEqual(r.pool.adopt(), { adopted: 1, reaped: 3 });
+  assert.deepEqual(r.pool.slotIds(), [newest]);
+  assert.equal(r.events.filter((event) => event.kind === "evict" && event.reason === "resized").length, 3);
 
   const other = rig(t, { size: 1, image: `${IMAGE}x` });
   await other.pool.replenish();
   const sameDir = rig(t, { size: 1, stateDir: other.stateDir });
-  assert.equal(sameDir.pool.claim(), undefined, "a slot probed for another image is not claimable");
+  assert.deepEqual(sameDir.pool.adopt(), { adopted: 0, reaped: 1 }, "a slot probed for another image is reaped");
   assert.equal(sameDir.pool.count(), 0);
+  assert.equal(sameDir.events.filter((event) => event.kind === "evict" && event.reason === "image-changed").length, 1);
 });
 
 void test("E7: eviction at the cap frees one slot, corrupt first then the oldest, and returns undefined when the pool is empty", async (t) => {
@@ -206,10 +206,10 @@ void test("E7: eviction at the cap frees one slot, corrupt first then the oldest
 void test("E7: every audit begin is paired with exactly one end: ok for a consumed slot, and LOCK_CONFLICT for a slot another consumer took", async (t) => {
   const r = rig(t, { size: 1 });
   await r.pool.replenish();
-  const claimed = auditHooks();
-  const claim = r.pool.claim(claimed.hooks);
-  assert.ok(claim !== undefined);
-  assert.deepEqual(claimed.lines, [`begin ${claim.slotId}`, `end ${claim.slotId} ok`]);
+  const consumed = auditHooks();
+  const slotId = r.pool.evictOne(consumed.hooks);
+  assert.ok(slotId !== undefined);
+  assert.deepEqual(consumed.lines, [`begin ${slotId}`, `end ${slotId} ok`]);
 
   const evicted = auditHooks();
   assert.equal(r.pool.evictOne(evicted.hooks), undefined);
@@ -225,7 +225,7 @@ void test("E7: every audit begin is paired with exactly one end: ok for a consum
       assert.fail("end must not run after a failed begin");
     },
   };
-  assert.throws(() => r.pool.claim(refusing), /audit unavailable/);
+  assert.throws(() => r.pool.evictOne(refusing), /audit unavailable/);
   assert.equal(r.pool.count(), 1, "the slot was not consumed");
 });
 
@@ -328,10 +328,10 @@ void test("E7: the timer runs a replenishment on start and each tick, and stop c
   pool.start(123);
   await pool.replenish();
   assert.equal(pool.count(), 1);
-  pool.claim();
+  pool.evictOne();
   timer.tick?.();
   await pool.replenish();
-  assert.equal(pool.count(), 1, "a tick after a claim refills the pool");
+  assert.equal(pool.count(), 1, "a tick after an eviction refills the pool");
   assert.ok(probes >= 2);
   pool.stop();
   pool.stop();
@@ -348,21 +348,21 @@ void test("E7: status reports the policy, the slot count and the age of the olde
   assert.equal(r.pool.status().expired, 2);
 });
 
-void test("FF-K-8: a slot dated in the future beyond the skew is never offered and is reaped; one within the skew is fresh at age 0", async (t) => {
+void test("FF-K-8: a slot dated in the future beyond the skew is never kept and is reaped; one within the skew is fresh at age 0", async (t) => {
   const r = rig(t, { size: 3, maxAgeMs: 10_000 });
   await r.pool.replenish();
   r.clock.now -= 60_000;
   // The clock stepped back a minute: every slot now reads as ready in the future.
-  assert.equal(r.pool.claim(), undefined, "a future-dated slot proves nothing");
+  assert.deepEqual(r.pool.adopt(), { adopted: 0, reaped: 3 }, "a future-dated slot proves nothing");
   assert.equal(r.pool.count(), 0);
   assert.equal(kinds(r.events, "evict"), 3);
 
   const near = rig(t, { size: 1, maxAgeMs: 10_000 });
   await near.pool.replenish();
   near.clock.now -= 10_000;
-  const claim = near.pool.claim();
-  assert.ok(claim !== undefined);
-  assert.equal(claim.ageMs, 0);
+  assert.deepEqual(near.pool.adopt(), { adopted: 1, reaped: 0 });
+  assert.equal(near.pool.status().oldestAgeMs, 0);
+  assert.equal(near.pool.status().expired, 0);
 });
 
 void test("FF-K-8: a slot ready before it was created is malformed", (t) => {
@@ -376,7 +376,7 @@ void test("FF-K-8: a slot ready before it was created is malformed", (t) => {
   assert.deepEqual(scanWarmSlots(r.stateDir).malformedIds, [id]);
 });
 
-void test("FF-K-8: the size is enforced at runtime: forged excess slots are trimmed by the next claim and the next replenishment", async (t) => {
+void test("FF-K-8: the size is enforced at runtime: forged excess slots are trimmed by the next replenishment and the next adopt", async (t) => {
   const r = rig(t, { size: 2 });
   await r.pool.replenish();
   const dir = warmPoolDirOf(r.stateDir);
@@ -393,17 +393,16 @@ void test("FF-K-8: the size is enforced at runtime: forged excess slots are trim
   assert.equal(report.filled, 0);
   assert.equal(r.pool.count(), 2, "a replenishment trims the pool to its size");
   forge("w0000000000f3");
-  assert.ok(r.pool.claim() !== undefined);
-  assert.equal(r.pool.count(), 1, "a claim trims to the size first, then consumes one");
+  assert.deepEqual(r.pool.adopt(), { adopted: 2, reaped: 1 });
+  assert.equal(r.pool.count(), 2, "an adopt trims the pool to its size");
 });
 
-void test("FF-K-9: a disabled pool's claim and eviction never read the warm directory, but its listing does and fails closed", (t) => {
+void test("FF-K-9: a disabled pool's eviction never reads the warm directory, but its listing does and fails closed", (t) => {
   const r = rig(t, { size: 0 });
   // A regular file where the directory belongs makes every readdir fail with ENOTDIR.
   writeFileSync(warmPoolDirOf(r.stateDir), "not a directory");
   assert.throws(() => r.pool.slotIds(), { code: "SCHEMA_INVALID" });
   assert.throws(() => r.pool.count(), { code: "SCHEMA_INVALID" });
-  assert.equal(r.pool.claim(), undefined);
   assert.equal(r.pool.evictOne(), undefined);
 
   const on = rig(t, { size: 1 });
@@ -420,8 +419,8 @@ void test("FF-K-9: a disabled pool's replenishment reads nothing; a pool resized
   await r.pool.replenish();
   r.policy.size = 0;
   assert.equal(r.pool.slotIds().length, 2, "the ledger still counts the slots a disabled pool holds");
-  assert.equal(r.pool.claim(), undefined);
-  assert.equal(r.pool.count(), 0, "the claim removed them");
+  assert.deepEqual(await r.pool.replenish(), { filled: 0, failed: false });
+  assert.equal(r.pool.count(), 0, "the replenishment removed them");
   assert.equal(r.events.filter((event) => event.kind === "evict" && event.reason === "disabled").length, 2);
 
   const tick = rig(t, { size: 2 });

@@ -67,10 +67,6 @@ function observerOf(metrics: Metrics, logger: Logger): (event: WarmPoolEvent) =>
         metrics.recordWarmPool("fillFailures");
         logger.warn("warm.fill_failed", { code: event.code });
         return;
-      case "claim":
-        metrics.recordWarmPool("claims");
-        logger.info("warm.claim", { slotId: event.slotId, ageMs: event.ageMs });
-        return;
       case "evict":
         metrics.recordWarmPool("evictions");
         logger.info("warm.evict", { slotId: event.slotId, reason: event.reason });

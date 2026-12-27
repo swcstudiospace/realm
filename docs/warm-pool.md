@@ -27,8 +27,8 @@ The pool deliberately pre-creates no container. The compute driver mounts a sand
 sandbox: the sandbox name (`realm-<sessionId>`), its scratch volume, its workspace registry entry and its seccomp and
 secret material are all keyed by one session id, and the driver has no verb that rebinds a workspace into a container
 that already exists (`src/runtime/driver/`). A pre-created sandbox could serve only the one session id it was built for.
-The conservative design the driver supports is therefore a cap-counted readiness slot. If the driver gains a rebind
-verb, slots can carry containers later without changing the claim contract below.
+The conservative design the driver supports is therefore a cap-counted readiness slot. Nothing consumes a slot but
+eviction; if the driver gains a rebind verb, a claim path that lets a bind consume a slot is new work.
 
 ## The cap
 
@@ -38,16 +38,14 @@ together can never exceed it. The pool fills only while the ledger has free capa
 synchronously immediately before each write. The cap value is read, never set: `warmPool.size` is bounded by the cap's
 current maximum in the schema, and a cap change is an owner decision.
 
-## Claim
+## No claim
 
 `up` claims no slot. Its reservation in the admission ledger takes its own capacity unit, and at the cap the ledger's
 capacity eviction (below) frees one slot first; the platform probe runs on every bind (FF-K-5), so a slot's readiness
 evidence would skip nothing, and consuming one would only shrink the pool. The bind is the cold path: the session's
-workspace is bound and pinned as usual, its handle is built fresh, and its capability token is minted at attach.
-
-The pool keeps its claim contract (`WarmPool.claim`) for a driver that gains a rebind verb, so that a slot could carry a
-container later. A claim offers the freshest slot that is inside `maxAgeMs` and was probed for the current image, and
-consumes it with an atomic rename of its file; two concurrent claims never get the same slot.
+workspace is bound and pinned as usual, its handle is built fresh, and its capability token is minted at attach. The
+pool has no claim path: a slot leaves it only by eviction, each an atomic rename of its file, so two concurrent
+evictions never take the same slot.
 
 ## Eviction at the cap
 
@@ -60,9 +58,9 @@ capacity refusal (`POLICY_DENIED`, `(N of M sandboxes active)`).
 A background tick (every 15 s, plus one after every eviction) fills the pool to `min(size, free capacity)`.
 A failed platform probe is retried up to three times in a row with a growing wait, each under a 10 s bound; then the
 run ends and the next tick tries again. Expired slots are rotated out first, and slots beyond `size` are removed
-(the freshest `size` are kept); the same size enforcement runs at the start of every claim. Between those runs the
+(the freshest `size` are kept); the same size enforcement runs at startup adopt. Between those runs the
 pool can list, and the admission ledger count, more than `size` slots (for example after an extra file appears in
-the directory); the excess is trimmed on the next replenishment or claim.
+the directory); the excess is trimmed on the next replenishment or start.
 
 ## Slot age
 
@@ -70,7 +68,7 @@ A slot's readiness time is wall-clock milliseconds persisted in its file, so it 
 restart. It is validated instead: a slot whose readiness time leads the clock by more than 30 s (a clock stepped
 back, or a forged file) is expired and reaped, one within 30 s counts as age 0, and a slot recorded as ready before
 it was created is corrupt. A slot cannot stay valid forever by being dated in the future. Because a slot within the
-skew is claimed at age 0, the freshness bound of a claimed slot is `maxAgeMs` plus 30 s from its recorded probe time.
+skew counts as age 0, the freshness bound of a kept slot is `maxAgeMs` plus 30 s from its recorded probe time.
 
 ## A disabled pool
 
@@ -81,9 +79,9 @@ unreadable warm directory fails the admission closed rather than counting nothin
 directory whatever the `size`, so that slots left over from an earlier configuration are removed at the next start,
 and an unreadable warm directory fails the daemon's start with `size` 0. A pool resized to 0 while
 the daemon runs keeps listing its remaining slots, so the admission ledger still counts them against the session cap;
-the next replenishment tick or claim removes them, and a bound request at the cap evicts one before it is refused.
+the next replenishment tick removes them, and a bound request at the cap evicts one before it is refused.
 Whether a disabled pool still holds slots to remove is the daemon process's own record, refreshed by every listing;
-a claim or eviction that empties the directory leaves it set until the next listing, which costs one extra read and
+an eviction that empties the directory leaves it set until the next listing, which costs one extra read and
 never a wrong count.
 
 ## Restart
@@ -95,8 +93,8 @@ rest are kept. A slot holds no container, so a restart cannot strand one.
 ## Observability
 
 - Request log: `warm.fill`, `warm.fill_failed`, `warm.evict` (with the reason), `warm.adopt`, `warm.cleanup_failed`.
-- Metrics (`realm metrics`, key `warmPool`): `fills`, `fillFailures`, `claims` (0 while `up` claims no slot),
-  `evictions`, `adopted`, `reaped`.
+- Metrics (`realm metrics`, key `warmPool`): `fills`, `fillFailures`, `claims` (always 0: no path claims a slot; the
+  key is kept so the snapshot's shape does not change), `evictions`, `adopted`, `reaped`.
 - Audit: each capacity eviction writes an admission line then a result line (`warm.evict`, one correlation id) into
   the requesting session's audit file. An eviction that loses its slot to a concurrent consumer ends its pair with
   `LOCK_CONFLICT`.

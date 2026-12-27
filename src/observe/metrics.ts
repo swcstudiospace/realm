@@ -108,8 +108,9 @@ export interface LeaseCounts {
 }
 
 // Warm sandbox pool counters (Realm 20, E7): a closed set of monotonic counters, so a caller cannot grow the snapshot.
-// fills and fillFailures count background replenishment writes and failed readiness probes; claims count slots a bound
-// session consumed; evictions count slots removed without a claim (a bound request at the cap, expiry, a smaller pool);
+// fills and fillFailures count background replenishment writes and failed readiness probes; claims is always 0 (no path
+// claims a slot; the key stays so the snapshot's shape does not change); evictions count slots removed (a bound request at
+// the cap, expiry, a smaller pool);
 // adopted and reaped count what the startup adoption kept and removed.
 export interface WarmPoolCounts {
   readonly fills: number;
